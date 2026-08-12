@@ -54,7 +54,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS tickets (
             id TEXT PRIMARY KEY,
             ticket_type TEXT NOT NULL CHECK(ticket_type IN ('bug', 'feature', 'task', 'improvement', 'documentation')),
-            status TEXT DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'blocked', 'done', 'wont_fix')),
+            status TEXT DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix')),
             priority TEXT DEFAULT 'medium' CHECK(priority IN ('low', 'medium', 'high', 'critical')),
             title TEXT NOT NULL,
             description TEXT,

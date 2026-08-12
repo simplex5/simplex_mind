@@ -31,6 +31,11 @@ def main():
     parser.add_argument('--note', help='Text to append to notes (timestamped)')
     parser.add_argument('--title', help='New title')
     parser.add_argument('--description', help='New description')
+    parser.add_argument('--user-confirmed', default=None, dest='user_confirmed',
+                        help='Verbatim user statement confirming a guarded closure '
+                             '(SIMP-D2-063). Required for --status done/wont_fix on '
+                             'user-reported bugs; stored on the ticket as an audit '
+                             'string. Only pass words the user actually said.')
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'When omitted, inferred from ticket ID prefix.')
@@ -58,7 +63,8 @@ def main():
         fields['description'] = args.description
 
     if fields:
-        result = update_ticket(ticket_id, target=args.target, **fields)
+        result = update_ticket(ticket_id, target=args.target,
+                               user_confirmed=args.user_confirmed, **fields)
     elif args.note:
         # note-only update — re-read current state for output
         result = get_ticket(ticket_id, target=args.target)

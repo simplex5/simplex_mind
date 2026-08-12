@@ -22,6 +22,7 @@ Usage (via CLI tools — not called directly):
 """
 
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -50,8 +51,16 @@ except ImportError:
     from _common import row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations
 
 VALID_TYPES = ['bug', 'feature', 'task', 'improvement', 'documentation']
-VALID_STATUSES = ['open', 'in_progress', 'blocked', 'done', 'wont_fix']
+VALID_STATUSES = ['open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix']
 VALID_PRIORITIES = ['low', 'medium', 'high', 'critical']
+VALID_ORIGINS = ['user_report', 'agent_found', 'checklist_review', 'automated']
+
+# Closure guard (SIMP-D2-063): terminal transitions on these tickets require a
+# verbatim user confirmation — the user is the only oracle for "the symptom is
+# gone". NULL origin on a bug is guarded too (fail-safe: every pre-migration
+# user-reported bug has NULL origin, and that population is what the guard
+# exists to protect).
+TERMINAL_STATUSES = ('done', 'wont_fix')
 
 
 def get_connection(db_path: Path = None, target: str = None) -> sqlite3.Connection:
@@ -121,8 +130,68 @@ def _migration_1_base_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migration_2_origin_split_status(conn: sqlite3.Connection) -> None:
+    """v2: origin + split_from columns, pending_user_verification status (SIMP-D2-063).
+
+    The status CHECK constraint cannot be ALTERed in SQLite — rebuild the
+    table (memory_db.py migration-2 pattern: RENAME -> CREATE -> copy -> DROP).
+    DDL is frozen literal SQL (SIMP-D2-040): never built from the mutable
+    VALID_* constants. Crash-safe re-entry: a prior attempt that died between
+    steps leaves either 'origin' already present (skip) or a tickets_old
+    remnant (recovered below); the copy uses INSERT OR IGNORE so a partial
+    copy resumes without duplicating rows.
+    """
+    cursor = conn.cursor()
+    tables = {r[0] for r in cursor.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if 'tickets' in tables:
+        cols = {r[1] for r in cursor.execute('PRAGMA table_info(tickets)').fetchall()}
+        if 'origin' in cols:
+            return  # already migrated (crash between migration and version bump)
+        cursor.execute('ALTER TABLE tickets RENAME TO tickets_old')
+    elif 'tickets_old' not in tables:
+        # Neither table exists — nothing to rebuild (migration 1 creates fresh
+        # DBs; this branch is unreachable in practice but must not crash).
+        return
+    cursor.execute('''
+        CREATE TABLE tickets (
+            id TEXT PRIMARY KEY,
+            ticket_type TEXT NOT NULL CHECK(ticket_type IN ('bug', 'feature', 'task', 'improvement', 'documentation')),
+            status TEXT DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix')),
+            priority TEXT DEFAULT 'medium' CHECK(priority IN ('low', 'medium', 'high', 'critical')),
+            title TEXT NOT NULL,
+            description TEXT,
+            project TEXT DEFAULT 'global',
+            how_discovered TEXT DEFAULT 'manually logged',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TEXT,
+            notes TEXT,
+            origin TEXT CHECK(origin IN ('user_report', 'agent_found', 'checklist_review', 'automated')),
+            split_from TEXT
+        )
+    ''')
+    cursor.execute('''
+        INSERT OR IGNORE INTO tickets
+            (id, ticket_type, status, priority, title, description, project,
+             how_discovered, created_at, updated_at, resolved_at, notes)
+        SELECT id, ticket_type, status, priority, title, description, project,
+               how_discovered, created_at, updated_at, resolved_at, notes
+        FROM tickets_old
+    ''')
+    cursor.execute('DROP TABLE tickets_old')
+    # The old table's indexes dropped with it — recreate on the rebuilt table.
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_type ON tickets(ticket_type)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_project ON tickets(project)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_split_from ON tickets(split_from)')
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
+    (2, _migration_2_origin_split_status),
 ]
 
 
@@ -157,6 +226,8 @@ def create_ticket(
     how_discovered: str = 'manually logged',
     priority: str = 'medium',
     target: str = None,
+    origin: str = None,
+    split_from: str = None,
 ) -> Dict[str, Any]:
     """
     Create a new ticket.
@@ -165,6 +236,13 @@ def create_ticket(
         project: Metadata label. If None, defaults to the routed project name
                  (explicit target, else active project, else 'global').
         target: Project name to route to. If None, uses active project.
+        origin: Who surfaced this — one of VALID_ORIGINS. The closure guard
+                keys on it (SIMP-D2-063); the CLI requires it for bugs.
+                Optional here so programmatic callers don't break — a NULL
+                origin on a bug is guarded anyway (fail-safe).
+        split_from: Parent ticket ID this was split from during diagnosis of
+                that ticket. Queryable replacement for "Split from X" prose;
+                protocol_gate's reframe check reads it.
 
     Returns:
         {"success": True, "id": "PREFIX-NNN", "ticket": {...}}
@@ -173,6 +251,8 @@ def create_ticket(
         return {"success": False, "error": f"Invalid type. Must be one of: {VALID_TYPES}"}
     if priority not in VALID_PRIORITIES:
         return {"success": False, "error": f"Invalid priority. Must be one of: {VALID_PRIORITIES}"}
+    if origin is not None and origin not in VALID_ORIGINS:
+        return {"success": False, "error": f"Invalid origin. Must be one of: {VALID_ORIGINS}"}
 
     try:
         prefix = get_ticket_prefix(target)
@@ -201,9 +281,11 @@ def create_ticket(
         return {"success": False, "error": str(e)}
 
     cursor.execute('''
-        INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered, priority)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    ''', (ticket_id, ticket_type, title, description, project, how_discovered, priority))
+        INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered,
+                             priority, origin, split_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (ticket_id, ticket_type, title, description, project, how_discovered, priority,
+          origin, split_from))
 
     conn.commit()
 
@@ -214,7 +296,62 @@ def create_ticket(
     return {"success": True, "id": ticket_id, "ticket": ticket}
 
 
-def update_ticket(ticket_id: str, target: str = None, **fields) -> Dict[str, Any]:
+def _log_closure_guard(ticket_id: str, outcome: str, reason: str = None) -> None:
+    """Audit trail for the closure guard in database/hooks.db. Fail-open and
+    silent — logging must never break a ticket write (hook_state's contract)."""
+    try:
+        try:
+            from ..memory import hook_state
+        except ImportError:
+            import sys as _sys
+            _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
+            import hook_state
+        hook_state.log_event("closure_guard", "", ticket_id, outcome, reason=reason)
+    except Exception:
+        pass
+
+
+def _closure_guard(existing: Dict[str, Any], new_status: str,
+                   user_confirmed: str) -> Optional[Dict[str, Any]]:
+    """Deny terminal transitions on user-reported bugs without user confirmation
+    (SIMP-D2-063). Returns an error dict to deny, else None to allow.
+
+    Guarded: origin == 'user_report', or NULL-origin bugs (fail-safe — the
+    pre-migration population is exactly what the guard exists to protect).
+    Covers done AND wont_fix: "your component is innocent" diagnoses land on
+    wont_fix, and that must not be a bypass. Fail-open: an internal error
+    prints a visible degraded marker and allows the write — a broken guard
+    must never block ticket operations.
+    """
+    try:
+        if new_status not in TERMINAL_STATUSES:
+            return None
+        guarded = (
+            existing.get('origin') == 'user_report'
+            or (existing.get('origin') is None and existing.get('ticket_type') == 'bug')
+        )
+        if not guarded:
+            return None
+        if user_confirmed and user_confirmed.strip():
+            _log_closure_guard(existing.get('id', '?'), 'allowed', new_status)
+            return None
+        _log_closure_guard(existing.get('id', '?'), 'denied', new_status)
+        return {"success": False, "error": (
+            f"[closure-guard] {existing.get('id')} is a user-reported bug — the user is "
+            f"the only oracle for 'the symptom is gone'. Set --status "
+            f"pending_user_verification and ask the user to test; '{new_status}' requires "
+            f"--user-confirmed \"<the user's verbatim confirmation>\"."
+        )}
+    except Exception as e:
+        print(f"[closure-guard degraded: {type(e).__name__}: {e} — run doctor.py]",
+              file=sys.stderr)
+        _log_closure_guard(existing.get('id', '?') if isinstance(existing, dict) else '?',
+                           'degraded', type(e).__name__)
+        return None
+
+
+def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None,
+                  **fields) -> Dict[str, Any]:
     """
     Update any subset of mutable fields on a ticket.
 
@@ -223,6 +360,9 @@ def update_ticket(ticket_id: str, target: str = None, **fields) -> Dict[str, Any
 
     Args:
         target: Project name. If None, inferred from ticket ID prefix.
+        user_confirmed: Verbatim user statement confirming a guarded closure
+                (SIMP-D2-063). Required for done/wont_fix on user-reported
+                bugs; appended to the ticket notes as an audit string.
     """
     mutable = {'status', 'priority', 'title', 'description', 'project', 'how_discovered', 'notes'}
 
@@ -234,9 +374,16 @@ def update_ticket(ticket_id: str, target: str = None, **fields) -> Dict[str, Any
     cursor = conn.cursor()
 
     cursor.execute('SELECT * FROM tickets WHERE id = ?', (ticket_id,))
-    if not cursor.fetchone():
+    existing_row = cursor.fetchone()
+    if not existing_row:
         conn.close()
         return {"success": False, "error": f"Ticket {ticket_id} not found"}
+    existing = row_to_dict(existing_row)
+
+    denied = _closure_guard(existing, fields.get('status'), user_confirmed)
+    if denied is not None:
+        conn.close()
+        return denied
 
     updates = []
     values = []
@@ -260,17 +407,32 @@ def update_ticket(ticket_id: str, target: str = None, **fields) -> Dict[str, Any
     updates.append('updated_at = ?')
     values.append(utc_now_db())
 
-    # Set resolved_at when closing; clear it when reopening
+    # Set resolved_at when closing; clear it when reopening.
+    # pending_user_verification is NOT terminal — it clears resolved_at.
     new_status = fields.get('status')
     if new_status in ('done', 'wont_fix'):
         updates.append('resolved_at = ?')
         values.append(utc_now_db())
-    elif new_status in ('open', 'in_progress', 'blocked'):
+    elif new_status in ('open', 'in_progress', 'blocked', 'pending_user_verification'):
         updates.append('resolved_at = NULL')
 
     values.append(ticket_id)
     cursor.execute(f'UPDATE tickets SET {", ".join(updates)} WHERE id = ?', values)
     conn.commit()
+
+    # Guarded closure that passed: preserve the user's confirmation verbatim
+    # as an audit string on the ticket (SIMP-D2-063).
+    if (new_status in TERMINAL_STATUSES and user_confirmed and user_confirmed.strip()
+            and (existing.get('origin') == 'user_report'
+                 or (existing.get('origin') is None and existing.get('ticket_type') == 'bug'))):
+        timestamp = utc_now_db()
+        cursor.execute('SELECT notes FROM tickets WHERE id = ?', (ticket_id,))
+        prior = cursor.fetchone()['notes'] or ''
+        separator = '\n\n' if prior else ''
+        cursor.execute('UPDATE tickets SET notes = ? WHERE id = ?', (
+            f'{prior}{separator}[{timestamp}] CLOSURE CONFIRMED BY USER (verbatim): '
+            f'"{user_confirmed.strip()}"', ticket_id))
+        conn.commit()
 
     cursor.execute('SELECT * FROM tickets WHERE id = ?', (ticket_id,))
     ticket = row_to_dict(cursor.fetchone())
