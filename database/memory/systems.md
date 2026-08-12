@@ -87,6 +87,23 @@ non-origin remotes, and all post-establishment ambiguity — zero ask rows; deny
 names the hand-run remediation). Born from the 2026-08-04 incident where the orchestrator
 pushed `animal-town` to origin by momentum. Live-fire verified same day: the harness
 denied a real `git push --dry-run origin animal-town` tool call.
+Extended 2026-08-11 (SIMP-D2-063): **closure guard**, the layer's second denying
+enforcement — a deny inside `ticket_db.update_ticket()` (the single status-transition
+choke point, covering CLI/simplex/direct callers with no hook registration): `done`/
+`wont_fix` on `origin=user_report` tickets, or fail-safe on NULL-origin bugs, requires
+`--user-confirmed "<verbatim user statement>"` (stored on the ticket as an audit string);
+otherwise the fix parks at the new non-terminal `pending_user_verification` status,
+surfaced by session_digest as AWAITING YOUR CONFIRMATION. Schema v2 (rebuild migration —
+status CHECK can't be ALTERed) adds `origin` (user_report/agent_found/checklist_review/
+automated; ticket_create requires it for bugs; deliberately NOT update-mutable so the
+guard can't be laundered around) and `split_from` (queryable split lineage; protocol_gate
+gained a fourth check that demands reframes of user-reported bugs be surfaced before
+implementation — split-variant coverage only, honestly labelled). Fail-open with
+`[closure-guard degraded]` marker; outcomes logged to hooks.db event `closure_guard`;
+doctor gained a closure-guard schema check. Born from the 2026-08-11 ANML-D2-557
+incident: a reframed diagnosis was implemented and the user's ticket closed against
+fixture verification while the user's symptom persisted — prose lessons (ANML-D2-172)
+already covered it and failed to bind; only tool-level denial binds.
 
 **simplex CLI + doctor + CI** (SIMP-D2-021/023/025/026/027, 2026-07-27 — born from an external
 GPT 5.6 review of a friend's failed fresh-clone install): `pip install -e .` installs the
@@ -95,7 +112,7 @@ script paths stay canonical for hooks/cron/other agents). Subcommands: init, doc
 digest, ticket/memory/history tools, `history purge` (transcript retention/deletion, preserves
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
-branch). `doctor.py` runs 13 health checks with per-check remediation, exit 1 when degraded;
+branch). `doctor.py` runs 14 health checks with per-check remediation, exit 1 when degraded;
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established
