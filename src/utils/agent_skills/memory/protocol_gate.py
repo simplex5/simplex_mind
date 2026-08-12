@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Three read-only checks per prompt:
+Four read-only checks per prompt:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -20,6 +20,11 @@ Three read-only checks per prompt:
    write more recently than memory.db while memory.db has been silent for
    hours: project facts are leaking into the wrong memory system (the exact
    failure of 2026-07-26).
+4. Diagnosis reframe — an in_progress user-reported bug had tickets split
+   from it this session (split_from, SIMP-D2-063): demand the reframe be
+   surfaced to the user before implementation. Split-variant coverage ONLY —
+   a reframe implemented under the original ticket is invisible here; the
+   ticket_db closure guard is the net for that shape.
 
 Registered in .claude/settings.json under hooks.UserPromptSubmit, after
 subconscious_recall.py.
@@ -179,6 +184,43 @@ def check_substitution(last_mem: str, state: dict) -> str:
     )
 
 
+def check_reframe(state: dict) -> str:
+    """In_progress user-reported bug with tickets split from it this session
+    -> demand the reframe be presented to the user (SIMP-D2-063).
+
+    Split-variant coverage only: fires on faithful --split-from usage; a
+    reframe implemented under the original ticket never trips this. Reads the
+    ROUTED ticket DB, which may predate migration v2 — a missing column is a
+    legitimate un-migrated state, silently skipped (not degraded)."""
+    if "reframe" in state["once"]:
+        return ""
+    tickets_db = project_resolver.get_ticket_db_path(None)
+    con = _read_only(Path(tickets_db))
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
+        if "split_from" not in cols or "origin" not in cols:
+            return ""
+        rows = con.execute(
+            "SELECT DISTINCT p.id FROM tickets c JOIN tickets p ON p.id = c.split_from "
+            "WHERE p.origin = 'user_report' AND p.status = 'in_progress' "
+            "AND c.created_at >= ?",
+            (state.get("session_start", EPOCH),),
+        ).fetchall()
+    finally:
+        con.close()
+    if not rows:
+        return ""
+    parents = ", ".join(sorted(r[0] for r in rows))
+    state["once"].append("reframe")
+    return (
+        f"- DIAGNOSIS REFRAME: this session split new tickets from user-reported "
+        f"bug(s) {parents}. If your diagnosis reframed the user's reported symptom "
+        f"into different root causes, STOP and present the reframe to the user "
+        f"before implementing. The user's symptom, reproduced end-to-end, is the "
+        f"only acceptance test for {parents}."
+    )
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
@@ -190,6 +232,10 @@ def main() -> int:
     if isinstance(loaded, dict):
         state.update(loaded)
     state["prompts"] = int(state.get("prompts", 0)) + 1
+    # First prompt stamps the session start; the reframe check scopes
+    # "created this session" with it (SIMP-D2-063).
+    state.setdefault("session_start",
+                     datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
 
     # last_mem = None means memory.db itself is unreadable: the checks that
     # depend on it are skipped (their preconditions are unmeasurable) and the
@@ -215,6 +261,7 @@ def main() -> int:
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
         ("autotune", lambda: check_autotune(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
+        ("reframe", lambda: check_reframe(state)),
     ):
         try:
             msg = check()
