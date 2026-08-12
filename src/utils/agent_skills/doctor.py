@@ -336,10 +336,56 @@ def check_branch_mapping(root: Path) -> dict:
                    "add a projects.yaml entry or checkout a mapped branch (simplex project use <name>)")
 
 
+def check_closure_guard(root: Path) -> dict:
+    """Closure guard health (SIMP-D2-063): guard constants importable and the
+    ticket DBs carry the v2 schema (origin column). A DB still on v1 is not a
+    failure — it migrates on its next ticket_db connection — but it is worth
+    seeing, since the guard's SQL predicate can't protect rows it can't see."""
+    try:
+        sys.path.insert(0, str(root / "src" / "utils" / "agent_skills" / "tickets"))
+        from ticket_db import VALID_STATUSES, VALID_ORIGINS, TERMINAL_STATUSES  # noqa: F401
+        if 'pending_user_verification' not in VALID_STATUSES:
+            return _result("closure-guard", FAIL,
+                           "pending_user_verification missing from VALID_STATUSES",
+                           "restore ticket_db.py from git")
+    except Exception as e:
+        return _result("closure-guard", FAIL, f"ticket_db guard imports broken ({e})",
+                       "restore ticket_db.py from git")
+    v1, v2 = [], []
+    dbs = [("brain", root / "database" / "tickets.db")]
+    for proj in project_resolver.get_all_projects():
+        if proj["name"] == "simplex_mind":
+            continue
+        dbs.append((proj["name"], Path(proj["path"]) / "database" / "tickets.db"))
+    for name, db in dbs:
+        if not db.exists():
+            continue
+        try:
+            cols = {r[1] for r in _count_ro_all(db, "PRAGMA table_info(tickets)")}
+            (v2 if "origin" in cols else v1).append(name)
+        except sqlite3.Error:
+            v1.append(f"{name} (unreadable)")
+    detail = f"v2 schema: {', '.join(v2) or 'none'}"
+    if v1:
+        return _result("closure-guard", WARN,
+                       f"{detail}; awaiting migration: {', '.join(v1)}",
+                       "any ticket operation on that project migrates it (runs on connect)")
+    return _result("closure-guard", OK, detail)
+
+
+def _count_ro_all(db_path: Path, query: str):
+    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        return con.execute(query).fetchall()
+    finally:
+        con.close()
+
+
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
     check_ticket_dbs,
+    check_closure_guard,
     check_memory_db,
     check_conversation_db,
     check_subconscious,
