@@ -421,8 +421,11 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
     conn.commit()
 
     # Guarded closure that passed: preserve the user's confirmation verbatim
-    # as an audit string on the ticket (SIMP-D2-063).
-    if (new_status in TERMINAL_STATUSES and user_confirmed and user_confirmed.strip()
+    # as an audit string on the ticket (SIMP-D2-063). user_confirmed leads the
+    # condition so a degraded guard (broken TERMINAL_STATUSES) short-circuits
+    # past it on unconfirmed updates instead of raising here.
+    if (user_confirmed and user_confirmed.strip()
+            and new_status in ('done', 'wont_fix')
             and (existing.get('origin') == 'user_report'
                  or (existing.get('origin') is None and existing.get('ticket_type') == 'bug'))):
         timestamp = utc_now_db()
