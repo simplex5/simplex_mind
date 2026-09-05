@@ -6,7 +6,14 @@ Purpose: Deterministic enforcement of the hardest rule in CLAUDE.md — "create 
          condition-shaped instructions fire ~0% of the time. protocol_gate
          proved the fix: detect the condition in code, inject the demand.
 
-Fires on Edit/Write/NotebookEdit tool calls (settings.json matcher). When the
+Fires on Edit/Write/NotebookEdit tool calls AND the Unity MCP authoring tools
+(apply_text_edits, script_apply_edits, create/delete/manage_script,
+manage_asset, manage_prefabs, manage_material, execute_code — SIMP-D2-049:
+the gameplay-implementer's main write surface bypassed the gate entirely).
+Read-only MCP actions (manage_asset search/get_info, manage_script read, …)
+are skipped. MCP paths are Assets-relative, never absolute, so they cannot be
+containment-checked — the Unity project is always a managed path, the gate
+runs. When the
 active project's ticket DB (brain DB on master/develop) has NO open or
 in_progress ticket created or touched since the session started, it injects a
 warn-once demand to create one (SIMP-D2-071 — the original any-open-ticket
@@ -48,7 +55,22 @@ except ImportError:
     from _common import REPO_ROOT as _REPO_ROOT
     from memory import hook_state
 
-GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+MCP_AUTHORING_TOOLS = {
+    "mcp__UnityMCP__apply_text_edits", "mcp__UnityMCP__script_apply_edits",
+    "mcp__UnityMCP__create_script", "mcp__UnityMCP__delete_script",
+    "mcp__UnityMCP__manage_script", "mcp__UnityMCP__manage_asset",
+    "mcp__UnityMCP__manage_prefabs", "mcp__UnityMCP__manage_material",
+    "mcp__UnityMCP__execute_code",
+}
+GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"} | MCP_AUTHORING_TOOLS
+# action= values on the routed MCP tools that never mutate the project
+READ_ONLY_ACTIONS = {
+    "mcp__UnityMCP__manage_script": {"read"},
+    "mcp__UnityMCP__manage_asset": {"search", "get_info", "get_components"},
+    "mcp__UnityMCP__manage_prefabs": {"get_info", "get_hierarchy",
+                                      "open_prefab_stage", "close_prefab_stage"},
+}
+_MCP_URI_PREFIXES = ("mcpforunity://path/", "file://")
 FALLBACK_GRACE_SECONDS = 120  # own-stamp fallback looks back this far (ticket minted just before the first edit)
 
 DEMAND = (
@@ -80,14 +102,32 @@ def _managed_roots() -> list:
     return roots
 
 
+def _read_only_action(data: dict) -> bool:
+    """True for MCP calls whose action= cannot mutate the project (SIMP-D2-049)."""
+    ro = READ_ONLY_ACTIONS.get(data.get("tool_name"))
+    if not ro:
+        return False
+    return (data.get("tool_input") or {}).get("action") in ro
+
+
 def _target_path(data: dict) -> Path:
-    """Best-effort path of the file being edited, resolved against the hook's cwd."""
+    """Best-effort path of the file being edited, resolved against the hook's cwd.
+    MCP payloads carry uri/path/prefab_path (Assets-relative or
+    mcpforunity://path/…); a relative MCP target returns None so the gate runs
+    — the Unity project is always inside a registered project path."""
     tool_input = data.get("tool_input") or {}
-    raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    raw = (tool_input.get("file_path") or tool_input.get("notebook_path")
+           or tool_input.get("uri") or tool_input.get("path")
+           or tool_input.get("prefab_path") or "")
     if not raw:
         return None
+    for prefix in _MCP_URI_PREFIXES:
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
     p = Path(raw)
     if not p.is_absolute():
+        if data.get("tool_name") in MCP_AUTHORING_TOOLS:
+            return None
         p = Path(data.get("cwd") or ".") / p
     return p.resolve()
 
@@ -146,6 +186,8 @@ def main() -> int:
 
     if data.get("tool_name") not in GATED_TOOLS:
         return _done("skipped", "ungated-tool")
+    if _read_only_action(data):
+        return _done("skipped", "read-only-action")
 
     state = hook_state.get_state("ticket_gate", session_id) or {}
 

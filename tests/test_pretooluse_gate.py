@@ -161,3 +161,39 @@ def test_unreadable_ticket_db_degrades_visibly_once(ticket_gate_env):
     assert "degraded" in out["systemMessage"]
     rc, out = ticket_gate_env.run("d1")  # reported once per session
     assert rc == 0 and out is None
+
+
+# ── SIMP-D2-049: Unity MCP authoring tools ────────────────────────────────────
+
+def _mcp(env, session_id, tool_name, tool_input):
+    payload = json.dumps({"session_id": session_id, "tool_name": tool_name,
+                          "tool_input": tool_input, "cwd": str(env.tmp)}).encode()
+    return env.run(session_id, raw=payload)
+
+
+def test_mcp_uri_edit_is_gated(ticket_gate_env):
+    rc, out = _mcp(ticket_gate_env, "m1", "mcp__UnityMCP__apply_text_edits",
+                   {"uri": "mcpforunity://path/Assets/Scripts/A.cs", "edits": []})
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+    assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
+
+
+def test_mcp_read_only_action_is_skipped(ticket_gate_env):
+    rc, out = _mcp(ticket_gate_env, "m2", "mcp__UnityMCP__manage_asset",
+                   {"action": "search", "path": "Assets"})
+    assert rc == 0 and out is None
+    assert ("skipped", "read-only-action") in _events(ticket_gate_env.tmp)
+    rc, out = _mcp(ticket_gate_env, "m2", "mcp__UnityMCP__manage_asset",
+                   {"action": "create", "path": "Assets/Materials/M.mat"})
+    assert "[ticket-gate:" in out["systemMessage"]
+
+
+def test_mcp_execute_code_without_path_is_gated(ticket_gate_env):
+    rc, out = _mcp(ticket_gate_env, "m3", "mcp__UnityMCP__execute_code", {"code": "Debug.Log(1);"})
+    assert "[ticket-gate:" in out["systemMessage"]
+
+
+def test_mcp_prefab_path_is_gated(ticket_gate_env):
+    rc, out = _mcp(ticket_gate_env, "m4", "mcp__UnityMCP__manage_prefabs",
+                   {"action": "modify_contents", "prefab_path": "Assets/Prefabs/P.prefab"})
+    assert "[ticket-gate:" in out["systemMessage"]
