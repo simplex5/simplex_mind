@@ -8,7 +8,7 @@ the subconscious index + autotune state (§5), and `backups/` snapshots (§6) �
 none committed.
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–3), `ticket_db.py` (1–2), `conversation_db.py` (1–2) — declare an ordered
+(migrations 1–3), `ticket_db.py` (1–2), `conversation_db.py` (1–3) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:

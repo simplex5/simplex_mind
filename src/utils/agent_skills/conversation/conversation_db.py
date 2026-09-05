@@ -160,9 +160,24 @@ def _migration_2_byte_offset(conn):
     conn.commit()
 
 
+def _migration_3_message_kind(conn):
+    """v3: messages.kind — 'text' (default, every pre-v3 row), 'tool_use', or
+    'tool_result' (SIMP-D2-073). Tool rows keep the transcript's own role
+    labels (assistant issues tool_use, user carries tool_result), so the role
+    CHECK is untouched and no table rebuild is needed; kind is what readers
+    filter on. ADD COLUMN is a single atomic statement."""
+    try:
+        conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'")
+    except sqlite3.OperationalError:
+        pass  # column already exists
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_messages_kind ON messages(kind)')
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_byte_offset),
+    (3, _migration_3_message_kind),
 ]
 
 
@@ -206,15 +221,16 @@ def insert_message(
     timestamp: str,
     parent_uuid: Optional[str] = None,
     git_branch: Optional[str] = None,
-    sequence_num: Optional[int] = None
+    sequence_num: Optional[int] = None,
+    kind: str = 'text'
 ) -> bool:
     """Insert a message, ignoring duplicates. Returns True if inserted."""
     try:
         cursor = conn.execute('''
             INSERT OR IGNORE INTO messages
-            (uuid, session_id, parent_uuid, role, content, timestamp, git_branch, sequence_num)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (uuid, session_id, parent_uuid, role, content, timestamp, git_branch, sequence_num))
+            (uuid, session_id, parent_uuid, role, content, timestamp, git_branch, sequence_num, kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (uuid, session_id, parent_uuid, role, content, timestamp, git_branch, sequence_num, kind))
         # rowcount is per-statement; conn.total_changes is cumulative and
         # would report True for every ignored duplicate after the first insert
         return cursor.rowcount > 0
@@ -302,56 +318,36 @@ def search_messages(
     query: str,
     session_id: Optional[str] = None,
     role: Optional[str] = None,
-    limit: int = 50
+    limit: int = 50,
+    kind: Optional[str] = None
 ) -> List[Dict]:
-    """Full-text search across messages using FTS5."""
+    """Full-text search across messages using FTS5. `kind` filters to
+    'text', 'tool_use' or 'tool_result' rows (SIMP-D2-073); None = all."""
     # Build FTS query — quote terms for safety; double up embedded quotes so a
     # literal '"' in the query can't produce invalid FTS5 syntax
     fts_query = ' '.join('"{}"'.format(w.replace('"', '""')) for w in query.split())
 
-    if session_id and role:
-        cursor = conn.execute('''
-            SELECT m.*, snippet(messages_fts, 0, '>>>', '<<<', '...', 40) as snippet
-            FROM messages m
-            JOIN messages_fts fts ON m.rowid = fts.rowid
-            WHERE messages_fts MATCH ?
-              AND m.session_id = ?
-              AND m.role = ?
-            ORDER BY rank
-            LIMIT ?
-        ''', (fts_query, session_id, role, limit))
-    elif session_id:
-        cursor = conn.execute('''
-            SELECT m.*, snippet(messages_fts, 0, '>>>', '<<<', '...', 40) as snippet
-            FROM messages m
-            JOIN messages_fts fts ON m.rowid = fts.rowid
-            WHERE messages_fts MATCH ?
-              AND m.session_id = ?
-            ORDER BY rank
-            LIMIT ?
-        ''', (fts_query, session_id, limit))
-    elif role:
-        cursor = conn.execute('''
-            SELECT m.*, snippet(messages_fts, 0, '>>>', '<<<', '...', 40) as snippet
-            FROM messages m
-            JOIN messages_fts fts ON m.rowid = fts.rowid
-            WHERE messages_fts MATCH ?
-              AND m.role = ?
-            ORDER BY rank
-            LIMIT ?
-        ''', (fts_query, role, limit))
-    else:
-        cursor = conn.execute('''
-            SELECT m.*, snippet(messages_fts, 0, '>>>', '<<<', '...', 40) as snippet
-            FROM messages m
-            JOIN messages_fts fts ON m.rowid = fts.rowid
-            WHERE messages_fts MATCH ?
-            ORDER BY rank
-            LIMIT ?
-        ''', (fts_query, limit))
-
-    return [row_to_dict(row) for row in cursor.fetchall()]
-
+    where = ['messages_fts MATCH ?']
+    params: list = [fts_query]
+    if session_id:
+        where.append('m.session_id = ?')
+        params.append(session_id)
+    if role:
+        where.append('m.role = ?')
+        params.append(role)
+    if kind:
+        where.append('m.kind = ?')
+        params.append(kind)
+    params.append(limit)
+    cursor = conn.execute(f'''
+        SELECT m.*, snippet(messages_fts, 0, '>>>', '<<<', '...', 40) as snippet
+        FROM messages m
+        JOIN messages_fts fts ON m.rowid = fts.rowid
+        WHERE {' AND '.join(where)}
+        ORDER BY rank
+        LIMIT ?
+    ''', params)
+    return [dict(row) for row in cursor.fetchall()]
 
 def get_ingest_state(conn, file_name: str) -> Optional[Dict]:
     """Get ingestion state for a file."""
@@ -391,6 +387,13 @@ def get_stats(conn) -> Dict[str, Any]:
 
     cursor = conn.execute('SELECT COUNT(*) as c FROM messages WHERE role = "assistant"')
     stats['assistant_messages'] = cursor.fetchone()['c']
+
+    # Tool rows (SIMP-D2-073) — pre-v3 DBs have no kind column until migrated
+    try:
+        cursor = conn.execute("SELECT kind, COUNT(*) as c FROM messages GROUP BY kind")
+        stats['messages_by_kind'] = {row['kind']: row['c'] for row in cursor.fetchall()}
+    except sqlite3.OperationalError:
+        stats['messages_by_kind'] = {}
 
     cursor = conn.execute('SELECT MIN(first_message_at) as earliest, MAX(last_message_at) as latest FROM sessions')
     row = cursor.fetchone()

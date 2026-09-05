@@ -425,8 +425,10 @@ Scans JSONL files from `~/.claude/projects/*/` for all registered projects.
 **Search past conversations:**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action search --query "..."
+    --action search --query "..."            # add --kind tool_use to find commands/paths, --kind tool_result for outputs
 ```
+Tool calls and results are stored as compact rows (SIMP-D2-073), so "what command ran" and
+"what did it return" are answerable from history, not only what was said.
 
 **List recent sessions:**
 ```bash

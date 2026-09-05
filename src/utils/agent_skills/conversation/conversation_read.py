@@ -5,7 +5,7 @@ Purpose: Query and display conversation history from conversation_history.db
 Usage:
     python3 conversation_read.py --action list-sessions [--limit N] [--search SLUG]
     python3 conversation_read.py --action get-session --session-id UUID
-    python3 conversation_read.py --action search --query "..." [--session-id UUID] [--role user|assistant]
+    python3 conversation_read.py --action search --query "..." [--session-id UUID] [--role user|assistant] [--kind text|tool_use|tool_result]
     python3 conversation_read.py --action stats
     python3 conversation_read.py --action recent [--hours N]
 
@@ -20,6 +20,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from conversation_db import get_connection, get_session, list_sessions, get_session_messages, search_messages, get_stats
+
+
+def _label(msg) -> str:
+    """Role label; tool rows (SIMP-D2-073) show as TOOL_USE / TOOL_RESULT."""
+    kind = msg['kind'] if 'kind' in msg.keys() else 'text'
+    return kind.upper() if kind and kind != 'text' else msg['role'].upper()
 
 
 def format_timestamp(iso_ts: str) -> str:
@@ -106,7 +112,7 @@ def action_get_session(args):
     print()
 
     for msg in messages:
-        role = msg['role'].upper()
+        role = _label(msg)
         ts = format_time_only(msg['timestamp'])
         content = msg['content']
 
@@ -131,7 +137,8 @@ def action_search(args):
         query=args.query,
         session_id=args.session_id,
         role=args.role,
-        limit=args.limit
+        limit=args.limit,
+        kind=args.kind,
     )
     conn.close()
 
@@ -142,7 +149,7 @@ def action_search(args):
     print(f"=== Search: \"{args.query}\" ({len(results)} results) ===\n")
 
     for msg in results:
-        role = msg['role'].upper()
+        role = _label(msg)
         ts = format_timestamp(msg['timestamp'])
         session = msg['session_id'][:12]
         snippet = msg.get('snippet', msg['content'][:200])
@@ -163,6 +170,9 @@ def action_stats(args):
     print(f"Messages (total):   {stats['total_messages']}")
     print(f"  User:             {stats['user_messages']}")
     print(f"  Assistant:        {stats['assistant_messages']}")
+    by_kind = stats.get('messages_by_kind') or {}
+    if by_kind:
+        print("  By kind:          " + ", ".join(f"{k}={v}" for k, v in sorted(by_kind.items())))
     print(f"Files ingested:     {stats['files_ingested']}")
     print(f"Earliest session:   {stats['earliest_session']}")
     print(f"Latest session:     {stats['latest_session']}")
@@ -233,6 +243,8 @@ def main():
     parser.add_argument('--session-id', help='Session UUID or slug')
     parser.add_argument('--query', help='Search query')
     parser.add_argument('--role', choices=['user', 'assistant'], help='Filter by role')
+    parser.add_argument('--kind', choices=['text', 'tool_use', 'tool_result'],
+                        help='Filter search to text rows or tool rows (SIMP-D2-073)')
     parser.add_argument('--limit', type=int, default=50, help='Max results')
     parser.add_argument('--search', help='Search sessions by slug')
     parser.add_argument('--hours', type=int, default=24, help='Hours for recent action')

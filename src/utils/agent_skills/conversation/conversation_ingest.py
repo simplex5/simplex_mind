@@ -1,6 +1,7 @@
 """
 Tool: Conversation History Ingester
-Purpose: Parse Claude Code JSONL transcripts and ingest verbatim user/assistant text into conversation_history.db
+Purpose: Parse Claude Code JSONL transcripts and ingest verbatim user/assistant text — plus
+         compact tool_use / tool_result rows (kind column, SIMP-D2-073) — into conversation_history.db
 
 Source directories are discovered dynamically from projects.yaml. On POSIX each registered
 project path is converted to Claude's slug format (~/.claude/projects/-home-simplex-projects-<name>/);
@@ -45,6 +46,15 @@ except ImportError:
 
 
 _IS_WINDOWS = os.name == 'nt'
+
+# Tool rows (SIMP-D2-073): tool calls and results were dropped entirely before
+# this — 1,275 assistant rows in 30 days mentioned 5 brain scripts while hundreds
+# ran. Stored compactly, capped, under the transcript's own role labels.
+TOOL_USE_CHARS = 1000
+TOOL_RESULT_CHARS = 500
+# tool_use input keys worth keeping, in display order (everything else dropped)
+TOOL_INPUT_KEYS = ('command', 'file_path', 'notebook_path', 'pattern', 'query', 'url',
+                   'prompt', 'description', 'skill', 'subagent_type', 'to')
 
 
 def _path_to_claude_slug(project_path: Path) -> Path:
@@ -196,6 +206,57 @@ def _discover_source_dirs(scan_all: bool = False, extra_dirs: list = None) -> li
     return dirs
 
 
+def _clip(text: str, limit: int) -> str:
+    text = text or ''
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+def _result_text(content) -> str:
+    """tool_result content is a string or a list of text blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(b.get('text', '') for b in content
+                         if isinstance(b, dict) and b.get('type') == 'text')
+    return ''
+
+
+def extract_tool_rows(content, tool_names: dict) -> list:
+    """Compact rows for tool_use / tool_result blocks (SIMP-D2-073).
+
+    Returns [(kind, block_id, text)]. `tool_names` maps tool_use id -> tool
+    name across the parse so a result can be labelled with its tool; results
+    whose call was parsed in an earlier incremental chunk render as 'unknown'.
+    """
+    rows = []
+    if not isinstance(content, list):
+        return rows
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get('type')
+        if btype == 'tool_use':
+            name = str(block.get('name') or 'unknown')
+            bid = str(block.get('id') or '')
+            tool_names[bid] = name
+            inp = block.get('input') or {}
+            parts = []
+            if isinstance(inp, dict):
+                for key in TOOL_INPUT_KEYS:
+                    val = inp.get(key)
+                    if val:
+                        parts.append(f"{key}: {_clip(str(val), TOOL_USE_CHARS)}")
+            body = ' | '.join(parts) if parts else _clip(json.dumps(inp, default=str), TOOL_USE_CHARS)
+            rows.append(('tool_use', bid, _clip(f"[tool_use: {name}] {body}", TOOL_USE_CHARS)))
+        elif btype == 'tool_result':
+            bid = str(block.get('tool_use_id') or '')
+            name = tool_names.get(bid, 'unknown')
+            label = f"[tool_result ERROR: {name}]" if block.get('is_error') else f"[tool_result: {name}]"
+            body = _result_text(block.get('content')).strip()
+            rows.append(('tool_result', bid, _clip(f"{label} {body}", TOOL_RESULT_CHARS)))
+    return rows
+
+
 def extract_text(content) -> str:
     """Extract verbatim text from message content (string or list of blocks)."""
     if isinstance(content, str):
@@ -237,6 +298,7 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
         'usage': []
     })
 
+    tool_names: dict = {}  # tool_use id -> name, for labelling results (SIMP-D2-073)
     with open(filepath, 'rb') as f:
         f.seek(start_offset)
         data = f.read()
@@ -312,20 +374,33 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
             content_raw = obj.get('planContent', '')
 
         text = extract_text(content_raw)
-        if not text or not text.strip():
+        tool_rows = extract_tool_rows(content_raw, tool_names)
+        if not (text and text.strip()) and not tool_rows:
             continue
 
         timestamp = obj.get('timestamp', '')
         parent_uuid = obj.get('parentUuid')
 
-        sessions[session_id]['messages'].append({
-            'uuid': uuid,
-            'parent_uuid': parent_uuid,
-            'role': msg_type,
-            'content': text,
-            'timestamp': timestamp,
-            'git_branch': git_branch,
-        })
+        if text and text.strip():
+            sessions[session_id]['messages'].append({
+                'uuid': uuid,
+                'parent_uuid': parent_uuid,
+                'role': msg_type,
+                'content': text,
+                'timestamp': timestamp,
+                'git_branch': git_branch,
+                'kind': 'text',
+            })
+        for kind, bid, row_text in tool_rows:
+            sessions[session_id]['messages'].append({
+                'uuid': f"{uuid}#{bid}" if bid else f"{uuid}#{kind}-{len(sessions[session_id]['messages'])}",
+                'parent_uuid': uuid,
+                'role': msg_type,
+                'content': row_text,
+                'timestamp': timestamp,
+                'git_branch': git_branch,
+                'kind': kind,
+            })
 
     return dict(sessions), lines_read, end_offset
 
@@ -401,7 +476,7 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
                 (session_id,)
             ).fetchone()
             seq_base = (row['m'] + 1) if row and row['m'] is not None else 0
-        msgs.sort(key=lambda m: m['timestamp'])
+        msgs.sort(key=lambda m: m['timestamp'])  # stable: block order kept on ties
         for i, msg in enumerate(msgs):
             msg['sequence_num'] = seq_base + i
 
@@ -432,6 +507,7 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
                 parent_uuid=msg['parent_uuid'],
                 git_branch=msg['git_branch'],
                 sequence_num=msg['sequence_num'],
+                kind=msg.get('kind', 'text'),
             ):
                 messages_new += 1
 

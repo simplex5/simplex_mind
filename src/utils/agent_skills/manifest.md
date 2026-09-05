@@ -72,6 +72,6 @@ push: a new tool needs a test.
 | Tool | File | Description |
 |------|------|-------------|
 | Conversation DB | `conversation/conversation_db.py` | SQLite CRUD + FTS5 for verbatim conversation transcripts |
-| Conversation Ingester | `conversation/conversation_ingest.py` | Parse Claude Code JSONL files into conversation_history.db; multi-source directory support; captures per-response token usage; cron-friendly |
-| Conversation Reader | `conversation/conversation_read.py` | CLI: list sessions, get transcript, full-text search, recent messages, stats incl. token totals + per-month breakdown |
+| Conversation Ingester | `conversation/conversation_ingest.py` | Parse Claude Code JSONL files into conversation_history.db; multi-source directory support; captures per-response token usage; since SIMP-D2-073 also stores compact `tool_use` (tool name + key inputs, ≤ 1,000 chars) and `tool_result` (≤ 500 chars, ERROR-flagged) rows under `messages.kind`, so history search finds commands, paths and outputs; cron-friendly |
+| Conversation Reader | `conversation/conversation_read.py` | CLI: list sessions, get transcript (tool rows labelled TOOL_USE / TOOL_RESULT), full-text search with `--kind text\|tool_use\|tool_result`, recent messages, stats incl. per-kind counts, token totals + per-month breakdown |
 | Conversation Purge | `conversation/conversation_purge.py` | Delete stored transcripts by project/age/session (`simplex history purge`); preserves token usage by default, requires --yes, see PRIVACY.md |

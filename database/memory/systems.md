@@ -102,7 +102,11 @@ guard can't be laundered around) and `split_from` (queryable split lineage; prot
 gained a fourth check that demands reframes of user-reported bugs be surfaced before
 implementation — split-variant coverage only, honestly labelled). Fail-open with
 `[closure-guard degraded]` marker; outcomes logged to hooks.db event `closure_guard`;
-doctor gained a closure-guard schema check. Extended 2026-09-05 (SIMP-D2-072): **memory recall hook** (`memory/memory_recall.py`,
+doctor gained a closure-guard schema check. Extended 2026-09-05 (SIMP-D2-073): **tool rows in conversation history** — ingest stores
+compact `tool_use` (name + key inputs) and `tool_result` (first 500 chars) rows under a new
+`messages.kind` column (migration v3, ADD COLUMN); `conversation_read --kind` filters them.
+Before this, tool calls were dropped and history could not answer "what command ran".
+Extended 2026-09-05 (SIMP-D2-072): **memory recall hook** (`memory/memory_recall.py`,
 UserPromptSubmit) — the read half of memory.db made automatic after telemetry showed 299
 entries written and 5 ever read: per prompt, BM25 + stored-embedding cosine against the
 active project's + global entries (importance ≥ 6), ≤ 2 injected once per session each with a
