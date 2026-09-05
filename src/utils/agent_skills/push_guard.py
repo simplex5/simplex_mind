@@ -78,6 +78,15 @@ _NOARG_FLAGS = {
 # push flags that CONSUME the next token as their value
 _ARG_FLAGS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 
+# Shell redirections are not refspecs (SIMP-D2-076: `git push origin develop
+# 2>&1 | tail` was denied with ref-not-allowed '2>&1'). Bare operators
+# (`>`, `2>`, `>>`, `<`, `&>`, PowerShell `*>`) consume the NEXT token as
+# their file; operators that already carry a target (`2>&1`, `>out.txt`,
+# `<in.txt`) consume nothing more. split_segments already stops at `|`, so
+# `>|` never reaches here in practice.
+_REDIRECT_BARE_RE = re.compile(r"^([0-9*]*>>?|[0-9]*<|&>>?)$")
+_REDIRECT_SELF_RE = re.compile(r"^([0-9*]*>>?&[0-9]+|[0-9*]*>>?[^&>\s]\S*|[0-9]*<\S+|&>>?\S+)$")
+
 DENY_POLICY = (
     "Only master/develop are ever pushed for the simplex_mind repo. If this push is "
     "intended, run it yourself in a terminal (`! git push ...`) — the hook only "
@@ -206,6 +215,12 @@ def parse_push(segment: str):
         tok = tokens[i]
         if tok in ("}", ")"):
             break
+        if _REDIRECT_BARE_RE.match(tok):
+            i += 2  # operator + its file operand
+            continue
+        if _REDIRECT_SELF_RE.match(tok):
+            i += 1
+            continue
         if tok in _ARG_FLAGS:
             i += 2
             continue
