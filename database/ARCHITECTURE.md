@@ -179,7 +179,7 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 
 ### Writers / Readers
 
-- Writers: `protocol_gate.py`, `subconscious_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `tickets/ticket_db.py` (closure-guard outcomes)
+- Writers: `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `tickets/ticket_db.py` (closure-guard outcomes)
 - Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), same hooks for their own state
 
 ---

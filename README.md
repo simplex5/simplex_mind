@@ -62,7 +62,7 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 - **Project registry** — `projects.yaml` maps project names to paths; the agent loads the active project's ref file
 - **`simplex` CLI** — one installed command fronting the daily-driver tools (`pip install -e .`): `simplex doctor`, `simplex ticket list`, `simplex memory search`, `simplex project use <name>`, …
 - **Doctor** — a full battery of read-only health checks with per-check remediation (`simplex doctor`, exit 1 when degraded); classifies fresh-clone vs lost-config onboarding states
-- **Protocol hooks** — beyond subconscious recall: a SessionStart digest, a UserPromptSubmit protocol gate (memory-cadence demands), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit starts with no ticket created or touched this session, and a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` (`[push-guard: ...]` marker)
+- **Protocol hooks** — beyond subconscious recall: a SessionStart digest, a UserPromptSubmit protocol gate (memory-cadence demands), a UserPromptSubmit memory-recall hook that injects the one or two memory.db entries matching the prompt (`[memory-recall: #id]` marker), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit starts with no ticket created or touched this session, and a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` (`[push-guard: ...]` marker)
 - **Backup & retention** — `simplex backup` (consistent SQLite snapshots) and `simplex history purge` (transcript deletion by project/age; see [PRIVACY.md](PRIVACY.md))
 
 ## Installation
@@ -187,6 +187,7 @@ src/utils/agent_skills/
 │   ├── memory_sync.py       # Regenerate MEMORY.md from DB
 │   ├── session_digest.py    # Session-start context digest (UNAVAILABLE on failure)
 │   ├── protocol_gate.py     # UserPromptSubmit hook: cadence/autotune/routing demands
+│   ├── memory_recall.py     # UserPromptSubmit hook: inject matching memory.db entries
 │   ├── hook_state.py        # hooks.db: durable hook session state + event log
 │   ├── hybrid_search.py     # BM25 + vector search
 │   ├── semantic_search.py   # Vector similarity search
@@ -259,7 +260,7 @@ python3 src/utils/agent_skills/subconscious/subconscious_index.py          # reb
 python3 src/utils/agent_skills/subconscious/subconscious_index.py --list   # inspect
 python3 src/utils/agent_skills/subconscious/subconscious_mine.py           # mine history for new triggers
 ```
-The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.claude/settings.json` — no manual invocation, as do the other registered hooks: the SessionStart digest, the protocol gate, the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`, warns once per session when a file edit starts with no ticket created or touched this session), the PreToolUse push guard (`push_guard.py`, denies pushes of brain branches other than `master`/`develop`), and the Stop-hook transcript ingest. See the Subconscious section of `CLAUDE.md` / `AGENT_PROTOCOL.md` for how pieces and triggers work.
+The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.claude/settings.json` — no manual invocation, as do the other registered hooks: the SessionStart digest, the protocol gate, the memory-recall hook (`memory/memory_recall.py`), the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`, warns once per session when a file edit starts with no ticket created or touched this session), the PreToolUse push guard (`push_guard.py`, denies pushes of brain branches other than `master`/`develop`), and the Stop-hook transcript ingest. See the Subconscious section of `CLAUDE.md` / `AGENT_PROTOCOL.md` for how pieces and triggers work.
 
 ### Conversation History
 ```bash

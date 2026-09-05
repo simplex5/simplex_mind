@@ -102,7 +102,12 @@ guard can't be laundered around) and `split_from` (queryable split lineage; prot
 gained a fourth check that demands reframes of user-reported bugs be surfaced before
 implementation — split-variant coverage only, honestly labelled). Fail-open with
 `[closure-guard degraded]` marker; outcomes logged to hooks.db event `closure_guard`;
-doctor gained a closure-guard schema check. Hardened 2026-09-05 (SIMP-D2-070): the v2
+doctor gained a closure-guard schema check. Extended 2026-09-05 (SIMP-D2-072): **memory recall hook** (`memory/memory_recall.py`,
+UserPromptSubmit) — the read half of memory.db made automatic after telemetry showed 299
+entries written and 5 ever read: per prompt, BM25 + stored-embedding cosine against the
+active project's + global entries (importance ≥ 6), ≤ 2 injected once per session each with a
+`[memory-recall: #id]` marker, access bookkeeping written back so pruning finally has data.
+Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review
 of the SIMP-D2-063 push, before any project DB had hit the window). Born from the 2026-08-11 ANML-D2-557

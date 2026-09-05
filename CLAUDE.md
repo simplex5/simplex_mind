@@ -200,6 +200,12 @@ is a real signal, not noise: run `doctor.py`.
 python3 src/utils/agent_skills/memory/memory_read.py --format markdown
 ```
 
+**Automatic recall (SIMP-D2-072):** the `memory_recall.py` UserPromptSubmit hook injects up
+to two memory.db entries that match each prompt (active project + global, importance ≥ 6,
+once per session each) with a `[memory-recall: #id]` marker. Treat injected entries as
+recorded background, verify anything time-sensitive, and still search explicitly when a
+prompt depends on past decisions the hook did not surface.
+
 **Write a memory entry:**
 ```bash
 python3 src/utils/agent_skills/memory/memory_write.py \
@@ -587,7 +593,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
 ├── .github/workflows/ci.yml           ← CI: pytest + ruff, ubuntu + windows
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, recall, gate, ticket-gate, push-guard, ingest)
+│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, ingest)
 │   └── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe)
 ├── tests/                             ← pytest suite (hermetic; "a new tool needs a test")
 ├── database/
@@ -604,7 +610,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
 └── src/utils/agent_skills/
-    ├── memory/                        ← memory tools (incl. session_digest + protocol_gate hooks, hook_state.py → hooks.db)
+    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db)
     ├── tickets/                       ← ticket tools (incl. pretooluse_gate.py ticket-gate hook; closure guard lives in ticket_db.py)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, autotune

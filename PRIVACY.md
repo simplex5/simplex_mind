@@ -10,12 +10,12 @@ or sent anywhere by default**. This file is the honest inventory.
 |------|-------|-----|
 | **Verbatim conversation transcripts** (your prompts + assistant responses) | `database/conversation_history.db` (`sessions`, `messages` + full-text index) | Ingested from Claude Code's own JSONL transcripts under `~/.claude/projects/` — by a Stop hook after every response and a 5-minute cron/Task Scheduler job |
 | **Per-response token usage** (input/output/cache counts, model, timestamps) | `database/conversation_history.db` (`message_usage`) | Same ingestion; kept deliberately long-term so cost accounting survives Claude Code's ~30-day transcript cleanup |
-| **Memories** (facts, decisions, preferences you or the agent record) | `database/memory/memory.db`, `database/memory/MEMORY.md`, daily logs | Written explicitly via `memory_write.py` / `simplex memory write` |
+| **Memories** (facts, decisions, preferences you or the agent record) | `database/memory/memory.db`, `database/memory/MEMORY.md`, daily logs | Written explicitly via `memory_write.py` / `simplex memory write`. The memory-recall hook records which entries it injected (`last_accessed`, `access_count`, `memory_access_log`) — local access bookkeeping, nothing leaves the machine |
 | **Memory embeddings** (vector representations of memory content) | `database/memory/memory.db` | Computed **locally** via fastembed by default. If an OpenAI API key is configured, `embed_memory.py` falls back to OpenAI — memory content is then sent to OpenAI. No key, no egress. |
 | **Tickets** (work items, notes — on user-reported bugs this includes the verbatim user confirmation passed via `--user-confirmed`, kept as a closure audit line) | `database/tickets.db` per project | Written via ticket tools |
 | **Project metadata** (name, description, tech stack, ticket prefix, onboarding state) | `database/config.json` (local, never committed) | Written during onboarding via `init.py` flags |
 | **Subconscious keyword mining** | `database/memory/subconscious_*.json` | Reads your local transcripts to propose trigger keywords; runs locally |
-| **Hook activity log** (per-prompt hook check outcomes: hook name, outcome, short reason, duration; per-session hook state) | `database/hooks.db` (`hook_events`, `hook_session_state`) | Written by the registered hooks (protocol gate, subconscious recall, ticket-gate, push guard) and by the ticket closure guard; auto-pruned after 90 days; not included in `simplex backup`; delete the file to remove it |
+| **Hook activity log** (per-prompt hook check outcomes: hook name, outcome, short reason, duration; per-session hook state) | `database/hooks.db` (`hook_events`, `hook_session_state`) | Written by the registered hooks (protocol gate, subconscious recall, memory recall, ticket-gate, push guard) and by the ticket closure guard; auto-pruned after 90 days; not included in `simplex backup`; delete the file to remove it |
 
 ## Where it does NOT go
 
