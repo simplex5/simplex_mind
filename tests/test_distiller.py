@@ -1,0 +1,156 @@
+"""Memory distiller (SIMP-D2-046): selection gates, transcript capping, the
+model call mocked, summary written to the session row, candidates queued only
+(never written), approve/reject validated together, provenance + scope on
+approved entries. Nothing here touches the real DBs or calls claude."""
+import json
+import sqlite3
+
+import pytest
+
+from conversation import conversation_db as pkg_conv_db
+from memory import distiller
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, fake_projects, mem_db):
+    """Temp conversation DB with two sessions (one quiet + big, one fresh),
+    temp distiller state, memory_db on temp, hybrid_search stubbed out."""
+    import conversation_db as bare_db  # the instance distiller binds
+    monkeypatch.setattr(pkg_conv_db, "DB_PATH", tmp_path / "conv.db")
+    monkeypatch.setattr(bare_db, "DB_PATH", tmp_path / "conv.db")
+    monkeypatch.setattr(distiller, "STATE_PATH", tmp_path / "distiller_state.json")
+    monkeypatch.setattr(distiller, "JOURNAL_PATH", tmp_path / "logs" / "distiller.log")
+    monkeypatch.setattr(distiller, "dup_hint", lambda content: "#7" if "duplicate" in content else None)
+
+    conn = bare_db.get_connection()
+    bare_db.upsert_session(conn, "QUIET", slug="quiet", git_branch="alpha-branch",
+                           first_message_at="2026-09-01T10:00:00Z", last_message_at="2026-09-01T11:00:00Z",
+                           message_count=12)
+    for i in range(12):
+        role = "user" if i % 2 == 0 else "assistant"
+        bare_db.insert_message(conn, uuid=f"q{i}", session_id="QUIET", role=role,
+                               content=f"message {i} " + ("z" * 100), timestamp=f"2026-09-01T10:{i:02d}:00Z",
+                               sequence_num=i)
+    bare_db.upsert_session(conn, "FRESH", slug="fresh", git_branch="develop",
+                           first_message_at="2099-01-01T00:00:00Z", last_message_at="2099-01-01T00:00:01Z",
+                           message_count=12)
+    bare_db.upsert_session(conn, "SMALL", slug="small", git_branch="develop",
+                           first_message_at="2026-09-01T10:00:00Z", last_message_at="2026-09-01T10:00:01Z",
+                           message_count=2)
+    conn.commit()
+    conn.close()
+    return tmp_path
+
+
+def _reply(summary="Did things.", candidates=None):
+    return {"summary": summary, "candidates": candidates if candidates is not None else [
+        {"content": "User prefers big modal windows", "type": "preference", "importance": 9, "tags": ["ui"]},
+        {"content": "duplicate of something known", "type": "fact", "importance": 6},
+        {"content": "", "type": "fact"},                       # dropped: empty
+        {"content": "bogus type falls back", "type": "wat", "importance": 99},
+    ]}
+
+
+def test_select_sessions_applies_quiet_size_and_distilled_gates(world):
+    import conversation_db as bare_db
+    conn = bare_db.get_connection()
+    ids = [s["session_id"] for s in distiller.select_sessions(conn, limit=10)]
+    assert ids == ["QUIET"]  # FRESH is not quiet, SMALL is too small
+    conn.execute("INSERT INTO distilled_sessions (session_id, distilled_at) VALUES ('QUIET', 'x')")
+    conn.commit()
+    assert distiller.select_sessions(conn, limit=10) == []
+    assert [s["session_id"] for s in distiller.select_sessions(conn, session_id="SMALL")] == ["SMALL"]
+    conn.close()
+
+
+def test_transcript_caps_head_and_tail(world, monkeypatch):
+    import conversation_db as bare_db
+    monkeypatch.setattr(distiller, "TRANSCRIPT_HEAD", 300)
+    monkeypatch.setattr(distiller, "TRANSCRIPT_TAIL", 200)
+    conn = bare_db.get_connection()
+    text = distiller.build_transcript(conn, "QUIET")
+    conn.close()
+    assert text.startswith("[USER] message 0") and "[ASSISTANT] message 11" in text
+    assert "chars of the middle omitted" in text and len(text) < 700
+
+
+def test_distill_writes_summary_and_queues_candidates_only(world, monkeypatch, mem_db):
+    calls = []
+    monkeypatch.setattr(distiller, "call_claude", lambda prompt, model=None, timeout=None: calls.append(prompt) or _reply())
+    assert distiller.distill(limit=5) == 0
+    assert len(calls) == 1 and "=== TRANSCRIPT START ===" in calls[0] and "alpha-branch" in calls[0]
+    import conversation_db as bare_db
+    conn = bare_db.get_connection()
+    s = bare_db.get_session(conn, "QUIET")
+    assert s["summary"] == "Did things." and s["summary_source"] == "distiller"
+    assert conn.execute("SELECT candidates_n FROM distilled_sessions WHERE session_id='QUIET'").fetchone()[0] == 3
+    conn.close()
+    state = distiller.load_state()
+    assert [c["content"][:12] for c in state["pending"]] == ["User prefers", "duplicate of", "bogus type f"]
+    assert state["pending"][0]["scope"] == "alpha" and state["pending"][0]["importance"] == 9
+    assert state["pending"][1]["dup_hint"] == "#7"
+    assert state["pending"][2]["type"] == "fact" and state["pending"][2]["importance"] == 10
+    # nothing reached memory.db
+    if mem_db.DB_PATH.exists():  # schema is created lazily by the first add_entry
+        con = sqlite3.connect(mem_db.DB_PATH)
+        try:
+            assert con.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0] == 0
+        except sqlite3.OperationalError:
+            pass  # no table at all: nothing was written
+        con.close()
+
+
+def test_bad_model_reply_leaves_everything_untouched(world, monkeypatch):
+    def boom(prompt, model=None, timeout=None):
+        raise ValueError("model reply carries no JSON object")
+    monkeypatch.setattr(distiller, "call_claude", boom)
+    assert distiller.distill(limit=5) == 0
+    import conversation_db as bare_db
+    conn = bare_db.get_connection()
+    assert conn.execute("SELECT COUNT(*) FROM distilled_sessions").fetchone()[0] == 0
+    assert bare_db.get_session(conn, "QUIET")["summary"] is None
+    conn.close()
+    assert distiller.load_state()["pending"] == []
+
+
+def test_dry_run_calls_nothing(world, monkeypatch, capsys):
+    monkeypatch.setattr(distiller, "call_claude", lambda *a, **k: pytest.fail("must not be called"))
+    assert distiller.distill(limit=5, dry_run=True) == 0
+    assert "DRY RUN" in capsys.readouterr().out
+    assert not distiller.STATE_PATH.exists()
+
+
+def test_approve_and_reject_validated_together_then_applied(world, monkeypatch, mem_db):
+    monkeypatch.setattr(distiller, "call_claude", lambda *a, **k: _reply())
+    distiller.distill(limit=5)
+    ids = [c["id"] for c in distiller.load_state()["pending"]]
+    # overlap refuses without mutation
+    assert distiller.resolve([ids[0]], [ids[0], ids[1]]) == 1
+    assert len(distiller.load_state()["pending"]) == 3
+    # unknown id refuses
+    assert distiller.resolve([ids[0]], ["nope"]) == 1
+    assert len(distiller.load_state()["pending"]) == 3
+    # valid mixed call
+    assert distiller.resolve([ids[0]], [ids[1]]) == 0
+    state = distiller.load_state()
+    assert [c["id"] for c in state["pending"]] == [ids[2]]
+    assert state["applied"][0]["id"] == ids[0] and state["applied"][0]["memory_id"]
+    assert state["rejected"][0]["id"] == ids[1]
+    con = sqlite3.connect(mem_db.DB_PATH)
+    row = con.execute("SELECT content, type, importance, scope, provenance, tags FROM memory_entries").fetchone()
+    con.close()
+    assert row[0] == "User prefers big modal windows" and row[1] == "preference" and row[2] == 9
+    assert row[3] == "alpha" and row[4] == "distiller"
+    tags = json.loads(row[5])
+    assert "project:alpha" in tags and "distiller" in tags and "session:QUIET" in tags
+
+
+def test_extract_json_tolerates_fences_and_prose():
+    assert distiller._extract_json('Sure!\n```json\n{"summary": "s", "candidates": []}\n```')["summary"] == "s"
+    with pytest.raises(ValueError):
+        distiller._extract_json("no object here")
+
+
+def test_cli_row_exists():
+    from simplex_cli import cli
+    assert cli.COMMANDS[("distill",)] == ("memory.distiller", [])

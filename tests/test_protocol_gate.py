@@ -24,6 +24,7 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     con.close()
     monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
     monkeypatch.setattr(protocol_gate, "AUTOTUNE_STATE", tmp_path / "autotune_state.json")
+    monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "distiller_state.json")
     # keep the substitution check off this machine's real harness auto-memory dir
     monkeypatch.setattr(protocol_gate, "_REPO_ROOT", tmp_path)
 
@@ -212,4 +213,16 @@ def test_ref_present_before_session_is_quiet(gate_env, fake_projects):
     rc, out = gate_env.run("rd2")
     assert out is None
     rc, out = gate_env.run("rd2")
+    assert out is None
+
+
+# ── SIMP-D2-046 distiller queue ──────────────────────────────────────────────
+
+def test_pending_distiller_candidates_surface_once(gate_env):
+    import json as _json
+    protocol_gate.DISTILLER_STATE.write_text(_json.dumps({"pending": [{"id": "a"}, {"id": "b"}]}), encoding="utf-8")
+    rc, out = gate_env.run("d1")
+    assert "distiller" in out["systemMessage"]
+    assert "PENDING MEMORY CANDIDATES: 2" in out["hookSpecificOutput"]["additionalContext"]
+    rc, out = gate_env.run("d1")
     assert out is None

@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Six read-only checks per prompt:
+Seven read-only checks per prompt:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -34,6 +34,9 @@ Six read-only checks per prompt:
    definitions loaded at launch) belong to the old one. Fires EVERY prompt
    while drifted, with a `[branch-drift: …]` marker — branch switches are
    session boundaries.
+7. Pending distiller candidates — the memory distiller queued candidates
+   that await the user's approve/reject (SIMP-D2-046); same shape as the
+   autotune check, once per session.
 
 Registered in .claude/settings.json under hooks.UserPromptSubmit, after
 subconscious_recall.py.
@@ -81,6 +84,7 @@ except ImportError:
 
 MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
 AUTOTUNE_STATE = _REPO_ROOT / "database" / "memory" / "subconscious_autotune_state.json"
+DISTILLER_STATE = _REPO_ROOT / "database" / "memory" / "distiller_state.json"
 
 CADENCE_THRESHOLD = 5        # resolved tickets since last memory write that trigger the nag
 CADENCE_NAG_EVERY = 10       # min prompts between repeated cadence nags
@@ -160,6 +164,23 @@ def check_autotune(state: dict) -> str:
         f"- PENDING CANDIDATES: {len(pending)} subconscious keyword candidates await "
         f"review. Propose them to the user this session "
         f"(subconscious_autotune.py --review, then --approve/--reject)."
+    )
+
+
+def check_distiller(state: dict) -> str:
+    """Pending memory candidates from the distiller -> surface them, once per session."""
+    if "distiller" in state["once"]:
+        return ""
+    if not DISTILLER_STATE.exists():
+        return ""  # distiller never ran on this machine
+    pending = json.loads(DISTILLER_STATE.read_text(encoding="utf-8")).get("pending", [])
+    if not pending:
+        return ""
+    state["once"].append("distiller")
+    return (
+        f"- PENDING MEMORY CANDIDATES: {len(pending)} distilled memory candidates await "
+        f"the user's review. Propose them this session (simplex distill --review, then "
+        f"--approve/--reject <id>) — nothing is written to memory.db until approved."
     )
 
 
@@ -313,6 +334,7 @@ def main() -> int:
     for name, check in (
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
         ("autotune", lambda: check_autotune(state)),
+        ("distiller", lambda: check_distiller(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active)),

@@ -40,6 +40,7 @@ COMMANDS = {
     ("history", "purge"): ("conversation.conversation_purge", []),
     ("backup",): ("backup_db", []),
     ("checklist", "audit"): ("checklist_audit", []),
+    ("distill",): ("memory.distiller", []),
 }
 
 

@@ -50,6 +50,7 @@ MEMORY_DIR = PROJECT_ROOT / "database" / "memory"
 DIGEST_DECISIONS = 5      # newest decisions shown (SIMP-D2-071)
 DECISION_CHARS = 800      # per-decision cap; avg entry is ~800 chars, 150 made the section decorative
 SYSTEMS_FILE = MEMORY_DIR / "systems.md"
+DISTILLER_STATE = MEMORY_DIR / "distiller_state.json"
 
 # Import memory_db
 try:
@@ -258,6 +259,22 @@ def _get_subconscious_status() -> List[str]:
         log.warning("digest: autotune state unreadable (%s)", e)
     lines.extend(_check_subconscious_index_staleness())
     return lines
+
+
+def _get_distiller_status() -> List[str]:
+    """Pending distiller candidates (SIMP-D2-046) — only when there is
+    something to review; a missing state file means the distiller never ran."""
+    try:
+        if not DISTILLER_STATE.exists():
+            return []
+        pending = json.loads(DISTILLER_STATE.read_text(encoding='utf-8')).get('pending', [])
+        if pending:
+            return [f"PENDING MEMORY CANDIDATES: {len(pending)} — review with 'simplex distill --review', "
+                    f"then --approve/--reject <id> (distiller.py)"]
+    except Exception as e:
+        log.warning("digest: distiller state unreadable (%s)", e)
+        return [f"PENDING MEMORY CANDIDATES: UNAVAILABLE — {type(e).__name__}: {e} (distiller_state.json)"]
+    return []
 
 
 def _check_subconscious_index_staleness() -> List[str]:
@@ -471,6 +488,13 @@ def generate_digest() -> str:
         parts.append("## Subconscious")
         for line in sub:
             parts.append(line)
+        parts.append("")
+
+    # 6. Distiller queue — only when candidates await review
+    pending_mem = _get_distiller_status()
+    if pending_mem:
+        parts.append("## Memory Candidates")
+        parts.extend(pending_mem)
         parts.append("")
 
     env_issues = _check_onboarding_state() + _check_venv_drift()

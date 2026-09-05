@@ -175,3 +175,17 @@ def test_main_hook_mode_emits_envelope_plain_mode_does_not(monkeypatch, fake_pro
     session_digest.main([])
     plain = capsys.readouterr().out
     assert plain.startswith("# Session Digest") and "<project-ref-file" in plain
+
+
+# ── SIMP-D2-046: distiller queue in the digest ────────────────────────────────
+
+def test_pending_memory_candidates_section(isolated_digest, monkeypatch):
+    import json as _json
+    state = isolated_digest / "database" / "memory" / "distiller_state.json"
+    monkeypatch.setattr(session_digest, "DISTILLER_STATE", state)
+    assert "Memory Candidates" not in session_digest.generate_digest()  # never ran: silent
+    state.write_text(_json.dumps({"pending": [{"id": "x"}]}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "## Memory Candidates" in out and "PENDING MEMORY CANDIDATES: 1" in out
+    state.write_text("{not json", encoding="utf-8")
+    assert "PENDING MEMORY CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
