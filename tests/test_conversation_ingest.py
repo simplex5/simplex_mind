@@ -107,7 +107,11 @@ def test_migration_3_adds_kind_to_existing_v2_db(tmp_path, monkeypatch):
 # ── SIMP-D2-041 ingest identity / SIMP-D2-043 session header ─────────────────
 
 def _db(tmp_path, monkeypatch):
+    # conversation_ingest binds the bare `conversation_db` module; patch both
+    # instances so helpers that open their own connection never touch the real DB
+    import conversation_db as bare_db
     monkeypatch.setattr(conversation_db, "DB_PATH", tmp_path / "conv.db")
+    monkeypatch.setattr(bare_db, "DB_PATH", tmp_path / "conv.db")
     return conversation_db.get_connection()
 
 
@@ -198,3 +202,19 @@ def test_ingest_builds_header_and_keywords(transcript, tmp_path, monkeypatch):
     assert "edited: README.md" in s["header"]
     assert "branches" in json.loads(s["keywords"])
     conn.close()
+
+
+def test_rebuild_headers_fills_missing_only(transcript, tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    conversation_ingest.ingest_file(conn, str(transcript))
+    conn.execute("UPDATE sessions SET header = NULL, keywords = NULL")
+    conversation_db.upsert_session(conn, "S9", slug="s9", message_count=0)
+    conn.execute("UPDATE sessions SET header = 'keep me' WHERE session_id = 'S9'")
+    conn.commit()
+    conn.close()
+    assert conversation_ingest.rebuild_headers(only_missing=True) == 1
+    conn = conversation_db.get_connection()
+    assert conversation_db.get_session(conn, "S1")["header"].startswith("please list the branches")
+    assert conversation_db.get_session(conn, "S9")["header"] == "keep me"
+    conn.close()
+    assert conversation_ingest.rebuild_headers(only_missing=False) == 2

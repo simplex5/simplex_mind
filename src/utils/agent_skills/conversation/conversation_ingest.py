@@ -632,8 +632,29 @@ def show_stats():
     print(f"DB size:            {stats.get('db_size_mb', '?')} MB")
 
 
+def rebuild_headers(only_missing: bool = True) -> int:
+    """(Re)build sessions.header/keywords over stored sessions (SIMP-D2-043):
+    the deterministic header is normally built at ingest, so sessions ingested
+    before migration 4 have none until this runs once per machine."""
+    conn = get_connection()
+    try:
+        sql = "SELECT session_id FROM sessions"
+        if only_missing:
+            sql += " WHERE header IS NULL"
+        ids = [r[0] for r in conn.execute(sql).fetchall()]
+        for sid in ids:
+            build_session_header(conn, sid)
+        conn.commit()
+        return len(ids)
+    finally:
+        conn.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description='Ingest Claude Code JSONL transcripts into conversation_history.db')
+    parser.add_argument('--rebuild-headers', action='store_true',
+                        help='Build sessions.header/keywords for sessions that lack them (one-off after '
+                             'migration 4, SIMP-D2-043); --force with it rebuilds every session')
     parser.add_argument('--force', action='store_true', help='Re-ingest all files regardless of state')
     parser.add_argument('--dry-run', action='store_true', help='Preview what would be ingested without writing')
     parser.add_argument('--stats', action='store_true', help='Show ingestion statistics')
@@ -673,6 +694,11 @@ def main():
 
     if args.stats:
         show_stats()
+        return
+
+    if args.rebuild_headers:
+        n = rebuild_headers(only_missing=not args.force)
+        print(f"Rebuilt header/keywords for {n} session(s)")
         return
 
     if not args.quiet:
