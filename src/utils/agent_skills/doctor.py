@@ -242,11 +242,12 @@ def check_hooks(root: Path) -> dict:
         return _result("hooks", FAIL, f"settings.json unparseable ({e})", "restore it from git")
     required = ["session_digest.py", "subconscious_recall.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py",
-                "memory_recall.py"]
+                "memory_recall.py", "evidence_capture.py", "verification_stop.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
-    return _result("hooks", OK, "digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard registered")
+    return _result("hooks", OK, "digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard, "
+                                "evidence-capture, verify-gate registered")
 
 
 def check_db_integrity(root: Path) -> dict:

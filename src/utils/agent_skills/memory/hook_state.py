@@ -6,11 +6,14 @@ Purpose: Durable per-session state + append-only event log for the hook layer
          those leaked forever (never cleaned), died on temp wipes, and left no
          queryable trail of what the enforcement layer actually did.
 
-Two tables:
+Three tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
         throttle state the hooks already kept, now durable and inspectable.
     hook_events — append-only observability: one row per check outcome plus one
-        'invocation' row per hook run (with duration_ms). This is the
+        'invocation' row per hook run (with duration_ms).
+    evidence — verification evidence per session (SIMP-D2-042): edits with
+        their file suffix, and test/lint/build runs with pass/fail, written by
+        evidence_capture.py (PostToolUse) and read by verification_stop.py. This is the
         measurement substrate the reports batch called for: gate fire rates
         decide warn->deny, invocation latency decides the warm-daemon question,
         piece injection counts decide whether subconscious pieces earn their
@@ -57,6 +60,16 @@ CREATE TABLE IF NOT EXISTS hook_events (
 );
 CREATE INDEX IF NOT EXISTS idx_hook_events_created ON hook_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_hook_events_hook ON hook_events(hook, outcome);
+CREATE TABLE IF NOT EXISTS evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    kind TEXT NOT NULL,
+    tool TEXT,
+    passed INTEGER,
+    scope TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id, created_at);
 """
 
 
@@ -96,6 +109,27 @@ def set_state(hook: str, session_id: str, state) -> bool:
             conn.execute(
                 "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) VALUES (?, ?, ?)",
                 (session_id, hook, json.dumps(state)))
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def log_evidence(session_id: str, kind: str, tool: str = None, passed=None,
+                 scope: str = None) -> bool:
+    """Append one verification-evidence row (SIMP-D2-042): kind is 'edit' or
+    'test' | 'lint' | 'build'; passed is 1/0/None. Pruned with the same
+    retention as hook_events. Fail-open: returns False, never raises."""
+    try:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT INTO evidence (session_id, kind, tool, passed, scope) VALUES (?, ?, ?, ?, ?)",
+                (session_id, kind, tool, passed, scope))
+            conn.execute("DELETE FROM evidence WHERE created_at < datetime('now', ?)",
+                         (f"-{RETENTION_DAYS} days",))
             conn.commit()
         finally:
             conn.close()
