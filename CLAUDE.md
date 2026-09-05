@@ -378,8 +378,10 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 **Hard rule: Create a ticket before starting any work that edits files.**
 No exceptions. `question:` prefix is the only exemption.
 Machine-enforced by `tickets/pretooluse_gate.py` (PreToolUse hook): when an
-Edit/Write/NotebookEdit call starts with no open ticket in the routed DB, it injects a
-warn-once `<ticket-gate>` demand with a `[ticket-gate: no open ticket]` marker
+Edit/Write/NotebookEdit call starts and no open/in_progress ticket in the routed DB has been
+created or touched since the session started (SIMP-D2-071 — backlog tickets do not count), it
+injects a warn-once `<ticket-gate>` demand with a `[ticket-gate: no ticket created or touched
+this session]` marker
 (`[ticket-gate degraded: ...]` = the gate itself broke — run doctor.py). Outcomes are
 logged to `database/hooks.db`.
 

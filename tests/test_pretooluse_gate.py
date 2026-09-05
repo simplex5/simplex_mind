@@ -6,6 +6,7 @@ import io
 import json
 import sqlite3
 import sys
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +26,7 @@ def ticket_gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
 
     tickets_db = fake_projects["proj_dir"] / "database" / "tickets.db"
     con = sqlite3.connect(tickets_db)
-    con.execute("CREATE TABLE tickets (status TEXT)")
+    con.execute("CREATE TABLE tickets (status TEXT, created_at TEXT, updated_at TEXT)")
     con.commit()
     con.close()
     on_branch("alpha-branch")
@@ -51,6 +52,14 @@ def ticket_gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
                            project_file=project_file)
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _ago(**kw) -> str:
+    return (datetime.now(timezone.utc) - timedelta(**kw)).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _events(tmp):
     con = sqlite3.connect(tmp / "hooks.db")
     con.row_factory = sqlite3.Row
@@ -62,7 +71,7 @@ def _events(tmp):
 def test_no_ticket_warns_once_then_stays_quiet(ticket_gate_env):
     rc, out = ticket_gate_env.run("w1")
     assert rc == 0
-    assert "[ticket-gate: no open ticket" in out["systemMessage"]
+    assert "[ticket-gate: no ticket created or touched this session" in out["systemMessage"]
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "<ticket-gate>" in ctx and "ticket_create" in ctx
     assert "permissionDecision" not in json.dumps(out)  # never touches permissions
@@ -70,27 +79,61 @@ def test_no_ticket_warns_once_then_stays_quiet(ticket_gate_env):
     rc, out = ticket_gate_env.run("w1")  # same session: once only
     assert rc == 0 and out is None
     outcomes = _events(ticket_gate_env.tmp)
-    assert ("fired", "no-open-ticket") in outcomes
+    assert ("fired", "no-session-ticket") in outcomes
     assert ("skipped", "already-warned") in outcomes
 
 
-def test_open_ticket_keeps_gate_silent(ticket_gate_env):
-    con = sqlite3.connect(ticket_gate_env.tickets_db)
-    con.execute("INSERT INTO tickets (status) VALUES ('open')")
+def _insert(db, status, created_at, updated_at=None):
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO tickets (status, created_at, updated_at) VALUES (?, ?, ?)",
+                (status, created_at, updated_at or created_at))
     con.commit()
     con.close()
+
+
+def test_ticket_created_this_session_keeps_gate_silent(ticket_gate_env):
+    _insert(ticket_gate_env.tickets_db, "open", _now())
     rc, out = ticket_gate_env.run("q1")
     assert rc == 0 and out is None
-    assert ("skipped", "open-ticket-exists") in _events(ticket_gate_env.tmp)
+    assert ("skipped", "session-ticket-exists") in _events(ticket_gate_env.tmp)
 
 
-def test_in_progress_ticket_also_satisfies(ticket_gate_env):
-    con = sqlite3.connect(ticket_gate_env.tickets_db)
-    con.execute("INSERT INTO tickets (status) VALUES ('in_progress')")
-    con.commit()
-    con.close()
+def test_in_progress_ticket_touched_this_session_also_satisfies(ticket_gate_env):
+    _insert(ticket_gate_env.tickets_db, "in_progress", _ago(days=3), updated_at=_now())
     rc, out = ticket_gate_env.run("q2")
     assert rc == 0 and out is None
+
+
+def test_stale_backlog_ticket_does_not_satisfy(ticket_gate_env):
+    """SIMP-D2-071: the v1 gate accepted ANY open ticket and therefore never
+    fired. An open ticket untouched since before the session is backlog, not
+    evidence that this edit is ticketed."""
+    _insert(ticket_gate_env.tickets_db, "open", _ago(days=3))
+    _insert(ticket_gate_env.tickets_db, "in_progress", _ago(days=9), updated_at=_ago(days=1))
+    rc, out = ticket_gate_env.run("b1")
+    assert rc == 0
+    assert "[ticket-gate:" in out["systemMessage"]
+    assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
+
+
+def test_session_start_comes_from_protocol_gate_when_present(ticket_gate_env):
+    """protocol_gate stamps session_start on the first prompt; the ticket
+    gate must scope to THAT start, so a ticket created after the first prompt
+    but before the first edit counts."""
+    start = _ago(hours=2)
+    hook_state.set_state("protocol_gate", "pg1", {"prompts": 3, "once": [], "session_start": start})
+    _insert(ticket_gate_env.tickets_db, "open", _ago(hours=1))
+    rc, out = ticket_gate_env.run("pg1")
+    assert rc == 0 and out is None
+    assert hook_state.get_state("ticket_gate", "pg1")["session_start"] == start
+
+
+def test_session_start_is_stamped_and_stable_without_protocol_gate(ticket_gate_env):
+    rc, out = ticket_gate_env.run("solo")
+    assert rc == 0 and out is not None  # fired: nothing touched yet
+    first = hook_state.get_state("ticket_gate", "solo")["session_start"]
+    rc, out = ticket_gate_env.run("solo")
+    assert hook_state.get_state("ticket_gate", "solo")["session_start"] == first
 
 
 def test_unmanaged_path_is_none_of_the_gates_business(ticket_gate_env):

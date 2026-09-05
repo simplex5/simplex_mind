@@ -43,7 +43,7 @@ Entries are auto-scoped to the active project (a `project:<name>` tag plus a `sc
 - **Every checklist ends with a `## Dev commands used` appendix**, and each command's syntax must be **verified by reading the console/command source directly** (e.g. `DevConsole.cs`) — never from a help string, a ticket's paraphrase, or an older checklist. Command grammar changes; stale syntax makes a tester report a false failure.
 - Write items as "do X, expect Y" that a human can follow without reading the tickets. Where behaviour is deliberately counter-intuitive, say so in the item, so the user does not log a correct behaviour as a bug.
 - Never run git commands — the orchestrator owns commits.
-- If a `<ticket-gate>` demand is injected mid-write (the PreToolUse hook found no open ticket), do not mint a ticket in response — tickets come only from the orchestrator's list; note the demand in your report.
+- If a `<ticket-gate>` demand is injected mid-write (the PreToolUse hook found no ticket created or touched this session), do not mint a ticket in response — tickets come only from the orchestrator's list; note the demand in your report.
 - Convert relative dates ("yesterday") to absolute dates in anything you write.
 
 ## Report format

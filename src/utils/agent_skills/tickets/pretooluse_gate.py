@@ -8,7 +8,9 @@ Purpose: Deterministic enforcement of the hardest rule in CLAUDE.md — "create 
 
 Fires on Edit/Write/NotebookEdit tool calls (settings.json matcher). When the
 active project's ticket DB (brain DB on master/develop) has NO open or
-in_progress ticket, it injects a warn-once demand to create one.
+in_progress ticket created or touched since the session started, it injects a
+warn-once demand to create one (SIMP-D2-071 — the original any-open-ticket
+check never fired in 2,177 invocations because backlog tickets always exist).
 
 v1 is warn-only, never deny: every decision is logged to hooks.db, and that
 false-positive record is what justifies (or vetoes) a future deny mode.
@@ -23,7 +25,7 @@ Guarantees:
 - Warns at most once per session; repeated no-ticket edits stay silent.
 - Skips paths outside the brain repo and all registered project paths —
   scratchpads, plan files, and harness auto-memory need no tickets.
-- Visible markers: `[ticket-gate: no open ticket]` on warn,
+- Visible markers: `[ticket-gate: no ticket created or touched this session]` on warn,
   `[ticket-gate degraded: ...]` once per session when the check itself breaks.
 """
 
@@ -32,6 +34,7 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -48,13 +51,15 @@ except ImportError:
 GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 
 DEMAND = (
-    "<ticket-gate> Deterministic protocol check (SIMP-D2-039): a file-editing "
-    "tool call is starting but the active ticket DB has NO open or in_progress "
-    "ticket. CLAUDE.md hard rule: create a ticket before any work that edits "
-    "files. Create one NOW via ticket_create.py (or simplex ticket create) "
-    "before continuing — this warning fires once per session. If you are a "
-    "delegated subagent, do NOT mint a ticket — the orchestrator owns tickets; "
-    "report the missing ticket in your report instead. </ticket-gate>"
+    "<ticket-gate> Deterministic protocol check (SIMP-D2-039/071): a file-editing "
+    "tool call is starting but NO open or in_progress ticket in the routed DB has "
+    "been created or touched since this session started. CLAUDE.md hard rule: "
+    "create a ticket before any work that edits files. Create one NOW via "
+    "ticket_create.py (or simplex ticket create), or move the ticket you are "
+    "working under to in_progress / add a note to it, before continuing — this "
+    "warning fires once per session. If you are a delegated subagent, do NOT mint "
+    "a ticket — the orchestrator owns tickets; report the missing ticket in your "
+    "report instead. </ticket-gate>"
 )
 
 
@@ -86,13 +91,36 @@ def _target_path(data: dict) -> Path:
     return p.resolve()
 
 
-def _has_open_ticket() -> bool:
-    """Read-only count in the routed ticket DB (active project, brain fallback)."""
+def _session_start(session_id: str, state: dict) -> str:
+    """UTC 'YYYY-MM-DD HH:MM:SS' the session began. Prefer protocol_gate's stamp
+    (set on the first user prompt); otherwise stamp this gate's first
+    invocation. Persisted in this gate's own state so it is stable afterwards."""
+    if state.get("session_start"):
+        return state["session_start"]
+    pg = hook_state.get_state("protocol_gate", session_id)
+    start = pg.get("session_start") if isinstance(pg, dict) else None
+    if not start:
+        start = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    state["session_start"] = start
+    return start
+
+
+def _has_session_ticket(session_start: str) -> bool:
+    """Read-only check in the routed ticket DB (active project, brain fallback):
+    an open/in_progress ticket that was created or touched (status change,
+    note, edit -> updated_at) since the session started.
+
+    SIMP-D2-071: the v1 check ("does ANY open ticket exist") never fired in
+    2,177 invocations over 30 days because every DB always has open backlog
+    tickets — a gate that cannot trip enforces nothing. "Touched this session"
+    is the smallest signal that work is actually happening under a ticket."""
     db_path = Path(project_resolver.get_ticket_db_path(None))
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         (n,) = con.execute(
-            "SELECT COUNT(*) FROM tickets WHERE status IN ('open', 'in_progress')"
+            "SELECT COUNT(*) FROM tickets WHERE status IN ('open', 'in_progress') "
+            "AND (created_at >= ? OR updated_at >= ?)",
+            (session_start, session_start),
         ).fetchone()
         return n > 0
     finally:
@@ -126,8 +154,11 @@ def main() -> int:
             pass  # containment check trouble → treat as managed, keep checking
 
     try:
-        if _has_open_ticket():
-            return _done("skipped", "open-ticket-exists")
+        if not state.get("session_start"):
+            _session_start(session_id, state)
+            hook_state.set_state("ticket_gate", session_id, state)  # stamp once, keep stable
+        if _has_session_ticket(state["session_start"]):
+            return _done("skipped", "session-ticket-exists")
     except Exception as e:
         if not state.get("degraded_reported"):
             state["degraded_reported"] = True
@@ -143,13 +174,14 @@ def main() -> int:
     hook_state.set_state("ticket_gate", session_id, state)
 
     print(json.dumps({
-        "systemMessage": "[ticket-gate: no open ticket — demanded one before this edit]",
+        "systemMessage": "[ticket-gate: no ticket created or touched this session — "
+                         "demanded one before this edit]",
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "additionalContext": DEMAND,
         },
     }))
-    return _done("fired", "no-open-ticket")
+    return _done("fired", "no-session-ticket")
 
 
 if __name__ == "__main__":

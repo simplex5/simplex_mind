@@ -76,7 +76,9 @@ state moved from leaked temp-dir JSON into `database/hooks.db` via `memory/hook_
 duration, the measurement substrate for warn→deny decisions and hook-latency questions; doctor
 gained a hook-events section. New `tickets/pretooluse_gate.py` PreToolUse hook enforces the
 last prose-only hard rule: warn-once `[ticket-gate]` demand when an Edit/Write/NotebookEdit
-call starts with no open/in_progress ticket in the routed DB (unmanaged paths skipped; v1
+call starts with no open/in_progress ticket in the routed DB created or touched since the
+session started — re-scoped 2026-09-05, SIMP-D2-071, after hooks.db showed the any-open-ticket
+version fired 0 times in 2,177 invocations (unmanaged paths skipped; v1
 never denies and never emits a permissionDecision). Memory recall became project-scoped the
 same day (SIMP-D2-037): `scope` + `provenance` columns, shared `scope_predicate()` (active +
 unexpired + project-or-global) on every read path, `--all-projects` to widen.

@@ -315,3 +315,31 @@ def test_migration_refuses_ambiguous_v1_plus_remnant(fake_projects):
     with pytest.raises(RuntimeError, match="ambiguous"):
         ticket_db.get_connection(target="alpha")
     assert _tables(db_path) >= {"tickets", "tickets_old"}  # nothing dropped
+
+
+# ── ticket_update CLI ordering (SIMP-D2-071) ────────────────────────────────
+
+def test_cli_denied_closure_does_not_append_note(fake_projects, monkeypatch, capsys):
+    """--note used to be appended BEFORE the guard could deny the status
+    change, leaving a partial write on a rejected operation."""
+    import ticket_update
+    r = ticket_db.create_ticket("bug", "User saw it", target="alpha", origin="user_report")
+    monkeypatch.setattr(sys, "argv", ["ticket_update.py", "--id", r["id"],
+                                      "--status", "done", "--note", "fixed in fixture"])
+    with pytest.raises(SystemExit):
+        ticket_update.main()
+    out = capsys.readouterr().out
+    assert "[closure-guard]" in out
+    t = ticket_db.get_ticket(r["id"])["ticket"]
+    assert t["status"] == "open" and not (t["notes"] or "")
+
+
+def test_cli_confirmed_closure_appends_note_after_audit_line(fake_projects, monkeypatch, capsys):
+    import ticket_update
+    r = ticket_db.create_ticket("bug", "User saw it", target="alpha", origin="user_report")
+    monkeypatch.setattr(sys, "argv", ["ticket_update.py", "--id", r["id"], "--status", "done",
+                                      "--user-confirmed", "yep it is gone", "--note", "closing note"])
+    ticket_update.main()
+    t = ticket_db.get_ticket(r["id"])["ticket"]
+    assert t["status"] == "done"
+    assert t["notes"].index("CLOSURE CONFIRMED BY USER") < t["notes"].index("closing note")

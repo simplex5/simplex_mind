@@ -40,6 +40,8 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from _common import REPO_ROOT as PROJECT_ROOT
 MEMORY_DIR = PROJECT_ROOT / "database" / "memory"
+DIGEST_DECISIONS = 5      # newest decisions shown (SIMP-D2-071)
+DECISION_CHARS = 800      # per-decision cap; avg entry is ~800 chars, 150 made the section decorative
 SYSTEMS_FILE = MEMORY_DIR / "systems.md"
 
 # Import memory_db
@@ -103,7 +105,9 @@ def _get_open_tickets() -> Dict[str, Any]:
         high = [t for t in tickets if t.get('priority') == 'high']
 
         return {
-            "count": len(tickets),
+            # 'total' is the uncapped COUNT(*); the row list is capped at the
+            # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
+            "count": result.get('total', len(tickets)),
             "critical": critical,
             "high": high,
             "in_progress": ip_tickets,
@@ -122,12 +126,13 @@ def _get_recent_decisions(days: int = 14):
         if not result.get('success'):
             return [], result.get('error', 'memory query failed')
 
-        # created_at is UTC 'YYYY-MM-DD HH:MM:SS' (CURRENT_TIMESTAMP) — match it
+        # created_at is UTC 'YYYY-MM-DD HH:MM:SS' (CURRENT_TIMESTAMP) — match it.
+        # list_entries orders by importance first; the digest wants the newest,
+        # so re-sort by created_at and keep the top DIGEST_DECISIONS (SIMP-D2-071).
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
-        return [
-            e for e in result.get('entries', [])
-            if e.get('created_at', '') >= cutoff
-        ], None
+        recent = [e for e in result.get('entries', []) if e.get('created_at', '') >= cutoff]
+        recent.sort(key=lambda e: e.get('created_at', ''), reverse=True)
+        return recent[:DIGEST_DECISIONS], None
     except Exception as e:
         log.warning("digest: recent-decisions section unavailable (%s)", e)
         return [], f"{type(e).__name__}: {e}"
@@ -356,9 +361,8 @@ def generate_digest() -> str:
         for d in decisions:
             created = d.get('created_at', '')[:10]
             content = d.get('content', '')
-            # Truncate long entries
-            if len(content) > 150:
-                content = content[:147] + '...'
+            if len(content) > DECISION_CHARS:
+                content = content[:DECISION_CHARS - 3] + '...'
             parts.append(f"- [{created}] {content}")
         parts.append("")
 

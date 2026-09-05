@@ -20,7 +20,7 @@ Output:
 import argparse
 import sys
 
-from ticket_db import create_ticket, VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS
+from ticket_db import create_ticket, find_similar_tickets, VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS
 try:
     from .._common import cli_finish
 except ImportError:
@@ -62,6 +62,16 @@ def main():
               f"One of: {VALID_ORIGINS}. user_report engages the closure guard "
               "(the ticket cannot be closed without the user's confirmation).")
         sys.exit(1)
+
+    # Duplicate warning (SIMP-D2-071): near-identical titles already in the
+    # routed DB are printed before creation. Warn only, never block — the
+    # agent decides; SIMP-D2-068 was a verbatim duplicate nobody caught.
+    similar = find_similar_tickets(args.title, target=args.target)
+    if similar:
+        print("WARN possible duplicate(s) of this title — creation proceeds, "
+              "consider updating the existing ticket instead:")
+        for s in similar:
+            print(f"  {s['id']}  [{s['status']}]  {s['title']}  (similarity {s['score']:.2f})")
 
     result = create_ticket(
         ticket_type=args.ticket_type,

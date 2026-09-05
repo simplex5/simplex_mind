@@ -44,13 +44,6 @@ def main():
 
     ticket_id = args.id.upper()
 
-    # Append note first (separate operation to preserve append semantics)
-    if args.note:
-        note_result = append_note(ticket_id, args.note, target=args.target)
-        if not note_result.get('success'):
-            print(f"ERROR {note_result.get('error')}")
-            sys.exit(1)
-
     # Collect field updates
     fields = {}
     if args.status:
@@ -62,19 +55,29 @@ def main():
     if args.description:
         fields['description'] = args.description
 
-    if fields:
-        result = update_ticket(ticket_id, target=args.target,
-                               user_confirmed=args.user_confirmed, **fields)
-    elif args.note:
-        # note-only update — re-read current state for output
-        result = get_ticket(ticket_id, target=args.target)
-        result['id'] = ticket_id
-    else:
+    if not fields and not args.note:
         print("ERROR No fields to update. Provide --status, --priority, --note, --title, or --description.")
         sys.exit(1)
 
-    if result.get('success'):
-        pass
+    # Field updates run FIRST so a closure-guard denial leaves the ticket
+    # untouched — the note used to be appended before the guard could deny,
+    # stranding a partial write on a rejected operation (SIMP-D2-071).
+    if fields:
+        result = update_ticket(ticket_id, target=args.target,
+                               user_confirmed=args.user_confirmed, **fields)
+        if not result.get('success'):
+            cli_finish(result, ok="")
+            return
+
+    if args.note:
+        note_result = append_note(ticket_id, args.note, target=args.target)
+        if not note_result.get('success'):
+            print(f"ERROR {note_result.get('error')}")
+            sys.exit(1)
+        # re-read so the printed ticket carries the note
+        result = get_ticket(ticket_id, target=args.target)
+        result['id'] = ticket_id
+
     cli_finish(result, ok=f"{ticket_id} updated")
 
 

@@ -227,7 +227,7 @@ Rules:
 ## Guardrails — Learned Behaviors
 
 - Always check `src/utils/agent_skills/manifest.md` before writing a new script.
-- Create a ticket before any file edits — no exceptions. Machine-enforced by the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`): a warn-once demand is injected when a file edit starts with no open ticket. Branching is conditional (see Branching Workflow).
+- Create a ticket before any file edits — no exceptions. Machine-enforced by the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`): a warn-once demand is injected when a file edit starts with no open/in_progress ticket created or touched this session. Branching is conditional (see Branching Workflow).
 - When branching, always branch from the current working branch.
 - Verification steps in plans must not require running scripts — confirm by inspecting file contents and diffs only.
 - Before updating any documentation file that is not the immediate subject of the current task, ask the user.

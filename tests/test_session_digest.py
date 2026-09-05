@@ -81,3 +81,35 @@ def test_fresh_clone_prints_onboarding_line(isolated_digest):
     out = session_digest.generate_digest()
     assert "ONBOARDING INCOMPLETE" in out
     assert "SETUP.md" in out
+
+
+# ── SIMP-D2-058 / SIMP-D2-071 ───────────────────────────────────────────────
+
+def test_open_count_uses_uncapped_total_not_row_count(monkeypatch):
+    rows = [{"id": f"X-{i}", "priority": "low"} for i in range(50)]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        lambda **kw: {"success": True,
+                                      "tickets": rows if kw.get("status") == "open" else [],
+                                      "total": 193 if kw.get("status") == "open" else 0})
+    out = session_digest.generate_digest()
+    assert "Open: 193" in out
+
+
+def test_recent_decisions_newest_first_capped_and_untruncated_to_800(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    entries = []
+    for i in range(8):
+        entries.append({"content": f"decision {i} " + "x" * 700,
+                        "created_at": (now - timedelta(days=i)).strftime("%Y-%m-%d %H:%M:%S"),
+                        "importance": 9 - i})
+    entries.reverse()  # oldest first, to prove the digest re-sorts
+    monkeypatch.setattr(session_digest, "list_entries",
+                        lambda **kw: {"success": True, "entries": entries})
+    out = session_digest.generate_digest()
+    section = out.split("## Recent Decisions")[1].split("##")[0]
+    shown = [ln for ln in section.splitlines() if ln.startswith("- [")]
+    assert len(shown) == session_digest.DIGEST_DECISIONS
+    assert "decision 0 " in shown[0] and "decision 4 " in shown[-1]
+    assert "decision 5 " not in section
+    assert len(shown[0]) > 600  # not cut at 150 anymore

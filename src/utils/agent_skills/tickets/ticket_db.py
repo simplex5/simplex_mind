@@ -21,6 +21,8 @@ Usage (via CLI tools — not called directly):
     from ticket_db import create_ticket, update_ticket, get_ticket, list_tickets, append_note
 """
 
+import difflib
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -466,9 +468,9 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
         cursor.execute('SELECT notes FROM tickets WHERE id = ?', (ticket_id,))
         prior = cursor.fetchone()['notes'] or ''
         separator = '\n\n' if prior else ''
-        cursor.execute('UPDATE tickets SET notes = ? WHERE id = ?', (
+        cursor.execute('UPDATE tickets SET notes = ?, updated_at = ? WHERE id = ?', (
             f'{prior}{separator}[{timestamp}] CLOSURE CONFIRMED BY USER (verbatim): '
-            f'"{user_confirmed.strip()}"', ticket_id))
+            f'"{user_confirmed.strip()}"', timestamp, ticket_id))
         conn.commit()
 
     cursor.execute('SELECT * FROM tickets WHERE id = ?', (ticket_id,))
@@ -643,6 +645,48 @@ def list_tickets_all(
 
     return {"success": True, "tickets": all_tickets, "total": total, "limit": limit,
             "query": query}
+
+
+def _title_norm(title: str) -> str:
+    """Lowercase, punctuation stripped, whitespace collapsed."""
+    return " ".join(re.sub(r"[^a-z0-9 ]+", " ", (title or "").lower()).split())
+
+
+def find_similar_tickets(title: str, target: str = None, threshold: float = 0.6,
+                         limit: int = 3) -> List[Dict[str, Any]]:
+    """Near-duplicate titles in the routed DB, any status (SIMP-D2-071).
+
+    Score = max(difflib ratio over normalized titles, Jaccard over word sets),
+    so both "same sentence, reworded" and "same words, reordered" register.
+    Advisory only — callers warn, never block. Fails closed to [] on any error
+    so a duplicate check can never stop a ticket from being created.
+    """
+    try:
+        norm = _title_norm(title)
+        if not norm:
+            return []
+        words = set(norm.split())
+        conn = get_connection(target=target)
+        try:
+            rows = conn.execute("SELECT id, status, title FROM tickets").fetchall()
+        finally:
+            conn.close()
+        scored = []
+        for r in rows:
+            other = _title_norm(r["title"])
+            if not other:
+                continue
+            ratio = difflib.SequenceMatcher(None, norm, other).ratio()
+            ow = set(other.split())
+            jaccard = len(words & ow) / len(words | ow) if (words | ow) else 0.0
+            score = max(ratio, jaccard)
+            if score >= threshold:
+                scored.append({"id": r["id"], "status": r["status"], "title": r["title"],
+                               "score": round(score, 3)})
+        scored.sort(key=lambda s: s["score"], reverse=True)
+        return scored[:limit]
+    except Exception:
+        return []
 
 
 def append_note(ticket_id: str, note: str, target: str = None) -> Dict[str, Any]:
