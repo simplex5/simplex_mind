@@ -247,35 +247,62 @@ def review() -> int:
     return 0
 
 
-def resolve(specs: list, approve: bool) -> int:
-    state = load_state()
+def _parse_specs(specs: list) -> set:
     wanted = set()
-    for spec in specs:
+    for spec in specs or []:
         piece, _, phrase = spec.partition(":")
         wanted.add((piece.strip(), normalize(phrase)))
-    matched = [c for c in state["pending"]
-               if (c["piece"], normalize(c["phrase"])) in wanted]
-    if len(matched) != len(wanted):
-        found = {(c["piece"], normalize(c["phrase"])) for c in matched}
-        for miss in wanted - found:
-            print(f"ERROR: not in pending queue: {miss[0]}:\"{miss[1]}\"")
+    return wanted
+
+
+def resolve_many(approve_specs: list, reject_specs: list) -> int:
+    """Apply approvals and rejections from ONE invocation atomically.
+
+    SIMP-D2-067: the old one-action-per-call shape silently dropped --reject
+    whenever --approve was also given — the queue kept the rejects and no
+    message said so. Silent argument dropping in a user-approval flow can
+    apply a decision set the user did not make. Now every spec is validated
+    (exists in pending, named at most once across both lists) BEFORE anything
+    mutates; any error prints all problems and leaves state untouched.
+    """
+    state = load_state()
+    approve = _parse_specs(approve_specs)
+    reject = _parse_specs(reject_specs)
+    pending_keys = {(c["piece"], normalize(c["phrase"])): c for c in state["pending"]}
+    errors = []
+    for key in sorted(approve & reject):
+        errors.append(f"ERROR: named in both --approve and --reject: {key[0]}:\"{key[1]}\"")
+    for key in sorted((approve | reject) - set(pending_keys)):
+        errors.append(f"ERROR: not in pending queue: {key[0]}:\"{key[1]}\"")
+    if errors:
+        for line in errors:
+            print(line)
+        print("Nothing applied — fix the spec list and rerun.")
         return 1
-    state["pending"] = [c for c in state["pending"] if c not in matched]
-    verdict = "APPROVE" if approve else "REJECT"
-    if approve:
-        apply_to_overlay(matched)
-        for c in matched:
+
+    approved = [pending_keys[k] for k in pending_keys if k in approve]
+    rejected = [pending_keys[k] for k in pending_keys if k in reject]
+    state["pending"] = [c for c in state["pending"]
+                        if (c["piece"], normalize(c["phrase"])) not in approve | reject]
+    if approved:
+        apply_to_overlay(approved)
+        for c in approved:
             c["applied_at"] = _now()
-        state["applied"].extend(matched)
-    else:
-        for c in matched:
-            c["rejected_at"] = _now()
-        state["rejected"].extend(matched)
-    for c in matched:
-        journal(f"{verdict} {c['piece']}: \"{c['phrase']}\"")
-        print(f"{verdict} {c['piece']}: \"{c['phrase']}\"")
+        state["applied"].extend(approved)
+    for c in rejected:
+        c["rejected_at"] = _now()
+    state["rejected"].extend(rejected)
+    for verdict, items in (("APPROVE", approved), ("REJECT", rejected)):
+        for c in items:
+            journal(f"{verdict} {c['piece']}: \"{c['phrase']}\"")
+            print(f"{verdict} {c['piece']}: \"{c['phrase']}\"")
     save_state(state)
     return 0
+
+
+def resolve(specs: list, approve: bool) -> int:
+    """Single-action wrapper kept for callers/tests; delegates to resolve_many."""
+    return resolve_many(specs if approve else [], [] if approve else specs)
 
 
 if __name__ == "__main__":
@@ -288,10 +315,9 @@ if __name__ == "__main__":
     try:
         if args.review:
             sys.exit(review())
-        elif args.approve:
-            sys.exit(resolve(args.approve, approve=True))
-        elif args.reject:
-            sys.exit(resolve(args.reject, approve=False))
+        elif args.approve or args.reject:
+            # both flags in one call are applied together (SIMP-D2-067)
+            sys.exit(resolve_many(args.approve or [], args.reject or []))
         sys.exit(run(dry_run=args.dry_run))
     except Exception as e:  # cron half is fail-open, like recall
         print(f"ERROR (fail-open): {e}", file=sys.stderr)

@@ -34,8 +34,10 @@ def main():
     parser.add_argument('--title', required=True, help='Short summary')
     parser.add_argument('--description', default='', help='Full description')
     parser.add_argument('--project', default=None,
-                        help='Project name (metadata field). Defaults to the '
-                             'routed project (target/active), or "global" on the brain DB.')
+                        help='Project name (metadata field only — it does NOT choose the '
+                             'database; --target does). Defaults to the routed project '
+                             '(target/active); on the brain DB the stored value is "global", '
+                             'which is memory-scope wording, not a ticket target.')
     parser.add_argument('--priority', default='medium', choices=VALID_PRIORITIES,
                         help='Priority level')
     parser.add_argument('--how-discovered', default='manually logged',
