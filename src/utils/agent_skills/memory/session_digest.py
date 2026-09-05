@@ -73,7 +73,8 @@ except ImportError:
 def _get_open_tickets() -> Dict[str, Any]:
     """Get open ticket summary. A broken ticket system must never render as
     'Open: 0' — failures carry an 'error' key instead (SIMP-D2-022)."""
-    empty: Dict[str, Any] = {"count": 0, "critical": [], "high": [], "in_progress": []}
+    empty: Dict[str, Any] = {"count": 0, "critical": [], "high": [], "in_progress": [],
+                             "pending_user": []}
     if not _ticket_list:
         return {**empty, "error": "ticket tooling unavailable (import failed)"}
 
@@ -93,6 +94,11 @@ def _get_open_tickets() -> Dict[str, Any]:
         ip_result = _ticket_list(status='in_progress', target=active_target)
         ip_tickets = ip_result.get('tickets', []) if ip_result.get('success') else []
 
+        # Closure-guard queue (SIMP-D2-063): fixes awaiting the USER's
+        # confirmation that the reported symptom is gone.
+        pv_result = _ticket_list(status='pending_user_verification', target=active_target)
+        pv_tickets = pv_result.get('tickets', []) if pv_result.get('success') else []
+
         critical = [t for t in tickets if t.get('priority') == 'critical']
         high = [t for t in tickets if t.get('priority') == 'high']
 
@@ -100,7 +106,8 @@ def _get_open_tickets() -> Dict[str, Any]:
             "count": len(tickets),
             "critical": critical,
             "high": high,
-            "in_progress": ip_tickets
+            "in_progress": ip_tickets,
+            "pending_user": pv_tickets,
         }
     except Exception as e:
         log.warning("digest: ticket section unavailable (%s)", e)
@@ -331,6 +338,10 @@ def generate_digest() -> str:
     if tickets['in_progress']:
         parts.append("In progress:")
         for t in tickets['in_progress']:
+            parts.append(f"  {t.get('id')} — {t.get('title')}")
+    if tickets.get('pending_user'):
+        parts.append("AWAITING YOUR CONFIRMATION (user-reported fixes — please test):")
+        for t in tickets['pending_user']:
             parts.append(f"  {t.get('id')} — {t.get('title')}")
     parts.append("")
 

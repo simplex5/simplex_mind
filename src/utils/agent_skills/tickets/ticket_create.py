@@ -18,8 +18,9 @@ Output:
 """
 
 import argparse
+import sys
 
-from ticket_db import create_ticket, VALID_TYPES, VALID_PRIORITIES
+from ticket_db import create_ticket, VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS
 try:
     from .._common import cli_finish
 except ImportError:
@@ -40,11 +41,27 @@ def main():
     parser.add_argument('--how-discovered', default='manually logged',
                         dest='how_discovered',
                         help='Context for how this was found')
+    parser.add_argument('--origin', default=None, choices=VALID_ORIGINS,
+                        help='Who surfaced this. REQUIRED for --type bug (SIMP-D2-063): '
+                             'user_report tickets get the closure guard — done/wont_fix '
+                             'then require the user\'s confirmation.')
+    parser.add_argument('--split-from', default=None, dest='split_from',
+                        help='Parent ticket ID this was split from during diagnosis '
+                             '(replaces "Split from X" prose; read by the protocol-gate '
+                             'reframe check).')
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'Defaults to active project in projects.yaml.')
 
     args = parser.parse_args()
+
+    # Origin is captured at creation time — the moment the answer is known and
+    # the user's words are in context (SIMP-D2-063).
+    if args.ticket_type == 'bug' and not args.origin:
+        print("ERROR --origin is required for bug tickets: who surfaced this? "
+              f"One of: {VALID_ORIGINS}. user_report engages the closure guard "
+              "(the ticket cannot be closed without the user's confirmation).")
+        sys.exit(1)
 
     result = create_ticket(
         ticket_type=args.ticket_type,
@@ -54,6 +71,8 @@ def main():
         how_discovered=args.how_discovered,
         priority=args.priority,
         target=args.target,
+        origin=args.origin,
+        split_from=args.split_from.upper() if args.split_from else None,
     )
 
     cli_finish(result, ok=f"{result.get('id')} created" if result.get('success') else "")

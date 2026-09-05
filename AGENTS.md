@@ -303,10 +303,14 @@ python3 src/utils/agent_skills/tickets/ticket_create.py \
     --title "Short summary" \
     --project <name> \
     --priority <low|medium|high|critical> \
-    --description "Full details"
+    --description "Full details" \
+    --origin <user_report|agent_found|checklist_review|automated>  # REQUIRED for --type bug
 # Create targeting a specific project
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
+# Split during diagnosis of another ticket: record the parent
+python3 src/utils/agent_skills/tickets/ticket_create.py \
+    --type bug --origin agent_found --split-from PROJ-L1-001 --title "..."
 
 # Read / list
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -321,10 +325,18 @@ List output is table-only; add `--json` for the machine-readable block.
 ```bash
 # Update (auto-infers project from ticket ID prefix)
 python3 src/utils/agent_skills/tickets/ticket_update.py \
-    --id PROJ-L1-001 --status <open|in_progress|blocked|done|wont_fix>
+    --id PROJ-L1-001 --status <open|in_progress|blocked|pending_user_verification|done|wont_fix>
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
 ```
+
+**Closure guard (SIMP-D2-063):** `done`/`wont_fix` on a user-reported bug
+(`origin=user_report`, or any pre-migration NULL-origin bug) is DENIED unless
+`--user-confirmed "<the user's verbatim confirmation>"` is passed — only pass words the
+user actually said; the quote is stored on the ticket as an audit string. Until the user
+confirms, park the fix with `--status pending_user_verification` (surfaced in the session
+digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
+gone" — mechanism verification in a fixture does not close a user-reported bug.
 
 ### Ambiguous ticket queries
 
@@ -511,12 +523,12 @@ use native git commands in the project directory — see [Working Directory](#wo
 - Always check `src/utils/agent_skills/manifest.md` before writing a new script.
 - Create a ticket before any file edits — no exceptions. Branching is conditional (see Branching Workflow).
 - When branching, always branch from the current working branch.
-- Verification steps in plans must not require running scripts — confirm by inspecting file contents and diffs only.
+- Plans: include a Maintenance section (ticket ID, branch decision stay-or-create, commit strategy); verification steps must not require running scripts — confirm by inspecting file contents and diffs only.
+- When a diagnosis concludes the user's named component is innocent and the real cause is elsewhere, present the reframe to the user before implementing — the reported symptom reproduced end-to-end is the only acceptance test for a user-reported bug.
 - Before updating any documentation file that is not the immediate subject of the current task, ask the user.
 - When improving any file derived from a shared template, identify all sibling files. Confirm with the user before updating each.
 - Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
 - Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
-- Plans must include a Maintenance section listing: ticket ID, branch decision (stay or create), and commit strategy.
 - When the user asks about tickets without explicitly naming a project, ask which project. Never guess — wastes tokens scanning wrong DBs.
 - `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is derived from the current simplex_mind git branch — to switch projects, just `git checkout <branch>` (or `simplex project use <name>`).
 - Never assume the user is following along during multi-step execution. Present one step at a time, explain what success/failure looks like, and wait for confirmation before proceeding.

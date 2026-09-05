@@ -33,7 +33,7 @@ def format_table(tickets: list, clip_titles: bool = True) -> str:
     if not tickets:
         return "(no tickets)"
 
-    headers = ['ID', 'Type', 'Status', 'Priority', 'Project', 'Title']
+    headers = ['ID', 'Type', 'Status', 'Priority', 'Origin', 'Project', 'Title']
     col_widths = [len(h) for h in headers]
 
     rows = []
@@ -46,6 +46,9 @@ def format_table(tickets: list, clip_titles: bool = True) -> str:
             t.get('ticket_type', ''),
             t.get('status', ''),
             t.get('priority', ''),
+            # Origin shown so the user can spot-check guard coverage (SIMP-D2-063);
+            # legacy rows have NULL.
+            t.get('origin') or '',
             t.get('project', ''),
             title[:60] if clip_titles else title,
         ]

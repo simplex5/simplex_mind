@@ -96,7 +96,10 @@ def test_append_note_accumulates(fake_projects):
 
 def test_list_defaults_to_open_and_filters(fake_projects):
     a = ticket_db.create_ticket("task", "Open one", target="alpha")["id"]
-    b = ticket_db.create_ticket("bug", "Closed one", target="alpha")["id"]
+    # origin declared: a NULL-origin bug is closure-guarded (SIMP-D2-063) and
+    # could not be closed without user confirmation — not this test's subject
+    b = ticket_db.create_ticket("bug", "Closed one", target="alpha",
+                                origin="agent_found")["id"]
     ticket_db.update_ticket(b, target="alpha", status="done")
     r = ticket_db.list_tickets(target="alpha")
     ids = {t["id"] for t in r["tickets"]}
