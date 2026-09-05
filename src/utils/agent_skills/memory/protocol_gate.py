@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Four read-only checks per prompt:
+Six read-only checks per prompt:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -25,6 +25,15 @@ Four read-only checks per prompt:
    surfaced to the user before implementation. Split-variant coverage ONLY —
    a reframe implemented under the original ticket is invisible here; the
    ticket_db closure guard is the net for that shape.
+5. Ref-file drift — the active project's ref file was modified after this
+   session started (SIMP-D2-062): the SessionStart injection is a snapshot
+   (prompt-cache law forbids re-injecting it), so demand a re-read once.
+6. Branch drift — the simplex_mind checkout is on a different branch than
+   the one this session started on (SIMP-D2-061): ticket/memory routing now
+   follows the new branch while the session's context (and any subagent
+   definitions loaded at launch) belong to the old one. Fires EVERY prompt
+   while drifted, with a `[branch-drift: …]` marker — branch switches are
+   session boundaries.
 
 Registered in .claude/settings.json under hooks.UserPromptSubmit, after
 subconscious_recall.py.
@@ -221,6 +230,49 @@ def check_reframe(state: dict) -> str:
     )
 
 
+def check_ref_drift(state: dict, active) -> str:
+    """Active project's ref file modified after session start -> re-read demand, once."""
+    if "ref_drift" in state["once"]:
+        return ""
+    if not active or not active.get("ref_file"):
+        return ""
+    path = Path(active["path"]) / active["ref_file"]
+    if not path.exists():
+        return ""  # doctor/digest report a missing ref file; nothing to drift from
+    start = (datetime.strptime(state["session_start"], "%Y-%m-%d %H:%M:%S")
+             .replace(tzinfo=timezone.utc).timestamp())
+    if path.stat().st_mtime <= start:
+        return ""
+    state["once"].append("ref_drift")
+    return (
+        f"- REF FILE CHANGED: {path.as_posix()} was modified after this session started. "
+        f"The copy injected at SessionStart is a snapshot — Read the file now and follow "
+        f"the current version for the rest of the session."
+    )
+
+
+def check_branch_drift(state: dict) -> str:
+    """Checkout branch differs from the session's starting branch -> demand every prompt."""
+    current = project_resolver._get_current_branch()
+    if not current:
+        return ""
+    start_branch = state.get("session_branch")
+    if not start_branch:
+        state["session_branch"] = current  # first prompt stamps the starting branch
+        return ""
+    if current == start_branch:
+        return ""
+    state["branch_drift"] = [start_branch, current]
+    return (
+        f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
+        f"the checkout is now on '{current}'. Ticket and memory writes route by the CURRENT "
+        f"branch, while your context (and any subagent definitions loaded at launch) belong "
+        f"to '{start_branch}'. Branch switches are session boundaries: return to "
+        f"'{start_branch}', or start a new session on '{current}'. Until then pass explicit "
+        f"--target/--scope on every write and expect recall to differ."
+    )
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
@@ -245,6 +297,7 @@ def main() -> int:
     last_mem_global = None
     last_mem_cadence = None
     errors = []  # (check name, error type)
+    active = None
     try:
         active = project_resolver.get_active_project()
         project = active["name"] if active else None
@@ -262,6 +315,8 @@ def main() -> int:
         ("autotune", lambda: check_autotune(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
+        ("ref_drift", lambda: check_ref_drift(state, active)),
+        ("branch_drift", lambda: check_branch_drift(state)),
     ):
         try:
             msg = check()
@@ -293,6 +348,9 @@ def main() -> int:
     out = {}
     if demands:
         out["systemMessage"] = "[protocol-gate: " + ", ".join(n for n, _ in demands) + "]"
+        if any(n == "branch_drift" for n, _ in demands):
+            a, b = state.get("branch_drift", ["?", "?"])
+            out["systemMessage"] += f" [branch-drift: session started on {a}, now on {b}]"
         out["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": (

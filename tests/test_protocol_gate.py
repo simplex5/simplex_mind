@@ -171,3 +171,45 @@ def test_autotune_pending_surfaces_once(gate_env):
     assert "1 subconscious keyword candidates" in out["hookSpecificOutput"]["additionalContext"]
     rc, out = gate_env.run("auto1")  # once per session
     assert out is None
+
+
+# ── SIMP-D2-061 branch drift / SIMP-D2-062 ref drift ─────────────────────────
+
+def test_branch_drift_fires_every_prompt_while_drifted(gate_env, on_branch):
+    rc, out = gate_env.run("bd1")
+    assert out is None  # first prompt stamps the starting branch
+    on_branch("other-branch")
+    rc, out = gate_env.run("bd1")
+    assert "[branch-drift: session started on alpha-branch, now on other-branch]" in out["systemMessage"]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "BRANCH DRIFT" in ctx and "alpha-branch" in ctx and "other-branch" in ctx
+    rc, out = gate_env.run("bd1")  # still drifted: fires again, no once-guard
+    assert "[branch-drift:" in out["systemMessage"]
+    on_branch("alpha-branch")
+    rc, out = gate_env.run("bd1")  # back home: quiet
+    assert out is None
+
+
+def test_ref_drift_demands_reread_once(gate_env, fake_projects):
+    import time
+    rc, out = gate_env.run("rd1")
+    assert out is None
+    time.sleep(1.1)  # session_start has second resolution
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    ref.write_text("changed\n", encoding="utf-8")
+    rc, out = gate_env.run("rd1")
+    assert "ref_drift" in out["systemMessage"]
+    assert "REF FILE CHANGED" in out["hookSpecificOutput"]["additionalContext"]
+    rc, out = gate_env.run("rd1")
+    assert out is None  # once per session
+
+
+def test_ref_present_before_session_is_quiet(gate_env, fake_projects):
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    ref.write_text("rules\n", encoding="utf-8")
+    import time
+    time.sleep(1.1)
+    rc, out = gate_env.run("rd2")
+    assert out is None
+    rc, out = gate_env.run("rd2")
+    assert out is None
