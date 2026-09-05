@@ -123,12 +123,47 @@ of the SIMP-D2-063 push, before any project DB had hit the window). Born from th
 incident: a reframed diagnosis was implemented and the user's ticket closed against
 fixture verification while the user's symptom persisted — prose lessons (ANML-D2-172)
 already covered it and failed to bind; only tool-level denial binds.
+Extended 2026-09-05 (backlog sweep, plan close-53-63-im-iterative-babbage): **ref-file
+injection** (SIMP-D2-062) — the SessionStart digest now injects the active project's
+`<path>/<ref_file>` verbatim under a `[ref-file: … injected — N lines]` marker (`--hook` JSON
+envelope; section exempt from the 200-line cap; MISSING rendered loudly; doctor checks the
+file exists), closing the last unenforced session-start step after the 2026-08-10 skip
+(ANML-D2-533); protocol_gate gained `ref_drift` (re-read demand once when the file changes
+mid-session) and `branch_drift` (SIMP-D2-061: `[branch-drift: session started on X, now on
+Y]` on every prompt while the checkout differs — branch switches are session boundaries)
+and re-surfaces the distiller queue. **Ticket gate covers Unity MCP authoring tools**
+(SIMP-D2-049; measured: subagent hook payloads carry the parent session_id). **Verification
+evidence** (SIMP-D2-042, warn-only v1): `evidence_capture.py` (PostToolUse) records edits by
+suffix and classified test/lint/build runs with pass/fail into hooks.db `evidence` (measured
+Bash payload has no exit code — output heuristics, keys logged); `verification_stop.py`
+(Stop) prints `[verify-gate: N code edit(s) since last passing test run]` once per gap.
+push_guard skips shell redirect tokens (SIMP-D2-076); git_commit stages `.claude/agents|skills`
+and lists untracked files (SIMP-D2-050); autotune applies --approve and --reject together
+atomically (SIMP-D2-067); memory_sync marker hardening + atomic writes (SIMP-D2-044).
+
+**Conversation views + memory distiller** (SIMP-D2-041/043/046, 2026-09-05, user-shaped):
+conversation_history migration 4 keys `ingest_state` by transcript directory with a tail-hash
+fingerprint (a rewritten file can no longer resume mid-stream) and adds per-session
+`header` (first prompt · tickets · edited files) + `keywords` (memory-recall tokenizer),
+built at every ingest (`--rebuild-headers` backfills). `conversation_read` no longer dumps
+transcripts by default: header + outline of user prompts, `--query` context windows,
+`--around` one window, `--full` with head+tail truncation, search grouped by session,
+`list-sessions --query` keyword ranking. Full transcripts stay stored. `simplex distill`
+(MANUAL, zero unattended spend) runs headless `claude -p --bare` over quiet undistilled
+sessions: writes the prose `sessions.summary` (shown at the top of get-session) and queues
+memory CANDIDATES to `database/memory/distiller_state.json` with near-duplicate hints;
+`--review/--approve/--reject` validated together; approved entries carry
+`provenance=distiller` and the session's project scope; digest and protocol_gate surface
+the queue. Follow-up ticketed: session_recall hook (SIMP-D2-078). **Checklist audit**
+(SIMP-D2-032): `simplex checklist audit` reports pending `*-manual-tests.md` staleness per
+project (closed-ticket citations as WARN, commits under Covers since the Verified-against
+sha) with one digest line; layout from projects.yaml `testing_dir`/`completed_subdir`.
 
 **simplex CLI + doctor + CI** (SIMP-D2-021/023/025/026/027, 2026-07-27 — born from an external
 GPT 5.6 review of a friend's failed fresh-clone install): `pip install -e .` installs the
 `simplex` command (`src/simplex_cli/cli.py`, thin dispatcher over the agent-skills tools —
 script paths stay canonical for hooks/cron/other agents). Subcommands: init, doctor, status,
-digest, ticket/memory/history tools, `history purge` (transcript retention/deletion, preserves
+digest, ticket/memory/history tools, `checklist audit`, `distill`, `history purge` (transcript retention/deletion, preserves
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
 branch). `doctor.py` runs 14 health checks with per-check remediation, exit 1 when degraded;

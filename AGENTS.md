@@ -168,6 +168,11 @@ python3 src/utils/agent_skills/memory/memory_sync.py          # regenerate
 python3 src/utils/agent_skills/memory/memory_sync.py --dry-run # preview
 ```
 
+**Distiller (manual, SIMP-D2-046):** `simplex distill` (or `memory/distiller.py`) runs a
+headless model pass over quiet, undistilled sessions and writes a prose session summary plus
+memory CANDIDATES to a pending queue — nothing reaches memory.db until the user approves
+(`--review`, then `--approve <id>` / `--reject <id>`). Never run it unattended; it spends tokens.
+
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Read and edit `database/memory/MEMORY.md` directly.
 - Keep it under ~200 lines; content beyond that may be truncated from context.
@@ -409,11 +414,22 @@ python3 src/utils/agent_skills/conversation/conversation_read.py \
     --action list-sessions --limit 10
 ```
 
-**View full transcript:**
+**Read a session without reading all of it (SIMP-D2-043):**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action get-session --session-id <UUID>
+    --action get-session --session-id <UUID>                       # header + keywords + summary + outline of user prompts
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --query "..." --context 2   # only the windows around matching messages
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --around <uuid-prefix>      # one window (--before/--after)
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --full                # everything, long messages head+tail truncated
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action list-sessions --query "campfire smoke"                # sessions ranked by keyword coverage
 ```
+Every session carries a stored header (first prompt, tickets touched, files edited) and a
+keyword list built at ingest; a prose summary appears once the session has been distilled
+(`simplex distill`, manual — see Memory Protocol). Transcripts are always stored whole.
 
 **Stats:**
 ```bash

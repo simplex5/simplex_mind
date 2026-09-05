@@ -158,6 +158,8 @@ simplex memory search --query "..."
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
 simplex project use <name>         # = git checkout of that project's branch
+simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
+simplex distill --dry-run          # memory distiller (manual; see Memory Protocol)
 ```
 
 ---
@@ -244,6 +246,12 @@ python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
 python3 src/utils/agent_skills/memory/memory_sync.py          # regenerate
 python3 src/utils/agent_skills/memory/memory_sync.py --dry-run # preview
 ```
+
+**Distiller (manual, SIMP-D2-046):** `simplex distill` runs a headless `claude -p` pass over
+quiet, undistilled sessions and writes a prose session summary plus memory CANDIDATES to a
+pending queue — nothing reaches memory.db until the user approves (`--review`, then
+`--approve <id>` / `--reject <id>`). The digest and protocol gate surface `PENDING MEMORY
+CANDIDATES`; propose them to the user, never approve on your own. Never run it unattended.
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Use Read + Edit tools on `database/memory/MEMORY.md`.
@@ -447,11 +455,22 @@ python3 src/utils/agent_skills/conversation/conversation_read.py \
     --action list-sessions --limit 10
 ```
 
-**View full transcript:**
+**Read a session without reading all of it (SIMP-D2-043):**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action get-session --session-id <UUID>
+    --action get-session --session-id <UUID>                       # header + keywords + summary + outline of user prompts
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --query "..." --context 2   # only the windows around matching messages
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --around <uuid-prefix>      # one window (--before/--after)
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --full                # everything, long messages head+tail truncated
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action list-sessions --query "campfire smoke"                # sessions ranked by keyword coverage
 ```
+Every session carries a stored header (first prompt, tickets touched, files edited) and a
+keyword list built at ingest; a prose summary appears once the session has been distilled
+(`simplex distill`, manual — see Memory Protocol). Transcripts are always stored whole.
 
 **Stats:**
 ```bash
@@ -606,7 +625,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
 ├── .github/workflows/ci.yml           ← CI: pytest + ruff, ubuntu + windows
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, ingest)
+│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, ingest)
 │   └── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe)
 ├── tests/                             ← pytest suite (hermetic; "a new tool needs a test")
 ├── database/
@@ -623,11 +642,14 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
 └── src/utils/agent_skills/
-    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db)
+    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py)
     ├── tickets/                       ← ticket tools (incl. pretooluse_gate.py ticket-gate hook; closure guard lives in ticket_db.py)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, autotune
     ├── git_commit.py                  ← git operations
+    ├── checklist_audit.py             ← pending manual-test checklist staleness (simplex checklist audit)
+    ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs -> hooks.db evidence
+    ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
     ├── init.py                        ← project bootstrapper (--mark-onboarded)
     ├── doctor.py                      ← health checks, onboarding classification

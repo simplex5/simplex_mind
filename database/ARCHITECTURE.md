@@ -142,10 +142,11 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 
 | Table | Purpose |
 |-------|---------|
-| `sessions` | One row per Claude Code session (UUID, project, timestamps) |
+| `sessions` | One row per Claude Code session (UUID, project, timestamps) + `header` / `keywords` (deterministic, built at ingest — migration v4, SIMP-D2-043) and `summary` / `summary_source` (written by the distiller, SIMP-D2-046) |
 | `messages` | Verbatim transcript messages (role, content, timestamp) plus compact tool rows — `kind` = `text` / `tool_use` / `tool_result` (migration v3, SIMP-D2-073) |
 | `messages_fts` | FTS5 full-text index over message content |
-| `ingest_state` | Per-file byte offsets for incremental ingestion |
+| `ingest_state` | Per-file byte offsets for incremental ingestion; since migration v4 keyed by (`source_dir`, `file_name`) with a `tail_hash` fingerprint of the bytes before the offset — a rewritten file reparses in full (SIMP-D2-041); legacy rows (`source_dir=''`) are adopted on first lookup |
+| `distilled_sessions` | Distiller coverage: `session_id`, `distilled_at`, `model`, `candidates_n`, `summary_chars` (SIMP-D2-046; created lazily by distiller.py) |
 
 ### `messages` columns
 
@@ -175,7 +176,8 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 
 ### Readers
 
-- `conversation_read.py` — list sessions, full transcripts (tool rows labelled `TOOL_USE`/`TOOL_RESULT`), FTS search with `--kind`, recent messages, stats incl. per-kind counts
+- `conversation_read.py` — list sessions (`--query` ranks by keyword coverage), session views (header + outline by default; `--full` head+tail truncated; `--query` context windows; `--around` one window), FTS search grouped by session with `--kind`, recent messages, stats incl. per-kind counts
+- `memory/distiller.py` — reads quiet undistilled sessions, writes `sessions.summary` + `distilled_sessions` (SIMP-D2-046)
 
 ---
 
@@ -192,11 +194,12 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 |-------|---------|
 | `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`) |
 | `hook_events` | Append-only observability log of every hook check outcome. Columns: `id`, `session_id`, `hook`, `check_name`, `outcome`, `reason`, `duration_ms`, `created_at`; two indexes; auto-pruned past `RETENTION_DAYS = 90` |
+| `evidence` | Verification evidence (SIMP-D2-042): `id`, `session_id`, `kind` (`edit` / `test` / `lint` / `build`), `tool`, `passed` (1/0/NULL), `scope` (file suffix — `docs:` prefix for docs-only — or the command), `created_at`; same retention |
 
 ### Writers / Readers
 
-- Writers: `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `tickets/ticket_db.py` (closure-guard outcomes)
-- Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), same hooks for their own state
+- Writers: `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `evidence_capture.py` (evidence rows), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes)
+- Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), same hooks for their own state
 
 ---
 
@@ -252,7 +255,15 @@ Related: `simplex history purge` deletes transcript rows from conversation_histo
 (messages + FTS via trigger, sessions tombstoned) while preserving `message_usage` by
 default — token accounting is designed to outlive transcript cleanup.
 
-## 7. `database/config.json` — local onboarding/config state
+## 7. `database/memory/distiller_state.json` — pending memory candidates
+
+Written by `memory/distiller.py` (SIMP-D2-046), gitignored. `{pending: [{id, session_id,
+branch, scope, content, type, importance, tags, dup_hint, queued_at}], applied: [...],
+rejected: [...]}`. Nothing in `pending` is memory until `--approve <id>` writes it through
+`memory_db.add_entry(provenance='distiller')`. Surfaced by `session_digest.py` and
+`protocol_gate.py`.
+
+## 8. `database/config.json` — local onboarding/config state
 
 Written by `init.py` (flag args merge into it; `--mark-onboarded` sets
 `"onboarding_complete": true`). **Never committed** — it was untracked in SIMP-D2-021
