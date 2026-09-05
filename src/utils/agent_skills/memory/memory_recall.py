@@ -36,11 +36,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-try:
-    from .._common import REPO_ROOT as _REPO_ROOT
-except ImportError:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # script-mode fallback imports
 
 try:
     from . import hook_state, memory_db
