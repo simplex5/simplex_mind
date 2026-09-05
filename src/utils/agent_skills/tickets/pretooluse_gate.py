@@ -13,7 +13,13 @@ the gameplay-implementer's main write surface bypassed the gate entirely).
 Read-only MCP actions (manage_asset search/get_info, manage_script read, …)
 are skipped. MCP paths are Assets-relative, never absolute, so they cannot be
 containment-checked — the Unity project is always a managed path, the gate
-runs. When the
+runs.
+
+Subagent semantics (measured 2026-09-05, SIMP-D2-049): a subagent's PreToolUse
+payload carries the PARENT session_id (a haiku subagent's Write landed in
+hooks.db under the orchestrator's id), so the warn-once budget and the
+session_start stamp are shared across the whole session — one warning covers
+the orchestrator and every subagent it dispatches. When the
 active project's ticket DB (brain DB on master/develop) has NO open or
 in_progress ticket created or touched since the session started, it injects a
 warn-once demand to create one (SIMP-D2-071 — the original any-open-ticket
