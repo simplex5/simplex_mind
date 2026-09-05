@@ -4,9 +4,12 @@ Purpose: SQLite CRUD for verbatim conversation history ingested from Claude Code
 
 Schema:
     - sessions: per-session metadata (slug, branch, timestamps, message count)
+      + header/keywords (deterministic, built at ingest — SIMP-D2-043) and
+      summary/summary_source (written by the distiller — SIMP-D2-046)
     - messages: verbatim user/assistant text (UUID-deduped)
     - messages_fts: FTS5 virtual table for full-text search
-    - ingest_state: per-file ingestion tracking (size + mtime for skip logic)
+    - ingest_state: per-file ingestion tracking keyed by (source_dir, file_name)
+      with a tail_hash fingerprint guarding incremental resume (SIMP-D2-041)
 
 Usage:
     Imported by conversation_ingest.py and conversation_read.py.
@@ -16,7 +19,10 @@ Dependencies:
     - sqlite3 (stdlib)
 """
 
+import json
+import re
 import sqlite3
+from collections import Counter
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
@@ -174,11 +180,185 @@ def _migration_3_message_kind(conn):
     conn.commit()
 
 
+def _migration_4_session_header_and_ingest_identity(conn):
+    """v4: sessions gain header/keywords (SIMP-D2-043) and summary/summary_source
+    (SIMP-D2-046); ingest_state is rebuilt with PRIMARY KEY (source_dir,
+    file_name) + tail_hash (SIMP-D2-041 — basename-only keys collide across
+    transcript dirs and an offset-only resume cannot detect a rewritten file).
+    Legacy rows keep source_dir='' and are adopted by the first matching
+    (dir, name) lookup. Idempotent: guarded ALTERs, remnant-aware rebuild."""
+    for col in ("header", "keywords", "summary", "summary_source"):
+        try:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('ingest_state', 'ingest_state_v4')")}
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ingest_state)")} if 'ingest_state' in tables else set()
+    if 'ingest_state' in tables and 'source_dir' in cols:
+        conn.commit()
+        return  # already rebuilt
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS ingest_state_v4 (
+            source_dir TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL,
+            file_size INTEGER,
+            file_mtime REAL,
+            lines_processed INTEGER,
+            byte_offset INTEGER DEFAULT 0,
+            tail_hash TEXT,
+            last_ingested_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            PRIMARY KEY (source_dir, file_name)
+        )
+    ''')
+    if 'ingest_state' in tables:  # legacy table present: copy then drop
+        conn.execute('''
+            INSERT OR IGNORE INTO ingest_state_v4
+                (source_dir, file_name, file_size, file_mtime, lines_processed, byte_offset, last_ingested_at)
+            SELECT '', file_name, file_size, file_mtime, lines_processed,
+                   COALESCE(byte_offset, 0), last_ingested_at
+            FROM ingest_state
+        ''')
+        conn.execute("DROP TABLE ingest_state")
+    conn.execute("ALTER TABLE ingest_state_v4 RENAME TO ingest_state")
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_byte_offset),
     (3, _migration_3_message_kind),
+    (4, _migration_4_session_header_and_ingest_identity),
 ]
+
+
+# ---------------------------------------------------------------- SIMP-D2-043
+# Session header + keywords: deterministic, free, rebuilt at every ingest of
+# the session so incremental chunks accumulate. The keyword tokenizer is the
+# memory-recall one (same stopword list) so a future session-recall hook
+# scores prompts the same way memory entries are scored.
+
+TICKET_RE = re.compile(r'\b[A-Z]{2,}-[A-Z0-9]+-[0-9]+\b')
+EDIT_TOOL_RE = re.compile(r'^\[tool_use: (?:Edit|Write|MultiEdit|NotebookEdit)\] '
+                          r'(?:file_path|notebook_path): (\S+)')
+HEADER_PROMPT_CHARS = 200
+HEADER_MAX_TICKETS = 12
+HEADER_MAX_FILES = 15
+KEYWORDS_MAX = 20
+
+
+def _content_tokens(text: str) -> List[str]:
+    """memory_recall.content_tokens when importable; a plain fallback otherwise
+    (ingest must never fail because the memory package is unavailable)."""
+    try:
+        try:
+            from ..memory.memory_recall import content_tokens
+        except ImportError:
+            from memory.memory_recall import content_tokens
+        toks = content_tokens(text or '')
+    except Exception:
+        toks = [t for t in re.sub(r'[^\w\s]', ' ', (text or '').lower()).split() if len(t) > 1]
+    return [t for t in toks if len(t) > 2 and not t.isdigit()]
+
+
+def build_session_header(conn, session_id: str) -> Dict[str, Any]:
+    """Compute and store sessions.header + sessions.keywords from the stored
+    messages. Returns {'header': str, 'keywords': [..]}."""
+    rows = conn.execute(
+        "SELECT role, kind, content FROM messages WHERE session_id = ? "
+        "ORDER BY sequence_num, timestamp", (session_id,)).fetchall()
+    first_prompt = ''
+    user_text: List[str] = []
+    tickets: List[str] = []
+    files: List[str] = []
+    for r in rows:
+        role, kind, content = r['role'], (r['kind'] if 'kind' in r.keys() else 'text'), r['content'] or ''
+        if role == 'user' and kind == 'text':
+            user_text.append(content)
+            if not first_prompt:
+                first_prompt = ' '.join(content.split())[:HEADER_PROMPT_CHARS]
+        for t in TICKET_RE.findall(content):
+            if t not in tickets:
+                tickets.append(t)
+        if kind == 'tool_use':
+            m = EDIT_TOOL_RE.match(content)
+            if m:
+                base = m.group(1).replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+                if base and base not in files:
+                    files.append(base)
+    counter = Counter(_content_tokens(' '.join(user_text)))
+    for t in tickets:
+        counter[t.lower()] += 3
+    for f in files:
+        counter[f.rsplit('.', 1)[0].lower()] += 2
+    keywords = [t for t, _ in counter.most_common(KEYWORDS_MAX)]
+    header = first_prompt or '(no user prompt)'
+    if tickets:
+        header += ' · tickets: ' + ', '.join(tickets[:HEADER_MAX_TICKETS])
+    if files:
+        header += ' · edited: ' + ', '.join(files[:HEADER_MAX_FILES])
+    conn.execute("UPDATE sessions SET header = ?, keywords = ? WHERE session_id = ?",
+                 (header, json.dumps(keywords), session_id))
+    return {'header': header, 'keywords': keywords}
+
+
+def set_session_summary(conn, session_id: str, summary: str, source: str = 'distiller') -> None:
+    conn.execute("UPDATE sessions SET summary = ?, summary_source = ? WHERE session_id = ?",
+                 (summary, source, session_id))
+
+
+def session_keywords(row) -> List[str]:
+    raw = row['keywords'] if 'keywords' in row.keys() else None
+    if not raw:
+        return []
+    try:
+        return list(json.loads(raw))
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def rank_sessions_by_keywords(conn, query: str, limit: int = 50) -> List[Dict]:
+    """Sessions ordered by keyword coverage of the query (share of the query's
+    content tokens present in sessions.keywords), ties by recency. Sessions
+    with zero overlap are excluded."""
+    q = set(_content_tokens(query))
+    if not q:
+        return []
+    scored = []
+    for row in conn.execute("SELECT * FROM sessions WHERE keywords IS NOT NULL"):
+        kws = set(session_keywords(row))
+        hits = q & kws
+        if not hits:
+            continue
+        d = row_to_dict(row)
+        d['match'] = round(len(hits) / len(q), 2)
+        d['matched'] = sorted(hits)
+        scored.append(d)
+    scored.sort(key=lambda d: (d['match'], d.get('first_message_at') or ''), reverse=True)
+    return scored[:limit]
+
+
+def find_message(conn, uuid_prefix: str, session_id: Optional[str] = None) -> Optional[Dict]:
+    """Resolve a uuid prefix to one message; None if no or ambiguous match."""
+    where = "uuid LIKE ?"
+    params: list = [uuid_prefix + '%']
+    if session_id:
+        where += " AND session_id = ?"
+        params.append(session_id)
+    rows = conn.execute(f"SELECT * FROM messages WHERE {where} LIMIT 2", params).fetchall()
+    return row_to_dict(rows[0]) if len(rows) == 1 else None
+
+
+def get_message_window(conn, session_id: str, seq: int, before: int, after: int) -> List[Dict]:
+    cursor = conn.execute('''
+        SELECT * FROM messages
+        WHERE session_id = ? AND sequence_num BETWEEN ? AND ?
+        ORDER BY sequence_num, timestamp
+    ''', (session_id, seq - before, seq + after))
+    return [row_to_dict(r) for r in cursor.fetchall()]
 
 
 def upsert_session(
@@ -349,27 +529,39 @@ def search_messages(
     ''', params)
     return [dict(row) for row in cursor.fetchall()]
 
-def get_ingest_state(conn, file_name: str) -> Optional[Dict]:
-    """Get ingestion state for a file."""
-    cursor = conn.execute('SELECT * FROM ingest_state WHERE file_name = ?', (file_name,))
-    return row_to_dict(cursor.fetchone())
+def get_ingest_state(conn, file_name: str, source_dir: str = '') -> Optional[Dict]:
+    """Ingestion state for (source_dir, file_name). A pre-v4 row (source_dir
+    '') matching the basename is adopted once — rewritten under the real dir —
+    so established machines resume instead of reparsing (SIMP-D2-041)."""
+    row = conn.execute('SELECT * FROM ingest_state WHERE source_dir = ? AND file_name = ?',
+                       (source_dir, file_name)).fetchone()
+    if row is None and source_dir:
+        legacy = conn.execute("SELECT * FROM ingest_state WHERE source_dir = '' AND file_name = ?",
+                              (file_name,)).fetchone()
+        if legacy is not None:
+            conn.execute("UPDATE ingest_state SET source_dir = ? WHERE source_dir = '' AND file_name = ?",
+                         (source_dir, file_name))
+            row = legacy
+    return row_to_dict(row)
 
 
 def set_ingest_state(conn, file_name: str, file_size: int, file_mtime: float,
-                     lines_processed: int, byte_offset: int = 0):
-    """Update ingestion state for a file."""
+                     lines_processed: int, byte_offset: int = 0,
+                     source_dir: str = '', tail_hash: Optional[str] = None):
+    """Upsert ingestion state for (source_dir, file_name)."""
     now = utc_now_iso_z()
     conn.execute('''
-        INSERT INTO ingest_state (file_name, file_size, file_mtime, lines_processed,
-                                  byte_offset, last_ingested_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(file_name) DO UPDATE SET
+        INSERT INTO ingest_state (source_dir, file_name, file_size, file_mtime, lines_processed,
+                                  byte_offset, tail_hash, last_ingested_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_dir, file_name) DO UPDATE SET
             file_size = excluded.file_size,
             file_mtime = excluded.file_mtime,
             lines_processed = excluded.lines_processed,
             byte_offset = excluded.byte_offset,
+            tail_hash = excluded.tail_hash,
             last_ingested_at = excluded.last_ingested_at
-    ''', (file_name, file_size, file_mtime, lines_processed, byte_offset, now))
+    ''', (source_dir, file_name, file_size, file_mtime, lines_processed, byte_offset, tail_hash, now))
 
 
 def get_stats(conn) -> Dict[str, Any]:

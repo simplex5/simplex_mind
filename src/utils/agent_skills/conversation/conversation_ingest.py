@@ -22,6 +22,7 @@ Dependencies:
     - json, glob, os, yaml (stdlib + PyYAML)
 """
 
+import hashlib
 import json
 import glob
 import os
@@ -34,7 +35,7 @@ import yaml
 
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
-from conversation_db import get_connection, upsert_session, insert_message, insert_usage, get_ingest_state, set_ingest_state, get_stats
+from conversation_db import get_connection, upsert_session, insert_message, insert_usage, get_ingest_state, set_ingest_state, get_stats, build_session_header  # noqa: E501
 
 # Root of the simplex_mind repo (four levels up from this file)
 try:
@@ -405,6 +406,28 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
     return dict(sessions), lines_read, end_offset
 
 
+TAIL_HASH_BYTES = 256
+
+
+def _dir_key(filepath: str) -> str:
+    """Stable short key for the transcript's directory (SIMP-D2-041): transcript
+    basenames are session UUIDs, but two registered projects can hold the same
+    UUID file and a basename-only key would make them share resume state."""
+    return hashlib.sha1(_norm_path_key(os.path.dirname(filepath)).encode('utf-8')).hexdigest()[:12]
+
+
+def _tail_hash(filepath: str, offset: int):
+    """sha1 of the last TAIL_HASH_BYTES bytes before `offset` — the fingerprint
+    a resume must match, else the file was rewritten in place and only a full
+    reparse is safe. None when there is nothing before the offset."""
+    n = min(TAIL_HASH_BYTES, offset)
+    if n <= 0:
+        return None
+    with open(filepath, 'rb') as f:
+        f.seek(offset - n)
+        return hashlib.sha1(f.read(n)).hexdigest()
+
+
 def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False) -> dict:
     """Ingest a single JSONL file.
 
@@ -412,6 +435,7 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
         {'skipped': bool, 'sessions': int, 'messages_new': int, 'messages_total': int, 'lines': int}
     """
     fname = os.path.basename(filepath)
+    source_dir = _dir_key(filepath)
     stat = os.stat(filepath)
     file_size = stat.st_size
     file_mtime = stat.st_mtime
@@ -421,16 +445,18 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
     start_offset = 0
     prev_lines = 0
     if not force:
-        state = get_ingest_state(conn, fname)
+        state = get_ingest_state(conn, fname, source_dir)
         if state:
             if state['file_size'] == file_size and abs(state['file_mtime'] - file_mtime) < 0.01:
                 return {'skipped': True, 'sessions': 0, 'messages_new': 0, 'messages_total': 0, 'usage_new': 0, 'lines': 0}
             prev_offset = state['byte_offset'] if 'byte_offset' in state.keys() else 0
-            if prev_offset and 0 < prev_offset <= file_size and file_size >= (state['file_size'] or 0):
+            stored_hash = state['tail_hash'] if 'tail_hash' in state.keys() else None
+            if prev_offset and 0 < prev_offset <= file_size and file_size >= (state['file_size'] or 0) \
+                    and (stored_hash is None or stored_hash == _tail_hash(filepath, prev_offset)):
                 start_offset = prev_offset
                 prev_lines = state['lines_processed'] or 0
-            # else: file shrank/rewritten or no offset — full reparse
-            # (INSERT OR IGNORE dedups already-stored messages)
+            # else: file shrank/rewritten (tail fingerprint mismatch) or no
+            # offset — full reparse (INSERT OR IGNORE dedups stored messages)
 
     # Parse the file (from offset if incremental)
     sessions_data, lines_read, end_offset = parse_jsonl_file(filepath, start_offset=start_offset)
@@ -517,10 +543,14 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
             '(SELECT COUNT(*) FROM messages WHERE session_id = ?) WHERE session_id = ?',
             (session_id, session_id)
         )
+        # Deterministic header + keywords over the WHOLE stored session
+        # (SIMP-D2-043) — cheap, and incremental chunks accumulate.
+        build_session_header(conn, session_id)
 
     # Update ingest state (lines are cumulative across incremental runs)
     set_ingest_state(conn, fname, file_size, file_mtime,
-                     prev_lines + lines_read, byte_offset=end_offset)
+                     prev_lines + lines_read, byte_offset=end_offset,
+                     source_dir=source_dir, tail_hash=_tail_hash(filepath, end_offset))
     conn.commit()
 
     return {'skipped': False, 'sessions': len(sessions_data), 'messages_new': messages_new,
