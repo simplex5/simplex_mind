@@ -298,7 +298,8 @@ def test_doctor_requires_push_guard_registration(tmp_path):
     hooks = {"hooks": {"PreToolUse": [{"hooks": [
         {"command": "... session_digest.py ..."}, {"command": "... subconscious_recall.py ..."},
         {"command": "... protocol_gate.py ..."}, {"command": "... conversation_ingest.py ..."},
-        {"command": "... pretooluse_gate.py ..."}, {"command": "... memory_recall.py ..."}]}]}}
+        {"command": "... pretooluse_gate.py ..."}, {"command": "... memory_recall.py ..."},
+        {"command": "... evidence_capture.py ..."}, {"command": "... verification_stop.py ..."}]}]}}
     (root / ".claude" / "settings.json").write_text(json.dumps(hooks), encoding="utf-8")
     result = doctor.check_hooks(root)
     assert result["level"] == doctor.FAIL and "push_guard.py" in result["detail"]

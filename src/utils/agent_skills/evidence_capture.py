@@ -15,9 +15,13 @@ Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit calls
                     response (exit status when the payload carries one, else
                     output heuristics — unknown stays NULL, never guessed)
 
-Payload note (measured 2026-09-05): the harness's Bash tool_response is an
-object; the raw key set is logged in the hook_events reason column on every
-capture so the parser can be checked against reality at any time.
+Payload note (measured 2026-09-05 on a live pytest run): the harness's Bash
+tool_response is an object with keys interrupted, isImage, noOutputExpected,
+stderr, stdout — NO exit code. Pass/fail therefore comes from output
+heuristics (pytest summary / [100%] progress line, ruff "All checks passed",
+doctor HEALTHY) and an "Exit code N" line when one is present. The raw key
+set is logged in the hook_events reason column on every capture so the parser
+can be re-checked against reality at any time.
 
 Guarantees: always exits 0; never emits a decision (PostToolUse cannot block
 anyway); writes only to hooks.db; fail-open with a `[evidence-capture
@@ -100,10 +104,12 @@ def passed_from_response(kind: str, resp):
         return 1 if int(m.group(1)) == 0 else 0
     low = text.lower()
     if kind == "test":
-        if re.search(r"\b\d+ failed\b|\berror(?:s)?\b.*collecting|\bfailures?:\s*[1-9]", low):
+        if re.search(r"\b\d+ failed\b|\berror(?:s)?\b.*collecting|\bfailures?:\s*[1-9]|"
+                     r"^(?:failed|error) ", low, re.M):
             return 0
-        if re.search(r"\b\d+ passed\b|\ball tests passed\b|tests? (?:run|passed).*\b0 failed", low):
-            return 1
+        if re.search(r"\b\d+ passed\b|\ball tests passed\b|tests? (?:run|passed).*\b0 failed|"
+                     r"\[100%\]", low):
+            return 1  # pytest -q prints only the progress line when everything passes
     elif kind == "lint":
         if "all checks passed" in low or "no issues found" in low:
             return 1

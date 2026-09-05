@@ -71,6 +71,12 @@ def test_passed_from_exit_status_keys_and_text():
     assert evidence_capture.passed_from_response("lint", "Found 3 errors.") == 0
     assert evidence_capture.passed_from_response("build", {"stdout": "doctor: HEALTHY"}) == 1
     assert evidence_capture.passed_from_response("test", {"stdout": "nothing conclusive"}) is None
+    # measured harness shape: no exit code, pytest -q leaves only the progress line
+    assert evidence_capture.passed_from_response(
+        "test", {"interrupted": False, "isImage": False, "noOutputExpected": False,
+                 "stderr": "", "stdout": "......... [100%]"}) == 1
+    assert evidence_capture.passed_from_response(
+        "test", {"stdout": "FAILED tests/test_x.py::test_y - assert 1 == 2\n1 failed, 3 passed"}) == 0
 
 
 def test_edits_and_docs_scope(env):
