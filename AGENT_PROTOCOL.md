@@ -171,6 +171,10 @@ python src/utils/agent_skills/memory/memory_write.py \
 python src/utils/agent_skills/memory/hybrid_search.py --query "..."
 ```
 
+> Claude Code additionally recalls memory automatically: the `memory/memory_recall.py`
+> `UserPromptSubmit` hook (SIMP-D2-072) injects up to two matching entries per prompt with a
+> `[memory-recall: #id]` marker. Agents without hooks must search explicitly.
+
 When a project is active, `memory_write.py` auto-appends a `project:<name>` tag to the
 database row (not the daily log). The `protocol_gate.py` UserPromptSubmit hook uses these
 tags to scope its 5-resolved-tickets memory-cadence demand per project — a memory write
