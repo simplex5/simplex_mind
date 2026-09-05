@@ -585,7 +585,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
 ├── .github/workflows/ci.yml           ← CI: pytest + ruff, ubuntu + windows
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, recall, gate, ticket-gate, ingest)
+│   ├── settings.json                  ← hook registrations (digest, recall, gate, ticket-gate, push-guard, ingest)
 │   └── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe)
 ├── tests/                             ← pytest suite (hermetic; "a new tool needs a test")
 ├── database/
@@ -603,10 +603,11 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
 └── src/utils/agent_skills/
     ├── memory/                        ← memory tools (incl. session_digest + protocol_gate hooks, hook_state.py → hooks.db)
-    ├── tickets/                       ← ticket tools (incl. pretooluse_gate.py ticket-gate hook)
+    ├── tickets/                       ← ticket tools (incl. pretooluse_gate.py ticket-gate hook; closure guard lives in ticket_db.py)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, autotune
     ├── git_commit.py                  ← git operations
+    ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
     ├── init.py                        ← project bootstrapper (--mark-onboarded)
     ├── doctor.py                      ← health checks, onboarding classification
     ├── backup_db.py                   ← SQLite online-backup of persistent DBs

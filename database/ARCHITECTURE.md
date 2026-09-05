@@ -8,7 +8,7 @@ the subconscious index + autotune state (§5), and `backups/` snapshots (§6) �
 none committed.
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–3), `ticket_db.py` (1), `conversation_db.py` (1–2) — declare an ordered
+(migrations 1–3), `ticket_db.py` (1–2), `conversation_db.py` (1–2) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -71,6 +71,10 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 ## 2. Ticket databases — per project
 
 Managed by `src/utils/agent_skills/tickets/ticket_db.py`, routed via `project_resolver.py`.
+Migration 2 (SIMP-D2-063) rebuilds the table to add `origin`/`split_from` and the
+`pending_user_verification` status; the rebuild runs inside one `BEGIN IMMEDIATE`
+transaction with a row-presence assertion (SIMP-D2-070), so an interrupted copy rolls back
+to the intact v1 table instead of stranding rows in `tickets_old`.
 
 **One database per project:** each project registered in `projects.yaml` has its own DB at
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
@@ -101,7 +105,7 @@ are historical records and are not rewritten.
 |--------|------|-------|
 | `id` | TEXT PK | Format: `<PREFIX>-<MACHINE>-NNN` (e.g. `SIMP-L1-042`; prefix + machine id from projects.yaml; `NNN` = 3-digit minimum, grows past 999) |
 | `ticket_type` | TEXT | `bug`, `feature`, `task`, `improvement`, `documentation` |
-| `status` | TEXT | `open`, `in_progress`, `blocked`, `done`, `wont_fix` |
+| `status` | TEXT | `open`, `in_progress`, `blocked`, `pending_user_verification` (fix awaiting the user's test — non-terminal), `done`, `wont_fix` |
 | `priority` | TEXT | `low`, `medium`, `high`, `critical` |
 | `title` | TEXT | Short description |
 | `description` | TEXT | Full details |
@@ -109,12 +113,15 @@ are historical records and are not rewritten.
 | `how_discovered` | TEXT | Manual or auto-detected |
 | `created_at` | TEXT | Auto-set |
 | `updated_at` | TEXT | Auto-set |
-| `resolved_at` | TEXT | Set when status becomes `done` or `wont_fix` |
-| `notes` | TEXT | Append-only notes field |
+| `resolved_at` | TEXT | Set when status becomes `done` or `wont_fix`; cleared by any non-terminal status, including `pending_user_verification` |
+| `notes` | TEXT | Append-only notes field; a guarded closure appends the user's verbatim confirmation as an audit line |
+| `origin` | TEXT | `user_report`, `agent_found`, `checklist_review`, `automated`, or NULL (pre-v2 rows); the CLI requires it for bugs; not update-mutable. Drives the closure guard (SIMP-D2-063) |
+| `split_from` | TEXT | Parent ticket ID when split off during diagnosis; indexed; read by protocol_gate's reframe check |
 
 ### Writers
 
 - `ticket_create.py` — manual ticket creation
+- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; outcomes logged to hooks.db event `closure_guard`
 - `memory_post_run.py` → `_check_anomalies()` — auto-creates bug tickets for high fix-cycle files (with dedup against open tickets)
 
 ### Readers
@@ -172,7 +179,7 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 
 ### Writers / Readers
 
-- Writers: `protocol_gate.py`, `subconscious_recall.py`, `tickets/pretooluse_gate.py`
+- Writers: `protocol_gate.py`, `subconscious_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `tickets/ticket_db.py` (closure-guard outcomes)
 - Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), same hooks for their own state
 
 ---

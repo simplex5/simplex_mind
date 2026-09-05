@@ -136,24 +136,65 @@ def _migration_2_origin_split_status(conn: sqlite3.Connection) -> None:
     The status CHECK constraint cannot be ALTERed in SQLite — rebuild the
     table (memory_db.py migration-2 pattern: RENAME -> CREATE -> copy -> DROP).
     DDL is frozen literal SQL (SIMP-D2-040): never built from the mutable
-    VALID_* constants. Crash-safe re-entry: a prior attempt that died between
-    steps leaves either 'origin' already present (skip) or a tickets_old
-    remnant (recovered below); the copy uses INSERT OR IGNORE so a partial
-    copy resumes without duplicating rows.
+    VALID_* constants.
+
+    Atomicity (SIMP-D2-070): Python's sqlite3 auto-commits DDL, so without an
+    explicit transaction the RENAME and CREATE are durable before the copy
+    starts — a kill, hook timeout, or SQLITE_BUSY mid-copy would strand every
+    row in tickets_old behind an empty v2 table. The whole rebuild therefore
+    runs inside one BEGIN IMMEDIATE; any failure rolls back to the untouched
+    v1 table. Re-entry: 'origin' present AND no tickets_old remnant = done
+    (skip); a remnant from an older non-atomic attempt is recovered by copying
+    it into the v2 table (INSERT OR IGNORE keeps rows written since) and a
+    row-presence assertion fails loudly rather than dropping anything.
     """
     cursor = conn.cursor()
     tables = {r[0] for r in cursor.execute(
         "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    has_old = 'tickets_old' in tables
+    has_v2 = False
     if 'tickets' in tables:
         cols = {r[1] for r in cursor.execute('PRAGMA table_info(tickets)').fetchall()}
-        if 'origin' in cols:
-            return  # already migrated (crash between migration and version bump)
-        cursor.execute('ALTER TABLE tickets RENAME TO tickets_old')
-    elif 'tickets_old' not in tables:
+        has_v2 = 'origin' in cols
+        if has_v2 and not has_old:
+            return  # fully migrated (crash between migration and version bump)
+        if not has_v2 and has_old:
+            raise RuntimeError(
+                "tickets and tickets_old both exist and tickets is still v1 — "
+                "ambiguous migration state; inspect the DB by hand before retrying")
+    elif not has_old:
         # Neither table exists — nothing to rebuild (migration 1 creates fresh
         # DBs; this branch is unreachable in practice but must not crash).
         return
-    cursor.execute('''
+
+    conn.commit()  # close any implicit transaction so BEGIN is legal
+    cursor.execute('BEGIN IMMEDIATE')
+    try:
+        if not has_old:
+            cursor.execute('ALTER TABLE tickets RENAME TO tickets_old')
+        if not has_v2:
+            cursor.execute(_V2_TICKETS_DDL)
+        cursor.execute(_V2_COPY_SQL)
+        stranded = cursor.execute('''
+            SELECT COUNT(*) FROM tickets_old o
+            WHERE NOT EXISTS (SELECT 1 FROM tickets t WHERE t.id = o.id)
+        ''').fetchone()[0]
+        if stranded:
+            raise RuntimeError(f"migration 2 copy left {stranded} row(s) behind — rolled back")
+        cursor.execute('DROP TABLE tickets_old')
+        # The old table's indexes dropped with it — recreate on the rebuilt table.
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_type ON tickets(ticket_type)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_project ON tickets(project)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_split_from ON tickets(split_from)')
+        cursor.execute('COMMIT')
+    except Exception:
+        cursor.execute('ROLLBACK')
+        raise
+
+
+_V2_TICKETS_DDL = '''
         CREATE TABLE tickets (
             id TEXT PRIMARY KEY,
             ticket_type TEXT NOT NULL CHECK(ticket_type IN ('bug', 'feature', 'task', 'improvement', 'documentation')),
@@ -170,23 +211,16 @@ def _migration_2_origin_split_status(conn: sqlite3.Connection) -> None:
             origin TEXT CHECK(origin IN ('user_report', 'agent_found', 'checklist_review', 'automated')),
             split_from TEXT
         )
-    ''')
-    cursor.execute('''
+'''
+
+_V2_COPY_SQL = '''
         INSERT OR IGNORE INTO tickets
             (id, ticket_type, status, priority, title, description, project,
              how_discovered, created_at, updated_at, resolved_at, notes)
         SELECT id, ticket_type, status, priority, title, description, project,
                how_discovered, created_at, updated_at, resolved_at, notes
         FROM tickets_old
-    ''')
-    cursor.execute('DROP TABLE tickets_old')
-    # The old table's indexes dropped with it — recreate on the rebuilt table.
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_type ON tickets(ticket_type)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_project ON tickets(project)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_split_from ON tickets(split_from)')
-    conn.commit()
+'''
 
 
 MIGRATIONS = [

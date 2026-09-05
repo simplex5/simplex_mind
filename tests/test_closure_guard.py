@@ -248,3 +248,70 @@ def test_fresh_db_lands_on_v2(fake_projects):
     conn.close()
     assert version == 2
     assert {"origin", "split_from"} <= cols
+
+
+# ── migration v2 atomicity (SIMP-D2-070) ────────────────────────────────────
+
+def _tables(path: Path) -> set:
+    con = sqlite3.connect(path)
+    t = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    con.close()
+    return t
+
+
+def test_migration_rolls_back_whole_rebuild_on_copy_failure(fake_projects, monkeypatch):
+    """A failure mid-copy must leave the v1 table untouched: no rename, no empty
+    v2 table, no tickets_old remnant, user_version still 1."""
+    db_path = fake_projects["proj_dir"] / "database" / "tickets.db"
+    _v1_db(db_path)
+    good_copy_sql = ticket_db._V2_COPY_SQL
+    monkeypatch.setattr(ticket_db, "_V2_COPY_SQL",
+                        "INSERT INTO tickets SELECT * FROM no_such_table")
+    with pytest.raises(sqlite3.OperationalError):
+        ticket_db.get_connection(target="alpha")
+    assert _tables(db_path) >= {"tickets"} and "tickets_old" not in _tables(db_path)
+    con = sqlite3.connect(db_path)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)")}
+    n = con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
+    version = con.execute("PRAGMA user_version").fetchone()[0]
+    con.close()
+    assert "origin" not in cols and n == 3 and version == 1
+    # and the untouched DB migrates cleanly once the fault is gone
+    monkeypatch.setattr(ticket_db, "_V2_COPY_SQL", good_copy_sql)
+    conn = ticket_db.get_connection(target="alpha")
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 3
+    conn.close()
+
+
+def test_migration_recovers_rows_stranded_by_pre_fix_attempt(fake_projects):
+    """State left by the non-atomic pre-fix code: full tickets_old, empty v2
+    tickets, plus one ticket written after the strand. Recovery must merge the
+    stranded rows in, keep the newer row, and drop the remnant."""
+    db_path = fake_projects["proj_dir"] / "database" / "tickets.db"
+    _v1_db(db_path)
+    con = sqlite3.connect(db_path)
+    con.execute("ALTER TABLE tickets RENAME TO tickets_old")
+    con.execute(ticket_db._V2_TICKETS_DDL)
+    con.execute("INSERT INTO tickets (id, ticket_type, status, title, origin) VALUES "
+                "('ALPH-T9-004', 'bug', 'open', 'Written after the strand', 'agent_found')")
+    con.commit()
+    con.close()
+    conn = ticket_db.get_connection(target="alpha")
+    ids = [r[0] for r in conn.execute("SELECT id FROM tickets ORDER BY id")]
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.close()
+    assert ids == ["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-004"]
+    assert version == 2
+    assert "tickets_old" not in _tables(db_path)
+
+
+def test_migration_refuses_ambiguous_v1_plus_remnant(fake_projects):
+    db_path = fake_projects["proj_dir"] / "database" / "tickets.db"
+    _v1_db(db_path)
+    con = sqlite3.connect(db_path)
+    con.execute("CREATE TABLE tickets_old AS SELECT * FROM tickets WHERE 0")
+    con.commit()
+    con.close()
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        ticket_db.get_connection(target="alpha")
+    assert _tables(db_path) >= {"tickets", "tickets_old"}  # nothing dropped
