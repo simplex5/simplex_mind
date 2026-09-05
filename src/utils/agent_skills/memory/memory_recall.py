@@ -53,6 +53,23 @@ MIN_IMPORTANCE = 6         # below this an entry is not worth unprompted context
 MIN_PROMPT_WORDS = 5       # "ok", "yes do that" never trigger
 MIN_BM25 = 0.35            # normalized BM25 floor (share of the best possible score)
 STRONG_BM25 = 0.6          # BM25 alone selects at this level (no embedding needed)
+MIN_HITS = 2               # distinct content tokens of the prompt an entry must contain (SIMP-D2-077)
+MIN_COVERAGE = 0.25        # ...and that overlap as a share of the prompt's content tokens
+STRONG_COVERAGE = 0.4      # keyword-only selection (no embedding) needs this coverage too
+
+# Normalizing BM25 by the best score in the pool makes the top entry ALWAYS
+# 'strong' — replaying real prompts showed "show the differences in a table"
+# injecting a sqlite-DDL lesson on the strength of 'in', 'not', 'table', 'the'.
+# Stopwords are dropped from the prompt, and an absolute overlap floor
+# (MIN_HITS / MIN_COVERAGE) gates every keyword match.
+STOPWORDS = frozenset("""
+a an and are as at be been but by can could did do does doing done for from had has have
+he her here his how i if in into is it its just let lets like me more most my no not now of
+on one only or other our out over own please said same she should so some such than that the
+their them then there these they this those to too up us very want was we were what when where
+which while who why will with would you your yes ok okay yeah yea also all any about after
+before again make sure think know need get got going go im dont doesnt cant wont isnt arent
+""".split())
 MIN_COSINE = 0.55          # semantic rescue floor (bge-small; memory entries are long prose)
 MIN_COMBINED = 0.45        # 0.6*bm25 + 0.4*cosine floor when both signals exist
 
@@ -84,11 +101,18 @@ def candidates(injected: set) -> list:
     return [dict(r) for r in rows if r["id"] not in injected]
 
 
+def content_tokens(text: str) -> list:
+    """tokenize() minus stopwords — the words that can carry topical signal."""
+    return [t for t in tokenize(text) if t not in STOPWORDS]
+
+
 def bm25_scores(prompt: str, entries: list) -> dict:
-    """{entry_id: normalized score in [0,1]} — the prompt's tokens against
-    each entry's content, normalized by the best achievable score so the
-    floor constants are stable across DB sizes."""
-    q = tokenize(prompt)
+    """{entry_id: normalized score in [0,1]} — the prompt's content tokens
+    against each entry, normalized by the best score in the pool (stable
+    ranking across DB sizes) but ONLY for entries that clear the absolute
+    overlap floor: >= MIN_HITS distinct prompt tokens present and coverage
+    >= MIN_COVERAGE (SIMP-D2-077). Entries below the floor get no score."""
+    q = content_tokens(prompt)
     if not q or not entries:
         return {}
     docs = {e["id"]: tokenize(e["content"] or "") for e in entries}
@@ -97,11 +121,25 @@ def bm25_scores(prompt: str, entries: list) -> dict:
     freqs = Counter()
     for d in docs.values():
         freqs.update(set(d))
-    raw = {eid: simple_bm25_score(q, d, avg_len, n, freqs) for eid, d in docs.items()}
+    qset = set(q)
+    raw = {}
+    for eid, d in docs.items():
+        hits = qset & set(d)
+        if len(hits) < MIN_HITS or len(hits) / len(qset) < MIN_COVERAGE:
+            continue
+        raw[eid] = simple_bm25_score(q, d, avg_len, n, freqs)
     best = max(raw.values()) if raw else 0.0
     if best <= 0:
         return {}
     return {eid: s / best for eid, s in raw.items() if s > 0}
+
+
+def coverage(prompt: str, entry: dict) -> float:
+    """Share of the prompt's content tokens present in the entry."""
+    q = set(content_tokens(prompt))
+    if not q:
+        return 0.0
+    return len(q & set(tokenize(entry.get("content") or ""))) / len(q)
 
 
 def _cosine(a: list, b: list) -> float:
@@ -128,9 +166,10 @@ def _prompt_embedding(prompt: str):
 def select(prompt: str, entries: list, embed=None) -> list:
     """Rank candidates; return up to MAX_ENTRIES (entry, score) tuples."""
     bm = bm25_scores(prompt, entries)
-    strong = sorted((eid for eid, s in bm.items() if s >= STRONG_BM25),
-                    key=lambda eid: bm[eid], reverse=True)
     by_id = {e["id"]: e for e in entries}
+    cov = {eid: coverage(prompt, by_id[eid]) for eid in bm}
+    strong = sorted((eid for eid, s in bm.items() if s >= STRONG_BM25 and cov[eid] >= STRONG_COVERAGE),
+                    key=lambda eid: (bm[eid], cov[eid]), reverse=True)
     if len(strong) >= MAX_ENTRIES:
         return [(by_id[eid], bm[eid]) for eid in strong[:MAX_ENTRIES]]
 
@@ -148,11 +187,12 @@ def select(prompt: str, entries: list, embed=None) -> list:
                 c = _cosine(vec, bytes_to_embedding(e["embedding"]))
             except Exception:
                 c = 0.0
+        kw_strong = b >= STRONG_BM25 and cov.get(e["id"], 0.0) >= STRONG_COVERAGE
         if vec is None:
-            ok, score = b >= MIN_BM25, b
+            ok, score = kw_strong or b >= MIN_BM25, b
         else:
             score = 0.6 * b + 0.4 * c
-            ok = b >= STRONG_BM25 or c >= MIN_COSINE or (b >= MIN_BM25 and score >= MIN_COMBINED)
+            ok = kw_strong or c >= MIN_COSINE or (b >= MIN_BM25 and score >= MIN_COMBINED)
         if ok:
             scored.append((e, score))
     scored.sort(key=lambda t: (t[1], t[0]["importance"]), reverse=True)

@@ -128,3 +128,27 @@ def test_broken_memory_db_degrades_visibly_once(recall_env, monkeypatch):
     rc, out = recall_env.run(PROMPT, "d")
     assert rc == 0 and out is None
     assert ("degraded", "RuntimeError") in recall_env.events()
+
+
+# ── precision floor (SIMP-D2-077) ───────────────────────────────────────────
+
+def test_stopword_only_overlap_injects_nothing(recall_env):
+    """Normalizing by the best pool score used to make the top entry always
+    'strong'; 'show the differences in a table' injected a sqlite lesson on
+    the strength of 'in', 'not', 'table', 'the'."""
+    recall_env.add("Python sqlite3 auto-commits DDL outside a transaction; the rebuild "
+                   "left rows stranded in the old table and not in the new one.")
+    rc, out = recall_env.run("show all the differences in a table not some table with a paragraph")
+    assert out is None
+
+
+def test_single_rare_token_is_not_enough(recall_env):
+    recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
+    rc, out = recall_env.run("please tell me a joke about a navmesh and nothing else")
+    assert out is None  # one content token in common ('navmesh') is below MIN_HITS
+
+
+def test_real_overlap_still_fires(recall_env):
+    eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
+    rc, out = recall_env.run("why do agents re-snap after enable when the navmesh bake changes the walkable layer")
+    assert out is not None and f"#{eid}" in out["systemMessage"]
