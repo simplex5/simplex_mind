@@ -34,7 +34,7 @@ import re
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -49,6 +49,7 @@ except ImportError:
     from memory import hook_state
 
 GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+FALLBACK_GRACE_SECONDS = 120  # own-stamp fallback looks back this far (ticket minted just before the first edit)
 
 DEMAND = (
     "<ticket-gate> Deterministic protocol check (SIMP-D2-039/071): a file-editing "
@@ -93,14 +94,17 @@ def _target_path(data: dict) -> Path:
 
 def _session_start(session_id: str, state: dict) -> str:
     """UTC 'YYYY-MM-DD HH:MM:SS' the session began. Prefer protocol_gate's stamp
-    (set on the first user prompt); otherwise stamp this gate's first
-    invocation. Persisted in this gate's own state so it is stable afterwards."""
+    (set on the first user prompt, before any ticket work). Without it — a
+    subagent, or a session whose first activity is an edit — stamp this gate's
+    first invocation minus FALLBACK_GRACE_SECONDS, so a ticket minted seconds
+    before the first edit still counts. Persisted in this gate's own state."""
     if state.get("session_start"):
         return state["session_start"]
     pg = hook_state.get_state("protocol_gate", session_id)
     start = pg.get("session_start") if isinstance(pg, dict) else None
     if not start:
-        start = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        start = (datetime.now(timezone.utc) - timedelta(seconds=FALLBACK_GRACE_SECONDS)
+                 ).strftime("%Y-%m-%d %H:%M:%S")
     state["session_start"] = start
     return start
 

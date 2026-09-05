@@ -113,7 +113,9 @@ Extended 2026-09-05 (SIMP-D2-072): **memory recall hook** (`memory/memory_recall
 UserPromptSubmit) — the read half of memory.db made automatic after telemetry showed 299
 entries written and 5 ever read: per prompt, BM25 + stored-embedding cosine against the
 active project's + global entries (importance ≥ 6), ≤ 2 injected once per session each with a
-`[memory-recall: #id]` marker, access bookkeeping written back so pruning finally has data.
+`[memory-recall: #id]` marker, access bookkeeping written back so pruning finally has data. Precision floor added the same day (SIMP-D2-077) after a
+replay of real prompts showed stopword-only overlap injecting unrelated entries: stopwords
+dropped, ≥ 2 shared content tokens and ≥ 25% coverage required before any keyword score.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review
