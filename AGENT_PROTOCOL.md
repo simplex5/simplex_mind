@@ -234,7 +234,7 @@ user's prompt matches — philosophy costs context only when relevant.
 - **Engine:** a `UserPromptSubmit` hook runs `src/utils/agent_skills/subconscious/subconscious_recall.py`,
   which matches the prompt against `database/memory/subconscious_index.json`
   (keywords primary, embedding-cosine >= 0.70 as rescue), injects at most 2 pieces,
-  each at most once per session, and always fails open.
+  each at most once per 30 eligible prompts (cooldown re-arm, SIMP-D2-074), and always fails open.
 - **Piece format:** frontmatter (`name`, `summary`, `keywords`, `source`) + prose body.
 - **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults (works
   out of the box); personal phrasing lives in the local, gitignored overlay

@@ -10,9 +10,15 @@ Registered in .claude/settings.json under hooks.UserPromptSubmit.
 
 Guarantees:
 - Always exits 0 — a broken subconscious must never block a prompt (fail-open).
-- Session dedup: a piece is injected at most once per session (durable state
-  in database/hooks.db keyed by session_id — SIMP-D2-038; every invocation
-  also logs an outcome+duration event there for observability).
+- Cooldown dedup (SIMP-D2-074): a piece re-arms COOLDOWN_PROMPTS eligible
+  prompts after it last fired, instead of once per session — 30-day telemetry
+  showed 366 of 651 prompts skipped as 'all pieces injected' because a 10-piece
+  library at 2 per prompt exhausts itself ~5 prompts into a long session.
+  Durable state in database/hooks.db keyed by session_id (SIMP-D2-038); every
+  invocation also logs an outcome+duration event there for observability.
+- Latency: the prompt embedding (~1 s model load) is computed only when keyword
+  hits leave room for a semantic rescue — with MAX_PIECES keyword matches
+  already in hand the embedding cannot change the outcome and is skipped.
 - Skips trivial prompts (short confirmations) and slash commands.
 - At most MAX_PIECES pieces per prompt, well under the 10k injection cap.
 - Prints a visible `[subconscious: <piece names>]` marker line (systemMessage)
@@ -48,6 +54,7 @@ SEMANTIC_THRESHOLD = 0.70   # cosine floor for embedding-only matches.
 # bar below 0.70 lets second-tier pieces leak in on every reasoning-flavored
 # prompt. Keywords are the primary trigger; semantic only rescues near-twins.
 MAX_PIECES = 2              # max pieces injected per prompt
+COOLDOWN_PROMPTS = 30       # eligible prompts before a fired piece may fire again (SIMP-D2-074)
 MIN_PROMPT_WORDS = 5        # "ok", "yes do that" etc. never trigger
 
 PREAMBLE = (
@@ -112,6 +119,31 @@ def _staleness_note(index) -> str:
     return ""
 
 
+def _load_state(raw) -> dict:
+    """Session state: {"prompts": eligible-prompt counter, "fired": {piece: prompt#},
+    "flags": [...]}. Pre-SIMP-D2-074 state was a sorted list of injected names
+    (plus "__..." flags); migrate it as "fired at prompt 0" so a mid-session
+    upgrade keeps its dedup instead of re-firing everything."""
+    if isinstance(raw, dict) and "fired" in raw:
+        return {"prompts": int(raw.get("prompts", 0)),
+                "fired": {k: int(v) for k, v in (raw.get("fired") or {}).items()},
+                "flags": list(raw.get("flags") or [])}
+    names = raw if isinstance(raw, list) else []
+    return {"prompts": 0,
+            "fired": {n: 0 for n in names if not str(n).startswith("__")},
+            "flags": [n for n in names if str(n).startswith("__")]}
+
+
+def _embed(prompt: str):
+    """Local fastembed vector for the prompt, or None (keyword-only mode)."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
+        import embed_memory
+        return list(embed_memory._get_local_model().embed([prompt]))[0].tolist()
+    except Exception:
+        return None
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
@@ -133,34 +165,36 @@ def main() -> int:
     index = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
     stale_note = _staleness_note(index)
 
-    injected = set(hook_state.get_state("subconscious_recall", session_id, default=[]) or [])
+    state = _load_state(hook_state.get_state("subconscious_recall", session_id, default=None))
+    state["prompts"] += 1  # eligible prompts only (short/command prompts returned above)
+    fired = state["fired"]
+    flags = set(state["flags"])
 
-    candidates = [p for p in index["pieces"] if p["name"] not in injected]
+    candidates = [p for p in index["pieces"]
+                  if p["name"] not in fired or state["prompts"] - fired[p["name"]] >= COOLDOWN_PROMPTS]
     if not candidates:
-        return _done("skipped", "all-pieces-injected")
+        hook_state.set_state("subconscious_recall", session_id, state)
+        return _done("skipped", "all-pieces-cooling")
 
     prompt_norm = normalize(prompt)
     scored = []
     kw_scores = {p["name"]: keyword_hits(prompt_norm, p["keywords"]) for p in candidates}
 
-    # Embed the prompt only if it could change the outcome; keyword hits alone
-    # can select, but cosine both ranks them and rescues synonym phrasings.
+    # Embed the prompt only if it could change the outcome: keyword hits alone
+    # select, cosine ranks them and rescues synonym phrasings — but once
+    # MAX_PIECES keyword matches exist, no rescue can enter the top set, so the
+    # ~1 s model load is pure latency and is skipped (SIMP-D2-074).
     prompt_emb = None
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
-        import embed_memory
-        model = embed_memory._get_local_model()
-        prompt_emb = list(model.embed([prompt]))[0].tolist()
-    except Exception:
-        pass  # keyword-only mode
+    if sum(1 for v in kw_scores.values() if v >= 1) < MAX_PIECES:
+        prompt_emb = _embed(prompt)
 
     # Index built with a different embedding model → every cosine would be
     # garbage. Drop to keyword-only mode, visibly, once per session. (SIMP-D2-034)
     degraded = ""
     if prompt_emb and candidates and len(candidates[0].get("embedding", [])) != len(prompt_emb):
         prompt_emb = None
-        if "__dim_mismatch_warned__" not in injected:
-            injected.add("__dim_mismatch_warned__")
+        if "__dim_mismatch_warned__" not in flags:
+            flags.add("__dim_mismatch_warned__")
             degraded = ("[subconscious degraded: index embedding dimension != model — "
                         "semantic rescue off; run subconscious_index.py]")
 
@@ -170,10 +204,11 @@ def main() -> int:
         if kw >= 1 or sem >= SEMANTIC_THRESHOLD:
             scored.append((kw, sem, p))
 
+    state["flags"] = sorted(flags)
     if not scored:
+        hook_state.set_state("subconscious_recall", session_id, state)
         if degraded:
             print(json.dumps({"systemMessage": degraded}))
-            hook_state.set_state("subconscious_recall", session_id, sorted(injected))
             return _done("degraded", "embedding-dim-mismatch")
         return _done("skipped", "no-match")
     scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
@@ -190,8 +225,9 @@ def main() -> int:
         }
     }))
 
-    hook_state.set_state("subconscious_recall", session_id,
-                         sorted(injected | {p["name"] for p in chosen}))
+    for p in chosen:
+        fired[p["name"]] = state["prompts"]
+    hook_state.set_state("subconscious_recall", session_id, state)
     return _done("degraded" if degraded else "fired", ",".join(p["name"] for p in chosen))
 
 

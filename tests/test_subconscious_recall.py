@@ -2,8 +2,17 @@
 mismatched-dimension vectors — zip() silently truncates, so an index built
 with a different embedding model scored meaningless dot products with no
 error, forever. semantic_search.py already guarded this; the hook didn't."""
+import contextlib
+import io
+import json
+import sqlite3
+import sys
+from types import SimpleNamespace
+
 import pytest
 
+from memory import hook_state
+from subconscious import subconscious_recall as recall
 from subconscious.subconscious_recall import cosine
 
 
@@ -16,3 +25,85 @@ def test_cosine_matched_lengths_normal_math():
     assert cosine([1.0, 0.0], [1.0, 0.0]) == pytest.approx(1.0)
     assert cosine([1.0, 0.0], [0.0, 1.0]) == pytest.approx(0.0)
     assert cosine([0.0, 0.0], [0.0, 0.0]) == 0.0  # zero-norm guard unchanged
+
+
+# ── hook behaviour: cooldown re-arm + embedding gate (SIMP-D2-074) ──────────
+@pytest.fixture
+def recall_env(tmp_path, monkeypatch):
+    index = {"model": "test", "built_at": "2000-01-01T00:00:00", "library": "t", "pieces": [
+        {"name": "alpha", "file": "a", "summary": "", "keywords": ["rebase", "git history"],
+         "source": "", "text": "ALPHA TEXT", "embedding": [1.0, 0.0, 0.0]},
+        {"name": "beta", "file": "b", "summary": "", "keywords": ["rebase"],
+         "source": "", "text": "BETA TEXT", "embedding": [0.0, 1.0, 0.0]},
+        {"name": "gamma", "file": "c", "summary": "", "keywords": ["unrelatedword"],
+         "source": "", "text": "GAMMA TEXT", "embedding": [0.0, 0.0, 1.0]},
+    ]}
+    (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    monkeypatch.setattr(recall, "INDEX_PATH", tmp_path / "index.json")
+    monkeypatch.setattr(recall, "PIECES_DIR", tmp_path / "nopieces")
+    monkeypatch.setattr(recall, "KEYWORD_OVERLAY", tmp_path / "nooverlay.json")
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    calls = {"embed": 0}
+
+    def fake_embed(prompt):
+        calls["embed"] += 1
+        return [1.0, 1.0, 1.0]  # equidistant: cosine 0.577 to every piece, below the floor
+    monkeypatch.setattr(recall, "_embed", fake_embed)
+
+    def run(prompt, session="s"):
+        payload = json.dumps({"session_id": session, "prompt": prompt}).encode()
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload)))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            recall.main()
+        out = buf.getvalue().strip()
+        return json.loads(out) if out else None
+
+    return SimpleNamespace(run=run, calls=calls, state=lambda s="s": hook_state.get_state("subconscious_recall", s))
+
+
+def test_keyword_fill_skips_embedding_and_fires_both(recall_env):
+    out = recall_env.run("please rebase this branch onto the latest git history first")
+    assert out["systemMessage"] == "[subconscious: alpha, beta]"
+    assert recall_env.calls["embed"] == 0  # two keyword hits = slots full, no model load
+    assert recall_env.state()["fired"] == {"alpha": 1, "beta": 1}
+
+
+def test_semantic_rescue_only_when_slots_remain(recall_env, monkeypatch):
+    monkeypatch.setattr(recall, "_embed", lambda prompt: [0.0, 0.0, 1.0])  # near gamma
+    out = recall_env.run("this prompt matches nothing by keyword at all really")
+    assert out["systemMessage"] == "[subconscious: gamma]"  # cosine 1.0 >= threshold
+
+
+def test_no_match_still_pays_embedding_only_once_per_prompt(recall_env):
+    out = recall_env.run("this prompt matches nothing by keyword at all really")
+    assert out is None and recall_env.calls["embed"] == 1
+
+
+def test_piece_stays_silent_during_cooldown_then_rearms(recall_env, monkeypatch):
+    recall_env.run("please rebase this branch onto the latest git history first")
+    out = recall_env.run("please rebase this branch onto the latest git history again")
+    assert out is None  # alpha/beta cooling; gamma has no keyword and the neutral embedding is below the floor
+    st = recall_env.state()
+    assert st["prompts"] == 2 and "alpha" in st["fired"]
+    monkeypatch.setattr(recall, "COOLDOWN_PROMPTS", 3)
+    recall_env.run("filler prompt with enough words to count as eligible")
+    out = recall_env.run("please rebase this branch onto the latest git history once more")
+    assert out is not None and "alpha" in out["systemMessage"]
+
+
+def test_all_cooling_is_logged_not_exhausted(recall_env, monkeypatch):
+    monkeypatch.setattr(recall, "MAX_PIECES", 3)
+    recall_env.run("rebase the git history and also unrelatedword please")
+    recall_env.run("rebase the git history and also unrelatedword please")
+    con = sqlite3.connect(hook_state.DB_PATH)
+    reasons = [r[0] for r in con.execute("SELECT reason FROM hook_events WHERE hook='subconscious_recall'")]
+    assert "all-pieces-cooling" in reasons and "all-pieces-injected" not in reasons
+
+
+def test_legacy_list_state_migrates_as_fired(recall_env):
+    hook_state.set_state("subconscious_recall", "old", ["alpha", "__dim_mismatch_warned__"])
+    out = recall_env.run("please rebase this branch onto the latest git history first", session="old")
+    assert out["systemMessage"] == "[subconscious: beta]"  # alpha cooling from prompt 0
+    st = recall_env.state("old")
+    assert st["fired"]["alpha"] == 0 and st["flags"] == ["__dim_mismatch_warned__"]

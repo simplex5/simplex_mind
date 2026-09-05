@@ -15,7 +15,9 @@ machine after one index rebuild.
    → writes `database/memory/subconscious_index.json` (gitignored, machine-local).
 3. A `UserPromptSubmit` hook (`subconscious_recall.py`) matches each prompt
    against the index (keywords primary, embedding cosine ≥ 0.70 as rescue) and
-   injects at most 2 pieces, each at most once per session. Always fails open.
+   injects at most 2 pieces, each at most once per 30 eligible prompts (a fired piece
+   re-arms after the cooldown instead of staying silent for the rest of a long session).
+   Always fails open.
 
 ## Piece format
 
