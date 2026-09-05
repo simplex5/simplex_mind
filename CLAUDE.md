@@ -58,9 +58,14 @@ At the start of every new session:
    ```
 
 2. **Load project config:**
-   Read `projects.yaml` in this repo root. Find the project whose `branch:` matches the current simplex_mind git branch (`git branch --show-current`).
-   Expand `path` (e.g., `~/projects/my-project`) and read `<path>/<ref_file>` (e.g., `CLAUDE.md.ref`).
-   Follow the project-specific instructions in that file for the remainder of the session.
+   The SessionStart hook resolves the active project (the `projects.yaml` entry whose `branch:`
+   matches the current simplex_mind git branch) and injects `<path>/<ref_file>` verbatim into the
+   digest under a `[ref-file: <path> injected — N lines]` marker (SIMP-D2-062). Follow those
+   project-specific instructions for the remainder of the session. Only if the marker is absent
+   (or says MISSING), read `projects.yaml` and `<path>/<ref_file>` yourself and run `doctor.py`.
+   The injected copy is a session-start snapshot; the protocol gate demands a re-read if the file
+   changes mid-session, and prints `[branch-drift: …]` on every prompt if the checkout branch
+   changes (SIMP-D2-061 — branch switches are session boundaries).
    **On `master` or `develop`:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
 
 3. **Report readiness:**

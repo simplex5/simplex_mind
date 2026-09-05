@@ -109,6 +109,12 @@ def check_projects_yaml(root: Path) -> dict:
         path = cfg.get("path")
         if path and not Path(path).expanduser().exists():
             issues.append(f"project '{name}' path does not exist: {path}")
+        elif path and cfg.get("ref_file") and \
+                not (Path(path).expanduser() / cfg["ref_file"]).exists():
+            # SessionStart injects this file verbatim (SIMP-D2-062); a missing
+            # one leaves the session without project instructions.
+            issues.append(f"project '{name}' ref_file missing: "
+                          f"{Path(path).expanduser() / cfg['ref_file']}")
     if issues:
         return _result("projects.yaml", WARN, "; ".join(issues), "edit projects.yaml")
     n = len(data.get("projects") or {})

@@ -111,3 +111,19 @@ def test_no_check_crash_goes_silent(fake_repo, monkeypatch):
     assert len(results) == 1
     assert results[0]["level"] == "fail"
     assert "kaput" in results[0]["detail"]
+
+
+# ── SIMP-D2-062: ref_file existence ──────────────────────────────────────────
+
+def test_projects_yaml_warns_on_missing_ref_file(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    proj = root / "proj"
+    proj.mkdir()
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {proj}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: P\n    branch: p\n", encoding="utf-8")
+    res = doctor.check_projects_yaml(root)
+    assert res["level"] == doctor.WARN and "ref_file missing" in res["detail"]
+    (proj / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    assert doctor.check_projects_yaml(root)["level"] == doctor.OK

@@ -8,9 +8,15 @@ Unlike memory_read.py which dumps everything, this produces focused output:
 3. Active systems summary — one line per system
 4. In-progress work — tickets with status=in_progress
 5. Recent git — last 5 commits on current branch
+6. Project ref file — the active project's <path>/<ref_file> injected VERBATIM
+   (SIMP-D2-062): the ref-file load was the only session-start step with zero
+   machine enforcement, and a task-shaped first prompt made a session skip it.
+   Appended AFTER the 200-line cap (the animal-town ref alone is 214 lines).
 
 Usage:
-    python src/utils/agent_skills/memory/session_digest.py
+    python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
+    python src/utils/agent_skills/memory/session_digest.py --hook   # SessionStart hook: JSON envelope
+                                                                    # with a visible [ref-file: …] marker
 
 Dependencies:
     - sqlite3 (stdlib)
@@ -21,6 +27,7 @@ Output:
     Markdown digest to stdout (< 200 lines)
 """
 
+import argparse
 import os
 import sys
 import json
@@ -321,6 +328,55 @@ def _check_venv_drift() -> List[str]:
     return issues
 
 
+def _get_ref_file():
+    """(path, content, error) for the active project's ref file, or None when
+    no project is active. Errors are strings — the section must say MISSING
+    loudly, never render as a quietly absent project (SIMP-D2-022)."""
+    if not _get_active:
+        return None
+    try:
+        active = _get_active()
+    except Exception as e:
+        return (None, None, f"project resolution failed: {type(e).__name__}: {e}")
+    if not active:
+        return None
+    ref = active.get('ref_file')
+    if not ref:
+        return (None, None, f"project '{active.get('name')}' has no ref_file: in projects.yaml")
+    path = Path(active['path']) / ref
+    try:
+        return (path, path.read_text(encoding='utf-8'), None)
+    except OSError as e:
+        return (path, None, f"{type(e).__name__}: {e}")
+
+
+def ref_section():
+    """Render the project ref-file section. Returns (section_text, marker):
+    the marker is the one-line terminal notice (systemMessage) so the user can
+    see the injection happen (visible-markers rule, memory #78)."""
+    info = _get_ref_file()
+    branch = _get_current_branch()
+    if info is None:
+        return (f"## Project Ref File\nNo active project on branch `{branch}` — brain tools only "
+                f"(SIMP tickets).\n",
+                f"[ref-file: none — branch {branch}, no active project]")
+    path, content, error = info
+    if error:
+        shown = path.as_posix() if path else '?'
+        return (f"## Project Ref File\nREF FILE MISSING: {shown} — {error} "
+                f"(projects.yaml ref_file; run doctor.py). Session Start Protocol step 2 "
+                f"cannot complete until this is fixed.\n",
+                f"[ref-file MISSING: {shown} — run doctor.py]")
+    n = len(content.splitlines())
+    shown = path.as_posix()
+    return (f"## Project Ref File\n[ref-file: {shown} injected — {n} lines] These are the "
+            f"active project's standing instructions; follow them for the rest of the session. "
+            f"This is a session-start snapshot — the protocol gate demands a re-read if the "
+            f"file changes mid-session.\n"
+            f'<project-ref-file path="{shown}">\n{content.rstrip()}\n</project-ref-file>\n',
+            f"[ref-file: {shown} injected — {n} lines]")
+
+
 def generate_digest() -> str:
     """Generate the session digest."""
     parts = []
@@ -404,17 +460,39 @@ def generate_digest() -> str:
     return '\n'.join(parts)
 
 
-def main():
+def render(include_ref: bool = True):
+    """Digest body (capped at 200 lines) + the ref-file section appended
+    AFTER the cap. Returns (text, marker)."""
     digest = generate_digest()
     line_count = len(digest.split('\n'))
 
     if line_count > 200:
-        # Trim to keep under 200 lines
+        # Trim to keep under 200 lines — the ref section below is exempt
         lines = digest.split('\n')[:200]
         lines.append("\n*[truncated — digest exceeded 200 lines]*")
         digest = '\n'.join(lines)
 
-    print(digest)
+    if not include_ref:
+        return digest, ""
+    section, marker = ref_section()
+    return digest.rstrip('\n') + '\n\n' + section, marker
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Session-start digest")
+    ap.add_argument('--hook', action='store_true',
+                    help='SessionStart hook mode: JSON envelope with additionalContext + a '
+                         'visible systemMessage marker (plain text otherwise)')
+    args = ap.parse_args(argv)
+    text, marker = render()
+    if args.hook:
+        print(json.dumps({
+            "systemMessage": marker,
+            "hookSpecificOutput": {"hookEventName": "SessionStart",
+                                   "additionalContext": text},
+        }))
+    else:
+        print(text)
 
 
 if __name__ == "__main__":

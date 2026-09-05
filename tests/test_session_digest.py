@@ -113,3 +113,65 @@ def test_recent_decisions_newest_first_capped_and_untruncated_to_800(monkeypatch
     assert "decision 0 " in shown[0] and "decision 4 " in shown[-1]
     assert "decision 5 " not in section
     assert len(shown[0]) > 600  # not cut at 150 anymore
+
+
+# ── SIMP-D2-062: project ref-file injection ──────────────────────────────────
+
+def _activate(monkeypatch, fake_projects, on_branch, branch="alpha-branch"):
+    import project_resolver
+    on_branch(branch)
+    monkeypatch.setattr(session_digest, "_get_active", project_resolver.get_active_project)
+    monkeypatch.setattr(session_digest, "_get_current_branch", lambda: branch)
+
+
+def test_ref_section_injects_verbatim_content_with_marker(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    ref.write_text("# Alpha rules\nline two\nline three\n", encoding="utf-8")
+    section, marker = session_digest.ref_section()
+    assert marker == f"[ref-file: {ref.as_posix()} injected — 3 lines]"
+    assert marker in section
+    assert "# Alpha rules\nline two\nline three" in section
+    assert f'<project-ref-file path="{ref.as_posix()}">' in section
+
+
+def test_ref_section_missing_file_is_loud(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    section, marker = session_digest.ref_section()
+    assert "REF FILE MISSING" in section and "CLAUDE.md.ref" in section
+    assert marker.startswith("[ref-file MISSING:")
+
+
+def test_ref_section_no_active_project(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch, branch="develop")
+    section, marker = session_digest.ref_section()
+    assert "No active project on branch `develop`" in section
+    assert marker == "[ref-file: none — branch develop, no active project]"
+
+
+def test_render_caps_body_but_never_the_ref_section(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    ref.write_text("\n".join(f"ref line {i}" for i in range(250)), encoding="utf-8")
+    monkeypatch.setattr(session_digest, "generate_digest",
+                        lambda: "\n".join(f"body {i}" for i in range(300)))
+    text, marker = session_digest.render()
+    assert "body 199" in text and "body 200" not in text
+    assert "*[truncated — digest exceeded 200 lines]*" in text
+    assert "ref line 249" in text  # ref content survives past the cap
+    assert marker.endswith("injected — 250 lines]")
+
+
+def test_main_hook_mode_emits_envelope_plain_mode_does_not(monkeypatch, fake_projects,
+                                                            on_branch, capsys):
+    import json
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    session_digest.main(["--hook"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["systemMessage"].startswith("[ref-file: ") and "injected — 1 lines]" in out["systemMessage"]
+    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert "<project-ref-file" in out["hookSpecificOutput"]["additionalContext"]
+    session_digest.main([])
+    plain = capsys.readouterr().out
+    assert plain.startswith("# Session Digest") and "<project-ref-file" in plain
