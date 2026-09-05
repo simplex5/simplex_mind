@@ -94,10 +94,14 @@ python src/utils/agent_skills/tickets/ticket_create.py \
     --title "Short summary" \
     --project <name> \
     --priority <low|medium|high|critical> \
-    --description "Full details"
+    --description "Full details" \
+    --origin <user_report|agent_found|checklist_review|automated>  # REQUIRED for --type bug
 # Create targeting a specific project
 python src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
+# Split during diagnosis of another ticket: record the parent
+python src/utils/agent_skills/tickets/ticket_create.py \
+    --type bug --origin agent_found --split-from PROJ-L1-001 --title "..."
 
 # Read / list
 python src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -112,10 +116,18 @@ List output is table-only; add `--json` for the machine-readable block.
 ```bash
 # Update (auto-infers project from ticket ID prefix)
 python src/utils/agent_skills/tickets/ticket_update.py \
-    --id PROJ-L1-001 --status <open|in_progress|blocked|done|wont_fix>
+    --id PROJ-L1-001 --status <open|in_progress|blocked|pending_user_verification|done|wont_fix>
 python src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
 ```
+
+**Closure guard (SIMP-D2-063):** `done`/`wont_fix` on a user-reported bug
+(`origin=user_report`, or any pre-migration NULL-origin bug) is DENIED unless
+`--user-confirmed "<the user's verbatim confirmation>"` is passed — only pass words the
+user actually said; the quote is stored on the ticket as an audit string. Until the user
+confirms, park the fix with `--status pending_user_verification` (surfaced in the session
+digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
+gone" — mechanism verification in a fixture does not close a user-reported bug.
 
 **Also create a ticket immediately (without being asked) for:**
 1. Bug discovered mid-task — log it even if it's not the current focus.

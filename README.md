@@ -54,7 +54,7 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 ## What's included
 
 - **Memory system** — SQLite-backed with daily logs, MEMORY.md sync, systems inventory, session digest, and local semantic search (fastembed)
-- **Ticket tracker** — JIRA-like issue tracking (configurable PREFIX-<MACHINE>-NNN IDs) with CLI tools; per-project databases routed via `projects.yaml`
+- **Ticket tracker** — JIRA-like issue tracking (configurable PREFIX-<MACHINE>-NNN IDs) with CLI tools; per-project databases routed via `projects.yaml`; a closure guard keeps user-reported bugs from closing without the user's verbatim confirmation
 - **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt topically matches (keyword + embedding triggers via a UserPromptSubmit hook); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay), mined from each user's own conversations
 - **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts; cron-ingested; FTS5 search
 - **Git wrapper** — Structured git operations scoped to framework files
@@ -62,7 +62,7 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 - **Project registry** — `projects.yaml` maps project names to paths; the agent loads the active project's ref file
 - **`simplex` CLI** — one installed command fronting the daily-driver tools (`pip install -e .`): `simplex doctor`, `simplex ticket list`, `simplex memory search`, `simplex project use <name>`, …
 - **Doctor** — a full battery of read-only health checks with per-check remediation (`simplex doctor`, exit 1 when degraded); classifies fresh-clone vs lost-config onboarding states
-- **Protocol hooks** — beyond subconscious recall: a SessionStart digest, a UserPromptSubmit protocol gate (memory-cadence demands), and a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit starts with no open ticket
+- **Protocol hooks** — beyond subconscious recall: a SessionStart digest, a UserPromptSubmit protocol gate (memory-cadence demands), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit starts with no open ticket, and a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` (`[push-guard: ...]` marker)
 - **Backup & retention** — `simplex backup` (consistent SQLite snapshots) and `simplex history purge` (transcript deletion by project/age; see [PRIVACY.md](PRIVACY.md))
 
 ## Installation
@@ -177,6 +177,7 @@ src/utils/agent_skills/
 ├── doctor.py                # health checks; fresh-clone vs lost-config classification
 ├── backup_db.py             # SQLite online-backup of persistent DBs → database/backups/
 ├── git_commit.py            # Git wrapper
+├── push_guard.py            # PreToolUse hook: denies pushes of brain branches other than master/develop
 ├── project_resolver.py      # Branch → project resolution, ticket DB routing
 ├── track_tokens.py          # Token tracking (optional)
 ├── memory/
@@ -258,7 +259,7 @@ python3 src/utils/agent_skills/subconscious/subconscious_index.py          # reb
 python3 src/utils/agent_skills/subconscious/subconscious_index.py --list   # inspect
 python3 src/utils/agent_skills/subconscious/subconscious_mine.py           # mine history for new triggers
 ```
-The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.claude/settings.json` — no manual invocation, as do the other registered hooks: the SessionStart digest, the protocol gate, the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`, warns once per session when a file edit starts with no open ticket), and the Stop-hook transcript ingest. See the Subconscious section of `CLAUDE.md` / `AGENT_PROTOCOL.md` for how pieces and triggers work.
+The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.claude/settings.json` — no manual invocation, as do the other registered hooks: the SessionStart digest, the protocol gate, the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`, warns once per session when a file edit starts with no open ticket), the PreToolUse push guard (`push_guard.py`, denies pushes of brain branches other than `master`/`develop`), and the Stop-hook transcript ingest. See the Subconscious section of `CLAUDE.md` / `AGENT_PROTOCOL.md` for how pieces and triggers work.
 
 ### Conversation History
 ```bash

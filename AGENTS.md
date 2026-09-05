@@ -572,6 +572,7 @@ simplex_mind/                          <- brain repo (agent launches here)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
     |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, autotune
     |-- git_commit.py                  <- git operations
+    |-- push_guard.py                  <- Claude Code PreToolUse hook: denies pushes of brain branches other than master/develop (other agents: ignore)
     |-- init.py                        <- project bootstrapper (--mark-onboarded)
     |-- doctor.py                      <- health checks, onboarding classification
     |-- backup_db.py                   <- SQLite online-backup of persistent DBs

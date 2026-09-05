@@ -16,8 +16,8 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 > - The hooks in `.claude/settings.json` declare `bash` as their shell and detect Windows by
 >   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
 >   at all**, which silently disables every registered hook in Claude Code — conversation-history
->   ingest, subconscious recall, the session-start digest, the protocol gate, and the
->   ticket-gate. Nothing errors — the features just never fire.
+>   ingest, subconscious recall, the session-start digest, the protocol gate, the
+>   ticket-gate, and the push guard. Nothing errors — the features just never fire.
 > - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
 >   PowerShell equivalent, so **any** agent (Codex, Cursor, Windsurf included) needs Git Bash
 >   to follow them.
