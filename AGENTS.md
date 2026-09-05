@@ -157,6 +157,11 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
 ```
 
+> **Memory recall is automatic only in Claude Code.** `memory/memory_recall.py` is a
+> `UserPromptSubmit` hook (SIMP-D2-072) that injects up to two matching memory.db entries per
+> prompt. Other agents get nothing injected — run `hybrid_search.py` yourself whenever a
+> request may depend on a recorded decision, preference, or fact.
+
 **Sync MEMORY.md from database:**
 ```bash
 python3 src/utils/agent_skills/memory/memory_sync.py          # regenerate
@@ -338,6 +343,12 @@ confirms, park the fix with `--status pending_user_verification` (surfaced in th
 digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
 
+**Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
+listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
+before creating — advisory only, creation proceeds; check the listed IDs before minting a
+twin. `ticket_update.py` applies field updates (status/priority/title/description) BEFORE
+`--note`, so a closure-guard denial leaves the ticket untouched.
+
 ### Ambiguous ticket queries
 
 **Hard rule: When the user asks about tickets without explicitly naming a project, ask which project they mean. Do not guess or scan a default — ask first.**
@@ -387,8 +398,10 @@ Scans JSONL files from `~/.claude/projects/*/` for all registered projects.
 **Search past conversations:**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action search --query "..."
+    --action search --query "..."            # add --kind tool_use to find commands/paths, --kind tool_result for outputs
 ```
+Tool calls and results are stored as compact rows (SIMP-D2-073), so "what command ran" and
+"what did it return" are answerable from history, not only what was said.
 
 **List recent sessions:**
 ```bash
@@ -567,7 +580,7 @@ simplex_mind/                          <- brain repo (agent launches here)
 |   +-- ARCHITECTURE.md                <- database schema docs
 |-- src/simplex_cli/                   <- installable `simplex` CLI (pip install -e .)
 +-- src/utils/agent_skills/
-    |-- memory/                        <- memory tools (hook_state.py -> hooks.db)
+    |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook)
     |-- tickets/                       <- ticket tools (pretooluse_gate.py is a Claude Code hook)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
     |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, autotune

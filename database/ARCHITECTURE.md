@@ -28,7 +28,7 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 |-------|---------|
 | `memory_entries` | Long-term facts, insights, preferences, events, tasks, relationships |
 | `daily_logs` | Per-day summaries and raw logs (date-keyed) |
-| `memory_access_log` | Analytics trail — which entries were read/searched/updated |
+| `memory_access_log` | Analytics trail — which entries were read/searched/updated, or injected by the memory-recall hook (`access_type = 'reference'`, SIMP-D2-072) |
 
 ### `memory_entries` columns
 
@@ -43,8 +43,8 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `importance` | INTEGER | 1–10 (default 5) |
 | `created_at` | DATETIME | Auto-set |
 | `updated_at` | DATETIME | Auto-set |
-| `last_accessed` | DATETIME | Updated on read |
-| `access_count` | INTEGER | Incremented on read |
+| `last_accessed` | DATETIME | Updated on read and on memory-recall injection |
+| `access_count` | INTEGER | Incremented on read and on memory-recall injection |
 | `embedding` | BLOB | Optional vector (for semantic search) |
 | `embedding_model` | TEXT | Model used for embedding |
 | `tags` | TEXT | JSON array of string tags. Reserved convention: `project:<name>` is auto-appended by `memory_write.py` when a project is active and queried by `protocol_gate.py` to scope the memory cadence per project |
@@ -120,7 +120,7 @@ are historical records and are not rewritten.
 
 ### Writers
 
-- `ticket_create.py` — manual ticket creation
+- `ticket_create.py` — manual ticket creation; warns on near-duplicate titles via `find_similar_tickets()` (SIMP-D2-071, advisory)
 - `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; outcomes logged to hooks.db event `closure_guard`
 - `memory_post_run.py` → `_check_anomalies()` — auto-creates bug tickets for high fix-cycle files (with dedup against open tickets)
 
@@ -129,7 +129,8 @@ are historical records and are not rewritten.
 - `ticket_list.py` — list/filter tickets (`--all-projects` iterates every project's DB; `--query` LIKE-searches title+description across all statuses, uncapped)
 - `ticket_read.py` — read single ticket by ID
 - `memory_post_run.py` — reads open tickets for dedup before creating new ones
-- `session_digest.py` — open/in-progress ticket summary at session start
+- `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`)
+- `tickets/pretooluse_gate.py` — read-only: any open/in_progress ticket created or touched since session start (SIMP-D2-071)
 
 ---
 
@@ -142,15 +143,30 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 | Table | Purpose |
 |-------|---------|
 | `sessions` | One row per Claude Code session (UUID, project, timestamps) |
-| `messages` | Verbatim transcript messages (role, content, timestamp) |
+| `messages` | Verbatim transcript messages (role, content, timestamp) plus compact tool rows — `kind` = `text` / `tool_use` / `tool_result` (migration v3, SIMP-D2-073) |
 | `messages_fts` | FTS5 full-text index over message content |
 | `ingest_state` | Per-file byte offsets for incremental ingestion |
+
+### `messages` columns
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `uuid` | TEXT PK | Transcript message uuid; tool rows use `<uuid>#<tool_use id>` |
+| `session_id` | TEXT | FK → `sessions` |
+| `parent_uuid` | TEXT | Transcript parent; tool rows point at their message |
+| `role` | TEXT | `user` or `assistant` — the transcript's own label (tool_use rows are `assistant`, tool_result rows `user`) |
+| `kind` | TEXT | `text` (default, every pre-v3 row), `tool_use` (tool name + key inputs such as `command`/`file_path`, ≤ 1,000 chars), `tool_result` (first 500 chars, `ERROR`-labelled when the tool failed) |
+| `content` | TEXT | Verbatim text, or the compact tool row |
+| `timestamp` | TEXT | ISO-8601 from the transcript |
+| `git_branch` | TEXT | Branch at the time |
+| `sequence_num` | INTEGER | Order within the session (tool rows interleave with their message) |
 | `message_usage` | Per-response API token counts (input/output/cache), incl. tool-call-only responses that never reach `messages`; survives Claude Code's ~30-day JSONL cleanup (SIMP-040) **and survives `conversation_purge.py` by default** — token accounting outlives transcript deletion unless `--with-usage` is passed |
 
 ### Writers
 
 - `conversation_ingest.py` — parses Claude Code JSONL transcripts (source dirs derived from
-  `projects.yaml`); incremental via byte offsets. Triggered by the Stop hook in
+  `projects.yaml`); incremental via byte offsets; emits text rows plus `tool_use`/`tool_result`
+  rows (SIMP-D2-073). Triggered by the Stop hook in
   `.claude/settings.json` after every response, plus an optional 5-minute cron as safety net.
 - `conversation_purge.py` — deletes `messages` rows by project/age/session (the `messages_ad`
   trigger keeps `messages_fts` consistent), tombstones `sessions` (`message_count = 0`);
@@ -159,7 +175,7 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 
 ### Readers
 
-- `conversation_read.py` — list sessions, full transcripts, FTS search, recent messages, stats
+- `conversation_read.py` — list sessions, full transcripts (tool rows labelled `TOOL_USE`/`TOOL_RESULT`), FTS search with `--kind`, recent messages, stats incl. per-kind counts
 
 ---
 

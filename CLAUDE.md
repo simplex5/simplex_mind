@@ -375,6 +375,12 @@ confirms, park the fix with `--status pending_user_verification` (surfaced in th
 digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
 
+**Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
+listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
+before creating — advisory only, creation proceeds; check the listed IDs before minting a
+twin. `ticket_update.py` applies field updates (status/priority/title/description) BEFORE
+`--note`, so a closure-guard denial leaves the ticket untouched.
+
 ### Ambiguous ticket queries
 
 **Hard rule: When the user asks about tickets without explicitly naming a project, ask which project they mean. Do not guess or scan a default — ask first.**

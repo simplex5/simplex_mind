@@ -56,7 +56,7 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 - **Memory system** — SQLite-backed with daily logs, MEMORY.md sync, systems inventory, session digest, and local semantic search (fastembed)
 - **Ticket tracker** — JIRA-like issue tracking (configurable PREFIX-<MACHINE>-NNN IDs) with CLI tools; per-project databases routed via `projects.yaml`; a closure guard keeps user-reported bugs from closing without the user's verbatim confirmation
 - **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt topically matches (keyword + embedding triggers via a UserPromptSubmit hook); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay), mined from each user's own conversations
-- **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts; cron-ingested; FTS5 search
+- **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts, plus compact tool-call and tool-result rows so history can answer "what command ran" (SIMP-D2-073); Stop-hook + cron ingested; FTS5 search with `--kind` filter
 - **Git wrapper** — Structured git operations scoped to framework files
 - **Session digest** — Focused context loader (< 200 lines): open tickets, decisions, systems, git; broken subsystems render as `UNAVAILABLE`, never as healthy emptiness
 - **Project registry** — `projects.yaml` maps project names to paths; the agent loads the active project's ref file
@@ -241,13 +241,13 @@ python3 src/utils/agent_skills/memory/session_digest.py
 ```bash
 python3 src/utils/agent_skills/memory/memory_write.py --content "..." --type fact --importance 7
 python3 src/utils/agent_skills/memory/memory_read.py --format markdown
-python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."   # Claude Code also recalls matching entries automatically per prompt (memory_recall.py hook)
 python3 src/utils/agent_skills/memory/memory_sync.py
 ```
 
 ### Tickets
 ```bash
-python3 src/utils/agent_skills/tickets/ticket_create.py --type bug --title "..." --priority high
+python3 src/utils/agent_skills/tickets/ticket_create.py --type bug --origin user_report --title "..." --priority high   # warns on near-duplicate titles
 python3 src/utils/agent_skills/tickets/ticket_list.py --status open
 python3 src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -266,6 +266,7 @@ The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.c
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_ingest.py
 python3 src/utils/agent_skills/conversation/conversation_read.py --action search --query "..."
+python3 src/utils/agent_skills/conversation/conversation_read.py --action search --query "git merge" --kind tool_use   # commands/paths; --kind tool_result for outputs
 python3 src/utils/agent_skills/conversation/conversation_read.py --action list-sessions
 python3 src/utils/agent_skills/conversation/conversation_read.py --action stats
 ```

@@ -129,6 +129,12 @@ confirms, park the fix with `--status pending_user_verification` (surfaced in th
 digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
 
+**Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
+listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
+before creating — advisory only, creation proceeds; check the listed IDs before minting a
+twin. `ticket_update.py` applies field updates (status/priority/title/description) BEFORE
+`--note`, so a closure-guard denial leaves the ticket untouched.
+
 **Also create a ticket immediately (without being asked) for:**
 1. Bug discovered mid-task — log it even if it's not the current focus.
 2. Feature or improvement mentioned in passing.
@@ -297,8 +303,10 @@ mechanisms: a Stop hook in `.claude/settings.json` (runs after every Claude Code
 **Search past conversations:**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action search --query "..."
+    --action search --query "..."            # add --kind tool_use to find commands/paths, --kind tool_result for outputs
 ```
+Tool calls and results are stored as compact rows (SIMP-D2-073), so "what command ran" and
+"what did it return" are answerable from history, not only what was said.
 
 **List recent sessions:**
 ```bash
@@ -340,8 +348,9 @@ Run at the start of every session for focused context (< 200 lines):
 python3 src/utils/agent_skills/memory/session_digest.py
 ```
 
-Outputs: open ticket count + critical/high items, recent decisions, active systems summary,
-last 5 git commits. Broken subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` —
+Outputs: open ticket count (the uncapped total — SIMP-D2-058) + critical/high items, in-progress
+and AWAITING YOUR CONFIRMATION lists, the 5 newest decisions from the last 14 days (up to 800
+chars each — SIMP-D2-071), active systems summary, last 5 git commits. Broken subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` —
 never as a healthy-looking zero. The digest also self-heals onboarding state: it prints
 `CONFIG LOST: …` (config.json missing but databases exist → run `init.py --mark-onboarded`)
 or `ONBOARDING INCOMPLETE: …` (fresh clone → follow SETUP.md) under `## Environment`.
@@ -392,10 +401,11 @@ python3 src/utils/agent_skills/doctor.py --status   # compact status page, alway
 python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 ```
 
-Thirteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
-onboarding classification, projects.yaml validity, every ticket DB, memory.db,
-conversation DB + FTS, subconscious index freshness, autotune state, venv deps vs pins,
-hook registration, hook events (degraded-outcome scan of hooks.db), db integrity
+Fourteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
+onboarding classification, projects.yaml validity, every ticket DB, closure-guard schema,
+memory.db, conversation DB + FTS, subconscious index freshness, autotune state, venv deps vs
+pins, hook registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard),
+hook events (degraded-outcome scan of hooks.db), db integrity
 (FK + integrity_check over all local DBs incl. hooks.db), git identity,
 branch→project mapping. `classify_onboarding()` (the
 fresh-clone vs lost-config distinction from §3) is exported for reuse — session_digest.py
