@@ -31,6 +31,10 @@ FRAMEWORK_DIRS = [
     "tests/",
     ".github/",
     "scripts/",
+    # Agent/skill definitions are framework content (SIMP-D2-050); the rest of
+    # .claude/ (settings.local.json, scheduled_tasks.lock) stays unlisted.
+    ".claude/agents/",
+    ".claude/skills/",
 ]
 
 # Individual root files that are framework source
@@ -173,6 +177,16 @@ def cmd_commit(args: argparse.Namespace) -> None:
     if unstaged_out:
         print("[git_commit] NOT staged (outside framework paths):")
         for line in unstaged_out.splitlines():
+            print(f"  {line}")
+
+    # Untracked files never showed up above, so a commit could claim content it
+    # lacked (SIMP-D2-050: an untracked .claude/skills/ dir was silently left
+    # out). List them BEFORE committing.
+    untracked = _git("ls-files", "--others", "--exclude-standard", check=False)
+    untracked_out = untracked.stdout.strip()
+    if untracked_out:
+        print("[git_commit] NOT staged (untracked — add a framework path or use --paths):")
+        for line in untracked_out.splitlines():
             print(f"  {line}")
 
     result = _git("commit", "-m", args.message, check=False)
