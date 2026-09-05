@@ -39,6 +39,7 @@ COMMANDS = {
     ("history", "stats"): ("conversation.conversation_read", ["--action", "stats"]),
     ("history", "purge"): ("conversation.conversation_purge", []),
     ("backup",): ("backup_db", []),
+    ("checklist", "audit"): ("checklist_audit", []),
 }
 
 

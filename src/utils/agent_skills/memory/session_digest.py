@@ -125,6 +125,26 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
+def _get_checklist_line() -> str:
+    """Pending-checklist staleness for the active project (SIMP-D2-032).
+    '' when no project is active or it has no testing dir; UNAVAILABLE on
+    failure (never a healthy-looking zero — SIMP-D2-022)."""
+    if not _get_active:
+        return ''
+    try:
+        active = _get_active()
+        if not active:
+            return ''
+        try:
+            from ..checklist_audit import digest_line
+        except ImportError:
+            from checklist_audit import digest_line
+        return digest_line(active)
+    except Exception as e:
+        log.warning("digest: checklist audit unavailable (%s)", e)
+        return f"Pending checklists: UNAVAILABLE — {type(e).__name__}: {e} (checklist_audit.py)"
+
+
 def _get_recent_decisions(days: int = 14):
     """Get decision entries from the last N days. Returns (entries, error) —
     an empty list is only trustworthy when error is None (SIMP-D2-022)."""
@@ -404,6 +424,9 @@ def generate_digest() -> str:
         parts.append("AWAITING YOUR CONFIRMATION (user-reported fixes — please test):")
         for t in tickets['pending_user']:
             parts.append(f"  {t.get('id')} — {t.get('title')}")
+    checklist_line = _get_checklist_line()
+    if checklist_line:
+        parts.append(checklist_line)
     parts.append("")
 
     # 2. Recent decisions

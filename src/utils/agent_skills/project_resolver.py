@@ -38,6 +38,11 @@ except ImportError:
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PROJECTS_YAML = _REPO_ROOT / "projects.yaml"
 
+# Per-project keys read from projects.yaml. testing_dir / completed_subdir are
+# optional layout hints for checklist_audit.py (SIMP-D2-032) — defaults live
+# there, never here.
+_PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir")
+
 # simplex_mind is always implicitly a project (brain tickets)
 _SIMPLEX_MIND_ENTRY = {
     "name": "simplex_mind",
@@ -65,7 +70,7 @@ def _parse_yaml(text: str) -> dict:
             key, _, value = stripped.partition(":")
             key = key.strip()
             value = value.strip().strip("'\"")
-            if current_project and key in ("path", "ref_file", "ticket_prefix", "branch"):
+            if current_project and key in _PROJECT_KEYS:
                 projects[current_project][key] = value
         elif line.startswith("  ") and not line.startswith("    ") and stripped.endswith(":"):
             current_project = stripped[:-1].strip()
@@ -106,6 +111,8 @@ def load_projects(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
             "ticket_prefix": cfg.get("ticket_prefix", name.upper()[:4]),
             "ref_file": cfg.get("ref_file"),
             "branch": cfg.get("branch"),
+            "testing_dir": cfg.get("testing_dir"),
+            "completed_subdir": cfg.get("completed_subdir"),
         }
     _projects_cache = result
     return result
