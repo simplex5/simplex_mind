@@ -342,3 +342,13 @@ def test_find_similar_entries_needs_six_content_tokens(mem_db):
     assert mem_db.find_similar_entries("checklist 093: decided filed today ok") == []  # 5 tokens
     mem_db.add_entry(PUSH, scope="global")
     assert mem_db.find_similar_entries(PUSH + " again")                                # 11 tokens
+
+
+def test_find_similar_entries_snippet_ends_on_a_word_boundary(mem_db):
+    """SIMP-D2-101 (round 08): the hit was shown as '...from the b' — cut mid-word at 80."""
+    mem_db.add_entry(PUSH + " and never lets a project branch reach origin", scope="global")
+    hit = mem_db.find_similar_entries(PUSH + " again")[0]
+    assert len(hit["snippet"]) <= 100
+    assert not hit["snippet"].endswith("the b")
+    assert hit["snippet"].endswith("…") or hit["snippet"] == PUSH + " and never lets a project branch reach origin"
+    assert hit["snippet"].rstrip("…").split(" ")[-1] in (PUSH + " and never lets a project branch reach origin").split(" ")

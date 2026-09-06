@@ -566,6 +566,19 @@ def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
 
 
 DUP_MIN_TOKENS = 6   # fewer content tokens cannot be judged by overlap (SIMP-D2-083; raised 4->6 by SIMP-D2-098 after a 4-word entry scored 100%)
+SNIPPET_CHARS = 100  # guard messages quote the hit up to here, cut on a word boundary (SIMP-D2-101)
+
+
+def _snippet(content: Optional[str], limit: int = SNIPPET_CHARS) -> str:
+    """Whitespace-normalised head of an entry, never cut mid-word: the last
+    full word before `limit` plus an ellipsis when anything was dropped."""
+    text = " ".join((content or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)
+    if cut <= 0:
+        cut = limit
+    return text[:cut].rstrip() + "…"
 
 
 def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3) -> List[Dict[str, Any]]:
@@ -599,7 +612,7 @@ def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3
             cov = len(q & set(tokenize(r["content"] or ""))) / len(q)
             if cov >= min_coverage:
                 hits.append({"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or "global",
-                             "snippet": " ".join((r["content"] or "").split())[:80],
+                             "snippet": _snippet(r["content"]),
                              "signal_tokens": len(q)})
         hits.sort(key=lambda h: (-h["coverage"], h["id"]))
         return hits[:limit]
