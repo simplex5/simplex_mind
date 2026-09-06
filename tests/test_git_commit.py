@@ -62,3 +62,49 @@ def test_untracked_files_are_listed_before_commit(repo, capsys):
     # and the listing precedes the commit line
     assert out.index("notes.txt") < out.index("[git_commit] Committed")
     assert "notes.txt" not in _tracked(repo)
+
+
+# ── SIMP-D2-088: git add fails cleanly, retries once on a held index.lock ────
+
+def _fake_git(results):
+    """Return a _git replacement that serves the queued (returncode, stderr) for
+    'add' calls and passes everything else through to the real helper."""
+    real = git_commit._git
+    calls = []
+
+    def fake(*args, check=True):
+        if args and args[0] == "add":
+            calls.append(args)
+            rc, err = results.pop(0)
+            return subprocess.CompletedProcess(list(args), rc, stdout="", stderr=err)
+        return real(*args, check=check)
+
+    return fake, calls
+
+
+def test_git_add_retries_once_on_index_lock(repo, monkeypatch):
+    monkeypatch.setattr(git_commit, "ADD_RETRY_DELAY", 0)
+    fake, calls = _fake_git([(128, "fatal: Unable to create '.git/index.lock': File exists."), (0, "")])
+    monkeypatch.setattr(git_commit, "_git", fake)
+    git_commit._git_add(["src/"])  # no exception, no exit
+    assert len(calls) == 2
+
+
+def test_git_add_other_failure_exits_cleanly(repo, monkeypatch, capsys):
+    fake, calls = _fake_git([(128, "fatal: pathspec 'nope' did not match any files")])
+    monkeypatch.setattr(git_commit, "_git", fake)
+    with pytest.raises(SystemExit) as exc:
+        git_commit._git_add(["nope"])
+    assert exc.value.code == 1 and len(calls) == 1
+    err = capsys.readouterr().err
+    assert "[git_commit] git add failed (exit 128): fatal: pathspec 'nope'" in err
+
+
+def test_git_add_lock_persisting_exits_cleanly(repo, monkeypatch, capsys):
+    monkeypatch.setattr(git_commit, "ADD_RETRY_DELAY", 0)
+    lock = "fatal: Unable to create '.git/index.lock': File exists."
+    fake, calls = _fake_git([(128, lock), (128, lock)])
+    monkeypatch.setattr(git_commit, "_git", fake)
+    with pytest.raises(SystemExit):
+        git_commit._git_add(["src/"])
+    assert len(calls) == 2 and "index.lock" in capsys.readouterr().err

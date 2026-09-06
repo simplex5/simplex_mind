@@ -18,6 +18,7 @@ Usage:
 import argparse
 import subprocess
 import sys
+import time
 
 try:
     from ._common import REPO_ROOT as _PROJECT_ROOT
@@ -79,6 +80,28 @@ def _git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     return _run(["git", *args], check=check)
 
 
+ADD_RETRY_DELAY = 1.0  # seconds; one retry when git reports a held index.lock
+
+
+def _git_add(paths: list[str]) -> None:
+    """`git add` that fails cleanly (SIMP-D2-088). A lock race — another git
+    process (a `git mv` that just finished, an editor, a hook) still holding
+    .git/index.lock — used to surface as a CalledProcessError traceback with
+    git's message hidden. Retry once when the lock is the reason; otherwise
+    print git's stderr and exit 1."""
+    res = _git("add", *paths, check=False)
+    if res.returncode == 0:
+        return
+    if "index.lock" in (res.stderr or ""):
+        time.sleep(ADD_RETRY_DELAY)
+        res = _git("add", *paths, check=False)
+        if res.returncode == 0:
+            return
+    print(f"[git_commit] git add failed (exit {res.returncode}): "
+          f"{(res.stderr or res.stdout).strip() or 'no message'}", file=sys.stderr)
+    sys.exit(1)
+
+
 def _collect_framework_paths() -> list[str]:
     """Return list of existing framework paths to stage."""
     paths = []
@@ -108,7 +131,7 @@ def cmd_init(_args: argparse.Namespace) -> None:
         print("[git_commit] No framework files found to stage", file=sys.stderr)
         sys.exit(1)
 
-    _git("add", *paths)
+    _git_add(paths)
     print(f"[git_commit] Staged {len(paths)} framework paths")
 
     # Initial commit
@@ -166,7 +189,7 @@ def cmd_commit(args: argparse.Namespace) -> None:
         print("[git_commit] No files to stage", file=sys.stderr)
         sys.exit(1)
 
-    _git("add", *paths)
+    _git_add(paths)
 
     # Show exactly what is being committed — blanket framework staging has
     # silently swept in unrelated files and silently missed unlisted ones before
