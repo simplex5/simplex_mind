@@ -19,6 +19,9 @@ Layout is configured per project in projects.yaml, never hardcoded:
     completed_subdir: completed   # default; comma-separated list allowed for
                                   # projects with legacy done-dirs (completed,complete,archive)
 
+On master/develop (no active project) the brain's own `testing/` tree is
+audited — the brain runs the same review-round workflow (SIMP-D2-080).
+
 Standalone work-state tool — NOT a doctor check (doctor is brain health with
 exit-1 semantics; work-state staleness must never fail doctor). Exit 0 whenever
 an audit ran; 1 only when no project could be resolved. session_digest shows a
@@ -234,9 +237,11 @@ def main(argv=None) -> int:
     ap.add_argument('--target', help='Project name (default: active project)')
     ap.add_argument('--json', action='store_true', help='Machine-readable output')
     args = ap.parse_args(argv)
-    project = project_resolver.get_project(args.target) if args.target else project_resolver.get_active_project()
+    # No active project (master/develop) = audit the brain's own testing/ tree (SIMP-D2-080)
+    project = (project_resolver.get_project(args.target) if args.target
+               else project_resolver.get_active_project() or project_resolver.get_project('simplex_mind'))
     if not project:
-        print("ERROR: no active project (on master/develop) — pass --target <project>", file=sys.stderr)
+        print(f"ERROR: unknown project '{args.target}'", file=sys.stderr)
         return 1
     result = audit(project)
     print(json.dumps(result, indent=2) if args.json else render(result))

@@ -134,8 +134,14 @@ def _get_checklist_line() -> str:
         return ''
     try:
         active = _get_active()
-        if not active:
-            return ''
+        if not active:  # master/develop: the brain's own testing/ tree (SIMP-D2-080)
+            try:
+                from ..project_resolver import get_project
+            except ImportError:
+                from project_resolver import get_project
+            active = get_project('simplex_mind')
+            if not active:
+                return ''
         try:
             from ..checklist_audit import digest_line
         except ImportError:
@@ -440,7 +446,10 @@ def generate_digest() -> str:
     if tickets.get('pending_user'):
         parts.append("AWAITING YOUR CONFIRMATION (user-reported fixes — please test):")
         for t in tickets['pending_user']:
-            parts.append(f"  {t.get('id')} — {t.get('title')}")
+            line = f"  {t.get('id')} — {t.get('title')}"
+            if t.get('checklist'):  # the file to run (SIMP-D2-080)
+                line += f" — checklist: {t['checklist']}"
+            parts.append(line)
     checklist_line = _get_checklist_line()
     if checklist_line:
         parts.append(checklist_line)
