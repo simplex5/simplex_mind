@@ -211,8 +211,13 @@ excluded; replay over 635 user-authored prompts measured 2.8%. `cadence_followup
 item H: 6 cadence fires in 39 days). Rejected from MemPalace with reasons in the plan: digest
 core-memory tier (700 tokens/session), PreCompact/SessionEnd hooks, date-window filters,
 temporal boost, orphan-transcript doctor check; a recall benchmark harness awaits the user's
-call (it would reverse memory #84). Shipped on `feature/SIMP-D2-093-memory-hygiene`, three
-checklists (rounds 07–09) awaiting the user's marks.
+call (it would reverse memory #84). Shipped on `feature/SIMP-D2-093-memory-hygiene` and
+verified by the user in rounds 07–12 on 2026-09-06. The rounds themselves produced three
+fixes — the digest fetched Recent Decisions top-20-by-importance before the date window
+(SIMP-D2-097), the guard judged 4-word entries (098), snippets cut mid-word (101) — and two
+authoring rules now in CLAUDE.md/AGENTS.md: every checklist command runs as pasted (no
+`<placeholder>` inside a command, ids captured into shell variables — SIMP-D2-096) and no
+environment step (`export PYTHONPATH=a:b` cannot work on Windows Python — SIMP-D2-100).
 
 **simplex CLI + doctor + CI** (SIMP-D2-021/023/025/026/027, 2026-07-27 — born from an external
 GPT 5.6 review of a friend's failed fresh-clone install): `pip install -e .` installs the

@@ -73,3 +73,18 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-100 — Round 09 prerequisite 'export PYTHONPATH=a:b' cannot work on Windows Python (path separator is ';') - steps A1-A4 died on ModuleNotFoundError
 
+## 11-2026-09-06_preference-detector-rerun-manual-tests.md — 2026-09-06 19:30
+
+**Result:** PASS - all 12 steps marked with evidence; detector offline (phrase, spec language, pasted/harness prompts, 2.8% of 638), live session fired [protocol-gate: preference], wrote #330, stayed quiet next prompt, hooks.db reason carried the phrase, test preference retired, no cadence_followup rows yet.
+
+**Tickets:**
+- SIMP-D2-095 — protocol_gate preference/correction detector with next-prompt write check (MemPalace adoption E)
+- SIMP-D2-100 — Round 09 prerequisite 'export PYTHONPATH=a:b' cannot work on Windows Python (path separator is ';') - steps A1-A4 died on ModuleNotFoundError
+
+## 12-2026-09-06_duplicate-guard-snippet-manual-tests.md — 2026-09-06 19:30
+
+**Result:** PASS - snippet ends on a word boundary with an ellipsis ('...and never…'), cleanup to 0 rows; the seed write also showed the cross-project warn band live (#159, animal-town, 60%).
+
+**Tickets:**
+- SIMP-D2-101 — Duplicate-guard messages cut the matched entry's snippet mid-word at 80 chars
+
