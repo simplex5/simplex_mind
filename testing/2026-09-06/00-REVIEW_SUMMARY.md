@@ -36,3 +36,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 06-2026-09-06_recall-precision-manual-tests.md — 2026-09-06 05:30
+
+**Result:** All 14 steps passed with pasted evidence: the five miss prompts inject nothing except the accepted GitHub borderline (#14) and the retune memory itself (#315); related prompts fire by keyword (B1) and by embedding rescue (B2); live hook fired [memory-recall: #217, #302] even with a typo in the prompt, hooks.db rows carry path + scores and the best-rejected candidate on a miss. No defects.
+
+**Tickets:**
+- (none)
+
