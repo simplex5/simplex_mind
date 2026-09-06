@@ -162,3 +162,19 @@ def test_envelope_error_surfaces_the_real_message():
     msg = distiller._envelope_error(env, "", 1)
     assert "api_error" in msg and "session limit" in msg
     assert distiller._envelope_error("garbage", "boom", 2) == "claude exited 2: boom"
+
+
+# ── SIMP-D2-083: duplicate hint by coverage, not rank-normalised score ────────
+
+def test_dup_hint_uses_absolute_coverage(mem_db, monkeypatch):
+    mem_db.add_entry(content="User prefers ticket audits formatted as a single table with ticket, status and verdict columns",
+                     entry_type="preference", importance=7, scope="global")
+    mem_db.add_entry(content="Unity compile-verdict hook runs on Stop and SubagentStop and prints the recompile status",
+                     entry_type="decision", importance=7, scope="global")
+    # near-verbatim restatement -> flagged, with the id and a snippet
+    hint = distiller.dup_hint("User prefers ticket audit responses formatted as a single table (ticket, status, verdict)")
+    assert hint and hint.startswith("#") and "single table" in hint and "% overlap" in hint
+    # shares a word or two with an entry ('hook', 'status') but is a different fact -> not flagged
+    assert distiller.dup_hint("The push guard hook denies publishing project branches from the brain repo") is None
+    # too short to judge
+    assert distiller.dup_hint("Unity hook") is None

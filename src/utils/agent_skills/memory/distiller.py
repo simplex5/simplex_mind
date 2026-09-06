@@ -49,6 +49,7 @@ import argparse
 import json
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -83,7 +84,8 @@ QUIET_MINUTES = 30
 MIN_MESSAGES = 10
 TRANSCRIPT_HEAD = 40000
 TRANSCRIPT_TAIL = 20000
-DUP_THRESHOLD = 0.85
+DUP_COVERAGE = 0.6      # share of the candidate's content tokens found in one existing entry
+DUP_MIN_TOKENS = 4      # shorter candidates cannot be judged by overlap
 CLAUDE_TIMEOUT = 600
 
 REVIEW_RULES = """You are distilling a finished agent work session into durable memory for a
@@ -254,20 +256,40 @@ def scope_for_branch(branch: str) -> str:
 
 
 def dup_hint(content: str):
-    """'#<id>' of the closest existing memory entry when keyword overlap is
-    high; None otherwise. Keyword-only (no embedding model load)."""
+    """'#<id>: <first 80 chars>' of the existing active memory entry that
+    already contains most of this candidate's content tokens; None otherwise.
+
+    SIMP-D2-083: the first version compared hybrid_search's top keyword score
+    to a threshold, but that score is normalised by the best hit in the pool,
+    so the top hit is ~1.0 whenever ANY word overlaps — 6/6 candidates were
+    flagged on the first live run and 4 pointed at unrelated entries. Coverage
+    (share of the candidate's content tokens present in one entry, the
+    memory_recall floor idea) is absolute, not rank-relative."""
     try:
         try:
-            from .hybrid_search import hybrid_search
+            from .memory_recall import content_tokens
+            from .hybrid_search import tokenize
+            from . import memory_db
         except ImportError:
-            from hybrid_search import hybrid_search
-        res = hybrid_search(content, limit=1, keyword_only=True, project_scope='*')
-        results = res.get("results") or []
-        if results:
-            top = results[0]
-            score = top.get("score") or top.get("combined_score") or top.get("bm25_score") or 0
-            if score >= DUP_THRESHOLD:
-                return f"#{top.get('id')}"
+            from memory_recall import content_tokens
+            from hybrid_search import tokenize
+            import memory_db
+        q = set(content_tokens(content))
+        if len(q) < DUP_MIN_TOKENS:
+            return None
+        con = sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+        try:
+            rows = con.execute("SELECT id, content FROM memory_entries WHERE is_active = 1").fetchall()
+        finally:
+            con.close()
+        best_id, best_cov, best_text = None, 0.0, ""
+        for eid, text in rows:
+            cov = len(q & set(tokenize(text or ""))) / len(q)
+            if cov > best_cov:
+                best_id, best_cov, best_text = eid, cov, text or ""
+        if best_id is not None and best_cov >= DUP_COVERAGE:
+            snippet = ' '.join(best_text.split())[:80]
+            return f"#{best_id} ({int(best_cov * 100)}% overlap): {snippet}"
     except Exception:
         return None
     return None
