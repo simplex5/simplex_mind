@@ -159,14 +159,31 @@ the queue. Follow-up ticketed: session_recall hook (SIMP-D2-078). **Checklist au
 project (closed-ticket citations as WARN, commits under Covers since the Verified-against
 sha) with one digest line; layout from projects.yaml `testing_dir`/`completed_subdir`.
 
+**Review-round workflow for the brain** (SIMP-D2-080, 2026-09-06, USER-MANDATED after the
+2026-09-05 report review): simplex_mind runs the animal-town verification loop on itself.
+Every user-facing change (anything the user runs, reads or sees) ships with a checkbox
+checklist under `testing/<date>/NN-<date>_<slug>-manual-tests.md`; the user returns
+`_reviewed.md`; tickets come from the annotations; `00-REVIEW_SUMMARY.md` per day; the pair
+moves to `completed/`. Enforced in the ticket tool: schema v3 adds set-only `user_facing`
+and `checklist`; closure-guard rule 2 denies `pending_user_verification` without a recorded
+checklist and `done`/`wont_fix` without checklist + the user's quoted marks. Tools:
+`simplex checklist new` (scaffold with Verified-against/Covers/Branch-under-test header,
+venv prerequisites, step template, appendix; records the path), `simplex checklist complete`
+(summary entry + move), audit/digest fall back to the brain's own tree on develop/master,
+digest names the checklist next to AWAITING tickets. `testing/` is develop-only: a
+.gitignore cannot differ per branch, so `git_commit.py merge-master` strips it from every
+master merge, push_guard denies pushing a master that carries it, doctor warns (15th check).
+Rounds 1–4 of the backlog sweep were migrated into the tree as completed history. CLAUDE.md
+and AGENTS.md carry the two MANDATORY sections (user-facing rule, authoring protocol).
+
 **simplex CLI + doctor + CI** (SIMP-D2-021/023/025/026/027, 2026-07-27 — born from an external
 GPT 5.6 review of a friend's failed fresh-clone install): `pip install -e .` installs the
 `simplex` command (`src/simplex_cli/cli.py`, thin dispatcher over the agent-skills tools —
 script paths stay canonical for hooks/cron/other agents). Subcommands: init, doctor, status,
-digest, ticket/memory/history tools, `checklist audit`, `distill`, `history purge` (transcript retention/deletion, preserves
+digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, `history purge` (transcript retention/deletion, preserves
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
-branch). `doctor.py` runs 14 health checks with per-check remediation, exit 1 when degraded;
+branch). `doctor.py` runs 15 health checks with per-check remediation, exit 1 when degraded;
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established

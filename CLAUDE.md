@@ -159,20 +159,73 @@ simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVAC
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
 simplex project use <name>         # = git checkout of that project's branch
 simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
+simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
+simplex checklist complete <path> --result "..." --tickets <IDs>        # summary entry + move to completed/
 simplex distill --dry-run          # memory distiller (manual; see Memory Protocol)
 ```
 
 ---
 
-## Manual Testing Checklists (`testing/`)
+## User-Facing Changes Ship With a Checklist (MANDATORY — SIMP-D2-080)
 
-Significant changes in a project get a manual test checklist in that project's `testing/` directory.
+A change is **user-facing** when it alters anything the user runs, reads, or sees: `simplex`
+commands and their output, the session digest, hook markers, reports and checklists,
+README/SETUP text, ticket/memory CLI behaviour. Internal refactors, tests, and hook internals
+with no visible change are not. When in doubt, it is user-facing.
 
-- **Filename**: `YYYY-MM-DD_<feature-name>-manual-tests.md`
-- **When**: New features, UI changes, flow changes — not needed for small bug fixes
-- **Structure**: Prerequisites → feature-grouped sections → checkboxes (`[ ]`) → integration tests → edge cases → notes
-- **Coverage**: Happy path, validation/error handling, data persistence (survives restart), UI feedback, calculations
-- Created AFTER the task's implementation is complete, BEFORE the work is reported done
+The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.py`):
+
+1. The ticket is created `--user-facing` (or marked later with `ticket_update --user-facing`;
+   the flag is set-only, like `origin`).
+2. The change is not done until a checklist exists — scaffold it with
+   `simplex checklist new --feature <slug> --ticket <ID> --covers <paths>`, which writes
+   `testing/<YYYY-MM-DD>/NN-<YYYY-MM-DD>_<slug>-manual-tests.md` and records the path on the
+   ticket. `pending_user_verification` is DENIED until a checklist path is recorded.
+3. Park the ticket at `pending_user_verification`; the digest lists it under AWAITING YOUR
+   CONFIRMATION with the checklist path. Hand the user the path in the response.
+4. The user runs it and returns `<name>_reviewed.md` with `[x]` marks and pasted evidence.
+5. Review round, in this fixed order: (a) create tickets from the annotations first;
+   (b) `simplex checklist complete <path> --result "<one line>" --tickets <IDs>` appends the
+   result to `testing/<date>/00-REVIEW_SUMMARY.md` and moves checklist + `_reviewed` into
+   `testing/<date>/completed/`; (c) close the ticket with `--user-confirmed` quoting their
+   marks. `done`/`wont_fix` on a user-facing ticket is DENIED without a recorded checklist
+   AND the user's quoted marks. The summary is a user-facing digest only — never read it to
+   reconstruct state; the queue lives in the ticket DB.
+
+Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
+folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is
+committed on **develop only** — `git_commit.py merge-master` strips it from every master merge
+and `push_guard.py` denies pushing a master that carries it. On a project branch the same
+rule applies to that project's own `testing/` tree (its ref file may add project rules).
+
+## Checklist Authoring Protocol (MANDATORY)
+
+Adapted from PROJECT_ANIMAL_TOWN's protocol (born from an audit where ~80% of checklist
+defects were wrong at authoring time) plus the brain's own lessons from 2026-09-05. A
+checklist is built from the **repo's current state**, never from ticket notes or design
+intent, and names the exact command for every step. Every claim needs a source.
+
+1. **Header block.** `**Verified against:** <HEAD sha>` (append `(dirty)` when the
+   implementation is uncommitted), `**Covers:** <code paths its claims depend on>`, and
+   `**Branch under test:** <branch>` with the sentence that the check is only valid on a
+   checkout carrying that code — switching to a project branch also switches which code
+   runs (the SIMP-D2-058 lesson). Any later edit re-stamps Verified against.
+2. **Prerequisites block, always.** venv activation (`source venv/Scripts/activate` in Git
+   Bash, `venv\Scripts\Activate.ps1` in PowerShell), the note that inside a Claude session
+   the venv is not active (`! venv/Scripts/simplex.exe …`), the branch check, `git pull`.
+3. **Every step is one `- [ ]`** with the exact command in a fenced block, a **Pass:** line
+   quoting the expected output, a **Fail:** line, and where any id or value comes from
+   ("the id is the first token of the DISTILLED line in A2 — write it here: ____").
+4. **Quoted output comes from code**, cited `<!-- src: File.py symbol -->` beside it — never
+   from memory of what the tool used to print.
+5. **Expected-but-looks-like-a-bug callouts**: correct behaviour that resembles a failure
+   gets an explicit "expected — do not report" line with one sentence of why.
+6. **Corrections are held to the same standard** and re-stamp Verified against.
+7. **Dev-command appendix**: every command used, one line each, spend called out (a model
+   call, a push) — the tester must never have to discover a command.
+8. **Known limits** named at the end, so they are not mistaken for covered.
+9. **Every checkbox ships unchecked (`- [ ]`).** Completed checklists carry the *user's*
+   ticks — copying them claims work was tested that never was.
 
 ---
 
@@ -388,6 +441,12 @@ confirms, park the fix with `--status pending_user_verification` (surfaced in th
 digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
 
+**Closure guard rule 2 (SIMP-D2-080):** a ticket marked `--user-facing` (set-only; `UF *` in
+list output) cannot park at `pending_user_verification` without `--checklist <path>` recorded
+(an existing `*-manual-tests.md`), and cannot reach `done`/`wont_fix` without that checklist
+AND `--user-confirmed` quoting the user's marks. See "User-Facing Changes Ship With a
+Checklist" above. `ticket_read` prints `User-facing:` and `Checklist:` lines.
+
 **Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
 listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
 before creating — advisory only, creation proceeds; check the listed IDs before minting a
@@ -520,6 +579,7 @@ After **every** response that makes changes, append:
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
 **DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
 ```
@@ -573,6 +633,7 @@ python3 src/utils/agent_skills/git_commit.py init      # one-time: git init + fi
 python3 src/utils/agent_skills/git_commit.py status
 python3 src/utils/agent_skills/git_commit.py diff
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, runs pytest first
 ```
 
 These commands operate on **simplex_mind's own repo**. For project repos (e.g., my-project),
@@ -605,7 +666,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 - Never assume the user is following along during multi-step execution. Present one step at a time, explain what success/failure looks like, and wait for confirmation before proceeding.
 - `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is derived from the current simplex_mind git branch — no flag to toggle. To switch projects, just `git checkout <branch>` (or `simplex project use <name>`).
 - Protocol changes to CLAUDE.md land on develop and merge to master once verified; project branches then merge from master (ask the user which — see the post-pull guardrail below).
-- When the user asks about tickets without explicitly naming a project, ask which project. Never guess — wastes tokens scanning wrong DBs.
+- A user-facing change without a checklist is not done: `--user-facing` on the ticket, `simplex checklist new`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
 - `master` and `develop` are the only branches pushed online and both must stay project-free: never merge project branches into them, and never let project registrations (systems.md/MEMORY.md/config entries naming a project) land on them. Framework work reaches master by merging develop once verified. User-preference config (e.g. the statusline script) lives outside the repo in `~/.claude/`.
 - **MANDATORY after every git pull that brings major changes into master:** immediately offer to update project branches, and ALWAYS ask the user which projects should receive the update (`git merge master` per selected branch). Never merge into project branches unprompted, and never skip the ask.
 
@@ -628,6 +689,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, ingest)
 │   └── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe)
 ├── tests/                             ← pytest suite (hermetic; "a new tool needs a test")
+├── testing/                           ← manual-test checklists by day (develop only; stripped from master by merge-master)
 ├── database/
 │   ├── memory/
 │   │   ├── memory.db                  ← structured memory (SQLite)
@@ -648,6 +710,8 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, autotune
     ├── git_commit.py                  ← git operations
     ├── checklist_audit.py             ← pending manual-test checklist staleness (simplex checklist audit)
+    ├── checklist_new.py               ← scaffold a checklist + record it on the ticket (simplex checklist new)
+    ├── checklist_complete.py          ← review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop

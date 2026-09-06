@@ -117,11 +117,14 @@ are historical records and are not rewritten.
 | `notes` | TEXT | Append-only notes field; a guarded closure appends the user's verbatim confirmation as an audit line |
 | `origin` | TEXT | `user_report`, `agent_found`, `checklist_review`, `automated`, or NULL (pre-v2 rows); the CLI requires it for bugs; not update-mutable. Drives the closure guard (SIMP-D2-063) |
 | `split_from` | TEXT | Parent ticket ID when split off during diagnosis; indexed; read by protocol_gate's reframe check |
+| `user_facing` | INTEGER | 1 when the change alters what the user runs/reads/sees (migration v3, SIMP-D2-080); set-only. Drives closure-guard rule 2 |
+| `checklist` | TEXT | Path of the manual-test checklist (`testing/<date>/NN-<date>_<slug>-manual-tests.md`, validated to exist); required before a user-facing ticket can park at `pending_user_verification` |
 
 ### Writers
 
 - `ticket_create.py` — manual ticket creation; warns on near-duplicate titles via `find_similar_tickets()` (SIMP-D2-071, advisory)
-- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; outcomes logged to hooks.db event `closure_guard`
+- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; rule 2 (SIMP-D2-080) denies `pending_user_verification` on `user_facing` rows without a recorded `checklist` and `done`/`wont_fix` without checklist + confirmation; outcomes logged to hooks.db event `closure_guard`
+- `checklist_new.py` — records the scaffolded checklist path (`checklist` column) and, with `--mark-user-facing`, the flag
 - `memory_post_run.py` → `_check_anomalies()` — auto-creates bug tickets for high fix-cycle files (with dedup against open tickets)
 
 ### Readers

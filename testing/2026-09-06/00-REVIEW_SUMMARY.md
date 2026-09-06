@@ -1,0 +1,17 @@
+# Review summary — 2026-09-06
+
+User-facing digest of returned checklists. Not state: the queue lives in the ticket DB.
+
+## 01-2026-09-06_round3-dup-hint-and-views-manual-tests.md — 2026-09-06 (migrated from database/reports)
+
+**Result:** Section A (harness rows out of the session views) passed: outline 11 prompts, keywords clean, 330 rows retained. Section B (honest duplicate hints) passed: 10 candidates, 2 hints both plausibly related; user resolved the queue (approved memory #310, #311; rejected 8). One paraphrased duplicate slipped past the 60% coverage floor — recorded on SIMP-D2-083 as a later improvement. SIMP-D2-083 and SIMP-D2-084 closed on the user's marks.
+
+**Tickets:**
+- (none)
+
+## 02-2026-09-06_round4-digest-count-manual-tests.md — 2026-09-06 (migrated from database/reports)
+
+**Result:** Passed on the animal-town branch after the develop merge: `Open: 211`, ticket list `211 of 211`, Pending-checklists / Unity Pipeline / ref-file sections all present. A5 was marked but the checkout stayed on animal-town; the branch-drift guard caught it and the agent switched back. SIMP-D2-058 closed.
+
+**Tickets:**
+- (none)
