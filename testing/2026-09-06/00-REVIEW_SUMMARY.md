@@ -52,3 +52,24 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D2-097 — Digest 'Recent Decisions (14d)' misses recent low-importance decisions: list_entries top-20-by-importance is applied before the date window
 - SIMP-D2-098 — Duplicate guard warns on 4-token entries: 'checklist 093: decided today' scored 100% overlap against an unrelated longer entry
 
+## 08-2026-09-06_memory-duplicate-guard-manual-tests.md — 2026-09-06 19:15
+
+**Result:** PASS - all 12 steps marked with evidence; refusal band, widen exit, --allow-duplicate, --supersedes bypass, warn band, six-word floor, hooks.db verdicts, cleanup to 0 active rows. One nit ticketed: snippet cut mid-word.
+
+**Tickets:**
+- SIMP-D2-101 — Duplicate-guard messages cut the matched entry's snippet mid-word at 80 chars
+
+## 10-2026-09-06_memory-supersede-retire-rerun-manual-tests.md — 2026-09-06 19:15
+
+**Result:** PASS - all 11 re-issued steps marked with evidence (supersede chain both ways, recall pool exclusion, double-supersede and narrowing refusals, retire twice/missing id, digest shows the authored-today decision after SIMP-D2-097, cleanup 0 active rows). D1's grep count of 1 is the SIMP-D2-098 ticket title in the digest, not a memory row.
+
+**Tickets:**
+- SIMP-D2-093 — memory.db supersede/retire + authored_at: --supersedes, simplex memory retire, distiller session dating (MemPalace adoption B+F)
+
+## 09-2026-09-06_preference-detector-manual-tests.md — 2026-09-06 19:15
+
+**Result:** PARTIAL - prerequisites only; A1-A4 died on ModuleNotFoundError: the PYTHONPATH prerequisite used ':' which Windows Python does not split (SIMP-D2-100); user stopped before B and C. Re-issued as round 11 with self-contained one-liners.
+
+**Tickets:**
+- SIMP-D2-100 — Round 09 prerequisite 'export PYTHONPATH=a:b' cannot work on Windows Python (path separator is ';') - steps A1-A4 died on ModuleNotFoundError
+
