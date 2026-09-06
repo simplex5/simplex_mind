@@ -38,8 +38,11 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     from memory import hook_state
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
 
-    def run(session_id="s1"):
-        payload = json.dumps({"session_id": session_id}).encode()
+    def run(session_id="s1", prompt=None):
+        body = {"session_id": session_id}
+        if prompt is not None:
+            body["prompt"] = prompt
+        payload = json.dumps(body).encode()
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload)))
         import contextlib
         buf = io.StringIO()
@@ -225,4 +228,124 @@ def test_pending_distiller_candidates_surface_once(gate_env):
     assert "distiller" in out["systemMessage"]
     assert "PENDING MEMORY CANDIDATES: 2" in out["hookSpecificOutput"]["additionalContext"]
     rc, out = gate_env.run("d1")
+    assert out is None
+
+
+
+# --- preference / correction detector (SIMP-D2-095, MemPalace adoption E) ---
+
+NEUTRAL = "please run the tests and report the summary line"
+
+
+def _ctx(out):
+    return (out or {}).get("hookSpecificOutput", {}).get("additionalContext", "")
+
+
+def test_preference_phrase_demands_a_memory_write(gate_env):
+    rc, out = gate_env.run("pref1", prompt="from now on always ask before you push anything")
+    assert rc == 0 and out is not None
+    assert "preference" in out["systemMessage"]
+    assert "PREFERENCE/CORRECTION DETECTED" in _ctx(out)
+    assert '"from now on"' in _ctx(out)
+
+
+def test_spec_language_does_not_fire(gate_env):
+    rc, out = gate_env.run("pref2", prompt="the function should never return null and always close the file")
+    assert rc == 0 and out is None
+
+
+def test_unrecorded_preference_is_re_demanded_once(gate_env):
+    gate_env.run("pref3", prompt="i'd prefer shorter answers")
+    rc, out = gate_env.run("pref3", prompt=NEUTRAL)
+    assert "was not recorded" in _ctx(out)
+    rc, out = gate_env.run("pref3", prompt=NEUTRAL)
+    assert out is None
+
+
+def test_recorded_preference_is_not_re_demanded(gate_env):
+    gate_env.run("pref4", prompt="stop doing that every time")
+    con = sqlite3.connect(gate_env.mem_db)
+    con.execute("INSERT INTO memory_entries (created_at, tags) VALUES (datetime('now', '+1 minute'), NULL)")
+    con.commit()
+    con.close()
+    rc, out = gate_env.run("pref4", prompt=NEUTRAL)
+    assert out is None
+
+
+def test_detector_is_throttled_for_three_prompts(gate_env):
+    _, first = gate_env.run("pref5", prompt="from now on write tests first")   # prompt 1: fires
+    assert "DETECTED" in _ctx(first)
+    gate_env.run("pref5", prompt=NEUTRAL)                                    # prompt 2: re-demand
+    _, third = gate_env.run("pref5", prompt="i'd rather you asked first")    # prompt 3: throttled
+    assert "DETECTED" not in _ctx(third)
+    _, fourth = gate_env.run("pref5", prompt="i'd rather you asked first")   # prompt 4: fires again
+    assert "DETECTED" in _ctx(fourth)
+
+
+def test_preference_outcomes_logged_with_phrase(gate_env):
+    gate_env.run("pref6", prompt="please don't add comments to every line")
+    con = sqlite3.connect(gate_env.tmp / "hooks.db")
+    rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='protocol_gate' "
+                       "AND check_name='preference'").fetchall()
+    con.close()
+    assert rows and rows[0][0] == "fired" and "please don't" in rows[0][1]
+
+
+# --- cadence follow-up evidence (SIMP-D2-095, the H measurement) ---
+
+def _resolve_five(gate_env):
+    con = sqlite3.connect(gate_env.tickets_db)
+    con.executemany("INSERT INTO tickets (resolved_at) VALUES (?)", [("2099-01-01 00:00:00",)] * 5)
+    con.commit()
+    con.close()
+
+
+def _followups(gate_env):
+    con = sqlite3.connect(gate_env.tmp / "hooks.db")
+    rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='protocol_gate' "
+                       "AND check_name='cadence_followup'").fetchall()
+    con.close()
+    return rows
+
+
+def test_cadence_demand_ignored_for_two_prompts_is_logged(gate_env):
+    _resolve_five(gate_env)
+    _, out = gate_env.run("cf1")
+    assert "[protocol-gate: cadence]" in out["systemMessage"]
+    gate_env.run("cf1", prompt=NEUTRAL)
+    assert _followups(gate_env) == []          # one prompt of grace
+    gate_env.run("cf1", prompt=NEUTRAL)
+    rows = _followups(gate_env)
+    assert len(rows) == 1 and rows[0][0] == "ignored"
+    gate_env.run("cf1", prompt=NEUTRAL)
+    assert len(_followups(gate_env)) == 1      # logged once, then cleared
+
+
+def test_cadence_demand_followed_by_a_write_is_logged_as_written(gate_env):
+    _resolve_five(gate_env)
+    gate_env.run("cf2")
+    con = sqlite3.connect(gate_env.mem_db)
+    con.execute("INSERT INTO memory_entries (created_at, tags) VALUES (datetime('now', '+1 minute'), NULL)")
+    con.commit()
+    con.close()
+    gate_env.run("cf2", prompt=NEUTRAL)
+    rows = _followups(gate_env)
+    assert len(rows) == 1 and rows[0][0] == "written"
+
+
+def test_pasted_or_harness_prompts_do_not_fire(gate_env):
+    """Skill bodies, review templates and pasted documents arrive as user
+    prompts; they are not the user's words (replay 2026-09-06: most false
+    fires came from them)."""
+    long_paste = "from now on " + ("lorem ipsum " * 200)
+    _, out = gate_env.run("pref7", prompt=long_paste)
+    assert out is None
+    _, out = gate_env.run("pref7", prompt="[IMPORTANT: The user has invoked the plan skill] going forward do X")
+    assert out is None
+    _, out = gate_env.run("pref7", prompt="Base directory for this skill: C:/x\n# Guide\nAlways check the console")
+    assert out is None
+
+
+def test_narrative_time_phrases_do_not_fire(gate_env):
+    _, out = gate_env.run("pref8", prompt="the building will be more complicated in the future, remember that the map is big")
     assert out is None

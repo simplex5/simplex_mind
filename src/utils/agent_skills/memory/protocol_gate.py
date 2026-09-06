@@ -37,6 +37,16 @@ Seven read-only checks per prompt:
 7. Pending distiller candidates — the memory distiller queued candidates
    that await the user's approve/reject (SIMP-D2-046); same shape as the
    autotune check, once per session.
+8. Preference / correction detector (SIMP-D2-095) — the user's own words
+   match a directive shape ("from now on", "i'd prefer", "stop doing",
+   "don't push …", "you keep …") -> demand the memory.db write now; on the
+   NEXT prompt, if no write followed, re-demand once. Pasted documents,
+   harness-composed prompts and slash commands never count; one detection
+   per PREF_THROTTLE prompts; the matched phrase is the hooks.db reason.
+   Replay over 635 user-authored prompts on 2026-09-06: 2.8% fire rate.
+Plus one measurement that never demands: cadence_followup logs whether a
+cadence demand was followed by a memory write within two prompts (the
+evidence a Stop-hook block mode would need).
 
 Registered in .claude/settings.json under hooks.UserPromptSubmit, after
 subconscious_recall.py.
@@ -143,11 +153,40 @@ def check_cadence(last_mem: str, state: dict) -> str:
     if n < CADENCE_THRESHOLD:
         return ""
     state["cadence_last_nag"] = state["prompts"]
+    # Stamp the demand so cadence_followup() can measure whether a write
+    # followed within CADENCE_FOLLOWUP_PROMPTS — the evidence a future
+    # Stop-hook block mode would need (SIMP-D2-095, H).
+    state["cadence_fired_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    state["cadence_fired_prompt"] = state["prompts"]
     return (
         f"- CADENCE: {n} tickets have been resolved since the last memory.db write. "
         f"Write a session progress summary NOW via memory_write.py (decisions, "
         f"corrections, systems touched), then continue with the user's request."
     )
+
+
+CADENCE_FOLLOWUP_PROMPTS = 2   # prompts a cadence demand gets before it counts as ignored
+
+
+def cadence_followup(session_id: str, last_mem, state: dict) -> None:
+    """Measurement only, never a demand: after a cadence demand, log ONE
+    hooks.db row — 'written' as soon as memory.db has a write newer than the
+    demand, 'ignored' once CADENCE_FOLLOWUP_PROMPTS prompts passed without
+    one — then clear the stamp. Read at retune time to decide whether the
+    demand needs a Stop-hook block (plan item H). Fail-open."""
+    fired_at = state.get("cadence_fired_at")
+    if not fired_at:
+        return
+    elapsed = state["prompts"] - int(state.get("cadence_fired_prompt", state["prompts"]))
+    if last_mem and last_mem >= fired_at:
+        outcome = "written"
+    elif elapsed >= CADENCE_FOLLOWUP_PROMPTS:
+        outcome = "ignored"
+    else:
+        return
+    state["cadence_fired_at"] = None
+    hook_state.log_event("protocol_gate", session_id, "cadence_followup", outcome,
+                         reason=f"prompts_after={elapsed}")
 
 
 def check_autotune(state: dict) -> str:
@@ -294,11 +333,92 @@ def check_branch_drift(state: dict) -> str:
     )
 
 
+# Preference / correction detector (SIMP-D2-095; the MemPalace preference-regex
+# idea, re-aimed at the one memory rule with no enforcement: "write a memory
+# when the user corrects your approach or states a preference"). Directive
+# shapes only — bare "never"/"always" are spec language ("must never return
+# null"), not preferences, and are excluded on purpose. Fire rate measured by
+# replay over stored prompts before shipping; outcomes logged with the phrase.
+_APOS = "['’]"
+PREFERENCE_PATTERNS = [re.compile(p, re.I) for p in (
+    r"\bfrom now on\b",
+    r"\bgoing forward\b",
+    r"\bi(?:" + _APOS + r"d| would) (?:prefer|rather)\b",
+    r"\bi prefer\b",
+    r"\bi (?:don" + _APOS + r"?t|do not) (?:want|like) (?:you|it|that|this)\b",
+    r"\bplease (?:don" + _APOS + r"?t|stop)\b",   # before the bare don't/never shape: the fuller phrase is the reason
+    r"\b(?:stop|quit) (?:doing|asking|using|adding|making|saying|creating)\b",
+    r"\b(?:don" + _APOS + r"?t|do not|never) (?:ever )?(?:do|ask|use|add|create|push|commit|run|assume|touch|edit|delete|write) ",
+    r"\b(?:always|every time) (?:ask|use|run|check|write|create|verify) ",
+    r"\byou (?:keep|always|never|shouldn" + _APOS + r"?t|should not)\b",
+    r"\bthat(?:" + _APOS + r"s| is) (?:wrong|not what i)\b",
+    r"\bi (?:told|asked) you\b",
+)]
+# Dropped after the 2026-09-06 replay: "in the future" and "remember that"
+# matched narrative ("more complicated in the future") more than directives.
+PREF_THROTTLE = 3          # prompts between two detections
+PREF_MAX_PROMPT_CHARS = 1200   # longer = pasted document / skill body, not the user's words
+# Prompts the harness composes and hands over as "user" text: skill bodies,
+# review templates, plan-mode wrappers, command output. Replay 2026-09-06:
+# these produced most false fires (6.3% -> 2.8% of user-authored prompts).
+PREF_SKIP_PREFIXES = ("/", "<", "[", "Base directory for this skill", "Review this change", "You are a")
+
+
+def match_preference(prompt: str):
+    """The first directive phrase in the prompt, or None. Pasted documents
+    and harness-composed prompts never count."""
+    s = (prompt or "").lstrip()
+    if not s or s.startswith(PREF_SKIP_PREFIXES) or len(s) > PREF_MAX_PROMPT_CHARS:
+        return None
+    for pat in PREFERENCE_PATTERNS:
+        m = pat.search(s)
+        if m:
+            return m.group(0).strip()
+    return None
+
+
+def check_preference(prompt: str, last_mem, state: dict, reasons: dict) -> str:
+    """Two halves. (1) Follow-up: a detection at an earlier prompt with no
+    memory.db write since -> re-demand once, then clear. (2) Detection: the
+    prompt matches a directive shape -> demand the write now, stamp
+    pref_flagged_at for (1). Throttled to one detection per PREF_THROTTLE
+    prompts. The phrase goes into the hooks.db reason so precision is
+    measurable."""
+    out = []
+    flagged = state.get("pref_flagged_at")
+    if flagged:
+        state["pref_flagged_at"] = None
+        if not last_mem or last_mem < flagged:
+            reasons["preference"] = "not-recorded"
+            out.append(
+                f"- PREFERENCE NOT RECORDED: the correction/preference detected at prompt "
+                f"{state.get('pref_flagged_prompt')} (\"{state.get('pref_phrase', '')}\") was not recorded "
+                f"— no memory.db write followed it. If it was a durable preference or correction, write it "
+                f"now via memory_write.py; if it was not, ignore this line.")
+    if prompt and state["prompts"] - state.get("pref_last_fire", -PREF_THROTTLE) >= PREF_THROTTLE:
+        phrase = match_preference(prompt)
+        if phrase:
+            state["pref_last_fire"] = state["prompts"]
+            state["pref_flagged_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            state["pref_flagged_prompt"] = state["prompts"]
+            state["pref_phrase"] = phrase
+            reasons["preference"] = f"matched {phrase!r}"
+            out.append(
+                f"- PREFERENCE/CORRECTION DETECTED (regex match on this prompt: \"{phrase}\"): if this "
+                f"prompt corrects your approach or states a durable preference, write it to memory.db NOW "
+                f"via memory_write.py (type preference or decision, declarative phrasing, --scope global "
+                f"if it applies beyond this project) before continuing. If it is not one, ignore this line.")
+    return "\n".join(out)
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
+    if prompt.startswith("/"):
+        prompt = ""  # slash commands are not the user's words
 
     state = {"prompts": 0, "once": []}
     loaded = hook_state.get_state("protocol_gate", session_id)
@@ -330,7 +450,13 @@ def main() -> int:
     except Exception as e:
         errors.append(("memory", type(e).__name__))
 
+    try:
+        cadence_followup(session_id, last_mem_global, state)
+    except Exception as e:
+        errors.append(("cadence_followup", type(e).__name__))
+
     demands = []  # (check name, message)
+    reasons = {}  # check name -> hooks.db reason (checks that have one)
     for name, check in (
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
         ("autotune", lambda: check_autotune(state)),
@@ -339,6 +465,7 @@ def main() -> int:
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active)),
         ("branch_drift", lambda: check_branch_drift(state)),
+        ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
     ):
         try:
             msg = check()
@@ -358,7 +485,7 @@ def main() -> int:
     # Observability rows (SIMP-D2-038): one per check outcome + one invocation
     # summary carrying duration. All fail-open inside hook_state.
     for n, _ in demands:
-        hook_state.log_event("protocol_gate", session_id, n, "fired")
+        hook_state.log_event("protocol_gate", session_id, n, "fired", reason=reasons.get(n, ""))
     for n, t in errors:
         hook_state.log_event("protocol_gate", session_id, n, "degraded", reason=t)
     hook_state.log_event(
