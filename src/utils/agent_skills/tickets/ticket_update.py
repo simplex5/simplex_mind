@@ -39,6 +39,12 @@ def main():
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'When omitted, inferred from ticket ID prefix.')
+    parser.add_argument('--user-facing', action='store_true', dest='user_facing',
+                        help='Mark the ticket user-facing (SIMP-D2-080; set-only).')
+    parser.add_argument('--checklist', default=None,
+                        help='Path of the manual-test checklist for this ticket '
+                             '(testing/<date>/NN-<date>_<slug>-manual-tests.md); required before '
+                             'a user-facing ticket can park at pending_user_verification.')
 
     args = parser.parse_args()
 
@@ -54,9 +60,14 @@ def main():
         fields['title'] = args.title
     if args.description:
         fields['description'] = args.description
+    if args.user_facing:
+        fields['user_facing'] = True
+    if args.checklist:
+        fields['checklist'] = args.checklist
 
     if not fields and not args.note:
-        print("ERROR No fields to update. Provide --status, --priority, --note, --title, or --description.")
+        print("ERROR No fields to update. Provide --status, --priority, --note, --title, "
+              "--description, --user-facing, or --checklist.")
         sys.exit(1)
 
     # Field updates run FIRST so a closure-guard denial leaves the ticket

@@ -54,6 +54,11 @@ def main():
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'Defaults to active project in projects.yaml.')
+    parser.add_argument('--user-facing', action='store_true', dest='user_facing',
+                        help='The change alters something the user runs, reads or sees '
+                             '(SIMP-D2-080): the ticket then ships with a checkbox checklist '
+                             '(simplex checklist new) and closes only on the user\'s marks. '
+                             'Set-only.')
 
     args = parser.parse_args()
 
@@ -85,6 +90,7 @@ def main():
         target=args.target,
         origin=args.origin,
         split_from=args.split_from.upper() if args.split_from else None,
+        user_facing=args.user_facing,
     )
 
     cli_finish(result, ok=f"{result.get('id')} created" if result.get('success') else "")

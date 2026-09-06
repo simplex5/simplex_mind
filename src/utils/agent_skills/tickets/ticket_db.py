@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional
 # Import project_resolver (handle both relative and sys.path import)
 try:
     from ..project_resolver import (
+        get_project,
         get_ticket_db_path,
         get_ticket_prefix,
         get_all_projects,
@@ -43,6 +44,7 @@ except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).parent.parent))
     from project_resolver import (
+        get_project,
         get_ticket_db_path,
         get_ticket_prefix,
         get_all_projects,
@@ -225,9 +227,24 @@ _V2_COPY_SQL = '''
 '''
 
 
+def _migration_3_user_facing_checklist(conn: sqlite3.Connection) -> None:
+    """v3: user_facing flag + checklist path (SIMP-D2-080). A user-facing
+    change ships with a checkbox checklist the user runs; the closure guard
+    keys on user_facing the way it keys on origin. Plain guarded ADD COLUMNs —
+    no CHECK change, so no rebuild; each statement is atomic on its own."""
+    cursor = conn.cursor()
+    cols = {r[1] for r in cursor.execute('PRAGMA table_info(tickets)').fetchall()}
+    if 'user_facing' not in cols:
+        cursor.execute('ALTER TABLE tickets ADD COLUMN user_facing INTEGER NOT NULL DEFAULT 0')
+    if 'checklist' not in cols:
+        cursor.execute('ALTER TABLE tickets ADD COLUMN checklist TEXT')
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_origin_split_status),
+    (3, _migration_3_user_facing_checklist),
 ]
 
 
@@ -264,6 +281,7 @@ def create_ticket(
     target: str = None,
     origin: str = None,
     split_from: str = None,
+    user_facing: bool = False,
 ) -> Dict[str, Any]:
     """
     Create a new ticket.
@@ -279,6 +297,9 @@ def create_ticket(
         split_from: Parent ticket ID this was split from during diagnosis of
                 that ticket. Queryable replacement for "Split from X" prose;
                 protocol_gate's reframe check reads it.
+        user_facing: The change alters something the user runs, reads or sees
+                (SIMP-D2-080). Set-only: the closure guard then requires a
+                recorded checklist + the user's confirmation to close.
 
     Returns:
         {"success": True, "id": "PREFIX-NNN", "ticket": {...}}
@@ -318,10 +339,10 @@ def create_ticket(
 
     cursor.execute('''
         INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered,
-                             priority, origin, split_from)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             priority, origin, split_from, user_facing)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (ticket_id, ticket_type, title, description, project, how_discovered, priority,
-          origin, split_from))
+          origin, split_from, 1 if user_facing else 0))
 
     conn.commit()
 
@@ -330,6 +351,30 @@ def create_ticket(
     conn.close()
 
     return {"success": True, "id": ticket_id, "ticket": ticket}
+
+
+def _validate_checklist_path(raw: str, target: str = None) -> Optional[str]:
+    """A checklist path is accepted when it names an existing *-manual-tests.md
+    file, resolved as given, relative to the routed project's path, or
+    relative to the brain root. Stored as given (forward slashes)."""
+    try:
+        if not raw or not str(raw).endswith('-manual-tests.md'):
+            return None
+        candidate = Path(raw)
+        bases = [Path.cwd()]
+        try:
+            proj = get_project(target) if target else get_active_project()
+            if proj:
+                bases.append(Path(proj['path']))
+        except Exception:
+            pass
+        bases.append(Path(__file__).resolve().parents[3])
+        for base in ([Path('.')] if candidate.is_absolute() else bases):
+            if (base / candidate).is_file():
+                return str(raw).replace('\\', '/')
+        return None
+    except Exception:
+        return None
 
 
 def _log_closure_guard(ticket_id: str, outcome: str, reason: str = None) -> None:
@@ -347,33 +392,71 @@ def _log_closure_guard(ticket_id: str, outcome: str, reason: str = None) -> None
         pass
 
 
-def _closure_guard(existing: Dict[str, Any], new_status: str,
-                   user_confirmed: str) -> Optional[Dict[str, Any]]:
-    """Deny terminal transitions on user-reported bugs without user confirmation
-    (SIMP-D2-063). Returns an error dict to deny, else None to allow.
+def _is_user_reported(existing: Dict[str, Any]) -> bool:
+    return (existing.get('origin') == 'user_report'
+            or (existing.get('origin') is None and existing.get('ticket_type') == 'bug'))
 
-    Guarded: origin == 'user_report', or NULL-origin bugs (fail-safe — the
-    pre-migration population is exactly what the guard exists to protect).
-    Covers done AND wont_fix: "your component is innocent" diagnoses land on
-    wont_fix, and that must not be a bypass. Fail-open: an internal error
-    prints a visible degraded marker and allows the write — a broken guard
-    must never block ticket operations.
+
+def _closure_guard(existing: Dict[str, Any], new_status: str,
+                   user_confirmed: str, checklist_recorded: str = None) -> Optional[Dict[str, Any]]:
+    """Deny the transitions that only the user may authorise. Returns an
+    error dict to deny, else None to allow.
+
+    Rule 1 (SIMP-D2-063): done/wont_fix on a user-reported bug (origin
+    'user_report', or NULL-origin bugs fail-safe) needs --user-confirmed.
+    Covers wont_fix too: "your component is innocent" must not be a bypass.
+
+    Rule 2 (SIMP-D2-080): a user-facing ticket (user_facing = 1) ships with a
+    checkbox checklist the user runs. pending_user_verification is denied
+    until a checklist path is recorded on the ticket (or passed in the same
+    call); done/wont_fix additionally need --user-confirmed quoting the user's
+    marks. Hard deny in the tool, because prose versions of this rule lost to
+    momentum (2026-09-05 report review).
+
+    Fail-open: an internal error prints a visible degraded marker and allows
+    the write — a broken guard must never block ticket operations.
     """
     try:
+        tid = existing.get('id', '?')
+        confirmed = bool(user_confirmed and user_confirmed.strip())
+        if existing.get('user_facing'):
+            if new_status == 'pending_user_verification' and not checklist_recorded:
+                _log_closure_guard(tid, 'denied', 'user_facing:no-checklist')
+                return {"success": False, "error": (
+                    f"[closure-guard] {tid} is user-facing — it ships with a checkbox checklist "
+                    f"the user runs (SIMP-D2-080). Write it first (simplex checklist new "
+                    f"--feature <slug> --ticket {tid} --covers <paths>), then park with "
+                    f"--checklist testing/<date>/NN-<date>_<slug>-manual-tests.md "
+                    f"--status pending_user_verification."
+                )}
+            if new_status in TERMINAL_STATUSES:
+                if not checklist_recorded:
+                    _log_closure_guard(tid, 'denied', 'user_facing:no-checklist')
+                    return {"success": False, "error": (
+                        f"[closure-guard] {tid} is user-facing and has no checklist recorded — "
+                        f"the user's checklist marks are the only acceptance (SIMP-D2-080). "
+                        f"Write the checklist, park at pending_user_verification, and close "
+                        f"only with --user-confirmed quoting their marks."
+                    )}
+                if not confirmed:
+                    _log_closure_guard(tid, 'denied', 'user_facing:no-confirmation')
+                    return {"success": False, "error": (
+                        f"[closure-guard] {tid} is user-facing — '{new_status}' requires "
+                        f"--user-confirmed \"<the user's marks or words from "
+                        f"{checklist_recorded}>\" (SIMP-D2-080)."
+                    )}
+                _log_closure_guard(tid, 'allowed', f'user_facing:{new_status}')
+                return None
         if new_status not in TERMINAL_STATUSES:
             return None
-        guarded = (
-            existing.get('origin') == 'user_report'
-            or (existing.get('origin') is None and existing.get('ticket_type') == 'bug')
-        )
-        if not guarded:
+        if not _is_user_reported(existing):
             return None
-        if user_confirmed and user_confirmed.strip():
-            _log_closure_guard(existing.get('id', '?'), 'allowed', new_status)
+        if confirmed:
+            _log_closure_guard(tid, 'allowed', new_status)
             return None
-        _log_closure_guard(existing.get('id', '?'), 'denied', new_status)
+        _log_closure_guard(tid, 'denied', new_status)
         return {"success": False, "error": (
-            f"[closure-guard] {existing.get('id')} is a user-reported bug — the user is "
+            f"[closure-guard] {tid} is a user-reported bug — the user is "
             f"the only oracle for 'the symptom is gone'. Set --status "
             f"pending_user_verification and ask the user to test; '{new_status}' requires "
             f"--user-confirmed \"<the user's verbatim confirmation>\"."
@@ -400,7 +483,8 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
                 (SIMP-D2-063). Required for done/wont_fix on user-reported
                 bugs; appended to the ticket notes as an audit string.
     """
-    mutable = {'status', 'priority', 'title', 'description', 'project', 'how_discovered', 'notes'}
+    mutable = {'status', 'priority', 'title', 'description', 'project', 'how_discovered', 'notes',
+               'user_facing', 'checklist'}
 
     resolved_target = _resolve_target_for_id(ticket_id, target)
     try:
@@ -416,7 +500,27 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
         return {"success": False, "error": f"Ticket {ticket_id} not found"}
     existing = row_to_dict(existing_row)
 
-    denied = _closure_guard(existing, fields.get('status'), user_confirmed)
+    # user_facing is set-only (SIMP-D2-080): clearing it would launder a
+    # ticket past the checklist rule, the same way origin is not mutable.
+    if 'user_facing' in fields:
+        if existing.get('user_facing') and not fields['user_facing']:
+            conn.close()
+            return {"success": False,
+                    "error": f"{ticket_id} is already user-facing; the flag is set-only"}
+        fields['user_facing'] = 1 if fields['user_facing'] else 0
+        if fields['user_facing'] == 0 and not existing.get('user_facing'):
+            fields.pop('user_facing')  # no-op, keep the update meaningful
+    if fields.get('checklist'):
+        norm = _validate_checklist_path(fields['checklist'], resolved_target)
+        if norm is None:
+            conn.close()
+            return {"success": False, "error": (
+                f"checklist not found or not a checklist: {fields['checklist']} — expected an "
+                f"existing testing/<date>/NN-<date>_<slug>-manual-tests.md path")}
+        fields['checklist'] = norm
+
+    denied = _closure_guard(existing, fields.get('status'), user_confirmed,
+                            checklist_recorded=fields.get('checklist') or existing.get('checklist'))
     if denied is not None:
         conn.close()
         return denied
@@ -462,8 +566,7 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
     # past it on unconfirmed updates instead of raising here.
     if (user_confirmed and user_confirmed.strip()
             and new_status in ('done', 'wont_fix')
-            and (existing.get('origin') == 'user_report'
-                 or (existing.get('origin') is None and existing.get('ticket_type') == 'bug'))):
+            and (_is_user_reported(existing) or existing.get('user_facing'))):
         timestamp = utc_now_db()
         cursor.execute('SELECT notes FROM tickets WHERE id = ?', (ticket_id,))
         prior = cursor.fetchone()['notes'] or ''
