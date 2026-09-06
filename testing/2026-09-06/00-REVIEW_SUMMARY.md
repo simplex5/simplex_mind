@@ -15,3 +15,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 
 **Tickets:**
 - (none)
+## 03-2026-09-06_review-workflow-manual-tests.md — 2026-09-06 02:38
+
+**Result:** All 19 steps passed with pasted evidence: digest + audit see the brain's tree, guard denies parking/closing without a checklist (probe SIMP-D2-086), scaffold -> park -> complete -> close loop works end to end, master clean, doctor OK, merge-master --help. No defects found.
+
+**Tickets:**
+- (none)
+
