@@ -53,3 +53,7 @@ logs/
 
 # Hermes CLI-driven simplex_mind variant: separate project scope, never on master/develop
 .hermes/
+
+# Manual-test checklists live in testing/ on develop only (stripped from master by
+# git_commit.py merge-master). Screenshot evidence never leaves the machine.
+testing/**/evidence/

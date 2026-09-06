@@ -370,10 +370,10 @@ def check_closure_guard(root: Path) -> dict:
             continue
         try:
             cols = {r[1] for r in _count_ro_all(db, "PRAGMA table_info(tickets)")}
-            (v2 if "origin" in cols else v1).append(name)
+            (v2 if "origin" in cols and "user_facing" in cols else v1).append(name)
         except sqlite3.Error:
             v1.append(f"{name} (unreadable)")
-    detail = f"v2 schema: {', '.join(v2) or 'none'}"
+    detail = f"v3 schema (origin + user_facing/checklist): {', '.join(v2) or 'none'}"
     if v1:
         return _result("closure-guard", WARN,
                        f"{detail}; awaiting migration: {', '.join(v1)}",
@@ -387,6 +387,29 @@ def _count_ro_all(db_path: Path, query: str):
         return con.execute(query).fetchall()
     finally:
         con.close()
+
+
+def check_master_develop_only(root: Path) -> dict:
+    """master must never carry develop-only dirs such as testing/ (SIMP-D2-080):
+    git_commit.py merge-master strips them and push_guard denies a dirty
+    master push, so a hit here means someone merged by hand."""
+    found = []
+    for d in ("testing",):
+        try:
+            out = subprocess.run(["git", "-C", str(root), "ls-tree", "-d", "master", d],
+                                 capture_output=True, text=True, timeout=5)
+        except Exception as e:
+            return _result("master develop-only", WARN, f"cannot probe master ({type(e).__name__})",
+                           "run from a git checkout")
+        if out.returncode != 0:
+            return _result("master develop-only", OK, "no master branch to probe")
+        if out.stdout.strip():
+            found.append(d)
+    if found:
+        return _result("master develop-only", WARN,
+                       f"master carries {', '.join(f'{d}/' for d in found)} (develop-only)",
+                       "git checkout master && git rm -r testing && git commit; next time use git_commit.py merge-master")
+    return _result("master develop-only", OK, "master carries no develop-only dirs")
 
 
 CHECKS = [
@@ -404,6 +427,7 @@ CHECKS = [
     check_db_integrity,
     check_git_identity,
     check_branch_mapping,
+    check_master_develop_only,
 ]
 
 

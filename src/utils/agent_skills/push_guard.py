@@ -61,6 +61,7 @@ except ImportError:
 
 GATED_TOOLS = {"Bash", "PowerShell"}
 ALLOWED_BRANCHES = {"master", "develop"}
+DEVELOP_ONLY_DIRS = ("testing",)  # must never reach master (SIMP-D2-080); merge-master strips them
 PROTECTED_DELETE = {"master", "develop", "main"}
 ALLOWED_REMOTES = {None, "origin"}
 
@@ -258,6 +259,24 @@ def _norm(ref: str) -> str:
     return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
 
 
+def _master_carries_develop_only(git_dir):
+    """Names of DEVELOP_ONLY_DIRS present in master's tree (empty = clean).
+    A missing master ref counts as clean; None only when git itself cannot
+    run — treated as unknown, which denies."""
+    found = []
+    for d in DEVELOP_ONLY_DIRS:
+        try:
+            out = subprocess.run(["git", "-C", str(git_dir), "ls-tree", "-d", "master", d],
+                                 capture_output=True, text=True, timeout=5)
+        except Exception:
+            return None
+        if out.returncode != 0:
+            continue  # no such ref (no local master yet) — nothing it can carry
+        if out.stdout.strip():
+            found.append(d)
+    return found
+
+
 def _current_branch(git_dir):
     """`git branch --show-current` in the target dir; None on any failure."""
     try:
@@ -269,9 +288,23 @@ def _current_branch(git_dir):
         return None
 
 
-def decide(parsed: PushCommand, effective_dir: str, repo_root, branch_fn):
+def _master_clean(target, probe_fn):
+    """('allow'|'deny', reason, subject) for a push that lands on master."""
+    found = probe_fn(target)
+    if found is None:
+        return ("deny", "master-probe-failed", "testing/ check")
+    if found:
+        return ("deny", "master-carries-develop-only",
+                ", ".join(f"{d}/" for d in found) + " — run git_commit.py merge-master")
+    return None
+
+
+def decide(parsed: PushCommand, effective_dir: str, repo_root, branch_fn,
+           probe_fn=_master_carries_develop_only):
     """Apply the decision matrix. Returns (kind, reason, subject) where kind is
-    'allow' | 'deny' | 'allow-delete' | 'skip'."""
+    'allow' | 'deny' | 'allow-delete' | 'skip'. A push that lands on master is
+    additionally denied while master's tree carries a develop-only dir
+    (SIMP-D2-080) — probe_fn is injectable for tests."""
     target = Path(parsed.c_path) if parsed.c_path and os.path.isabs(parsed.c_path) \
         else Path(effective_dir) / (parsed.c_path or "")
     try:
@@ -312,6 +345,10 @@ def decide(parsed: PushCommand, effective_dir: str, repo_root, branch_fn):
             return ("deny", "ref-not-allowed", branch)
         if parsed.force:
             return ("deny", "force-to-protected", branch)
+        if branch == "master":
+            verdict = _master_clean(target, probe_fn)
+            if verdict:
+                return verdict
         return ("allow", "allowed", branch)
 
     pending_delete = None
@@ -337,6 +374,10 @@ def decide(parsed: PushCommand, effective_dir: str, repo_root, branch_fn):
                 return ("deny", "cross-publish-src", f"{rsrc}:{rdst}")
             if force_this:
                 return ("deny", "force-to-protected", rdst)
+            if rdst == "master":
+                verdict = _master_clean(target, probe_fn)
+                if verdict:
+                    return verdict
         else:
             r = resolve_ref(spec)
             if r is None:
@@ -345,6 +386,10 @@ def decide(parsed: PushCommand, effective_dir: str, repo_root, branch_fn):
                 return ("deny", "ref-not-allowed", r)
             if force_this:
                 return ("deny", "force-to-protected", r)
+            if r == "master":
+                verdict = _master_clean(target, probe_fn)
+                if verdict:
+                    return verdict
     if pending_delete is not None:
         return ("allow-delete", "remediation-path", pending_delete)
     return ("allow", "allowed", "")

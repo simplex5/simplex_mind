@@ -35,7 +35,13 @@ FRAMEWORK_DIRS = [
     # .claude/ (settings.local.json, scheduled_tasks.lock) stays unlisted.
     ".claude/agents/",
     ".claude/skills/",
+    # Manual-test checklists (SIMP-D2-080): committed on develop, stripped
+    # from master by `merge-master` — see cmd_merge_master.
+    "testing/",
 ]
+
+# Directories that exist on develop but must never reach master (SIMP-D2-080).
+DEVELOP_ONLY_DIRS = ["testing"]
 
 # Individual root files that are framework source
 FRAMEWORK_FILES = [
@@ -196,11 +202,55 @@ def cmd_commit(args: argparse.Namespace) -> None:
         print(f"[git_commit] Committed: {first_line}")
     else:
         msg = result.stdout.strip() or result.stderr.strip()
-        if "nothing to commit" in msg:
+        if "nothing to commit" in msg or "nothing added to commit" in msg:
+            # git words the clean case differently when untracked files exist (SIMP-D2-081)
             print("[git_commit] Nothing to commit — working tree clean")
         else:
             print(f"[git_commit] Commit failed: {msg}", file=sys.stderr)
             sys.exit(1)
+
+
+def cmd_merge_master(args: argparse.Namespace) -> None:
+    """develop -> master merge that never lets DEVELOP_ONLY_DIRS reach master
+    (SIMP-D2-080). A .gitignore cannot differ per branch, so the exclusion is
+    done at merge time: --no-commit merge, `git rm -r` the develop-only dirs
+    from the merge result, commit, return to develop. push_guard denies a
+    push of a master that still carries them."""
+    branch = _git("branch", "--show-current", check=False).stdout.strip()
+    if branch != "develop":
+        print(f"[git_commit] merge-master must run from develop (on '{branch}')", file=sys.stderr)
+        sys.exit(1)
+    if _git("status", "--porcelain", check=False).stdout.strip():
+        print("[git_commit] working tree not clean — commit or stash first", file=sys.stderr)
+        sys.exit(1)
+    if not args.skip_tests:
+        py = _PROJECT_ROOT / "venv" / ("Scripts" if sys.platform.startswith("win") else "bin") / "python"
+        exe = str(py) if py.exists() or py.with_suffix(".exe").exists() else sys.executable
+        res = subprocess.run([exe, "-m", "pytest", "-q"], cwd=_PROJECT_ROOT, capture_output=True, text=True)
+        if res.returncode != 0:
+            print("[git_commit] pytest failed — not merging:\n" + (res.stdout[-1500:]), file=sys.stderr)
+            sys.exit(1)
+        print("[git_commit] pytest green")
+    _git("checkout", "master")
+    merge = _git("merge", "--no-ff", "--no-commit", "develop", check=False)
+    if merge.returncode != 0:
+        _git("merge", "--abort", check=False)
+        _git("checkout", "develop")
+        print("[git_commit] merge conflict — aborted, back on develop:\n" + merge.stdout + merge.stderr,
+              file=sys.stderr)
+        sys.exit(1)
+    stripped = []
+    for d in DEVELOP_ONLY_DIRS:
+        if _git("ls-files", "--", d, check=False).stdout.strip():
+            _git("rm", "-r", "-q", "-f", "--", d)   # -f: staged by the merge; index + worktree, the files return on develop
+            stripped.append(d)
+    note = f" ({', '.join(stripped)}/ stripped — develop-only)" if stripped else ""
+    _git("commit", "-m", (args.message or "merge: develop into master") + note)
+    sha = _git("rev-parse", "--short", "HEAD").stdout.strip()
+    _git("checkout", "develop")
+    print(f"[git_commit] master is now {sha}{note}; back on develop")
+    print("[git_commit] NEXT (mandatory): ask the user which project branches receive this merge, "
+          "then push master and develop.")
 
 
 def cmd_diff(_args: argparse.Namespace) -> None:
@@ -237,6 +287,10 @@ def main() -> None:
 
     sub.add_parser("diff", help="Show diff stat summary")
 
+    mm = sub.add_parser("merge-master", help="Merge develop into master, stripping develop-only dirs (testing/)")
+    mm.add_argument("-m", "--message", default=None, help="Merge commit message")
+    mm.add_argument("--skip-tests", action="store_true", help="Do not run pytest first")
+
     args = parser.parse_args()
 
     commands = {
@@ -244,6 +298,7 @@ def main() -> None:
         "status": cmd_status,
         "commit": cmd_commit,
         "diff": cmd_diff,
+        "merge-master": cmd_merge_master,
     }
     commands[args.command](args)
 
