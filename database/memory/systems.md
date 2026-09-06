@@ -116,6 +116,12 @@ active project's + global entries (importance ≥ 6), ≤ 2 injected once per se
 `[memory-recall: #id]` marker, access bookkeeping written back so pruning finally has data. Precision floor added the same day (SIMP-D2-077) after a
 replay of real prompts showed stopword-only overlap injecting unrelated entries: stopwords
 dropped, ≥ 2 shared content tokens and ≥ 25% coverage required before any keyword score.
+Extended 2026-09-06 (SIMP-D2-092): the floor counts only signal tokens (a static `BRAIN_NOISE`
+list plus tokens in ≥ 20% of the pool, digits and short tokens dropped) at ≥ 34% coverage, the
+cosine rescue floor is 0.70 (unrelated prompts measured ≤ 0.63, paraphrases ≥ 0.72), prompts
+under 4 signal tokens skip the embedding (logged), hooks.db reasons carry path + scores, and
+`simplex memory explain "<prompt>"` replays any prompt's decision read-only — after four
+consecutive noise injections (~1,100 tokens) on 2026-09-06.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review
