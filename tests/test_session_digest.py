@@ -21,6 +21,8 @@ def isolated_digest(fake_repo, monkeypatch):
     monkeypatch.setattr(session_digest, "_get_active", None)
     monkeypatch.setattr(session_digest, "list_entries",
                         lambda **kw: {"success": True, "entries": []})
+    monkeypatch.setattr(session_digest, "get_recent",
+                        lambda **kw: {"success": True, "entries": []})
     return root
 
 
@@ -54,7 +56,7 @@ def test_healthy_zero_tickets_render_as_zero():
 
 
 def test_failed_memory_query_renders_unavailable(monkeypatch):
-    monkeypatch.setattr(session_digest, "list_entries",
+    monkeypatch.setattr(session_digest, "get_recent",
                         lambda **kw: {"success": False, "error": "memory.db locked"})
     out = session_digest.generate_digest()
     assert "## Recent Decisions" in out
@@ -104,7 +106,7 @@ def test_recent_decisions_newest_first_capped_and_untruncated_to_800(monkeypatch
                         "created_at": (now - timedelta(days=i)).strftime("%Y-%m-%d %H:%M:%S"),
                         "importance": 9 - i})
     entries.reverse()  # oldest first, to prove the digest re-sorts
-    monkeypatch.setattr(session_digest, "list_entries",
+    monkeypatch.setattr(session_digest, "get_recent",
                         lambda **kw: {"success": True, "entries": entries})
     out = session_digest.generate_digest()
     section = out.split("## Recent Decisions")[1].split("##")[0]
@@ -198,7 +200,7 @@ def test_recent_decisions_use_authored_date_not_filing_date(monkeypatch):
     now = datetime.now(timezone.utc)
     fresh = now.strftime('%Y-%m-%d %H:%M:%S')
     old = (now - timedelta(days=40)).strftime('%Y-%m-%d %H:%M:%S')
-    monkeypatch.setattr(session_digest, "list_entries", lambda **kw: {"success": True, "entries": [
+    monkeypatch.setattr(session_digest, "get_recent", lambda **kw: {"success": True, "entries": [
         {"id": 1, "type": "decision", "content": "approved today, decided 40 days ago",
          "created_at": fresh, "authored_at": old, "importance": 8},
         {"id": 2, "type": "decision", "content": "filed 40 days ago but backdated? no - decided now",
@@ -208,3 +210,22 @@ def test_recent_decisions_use_authored_date_not_filing_date(monkeypatch):
     assert "decided 40 days ago" not in out
     assert "decided now" in out
     assert f"[{fresh[:10]}] filed 40 days ago" in out
+
+
+def test_recent_low_importance_decision_survives_a_deep_pool(monkeypatch, mem_db):
+    """SIMP-D2-097 (round 07 C3): with more than 20 higher-importance decisions
+    on file, a decision authored today at importance 3 vanished from the digest
+    because the top-20-by-importance cut ran before the 14-day window."""
+    from datetime import datetime, timedelta, timezone
+    old = (datetime.now(timezone.utc) - timedelta(days=40)).strftime('%Y-%m-%d %H:%M:%S')
+    for i in range(25):
+        mem_db.add_entry(f"big old decision number {i}", entry_type="decision", importance=9,
+                         scope="global", authored_at=old)
+    mem_db.add_entry("checklist 093: decided today", entry_type="decision", importance=3, scope="global")
+    # use the real memory_db (the autouse fixture stubs it out)
+    monkeypatch.setattr(session_digest, "list_entries", mem_db.list_entries)
+    if hasattr(session_digest, "get_recent"):
+        monkeypatch.setattr(session_digest, "get_recent", mem_db.get_recent)
+    out = session_digest.generate_digest()
+    assert "checklist 093: decided today" in out
+    assert "big old decision" not in out
