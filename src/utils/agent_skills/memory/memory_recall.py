@@ -53,9 +53,29 @@ MIN_IMPORTANCE = 6         # below this an entry is not worth unprompted context
 MIN_PROMPT_WORDS = 5       # "ok", "yes do that" never trigger
 MIN_BM25 = 0.35            # normalized BM25 floor (share of the best possible score)
 STRONG_BM25 = 0.6          # BM25 alone selects at this level (no embedding needed)
-MIN_HITS = 2               # distinct content tokens of the prompt an entry must contain (SIMP-D2-077)
-MIN_COVERAGE = 0.25        # ...and that overlap as a share of the prompt's content tokens
-STRONG_COVERAGE = 0.4      # keyword-only selection (no embedding) needs this coverage too
+MIN_HITS = 2               # distinct SIGNAL tokens of the prompt an entry must contain (SIMP-D2-077)
+MIN_COVERAGE = 0.34        # ...and that overlap as a share of the prompt's signal tokens (SIMP-D2-092)
+STRONG_COVERAGE = 0.4      # keyword-only selection (no embedding) keeps a stricter bar, deliberately
+MIN_EMBED_TOKENS = 4       # below this many signal tokens the prompt embedding is skipped (logged)
+NOISE_DF_SHARE = 0.20      # a token in >= this share of the pool carries no signal for that pool...
+NOISE_DF_MIN_POOL = 20     # ...once the pool is big enough for document frequency to mean anything
+
+# Signal tokens (SIMP-D2-092): the floor and coverage are computed over content
+# tokens minus (a) BRAIN_NOISE — workflow vocabulary that appears in almost
+# every entry and names no topic ('lets work on ticket 092' fired on 'work' +
+# 'ticket'); (b) pool noise — tokens in >= NOISE_DF_SHARE of the candidate
+# pool, recomputed per call (on this DB: d2, 2026, user, session, project,
+# town, anml ...); (c) pure digits and tokens shorter than 3 chars. Because
+# noise is dropped from the prompt too, the denominator shrinks: the effective
+# rule is hits >= max(MIN_HITS, ceil(signal / 3)) — a 2-signal prompt needs
+# both words, 3-5 need 2 hits, 6-8 need 3, 9-11 need 4. MIN_HITS binds on short
+# prompts, MIN_COVERAGE on long ones. Standalone list: conversation_db's
+# KEYWORD_NOISE is harness vocabulary for session keywords, not this.
+# Considered and left out: 'claude' (DF 0.15 here; discriminates hook prompts).
+BRAIN_NOISE = frozenset("""
+ticket tickets memory memories context evidence work session sessions project projects
+user users branch commit commits code file files hook hooks simplex simplex_mind
+""".split())
 
 # Normalizing BM25 by the best score in the pool makes the top entry ALWAYS
 # 'strong' — replaying real prompts showed "show the differences in a table"
@@ -70,7 +90,11 @@ their them then there these they this those to too up us very want was we were w
 which while who why will with would you your yes ok okay yeah yea also all any about after
 before again make sure think know need get got going go im dont doesnt cant wont isnt arent
 """.split())
-MIN_COSINE = 0.55          # semantic rescue floor (bge-small; memory entries are long prose)
+# Cosine floor calibrated 2026-09-06 on the develop pool (global scope, importance
+# >= 6, 129 entries, bge-small): unrelated prompts top out at 0.63, paraphrases of
+# real entries score 0.72-0.83 (SIMP-D2-092). 0.55 admitted #35/#38 for
+# "is there a way to trigger garbage collection?" with zero shared tokens.
+MIN_COSINE = 0.70          # semantic rescue floor
 MIN_COMBINED = 0.45        # 0.6*bm25 + 0.4*cosine floor when both signals exist
 
 PREAMBLE = (
@@ -106,13 +130,34 @@ def content_tokens(text: str) -> list:
     return [t for t in tokenize(text) if t not in STOPWORDS]
 
 
-def bm25_scores(prompt: str, entries: list) -> dict:
-    """{entry_id: normalized score in [0,1]} — the prompt's content tokens
+def pool_noise(entries: list) -> frozenset:
+    """Tokens present in >= NOISE_DF_SHARE of the pool — no topical signal for
+    THIS pool. Empty below NOISE_DF_MIN_POOL entries (document frequency over a
+    handful of entries says nothing)."""
+    n = len(entries)
+    if n < NOISE_DF_MIN_POOL:
+        return frozenset()
+    df = Counter()
+    for e in entries:
+        df.update(set(content_tokens(e.get("content") or "")))
+    return frozenset(t for t, c in df.items() if c / n >= NOISE_DF_SHARE)
+
+
+def signal_tokens(text: str, noise: frozenset = frozenset()) -> list:
+    """content_tokens() minus BRAIN_NOISE, minus the pool's noise, minus digits
+    and tokens under 3 chars — the words that can name a topic (SIMP-D2-092)."""
+    return [t for t in content_tokens(text)
+            if len(t) > 2 and not t.isdigit() and t not in BRAIN_NOISE and t not in noise]
+
+
+def bm25_scores(prompt: str, entries: list, noise: frozenset = frozenset()) -> dict:
+    """{entry_id: normalized score in [0,1]} — the prompt's signal tokens
     against each entry, normalized by the best score in the pool (stable
     ranking across DB sizes) but ONLY for entries that clear the absolute
-    overlap floor: >= MIN_HITS distinct prompt tokens present and coverage
-    >= MIN_COVERAGE (SIMP-D2-077). Entries below the floor get no score."""
-    q = content_tokens(prompt)
+    overlap floor: >= MIN_HITS distinct signal tokens present and coverage
+    >= MIN_COVERAGE (SIMP-D2-077, tightened by SIMP-D2-092). Entries below the
+    floor get no score."""
+    q = signal_tokens(prompt, noise)
     if not q or not entries:
         return {}
     docs = {e["id"]: tokenize(e["content"] or "") for e in entries}
@@ -134,9 +179,9 @@ def bm25_scores(prompt: str, entries: list) -> dict:
     return {eid: s / best for eid, s in raw.items() if s > 0}
 
 
-def coverage(prompt: str, entry: dict) -> float:
-    """Share of the prompt's content tokens present in the entry."""
-    q = set(content_tokens(prompt))
+def coverage(prompt: str, entry: dict, noise: frozenset = frozenset()) -> float:
+    """Share of the prompt's signal tokens present in the entry."""
+    q = set(signal_tokens(prompt, noise))
     if not q:
         return 0.0
     return len(q & set(tokenize(entry.get("content") or ""))) / len(q)
@@ -163,40 +208,130 @@ def _prompt_embedding(prompt: str):
         return None
 
 
-def select(prompt: str, entries: list, embed=None) -> list:
-    """Rank candidates; return up to MAX_ENTRIES (entry, score) tuples."""
-    bm = bm25_scores(prompt, entries)
-    by_id = {e["id"]: e for e in entries}
-    cov = {eid: coverage(prompt, by_id[eid]) for eid in bm}
-    strong = sorted((eid for eid, s in bm.items() if s >= STRONG_BM25 and cov[eid] >= STRONG_COVERAGE),
-                    key=lambda eid: (bm[eid], cov[eid]), reverse=True)
-    if len(strong) >= MAX_ENTRIES:
-        return [(by_id[eid], bm[eid]) for eid in strong[:MAX_ENTRIES]]
+def _entry_cosine(vec: list, entry: dict) -> float:
+    if vec is None or not entry.get("embedding"):
+        return 0.0
+    try:
+        try:
+            from .embed_memory import bytes_to_embedding
+        except ImportError:
+            from embed_memory import bytes_to_embedding
+        return _cosine(vec, bytes_to_embedding(entry["embedding"]))
+    except Exception:
+        return 0.0
 
-    vec = (embed or _prompt_embedding)(prompt)  # resolved at call time (monkeypatchable)
-    scored = []
+
+def analyse(prompt: str, entries: list, embed=None) -> dict:
+    """Score every candidate and say why. Returns
+    {rows, signal, dropped, noise, embed} where rows is a list of
+    {entry, bm25, cov, cos, score, path, shared, admitted} — path is 'kw'
+    (keyword floor + strong), 'combined' (keyword floor + blended score), 'emb'
+    (cosine rescue) or 'none'; admitted marks the final MAX_ENTRIES. embed is
+    'ran', 'unavailable', 'skipped(strong-keywords)' or 'skipped(signal=N)'.
+    Pure function of its inputs: no state, no DB writes."""
+    noise = pool_noise(entries)
+    q = signal_tokens(prompt, noise)
+    qset = set(q)
+    dropped = sorted(set(content_tokens(prompt)) - qset)
+    bm = bm25_scores(prompt, entries, noise)
+    rows = []
     for e in entries:
-        b = bm.get(e["id"], 0.0)
-        c = 0.0
-        if vec is not None and e.get("embedding"):
-            try:
-                try:
-                    from .embed_memory import bytes_to_embedding
-                except ImportError:
-                    from embed_memory import bytes_to_embedding
-                c = _cosine(vec, bytes_to_embedding(e["embedding"]))
-            except Exception:
-                c = 0.0
-        kw_strong = b >= STRONG_BM25 and cov.get(e["id"], 0.0) >= STRONG_COVERAGE
+        shared = sorted(qset & set(tokenize(e.get("content") or "")))
+        rows.append({"entry": e, "bm25": bm.get(e["id"], 0.0),
+                     "cov": len(shared) / len(qset) if qset else 0.0,
+                     "cos": 0.0, "score": 0.0, "path": "none", "shared": shared, "admitted": False})
+
+    def kw_strong(r):
+        return r["bm25"] >= STRONG_BM25 and r["cov"] >= STRONG_COVERAGE
+
+    strong = [r for r in rows if kw_strong(r)]
+    if len(strong) >= MAX_ENTRIES:
+        vec, embed_state = None, "skipped(strong-keywords)"
+    elif len(q) < MIN_EMBED_TOKENS:
+        vec, embed_state = None, f"skipped(signal={len(q)})"
+    else:
+        vec = (embed or _prompt_embedding)(prompt)  # resolved at call time (monkeypatchable)
+        embed_state = "ran" if vec is not None else "unavailable"
+
+    for r in rows:
+        b = r["bm25"]
+        r["cos"] = c = _entry_cosine(vec, r["entry"])
         if vec is None:
-            ok, score = kw_strong or b >= MIN_BM25, b
+            r["score"] = b
+            if kw_strong(r) or b >= MIN_BM25:
+                r["path"] = "kw"
         else:
-            score = 0.6 * b + 0.4 * c
-            ok = kw_strong or c >= MIN_COSINE or (b >= MIN_BM25 and score >= MIN_COMBINED)
-        if ok:
-            scored.append((e, score))
-    scored.sort(key=lambda t: (t[1], t[0]["importance"]), reverse=True)
-    return scored[:MAX_ENTRIES]
+            r["score"] = 0.6 * b + 0.4 * c
+            if kw_strong(r):
+                r["path"] = "kw"
+            elif b >= MIN_BM25 and r["score"] >= MIN_COMBINED:
+                r["path"] = "combined"
+            elif c >= MIN_COSINE:
+                r["path"] = "emb"
+    rows.sort(key=lambda r: (r["path"] != "none", r["score"], r["entry"].get("importance", 0), r["cov"]),
+              reverse=True)
+    for r in [r for r in rows if r["path"] != "none"][:MAX_ENTRIES]:
+        r["admitted"] = True
+    return {"rows": rows, "signal": q, "dropped": dropped, "noise": noise, "embed": embed_state}
+
+
+def rank(prompt: str, entries: list, embed=None) -> list:
+    """Every candidate with its scores and verdict (see analyse), admitted first."""
+    return analyse(prompt, entries, embed)["rows"]
+
+
+def select(prompt: str, entries: list, embed=None) -> list:
+    """Up to MAX_ENTRIES (entry, score) tuples — the hook's view of rank()."""
+    return [(r["entry"], r["score"]) for r in rank(prompt, entries, embed) if r["admitted"]]
+
+
+def _verdict(r: dict) -> str:
+    return (f"#{r['entry']['id']} {r['path']} b={r['bm25']:.2f} cov={r['cov']:.2f} c={r['cos']:.2f}")
+
+
+def _reason(result: dict) -> str:
+    """hook_events reason: what was admitted by which path at which scores, or
+    the best rejected candidate — so a miss is diagnosable from hooks.db alone."""
+    admitted = [r for r in result["rows"] if r["admitted"]]
+    tail = f"signal={len(result['signal'])} emb={result['embed']}"
+    if admitted:
+        return "; ".join(_verdict(r) for r in admitted) + (f" | {tail}" if result["embed"].startswith("skipped(signal") else "")
+    if result["rows"]:
+        best = max(result["rows"], key=lambda r: (r["score"], r["cov"], r["cos"]))
+        return f"no-match best={_verdict(best)} {tail}"
+    return f"no-match {tail}"
+
+
+def explain(prompt: str) -> int:
+    """`--explain "<prompt>"`: replay the hook's decision for a prompt against the
+    current pool and print every verdict. Read-only — no hooks.db row, no
+    access bookkeeping, no session throttle."""
+    pool = candidates(set())
+    result = analyse(prompt, pool)
+    rows = result["rows"]
+    embedded = sum(1 for e in pool if e.get("embedding"))
+    noise = sorted(result["noise"])
+    print(f"pool: {len(pool)} candidates ({embedded} with embeddings); "
+          f"pool-noise tokens: {len(noise)}" + (f" ({', '.join(noise[:12])}{', ...' if len(noise) > 12 else ''})" if noise else ""))
+    print(f"prompt: {prompt}")
+    print(f"signal tokens: {', '.join(result['signal']) or '(none)'}")
+    print(f"dropped (noise/digits/short): {', '.join(result['dropped']) or '-'}")
+    print(f"emb={result['embed']}  floors: hits>={MIN_HITS} cov>={MIN_COVERAGE} cos>={MIN_COSINE} "
+          f"bm25>={MIN_BM25} combined>={MIN_COMBINED}")
+    admitted = [r for r in rows if r["admitted"]]
+    print("ADMITTED:")
+    for r in admitted:
+        print(f"  {_verdict(r)}  shared: {', '.join(r['shared']) or '-'}")
+    if not admitted:
+        print("  (none)")
+    rejected = [r for r in rows if not r["admitted"]]
+    rejected.sort(key=lambda r: (r["score"], r["cov"], r["cos"]), reverse=True)
+    print("REJECTED (top 3):")
+    for r in rejected[:3]:
+        print(f"  {_verdict(r)}  shared: {', '.join(r['shared']) or '-'}")
+    if not rejected:
+        print("  (none)")
+    return 0
 
 
 def _render(entry: dict) -> str:
@@ -228,6 +363,12 @@ def _touch(ids: list, session_id: str = None) -> None:
 
 
 def main() -> int:
+    if "--explain" in sys.argv[1:]:
+        words = sys.argv[sys.argv.index("--explain") + 1:]
+        if not words:
+            print('usage: memory_recall.py --explain "<prompt>"', file=sys.stderr)
+            return 2
+        return explain(" ".join(words))
     t0 = time.time()
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     prompt = (data.get("user_input") or data.get("prompt") or "").strip()
@@ -246,7 +387,8 @@ def main() -> int:
 
     try:
         pool = candidates(injected)
-        chosen = select(prompt, pool) if pool else []
+        result = analyse(prompt, pool)
+        chosen = [(r["entry"], r["score"]) for r in result["rows"] if r["admitted"]]
     except Exception as e:
         if not state.get("degraded_reported"):
             state["degraded_reported"] = True
@@ -256,7 +398,7 @@ def main() -> int:
         return _done("degraded", type(e).__name__)
 
     if not chosen:
-        return _done("skipped", "no-match")
+        return _done("skipped", _reason(result))
 
     ids = [e["id"] for e, _ in chosen]
     context = PREAMBLE + "\n\n---\n\n".join(_render(e) for e, _ in chosen) + "\n</memory-recall>"
@@ -270,7 +412,7 @@ def main() -> int:
     state["injected"] = sorted(injected | set(ids))
     hook_state.set_state("memory_recall", session_id, state)
     _touch(ids, session_id)
-    return _done("fired", ",".join(f"#{i}" for i in ids))
+    return _done("fired", _reason(result))
 
 
 if __name__ == "__main__":
