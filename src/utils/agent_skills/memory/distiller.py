@@ -10,8 +10,9 @@ Flow per session:
        distilled_sessions, quiet for >= QUIET_MINUTES, >= MIN_MESSAGES rows
     2. transcript — text rows verbatim, tool rows as their compact one-liners,
        head+tail capped (TRANSCRIPT_HEAD / TRANSCRIPT_TAIL chars)
-    3. call — `claude -p --bare --no-session-persistence --output-format json`
-       with the review rules below and a strict JSON reply schema
+    3. call — `claude -p --no-session-persistence --output-format json` run in
+       an empty temp dir (so no project hooks fire) with the review rules below
+       and a strict JSON reply schema
     4. write — sessions.summary (+summary_source='distiller') immediately (a
        summary is not memory; it is what conversation_read shows at the top,
        SIMP-D2-043 layer 2); candidates go ONLY to the pending queue in
@@ -50,6 +51,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -198,19 +200,41 @@ def _extract_json(text: str) -> dict:
     return json.loads(text[start:end + 1])
 
 
+def _envelope_error(stdout: str, stderr: str, returncode: int) -> str:
+    """Human-readable failure from a headless claude run. The JSON envelope
+    carries the real message in `result` (e.g. 'Not logged in', 'You've hit
+    your session limit'); a raw 300-char slice hid it (SIMP-D2-082)."""
+    try:
+        env = json.loads(stdout.strip())
+        if isinstance(env, dict):
+            return (f"claude exited {returncode} ({env.get('terminal_reason') or 'error'}): "
+                    f"{str(env.get('result') or env.get('error') or '').strip()[:300]}")
+    except (json.JSONDecodeError, ValueError):
+        pass
+    return f"claude exited {returncode}: {(stderr or stdout).strip()[:300]}"
+
+
 def call_claude(prompt: str, model: str = DEFAULT_MODEL, timeout: int = CLAUDE_TIMEOUT) -> dict:
-    """Run headless claude with hooks disabled; return the parsed reply dict."""
+    """Run headless claude; return the parsed reply dict.
+
+    No `--bare`: measured 2026-09-05, bare mode skips the login state too and
+    every call fails 'Not logged in' (SIMP-D2-082). Hooks are kept out of the
+    child run by executing it in an empty temp directory instead — hook
+    registrations come from the cwd's .claude/settings.json."""
     exe = shutil.which("claude")
     if not exe:
         raise RuntimeError("claude CLI not found on PATH")
-    cmd = [exe, "-p", "--bare", "--no-session-persistence", "--output-format", "json", "--model", model]
-    res = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
-                         encoding="utf-8", errors="replace")
-    if res.returncode != 0:
-        raise RuntimeError(f"claude exited {res.returncode}: {(res.stderr or res.stdout).strip()[:300]}")
+    cmd = [exe, "-p", "--no-session-persistence", "--output-format", "json", "--model", model]
+    with tempfile.TemporaryDirectory(prefix="simplex-distill-") as workdir:
+        res = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
+                             encoding="utf-8", errors="replace", cwd=workdir)
     outer = res.stdout.strip()
+    if res.returncode != 0:
+        raise RuntimeError(_envelope_error(outer, res.stderr, res.returncode))
     try:
         envelope = json.loads(outer)
+        if isinstance(envelope, dict) and envelope.get("is_error"):
+            raise RuntimeError(_envelope_error(outer, res.stderr, res.returncode))
         reply = envelope.get("result", outer) if isinstance(envelope, dict) else outer
     except json.JSONDecodeError:
         reply = outer

@@ -154,3 +154,11 @@ def test_extract_json_tolerates_fences_and_prose():
 def test_cli_row_exists():
     from simplex_cli import cli
     assert cli.COMMANDS[("distill",)] == ("memory.distiller", [])
+
+
+def test_envelope_error_surfaces_the_real_message():
+    env = json.dumps({"is_error": True, "terminal_reason": "api_error",
+                      "result": "You've hit your session limit · resets 10pm", "usage": {}})
+    msg = distiller._envelope_error(env, "", 1)
+    assert "api_error" in msg and "session limit" in msg
+    assert distiller._envelope_error("garbage", "boom", 2) == "claude exited 2: boom"
