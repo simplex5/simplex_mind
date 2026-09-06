@@ -204,20 +204,9 @@ def write_to_memory(
         "db_result": None
     }
 
-    # Append to daily log
-    if log_to_file:
-        log_result = append_to_daily_log(
-            content=content,
-            entry_type=entry_type,
-            category=tags[0] if tags else None
-        )
-        results["log_result"] = log_result
-        if not log_result.get('success'):
-            results["success"] = False
-
-    # Add to SQLite (auto-tagged with the active project; the daily log keeps
-    # the caller's tags so its category line doesn't become 'project:...')
-    if add_to_db:
+    def _db_write():
+        # Auto-tagged with the active project; the daily log keeps the
+        # caller's tags so its category line doesn't become 'project:...'
         fields = dict(content=content, entry_type=entry_type, source=source,
                       importance=importance, tags=_with_project_tag(tags),
                       context=context, scope=scope, authored_at=authored_at)
@@ -231,6 +220,33 @@ def write_to_memory(
         # Don't fail if it's a duplicate - that's expected
         if not db_result.get('success') and 'Duplicate' not in db_result.get('error', ''):
             results["success"] = False
+            results["error"] = db_result.get('error', 'memory.db write failed')  # surfaced by cli_finish
+
+    # A supersede can be refused (scope rule, missing/already-superseded id)
+    # and a refusal must write NOTHING — so the DB goes first and a refusal
+    # skips the daily-log line that would otherwise claim the write happened.
+    if add_to_db and supersedes is not None:
+        _db_write()
+        if not results["success"]:
+            return results
+
+    # Append to daily log
+    if log_to_file:
+        log_result = append_to_daily_log(
+            content=content,
+            entry_type=entry_type,
+            category=tags[0] if tags else None
+        )
+        results["log_result"] = log_result
+        if not log_result.get('success'):
+            results["success"] = False
+
+    # Add to SQLite
+    if add_to_db and supersedes is None:
+        _db_write()
+
+    if add_to_db:
+        db_result = results["db_result"]
 
         # Embed at write time so semantic search stays current. Best-effort:
         # a missing backend must never block the write itself.

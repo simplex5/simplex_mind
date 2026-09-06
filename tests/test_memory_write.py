@@ -66,3 +66,21 @@ def test_cli_flags_reach_the_db(write_env, monkeypatch, capsys):
     assert f"superseding #{old}" in out
     chain = write_env.entry_chain(old)
     assert chain["successors"] and chain["successors"][0]["authored_at"] == "2026-08-15 00:00:00"
+
+
+def test_cli_refusal_prints_the_reason_and_exits_1(write_env, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "global",
+                                     "--content", "orphan successor", "--supersedes", "9999"])
+    with pytest.raises(SystemExit) as exc:
+        memory_write.main()
+    assert exc.value.code == 1
+    assert "ERROR Memory entry 9999 not found" in capsys.readouterr().out
+
+
+def test_refused_supersede_writes_no_daily_log_line(write_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(memory_write, "LOGS_DIR", tmp_path / "logs")
+    r = memory_write.write_to_memory("orphan successor", entry_type="fact", scope="global",
+                                     supersedes=9999)
+    assert r["success"] is False
+    logs = list((tmp_path / "logs").glob("*.md")) if (tmp_path / "logs").exists() else []
+    assert not any("orphan successor" in p.read_text(encoding="utf-8") for p in logs)
