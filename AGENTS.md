@@ -609,7 +609,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 - When improving any file derived from a shared template, identify all sibling files. Confirm with the user before updating each.
 - Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
 - Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
-- When the user asks about tickets without explicitly naming a project, ask which project. Never guess — wastes tokens scanning wrong DBs.
+- A user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
 - `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is derived from the current simplex_mind git branch — to switch projects, just `git checkout <branch>` (or `simplex project use <name>`).
 - Never assume the user is following along during multi-step execution. Present one step at a time, explain what success/failure looks like, and wait for confirmation before proceeding.
 - Protocol changes land on `develop` and merge to `master` once verified; project branches then merge from `master` (ask the user which — see the post-pull guardrail below).
