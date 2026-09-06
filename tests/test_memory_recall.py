@@ -60,7 +60,7 @@ def test_matching_entry_is_injected_with_marker_and_access_tracking(recall_env):
     e = recall_env.mem_db.get_connection().execute(
         "SELECT access_count, last_accessed FROM memory_entries WHERE id = ?", (eid,)).fetchone()
     assert e[0] == 1 and e[1] is not None
-    assert ("fired", f"#{eid}") in recall_env.events()
+    assert any(o == "fired" and r.startswith(f"#{eid} kw ") for o, r in recall_env.events())
 
 
 def test_injected_once_per_session_then_silent(recall_env):
@@ -69,7 +69,7 @@ def test_injected_once_per_session_then_silent(recall_env):
     assert out is not None
     rc, out = recall_env.run(PROMPT, "once")
     assert out is None
-    assert ("skipped", "no-match") in recall_env.events()
+    assert any(o == "skipped" and r.startswith("no-match") for o, r in recall_env.events())
     rc, out = recall_env.run(PROMPT, "another-session")  # fresh session re-arms
     assert out is not None
 
@@ -152,3 +152,132 @@ def test_real_overlap_still_fires(recall_env):
     eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
     rc, out = recall_env.run("why do agents re-snap after enable when the navmesh bake changes the walkable layer")
     assert out is not None and f"#{eid}" in out["systemMessage"]
+
+
+# ── noise vocabulary, cosine floor, observability, explain (SIMP-D2-092) ─────
+
+def _unit(c):
+    """A unit vector whose cosine against [1, 0, 0] is exactly c."""
+    return [c, (1 - c * c) ** 0.5, 0.0]
+
+
+def _set_embedding(recall_env, eid, vec):
+    from memory.embed_memory import embedding_to_bytes
+    con = recall_env.mem_db.get_connection()
+    con.execute("UPDATE memory_entries SET embedding = ? WHERE id = ?", (embedding_to_bytes(vec), eid))
+    con.commit()
+    con.close()
+
+
+def test_brain_noise_words_never_count_as_hits(recall_env):
+    """'ticket', 'work', 'context', 'evidence' appear in almost every brain entry;
+    on 2026-09-06 they alone satisfied the floor (#196, #83)."""
+    recall_env.add("Side project: the user keeps ticket evidence in context and does the work "
+                   "on a separate branch of the project each session.")
+    rc, out = recall_env.run("make this a ticket with all the evidence from this conversation, "
+                             "clear the context before we work on it")
+    assert out is None
+
+
+def test_pool_frequency_noise_removes_tokens_common_to_the_pool(recall_env):
+    """A token in >= 20% of a pool of >= 20 entries carries no signal for that pool;
+    below 20 entries only the static list applies."""
+    target = "The campfire will snap to the build grid when placed near water."
+    prompt = "how does the campfire snap in the game"
+    eid = recall_env.add(target)
+    for i in range(4):
+        recall_env.add(f"Campfire lore note {i}: the village elder tells a story at dusk.")
+    rc, out = recall_env.run(prompt, "small-pool")
+    assert out is not None and f"#{eid}" in out["systemMessage"]  # 5 entries: 'campfire' still counts
+    for i in range(4, 24):
+        recall_env.add(f"Campfire lore note {i}: the village elder tells a story at dusk.")
+    rc, out = recall_env.run(prompt, "big-pool")
+    assert out is None  # 25 entries: 'campfire' is pool noise, 'snap' alone is one hit
+
+
+def test_digits_and_short_tokens_are_not_signal(recall_env):
+    recall_env.add("SIMP-D2-092 work: the recall ticket about short prompts; note 092 twice: 092.")
+    rc, out = recall_env.run("lets work on ticket 092", "digits")
+    assert out is None
+    assert any(r.startswith("no-match") and "signal=0" in r for _, r in recall_env.events())
+
+
+def test_cosine_below_floor_is_not_admitted_without_shared_tokens(recall_env, monkeypatch):
+    eid = recall_env.add("Cache invalidation policy: purge on deploy, never on read.")
+    _set_embedding(recall_env, eid, [1.0, 0.0, 0.0])
+    prompt = "when should stale entries get dropped from the store during releases"
+    monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda p: _unit(0.65))
+    assert recall_env.run(prompt, "low")[1] is None
+    monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda p: _unit(0.72))
+    rc, out = recall_env.run(prompt, "high")
+    assert out is not None and f"#{eid}" in out["systemMessage"]
+    assert any(r.startswith(f"#{eid} emb ") for _, r in recall_env.events())
+
+
+def test_embedding_skipped_below_min_signal_tokens(recall_env, monkeypatch):
+    recall_env.add("Cache invalidation policy: purge on deploy, never on read.")
+
+    def boom(prompt):
+        raise AssertionError("embedding must not run for a 3-signal-token prompt")
+    monkeypatch.setattr(memory_recall, "_prompt_embedding", boom)
+    rc, out = recall_env.run("what about the campfire snap rule", "short")
+    assert rc == 0 and out is None
+    reasons = [r for _, r in recall_env.events()]
+    assert any(r.startswith("no-match") and "emb=skipped(signal=3)" in r for r in reasons), reasons
+
+
+def test_rank_reports_path_and_scores_per_candidate():
+    from memory.embed_memory import embedding_to_bytes
+    entries = [
+        {"id": 1, "content": "The navmesh bake uses the walkable layer only; agents re-snap after enable.",
+         "importance": 7, "embedding": None},
+        {"id": 2, "content": "Cache invalidation policy: purge on deploy, never on read.",
+         "importance": 7, "embedding": embedding_to_bytes([1.0, 0.0, 0.0])},
+        {"id": 3, "content": "Blender MCP PyPI name collision installs the wrong project.",
+         "importance": 9, "embedding": embedding_to_bytes([0.0, 1.0, 0.0])},
+    ]
+    ranked = memory_recall.rank("why do agents re-snap after enable when the navmesh bake changes",
+                                entries, embed=lambda p: _unit(0.75))
+    by_id = {r["entry"]["id"]: r for r in ranked}
+    assert set(by_id) == {1, 2, 3}
+    assert by_id[1]["admitted"] and by_id[1]["path"] == "kw"
+    assert by_id[1]["bm25"] == 1.0 and by_id[1]["cov"] > 0.5
+    assert {"navmesh", "bake", "snap", "enable"} <= set(by_id[1]["shared"])
+    assert by_id[2]["admitted"] and by_id[2]["path"] == "emb" and abs(by_id[2]["cos"] - 0.75) < 1e-6
+    assert not by_id[3]["admitted"] and by_id[3]["path"] == "none" and by_id[3]["shared"] == []
+    assert memory_recall.select("why do agents re-snap after enable when the navmesh bake changes",
+                                entries, embed=lambda p: _unit(0.75))[0][0]["id"] == 1
+
+
+def test_fired_reason_names_path_and_scores(recall_env):
+    eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
+    recall_env.run("why do agents re-snap after enable when the navmesh bake changes the walkable layer")
+    reasons = [r for o, r in recall_env.events() if o == "fired"]
+    assert len(reasons) == 1 and reasons[0].startswith(f"#{eid} kw b=1.00 cov="), reasons
+
+
+def test_no_match_reason_names_the_best_rejected_candidate(recall_env):
+    eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
+    recall_env.run("please tell me a joke about a navmesh and nothing else")
+    reasons = [r for o, r in recall_env.events() if o == "skipped"]
+    assert reasons and reasons[0].startswith(f"no-match best=#{eid} "), reasons
+    assert "cov=" in reasons[0] and "signal=" in reasons[0]
+
+
+def test_explain_mode_prints_verdicts_and_writes_nothing(recall_env, monkeypatch, capsys):
+    eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
+    other = recall_env.add("Blender MCP PyPI name collision installs the wrong project.")
+    monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain",
+                                      "why do agents re-snap after enable when the navmesh bake changes"])
+    assert memory_recall.main() == 0
+    out = capsys.readouterr().out
+    assert "signal tokens:" in out and "ADMITTED" in out and "REJECTED" in out
+    assert f"#{eid}" in out.split("REJECTED")[0] and f"#{other}" in out.split("REJECTED")[1]
+    assert "emb=" in out  # says whether the embedding ran (keyword-only here)
+    try:
+        assert recall_env.events() == []  # no hook_events row...
+    except sqlite3.OperationalError:
+        pass  # ...or hooks.db was never even created — explain touched nothing
+    con = recall_env.mem_db.get_connection()
+    assert con.execute("SELECT access_count FROM memory_entries WHERE id = ?", (eid,)).fetchone()[0] == 0
+    con.close()
