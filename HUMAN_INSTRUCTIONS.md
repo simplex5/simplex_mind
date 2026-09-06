@@ -150,6 +150,18 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 - **To snapshot your data** (memories, tickets, conversation history): `simplex backup`
   copies every persistent database to a timestamped folder under `database/backups/`
   (hooks.db is excluded — regenerable runtime state that self-prunes at 90 days).
+- **When the agent changes something you use** (a command, the digest, a report), it hands
+  you a checklist under `testing/<date>/` with `[ ]` boxes, exact commands and expected
+  output. Run it, mark the boxes, paste what you saw, and send it back as
+  `<name>_reviewed.md`. The ticket cannot close until you do; the session digest lists what
+  is waiting under AWAITING YOUR CONFIRMATION with the file path.
+- **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
+  (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
+  with `(venv)`. Otherwise call it by path, e.g. `venv/Scripts/simplex.exe doctor`.
+- **To turn old conversations into memory**: `simplex distill --limit 1` summarises one
+  finished session with a model call and queues memory *candidates*; review with
+  `simplex distill --review`, then `--approve <id>` / `--reject <id>`. Nothing is written
+  until you approve, and it never runs on its own.
 
 ---
 

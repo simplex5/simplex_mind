@@ -187,11 +187,13 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Memory**: `memory/memory_write.py`, `memory/memory_read.py`, `memory/hybrid_search.py`, `memory/memory_sync.py`, `memory/session_digest.py`
 - **Tickets**: `tickets/ticket_create.py`, `tickets/ticket_list.py`, `tickets/ticket_read.py`, `tickets/ticket_update.py`
 - **Conversation**: `conversation/conversation_ingest.py`, `conversation/conversation_read.py`, `conversation/conversation_purge.py` (retention — see PRIVACY.md)
-- **Git**: `git_commit.py` — `init`, `status`, `commit`, `diff`
+- **Git**: `git_commit.py` — `init`, `status`, `commit`, `diff`, `merge-master` (develop → master with the develop-only `testing/` tree stripped)
+- **Review rounds**: `checklist_new.py`, `checklist_complete.py`, `checklist_audit.py` — every user-facing change ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
+- **Distiller**: `memory/distiller.py` — manual `simplex distill`; summaries + memory candidates, nothing written without `--approve`
 - **Init**: `init.py` — bootstraps `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
-- **Doctor**: `doctor.py` — health validation, exit 1 when degraded; `--status` compact page
+- **Doctor**: `doctor.py` — 15 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
-- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup tools (`simplex --help`); git and subconscious tools are script-path only; script paths stay canonical
+- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill tools (`simplex --help`); activate the venv first, or call it by path; git and subconscious tools are script-path only; script paths stay canonical
 ```
 
 ---
@@ -235,10 +237,10 @@ Rules:
 - Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
 - Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
 - Plans must include a Maintenance section listing: ticket ID, branch decision (stay or create), and commit strategy.
-- When the user asks about tickets without explicitly naming a project, ask which project. Never guess — wastes tokens scanning wrong DBs.
 - `projects.yaml` is local config (gitignored). Never commit it. The active project is derived from the current simplex_mind git branch — to switch projects, just `git checkout <branch>`.
 - `database/config.json` is local onboarding/config state (gitignored). Never commit it — a committed config made every fresh clone skip onboarding (SIMP-D2-021).
 - Protocol changes to shared instruction files land on develop and merge to master once verified; project branches then merge from master.
+- A user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
 
 *(Add new guardrails as mistakes happen. Keep this under 15 items.)*
 ```

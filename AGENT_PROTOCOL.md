@@ -96,6 +96,7 @@ python src/utils/agent_skills/tickets/ticket_create.py \
     --priority <low|medium|high|critical> \
     --description "Full details" \
     --origin <user_report|agent_found|checklist_review|automated>  # REQUIRED for --type bug
+    --user-facing   # the change alters what the user runs/reads/sees: closes only on a checklist + their marks (SIMP-D2-080)
 # Create targeting a specific project
 python src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
@@ -119,6 +120,8 @@ python src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --status <open|in_progress|blocked|pending_user_verification|done|wont_fix>
 python src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
+python src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --checklist testing/<date>/NN-<date>_<slug>-manual-tests.md --status pending_user_verification
 ```
 
 **Closure guard (SIMP-D2-063):** `done`/`wont_fix` on a user-reported bug
@@ -128,6 +131,15 @@ user actually said; the quote is stored on the ticket as an audit string. Until 
 confirms, park the fix with `--status pending_user_verification` (surfaced in the session
 digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
+
+**Closure guard rule 2 (SIMP-D2-080):** a `--user-facing` ticket (set-only flag) cannot park at
+`pending_user_verification` without `--checklist <path>` recorded (an existing
+`*-manual-tests.md`), and cannot reach `done`/`wont_fix` without that checklist AND
+`--user-confirmed` quoting the user's marks. Scaffold the checklist with `checklist_new.py
+--feature <slug> --ticket <ID> --covers <paths>` (records the path), close the round with
+`checklist_complete.py <path> --result "…" --tickets <IDs>` after the user's `_reviewed.md` copy
+comes back (tickets from the annotations first, then the summary, then the move into
+`completed/`). Authoring rules: the Checklist Authoring Protocol in CLAUDE.md / AGENTS.md.
 
 **Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
 listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
@@ -318,11 +330,21 @@ python3 src/utils/agent_skills/conversation/conversation_read.py \
     --action list-sessions --limit 10
 ```
 
-**View full transcript:**
+**Read a session without reading all of it (SIMP-D2-043):**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action get-session --session-id <UUID>
+    --action get-session --session-id <UUID>                    # header + keywords + summary + outline of user prompts
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --query "..."      # only the windows around matching messages (--context N)
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --around <uuid-prefix>   # one window; --full prints everything (head+tail truncated)
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action list-sessions --query "campfire smoke"             # sessions ranked by stored keywords
 ```
+The prose summary at the top of a session appears once it has been distilled (`memory/distiller.py`,
+manual `simplex distill`: summary + memory candidates queued for the user's approval — never run it
+unattended, it spends tokens). Sessions ingested before migration 4 get their header/keywords via
+`conversation_ingest.py --rebuild-headers` once per machine.
 
 **Manual ingest (if cron is not set up):**
 ```bash
@@ -405,13 +427,14 @@ python3 src/utils/agent_skills/doctor.py --status   # compact status page, alway
 python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 ```
 
-Fourteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
-onboarding classification, projects.yaml validity, every ticket DB, closure-guard schema,
-memory.db, conversation DB + FTS, subconscious index freshness, autotune state, venv deps vs
-pins, hook registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard),
-hook events (degraded-outcome scan of hooks.db), db integrity
-(FK + integrity_check over all local DBs incl. hooks.db), git identity,
-branch→project mapping. `classify_onboarding()` (the
+Fifteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
+onboarding classification, projects.yaml validity (incl. each project's ref file existing),
+every ticket DB, closure-guard schema (v3: origin + user_facing/checklist), memory.db,
+conversation DB + FTS, subconscious index freshness, autotune state, venv deps vs pins, hook
+registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard,
+evidence-capture, verify-gate), hook events (degraded-outcome scan of hooks.db), db integrity
+(FK + integrity_check over all local DBs incl. hooks.db), git identity, branch→project
+mapping, and master free of the develop-only `testing/` tree. `classify_onboarding()` (the
 fresh-clone vs lost-config distinction from §3) is exported for reuse — session_digest.py
 imports it. Run doctor after any pull that changes brain state, and whenever a digest
 line or a `[protocol-gate degraded: …]` marker tells you to.

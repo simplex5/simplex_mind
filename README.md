@@ -20,6 +20,7 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 │   ├── PRIVACY.md             ← what is stored, where, how to remove it
 │   ├── projects.yaml          ← maps project names → paths
 │   ├── subconscious/          ← reasoning-philosophy piece library (canonical)
+│   ├── testing/               ← manual-test checklists by day (develop only — never on master)
 │   ├── .github/workflows/     ← CI (pytest + ruff, ubuntu + windows)
 │   ├── database/              ← all persistent data
 │   │   ├── memory/            ← memory.db, MEMORY.md, systems.md, logs/,
@@ -56,13 +57,15 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 - **Memory system** — SQLite-backed with daily logs, MEMORY.md sync, systems inventory, session digest, and local semantic search (fastembed)
 - **Ticket tracker** — JIRA-like issue tracking (configurable PREFIX-<MACHINE>-NNN IDs) with CLI tools; per-project databases routed via `projects.yaml`; a closure guard keeps user-reported bugs from closing without the user's verbatim confirmation
 - **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt topically matches (keyword + embedding triggers via a UserPromptSubmit hook); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay), mined from each user's own conversations
-- **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts, plus compact tool-call and tool-result rows so history can answer "what command ran" (SIMP-D2-073); Stop-hook + cron ingested; FTS5 search with `--kind` filter
-- **Git wrapper** — Structured git operations scoped to framework files
-- **Session digest** — Focused context loader (< 200 lines): open tickets, decisions, systems, git; broken subsystems render as `UNAVAILABLE`, never as healthy emptiness
+- **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts, plus compact tool-call and tool-result rows so history can answer "what command ran" (SIMP-D2-073); every session carries a stored header (first prompt, tickets touched, files edited) and keyword list, and `get-session` shows an outline, `--query` context windows or `--around` one window instead of the whole transcript (SIMP-D2-043); Stop-hook + cron ingested; FTS5 search with `--kind` filter
+- **Git wrapper** — Structured git operations scoped to framework files; `merge-master` merges develop into master while stripping the develop-only `testing/` tree
+- **Review-round workflow** — every user-facing change ships with a checkbox checklist the user runs (`simplex checklist new` scaffolds it, `simplex checklist complete` closes the round, `simplex checklist audit` reports staleness); the ticket tool refuses to close a user-facing ticket without the checklist and the user's marks (SIMP-D2-080)
+- **Memory distiller** — `simplex distill` (manual, never unattended) summarises quiet sessions with a headless model call and queues memory *candidates* for approval; nothing reaches memory.db without `--approve` (SIMP-D2-046)
+- **Session digest** — Focused context loader (< 200 lines): open tickets (with the checklist path next to anything awaiting your confirmation), decisions, systems, git, pending checklists and memory candidates; on a project branch the project's ref file is injected verbatim under a `[ref-file: …]` marker (SIMP-D2-062); broken subsystems render as `UNAVAILABLE`, never as healthy emptiness
 - **Project registry** — `projects.yaml` maps project names to paths; the agent loads the active project's ref file
-- **`simplex` CLI** — one installed command fronting the daily-driver tools (`pip install -e .`): `simplex doctor`, `simplex ticket list`, `simplex memory search`, `simplex project use <name>`, …
+- **`simplex` CLI** — one installed command fronting the daily-driver tools (`pip install -e .`): `simplex doctor`, `simplex ticket list`, `simplex memory search`, `simplex project use <name>`, `simplex checklist new|complete|audit`, `simplex distill`, … (the command lives in the repo venv — activate it first, see HUMAN_INSTRUCTIONS.md)
 - **Doctor** — a full battery of read-only health checks with per-check remediation (`simplex doctor`, exit 1 when degraded); classifies fresh-clone vs lost-config onboarding states
-- **Protocol hooks** — beyond subconscious recall: a SessionStart digest, a UserPromptSubmit protocol gate (memory-cadence demands), a UserPromptSubmit memory-recall hook that injects the one or two memory.db entries matching the prompt (`[memory-recall: #id]` marker), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit starts with no ticket created or touched this session, and a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` (`[push-guard: ...]` marker)
+- **Protocol hooks** — beyond subconscious recall: a SessionStart digest (with the project ref file injected), a UserPromptSubmit protocol gate (memory-cadence, pending-candidate, ref-file-changed and `[branch-drift: …]` demands), a UserPromptSubmit memory-recall hook that injects the one or two memory.db entries matching the prompt (`[memory-recall: #id]` marker), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit — including Unity MCP authoring calls — starts with no ticket created or touched this session, a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` and of a master that carries `testing/` (`[push-guard: ...]` marker), a PostToolUse evidence capture that records edits and test/lint runs, and a Stop-hook `[verify-gate: …]` nag when code was edited and no test run passed since (SIMP-D2-042)
 - **Backup & retention** — `simplex backup` (consistent SQLite snapshots) and `simplex history purge` (transcript deletion by project/age; see [PRIVACY.md](PRIVACY.md))
 
 ## Installation
@@ -177,7 +180,12 @@ src/utils/agent_skills/
 ├── doctor.py                # health checks; fresh-clone vs lost-config classification
 ├── backup_db.py             # SQLite online-backup of persistent DBs → database/backups/
 ├── git_commit.py            # Git wrapper
-├── push_guard.py            # PreToolUse hook: denies pushes of brain branches other than master/develop
+├── push_guard.py            # PreToolUse hook: denies pushes of brain branches other than master/develop (and a master carrying testing/)
+├── checklist_audit.py       # simplex checklist audit — pending checklist staleness
+├── checklist_new.py         # simplex checklist new — scaffold a checklist, record it on the ticket
+├── checklist_complete.py    # simplex checklist complete — review-round close (summary + completed/)
+├── evidence_capture.py      # PostToolUse hook: edits + test/lint/build verdicts → hooks.db
+├── verification_stop.py     # Stop hook: [verify-gate] nag when code edits outlive the last passing test run
 ├── project_resolver.py      # Branch → project resolution, ticket DB routing
 ├── track_tokens.py          # Token tracking (optional)
 ├── memory/
@@ -188,7 +196,8 @@ src/utils/agent_skills/
 │   ├── session_digest.py    # Session-start context digest (UNAVAILABLE on failure)
 │   ├── protocol_gate.py     # UserPromptSubmit hook: cadence/autotune/routing demands
 │   ├── memory_recall.py     # UserPromptSubmit hook: inject matching memory.db entries
-│   ├── hook_state.py        # hooks.db: durable hook session state + event log
+│   ├── hook_state.py        # hooks.db: durable hook session state + event log + verification evidence
+│   ├── distiller.py         # simplex distill: session summaries + memory candidates (manual)
 │   ├── hybrid_search.py     # BM25 + vector search
 │   ├── semantic_search.py   # Vector similarity search
 │   ├── embed_memory.py      # Embeddings (local fastembed; OpenAI fallback)
@@ -205,7 +214,7 @@ src/utils/agent_skills/
 ├── conversation/
 │   ├── conversation_db.py    # SQLite + FTS5 CRUD
 │   ├── conversation_ingest.py # JSONL parser (multi-source)
-│   ├── conversation_read.py  # CLI: search, list, read
+│   ├── conversation_read.py  # CLI: search, list, session header/outline/windows
 │   └── conversation_purge.py # CLI: delete transcripts (see PRIVACY.md)
 └── subconscious/
     ├── subconscious_index.py  # embed library pieces → retrieval index
@@ -221,7 +230,9 @@ With the venv active, every ticket, memory, history, and health/backup command b
 also has a `simplex` equivalent (`simplex ticket list`, `simplex memory search`,
 `simplex history stats`, …) — run `simplex --help` for the full list. The git,
 subconscious, and maintenance scripts are script-path only. Script paths stay
-canonical; the CLI is a convenience.
+canonical; the CLI is a convenience. `simplex` is installed into the repo's venv, so
+activate it first (`source venv/Scripts/activate` on Windows Git Bash, `source venv/bin/activate`
+elsewhere) or call `venv/Scripts/simplex.exe` by path.
 
 ### Health & maintenance
 ```bash
@@ -230,6 +241,17 @@ simplex status          # compact read-only status page
 simplex backup          # consistent snapshots of all persistent DBs → database/backups/<UTC>/
                         # (hooks.db excluded — regenerable runtime state, self-prunes at 90 days)
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
+simplex checklist audit   # pending manual-test checklists: closed-ticket citations, commits since verification
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master, pytest first, strips develop-only testing/
+```
+
+### Review rounds (user-facing changes)
+```bash
+simplex ticket create --type feature --title "..." --user-facing      # flag it; the closure guard now needs a checklist + your marks
+simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # testing/<date>/NN-<date>_<slug>-manual-tests.md, recorded on the ticket
+simplex ticket update --id <ID> --status pending_user_verification      # digest shows the path under AWAITING YOUR CONFIRMATION
+simplex checklist complete testing/<date>/NN-...-manual-tests.md --result "..." --tickets <IDs>   # after the _reviewed copy comes back
+simplex ticket update --id <ID> --status done --user-confirmed "<the user's marks>"
 ```
 
 ### Session Start
@@ -243,6 +265,7 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." --type fac
 python3 src/utils/agent_skills/memory/memory_read.py --format markdown
 python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."   # Claude Code also recalls matching entries automatically per prompt (memory_recall.py hook)
 python3 src/utils/agent_skills/memory/memory_sync.py
+simplex distill --dry-run --limit 2   # manual distiller: summary + memory candidates per quiet session; --review / --approve <id> / --reject <id>
 ```
 
 ### Tickets
@@ -252,6 +275,7 @@ python3 src/utils/agent_skills/tickets/ticket_list.py --status open
 python3 src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
 python3 src/utils/agent_skills/tickets/ticket_update.py --id PROJ-L1-001 --status done
+python3 src/utils/agent_skills/tickets/ticket_update.py --id PROJ-L1-001 --user-facing --checklist testing/2026-09-06/01-2026-09-06_x-manual-tests.md   # SIMP-D2-080 flags
 ```
 
 ### Subconscious
@@ -267,7 +291,8 @@ The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.c
 python3 src/utils/agent_skills/conversation/conversation_ingest.py
 python3 src/utils/agent_skills/conversation/conversation_read.py --action search --query "..."
 python3 src/utils/agent_skills/conversation/conversation_read.py --action search --query "git merge" --kind tool_use   # commands/paths; --kind tool_result for outputs
-python3 src/utils/agent_skills/conversation/conversation_read.py --action list-sessions
+python3 src/utils/agent_skills/conversation/conversation_read.py --action list-sessions --query "campfire smoke"   # ranked by stored keywords
+python3 src/utils/agent_skills/conversation/conversation_read.py --action get-session --session-id <id>             # header + summary + outline; --full, --query "...", --around <uuid>
 python3 src/utils/agent_skills/conversation/conversation_read.py --action stats
 ```
 
@@ -285,6 +310,7 @@ project, age, or session (token usage preserved by default).
 python3 src/utils/agent_skills/git_commit.py init
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
 python3 src/utils/agent_skills/git_commit.py status
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master with testing/ stripped
 ```
 
 ## Development
