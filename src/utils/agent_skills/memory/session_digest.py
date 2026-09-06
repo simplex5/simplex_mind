@@ -152,6 +152,11 @@ def _get_checklist_line() -> str:
         return f"Pending checklists: UNAVAILABLE — {type(e).__name__}: {e} (checklist_audit.py)"
 
 
+def _decided_at(entry: dict) -> str:
+    """authored_at when present, else created_at (SIMP-D2-093)."""
+    return str(entry.get('authored_at') or entry.get('created_at') or '')
+
+
 def _get_recent_decisions(days: int = 14):
     """Get decision entries from the last N days. Returns (entries, error) —
     an empty list is only trustworthy when error is None (SIMP-D2-022)."""
@@ -163,9 +168,12 @@ def _get_recent_decisions(days: int = 14):
         # created_at is UTC 'YYYY-MM-DD HH:MM:SS' (CURRENT_TIMESTAMP) — match it.
         # list_entries orders by importance first; the digest wants the newest,
         # so re-sort by created_at and keep the top DIGEST_DECISIONS (SIMP-D2-071).
+        # Recency = when it was decided (authored_at), not when it was filed —
+        # a distiller approval of an old session must not read as fresh
+        # (SIMP-D2-093). Pre-v4 rows carry no authored_at: fall back.
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
-        recent = [e for e in result.get('entries', []) if e.get('created_at', '') >= cutoff]
-        recent.sort(key=lambda e: e.get('created_at', ''), reverse=True)
+        recent = [e for e in result.get('entries', []) if _decided_at(e) >= cutoff]
+        recent.sort(key=_decided_at, reverse=True)
         return recent[:DIGEST_DECISIONS], None
     except Exception as e:
         log.warning("digest: recent-decisions section unavailable (%s)", e)
@@ -464,7 +472,7 @@ def generate_digest() -> str:
     elif decisions:
         parts.append("## Recent Decisions (14d)")
         for d in decisions:
-            created = d.get('created_at', '')[:10]
+            created = _decided_at(d)[:10]
             content = d.get('content', '')
             if len(content) > DECISION_CHARS:
                 content = content[:DECISION_CHARS - 3] + '...'

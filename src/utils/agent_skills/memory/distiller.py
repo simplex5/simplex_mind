@@ -295,6 +295,20 @@ def dup_hint(content: str):
     return None
 
 
+def session_date(session_id: str):
+    """The session's first_message_at (ISO, as stored), or None when the
+    session row is gone — add_entry then dates the entry now."""
+    try:
+        conn = conversation_db.get_connection()
+        try:
+            row = conversation_db.get_session(conn, session_id)
+        finally:
+            conn.close()
+        return (row or {}).get("first_message_at") or None
+    except Exception:
+        return None
+
+
 def normalize_candidate(raw: dict, session: dict) -> dict:
     content = ' '.join(str(raw.get("content") or "").split())
     if not content:
@@ -386,8 +400,9 @@ def review() -> int:
     print(f"{len(state['pending'])} pending memory candidate(s):")
     for c in state["pending"]:
         hint = f"  near-duplicate of {c['dup_hint']}" if c.get("dup_hint") else ""
+        when = (session_date(c["session_id"]) or "")[:10]
         print(f"  {c['id']}  [{c['type']} imp {c['importance']} scope {c['scope']} "
-              f"session {c['session_id'][:8]}]{hint}")
+              f"session {c['session_id'][:8]}{' of ' + when if when else ''}]{hint}")
         print(f"      {c['content']}")
     print("\nResolve with --approve <id> [...] and/or --reject <id> [...]")
     return 0
@@ -410,10 +425,14 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
         tags = list(c.get("tags") or []) + ["distiller", f"session:{c['session_id'][:8]}"]
         if c["scope"] != "global":
             tags.append(f"project:{c['scope']}")
+        # The fact was decided in the session, not at approval time: date it
+        # by the session's first message so digest/recall recency is honest
+        # (SIMP-D2-093). A session row that vanished falls back to now.
         res = add_entry(content=c["content"], entry_type=c["type"], source="inferred",
                         importance=c["importance"], tags=tags,
                         context=f"distilled from session {c['session_id']} (branch {c['branch'] or '?'})",
-                        scope=c["scope"], provenance="distiller")
+                        scope=c["scope"], provenance="distiller",
+                        authored_at=session_date(c["session_id"]))
         if not res.get("success"):
             failures.append(f"ERROR: {cid}: {res.get('error')}")
             continue

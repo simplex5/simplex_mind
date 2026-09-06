@@ -200,3 +200,111 @@ def test_fresh_schema_type_check_is_byte_pinned(mem_db):
     conn.close()
     assert ("CHECK(type IN ('fact', 'preference', 'event', 'insight', "
             "'task', 'relationship', 'decision'))") in sql
+
+
+# --- supersede / retire / authored_at (SIMP-D2-093, MemPalace adoption B+F) ---
+
+def _raw(mem_db, eid):
+    conn = mem_db.get_connection()
+    row = conn.execute("SELECT * FROM memory_entries WHERE id = ?", (eid,)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def test_migration_4_adds_columns_and_backfills_authored_at(mem_db):
+    conn = mem_db.get_connection()
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_entries)").fetchall()}
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.close()
+    assert {"superseded_by", "authored_at"} <= cols
+    assert version >= 4
+    eid = mem_db.add_entry("dated by filing", scope="global")["entry"]["id"]
+    row = _raw(mem_db, eid)
+    assert row["authored_at"] == row["created_at"]
+
+
+def test_add_entry_accepts_explicit_authored_at(mem_db):
+    r = mem_db.add_entry("decided long ago", scope="global", authored_at="2026-01-05 00:00:00")
+    assert r["success"], r
+    assert _raw(mem_db, r["entry"]["id"])["authored_at"] == "2026-01-05 00:00:00"
+    bad = mem_db.add_entry("bad date", scope="global", authored_at="yesterday")
+    assert bad["success"] is False
+
+
+def test_supersede_closes_old_and_links_new(mem_db):
+    old = mem_db.add_entry("X is broken", scope="global")["entry"]["id"]
+    r = mem_db.supersede_entry(old, content="X was fixed on 2026-09-06", entry_type="fact", scope="global")
+    assert r["success"], r
+    new = r["entry"]["id"]
+    assert f"supersedes #{old}" in (r["entry"]["context"] or "")
+    old_row = _raw(mem_db, old)
+    assert old_row["is_active"] == 0
+    assert old_row["expires_at"] is not None
+    assert old_row["superseded_by"] == new
+    listed = {e["id"] for e in mem_db.list_entries(project_scope="*")["entries"]}
+    assert new in listed and old not in listed
+
+
+def test_supersede_refuses_missing_and_already_superseded(mem_db):
+    assert mem_db.supersede_entry(9999, content="x", scope="global")["success"] is False
+    old = mem_db.add_entry("first version", scope="global")["entry"]["id"]
+    assert mem_db.supersede_entry(old, content="second version", scope="global")["success"]
+    again = mem_db.supersede_entry(old, content="third version", scope="global")
+    assert again["success"] is False
+    assert "already superseded" in again["error"]
+    # nothing was written by the refused call
+    assert mem_db.list_entries(project_scope="*")["total"] == 1
+
+
+def test_supersede_scope_rules(mem_db):
+    same = mem_db.add_entry("alpha rule v1", scope="alpha")["entry"]["id"]
+    assert mem_db.supersede_entry(same, content="alpha rule v2", scope="alpha")["success"]
+    widen = mem_db.add_entry("alpha-only rule", scope="alpha")["entry"]["id"]
+    assert mem_db.supersede_entry(widen, content="now a global rule", scope="global")["success"]
+    narrow = mem_db.add_entry("global rule", scope="global")["entry"]["id"]
+    r = mem_db.supersede_entry(narrow, content="alpha-only replacement", scope="alpha")
+    assert r["success"] is False and "--scope global" in r["error"]
+    assert _raw(mem_db, narrow)["is_active"] == 1
+    cross = mem_db.add_entry("beta rule", scope="beta")["entry"]["id"]
+    r = mem_db.supersede_entry(cross, content="alpha replacement", scope="alpha")
+    assert r["success"] is False and "retire" in r["error"]
+
+
+def test_retire_entry_closes_with_reason(mem_db):
+    eid = mem_db.add_entry("env-dependent failure", scope="global", context="seen once")["entry"]["id"]
+    r = mem_db.retire_entry(eid, reason="fixed by SIMP-D2-093")
+    assert r["success"], r
+    row = _raw(mem_db, eid)
+    assert row["is_active"] == 0 and row["expires_at"] is not None
+    assert row["context"].startswith("seen once")
+    assert "retired 20" in row["context"] and "fixed by SIMP-D2-093" in row["context"]
+    assert mem_db.retire_entry(eid, reason="twice")["success"] is False
+    assert mem_db.retire_entry(9999, reason="none")["success"] is False
+
+
+def test_entry_chain_walks_both_directions(mem_db):
+    a = mem_db.add_entry("v1", scope="global")["entry"]["id"]
+    b = mem_db.supersede_entry(a, content="v2", scope="global")["entry"]["id"]
+    c = mem_db.supersede_entry(b, content="v3", scope="global")["entry"]["id"]
+    chain = mem_db.entry_chain(b)
+    assert chain["success"]
+    assert [e["id"] for e in chain["predecessors"]] == [a]
+    assert [e["id"] for e in chain["successors"]] == [c]
+    assert mem_db.entry_chain(9999)["success"] is False
+
+
+def test_get_recent_uses_authored_at(mem_db):
+    mem_db.add_entry("old decision approved today", scope="global", authored_at="2020-01-01 00:00:00")
+    mem_db.add_entry("fresh decision", scope="global")
+    recent = {e["content"] for e in mem_db.get_recent(hours=24, project_scope="*")["entries"]}
+    assert recent == {"fresh decision"}
+
+
+def test_describe_chain_text(mem_db):
+    from memory import memory_read
+    a = mem_db.add_entry("v1 rule", scope="global")["entry"]["id"]
+    b = mem_db.supersede_entry(a, content="v2 rule", scope="global")["entry"]["id"]
+    text = memory_read.describe_entry(b)
+    assert f"#{b}" in text and "v2 rule" in text
+    assert f"supersedes #{a}" in text and "v1 rule" in text
+    assert "not found" in memory_read.describe_entry(9999)

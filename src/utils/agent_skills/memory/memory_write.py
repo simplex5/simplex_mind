@@ -43,12 +43,14 @@ LOGS_DIR = MEMORY_DIR / "logs"
 
 # Import memory_db functions
 try:
-    from .memory_db import add_entry, add_daily_log as db_add_daily_log
+    from .memory_db import add_entry, supersede_entry, add_daily_log as db_add_daily_log
 except ImportError:
     try:
-        from memory_db import add_entry, add_daily_log as db_add_daily_log
+        from memory_db import add_entry, supersede_entry, add_daily_log as db_add_daily_log
     except ImportError:
         def add_entry(**kwargs):
+            return {"success": False, "error": "memory_db not available"}
+        def supersede_entry(old_id, **kwargs):
             return {"success": False, "error": "memory_db not available"}
         def db_add_daily_log(**kwargs):
             return {"success": False, "error": "memory_db not available"}
@@ -169,7 +171,9 @@ def write_to_memory(
     context: Optional[str] = None,
     log_to_file: bool = True,
     add_to_db: bool = True,
-    scope: Optional[str] = None
+    scope: Optional[str] = None,
+    supersedes: Optional[int] = None,
+    authored_at: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Write to both daily log and SQLite database.
@@ -186,6 +190,10 @@ def write_to_memory(
         scope: None = auto (active project, else 'global'); pass 'global'
                explicitly for a cross-project fact written mid-project
                (SIMP-D2-037)
+        supersedes: id of the entry this one replaces (SIMP-D2-093) — the old
+               row is closed in the same transaction; scope rules in
+               memory_db.supersede_entry(); a refusal writes nothing
+        authored_at: when the fact was decided, if not now (SIMP-D2-093)
 
     Returns:
         dict with results from both operations
@@ -210,16 +218,16 @@ def write_to_memory(
     # Add to SQLite (auto-tagged with the active project; the daily log keeps
     # the caller's tags so its category line doesn't become 'project:...')
     if add_to_db:
-        db_result = add_entry(
-            content=content,
-            entry_type=entry_type,
-            source=source,
-            importance=importance,
-            tags=_with_project_tag(tags),
-            context=context,
-            scope=scope
-        )
+        fields = dict(content=content, entry_type=entry_type, source=source,
+                      importance=importance, tags=_with_project_tag(tags),
+                      context=context, scope=scope, authored_at=authored_at)
+        if supersedes is not None:
+            db_result = supersede_entry(int(supersedes), **fields)
+        else:
+            db_result = add_entry(**fields)
         results["db_result"] = db_result
+        if db_result.get('success') and db_result.get('message'):
+            results["message"] = db_result['message']
         # Don't fail if it's a duplicate - that's expected
         if not db_result.get('success') and 'Duplicate' not in db_result.get('error', ''):
             results["success"] = False
@@ -374,6 +382,13 @@ def main():
     parser.add_argument('--scope', help="Recall scope: a project name or 'global'. "
                         "Default: the active project (else global). Use --scope global "
                         "for a cross-project fact written during a project session.")
+    parser.add_argument('--supersedes', type=int, metavar='ID',
+                        help='Replace memory entry ID with this one (SIMP-D2-093): the old row is '
+                             'closed in the same transaction and linked to the new one. Same scope '
+                             'or widening to global only; a refusal writes nothing.')
+    parser.add_argument('--authored', metavar='DATE',
+                        help='When the fact was decided, if not now (YYYY-MM-DD or '
+                             'YYYY-MM-DD HH:MM:SS UTC) — recency in digest/recall follows this date.')
 
     parser.add_argument('--log-only', action='store_true', help='Only write to daily log file')
     parser.add_argument('--db-only', action='store_true', help='Only write to SQLite database')
@@ -429,7 +444,9 @@ def main():
                 context=args.context,
                 log_to_file=log_to_file,
                 add_to_db=add_to_db,
-                scope=args.scope
+                scope=args.scope,
+                supersedes=args.supersedes,
+                authored_at=args.authored
             )
 
         # Cross-reference: append note to ticket if --ticket provided

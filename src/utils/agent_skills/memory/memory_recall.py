@@ -115,9 +115,14 @@ def candidates(injected: set) -> list:
     con = _read_only()
     try:
         con.row_factory = sqlite3.Row
+        # Read-only means this hook never migrates: a DB no writer has touched
+        # since v4 shipped lacks authored_at/context columns until the next
+        # get_connection() — select what exists (SIMP-D2-093).
+        have = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)").fetchall()}
+        optional = [c for c in ("authored_at", "context") if c in have]
+        cols = ", ".join(["id", "type", "content", "importance", "scope", "created_at", *optional, "embedding"])
         rows = con.execute(
-            f"SELECT id, type, content, importance, scope, created_at, embedding "
-            f"FROM memory_entries WHERE {pred_sql} AND importance >= ?",
+            f"SELECT {cols} FROM memory_entries WHERE {pred_sql} AND importance >= ?",
             [*pred_params, MIN_IMPORTANCE],
         ).fetchall()
     finally:
@@ -268,7 +273,10 @@ def analyse(prompt: str, entries: list, embed=None) -> dict:
                 r["path"] = "combined"
             elif c >= MIN_COSINE:
                 r["path"] = "emb"
-    rows.sort(key=lambda r: (r["path"] != "none", r["score"], r["entry"].get("importance", 0), r["cov"]),
+    # Exact ties break toward the more recently decided entry (SIMP-D2-093;
+    # MemPalace's authored_at tie-break): fresher fact wins on equal evidence.
+    rows.sort(key=lambda r: (r["path"] != "none", r["score"], r["entry"].get("importance", 0), r["cov"],
+                             _decided_at(r["entry"])),
               reverse=True)
     for r in [r for r in rows if r["path"] != "none"][:MAX_ENTRIES]:
         r["admitted"] = True
@@ -334,12 +342,24 @@ def explain(prompt: str) -> int:
     return 0
 
 
+def _decided_at(entry: dict) -> str:
+    """authored_at when present, else created_at (SIMP-D2-093)."""
+    return str(entry.get("authored_at") or entry.get("created_at") or "")
+
+
+_SUPERSEDES = re.compile(r"supersedes #(\d+)")
+
+
 def _render(entry: dict) -> str:
     content = (entry.get("content") or "").strip()
     if len(content) > ENTRY_CHARS:
         content = content[:ENTRY_CHARS - 3] + "..."
-    return (f"#{entry['id']} [{entry.get('type')}, importance {entry.get('importance')}, "
-            f"scope {entry.get('scope')}, recorded {str(entry.get('created_at', ''))[:10]}]\n{content}")
+    head = (f"#{entry['id']} [{entry.get('type')}, importance {entry.get('importance')}, "
+            f"scope {entry.get('scope')}, recorded {_decided_at(entry)[:10]}]")
+    olds = _SUPERSEDES.findall(entry.get("context") or "")
+    if olds:  # the older rule is retired — say so, or a stale memory of it may win
+        head += " (supersedes #" + ", #".join(olds) + " — the earlier entry is retired)"
+    return f"{head}\n{content}"
 
 
 def _touch(ids: list, session_id: str = None) -> None:

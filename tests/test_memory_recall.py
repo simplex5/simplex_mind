@@ -281,3 +281,51 @@ def test_explain_mode_prints_verdicts_and_writes_nothing(recall_env, monkeypatch
     con = recall_env.mem_db.get_connection()
     assert con.execute("SELECT access_count FROM memory_entries WHERE id = ?", (eid,)).fetchone()[0] == 0
     con.close()
+
+
+# --- supersede annotation + authored_at (SIMP-D2-093) ---
+
+def test_superseding_entry_is_annotated_and_dated_by_authorship(recall_env):
+    r = recall_env.mem_db.add_entry(
+        "unity navmesh agent snap after enabling during validate is async",
+        importance=8, scope="alpha", context="supersedes #5", authored_at="2020-01-01")
+    assert r["success"], r
+    rc, out = recall_env.run(PROMPT)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "supersedes #5" in ctx
+    assert "recorded 2020-01-01" in ctx
+
+
+def test_equal_scores_rank_the_newer_authored_entry_first(recall_env):
+    older = recall_env.mem_db.add_entry(
+        "unity navmesh agent snap enabling validate behaviour old",
+        importance=7, scope="alpha", authored_at="2020-01-01")["entry"]["id"]
+    newer = recall_env.mem_db.add_entry(
+        "unity navmesh agent snap enabling validate behaviour new",
+        importance=7, scope="alpha")["entry"]["id"]
+    rc, out = recall_env.run(PROMPT)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.index(f"#{newer} ") < ctx.index(f"#{older} ")
+
+
+def test_recall_survives_a_pre_v4_memory_db(recall_env):
+    """The hook opens memory.db read-only and never migrates it; a DB that
+    has not been touched by a writer since v4 shipped must still recall
+    (SIMP-D2-093 — the live hook broke on 'no such column: authored_at')."""
+    # Build the DB with migrations 1-3 only (no get_connection(), which would
+    # apply v4) and insert a row the hook should recall.
+    con = sqlite3.connect(recall_env.mem_db.DB_PATH)
+    con.row_factory = sqlite3.Row
+    recall_env.mem_db._migration_1_base_schema(con)
+    recall_env.mem_db._migration_3_scope_provenance(con)
+    con.execute("PRAGMA user_version = 3")
+    con.execute("INSERT INTO memory_entries (type, content, content_hash, importance, scope) "
+                "VALUES ('fact', 'unity navmesh agent snap after enabling during validate is async', 'h1', 8, 'alpha')")
+    con.commit()
+    cols = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)").fetchall()}
+    con.close()
+    assert "authored_at" not in cols
+    rc, out = recall_env.run(PROMPT)
+    assert rc == 0 and out is not None
+    assert "[memory-recall: #" in out["systemMessage"]
+    assert "degraded" not in out["systemMessage"]

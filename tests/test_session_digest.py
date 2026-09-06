@@ -189,3 +189,22 @@ def test_pending_memory_candidates_section(isolated_digest, monkeypatch):
     assert "## Memory Candidates" in out and "PENDING MEMORY CANDIDATES: 1" in out
     state.write_text("{not json", encoding="utf-8")
     assert "PENDING MEMORY CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
+
+
+def test_recent_decisions_use_authored_date_not_filing_date(monkeypatch):
+    """A distiller approval of an old session is filed today but decided
+    weeks ago — the digest must date and filter it by authored_at (SIMP-D2-093)."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    fresh = now.strftime('%Y-%m-%d %H:%M:%S')
+    old = (now - timedelta(days=40)).strftime('%Y-%m-%d %H:%M:%S')
+    monkeypatch.setattr(session_digest, "list_entries", lambda **kw: {"success": True, "entries": [
+        {"id": 1, "type": "decision", "content": "approved today, decided 40 days ago",
+         "created_at": fresh, "authored_at": old, "importance": 8},
+        {"id": 2, "type": "decision", "content": "filed 40 days ago but backdated? no - decided now",
+         "created_at": old, "authored_at": fresh, "importance": 8},
+    ]})
+    out = session_digest.generate_digest()
+    assert "decided 40 days ago" not in out
+    assert "decided now" in out
+    assert f"[{fresh[:10]}] filed 40 days ago" in out
