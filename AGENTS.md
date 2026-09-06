@@ -275,7 +275,7 @@ intent, and names the exact command for every step. Every claim needs a source.
    placeholder (`<N>`, `<id>`) inside a command — bash reads `<N>` as a redirect and the
    step dies (`bash: N: No such file or directory`, round 07 of 2026-09-06, SIMP-D2-096).
    A value minted by one step is captured into a shell variable in that same command
-   (`N=$(simplex … | sed -n 's/^OK … ID \([0-9]*\).*//p'); echo "N=$N"`) and later
+   (`N=$(simplex … | sed -n 's/^OK … ID \([0-9]*\).*/\1/p'); echo "N=$N"`) and later
    commands use `$N`; the "write it here" blank is for the reviewer's record, not for
    substitution.
 4. **Quoted output comes from code**, cited `<!-- src: File.py symbol -->` beside it — never
