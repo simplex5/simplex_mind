@@ -43,3 +43,12 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 07-2026-09-06_memory-supersede-retire-manual-tests.md — 2026-09-06 18:15
+
+**Result:** PARTIAL - A1, A2, A6, B4, C1, C2, C4, D1 pass; A3-A5, A7, A8, B1-B3, E1 could not run because the commands carried <N>/<M> placeholders that bash parsed as redirects (SIMP-D2-096); C3 exposed the digest cutting recent low-importance decisions before the date window (SIMP-D2-097); C2 exposed a 100% duplicate warning on a 4-word entry (SIMP-D2-098). Remaining steps re-issued as round 10.
+
+**Tickets:**
+- SIMP-D2-096 — Checklist commands carried <N>/<M> placeholders that bash parses as redirects - round 07 steps A3-E1 were unexecutable as pasted
+- SIMP-D2-097 — Digest 'Recent Decisions (14d)' misses recent low-importance decisions: list_entries top-20-by-importance is applied before the date window
+- SIMP-D2-098 — Duplicate guard warns on 4-token entries: 'checklist 093: decided today' scored 100% overlap against an unrelated longer entry
+

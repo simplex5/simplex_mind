@@ -3,8 +3,9 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `09-2026-09-06_preference-detector-manual-tests_reviewed.md`. Ticket SIMP-D2-095 closes only on your marks.
 
-**Verified against:** 7072f17c8d6e8fecb53c78cc236d669c3b7d4b38 (the working tree also carried
-untracked reviewer notes — `random_docs/`, `.hermes_scratch_*.py` — which are not under test)
+**Verified against:** bf0456a (protocol_gate.py itself last changed in 7072f17; B4 re-issued
+without a placeholder after round 07, SIMP-D2-096; the working tree also carried untracked
+reviewer notes — `random_docs/`, `.hermes_scratch_*.py` — which are not under test)
 **Covers:** src/utils/agent_skills/memory/protocol_gate.py
 **Branch under test:** feature/SIMP-D2-093-memory-hygiene — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before). Hooks are
@@ -113,12 +114,13 @@ at session start). The session digest will show `Branch: feature/SIMP-D2-093-mem
       Fail: no `preference` rows. Paste the list.
 
 - [ ] **B4. Cleanup — the checklist preference is not a real one.**
-      If B1 wrote a memory entry, retire it:
+      Retire whatever B1 wrote (the command finds it by content; if nothing matches it says so):
       ```
-      simplex memory retire <id from B1> --reason "checklist 095 test preference, not real"
+      ID=$(python -c "import sqlite3;r=sqlite3.connect('database/memory/memory.db').execute(\"select id from memory_entries where is_active=1 and content like '%under ten lines%' order by id desc limit 1\").fetchone();print(r[0] if r else 'none')"); echo "ID=$ID"; [ "$ID" != none ] && simplex memory retire "$ID" --reason "checklist 095 test preference, not real" || echo "nothing to retire"
       ```
-      Pass: `OK retired #<id>: checklist 095 test preference, not real`. If B1 wrote nothing,
-      mark `[x]` and write "nothing to retire".
+      Pass: `ID=<a number>` then `OK retired #<that number>: checklist 095 test preference, not
+      real` — or `ID=none` then `nothing to retire` if B1 wrote nothing (expected either way;
+      write which one: ____).
       Fail: `ERROR …`. Paste it.
 
 ## C. Cadence follow-up rows (measurement only)

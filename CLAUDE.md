@@ -216,6 +216,13 @@ intent, and names the exact command for every step. Every claim needs a source.
 3. **Every step is one `- [ ]`** with the exact command in a fenced block, a **Pass:** line
    quoting the expected output, a **Fail:** line, and where any id or value comes from
    ("the id is the first token of the DISTILLED line in A2 — write it here: ____").
+   **Every fenced command is copy-paste-runnable as written.** Never put an angle-bracket
+   placeholder (`<N>`, `<id>`) inside a command — bash reads `<N>` as a redirect and the
+   step dies (`bash: N: No such file or directory`, round 07 of 2026-09-06, SIMP-D2-096).
+   A value minted by one step is captured into a shell variable in that same command
+   (`N=$(simplex … | sed -n 's/^OK … ID \([0-9]*\).*/\1/p'); echo "N=$N"`) and later
+   commands use `$N`; the "write it here" blank is for the reviewer's record, not for
+   substitution.
 4. **Quoted output comes from code**, cited `<!-- src: File.py symbol -->` beside it — never
    from memory of what the tool used to print.
 5. **Expected-but-looks-like-a-bug callouts**: correct behaviour that resembles a failure
