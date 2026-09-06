@@ -60,7 +60,7 @@ Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way
 
 ### Writers
 
-- `memory_write.py` — manual writes via CLI (`--supersedes`, `--authored` — SIMP-D2-093)
+- `memory_write.py` — manual writes via CLI (`--supersedes`, `--authored` — SIMP-D2-093); near-duplicate guard before every plain write (SIMP-D2-094: coverage ≥ 0.85 on a visible entry refuses and names `--supersedes`/`--allow-duplicate`, ≥ 0.6 warns; outcomes in hooks.db `memory_write`/`dup`)
 - `memory_retire.py` — `simplex memory retire <ID> --reason` closes an entry without a successor (SIMP-D2-093)
 - `memory_post_run.py` — auto-called by orchestrator after each run:
   1. Writes an `insight` entry summarising the run

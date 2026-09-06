@@ -308,3 +308,27 @@ def test_describe_chain_text(mem_db):
     assert f"#{b}" in text and "v2 rule" in text
     assert f"supersedes #{a}" in text and "v1 rule" in text
     assert "not found" in memory_read.describe_entry(9999)
+
+
+# --- near-duplicate detection (SIMP-D2-094, MemPalace check_duplicate adopted) ---
+
+PUSH = "the push guard hook denies publishing project branches from the brain repo"
+
+
+def test_find_similar_entries_reports_coverage_scope_and_snippet(mem_db):
+    old = mem_db.add_entry(PUSH, scope="global")["entry"]["id"]
+    mem_db.add_entry("user prefers big modal windows", scope="alpha")
+    hits = mem_db.find_similar_entries(PUSH + " again")
+    assert hits and hits[0]["id"] == old
+    assert hits[0]["coverage"] >= 0.85
+    assert hits[0]["scope"] == "global"
+    assert hits[0]["snippet"].startswith("the push guard hook")
+    assert mem_db.find_similar_entries("user prefers something else entirely today") == []
+
+
+def test_find_similar_entries_skips_inactive_and_short_candidates(mem_db):
+    old = mem_db.add_entry(PUSH, scope="global")["entry"]["id"]
+    assert mem_db.retire_entry(old, "gone")["success"]
+    assert mem_db.find_similar_entries(PUSH) == []
+    mem_db.add_entry("push guard", scope="global")
+    assert mem_db.find_similar_entries("push guard") == []   # under DUP_MIN_TOKENS

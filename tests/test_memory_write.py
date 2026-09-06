@@ -84,3 +84,93 @@ def test_refused_supersede_writes_no_daily_log_line(write_env, tmp_path, monkeyp
     assert r["success"] is False
     logs = list((tmp_path / "logs").glob("*.md")) if (tmp_path / "logs").exists() else []
     assert not any("orphan successor" in p.read_text(encoding="utf-8") for p in logs)
+
+
+# --- near-duplicate guard (SIMP-D2-094) ---
+
+PUSH = "the push guard hook denies publishing project branches from the brain repo"
+
+
+@pytest.fixture
+def dup_env(write_env, tmp_path, monkeypatch):
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+
+    def events():
+        import sqlite3
+        con = sqlite3.connect(tmp_path / "hooks.db")
+        rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='memory_write' "
+                           "AND check_name='dup'").fetchall()
+        con.close()
+        return rows
+    write_env.events = events
+    return write_env
+
+
+def _write(content, scope="global", **kw):
+    return memory_write.write_to_memory(content, entry_type="fact", scope=scope, log_to_file=False, **kw)
+
+
+def test_near_verbatim_same_scope_write_is_refused_with_both_exits(dup_env):
+    old = dup_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    r = _write(PUSH + " again")
+    assert r["success"] is False
+    assert f"#{old}" in r["error"] and "--supersedes" in r["error"] and "--allow-duplicate" in r["error"]
+    assert dup_env.list_entries(project_scope="*")["total"] == 1
+    assert dup_env.events() and dup_env.events()[-1][0] == "refused"
+
+
+def test_global_hit_from_project_write_offers_scope_global_exit(dup_env):
+    old = dup_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    r = _write(PUSH + " again", scope="alpha")
+    assert r["success"] is False
+    assert f"--supersedes {old} --scope global" in r["error"]
+
+
+def test_hit_in_another_project_only_warns(dup_env):
+    dup_env.add_entry(PUSH, scope="beta")
+    r = _write(PUSH + " again", scope="alpha")
+    assert r["success"] is True and r["db_result"]["success"]
+    assert "beta" in r["dup_warning"]
+    assert dup_env.events()[-1][0] == "warned"
+
+
+def test_mid_coverage_warns_and_writes(dup_env):
+    dup_env.add_entry(PUSH, scope="global")
+    r = _write("the push guard hook denies publishing feature branches to origin")
+    assert r["success"] is True and r["db_result"]["success"]
+    assert "near-duplicate" in r["dup_warning"]
+    assert dup_env.events()[-1][0] == "warned"
+
+
+def test_allow_duplicate_and_supersedes_bypass_the_refusal(dup_env):
+    old = dup_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    r = _write(PUSH + " again", allow_duplicate=True)
+    assert r["success"] is True and r["db_result"]["success"]
+    r2 = _write(PUSH + " once more", supersedes=old)
+    assert r2["success"] is True and r2["db_result"]["success"]
+
+
+def test_short_entry_high_overlap_warns_not_refuses(dup_env):
+    dup_env.add_entry("push guard denies origin pushes", scope="global")   # 5 signal tokens
+    r = _write("push guard denies origin pushes!")   # same 5 tokens, different hash: 100% overlap
+    assert r["success"] is True and r["db_result"]["success"]
+    assert r.get("dup_warning")
+
+
+def test_clean_write_logs_clean(dup_env):
+    dup_env.add_entry(PUSH, scope="global")
+    r = _write("user prefers big modal windows over skinny ones")
+    assert r["success"] is True and not r.get("dup_warning")
+    assert dup_env.events()[-1][0] == "clean"
+
+
+def test_cli_refusal_prints_exits(dup_env, monkeypatch, capsys):
+    old = dup_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "global",
+                                     "--content", PUSH + " again"])
+    with pytest.raises(SystemExit) as exc:
+        memory_write.main()
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert f"--supersedes {old}" in out and "--allow-duplicate" in out

@@ -565,6 +565,48 @@ def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
         conn.close()
 
 
+DUP_MIN_TOKENS = 4   # shorter candidates cannot be judged by overlap (SIMP-D2-083)
+
+
+def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3) -> List[Dict[str, Any]]:
+    """Active entries that already contain most of this content's words
+    (SIMP-D2-094; MemPalace check_duplicate adopted). Score = coverage: the
+    share of the candidate's content tokens (stopwords removed) present in one
+    existing entry — absolute, not rank-relative, so it cannot flag the best
+    of a pool of strangers (SIMP-D2-083). Scans ALL active rows regardless of
+    scope and reports each hit's scope; the caller decides what a hit in
+    another scope means. Returns [{id, coverage, scope, snippet,
+    signal_tokens}] sorted by coverage, best first; [] when the content has
+    fewer than DUP_MIN_TOKENS tokens. Never raises — [] on any failure."""
+    try:
+        try:
+            from .memory_recall import content_tokens
+            from .hybrid_search import tokenize
+        except ImportError:
+            from memory_recall import content_tokens
+            from hybrid_search import tokenize
+        q = set(content_tokens(content or ""))
+        if len(q) < DUP_MIN_TOKENS:
+            return []
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT id, content, scope FROM memory_entries WHERE is_active = 1").fetchall()
+        finally:
+            conn.close()
+        hits = []
+        for r in rows:
+            cov = len(q & set(tokenize(r["content"] or ""))) / len(q)
+            if cov >= min_coverage:
+                hits.append({"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or "global",
+                             "snippet": " ".join((r["content"] or "").split())[:80],
+                             "signal_tokens": len(q)})
+        hits.sort(key=lambda h: (-h["coverage"], h["id"]))
+        return hits[:limit]
+    except Exception:
+        return []
+
+
 def entry_chain(entry_id: int) -> Dict[str, Any]:
     """The supersede lineage around one entry: predecessors (entries whose
     superseded_by leads here, oldest first) and successors (following this
