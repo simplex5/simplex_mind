@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from conversation_db import (get_connection, get_session, list_sessions, get_session_messages,  # noqa: E402
                              search_messages, get_stats, rank_sessions_by_keywords,
-                             session_keywords, find_message, get_message_window)
+                             session_keywords, find_message, get_message_window, is_harness_row)
 
 FULL_HEAD_CHARS = 2500      # --full keeps this much of the start of a long message …
 FULL_TAIL_CHARS = 2500      # … and this much of the end (the old view kept head only)
@@ -230,7 +230,8 @@ def action_get_session(args):
             _print_message(msg, full=True)
         return
 
-    prompts = [m for m in messages if m['role'] == 'user' and (m.get('kind') or 'text') == 'text']
+    prompts = [m for m in messages if m['role'] == 'user' and (m.get('kind') or 'text') == 'text'
+               and not is_harness_row(m['content'])]  # slash-command echoes etc. (SIMP-D2-084)
     print(f"## Outline — {len(prompts)} user prompt(s) of {len(messages)} messages. "
           f"Expand: --around <uuid-prefix>, filter: --query \"...\", everything: --full\n")
     for m in prompts:

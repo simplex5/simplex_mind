@@ -242,12 +242,34 @@ MIGRATIONS = [
 # scores prompts the same way memory entries are scored.
 
 TICKET_RE = re.compile(r'\b[A-Z]{2,}-[A-Z0-9]+-[0-9]+\b')
+# User-role rows the harness writes into the transcript that are not the
+# user's own words (SIMP-D2-084). They stay stored; the views skip them.
+HARNESS_PREFIXES = (
+    '<local-command-caveat>', '<local-command-stdout>', '<local-command-stderr>',
+    '<command-name>', '<command-message>', '<command-args>',
+    '<bash-input>', '<bash-stdout>', '<bash-stderr>',
+    '<task-notification>', '<system-reminder>', '[Request interrupted',
+    'You can continue now.',
+)
+# Harness/tool vocabulary that dominates keyword lists without saying what
+# the session was about.
+KEYWORD_NOISE = frozenset((
+    'command', 'commands', 'args', 'stdout', 'stderr', 'caveat', 'local',
+    'message', 'messages', 'name', 'user', 'tool', 'output', 'input',
+))
 EDIT_TOOL_RE = re.compile(r'^\[tool_use: (?:Edit|Write|MultiEdit|NotebookEdit)\] '
                           r'(?:file_path|notebook_path): (\S+)')
 HEADER_PROMPT_CHARS = 200
 HEADER_MAX_TICKETS = 12
 HEADER_MAX_FILES = 15
 KEYWORDS_MAX = 20
+
+
+def is_harness_row(content: str) -> bool:
+    """True for user-role text the harness injected (slash-command echoes,
+    `!` shell captures, task notifications, reminders) — not a user prompt."""
+    head = (content or '').lstrip()[:40]
+    return any(head.startswith(p) for p in HARNESS_PREFIXES)
 
 
 def _content_tokens(text: str) -> List[str]:
@@ -261,7 +283,7 @@ def _content_tokens(text: str) -> List[str]:
         toks = content_tokens(text or '')
     except Exception:
         toks = [t for t in re.sub(r'[^\w\s]', ' ', (text or '').lower()).split() if len(t) > 1]
-    return [t for t in toks if len(t) > 2 and not t.isdigit()]
+    return [t for t in toks if len(t) > 2 and not t.isdigit() and t not in KEYWORD_NOISE]
 
 
 def build_session_header(conn, session_id: str) -> Dict[str, Any]:
@@ -276,7 +298,7 @@ def build_session_header(conn, session_id: str) -> Dict[str, Any]:
     files: List[str] = []
     for r in rows:
         role, kind, content = r['role'], (r['kind'] if 'kind' in r.keys() else 'text'), r['content'] or ''
-        if role == 'user' and kind == 'text':
+        if role == 'user' and kind == 'text' and not is_harness_row(content):
             user_text.append(content)
             if not first_prompt:
                 first_prompt = ' '.join(content.split())[:HEADER_PROMPT_CHARS]
