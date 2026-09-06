@@ -106,11 +106,15 @@ def test_checklist_new_scaffolds_and_records(fake_projects, on_branch, capsys):
     assert "**Verified against:**" in text and "**Covers:** src/a.py" in text
     assert "**Branch under test:**" in text and "source venv/Scripts/activate" in text
     assert "- [ ] **A1." in text and "## Dev command appendix" in text
-    # second scaffold the same day takes the next sequence number
+    # second scaffold the same day takes the next sequence number, and a
+    # round already moved into completed/ still holds its number
+    day = (root / t["checklist"]).parent
+    (day / "completed").mkdir()
+    (day / "completed" / "02-2026-01-01_done-manual-tests.md").write_text("# d", encoding="utf-8")
     rc = checklist_new.main(["--feature", "other", "--ticket", tid])
     assert rc == 0
-    names = sorted(p.name for p in (root / t["checklist"]).parent.iterdir())
-    assert names[0].startswith("01-") and names[1].startswith("02-")
+    names = sorted(p.name for p in day.iterdir() if p.is_file())
+    assert names[0].startswith("01-") and names[1].startswith("03-")
 
 
 def test_checklist_new_rejects_bad_slug(fake_projects, on_branch, capsys):

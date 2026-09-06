@@ -117,12 +117,15 @@ def resolve_project(target: str = None) -> dict:
 
 
 def next_sequence(day_dir: Path) -> str:
+    """Next free NN in the day folder — completed/ counts too, so a round that
+    already moved out never gets its number reused the same day."""
     used = set()
-    if day_dir.is_dir():
-        for p in day_dir.iterdir():
-            m = SEQ_RE.match(p.name)
-            if m:
-                used.add(int(m.group(1)))
+    for folder in (day_dir, day_dir / 'completed'):
+        if folder.is_dir():
+            for p in folder.iterdir():
+                m = SEQ_RE.match(p.name)
+                if m:
+                    used.add(int(m.group(1)))
     n = 1
     while n in used:
         n += 1

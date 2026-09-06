@@ -287,7 +287,11 @@ def main() -> None:
 
     sub.add_parser("diff", help="Show diff stat summary")
 
-    mm = sub.add_parser("merge-master", help="Merge develop into master, stripping develop-only dirs (testing/)")
+    mm = sub.add_parser("merge-master",
+                        help="Merge develop into master, stripping develop-only dirs (testing/)",
+                        description="Merge develop into master, stripping develop-only dirs (testing/): "
+                                    "runs pytest first, --no-ff --no-commit merge, git rm of the dirs, "
+                                    "commit, back to develop (SIMP-D2-080).")
     mm.add_argument("-m", "--message", default=None, help="Merge commit message")
     mm.add_argument("--skip-tests", action="store_true", help="Do not run pytest first")
 
