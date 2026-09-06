@@ -565,7 +565,7 @@ def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
         conn.close()
 
 
-DUP_MIN_TOKENS = 4   # shorter candidates cannot be judged by overlap (SIMP-D2-083)
+DUP_MIN_TOKENS = 6   # fewer content tokens cannot be judged by overlap (SIMP-D2-083; raised 4->6 by SIMP-D2-098 after a 4-word entry scored 100%)
 
 
 def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3) -> List[Dict[str, Any]]:

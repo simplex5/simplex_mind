@@ -79,7 +79,7 @@ except ImportError:
 #   >= DUP_WARN_COVERAGE -> WARN, write proceeds
 # Every outcome is logged to hooks.db (memory_write / dup) for retuning.
 DUP_REFUSE_COVERAGE = 0.85
-DUP_REFUSE_MIN_TOKENS = 6
+DUP_REFUSE_MIN_TOKENS = 6   # = memory_db.DUP_MIN_TOKENS since SIMP-D2-098: under it neither band applies
 DUP_WARN_COVERAGE = 0.6
 
 

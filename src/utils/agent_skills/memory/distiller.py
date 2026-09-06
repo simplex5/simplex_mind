@@ -84,7 +84,7 @@ MIN_MESSAGES = 10
 TRANSCRIPT_HEAD = 40000
 TRANSCRIPT_TAIL = 20000
 DUP_COVERAGE = 0.6      # share of the candidate's content tokens found in one existing entry
-DUP_MIN_TOKENS = 4      # shorter candidates cannot be judged by overlap
+DUP_MIN_TOKENS = 6      # mirrors memory_db.DUP_MIN_TOKENS (SIMP-D2-098); the scan lives there
 CLAUDE_TIMEOUT = 600
 
 REVIEW_RULES = """You are distilling a finished agent work session into durable memory for a

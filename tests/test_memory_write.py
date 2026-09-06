@@ -151,11 +151,13 @@ def test_allow_duplicate_and_supersedes_bypass_the_refusal(dup_env):
     assert r2["success"] is True and r2["db_result"]["success"]
 
 
-def test_short_entry_high_overlap_warns_not_refuses(dup_env):
-    dup_env.add_entry("push guard denies origin pushes", scope="global")   # 5 signal tokens
+def test_short_entries_are_not_judged_at_all(dup_env):
+    """< 6 content tokens: neither band (SIMP-D2-098 — a 4-word entry warned at 100%)."""
+    dup_env.add_entry("push guard denies origin pushes", scope="global")   # 5 content tokens
     r = _write("push guard denies origin pushes!")   # same 5 tokens, different hash: 100% overlap
     assert r["success"] is True and r["db_result"]["success"]
-    assert r.get("dup_warning")
+    assert not r.get("dup_warning")
+    assert dup_env.events()[-1][0] == "clean"
 
 
 def test_clean_write_logs_clean(dup_env):

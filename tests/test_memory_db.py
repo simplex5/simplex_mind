@@ -332,3 +332,13 @@ def test_find_similar_entries_skips_inactive_and_short_candidates(mem_db):
     assert mem_db.find_similar_entries(PUSH) == []
     mem_db.add_entry("push guard", scope="global")
     assert mem_db.find_similar_entries("push guard") == []   # under DUP_MIN_TOKENS
+
+
+def test_find_similar_entries_needs_six_content_tokens(mem_db):
+    """SIMP-D2-098 (round 07 C2): four words that all happen to occur in a
+    longer entry scored 100% — too few tokens to mean anything."""
+    mem_db.add_entry("checklist 093: decided in July, filed today", scope="global")
+    assert mem_db.find_similar_entries("checklist 093: decided today") == []          # 4 tokens
+    assert mem_db.find_similar_entries("checklist 093: decided filed today ok") == []  # 5 tokens
+    mem_db.add_entry(PUSH, scope="global")
+    assert mem_db.find_similar_entries(PUSH + " again")                                # 11 tokens
