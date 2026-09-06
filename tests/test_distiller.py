@@ -178,3 +178,16 @@ def test_dup_hint_uses_absolute_coverage(mem_db, monkeypatch):
     assert distiller.dup_hint("The push guard hook denies publishing project branches from the brain repo") is None
     # too short to judge
     assert distiller.dup_hint("Unity hook") is None
+
+
+def test_approved_candidate_is_authored_at_the_session_date(world, monkeypatch, mem_db):
+    """Approval happens today; the decision happened in the session (SIMP-D2-093)."""
+    monkeypatch.setattr(distiller, "call_claude", lambda *a, **k: _reply())
+    distiller.distill(limit=5)
+    first = distiller.load_state()["pending"][0]["id"]
+    assert distiller.resolve([first], []) == 0
+    con = sqlite3.connect(mem_db.DB_PATH)
+    authored, created = con.execute("SELECT authored_at, created_at FROM memory_entries").fetchone()
+    con.close()
+    assert authored == "2026-09-01 10:00:00"   # QUIET session's first_message_at
+    assert created != authored

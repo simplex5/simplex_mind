@@ -43,3 +43,48 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 07-2026-09-06_memory-supersede-retire-manual-tests.md — 2026-09-06 18:15
+
+**Result:** PARTIAL - A1, A2, A6, B4, C1, C2, C4, D1 pass; A3-A5, A7, A8, B1-B3, E1 could not run because the commands carried <N>/<M> placeholders that bash parsed as redirects (SIMP-D2-096); C3 exposed the digest cutting recent low-importance decisions before the date window (SIMP-D2-097); C2 exposed a 100% duplicate warning on a 4-word entry (SIMP-D2-098). Remaining steps re-issued as round 10.
+
+**Tickets:**
+- SIMP-D2-096 — Checklist commands carried <N>/<M> placeholders that bash parses as redirects - round 07 steps A3-E1 were unexecutable as pasted
+- SIMP-D2-097 — Digest 'Recent Decisions (14d)' misses recent low-importance decisions: list_entries top-20-by-importance is applied before the date window
+- SIMP-D2-098 — Duplicate guard warns on 4-token entries: 'checklist 093: decided today' scored 100% overlap against an unrelated longer entry
+
+## 08-2026-09-06_memory-duplicate-guard-manual-tests.md — 2026-09-06 19:15
+
+**Result:** PASS - all 12 steps marked with evidence; refusal band, widen exit, --allow-duplicate, --supersedes bypass, warn band, six-word floor, hooks.db verdicts, cleanup to 0 active rows. One nit ticketed: snippet cut mid-word.
+
+**Tickets:**
+- SIMP-D2-101 — Duplicate-guard messages cut the matched entry's snippet mid-word at 80 chars
+
+## 10-2026-09-06_memory-supersede-retire-rerun-manual-tests.md — 2026-09-06 19:15
+
+**Result:** PASS - all 11 re-issued steps marked with evidence (supersede chain both ways, recall pool exclusion, double-supersede and narrowing refusals, retire twice/missing id, digest shows the authored-today decision after SIMP-D2-097, cleanup 0 active rows). D1's grep count of 1 is the SIMP-D2-098 ticket title in the digest, not a memory row.
+
+**Tickets:**
+- SIMP-D2-093 — memory.db supersede/retire + authored_at: --supersedes, simplex memory retire, distiller session dating (MemPalace adoption B+F)
+
+## 09-2026-09-06_preference-detector-manual-tests.md — 2026-09-06 19:15
+
+**Result:** PARTIAL - prerequisites only; A1-A4 died on ModuleNotFoundError: the PYTHONPATH prerequisite used ':' which Windows Python does not split (SIMP-D2-100); user stopped before B and C. Re-issued as round 11 with self-contained one-liners.
+
+**Tickets:**
+- SIMP-D2-100 — Round 09 prerequisite 'export PYTHONPATH=a:b' cannot work on Windows Python (path separator is ';') - steps A1-A4 died on ModuleNotFoundError
+
+## 11-2026-09-06_preference-detector-rerun-manual-tests.md — 2026-09-06 19:30
+
+**Result:** PASS - all 12 steps marked with evidence; detector offline (phrase, spec language, pasted/harness prompts, 2.8% of 638), live session fired [protocol-gate: preference], wrote #330, stayed quiet next prompt, hooks.db reason carried the phrase, test preference retired, no cadence_followup rows yet.
+
+**Tickets:**
+- SIMP-D2-095 — protocol_gate preference/correction detector with next-prompt write check (MemPalace adoption E)
+- SIMP-D2-100 — Round 09 prerequisite 'export PYTHONPATH=a:b' cannot work on Windows Python (path separator is ';') - steps A1-A4 died on ModuleNotFoundError
+
+## 12-2026-09-06_duplicate-guard-snippet-manual-tests.md — 2026-09-06 19:30
+
+**Result:** PASS - snippet ends on a word boundary with an ellipsis ('...and never…'), cleanup to 0 rows; the seed write also showed the cross-project warn band live (#159, animal-town, 60%).
+
+**Tickets:**
+- SIMP-D2-101 — Duplicate-guard messages cut the matched entry's snippet mid-word at 80 chars
+

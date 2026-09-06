@@ -49,7 +49,6 @@ import argparse
 import json
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -85,7 +84,7 @@ MIN_MESSAGES = 10
 TRANSCRIPT_HEAD = 40000
 TRANSCRIPT_TAIL = 20000
 DUP_COVERAGE = 0.6      # share of the candidate's content tokens found in one existing entry
-DUP_MIN_TOKENS = 4      # shorter candidates cannot be judged by overlap
+DUP_MIN_TOKENS = 6      # mirrors memory_db.DUP_MIN_TOKENS (SIMP-D2-098); the scan lives there
 CLAUDE_TIMEOUT = 600
 
 REVIEW_RULES = """You are distilling a finished agent work session into durable memory for a
@@ -265,34 +264,34 @@ def dup_hint(content: str):
     flagged on the first live run and 4 pointed at unrelated entries. Coverage
     (share of the candidate's content tokens present in one entry, the
     memory_recall floor idea) is absolute, not rank-relative."""
+    # The scan lives in memory_db.find_similar_entries since SIMP-D2-094 so
+    # memory_write's duplicate guard and this hint share one definition.
     try:
         try:
-            from .memory_recall import content_tokens
-            from .hybrid_search import tokenize
             from . import memory_db
         except ImportError:
-            from memory_recall import content_tokens
-            from hybrid_search import tokenize
             import memory_db
-        q = set(content_tokens(content))
-        if len(q) < DUP_MIN_TOKENS:
-            return None
-        con = sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
-        try:
-            rows = con.execute("SELECT id, content FROM memory_entries WHERE is_active = 1").fetchall()
-        finally:
-            con.close()
-        best_id, best_cov, best_text = None, 0.0, ""
-        for eid, text in rows:
-            cov = len(q & set(tokenize(text or ""))) / len(q)
-            if cov > best_cov:
-                best_id, best_cov, best_text = eid, cov, text or ""
-        if best_id is not None and best_cov >= DUP_COVERAGE:
-            snippet = ' '.join(best_text.split())[:80]
-            return f"#{best_id} ({int(best_cov * 100)}% overlap): {snippet}"
+        hits = memory_db.find_similar_entries(content, min_coverage=DUP_COVERAGE, limit=1)
     except Exception:
         return None
-    return None
+    if not hits:
+        return None
+    best = hits[0]
+    return f"#{best['id']} ({int(best['coverage'] * 100)}% overlap): {best['snippet']}"
+
+
+def session_date(session_id: str):
+    """The session's first_message_at (ISO, as stored), or None when the
+    session row is gone — add_entry then dates the entry now."""
+    try:
+        conn = conversation_db.get_connection()
+        try:
+            row = conversation_db.get_session(conn, session_id)
+        finally:
+            conn.close()
+        return (row or {}).get("first_message_at") or None
+    except Exception:
+        return None
 
 
 def normalize_candidate(raw: dict, session: dict) -> dict:
@@ -386,8 +385,9 @@ def review() -> int:
     print(f"{len(state['pending'])} pending memory candidate(s):")
     for c in state["pending"]:
         hint = f"  near-duplicate of {c['dup_hint']}" if c.get("dup_hint") else ""
+        when = (session_date(c["session_id"]) or "")[:10]
         print(f"  {c['id']}  [{c['type']} imp {c['importance']} scope {c['scope']} "
-              f"session {c['session_id'][:8]}]{hint}")
+              f"session {c['session_id'][:8]}{' of ' + when if when else ''}]{hint}")
         print(f"      {c['content']}")
     print("\nResolve with --approve <id> [...] and/or --reject <id> [...]")
     return 0
@@ -410,10 +410,14 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
         tags = list(c.get("tags") or []) + ["distiller", f"session:{c['session_id'][:8]}"]
         if c["scope"] != "global":
             tags.append(f"project:{c['scope']}")
+        # The fact was decided in the session, not at approval time: date it
+        # by the session's first message so digest/recall recency is honest
+        # (SIMP-D2-093). A session row that vanished falls back to now.
         res = add_entry(content=c["content"], entry_type=c["type"], source="inferred",
                         importance=c["importance"], tags=tags,
                         context=f"distilled from session {c['session_id']} (branch {c['branch'] or '?'})",
-                        scope=c["scope"], provenance="distiller")
+                        scope=c["scope"], provenance="distiller",
+                        authored_at=session_date(c["session_id"]))
         if not res.get("success"):
             failures.append(f"ERROR: {cid}: {res.get('error')}")
             continue

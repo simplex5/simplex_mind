@@ -54,12 +54,14 @@ DISTILLER_STATE = MEMORY_DIR / "distiller_state.json"
 
 # Import memory_db
 try:
-    from .memory_db import list_entries, get_connection
+    from .memory_db import list_entries, get_recent, get_connection
 except ImportError:
     try:
-        from memory_db import list_entries, get_connection
+        from memory_db import list_entries, get_recent, get_connection
     except ImportError:
         def list_entries(**kwargs):
+            return {"success": False, "entries": []}
+        def get_recent(**kwargs):
             return {"success": False, "entries": []}
         def get_connection():
             return None
@@ -152,20 +154,29 @@ def _get_checklist_line() -> str:
         return f"Pending checklists: UNAVAILABLE — {type(e).__name__}: {e} (checklist_audit.py)"
 
 
+def _decided_at(entry: dict) -> str:
+    """authored_at when present, else created_at (SIMP-D2-093)."""
+    return str(entry.get('authored_at') or entry.get('created_at') or '')
+
+
 def _get_recent_decisions(days: int = 14):
     """Get decision entries from the last N days. Returns (entries, error) —
     an empty list is only trustworthy when error is None (SIMP-D2-022)."""
     try:
-        result = list_entries(entry_type='decision', min_importance=1, limit=20)
+        # Fetch by the date window itself, not the top-20 by importance: with
+        # more than 20 higher-importance decisions on file, a decision made
+        # today at importance 3 was cut before the window was applied
+        # (SIMP-D2-097, round 07 C3). get_recent filters and orders by
+        # COALESCE(authored_at, created_at) — when it was decided, not filed
+        # (SIMP-D2-093).
+        result = get_recent(hours=days * 24, entry_type='decision')
         if not result.get('success'):
             return [], result.get('error', 'memory query failed')
 
-        # created_at is UTC 'YYYY-MM-DD HH:MM:SS' (CURRENT_TIMESTAMP) — match it.
-        # list_entries orders by importance first; the digest wants the newest,
-        # so re-sort by created_at and keep the top DIGEST_DECISIONS (SIMP-D2-071).
+        # Defence in depth on the window and order (also keeps stubbed data honest).
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
-        recent = [e for e in result.get('entries', []) if e.get('created_at', '') >= cutoff]
-        recent.sort(key=lambda e: e.get('created_at', ''), reverse=True)
+        recent = [e for e in result.get('entries', []) if _decided_at(e) >= cutoff]
+        recent.sort(key=_decided_at, reverse=True)
         return recent[:DIGEST_DECISIONS], None
     except Exception as e:
         log.warning("digest: recent-decisions section unavailable (%s)", e)
@@ -464,7 +475,7 @@ def generate_digest() -> str:
     elif decisions:
         parts.append("## Recent Decisions (14d)")
         for d in decisions:
-            created = d.get('created_at', '')[:10]
+            created = _decided_at(d)[:10]
             content = d.get('content', '')
             if len(content) > DECISION_CHARS:
                 content = content[:DECISION_CHARS - 3] + '...'

@@ -8,7 +8,7 @@ the subconscious index + autotune state (§5), and `backups/` snapshots (§6) �
 none committed.
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–3), `ticket_db.py` (1–2), `conversation_db.py` (1–3) — declare an ordered
+(migrations 1–4), `ticket_db.py` (1–3), `conversation_db.py` (1–4) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -53,10 +53,15 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `is_active` | INTEGER | Soft-delete flag |
 | `scope` | TEXT | `'global'` or a project name (migration v3, backfilled from `project:<name>` tags). Every read path defaults to active project + global; `--all-projects` widens (SIMP-D2-037) |
 | `provenance` | TEXT | Who wrote the entry: `'agent'` (default), `'user'`, `'distiller'`, … (SIMP-D2-037/046) |
+| `superseded_by` | INTEGER | Id of the entry that replaced this one (migration v4, SIMP-D2-093 — MemPalace KG `supersede()` adopted). Set by `supersede_entry()` in the same transaction that closes this row (`is_active = 0`, `expires_at = now` as its validity end), so every reader's `scope_predicate()` hides it while `entry_chain()` can still walk the lineage. Nullable; indexed |
+| `authored_at` | DATETIME | When the fact was decided, as opposed to `created_at` (when it was filed); backfilled from `created_at` (v4). Set by `memory_write --authored`, and by the distiller to the session's `first_message_at`. Recency in the digest, `get_recent` and the recall tie-break reads `COALESCE(authored_at, created_at)`; protocol_gate's cadence deliberately keeps `created_at` (last *write*) |
+
+Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way without a successor and carry `retired <date>: <reason>` in `context`. Nothing is deleted; `memory_read --id` shows the chain.
 
 ### Writers
 
-- `memory_write.py` — manual writes via CLI
+- `memory_write.py` — manual writes via CLI (`--supersedes`, `--authored` — SIMP-D2-093); near-duplicate guard before every plain write (SIMP-D2-094: coverage ≥ 0.85 on a visible entry refuses and names `--supersedes`/`--allow-duplicate`, ≥ 0.6 warns; outcomes in hooks.db `memory_write`/`dup`)
+- `memory_retire.py` — `simplex memory retire <ID> --reason` closes an entry without a successor (SIMP-D2-093)
 - `memory_post_run.py` — auto-called by orchestrator after each run:
   1. Writes an `insight` entry summarising the run
   2. Upserts a rolling-average `fact` entry for model performance

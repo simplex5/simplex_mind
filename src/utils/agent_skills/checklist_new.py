@@ -79,6 +79,11 @@ code (a different branch runs different code; verify after the merge, not before
       Fail: `<what failure looks like>`. Paste the line under this box.
       Where the value comes from: <e.g. "the id is the first token of the DISTILLED line in A1">
 
+<!-- Every fenced command must run as pasted: NO <placeholders> inside a command — bash reads
+     <N> as a redirect (SIMP-D2-096). Capture a minted value into a shell variable in the step
+     that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
+     and use $N in later commands. The "write it here: ____" blank is the reviewer's record. -->
+
 <!-- expected-but-looks-like-a-bug callouts go next to the step they affect -->
 
 ---

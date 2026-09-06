@@ -182,6 +182,43 @@ master merge, push_guard denies pushing a master that carries it, doctor warns (
 Rounds 1–4 of the backlog sweep were migrated into the tree as completed history. CLAUDE.md
 and AGENTS.md carry the two MANDATORY sections (user-facing rule, authoring protocol).
 
+**Memory hygiene — supersede, retire, authored_at, duplicate guard, preference detector**
+(SIMP-D2-093/094/095, 2026-09-06, the MemPalace evaluation's adopted subset — the MemPalace
+architecture itself was rejected: its verbatim palace equals conversation_history.db +
+session headers + memory_recall, and its numbers come from 19k-session corpora). memory.db
+migration v4 adds `superseded_by` and `authored_at` (backfilled). `memory_write --supersedes
+<ID>` inserts the replacement and closes the old row (`is_active=0`, `expires_at=now` as its
+validity end, link) in ONE transaction, same scope or widening to global only; `simplex
+memory retire <ID> --reason` closes without a successor, reason on the row; `simplex memory
+read --id` walks the chain; nothing is deleted. `authored_at` dates a fact by when it was
+decided — the distiller stamps approvals with the session's first message, `--authored` for
+hand-recorded history — and digest/get_recent/recall recency read it, while protocol_gate's
+cadence keeps `created_at` (last write). The recall hook annotates `(supersedes #N — the
+earlier entry is retired)` and tolerates a DB no writer has migrated yet (found live: the
+read-only hook broke on the new column until a writer ran). **Duplicate guard:** every plain
+`memory write` scores the best existing active entry by coverage (share of the new entry's
+content words already in it, absolute — the SIMP-D2-083 lesson) via
+`memory_db.find_similar_entries`, shared with the distiller's hint; ≥ 0.85 with ≥ 6 words on
+an entry the new one can see (same scope or global) REFUSES with the exits supersede accepts
+(`--supersedes`, `--supersedes --scope global`, `--allow-duplicate`), 0.6–0.85 or another
+project's pool WARNS; the DB write runs before the daily-log line so a refusal leaves no
+trace; verdicts in hooks.db `memory_write/dup`. **Preference detector** (the only adopted
+item with a runtime token cost, ~80 tokens per matching prompt): protocol_gate check 8
+matches directive shapes in the user's own words, demands the write, and re-demands once on
+the next prompt if `MAX(created_at)` did not move; pasted/harness prompts and slash commands
+excluded; replay over 635 user-authored prompts measured 2.8%. `cadence_followup` rows
+(`written`/`ignored`) are the evidence base for a future Stop-hook block (deferred, plan
+item H: 6 cadence fires in 39 days). Rejected from MemPalace with reasons in the plan: digest
+core-memory tier (700 tokens/session), PreCompact/SessionEnd hooks, date-window filters,
+temporal boost, orphan-transcript doctor check; a recall benchmark harness awaits the user's
+call (it would reverse memory #84). Shipped on `feature/SIMP-D2-093-memory-hygiene` and
+verified by the user in rounds 07–12 on 2026-09-06. The rounds themselves produced three
+fixes — the digest fetched Recent Decisions top-20-by-importance before the date window
+(SIMP-D2-097), the guard judged 4-word entries (098), snippets cut mid-word (101) — and two
+authoring rules now in CLAUDE.md/AGENTS.md: every checklist command runs as pasted (no
+`<placeholder>` inside a command, ids captured into shell variables — SIMP-D2-096) and no
+environment step (`export PYTHONPATH=a:b` cannot work on Windows Python — SIMP-D2-100).
+
 **simplex CLI + doctor + CI** (SIMP-D2-021/023/025/026/027, 2026-07-27 — born from an external
 GPT 5.6 review of a friend's failed fresh-clone install): `pip install -e .` installs the
 `simplex` command (`src/simplex_cli/cli.py`, thin dispatcher over the agent-skills tools —
