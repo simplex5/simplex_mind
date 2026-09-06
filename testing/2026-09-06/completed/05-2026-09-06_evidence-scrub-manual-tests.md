@@ -36,7 +36,7 @@ freely.
 - [ ] **A1. Make a probe pair that contains your identity.** Paste these three lines
       exactly; the first two are what your terminal normally shows:
       ```
-      printf '# probe\n\nevidence:\n%s@%s MINGW64 /h/projects/simplex_mind (develop)\n$ ls C:\\Users\\%s\\Documents\n' "$USERNAME" "$COMPUTERNAME" "$USERNAME" > testing/2026-09-06/06-2026-09-06_probe-scrub-manual-tests.md
+      printf '# probe\n\nevidence:\n%s@%s MINGW64 /h/projects/simplex_mind (develop)\n$ ls C:\\Users\\<user>\\Documents\n' "$USERNAME" "$COMPUTERNAME" "$USERNAME" > testing/2026-09-06/06-2026-09-06_probe-scrub-manual-tests.md
       cp testing/2026-09-06/06-2026-09-06_probe-scrub-manual-tests.md testing/2026-09-06/06-2026-09-06_probe-scrub-manual-tests_reviewed.md
       grep -c "$USERNAME" testing/2026-09-06/06-2026-09-06_probe-scrub-manual-tests.md
       ```
@@ -97,7 +97,7 @@ freely.
 
 ## Known limits
 
-- The scrub recognises prompt shapes (`name@host MINGW64`, `name@host:~`, `PS C:\Users\name`),
+- The scrub recognises prompt shapes (`name@host MINGW64`, `name@host:~`, `PS C:\Users\<user>
   home-directory paths on Windows/Git Bash/macOS/Linux, and the literal user and host names
   of the machine that runs `checklist complete`. Other people's names, e-mail addresses, or
   paths outside a home directory are not scrubbed.

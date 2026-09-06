@@ -29,3 +29,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 05-2026-09-06_evidence-scrub-manual-tests.md — 2026-09-06 03:13
+
+**Result:** All 9 steps passed: probe pair scrubbed (4 tokens), nothing identifying in completed/, cleanup clean, --no-scrub documented, origin/develop history clean after the force-push (C1 = 0).
+
+**Tickets:**
+- (none)
+
