@@ -22,3 +22,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 04-2026-09-06_docs-alignment-manual-tests.md — 2026-09-06 02:51
+
+**Result:** Read-through passed: CLI lists all new commands, doctor count 15 in docs and tool, every document carries its new section, stale-token grep empty. B5 unmarked but its pasted evidence (12 rows, four new rows) passes. No defects.
+
+**Tickets:**
+- (none)
+
