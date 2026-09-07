@@ -121,5 +121,6 @@ def test_session_digest_includes_checklist_line(project, monkeypatch):
     monkeypatch.setattr(session_digest, "_get_active", project_resolver.get_active_project)
     monkeypatch.setattr(session_digest, "_ticket_list", lambda **kw: {"success": True, "tickets": [], "total": 0})
     monkeypatch.setattr(session_digest, "list_entries", lambda **kw: {"success": True, "entries": []})
+    monkeypatch.setattr(session_digest, "get_recent", lambda **kw: {"success": True, "entries": []})
     out = session_digest.generate_digest()
     assert "Pending checklists: 3 — 1 cite closed tickets" in out

@@ -13,6 +13,40 @@ sys.path.insert(0, str(REPO_ROOT / "src"))  # simplex_cli, importable uninstalle
 import project_resolver  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _isolate_live_dbs(tmp_path, monkeypatch):
+    """Every test runs against temp memory.db / hooks.db paths (SIMP-D2-113).
+    A test that reaches the live DBs through an unstubbed code path creates them
+    on a bare checkout, and doctor then classifies the CI checkout as lost-config
+    instead of fresh-clone. Both module spellings are redirected: `memory.hook_state`
+    (package import) and `hook_state` (the top-level fallback ticket_db uses)."""
+    from memory import memory_db, hook_state
+    monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "isolated-memory.db")
+    monkeypatch.setattr(memory_db, "_schema_ready", False)
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "isolated-hooks.db")
+    for name in ("memory_db", "hook_state"):
+        mod = sys.modules.get(name)
+        if mod is not None and mod is not memory_db and mod is not hook_state:
+            monkeypatch.setattr(mod, "DB_PATH", tmp_path / f"isolated-{name}.db", raising=False)
+            if hasattr(mod, "_schema_ready"):
+                monkeypatch.setattr(mod, "_schema_ready", False)
+
+
+def _live_db_files():
+    return sorted(str(p.relative_to(REPO_ROOT)) for p in (REPO_ROOT / "database").rglob("*.db"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_new_live_dbs():
+    """Fail the run if any test created a database file under database/ (SIMP-D2-113).
+    Existing files are fine (a developer checkout has them); a NEW one is a leak that
+    only shows on a bare checkout — CI's doctor step."""
+    before = _live_db_files()
+    yield
+    leaked = sorted(set(_live_db_files()) - set(before))
+    assert not leaked, f"tests created live database files: {leaked}"
+
+
 @pytest.fixture
 def fake_projects(tmp_path, monkeypatch):
     """Point project_resolver at a temp projects.yaml with one project (+ machine id)

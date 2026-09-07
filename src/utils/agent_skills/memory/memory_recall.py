@@ -382,11 +382,26 @@ def _touch(ids: list, session_id: str = None) -> None:
         pass
 
 
+USAGE = (
+    'usage: memory_recall.py --explain "<prompt>"   (simplex memory explain "<prompt>")\n'
+    "       replays the recall decision for a prompt read-only: signal tokens, then every\n"
+    "       candidate ADMITTED/REJECTED with its scores. Without --explain the script is\n"
+    "       the UserPromptSubmit hook and reads the hook payload from stdin."
+)
+
+
 def main() -> int:
-    if "--explain" in sys.argv[1:]:
-        words = sys.argv[sys.argv.index("--explain") + 1:]
+    argv = sys.argv[1:]
+    if "--help" in argv or "-h" in argv:
+        # Answered before any DB access: `simplex memory explain --help` used to
+        # explain the literal prompt "--help", which opens memory.db read-only and
+        # crashes on a checkout that has none (SIMP-D2-113).
+        print(USAGE)
+        return 0
+    if "--explain" in argv:
+        words = argv[argv.index("--explain") + 1:]
         if not words:
-            print('usage: memory_recall.py --explain "<prompt>"', file=sys.stderr)
+            print(USAGE, file=sys.stderr)
             return 2
         return explain(" ".join(words))
     t0 = time.time()

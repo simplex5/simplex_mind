@@ -228,6 +228,7 @@ def test_digest_names_the_checklist_next_to_awaiting_ticket(monkeypatch, fake_re
     monkeypatch.setattr(session_digest, "PROJECT_ROOT", root)
     monkeypatch.setattr(session_digest, "_get_active", None)
     monkeypatch.setattr(session_digest, "list_entries", lambda **kw: {"success": True, "entries": []})
+    monkeypatch.setattr(session_digest, "get_recent", lambda **kw: {"success": True, "entries": []})
     monkeypatch.setattr(session_digest, "_ticket_list", lambda **kw: {
         "success": True, "total": 0,
         "tickets": [{"id": "SIMP-T9-001", "title": "Digest thing",
