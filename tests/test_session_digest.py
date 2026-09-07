@@ -181,6 +181,48 @@ def test_main_hook_mode_emits_envelope_plain_mode_does_not(monkeypatch, fake_pro
     assert plain.startswith("# Session Digest") and "<project-ref-file" in plain
 
 
+def test_hook_mode_stamps_session_start_from_stdin(monkeypatch, fake_projects, on_branch,
+                                                    capsys, tmp_path):
+    """SIMP-D2-108: SessionStart is the one hook guaranteed to run before any
+    work, so --hook stamps the session's authoritative session_start from the
+    harness payload; a resume keeps the first stamp; a tty or empty stdin
+    stamps nothing and never blocks; plain mode never reads stdin."""
+    import io
+    import json
+    import sys
+    from types import SimpleNamespace
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    payload = json.dumps({"session_id": "abc-123", "hook_event_name": "SessionStart"}).encode()
+
+    def feed(raw, tty=False):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw), isatty=lambda: tty))
+
+    feed(payload)
+    session_digest.main(["--hook"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    start = hook_state.get_session_start("abc-123")
+    assert start and len(start) == 19
+    feed(payload)                                   # resume: same id, first stamp kept
+    session_digest.main(["--hook"])
+    capsys.readouterr()
+    assert hook_state.get_session_start("abc-123") == start
+    feed(b"", tty=True)                             # manual run in a terminal
+    session_digest.main(["--hook"])
+    capsys.readouterr()
+    feed(b"not json")                               # malformed payload: fail-open
+    session_digest.main(["--hook"])
+    capsys.readouterr()
+    feed(json.dumps({"session_id": "plain-1"}).encode())
+    session_digest.main([])                         # plain mode never reads stdin
+    capsys.readouterr()
+    assert hook_state.get_session_start("plain-1") is None
+    assert hook_state.get_session_start("not_json") is None
+
+
 # ── SIMP-D2-046: distiller queue in the digest ────────────────────────────────
 
 def test_pending_memory_candidates_section(isolated_digest, monkeypatch):

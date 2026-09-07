@@ -579,12 +579,44 @@ def render(include_ref: bool = True):
     return digest.rstrip('\n') + '\n\n' + section, marker
 
 
+def _stamp_session_start_from_stdin() -> str:
+    """SIMP-D2-108: the SessionStart hook is the only event guaranteed to run
+    before any work, so it writes the session's authoritative session_start
+    (hook_state.stamp_session_start). Both gates prefer this stamp; their own
+    lazy stamps stay as fallbacks. Background: a prompt that starts with '!'
+    never fires UserPromptSubmit, so protocol_gate's first-prompt stamp can
+    land AFTER a ticket touched via '! simplex ticket update', and the ticket
+    gate's first-call-minus-120 s fallback missed a touch 135 s earlier
+    (round 16, 2026-09-07). Reads the harness payload from stdin; a tty,
+    empty, or malformed stdin stamps nothing and never blocks. Output is
+    untouched (the digest stays byte-stable, SIMP-D2-036)."""
+    try:
+        try:
+            from . import hook_state
+        except ImportError:
+            import hook_state
+        stdin = sys.stdin
+        if stdin is None or stdin.isatty():
+            return ""
+        raw = stdin.buffer.read().decode("utf-8-sig")
+        data = json.loads(raw) if raw.strip() else {}
+        import re
+        sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id") or ""))[:64]
+        if not sid:
+            return ""
+        return hook_state.stamp_session_start(sid) or ""
+    except Exception:
+        return ""
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Session-start digest")
     ap.add_argument('--hook', action='store_true',
                     help='SessionStart hook mode: JSON envelope with additionalContext + a '
                          'visible systemMessage marker (plain text otherwise)')
     args = ap.parse_args(argv)
+    if args.hook:
+        _stamp_session_start_from_stdin()
     text, marker = render()
     if args.hook:
         print(json.dumps({

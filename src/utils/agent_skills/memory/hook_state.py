@@ -29,6 +29,7 @@ never blocking). doctor.py reads this DB for health reporting.
 import json
 import sqlite3
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -82,6 +83,29 @@ def get_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
     return conn
+
+
+SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
+
+
+def stamp_session_start(session_id: str, when: str = None) -> str:
+    """Record the one authoritative session_start for a session (SIMP-D2-108).
+    Written by the SessionStart hook (session_digest --hook), read by every
+    gate that scopes "this session". Idempotent: a resume re-fires SessionStart
+    with the same id and must keep the original start. Fail-open: returns the
+    stamp it holds (or just computed) even if the write failed."""
+    state = get_state(SESSION_HOOK, session_id) or {}
+    if not state.get("session_start"):
+        state["session_start"] = when or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        set_state(SESSION_HOOK, session_id, state)
+    return state["session_start"]
+
+
+def get_session_start(session_id: str):
+    """The SessionStart stamp for this session, or None when the session
+    started before the stamp existed (or SessionStart never ran)."""
+    state = get_state(SESSION_HOOK, session_id)
+    return state.get("session_start") if isinstance(state, dict) else None
 
 
 def get_state(hook: str, session_id: str, default=None):

@@ -19,7 +19,9 @@ Subagent semantics (measured 2026-09-05, SIMP-D2-049): a subagent's PreToolUse
 payload carries the PARENT session_id (a haiku subagent's Write landed in
 hooks.db under the orchestrator's id), so the warn-once budget and the
 session_start stamp are shared across the whole session — one warning covers
-the orchestrator and every subagent it dispatches. When the
+the orchestrator and every subagent it dispatches. session_start comes from
+the SessionStart hook's stamp (SIMP-D2-108), else protocol_gate's first-prompt
+stamp, else this gate's first call minus 120 s. When the
 active project's ticket DB (brain DB on master/develop) has NO open,
 in_progress or pending_user_verification ticket created or touched since the
 session started, it injects a
@@ -141,15 +143,22 @@ def _target_path(data: dict) -> Path:
 
 
 def _session_start(session_id: str, state: dict) -> str:
-    """UTC 'YYYY-MM-DD HH:MM:SS' the session began. Prefer protocol_gate's stamp
-    (set on the first user prompt, before any ticket work). Without it — a
-    subagent, or a session whose first activity is an edit — stamp this gate's
-    first invocation minus FALLBACK_GRACE_SECONDS, so a ticket minted seconds
-    before the first edit still counts. Persisted in this gate's own state."""
+    """UTC 'YYYY-MM-DD HH:MM:SS' the session began, in preference order:
+    1. the SessionStart stamp (hook_state.stamp_session_start, written by
+       session_digest --hook before anything else runs — SIMP-D2-108);
+    2. protocol_gate's stamp (first user prompt) — older sessions;
+    3. this gate's first invocation minus FALLBACK_GRACE_SECONDS.
+    Why 1 exists: a '! cmd' prompt never fires UserPromptSubmit, so a session
+    that touches a ticket via '! simplex ticket update' and then edits had no
+    protocol_gate stamp, and the 120 s fallback missed a touch made 135 s
+    before the first edit (round 16, 2026-09-07). Persisted in this gate's
+    own state so it stays stable for the session."""
     if state.get("session_start"):
         return state["session_start"]
-    pg = hook_state.get_state("protocol_gate", session_id)
-    start = pg.get("session_start") if isinstance(pg, dict) else None
+    start = hook_state.get_session_start(session_id)  # SIMP-D2-108: the SessionStart stamp
+    if not start:
+        pg = hook_state.get_state("protocol_gate", session_id)
+        start = pg.get("session_start") if isinstance(pg, dict) else None
     if not start:
         start = (datetime.now(timezone.utc) - timedelta(seconds=FALLBACK_GRACE_SECONDS)
                  ).strftime("%Y-%m-%d %H:%M:%S")

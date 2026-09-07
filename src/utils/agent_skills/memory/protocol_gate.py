@@ -446,10 +446,12 @@ def main() -> int:
     if isinstance(loaded, dict):
         state.update(loaded)
     state["prompts"] = int(state.get("prompts", 0)) + 1
-    # First prompt stamps the session start; the reframe check scopes
-    # "created this session" with it (SIMP-D2-063).
+    # The SessionStart stamp is the session start (SIMP-D2-108); the first
+    # prompt stamps it only for sessions that predate that hook. The reframe
+    # and ref-drift checks scope "this session" with it (SIMP-D2-063).
     state.setdefault("session_start",
-                     datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+                     hook_state.get_session_start(session_id)
+                     or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
 
     # last_mem = None means memory.db itself is unreadable: the checks that
     # depend on it are skipped (their preconditions are unmeasurable) and the

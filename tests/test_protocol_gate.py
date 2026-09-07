@@ -195,6 +195,15 @@ def test_branch_drift_fires_every_prompt_while_drifted(gate_env, on_branch):
     assert out is None
 
 
+def test_session_start_prefers_the_sessionstart_stamp(gate_env):
+    """SIMP-D2-108: protocol_gate adopts the SessionStart stamp instead of
+    minting its own on the first prompt."""
+    from memory import hook_state
+    hook_state.stamp_session_start("ps1", "2026-01-01 00:00:00")
+    gate_env.run("ps1")
+    assert hook_state.get_state("protocol_gate", "ps1")["session_start"] == "2026-01-01 00:00:00"
+
+
 def test_ref_drift_demands_reread_once(gate_env, fake_projects):
     import time
     rc, out = gate_env.run("rd1")

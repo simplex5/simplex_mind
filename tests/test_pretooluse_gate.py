@@ -135,6 +135,21 @@ def test_stale_backlog_ticket_does_not_satisfy(ticket_gate_env):
     assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
 
 
+def test_session_start_prefers_the_sessionstart_stamp(ticket_gate_env):
+    """SIMP-D2-108 (round 16, 2026-09-07): '!' prompts never run protocol_gate,
+    so a session whose first real activity was an edit fell back to
+    first-call minus 120 s and missed a parked ticket touched 135 s earlier.
+    The SessionStart stamp wins over protocol_gate's later stamp and over the
+    fallback, so a touch made between the two counts."""
+    hook_state.stamp_session_start("ss1", _ago(minutes=10))
+    hook_state.set_state("protocol_gate", "ss1", {"session_start": _ago(minutes=1)})
+    _insert(ticket_gate_env.tickets_db, "pending_user_verification", _ago(days=3), updated_at=_ago(minutes=5))
+    rc, out = ticket_gate_env.run("ss1")
+    assert rc == 0 and out is None
+    assert hook_state.get_state("ticket_gate", "ss1")["session_start"] == hook_state.get_session_start("ss1")
+    assert ("skipped", "session-ticket-exists") in _events(ticket_gate_env.tmp)
+
+
 def test_session_start_comes_from_protocol_gate_when_present(ticket_gate_env):
     """protocol_gate stamps session_start on the first prompt; the ticket
     gate must scope to THAT start, so a ticket created after the first prompt
