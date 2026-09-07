@@ -169,15 +169,70 @@ def test_bad_ids_leave_state_and_db_untouched(world, capsys):
     assert world.db.entry_chain(a)["entry"]["is_active"] == 1
 
 
-def test_approve_all_and_already_inactive_is_skipped_not_fatal(world, capsys):
+def test_approve_all_reports_hand_retired_id_as_gone_not_fatal(world, capsys):
+    """SIMP-D2-106: an id retired by hand between the weekly run and the
+    review is dropped from the queue and reported GONE — the batch continues,
+    and only the live id lands in applied."""
     a, b = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round",
                   "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round")
     world.db.retire_entry(a, "by hand between sweep and review")
     assert sweep.main(["--approve", "all"]) == 0
     out = capsys.readouterr().out
+    assert f"GONE #{a}" in out and f"APPROVE #{b}" in out and "SKIP" not in out
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert state["pending"] == [] and [c["id"] for c in state["applied"]] == [b]
+
+
+def test_race_between_refresh_and_retire_is_skipped_not_fatal(world, capsys, monkeypatch):
+    """The SKIP path stays for the window after refresh: retire_entry refuses
+    an inactive row and the batch continues."""
+    a, b = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round",
+                  "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round")
+    real = sweep.memory_db.retire_entry
+
+    def racy(entry_id, reason):
+        if entry_id == a:
+            real(a, "someone else, mid-batch")
+        return real(entry_id, reason)
+    monkeypatch.setattr(sweep.memory_db, "retire_entry", racy)
+    assert sweep.main(["--approve", "all"]) == 0
+    out = capsys.readouterr().out
     assert f"SKIP #{a}" in out and f"APPROVE #{b}" in out
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert state["pending"] == [] and len(state["applied"]) == 2
+
+
+def test_review_drops_superseded_id_and_saves_state(world, capsys):
+    """SIMP-D2-106: the live defect — memory_write --supersedes closed #272
+    but --review kept listing it because refresh_pending ran only in run().
+    review() now drops it AND persists, so the digest / protocol gate (which
+    read the state file directly) stop counting the ghost."""
+    a, b = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round",
+                  "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round")
+    res = world.db.supersede_entry(a, content="Widget batch merged 2026-09-01 (ZZ-T9-001)",
+                                   entry_type="event", scope="global")
+    assert res.get("success"), res
+    capsys.readouterr()                                      # discard the queueing run's output
+    assert sweep.main(["--review"]) == 0
+    out = capsys.readouterr().out
+    assert "DROPPED 1 pending candidate(s) already inactive" in out
+    assert f"#{b}" in out and f"#{a}" not in out
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert [c["id"] for c in state["pending"]] == [b]
+    assert sweep.main(["--review"]) == 0
+    assert "DROPPED" not in capsys.readouterr().out          # only printed when something moved
+
+
+def test_reject_of_gone_id_is_not_an_error(world, capsys):
+    (a,) = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round")
+    world.db.retire_entry(a, "by hand")
+    assert sweep.main(["--reject", str(a)]) == 0
+    out = capsys.readouterr().out
+    assert f"GONE #{a}" in out and "ERROR" not in out
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert state["pending"] == [] and state["rejected"] == []
+    assert sweep.main(["--approve", "9999"]) == 1            # never-queued ids are still errors
+    assert "not in pending queue: #9999" in capsys.readouterr().out
 
 
 def test_review_groups_by_rule(world, capsys):

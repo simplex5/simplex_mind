@@ -43,6 +43,11 @@ Usage:
     memory_sweep.py --review             # list pending candidates grouped by rule
     memory_sweep.py --approve 180 210    # retire_entry() each; reason carries the rule
     memory_sweep.py --reject 33 41       # never re-propose that (id, rule)
+
+Every entry point (cron run, --review, --approve/--reject) first drops pending
+ids that went inactive by hand — superseded or retired since the weekly run —
+so the queue, the digest and the protocol gate never nag about a ghost
+(SIMP-D2-106). Naming a dropped id in --approve/--reject prints GONE, not an error.
     memory_sweep.py --approve all | --reject all
     simplex memory sweep [...]           # same flags
 
@@ -336,6 +341,14 @@ def run(dry_run: bool = False) -> int:
 
 def review() -> int:
     state = load_state()
+    n_dropped = refresh_pending(state)
+    if n_dropped:
+        # SIMP-D2-106: a candidate superseded or retired by hand between the
+        # weekly run and this review is gone, not "still pending" — persist the
+        # drop so the digest and protocol gate (which read the state file
+        # directly) stop counting it.
+        print(f"DROPPED {n_dropped} pending candidate(s) already inactive")
+        save_state(state)
     pending = state.get("pending", [])
     if not pending:
         print("No pending retire candidates.")
@@ -375,21 +388,34 @@ def resolve_many(approve_specs: list, reject_specs: list) -> int:
     anything mutates — an error prints all problems and leaves the state and
     memory.db untouched (the SIMP-D2-067 lesson). Approvals call
     memory_db.retire_entry; a refusal (already inactive) is reported per id
-    and the batch continues."""
+    and the batch continues.
+
+    SIMP-D2-106: ids that went inactive by hand since the weekly run
+    (superseded, retired) are dropped from the queue first and reported as
+    GONE — naming one is not an error, it is the queue catching up."""
     state = load_state()
+    was_pending = {c["id"] for c in state.get("pending", [])}
+    refresh_pending(state)
     pending = {c["id"]: c for c in state.get("pending", [])}
+    gone = was_pending - set(pending)
     approve, errors = _parse_ids(approve_specs, set(pending))
     reject, more = _parse_ids(reject_specs, set(pending))
     errors += more
     for i in sorted(approve & reject):
         errors.append(f"ERROR: named in both --approve and --reject: #{i}")
-    for i in sorted((approve | reject) - set(pending)):
+    for i in sorted((approve | reject) - set(pending) - gone):
         errors.append(f"ERROR: not in pending queue: #{i}")
     if errors:
         for line in errors:
             print(line)
         print("Nothing applied — fix the id list and rerun.")
         return 1
+    for i in sorted(gone):
+        line = f"GONE #{i} already inactive (superseded or retired by hand) — dropped from the queue"
+        journal(line)
+        print(line)
+    approve -= gone
+    reject -= gone
 
     today = _today()
     for cid in [c["id"] for c in state["pending"] if c["id"] in approve]:
