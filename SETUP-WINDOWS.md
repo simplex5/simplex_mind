@@ -93,9 +93,10 @@ Run SETUP.md's New Project Flow with these changes:
 
 ## Verify the installation
 
-For overall health, `simplex doctor` is the one-shot check — 15 read-only
-subsystem checks (databases, hooks, venv drift, git identity, branch mapping, master
-free of the develop-only `testing/` tree) with a one-line fix per failure, exit 1 when
+For overall health, `simplex doctor` is the one-shot check — 16 read-only
+subsystem checks (databases, hooks, venv drift, git identity, branch mapping, the weekly
+autotune and memory-sweep state, master free of the develop-only `testing/` tree) with a
+one-line fix per failure, exit 1 when
 degraded. `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
 (`venv\Scripts\Activate.ps1` in PowerShell) once per terminal, or run
 `venv\Scripts\simplex.exe` by path — a bare `simplex` outside the venv is `command not found`. The transcript-ingest check below is the one

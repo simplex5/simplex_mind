@@ -100,7 +100,7 @@ def main():
 
 ## Git Integration
 
-- Tool: src/utils/agent_skills/git_commit.py — subcommands: init, status, commit, diff
+- Tool: src/utils/agent_skills/git_commit.py — subcommands: init, status, commit, diff, merge-master
 
 ## Current Configuration
 

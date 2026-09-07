@@ -248,6 +248,16 @@ intent, and names the exact command for every step. Every claim needs a source.
     it in the delivery turn; that emptied the queue A1/A2 depended on, so A1 ran on the fail
     branch and A2 died with `IndexError` (SIMP-D2-110). Put read-only proofs before the
     consuming action, or capture what the step needs before anything can consume it.
+13. **Evidence checks are anchored to the run and fail loudly.** A query that proves an action
+    happened must key on a value the round itself minted (an id, the session id, a timestamp
+    captured in an earlier step) and must FAIL when the action did not happen — `count >= 1`,
+    never just "no bad row". Round 15 (SIMP-D2-107): B7 grepped JSON that echoes the query
+    string, so `grep -c` could never be 0; C2 read "the latest ticket_gate event", which was
+    the authoring session's own Write, so the step passed while the user's Write never ran.
+    Never chain `cmd; echo exit=$?` — the `;` makes echo's exit code the one reported; use
+    `cmd || echo "FAIL exit=$?"` or check the output. When grepping tool output, grep the
+    content field, not the whole JSON. A step that runs inside the agent session says so at
+    the step itself, not only in the section header — the user ran section C in Git Bash.
 
 ---
 
@@ -311,9 +321,21 @@ python3 src/utils/agent_skills/memory/memory_write.py \
     --content "..." --type decision --ticket PROJ-L1-042
 ```
 
+**Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
+entry is written with `--supersedes <ID>` — the old row is closed in the same transaction
+(`is_active = 0`, `superseded_by` link; same scope or widening to global only). A fact that
+simply stopped being true is closed with `simplex memory retire <ID> --reason "..."`;
+`simplex memory restore <ID> --reason "..."` reverses either. Nothing is ever deleted;
+`memory_read.py --id <ID>` shows the chain. Every plain write is scored against the existing
+active entries first: ≥ 0.85 coverage on an entry the new one can see is REFUSED and the
+message names the only exits (`--supersedes <ID>`, `--supersedes <ID> --scope global`,
+`--allow-duplicate`); 0.6–0.85 warns and proceeds. `--authored <DATE>` dates a fact by when it
+was decided rather than when it was filed.
+
 **Search memory:**
 ```bash
 python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
 ```
 
 **Sync MEMORY.md from database:**
@@ -523,8 +545,10 @@ twin. `ticket_update.py` applies field updates (status/priority/title/descriptio
 **Hard rule: Create a ticket before starting any work that edits files.**
 No exceptions. `question:` prefix is the only exemption.
 Machine-enforced by `tickets/pretooluse_gate.py` (PreToolUse hook): when an
-Edit/Write/NotebookEdit call starts and no open/in_progress ticket in the routed DB has been
-created or touched since the session started (SIMP-D2-071 — backlog tickets do not count), it
+Edit/Write/NotebookEdit call starts and no open/in_progress/pending_user_verification ticket in
+the routed DB has been created or touched since the session started (SIMP-D2-071 — backlog
+tickets do not count; SIMP-D2-099 — review-round work under a parked ticket counts; the session
+start is the SessionStart stamp, SIMP-D2-108), it
 injects a warn-once `<ticket-gate>` demand with a `[ticket-gate: no ticket created or touched
 this session]` marker
 (`[ticket-gate degraded: ...]` = the gate itself broke — run doctor.py). Outcomes are
@@ -765,7 +789,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
 └── src/utils/agent_skills/
-    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py)
+    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py, memory_retire/restore/sweep.py)
     ├── tickets/                       ← ticket tools (incl. pretooluse_gate.py ticket-gate hook; closure guard lives in ticket_db.py)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, autotune

@@ -22,11 +22,13 @@ pip install -r requirements.txt
 # Includes fastembed — semantic memory search runs fully locally, no API key.
 pip install -e .
 # Installs the `simplex` CLI into the venv — a unified front for every tool below:
-# simplex doctor / status / digest / init / backup
+# simplex doctor / status / digest / init / backup / distill
 # simplex ticket create|list|read|update
-# simplex memory write|search|read|sync
+# simplex memory write|search|read|sync|explain|retire|restore|sweep
 # simplex history ingest|search|stats|purge
+# simplex checklist new|complete|audit
 # simplex project use <name> (= git checkout of the project's branch) / project list
+# Output is forced to UTF-8, so piping it in Git Bash is safe (SIMP-D2-104).
 # The script paths in this document remain canonical and always work without the
 # install — hooks and cron call them directly.
 # Optional — OpenAI embeddings fallback instead of the local model:
@@ -174,13 +176,27 @@ python src/utils/agent_skills/memory/memory_read.py --format markdown
 ```bash
 python src/utils/agent_skills/memory/memory_write.py \
     --content "..." \
-    --type <fact|preference|event|insight|task|relationship|decision|note> \
+    --type <fact|preference|event|insight|task|relationship|decision> \
     --importance <1-10>
 ```
+(`--type note` is accepted but is daily-log-only — never persisted to memory.db.)
+
+**Supersede, retire, restore (SIMP-D2-093/103):** `--supersedes <ID>` replaces an earlier entry
+and closes it in the same transaction (`is_active = 0`, `superseded_by` link; same scope or
+widening to global only); `simplex memory retire <ID> --reason "..."` closes an entry that
+stopped being true; `simplex memory restore <ID> --reason "..."` reverses either. Nothing is
+deleted — `memory_read.py --id <ID>` shows the chain. `--authored <DATE>` dates a fact by when
+it was decided. **Near-duplicate guard (SIMP-D2-094):** a plain write whose content is ≥ 0.85
+covered by an existing visible entry is refused and the message names the exits
+(`--supersedes <ID>`, `--supersedes <ID> --scope global`, `--allow-duplicate`); 0.6–0.85 warns.
+**Weekly retire sweep (SIMP-D2-102):** `memory_sweep.py` queues retire candidates from
+deterministic rules; the session renders them as the MANDATORY proposal table (CLAUDE.md /
+AGENTS.md Memory Protocol) and only `--approve` retires.
 
 **Search memory:**
 ```bash
 python src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
 ```
 
 > Claude Code additionally recalls memory automatically: the `memory/memory_recall.py`
@@ -230,16 +246,19 @@ Append this block after **every** response that makes changes:
 
 ```
 ---
-**Git:** committed `<message>` / no commit — <reason>
+**Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
+**Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory / updated ticket db / no db write — <reason>
+**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items, anything actionable — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
 ```
 
 Valid "no commit" reasons: read-only task, no source changes, benchmark run.
 Valid "no ticket" reasons: pure conversation, already tracked, trivial one-liner.
-Valid "no db write" reasons: read-only task, pure conversation.
+Valid "no db write" reasons: read-only task, pure conversation. A turn that contained a user
+decision, correction, or preference, or a new/changed system, MUST cite the memory id written.
 `Commands` is always included and never omitted — it serves as a persistent cheatsheet for input prefix shortcuts.
 
 ---
@@ -273,7 +292,8 @@ surface new trigger phrasings and candidate groups from real usage.
 
 **Autotune (weekly cron):** `src/utils/agent_skills/subconscious/subconscious_autotune.py` mines and queues gated
 keyword candidates — nothing is applied without user approval. When the session digest shows
-`PENDING KEYWORD CANDIDATES`, run `--review` and propose them to the user, then resolve with
+`PENDING KEYWORD CANDIDATES`, run `--review`, render the MANDATORY proposal table (CLAUDE.md /
+AGENTS.md Memory Protocol, autotune columns), then resolve with
 `--approve`/`--reject piece:"phrase"`.
 
 ## 5. Input Prefixes
@@ -296,11 +316,13 @@ When a prefix is present: ticket is created at the start, prefix stripped before
 
 ## 6. Schema Reference
 
-**Ticket fields:** `id` (`PREFIX-<MACHINE>-NNN`), `ticket_type` (CLI flag: `--type`), `status`, `priority`, `title`, `description`, `project`, `how_discovered`, `notes`, `created_at`, `updated_at`, `resolved_at`
+**Ticket fields:** `id` (`PREFIX-<MACHINE>-NNN`), `ticket_type` (CLI flag: `--type`), `status`, `priority`, `title`, `description`, `project`, `how_discovered`, `notes`, `origin` (set-only; required for bugs), `split_from`, `user_facing` (set-only), `checklist`, `created_at`, `updated_at`, `resolved_at`
 
 **Ticket types:** `bug` · `feature` · `task` · `improvement` · `documentation`
 
-**Ticket statuses:** `open` · `in_progress` · `blocked` · `done` · `wont_fix`
+**Ticket statuses:** `open` · `in_progress` · `blocked` · `pending_user_verification` (non-terminal — awaiting the user's confirmation or checklist marks) · `done` · `wont_fix`
+
+**Ticket origins:** `user_report` · `agent_found` · `checklist_review` · `automated`
 
 **Ticket priorities:** `low` · `medium` · `high` · `critical`
 
@@ -376,8 +398,12 @@ python3 src/utils/agent_skills/memory/session_digest.py
 
 Outputs: open ticket count (the uncapped total — SIMP-D2-058) + critical/high items, in-progress
 and AWAITING YOUR CONFIRMATION lists, the 5 newest decisions from the last 14 days (up to 800
-chars each — SIMP-D2-071), active systems summary, last 5 git commits. Broken subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` —
-never as a healthy-looking zero. The digest also self-heals onboarding state: it prints
+chars each — SIMP-D2-071; dated by `authored_at`), active systems summary, last 5 git commits,
+the `Pending checklists:` line, and — when non-empty — the distiller queue (`## Memory
+Candidates`), the autotune queue (`PENDING KEYWORD CANDIDATES`) and the retire sweep
+(`## Memory Sweep`: last run, `PENDING RETIRE CANDIDATES: N`, cron failure). On a project
+branch the project's ref file is injected verbatim under a `[ref-file: …]` marker. Broken
+subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` — never as a healthy-looking zero. The digest also self-heals onboarding state: it prints
 `CONFIG LOST: …` (config.json missing but databases exist → run `init.py --mark-onboarded`)
 or `ONBOARDING INCOMPLETE: …` (fresh clone → follow SETUP.md) under `## Environment`.
 

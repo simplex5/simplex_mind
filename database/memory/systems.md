@@ -37,7 +37,8 @@ gitignored overlay `database/memory/subconscious_keywords.json`, merged at index
 tuned by mining one's own conversation history. Indexer embeds pieces + merged keywords
 into `database/memory/subconscious_index.json` (derived, gitignored — rebuild once per
 machine and after piece/keyword edits); `subconscious_recall.py` runs as a UserPromptSubmit
-hook, injects ≤2 matching pieces once per session, fails open. Weekly autotune cron
+hook, injects ≤2 matching pieces, each re-armed 30 eligible prompts after it fired
+(SIMP-D2-074), fails open. Weekly autotune cron
 (`subconscious_autotune.py`, Sun 4am, SIMP-D1-047): mines gated keyword candidates into a
 pending queue surfaced by session_digest; applied only after in-session user approval.
 
@@ -54,6 +55,12 @@ resolves with `--approve`/`--reject <id|all>`; rejections are remembered per (id
 Retiring is soft (row kept, `is_active = 0`) and `simplex memory restore <ID>` reverses it. No
 write-time auto-expiry for events — every retirement goes through the queue. First dry run on
 D2 (2026-09-06): 291 active entries scanned, 22 closed-ticket + 8 stale-event candidates.
+Refined the same day in review rounds 13–18: every entry point drops pending ids already
+superseded or retired by hand (SIMP-D2-106); `--review` prints one flat table and
+`--review --json` carries the full content plus a deterministic `default_rec`/`default_why`,
+from which the session renders the MANDATORY proposal table locked in CLAUDE.md/AGENTS.md —
+`id | type | date | rule | summary | rec | why`, keep rows first, one `Run:` line — the user's
+2026-09-06 decision after rejecting the first-60-characters snippet (SIMP-D2-109).
 
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
 SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): six generic
@@ -91,10 +98,14 @@ state moved from leaked temp-dir JSON into `database/hooks.db` via `memory/hook_
 duration, the measurement substrate for warn→deny decisions and hook-latency questions; doctor
 gained a hook-events section. New `tickets/pretooluse_gate.py` PreToolUse hook enforces the
 last prose-only hard rule: warn-once `[ticket-gate]` demand when an Edit/Write/NotebookEdit
-call starts with no open/in_progress ticket in the routed DB created or touched since the
-session started — re-scoped 2026-09-05, SIMP-D2-071, after hooks.db showed the any-open-ticket
-version fired 0 times in 2,177 invocations (unmanaged paths skipped; v1
-never denies and never emits a permissionDecision). Memory recall became project-scoped the
+call starts with no open/in_progress/pending_user_verification ticket in the routed DB created
+or touched since the session started — re-scoped 2026-09-05, SIMP-D2-071, after hooks.db showed
+the any-open-ticket version fired 0 times in 2,177 invocations; parked tickets count since
+2026-09-06 (SIMP-D2-099, review-round work happens under them); the session start is the
+authoritative stamp the SessionStart digest writes to hooks.db (SIMP-D2-108 — a `! cmd`
+prompt never fires UserPromptSubmit, so the gate's own lazy stamp missed a ticket touched 135 s
+before the first edit in round 16). Unmanaged paths skipped; v1
+never denies and never emits a permissionDecision. Memory recall became project-scoped the
 same day (SIMP-D2-037): `scope` + `provenance` columns, shared `scope_predicate()` (active +
 unexpired + project-or-global) on every read path, `--all-projects` to widen.
 Extended 2026-08-04 (SIMP-D2-053): `push_guard.py`, the layer's FIRST DENYING hook —
@@ -170,8 +181,8 @@ built at every ingest (`--rebuild-headers` backfills). `conversation_read` no lo
 transcripts by default: header + outline of user prompts, `--query` context windows,
 `--around` one window, `--full` with head+tail truncation, search grouped by session,
 `list-sessions --query` keyword ranking. Full transcripts stay stored. `simplex distill`
-(MANUAL, zero unattended spend) runs headless `claude -p --bare` over quiet undistilled
-sessions: writes the prose `sessions.summary` (shown at the top of get-session) and queues
+(MANUAL, zero unattended spend) runs headless `claude -p` — not `--bare`, which drops the login
+state (SIMP-D2-082) — in an empty temp cwd over quiet undistilled sessions: writes the prose `sessions.summary` (shown at the top of get-session) and queues
 memory CANDIDATES to `database/memory/distiller_state.json` with near-duplicate hints;
 `--review/--approve/--reject` validated together; approved entries carry
 `provenance=distiller` and the session's project scope; digest and protocol_gate surface
@@ -193,9 +204,14 @@ venv prerequisites, step template, appendix; records the path), `simplex checkli
 (summary entry + move), audit/digest fall back to the brain's own tree on develop/master,
 digest names the checklist next to AWAITING tickets. `testing/` is develop-only: a
 .gitignore cannot differ per branch, so `git_commit.py merge-master` strips it from every
-master merge, push_guard denies pushing a master that carries it, doctor warns (15th check).
-Rounds 1–4 of the backlog sweep were migrated into the tree as completed history. CLAUDE.md
-and AGENTS.md carry the two MANDATORY sections (user-facing rule, authoring protocol).
+master merge, push_guard denies pushing a master that carries it, doctor warns (the
+`master develop-only` check). Rounds 1–4 of the backlog sweep were migrated into the tree as
+completed history. CLAUDE.md and AGENTS.md carry the two MANDATORY sections (user-facing rule,
+authoring protocol). Rounds 05–18 on 2026-09-06 grew the authoring protocol to 13 items from
+the defects they surfaced: copy-paste-runnable commands (SIMP-D2-096), a Pass line false before
+and true after the action and no `-q` on pytest (SIMP-D2-105), preconditions that survive until
+the user reaches the step (SIMP-D2-110), evidence anchored to the run with loud failure and
+unmasked exit codes (SIMP-D2-107).
 
 **Memory hygiene — supersede, retire, authored_at, duplicate guard, preference detector**
 (SIMP-D2-093/094/095, 2026-09-06, the MemPalace evaluation's adopted subset — the MemPalace
@@ -241,7 +257,9 @@ script paths stay canonical for hooks/cron/other agents). Subcommands: init, doc
 digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, `history purge` (transcript retention/deletion, preserves
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
-branch). `doctor.py` runs 16 health checks with per-check remediation, exit 1 when degraded;
+branch), `memory retire|restore|sweep|explain`. Since 2026-09-06 (SIMP-D2-104) the CLI forces
+UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
+reporting `Binary file matches`). `doctor.py` runs 16 health checks with per-check remediation, exit 1 when degraded;
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established

@@ -167,7 +167,8 @@ python3 src/utils/agent_skills/git_commit.py commit -m "onboarding: initialize p
 python3 src/utils/agent_skills/doctor.py
 ```
 Expect `RESULT: HEALTHY` (exit 0). Any `[FAIL]` line comes with its one-line fix; a fresh
-setup may show `[WARN] autotune: never run` — that clears after the first weekly cron run.
+setup may show `[WARN] autotune: never run` and `[WARN] memory sweep: never run` — both clear
+after the first weekly cron run.
 
 ---
 
@@ -191,7 +192,7 @@ pip install -e .   # installs the `simplex` CLI into the venv
 
 See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key tools in `src/utils/agent_skills/`:
 
-- **Memory**: `memory/memory_write.py`, `memory/memory_read.py`, `memory/hybrid_search.py`, `memory/memory_sync.py`, `memory/session_digest.py`
+- **Memory**: `memory/memory_write.py` (`--supersedes`, `--authored`; near-duplicate guard), `memory/memory_read.py` (`--id` shows the supersede chain), `memory/hybrid_search.py`, `memory/memory_sync.py`, `memory/session_digest.py`, `memory/memory_retire.py` + `memory/memory_restore.py` (soft retire / reverse — nothing is deleted)
 - **Tickets**: `tickets/ticket_create.py`, `tickets/ticket_list.py`, `tickets/ticket_read.py`, `tickets/ticket_update.py`
 - **Conversation**: `conversation/conversation_ingest.py`, `conversation/conversation_read.py`, `conversation/conversation_purge.py` (retention — see PRIVACY.md)
 - **Git**: `git_commit.py` — `init`, `status`, `commit`, `diff`, `merge-master` (develop → master with the develop-only `testing/` tree stripped)
@@ -217,13 +218,15 @@ After **every** response that makes changes, append:
 **Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory / updated ticket db / no db write — <reason>
+**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
 
 Rules:
 - Always include **Branch**, **Commit**, and **Ticket** lines, even when the answer is "nothing done".
-- Always include **DB** line.
+- Always include **DB** line. If the turn contained a user decision, correction, or preference,
+  or a new/changed system, the DB line MUST cite the memory id written this turn.
 - **Notes** is optional — only include if something actionable or surprising.
 - Always include **Commands:** as a persistent cheatsheet.
 - Keep each line to one sentence.
@@ -237,7 +240,7 @@ Rules:
 ## Guardrails — Learned Behaviors
 
 - Always check `src/utils/agent_skills/manifest.md` before writing a new script.
-- Create a ticket before any file edits — no exceptions. Machine-enforced by the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`): a warn-once demand is injected when a file edit starts with no open/in_progress ticket created or touched this session. Branching is conditional (see Branching Workflow).
+- Create a ticket before any file edits — no exceptions. Machine-enforced by the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`): a warn-once demand is injected when a file edit starts with no open/in_progress/pending_user_verification ticket created or touched this session. Branching is conditional (see Branching Workflow).
 - When branching, always branch from the current working branch.
 - Verification steps in plans must not require running scripts — confirm by inspecting file contents and diffs only.
 - Before updating any documentation file that is not the immediate subject of the current task, ask the user.

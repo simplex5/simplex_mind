@@ -3,9 +3,9 @@
 Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
 `hooks.db` (§4 — hook-layer session state + event log).
-Non-DB state also lives under `database/`: `config.json` (§7, local onboarding state),
-the subconscious index + autotune state (§5), and `backups/` snapshots (§6) — all local,
-none committed.
+Non-DB state also lives under `database/`: the subconscious index + autotune state (§5),
+`backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
+onboarding state) and the memory retire-sweep queue (§9) — all local, none committed.
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
 (migrations 1–4), `ticket_db.py` (1–3), `conversation_db.py` (1–4) — declare an ordered
@@ -62,14 +62,19 @@ Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way
 
 - `memory_write.py` — manual writes via CLI (`--supersedes`, `--authored` — SIMP-D2-093); near-duplicate guard before every plain write (SIMP-D2-094: coverage ≥ 0.85 on a visible entry refuses and names `--supersedes`/`--allow-duplicate`, ≥ 0.6 warns; outcomes in hooks.db `memory_write`/`dup`)
 - `memory_retire.py` — `simplex memory retire <ID> --reason` closes an entry without a successor (SIMP-D2-093)
+- `memory_restore.py` — `simplex memory restore <ID> --reason` reverses a retirement (`is_active = 1`, `expires_at` cleared; refused on active or superseded rows — SIMP-D2-103)
+- `memory_sweep.py` — weekly cron; `--approve` calls `retire_entry()` for user-approved candidates (SIMP-D2-102), otherwise read-only
+- `memory_recall.py` (hook) — the only hook write: bumps `last_accessed`/`access_count` and appends `memory_access_log`
+- `distiller.py` — `--approve` inserts candidates with `provenance='distiller'` and `authored_at` = the session's first message
 - `memory_post_run.py` — auto-called by orchestrator after each run:
   1. Writes an `insight` entry summarising the run
   2. Upserts a rolling-average `fact` entry for model performance
 
 ### Readers
 
-- `memory_read.py` — session-start loader (MEMORY.md + daily logs + optional DB entries)
+- `memory_read.py` — session-start loader (MEMORY.md + daily logs + optional DB entries); `--id` prints one entry with its supersede chain
 - `hybrid_search.py` — semantic + keyword search across entries
+- `memory_recall.py` (hook), `session_digest.py` (Recent Decisions by `authored_at`), `protocol_gate.py` (cadence via `MAX(created_at)`), `memory_sweep.py` (candidate scan), `memory_sync.py` (AUTO-SYNC block)
 
 ---
 
@@ -79,7 +84,8 @@ Managed by `src/utils/agent_skills/tickets/ticket_db.py`, routed via `project_re
 Migration 2 (SIMP-D2-063) rebuilds the table to add `origin`/`split_from` and the
 `pending_user_verification` status; the rebuild runs inside one `BEGIN IMMEDIATE`
 transaction with a row-presence assertion (SIMP-D2-070), so an interrupted copy rolls back
-to the intact v1 table instead of stranding rows in `tickets_old`.
+to the intact v1 table instead of stranding rows in `tickets_old`. Migration 3 (SIMP-D2-080)
+adds `user_facing` and `checklist` (plain `ALTER TABLE ... ADD COLUMN`).
 
 **One database per project:** each project registered in `projects.yaml` has its own DB at
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
@@ -138,7 +144,9 @@ are historical records and are not rewritten.
 - `ticket_read.py` — read single ticket by ID
 - `memory_post_run.py` — reads open tickets for dedup before creating new ones
 - `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`)
-- `tickets/pretooluse_gate.py` — read-only: any open/in_progress ticket created or touched since session start (SIMP-D2-071)
+- `tickets/pretooluse_gate.py` — read-only: any open/in_progress/pending_user_verification ticket created or touched since session start (SIMP-D2-071/099); session start = the SessionStart stamp in hooks.db (SIMP-D2-108)
+- `memory/memory_sweep.py` — read-only `get_ticket()` per cited ticket id for the `closed-ticket` rule (SIMP-D2-102)
+- `checklist_audit.py` / `checklist_complete.py` — read ticket status/titles for the checklist staleness report and the review summary
 
 ---
 
@@ -200,13 +208,13 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 
 | Table | Purpose |
 |-------|---------|
-| `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`) |
+| `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`). The row `hook = 'session'` carries the authoritative `session_start`, stamped by the SessionStart digest (`stamp_session_start`, SIMP-D2-108) and preferred by the ticket-gate and protocol_gate over their lazy stamps |
 | `hook_events` | Append-only observability log of every hook check outcome. Columns: `id`, `session_id`, `hook`, `check_name`, `outcome`, `reason`, `duration_ms`, `created_at`; two indexes; auto-pruned past `RETENTION_DAYS = 90` |
 | `evidence` | Verification evidence (SIMP-D2-042): `id`, `session_id`, `kind` (`edit` / `test` / `lint` / `build`), `tool`, `passed` (1/0/NULL), `scope` (file suffix — `docs:` prefix for docs-only — or the command), `created_at`; same retention |
 
 ### Writers / Readers
 
-- Writers: `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `evidence_capture.py` (evidence rows), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes)
+- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `evidence_capture.py` (evidence rows), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`)
 - Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), same hooks for their own state
 
 ---
@@ -281,3 +289,15 @@ present+true = onboarded; missing with no local state = fresh clone (run onboard
 missing but databases exist = lost config (run `init.py --mark-onboarded`, never
 re-onboard). Also holds user-supplied project metadata (name, description, tech stack,
 ticket prefix) — see PRIVACY.md.
+
+## 9. `database/memory/memory_sweep_state.json` — pending retire candidates
+
+Written by `memory/memory_sweep.py` (SIMP-D2-102), gitignored. `{last_run, last_run_error,
+pending: [{id, rule, reason, queued_at, …}], applied: [...], rejected: [{id, rule, …}]}`. The
+weekly cron fills `pending` from deterministic rules (`closed-ticket`, `duplicate-of`,
+`stale-event`; cap 20; a rejected `(id, rule)` pair is never re-proposed). Nothing is retired
+until `--approve <id|all>` calls `memory_db.retire_entry()`; every entry point first drops
+pending ids that were superseded or retired by hand (SIMP-D2-106). Surfaced by
+`session_digest.py` (`## Memory Sweep`), `protocol_gate.py` (once per session) and `doctor.py`
+(`memory sweep` check: WARN never run, FAIL when `last_run_error` is set). Journal:
+`logs/memory_sweep.log`.

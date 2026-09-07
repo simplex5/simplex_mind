@@ -7,11 +7,11 @@
 
 ## Learned Behaviors
 
-- Always check src/utils/manifest.md before creating new scripts
+- Always check src/utils/agent_skills/manifest.md before creating new scripts
 
 ## Git Integration
 
-- Tool: src/utils/agent_skills/git_commit.py — subcommands: init, status, commit, diff
+- Tool: src/utils/agent_skills/git_commit.py — subcommands: init, status, commit, diff, merge-master
 
 ## Current Configuration
 

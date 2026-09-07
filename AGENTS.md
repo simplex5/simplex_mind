@@ -48,7 +48,7 @@ At the start of every new session:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
    ```
-   This outputs: open tickets (count + critical/high), recent decisions, active systems, recent git commits.
+   This outputs: open tickets (count + critical/high, AWAITING YOUR CONFIRMATION with checklist paths), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / autotune / memory-sweep queues when non-empty.
 
 2. **Load project config:**
    Read `projects.yaml` in this repo root. Find the project whose `branch:` matches the current simplex_mind git branch (`git branch --show-current`).
@@ -152,9 +152,21 @@ python3 src/utils/agent_skills/memory/memory_write.py \
     --content "..." --type decision --ticket PROJ-L1-042
 ```
 
+**Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
+entry is written with `--supersedes <ID>` — the old row is closed in the same transaction
+(`is_active = 0`, `superseded_by` link; same scope or widening to global only). A fact that
+simply stopped being true is closed with `simplex memory retire <ID> --reason "..."`
+(`memory/memory_retire.py`); `simplex memory restore <ID> --reason "..."` reverses either.
+Nothing is ever deleted; `memory_read.py --id <ID>` shows the chain. Every plain write is
+scored against the existing active entries first: ≥ 0.85 coverage on an entry the new one can
+see is REFUSED and the message names the only exits (`--supersedes <ID>`,
+`--supersedes <ID> --scope global`, `--allow-duplicate`); 0.6–0.85 warns and proceeds.
+`--authored <DATE>` dates a fact by when it was decided rather than when it was filed.
+
 **Search memory:**
 ```bash
 python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
 ```
 
 > **Memory recall is automatic only in Claude Code.** `memory/memory_recall.py` is a
@@ -177,10 +189,38 @@ memory CANDIDATES to a pending queue — nothing reaches memory.db until the use
 compiles a proposal of entries to retire from deterministic rules only — pending-wording
 entries whose cited tickets are all closed, older near-duplicates, events older than 45 days
 at importance ≤ 8; preferences are never proposed — into a pending queue. When the session
-digest shows `PENDING RETIRE CANDIDATES`, run `--review`, walk the user through the
-candidates grouped by rule with one line each, and resolve with `--approve`/`--reject <id|all>`.
+digest shows `PENDING RETIRE CANDIDATES`, run `simplex memory sweep --review --json`, render
+the **proposal table** below, and resolve with `--approve`/`--reject <id|all>`.
 Nothing is retired until the user approves; retiring is soft (the row stays, `is_active = 0`)
 and `simplex memory restore <ID> --reason "..."` reverses it. Never approve on your own.
+
+**Proposal table (MANDATORY format — SIMP-D2-109, user decision 2026-09-06).** Every proposal
+that asks the user for a decision is rendered as exactly this block — never as prose grouped
+by rule:
+
+```
+RETIRE PROPOSAL — 13 candidates (sweep 2026-09-07)
+
+| id  | type     | date       | rule          | summary                                          | rec    | why                          |
+|-----|----------|------------|---------------|--------------------------------------------------|--------|------------------------------|
+| 333 | decision | 2026-09-06 | closed-ticket | Retirement is a conversation; weekly sweep only proposes | keep   | standing policy, not pending |
+| 17  | event    | 2026-07-19 | closed-ticket | Animal Town progress note, 5 tickets on 07-19    | retire | tickets carry it             |
+| 14  | event    | 2026-07-19 | stale-event   | Animal Town GitHub backup went live              | retire | 50 days old, in git          |
+
+Run: simplex memory sweep --approve 17 14 --reject 333
+Reply with ids to flip, or "run it".
+```
+
+- Always the table, even for one candidate. Nothing around it but the title line, the `Run:`
+  line and the reply line.
+- `summary` is one plain-English line (≤ 12 words) written from the FULL entry in the
+  `--json` `content` field — never a truncation of the content.
+- `rec` is `keep` or `retire`; `why` ≤ 8 words. Start from the tool's `default_rec` /
+  `default_why` and override after reading the entry — the override is what `why` explains.
+- Rows sort `keep` first, then rule rank (closed-ticket, duplicate-of, stale-event), then id.
+- Autotune keyword candidates use the same block with columns
+  `piece | phrase | support | sessions | precision | rec | why` and a
+  `Run: python3 src/utils/agent_skills/subconscious/subconscious_autotune.py --approve piece:"phrase" …` line.
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Read and edit `database/memory/MEMORY.md` directly.
@@ -304,6 +344,22 @@ intent, and names the exact command for every step. Every claim needs a source.
 11. **Never add `-q` to a pytest command.** `pyproject.toml` `addopts` already carries `-q`; a
     second `-q` suppresses the `N passed in …` summary and leaves only dots, so the quoted
     Pass line never appears (round 13 A1). Quote the `N passed in` line as printed.
+12. **A step's precondition must survive until the user reaches it.** Trace which earlier
+    step, or which action the session takes when it hands over the checklist, consumes the
+    state a later step reads. Round 18 rendered the retire proposal and let the user decide
+    it in the delivery turn; that emptied the queue A1/A2 depended on, so A1 ran on the fail
+    branch and A2 died with `IndexError` (SIMP-D2-110). Put read-only proofs before the
+    consuming action, or capture what the step needs before anything can consume it.
+13. **Evidence checks are anchored to the run and fail loudly.** A query that proves an action
+    happened must key on a value the round itself minted (an id, the session id, a timestamp
+    captured in an earlier step) and must FAIL when the action did not happen — `count >= 1`,
+    never just "no bad row". Round 15 (SIMP-D2-107): B7 grepped JSON that echoes the query
+    string, so `grep -c` could never be 0; C2 read "the latest ticket_gate event", which was
+    the authoring session's own Write, so the step passed while the user's Write never ran.
+    Never chain `cmd; echo exit=$?` — the `;` makes echo's exit code the one reported; use
+    `cmd || echo "FAIL exit=$?"` or check the output. When grepping tool output, grep the
+    content field, not the whole JSON. A step that runs inside the agent session says so at
+    the step itself, not only in the section header — the user ran section C in Git Bash.
 
 ---
 
@@ -324,8 +380,9 @@ costs context only when relevant.
 >   | python3 src/utils/agent_skills/subconscious/subconscious_recall.py
 > ```
 >
-> Keep `session_id` stable for the whole session — it backs the once-per-session dedup, so a
-> changing value re-injects the same pieces repeatedly. Do this at session start and whenever
+> Keep `session_id` stable for the whole session — it backs the per-piece cooldown (a piece
+> re-arms 30 eligible prompts after it fired, SIMP-D2-074), so a changing value re-injects the
+> same pieces repeatedly. Do this at session start and whenever
 > a request looks like it matches a piece (debugging, planning, reviewing, estimating).
 >
 > **It fails silently by design**, so no output is ambiguous. It prints nothing when the prompt
@@ -359,7 +416,8 @@ surface new trigger phrasings and candidate groups from real usage.
 
 **Autotune (weekly cron):** `src/utils/agent_skills/subconscious/subconscious_autotune.py` mines and queues gated
 keyword candidates — nothing is applied without user approval. When the session digest shows
-`PENDING KEYWORD CANDIDATES`, run `--review` and propose them to the user, then resolve with
+`PENDING KEYWORD CANDIDATES`, run `--review`, render the proposal table (same MANDATORY block as
+the retire sweep in the Memory Protocol, autotune columns), then resolve with
 `--approve`/`--reject piece:"phrase"`.
 
 ---
@@ -457,10 +515,12 @@ Also create a ticket immediately for:
 ## simplex CLI
 
 The venv installs a `simplex` command (`pip install -e .`) fronting every brain tool —
-`simplex doctor`, `simplex status`, `simplex ticket list`, `simplex memory search`,
-`simplex history stats`, `simplex history purge`, `simplex backup`,
-`simplex project use <name>` (a git-checkout wrapper); `simplex --help` lists the full
-table. For agents without a hook system this CLI is the most convenient entry point. The
+`simplex doctor`, `simplex status`, `simplex digest`, `simplex ticket create|list|read|update`,
+`simplex memory write|search|read|sync|retire|restore|sweep|explain`,
+`simplex history ingest|search|stats|purge`, `simplex checklist new|complete|audit`,
+`simplex distill`, `simplex backup`, `simplex project use <name>` (a git-checkout wrapper);
+`simplex --help` lists the full table. The CLI forces UTF-8 output, so piping it in Git Bash
+is safe (SIMP-D2-104). For agents without a hook system this CLI is the most convenient entry point. The
 script paths in this file remain canonical and always work without the install.
 
 ---
@@ -551,14 +611,18 @@ After **every** response that makes changes, append:
 **Branch:** on `develop` / created `feature/PROJ-L1-NNN`
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory / updated ticket db / no db write — <reason>
+**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
 ```
 
 Rules:
 - Always include **Branch**, **Commit**, and **Ticket** lines, even when the answer is "nothing done".
-- Always include **DB** line.
+- Always include **DB** line. If the turn contained a user decision, correction, or
+  preference, or a new/changed system, the DB line MUST cite the memory id written this turn
+  (e.g. `wrote memory #75`). `no db write` is only valid when none of those occurred — filling
+  it in truthfully does not discharge the obligation to write the memory.
 - **Notes** is optional — only include if something actionable or surprising.
 - Always include **Commands:** as a persistent cheatsheet.
 - Keep each line to one sentence.
@@ -671,7 +735,7 @@ simplex_mind/                          <- brain repo (agent launches here)
 |   +-- ARCHITECTURE.md                <- database schema docs
 |-- src/simplex_cli/                   <- installable `simplex` CLI (pip install -e .)
 +-- src/utils/agent_skills/
-    |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook)
+    |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook; distiller.py, memory_retire/restore/sweep.py)
     |-- tickets/                       <- ticket tools (pretooluse_gate.py is a Claude Code hook)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
     |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, autotune

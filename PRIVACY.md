@@ -15,10 +15,11 @@ or sent anywhere by default**. This file is the honest inventory.
 | **Tickets** (work items, notes — on user-reported bugs this includes the verbatim user confirmation passed via `--user-confirmed`, kept as a closure audit line) | `database/tickets.db` per project | Written via ticket tools |
 | **Project metadata** (name, description, tech stack, ticket prefix, onboarding state) | `database/config.json` (local, never committed) | Written during onboarding via `init.py` flags |
 | **Subconscious keyword mining** | `database/memory/subconscious_*.json` | Reads your local transcripts to propose trigger keywords; runs locally |
-| **Hook activity log** (per-prompt hook check outcomes: hook name, outcome, short reason, duration; per-session hook state) | `database/hooks.db` (`hook_events`, `hook_session_state`) | Written by the registered hooks (protocol gate, subconscious recall, memory recall, ticket-gate, push guard, evidence capture, verify-gate) and by the ticket closure guard; auto-pruned after 90 days; not included in `simplex backup`; delete the file to remove it |
+| **Hook activity log** (per-prompt hook check outcomes: hook name, outcome, short reason, duration; per-session hook state incl. the session-start timestamp) | `database/hooks.db` (`hook_events`, `hook_session_state`) | Written by the registered hooks (session digest, protocol gate, subconscious recall, memory recall, ticket-gate, push guard, evidence capture, verify-gate), by the ticket closure guard and by the memory-write duplicate guard (verdict only, never the content); auto-pruned after 90 days; not included in `simplex backup`; delete the file to remove it |
 | **Verification evidence** (which files you or the agent edited — suffix only — and which test/lint/build commands ran, with pass/fail; the first 120 chars of the command) | `database/hooks.db` (`evidence`) | Written by the PostToolUse `evidence_capture.py` hook (SIMP-D2-042); same 90-day pruning; delete the file to remove it |
 | **Session headers, keywords and summaries** (first prompt, ticket ids, edited file names, a keyword list per session; a prose summary when you run the distiller) | `database/conversation_history.db` (`sessions.header/keywords/summary`) | Header + keywords are derived locally at ingest; the summary comes from a headless model call you start yourself (`simplex distill`) — the transcript is sent to the model provider for that call, never automatically |
 | **Memory candidates** (facts proposed by the distiller, awaiting your approve/reject) | `database/memory/distiller_state.json` (local, gitignored) | Written by `simplex distill`; approved entries move into memory.db with `provenance=distiller`; delete the file to discard the queue |
+| **Retire proposals** (memory.db entry ids + a reason per rule, awaiting your approve/reject; the rejected history) | `database/memory/memory_sweep_state.json` (local, gitignored); journal in `logs/memory_sweep.log` | Written by the weekly `memory_sweep.py` job from deterministic rules, locally; approving retires the entry softly (`is_active = 0`, row kept); delete the file to discard the queue |
 | **Manual-test checklists** (steps, your `[x]` marks and pasted terminal output; screenshots you add) | `testing/<date>/` in the repo (committed on develop only, never on master); `testing/**/evidence/` is gitignored | Written by `simplex checklist new` and by you; `simplex checklist complete` moves finished rounds into `completed/`. Remember that pasted output is committed on develop — keep secrets out of it |
 
 ## Where it does NOT go
@@ -39,9 +40,10 @@ or sent anywhere by default**. This file is the honest inventory.
   source the ingester reads. Purging the database does not touch them — delete those JSONL
   files separately if you want the content gone everywhere. (Claude Code also cleans them up
   itself after ~30 days.)
-- **Memories:** find the entry with `simplex memory search --query "..."`, then deactivate it
-  via `memory_db.py`'s soft-delete (`is_active = 0`), or delete `database/memory/memory.db`
-  and the markdown logs outright.
+- **Memories:** find the entry with `simplex memory search --query "..."`, then retire it with
+  `simplex memory retire <ID> --reason "..."` (soft: the row stays with `is_active = 0` and is
+  hidden from every read path; `simplex memory restore <ID>` reverses it), or delete
+  `database/memory/memory.db` and the markdown logs outright for hard removal.
 - **Backups:** `simplex backup` writes copies under `database/backups/` — delete old backup
   directories along with anything you purge.
 - **Everything:** deleting the `database/` directory removes all collected data on this

@@ -17,7 +17,8 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 >   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
 >   at all**, which silently disables every registered hook in Claude Code — conversation-history
 >   ingest, subconscious recall, memory recall, the session-start digest, the protocol
->   gate, the ticket-gate, and the push guard. Nothing errors — the features just never fire.
+>   gate, the ticket-gate, the push guard, evidence capture and the verify-gate. Nothing
+>   errors — the features just never fire.
 > - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
 >   PowerShell equivalent, so **any** agent (Codex, Cursor, Windsurf included) needs Git Bash
 >   to follow them.
@@ -119,7 +120,8 @@ simplex doctor
 
 This runs a battery of health checks — databases, config, hooks, search index, venv — and prints a
 one-line fix for anything broken. `RESULT: HEALTHY` (exit 0) means everything is wired up.
-A fresh setup may show `[WARN] autotune: never run`; that clears after the first weekly run.
+A fresh setup may show `[WARN] autotune: never run` and `[WARN] memory sweep: never run`; both
+clear after the first weekly run.
 
 Then see the digest your agent gets at session start:
 
@@ -162,6 +164,10 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   finished session with a model call and queues memory *candidates*; review with
   `simplex distill --review`, then `--approve <id>` / `--reject <id>`. Nothing is written
   until you approve, and it never runs on its own.
+- **Old memories are retired, never deleted.** Once a week the memory sweep proposes entries
+  to retire (facts whose tickets all closed, older duplicates, stale events); your agent shows
+  you the proposal as a table and nothing is retired until you say so. `simplex memory
+  restore <ID> --reason "..."` brings any retired entry back.
 
 ---
 
