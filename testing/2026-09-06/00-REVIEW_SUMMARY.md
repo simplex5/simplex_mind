@@ -111,3 +111,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-107 — Checklist Authoring Protocol: evidence checks must be anchored to the run (session/entry/time) and exit codes must not be masked
 
+## 16-2026-09-06_ticket-gate-parked-manual-tests.md — 2026-09-06 21:17
+
+**Result:** FAIL on the user's evidence: the gate fired in a fresh session 135 s after the parked ticket was touched - root cause SIMP-D2-108 (session_start stamped lazily; '!' prompts never run protocol_gate, the 120 s fallback missed the touch); the 099 query change is correct but unobservable until 108 lands; re-issue as round 17 with the touch time captured into a shell variable
+
+**Tickets:**
+- SIMP-D2-108 — ticket-gate session_start is stamped lazily; a session whose prompts are all '! cmd' never runs protocol_gate, so the 120 s fallback misses a ticket touched earlier in the session
+
