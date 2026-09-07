@@ -84,6 +84,10 @@ code (a different branch runs different code; verify after the merge, not before
      that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
      and use $N in later commands. The "write it here: ____" blank is the reviewer's record. -->
 
+<!-- A Pass line must be FALSE before the action and TRUE only after it — trace both states
+     (SIMP-D2-105). Never add -q to pytest: pyproject addopts already has it and a double -q
+     hides the "N passed in" summary the Pass line quotes. -->
+
 <!-- expected-but-looks-like-a-bug callouts go next to the step they affect -->
 
 ---

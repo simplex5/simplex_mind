@@ -235,6 +235,13 @@ intent, and names the exact command for every step. Every claim needs a source.
 8. **Known limits** named at the end, so they are not mistaken for covered.
 9. **Every checkbox ships unchecked (`- [ ]`).** Completed checklists carry the *user's*
    ticks — copying them claims work was tested that never was.
+10. **A Pass line must be false before the action and true only after it.** Trace both
+    states when authoring. Round 13 C5 checked `--dry-run | grep -c "QUEUE #M"` → `0`, which is
+    also `0` while #M is still pending, so the step passed without the user ever resolving it;
+    the check that distinguishes was `--review | grep -c "#M"` → `0` (SIMP-D2-105).
+11. **Never add `-q` to a pytest command.** `pyproject.toml` `addopts` already carries `-q`; a
+    second `-q` suppresses the `N passed in …` summary and leaves only dots, so the quoted
+    Pass line never appears (round 13 A1). Quote the `N passed in` line as printed.
 
 ---
 
