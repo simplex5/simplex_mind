@@ -565,6 +565,50 @@ def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
         conn.close()
 
 
+def restore_entry(entry_id: int, reason: str) -> Dict[str, Any]:
+    """Reverse a retirement (SIMP-D2-103): is_active = 1, expires_at cleared,
+    'restored <date>: <reason>' appended to context. The safety net that makes
+    approving weekly sweep candidates low-stakes. Refused when the entry is
+    missing, still active, or superseded — a superseded row has a successor
+    that IS the current truth; retire the successor or write the fact again
+    instead of resurrecting the predecessor behind it."""
+    reason = (reason or "").strip()
+    if not reason:
+        return {"success": False, "error": "A --reason is required to restore an entry"}
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        row = cursor.fetchone()
+        if not row:
+            return {"success": False, "error": f"Memory entry {entry_id} not found"}
+        row = dict(row)
+        if row.get('is_active'):
+            return {"success": False, "error": f"Memory entry {entry_id} is already active"}
+        if row.get('superseded_by'):
+            return {"success": False,
+                    "error": (f"Memory entry {entry_id} was superseded by #{row['superseded_by']} — "
+                              f"the successor is the current truth. Retire #{row['superseded_by']} "
+                              f"and write the fact again instead of restoring the predecessor.")}
+        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        note = f"restored {stamp}: {reason}"
+        ctx = row.get('context')
+        new_ctx = f"{ctx}; {note}" if ctx else note
+        cursor.execute('''
+            UPDATE memory_entries
+            SET is_active = 1, expires_at = NULL, context = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (new_ctx, entry_id))
+        cursor.execute('INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, ?)',
+                       (entry_id, 'update'))
+        conn.commit()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        return {"success": True, "entry": row_to_dict(cursor.fetchone()),
+                "message": f"Memory entry {entry_id} restored: {reason}"}
+    finally:
+        conn.close()
+
+
 DUP_MIN_TOKENS = 6   # fewer content tokens cannot be judged by overlap (SIMP-D2-083; raised 4->6 by SIMP-D2-098 after a 4-word entry scored 100%)
 SNIPPET_CHARS = 100  # guard messages quote the hit up to here, cut on a word boundary (SIMP-D2-101)
 
