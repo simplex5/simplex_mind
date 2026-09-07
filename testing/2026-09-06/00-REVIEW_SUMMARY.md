@@ -97,3 +97,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D2-105 — Checklist Authoring Protocol: a verification command must distinguish the action's effect from the pre-state, and quoted pytest output must account for pyproject addopts=-q
 - SIMP-D2-103 — simplex memory restore <ID>: reverse a retirement (is_active=1, expires_at NULL, reason on the row)
 
+## 14-2026-09-06_cli-utf8-pipes-manual-tests.md — 2026-09-06 20:38
+
+**Result:** All five steps pass in a plain Git Bash with PYTHONUTF8 unset: doctor/digest through grep are text, dry-run tail shows a real em dash, pipe bytes are 342 200 224, 11 dispatcher tests pass. No new tickets; SIMP-D2-104 closed on the marks
+
+**Tickets:**
+- SIMP-D2-104 — simplex CLI output is cp1252 when piped in Git Bash: em dashes become 0x97, grep reports 'Binary file (standard input) matches'
+
