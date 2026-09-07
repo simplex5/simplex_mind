@@ -326,12 +326,39 @@ CANDIDATES`; propose them to the user, never approve on your own. Never run it u
 entries to retire from deterministic rules only — pending-wording entries whose cited tickets
 are all closed, older near-duplicates, events older than 45 days at importance ≤ 8; preferences
 are never proposed — into a pending queue. When the digest shows `PENDING RETIRE CANDIDATES`
-(the protocol gate re-surfaces it once per session), run `simplex memory sweep --review`,
-walk the user through the candidates grouped by rule with one line each, and resolve with
-`--approve`/`--reject <id|all>`. Nothing is retired until the user approves; retiring is
-soft (the row stays, `is_active = 0`) and `simplex memory restore <ID> --reason "..."`
-reverses it. Retirement is a conversation, never a chore and never automatic (user decision
-2026-09-06).
+(the protocol gate re-surfaces it once per session), run `simplex memory sweep --review --json`,
+render the **proposal table** below, and resolve with `--approve`/`--reject <id|all>`. Nothing
+is retired until the user approves; retiring is soft (the row stays, `is_active = 0`) and
+`simplex memory restore <ID> --reason "..."` reverses it. Retirement is a conversation, never
+a chore and never automatic (user decision 2026-09-06).
+
+**Proposal table (MANDATORY format — SIMP-D2-109, user decision 2026-09-06).** Every proposal
+that asks the user for a decision is rendered as exactly this block — never as prose grouped
+by rule, which the user could not follow:
+
+```
+RETIRE PROPOSAL — 13 candidates (sweep 2026-09-07)
+
+| id  | type     | date       | rule          | summary                                          | rec    | why                          |
+|-----|----------|------------|---------------|--------------------------------------------------|--------|------------------------------|
+| 333 | decision | 2026-09-06 | closed-ticket | Retirement is a conversation; weekly sweep only proposes | keep   | standing policy, not pending |
+| 17  | event    | 2026-07-19 | closed-ticket | Animal Town progress note, 5 tickets on 07-19    | retire | tickets carry it             |
+| 14  | event    | 2026-07-19 | stale-event   | Animal Town GitHub backup went live              | retire | 50 days old, in git          |
+
+Run: simplex memory sweep --approve 17 14 --reject 333
+Reply with ids to flip, or "run it".
+```
+
+- Always the table, even for one candidate. Nothing around it but the title line, the `Run:`
+  line and the reply line.
+- `summary` is one plain-English line (≤ 12 words) written from the FULL entry in the
+  `--json` `content` field — never a truncation of the content.
+- `rec` is `keep` or `retire`; `why` ≤ 8 words. Start from the tool's `default_rec` /
+  `default_why` and override after reading the entry — the override is what `why` explains.
+- Rows sort `keep` first, then rule rank (closed-ticket, duplicate-of, stale-event), then id.
+- Autotune keyword candidates use the same block with columns
+  `piece | phrase | support | sessions | precision | rec | why` and a
+  `Run: python3 src/utils/agent_skills/subconscious/subconscious_autotune.py --approve piece:"phrase" …` line.
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Use Read + Edit tools on `database/memory/MEMORY.md`.
@@ -412,7 +439,8 @@ surface new trigger phrasings and candidate groups from real usage.
 
 **Autotune (weekly cron):** `src/utils/agent_skills/subconscious/subconscious_autotune.py` mines and queues gated
 keyword candidates — nothing is applied without user approval. When the session digest shows
-`PENDING KEYWORD CANDIDATES`, run `--review` and propose them to the user, then resolve with
+`PENDING KEYWORD CANDIDATES`, run `--review`, render the proposal table (same MANDATORY block as
+the retire sweep in the Memory Protocol, autotune columns), then resolve with
 `--approve`/`--reject piece:"phrase"`.
 
 ---

@@ -216,7 +216,7 @@ def test_review_drops_superseded_id_and_saves_state(world, capsys):
     assert sweep.main(["--review"]) == 0
     out = capsys.readouterr().out
     assert "DROPPED 1 pending candidate(s) already inactive" in out
-    assert f"#{b}" in out and f"#{a}" not in out
+    assert f"| {b} " in out and f"| {a} " not in out      # SIMP-D2-109: flat table rows
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert [c["id"] for c in state["pending"]] == [b]
     assert sweep.main(["--review"]) == 0
@@ -235,11 +235,39 @@ def test_reject_of_gone_id_is_not_an_error(world, capsys):
     assert "not in pending queue: #9999" in capsys.readouterr().out
 
 
-def test_review_groups_by_rule(world, capsys):
+def test_review_prints_flat_table(world, capsys):
+    """SIMP-D2-109: one flat table, no per-rule headings, footer kept."""
     (a,) = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round")
+    capsys.readouterr()
     assert sweep.main(["--review"]) == 0
     out = capsys.readouterr().out
-    assert "closed-ticket (1):" in out and f"#{a}" in out and "restore" in out
+    assert "| id " in out and "| type " in out and "| date " in out and "| rule " in out
+    assert "closed-ticket (1):" not in out
+    assert f"| {a} " in out and "| closed-ticket |" in out and "restore" in out
+
+
+def test_review_json_carries_full_content_and_default_rec(world, capsys):
+    """SIMP-D2-109: --json hands the session the FULL content (the summary
+    column is written from it, never truncated) plus a deterministic default
+    rec/why — a decision caught by closed-ticket defaults to keep."""
+    long = "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round. " * 4
+    world.tickets["ZZ-T9-001"] = ("done", "2026-08-01")
+    ev = _add(world.db, long, "event")
+    dec = _add(world.db, "DECISION: widget batch merges pending ZZ-T9-001 review, rule kept", "decision")
+    assert sweep.main([]) == 0
+    capsys.readouterr()
+    assert sweep.main(["--review", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert "Resolve with" not in out
+    data = json.loads(out)
+    by_id = {c["id"]: c for c in data["pending"]}
+    assert by_id[ev]["content"].startswith(long[:150])
+    assert len(by_id[ev]["content"]) > len(by_id[ev]["snippet"])
+    assert by_id[ev]["default_rec"] == "retire" and by_id[ev]["default_why"]
+    assert by_id[dec]["default_rec"] == "keep"
+    assert "content_missing" not in by_id[ev]
+    with pytest.raises(SystemExit):                          # argparse: --json needs --review
+        sweep.main(["--json"])
 
 
 # ── cron failure is recorded, not silent ────────────────────────────────────

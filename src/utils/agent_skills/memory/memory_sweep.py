@@ -40,7 +40,9 @@ Journal: logs/memory_sweep.log
 Usage:
     memory_sweep.py                      # cron entry: mine into the pending queue
     memory_sweep.py --dry-run            # print what would be queued, write nothing
-    memory_sweep.py --review             # list pending candidates grouped by rule
+    memory_sweep.py --review             # pending candidates as one flat table (id/type/date/rule/reason/snippet)
+    memory_sweep.py --review --json      # same + full content and default rec/why: the session renders
+                                         # the locked proposal table from this (CLAUDE.md, SIMP-D2-109)
     memory_sweep.py --approve 180 210    # retire_entry() each; reason carries the rule
     memory_sweep.py --reject 33 41       # never re-propose that (id, rule)
 
@@ -339,7 +341,57 @@ def run(dry_run: bool = False) -> int:
     return 0
 
 
-def review() -> int:
+DEFAULT_RECS = {
+    # (rule, type-or-None) -> (rec, why); the session may override after reading the entry
+    ("closed-ticket", "decision"): ("keep", "standing decision, not pending work"),
+    ("closed-ticket", None): ("retire", "cited tickets closed"),
+    ("duplicate-of", None): ("retire", "newer entry covers it"),
+    ("stale-event", None): ("retire", f"event > {STALE_EVENT_DAYS} days, in tickets/git"),
+}
+
+
+def default_recommendation(cand: dict) -> tuple:
+    """Deterministic starting point for the proposal table's rec/why columns
+    (SIMP-D2-109). A decision caught by closed-ticket is standing policy that
+    merely cites a closed ticket, so it defaults to keep."""
+    key = (cand.get("rule"), cand.get("type"))
+    if key in DEFAULT_RECS:
+        return DEFAULT_RECS[key]
+    return DEFAULT_RECS.get((cand.get("rule"), None), ("retire", cand.get("reason") or ""))
+
+
+def _full_content(ids: list) -> dict:
+    """id -> content, read directly (memory_db.get_entry would bump access
+    counts for every review)."""
+    if not ids:
+        return {}
+    conn = memory_db.get_connection()
+    try:
+        placeholders = ",".join("?" * len(ids))
+        rows = conn.execute(
+            f"SELECT id, content FROM memory_entries WHERE id IN ({placeholders})", ids).fetchall()
+        return {r[0]: r[1] for r in rows}
+    finally:
+        conn.close()
+
+
+def _sorted_pending(pending: list) -> list:
+    rank = {r: i for i, r in enumerate(RULES)}
+    return sorted(pending, key=lambda c: (rank.get(c["rule"], len(RULES)), c["id"]))
+
+
+def _table(rows: list, headers: list) -> str:
+    """Pipe table, columns padded to their widest cell."""
+    cells = [[str(v) for v in r] for r in rows]
+    widths = [max(len(h), *(len(r[i]) for r in cells)) for i, h in enumerate(headers)]
+
+    def line(r):
+        return "| " + " | ".join(v.ljust(w) for v, w in zip(r, widths)) + " |"
+    return "\n".join([line(headers), "|" + "|".join("-" * (w + 2) for w in widths) + "|"]
+                     + [line(r) for r in cells])
+
+
+def review(as_json: bool = False) -> int:
     state = load_state()
     n_dropped = refresh_pending(state)
     if n_dropped:
@@ -349,19 +401,31 @@ def review() -> int:
         # directly) stop counting it.
         print(f"DROPPED {n_dropped} pending candidate(s) already inactive")
         save_state(state)
-    pending = state.get("pending", [])
+    pending = _sorted_pending(state.get("pending", []))
+    if as_json:
+        # SIMP-D2-109: everything the session needs to render the locked
+        # proposal table — full content (the summary column is written from
+        # it, never truncated) plus a deterministic default rec/why.
+        content = _full_content([c["id"] for c in pending])
+        items = []
+        for c in pending:
+            rec, why = default_recommendation(c)
+            item = dict(c, default_rec=rec, default_why=why)
+            if c["id"] in content:
+                item["content"] = content[c["id"]]
+            else:
+                item["content"] = c.get("snippet", "")
+                item["content_missing"] = True
+            items.append(item)
+        print(json.dumps({"sweep_date": state.get("last_run"), "pending": items},
+                         indent=2, ensure_ascii=False))
+        return 0
     if not pending:
         print("No pending retire candidates.")
         return 0
     print(f"{len(pending)} pending retire candidate(s):")
-    for rule in RULES:
-        items = [c for c in pending if c["rule"] == rule]
-        if not items:
-            continue
-        print(f"  {rule} ({len(items)}):")
-        for c in items:
-            print(f"    #{c['id']}  [{c['type']}, imp {c['importance']}, {c['authored']}, {c['scope']}]  {c['reason']}")
-            print(f"         \"{c['snippet']}\"")
+    print(_table([(c["id"], c["type"], c["authored"], c["rule"], c["reason"], c["snippet"]) for c in pending],
+                 ["id", "type", "date", "rule", "reason", "snippet"]))
     print("\nResolve with --approve <id|all> [...] and/or --reject <id|all> [...]; "
           "simplex memory restore <id> --reason ... reverses an approval.")
     return 0
@@ -444,13 +508,17 @@ def resolve_many(approve_specs: list, reject_specs: list) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Weekly memory retire proposal: deterministic rules, in-session review")
     ap.add_argument("--dry-run", action="store_true", help="Analyze + print, write nothing")
-    ap.add_argument("--review", action="store_true", help="List pending candidates grouped by rule")
+    ap.add_argument("--review", action="store_true", help="List pending candidates as one flat table")
+    ap.add_argument("--json", action="store_true",
+                    help="With --review: JSON block with full content + default rec/why (for the session's proposal table)")
     ap.add_argument("--approve", nargs="+", metavar="ID|all", help="Retire these pending candidates")
     ap.add_argument("--reject", nargs="+", metavar="ID|all", help="Never re-propose these (id, rule) pairs")
     args = ap.parse_args(argv)
+    if args.json and not args.review:
+        ap.error("--json is only valid with --review")
     try:
         if args.review:
-            return review()
+            return review(as_json=args.json)
         if args.approve or args.reject:
             return resolve_many(args.approve or [], args.reject or [])
         return run(dry_run=args.dry_run)
