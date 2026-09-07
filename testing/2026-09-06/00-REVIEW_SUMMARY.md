@@ -126,3 +126,11 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D2-099 — ticket-gate ignores tickets parked at pending_user_verification that were touched this session
 - SIMP-D2-108 — ticket-gate session_start is stamped lazily; a session whose prompts are all '! cmd' never runs protocol_gate, so the 120 s fallback misses a ticket touched earlier in the session
 
+## 18-2026-09-06_sweep-review-table-manual-tests.md — 2026-09-06 21:55
+
+**Result:** PASS on the user's marks for the acceptance test: B1 table judged decidable, B2 queue emptied on their keep/retire split, B3 keyword block rendered (empty queue); A3/A4/A5 passed with pasted evidence (17 passed). A1/A2 could not be exercised: the user decided the queue (B2) before running section A, so A1 printed 'No pending retire candidates.' and A2 raised IndexError - an authoring ordering defect (SIMP-D2-110); the flat table and --json are covered by A5's hermetic tests and the session's own run
+
+**Tickets:**
+- SIMP-D2-109 — Memory retire sweep review needs a fixed structured presentation format
+- SIMP-D2-110 — Checklist Authoring Protocol item 12: a step's precondition must not be consumable by an earlier in-session step or by the session's own delivery
+

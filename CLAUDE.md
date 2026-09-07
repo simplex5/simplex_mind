@@ -242,6 +242,12 @@ intent, and names the exact command for every step. Every claim needs a source.
 11. **Never add `-q` to a pytest command.** `pyproject.toml` `addopts` already carries `-q`; a
     second `-q` suppresses the `N passed in …` summary and leaves only dots, so the quoted
     Pass line never appears (round 13 A1). Quote the `N passed in` line as printed.
+12. **A step's precondition must survive until the user reaches it.** Trace which earlier
+    step, or which action the session takes when it hands over the checklist, consumes the
+    state a later step reads. Round 18 rendered the retire proposal and let the user decide
+    it in the delivery turn; that emptied the queue A1/A2 depended on, so A1 ran on the fail
+    branch and A2 died with `IndexError` (SIMP-D2-110). Put read-only proofs before the
+    consuming action, or capture what the step needs before anything can consume it.
 
 ---
 
