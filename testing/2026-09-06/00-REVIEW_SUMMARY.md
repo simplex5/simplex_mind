@@ -118,3 +118,11 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-108 — ticket-gate session_start is stamped lazily; a session whose prompts are all '! cmd' never runs protocol_gate, so the 120 s fallback misses a ticket touched earlier in the session
 
+## 17-2026-09-06_session-start-stamp-manual-tests.md — 2026-09-06 21:35
+
+**Result:** PASS on the user's marks: prerequisites and C0-C6 all [x]; SessionStart stamp and ticket-gate stamp identical, gate logged skipped/session-ticket-exists for the C3 Write in the captured session; C3 prompt was not typed by the user (Claude issued the Write itself after a hand-made .txt.txt decoy), evidence unaffected
+
+**Tickets:**
+- SIMP-D2-099 — ticket-gate ignores tickets parked at pending_user_verification that were touched this session
+- SIMP-D2-108 — ticket-gate session_start is stamped lazily; a session whose prompts are all '! cmd' never runs protocol_gate, so the 120 s fallback misses a ticket touched earlier in the session
+
