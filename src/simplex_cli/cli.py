@@ -118,7 +118,30 @@ def _project_list() -> int:
     return 0
 
 
+def _force_utf8() -> None:
+    """Make stdout/stderr UTF-8 whatever the shell says (SIMP-D2-104).
+
+    In a Git Bash pipe with PYTHONUTF8 unset, Windows Python encodes stdout as
+    cp1252: every em dash the tools print becomes byte 0x97, grep answers
+    'Binary file (standard input) matches' and the terminal shows a block
+    character (round 13, 2026-09-06). Hooks are protected by the PYTHONUTF8=1
+    in settings.json; the installed command is not — so it protects itself.
+    Streams without reconfigure() (pytest capture, custom wrappers) are left
+    alone; never raises."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            if stream is None or not hasattr(stream, "reconfigure"):
+                continue
+            if (getattr(stream, "encoding", "") or "").lower().replace("-", "") == "utf8":
+                continue
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv=None) -> int:
+    _force_utf8()
     args = list(sys.argv[1:] if argv is None else argv)
     if not SKILLS.is_dir():
         print("ERROR simplex requires an editable install from the simplex_mind repo: "
