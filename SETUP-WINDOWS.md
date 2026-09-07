@@ -81,11 +81,13 @@ Run SETUP.md's New Project Flow with these changes:
   powershell -ExecutionPolicy Bypass -File scripts\setup_windows_tasks.ps1
   ```
   This registers `SimplexMind-Ingest` (every 5 min — crash-recovery safety net; the
-  **Stop hook** remains the primary ingest path) and `SimplexMind-Autotune`
-  (Sunday 04:00 weekly keyword mining). Both run the venv's `pythonw.exe`
-  windowless and log to `logs/`. Skipping this is acceptable: ingest still works
-  via the Stop hook; autotune would then only run manually
-  (`py src/utils/agent_skills/subconscious/subconscious_autotune.py`).
+  **Stop hook** remains the primary ingest path), `SimplexMind-Autotune`
+  (Sunday 04:00 weekly keyword mining) and `SimplexMind-MemorySweep` (Sunday 04:30
+  weekly retire proposal for memory.db — a pending queue you approve in-session).
+  All run the venv's `pythonw.exe` windowless and log to `logs/`. Skipping this is
+  acceptable: ingest still works via the Stop hook; autotune and the sweep would then
+  only run manually (`py src/utils/agent_skills/subconscious/subconscious_autotune.py`,
+  `py src/utils/agent_skills/memory/memory_sweep.py`).
 - **Step 11 (verify):** identical on Windows — `py src/utils/agent_skills/doctor.py`
   (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY`, exit 0.
 

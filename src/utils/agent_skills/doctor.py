@@ -218,6 +218,28 @@ def check_autotune(root: Path) -> dict:
     return _result("autotune", OK, detail)
 
 
+def check_memory_sweep(root: Path) -> dict:
+    """Weekly retire sweep (SIMP-D2-102): same state-file contract as autotune."""
+    state_path = root / "database" / "memory" / "memory_sweep_state.json"
+    if not state_path.exists():
+        return _result("memory sweep", WARN, "never run (expected before the first weekly cron run)",
+                       "run memory_sweep.py manually (simplex memory sweep) or wait for cron")
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        return _result("memory sweep", FAIL, f"state file unreadable ({e})",
+                       "delete it and re-run memory_sweep.py")
+    err = state.get("last_run_error")
+    if err:
+        return _result("memory sweep", FAIL, f"last cron run failed: {err.get('error', 'unknown')}",
+                       "check logs/memory_sweep.log")
+    pending = len(state.get("pending", []))
+    detail = f"last run {str(state.get('last_run', 'unknown'))[:10]}"
+    if pending:
+        detail += f", {pending} retire candidates pending review"
+    return _result("memory sweep", OK, detail)
+
+
 def check_venv(root: Path) -> dict:
     if not (root / "venv").is_dir():
         return _result("venv", WARN, "no venv directory",
@@ -421,6 +443,7 @@ CHECKS = [
     check_conversation_db,
     check_subconscious,
     check_autotune,
+    check_memory_sweep,
     check_venv,
     check_hooks,
     check_hook_events,

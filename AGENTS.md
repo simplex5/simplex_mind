@@ -173,6 +173,15 @@ headless model pass over quiet, undistilled sessions and writes a prose session 
 memory CANDIDATES to a pending queue — nothing reaches memory.db until the user approves
 (`--review`, then `--approve <id>` / `--reject <id>`). Never run it unattended; it spends tokens.
 
+**Retire sweep (weekly cron, SIMP-D2-102):** `memory/memory_sweep.py` (or `simplex memory sweep`)
+compiles a proposal of entries to retire from deterministic rules only — pending-wording
+entries whose cited tickets are all closed, older near-duplicates, events older than 45 days
+at importance ≤ 8; preferences are never proposed — into a pending queue. When the session
+digest shows `PENDING RETIRE CANDIDATES`, run `--review`, walk the user through the
+candidates grouped by rule with one line each, and resolve with `--approve`/`--reject <id|all>`.
+Nothing is retired until the user approves; retiring is soft (the row stays, `is_active = 0`)
+and `simplex memory restore <ID> --reason "..."` reverses it. Never approve on your own.
+
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Read and edit `database/memory/MEMORY.md` directly.
 - Keep it under ~200 lines; content beyond that may be truncated from context.

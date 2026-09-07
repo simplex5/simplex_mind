@@ -25,6 +25,7 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
     monkeypatch.setattr(protocol_gate, "AUTOTUNE_STATE", tmp_path / "autotune_state.json")
     monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "distiller_state.json")
+    monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "memory_sweep_state.json")
     # keep the substitution check off this machine's real harness auto-memory dir
     monkeypatch.setattr(protocol_gate, "_REPO_ROOT", tmp_path)
 
@@ -229,6 +230,28 @@ def test_pending_distiller_candidates_surface_once(gate_env):
     assert "PENDING MEMORY CANDIDATES: 2" in out["hookSpecificOutput"]["additionalContext"]
     rc, out = gate_env.run("d1")
     assert out is None
+
+
+# ── SIMP-D2-102 weekly retire sweep queue ────────────────────────────────────
+
+def test_pending_sweep_candidates_surface_once(gate_env, monkeypatch):
+    import json as _json
+    monkeypatch.setattr(protocol_gate, "SWEEP_STATE", gate_env.tmp / "memory_sweep_state.json")
+    protocol_gate.SWEEP_STATE.write_text(
+        _json.dumps({"pending": [{"id": 180, "rule": "stale-event"}]}), encoding="utf-8")
+    rc, out = gate_env.run("sw1")
+    assert rc == 0
+    assert "sweep" in out["systemMessage"]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "PENDING RETIRE CANDIDATES: 1" in ctx and "nothing is retired until the user approves" in ctx
+    rc, out = gate_env.run("sw1")
+    assert out is None
+
+
+def test_missing_sweep_state_is_clean_skip(gate_env, monkeypatch):
+    monkeypatch.setattr(protocol_gate, "SWEEP_STATE", gate_env.tmp / "absent_sweep_state.json")
+    rc, out = gate_env.run("sw2")
+    assert rc == 0 and out is None
 
 
 

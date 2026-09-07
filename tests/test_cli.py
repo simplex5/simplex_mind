@@ -76,3 +76,30 @@ def test_project_list_marks_active(fake_projects, on_branch, capsys):
     out = capsys.readouterr().out
     assert "* alpha" in out
     assert "simplex_mind" in out
+
+
+# ── SIMP-D2-104: piped output is UTF-8 regardless of the shell ───────────────
+
+class _Stream:
+    def __init__(self, encoding):
+        self.encoding = encoding
+        self.calls = []
+
+    def reconfigure(self, **kw):
+        self.calls.append(kw)
+        self.encoding = kw["encoding"]
+
+
+def test_force_utf8_reconfigures_cp1252_streams_only(monkeypatch):
+    out, err = _Stream("cp1252"), _Stream("utf-8")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    cli._force_utf8()
+    assert out.calls == [{"encoding": "utf-8", "errors": "replace"}]
+    assert err.calls == []  # already UTF-8: untouched
+
+
+def test_force_utf8_tolerates_streams_without_reconfigure(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(encoding="cp1252"))
+    cli._force_utf8()  # must not raise, must not touch the stream
+    assert sys.stdout.encoding == "cp1252"

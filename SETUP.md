@@ -115,7 +115,7 @@ python3 src/utils/agent_skills/init.py --mark-onboarded
 ```
 This writes `"onboarding_complete": true` into `database/config.json` (local, untracked).
 
-**Step 8 — Set up cron** (conversation history auto-ingestion + weekly keyword autotune)
+**Step 8 — Set up cron** (conversation history auto-ingestion + weekly keyword autotune + weekly memory sweep)
 ```bash
 crontab -e
 # Add:
@@ -125,9 +125,16 @@ crontab -e
 0 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
   ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_autotune.py \
   >> ~/projects/simplex_mind/logs/subconscious_autotune.log 2>&1
+30 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
+  ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py \
+  >> ~/projects/simplex_mind/logs/memory_sweep.log 2>&1
 ```
 The second entry mines this machine's own conversations weekly for personal subconscious
 keyword candidates (gated pending queue — applied only after in-session user approval).
+The third compiles a weekly proposal of memory.db entries to retire (deterministic rules:
+pending entries whose tickets are all closed, older duplicates, events older than 45 days)
+into a pending queue the session walks you through — nothing is retired until you approve,
+and `simplex memory restore <ID>` reverses a retirement.
 
 > This step turns on verbatim transcript storage. [PRIVACY.md](PRIVACY.md) documents exactly
 > what is collected, where it lives, and how to remove it (`simplex history purge`). For manual
@@ -190,8 +197,9 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Git**: `git_commit.py` — `init`, `status`, `commit`, `diff`, `merge-master` (develop → master with the develop-only `testing/` tree stripped)
 - **Review rounds**: `checklist_new.py`, `checklist_complete.py`, `checklist_audit.py` — every user-facing change ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
 - **Distiller**: `memory/distiller.py` — manual `simplex distill`; summaries + memory candidates, nothing written without `--approve`
+- **Memory sweep**: `memory/memory_sweep.py` — weekly `simplex memory sweep`; deterministic retire proposal, nothing retired without `--approve`; `memory/memory_restore.py` reverses a retirement
 - **Init**: `init.py` — bootstraps `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
-- **Doctor**: `doctor.py` — 15 health checks, exit 1 when degraded; `--status` compact page
+- **Doctor**: `doctor.py` — 16 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
 - **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill tools (`simplex --help`); activate the venv first, or call it by path; git and subconscious tools are script-path only; script paths stay canonical
 ```

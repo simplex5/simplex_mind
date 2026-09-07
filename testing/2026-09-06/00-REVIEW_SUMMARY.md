@@ -88,3 +88,12 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-101 — Duplicate-guard messages cut the matched entry's snippet mid-word at 80 chars
 
+## 13-2026-09-06_memory-sweep-manual-tests.md — 2026-09-06 20:25
+
+**Result:** All functional steps pass with pasted evidence (sweep proposes 20, approve/restore/refusals/cap/no-requeue, Task Scheduler registered). Three annotations: piped simplex output is cp1252 in Git Bash so grep says 'Binary file matches' (SIMP-D2-104, bug); C5 passed vacuously and A1 quoted a summary line addopts=-q suppresses (SIMP-D2-105, authoring protocol); SIMP-D2-103 closed on C4, SIMP-D2-102 stays pending until one live --reject in the retire walkthrough
+
+**Tickets:**
+- SIMP-D2-104 — simplex CLI output is cp1252 when piped in Git Bash: em dashes become 0x97, grep reports 'Binary file (standard input) matches'
+- SIMP-D2-105 — Checklist Authoring Protocol: a verification command must distinguish the action's effect from the pre-state, and quoted pytest output must account for pyproject addopts=-q
+- SIMP-D2-103 — simplex memory restore <ID>: reverse a retirement (is_active=1, expires_at NULL, reason on the row)
+

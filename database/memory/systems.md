@@ -23,7 +23,8 @@ SIMP-D2-002):** framework runs on native Windows + Git Bash; transcript dirs are
 matching the JSONL `cwd` field (Windows slug encoding is undocumented), hooks auto-select `py`
 vs `python3` via uname, settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
 `scripts/setup_windows_tasks.ps1` registers Task Scheduler mirrors of the cron jobs
-(SimplexMind-Ingest 5-min safety net, SimplexMind-Autotune Sun 4am; venv pythonw, per-user).
+(SimplexMind-Ingest 5-min safety net, SimplexMind-Autotune Sun 4am, SimplexMind-MemorySweep
+Sun 4:30am; venv pythonw, per-user).
 Onboarding: SETUP-WINDOWS.md.
 
 **Subconscious** (`src/utils/agent_skills/subconscious/` + `subconscious/` library): context-
@@ -39,6 +40,20 @@ machine and after piece/keyword edits); `subconscious_recall.py` runs as a UserP
 hook, injects ≤2 matching pieces once per session, fails open. Weekly autotune cron
 (`subconscious_autotune.py`, Sun 4am, SIMP-D1-047): mines gated keyword candidates into a
 pending queue surfaced by session_digest; applied only after in-session user approval.
+
+**Memory retire sweep** (`memory/memory_sweep.py` + `memory/memory_restore.py`, SIMP-D2-102/103,
+2026-09-06, user decision: retirement is a conversation, never a chore and never automatic):
+weekly cron (Sun 04:30, beside autotune; `SimplexMind-MemorySweep` on Windows) compiles a retire
+PROPOSAL from deterministic rules — `closed-ticket` (pending-wording task/event/decision whose
+cited tickets are all done/wont_fix), `duplicate-of` (older twin ≥ 0.85 covered by a newer
+visible entry), `stale-event` (event > 45 days, importance ≤ 8); preferences never proposed —
+into `database/memory/memory_sweep_state.json` (cap 20). session_digest prints
+`PENDING RETIRE CANDIDATES: N`, protocol_gate re-surfaces it once per session, doctor checks the
+state file; the session walks the user through `simplex memory sweep --review` by rule and
+resolves with `--approve`/`--reject <id|all>`; rejections are remembered per (id, rule).
+Retiring is soft (row kept, `is_active = 0`) and `simplex memory restore <ID>` reverses it. No
+write-time auto-expiry for events — every retirement goes through the queue. First dry run on
+D2 (2026-09-06): 291 active entries scanned, 22 closed-ticket + 8 stale-event candidates.
 
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
 SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): six generic
@@ -226,7 +241,7 @@ script paths stay canonical for hooks/cron/other agents). Subcommands: init, doc
 digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, `history purge` (transcript retention/deletion, preserves
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
-branch). `doctor.py` runs 15 health checks with per-check remediation, exit 1 when degraded;
+branch). `doctor.py` runs 16 health checks with per-check remediation, exit 1 when degraded;
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established

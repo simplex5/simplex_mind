@@ -427,10 +427,11 @@ python3 src/utils/agent_skills/doctor.py --status   # compact status page, alway
 python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 ```
 
-Fifteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
+Sixteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
 onboarding classification, projects.yaml validity (incl. each project's ref file existing),
 every ticket DB, closure-guard schema (v3: origin + user_facing/checklist), memory.db,
-conversation DB + FTS, subconscious index freshness, autotune state, venv deps vs pins, hook
+conversation DB + FTS, subconscious index freshness, autotune state, memory sweep state
+(the weekly retire proposal, SIMP-D2-102), venv deps vs pins, hook
 registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard,
 evidence-capture, verify-gate), hook events (degraded-outcome scan of hooks.db), db integrity
 (FK + integrity_check over all local DBs incl. hooks.db), git identity, branch→project
