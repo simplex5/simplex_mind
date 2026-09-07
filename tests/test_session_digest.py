@@ -23,6 +23,8 @@ def isolated_digest(fake_repo, monkeypatch):
                         lambda **kw: {"success": True, "entries": []})
     monkeypatch.setattr(session_digest, "get_recent",
                         lambda **kw: {"success": True, "entries": []})
+    monkeypatch.setattr(session_digest, "SWEEP_STATE", root / "database" / "memory" / "memory_sweep_state.json")
+    monkeypatch.setattr(session_digest, "DISTILLER_STATE", root / "database" / "memory" / "distiller_state.json")
     return root
 
 

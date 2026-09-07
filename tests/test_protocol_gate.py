@@ -25,6 +25,7 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
     monkeypatch.setattr(protocol_gate, "AUTOTUNE_STATE", tmp_path / "autotune_state.json")
     monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "distiller_state.json")
+    monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "memory_sweep_state.json")
     # keep the substitution check off this machine's real harness auto-memory dir
     monkeypatch.setattr(protocol_gate, "_REPO_ROOT", tmp_path)
 
