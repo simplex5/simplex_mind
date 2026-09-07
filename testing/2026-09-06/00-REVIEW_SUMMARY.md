@@ -134,3 +134,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D2-109 — Memory retire sweep review needs a fixed structured presentation format
 - SIMP-D2-110 — Checklist Authoring Protocol item 12: a step's precondition must not be consumable by an earlier in-session step or by the session's own delivery
 
+## 19-2026-09-06_docs-refresh-manual-tests.md — 2026-09-06 22:19
+
+**Result:** PASS - all 14 steps marked with matching evidence (doc=1 code=16, eight memory subcommands ok, docs=4 code=5, six statuses ok, §5-§9 ok + (§8, digest 1/1, 414 passed, HEALTHY with the expected hook-events warning); C1/C2 spot-reads marked, no notes
+
+**Tickets:**
+- SIMP-D2-111 — Documentation refresh: bring README, SETUP, AGENTS.md, PRIVACY, manifest, systems.md, ARCHITECTURE.md and CLAUDE.md file map in line with the current code
+
