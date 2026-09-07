@@ -104,3 +104,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-104 — simplex CLI output is cp1252 when piped in Git Bash: em dashes become 0x97, grep reports 'Binary file (standard input) matches'
 
+## 15-2026-09-06_sweep-review-refresh-manual-tests.md — 2026-09-06 21:03
+
+**Result:** Sweep review refresh passes on the user's evidence (B1-B6 marked; B7 retire lines OK, the grep 1 was the query echo — authoring defect); section C was run in Git Bash, not Claude, so the ticket-gate fix is unverified and 099 goes to round 16; SIMP-D2-107 filed for three authoring defects
+
+**Tickets:**
+- SIMP-D2-107 — Checklist Authoring Protocol: evidence checks must be anchored to the run (session/entry/time) and exit codes must not be masked
+
