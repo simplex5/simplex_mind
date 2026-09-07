@@ -10,6 +10,33 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 
 > **What does it store about me?** [PRIVACY.md](PRIVACY.md) — the honest inventory: transcripts, token usage, memories; all local SQLite, and how to remove any of it.
 
+## Why does an AI need a brain? (the five-year-old version)
+
+Imagine a really smart helper who comes to your house every day. They can build anything you
+ask. But every morning they wake up and forget **everything** — your name, what you built
+yesterday, the rules you told them, even the thing that was broken when they left.
+
+So every day you start over. You explain the whole project again. You tell them the same rules
+again. They fix the same thing twice, or break the thing they fixed yesterday, because they
+don't remember it was ever broken.
+
+simplex_mind is the helper's backpack. It stays at your house, and the helper puts it on every
+morning before saying hello. Inside are:
+
+- **A notebook of things you decided** — "we use the blue paint", "never touch the roof" — so
+  they don't ask again, and don't do the thing you said not to do. (memory)
+- **A to-do list with checkboxes** — every broken thing and every wish gets a numbered card,
+  and a card is only crossed off when you say it's really fixed. (tickets)
+- **A diary of every conversation** — so "remember what we talked about last Tuesday?" has an
+  answer instead of a blank stare. (conversation history)
+- **A list of house rules the helper can't skip** — like "always write a card before you touch
+  anything" and "never push that branch online". The backpack checks them, not the helper's
+  mood. (hooks and gates)
+
+That's the whole idea: the AI is the helper, simplex_mind is the backpack, and the backpack is
+the part that remembers. You keep the backpack; you can swap helpers (Claude Code, Codex,
+Cursor …) and the next one puts on the same backpack.
+
 ## Architecture
 
 ```
