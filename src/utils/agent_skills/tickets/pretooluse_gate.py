@@ -20,8 +20,9 @@ payload carries the PARENT session_id (a haiku subagent's Write landed in
 hooks.db under the orchestrator's id), so the warn-once budget and the
 session_start stamp are shared across the whole session — one warning covers
 the orchestrator and every subagent it dispatches. When the
-active project's ticket DB (brain DB on master/develop) has NO open or
-in_progress ticket created or touched since the session started, it injects a
+active project's ticket DB (brain DB on master/develop) has NO open,
+in_progress or pending_user_verification ticket created or touched since the
+session started, it injects a
 warn-once demand to create one (SIMP-D2-071 — the original any-open-ticket
 check never fired in 2,177 invocations because backlog tickets always exist).
 
@@ -81,8 +82,9 @@ FALLBACK_GRACE_SECONDS = 120  # own-stamp fallback looks back this far (ticket m
 
 DEMAND = (
     "<ticket-gate> Deterministic protocol check (SIMP-D2-039/071): a file-editing "
-    "tool call is starting but NO open or in_progress ticket in the routed DB has "
-    "been created or touched since this session started. CLAUDE.md hard rule: "
+    "tool call is starting but NO open, in_progress or pending_user_verification "
+    "ticket in the routed DB has been created or touched since this session started. "
+    "CLAUDE.md hard rule: "
     "create a ticket before any work that edits files. Create one NOW via "
     "ticket_create.py (or simplex ticket create), or move the ticket you are "
     "working under to in_progress / add a note to it, before continuing — this "
@@ -157,8 +159,11 @@ def _session_start(session_id: str, state: dict) -> str:
 
 def _has_session_ticket(session_start: str) -> bool:
     """Read-only check in the routed ticket DB (active project, brain fallback):
-    an open/in_progress ticket that was created or touched (status change,
-    note, edit -> updated_at) since the session started.
+    an open/in_progress/pending_user_verification ticket that was created or
+    touched (status change, note, edit -> updated_at) since the session started.
+    pending_user_verification counts (SIMP-D2-099): review-round work —
+    re-issued checklists, notes, fixes from the user's marks — legitimately
+    happens under a parked ticket, and the v2 gate nagged on every such Write.
 
     SIMP-D2-071: the v1 check ("does ANY open ticket exist") never fired in
     2,177 invocations over 30 days because every DB always has open backlog
@@ -168,7 +173,8 @@ def _has_session_ticket(session_start: str) -> bool:
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         (n,) = con.execute(
-            "SELECT COUNT(*) FROM tickets WHERE status IN ('open', 'in_progress') "
+            "SELECT COUNT(*) FROM tickets "
+            "WHERE status IN ('open', 'in_progress', 'pending_user_verification') "
             "AND (created_at >= ? OR updated_at >= ?)",
             (session_start, session_start),
         ).fetchone()

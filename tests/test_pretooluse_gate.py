@@ -104,6 +104,25 @@ def test_in_progress_ticket_touched_this_session_also_satisfies(ticket_gate_env)
     assert rc == 0 and out is None
 
 
+def test_pending_verification_ticket_touched_this_session_satisfies(ticket_gate_env):
+    """SIMP-D2-099: review-round work (re-issued checklists, notes) happens
+    under a ticket parked at pending_user_verification — a note added this
+    session is as much evidence of ticketed work as an in_progress touch."""
+    _insert(ticket_gate_env.tickets_db, "pending_user_verification", _ago(days=3), updated_at=_now())
+    rc, out = ticket_gate_env.run("pv1")
+    assert rc == 0 and out is None
+    assert ("skipped", "session-ticket-exists") in _events(ticket_gate_env.tmp)
+
+
+def test_untouched_pending_verification_ticket_is_backlog(ticket_gate_env):
+    """The backlog rule still holds for parked tickets: awaiting the user's
+    marks since before the session is not a touch."""
+    _insert(ticket_gate_env.tickets_db, "pending_user_verification", _ago(days=3), updated_at=_ago(days=2))
+    rc, out = ticket_gate_env.run("pv2")
+    assert rc == 0
+    assert "[ticket-gate:" in out["systemMessage"]
+
+
 def test_stale_backlog_ticket_does_not_satisfy(ticket_gate_env):
     """SIMP-D2-071: the v1 gate accepted ANY open ticket and therefore never
     fired. An open ticket untouched since before the session is backlog, not
