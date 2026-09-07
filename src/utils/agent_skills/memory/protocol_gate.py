@@ -95,6 +95,7 @@ except ImportError:
 MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
 AUTOTUNE_STATE = _REPO_ROOT / "database" / "memory" / "subconscious_autotune_state.json"
 DISTILLER_STATE = _REPO_ROOT / "database" / "memory" / "distiller_state.json"
+SWEEP_STATE = _REPO_ROOT / "database" / "memory" / "memory_sweep_state.json"
 
 CADENCE_THRESHOLD = 5        # resolved tickets since last memory write that trigger the nag
 CADENCE_NAG_EVERY = 10       # min prompts between repeated cadence nags
@@ -220,6 +221,26 @@ def check_distiller(state: dict) -> str:
         f"- PENDING MEMORY CANDIDATES: {len(pending)} distilled memory candidates await "
         f"the user's review. Propose them this session (simplex distill --review, then "
         f"--approve/--reject <id>) — nothing is written to memory.db until approved."
+    )
+
+
+def check_sweep(state: dict) -> str:
+    """Pending retire candidates from the weekly memory sweep -> surface them,
+    once per session (SIMP-D2-102). The user decided retirement is a
+    conversation, not a chore: the session presents the queue by rule."""
+    if "sweep" in state["once"]:
+        return ""
+    if not SWEEP_STATE.exists():
+        return ""  # the sweep never ran on this machine
+    pending = json.loads(SWEEP_STATE.read_text(encoding="utf-8")).get("pending", [])
+    if not pending:
+        return ""
+    state["once"].append("sweep")
+    return (
+        f"- PENDING RETIRE CANDIDATES: {len(pending)} memory entries were proposed for "
+        f"retirement by the weekly sweep. Walk the user through them by rule this session "
+        f"(simplex memory sweep --review, then --approve/--reject <id|all>) — nothing is "
+        f"retired until the user approves; simplex memory restore reverses a mistake."
     )
 
 
@@ -461,6 +482,7 @@ def main() -> int:
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
         ("autotune", lambda: check_autotune(state)),
         ("distiller", lambda: check_distiller(state)),
+        ("sweep", lambda: check_sweep(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active)),

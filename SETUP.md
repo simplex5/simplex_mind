@@ -115,7 +115,7 @@ python3 src/utils/agent_skills/init.py --mark-onboarded
 ```
 This writes `"onboarding_complete": true` into `database/config.json` (local, untracked).
 
-**Step 8 — Set up cron** (conversation history auto-ingestion + weekly keyword autotune)
+**Step 8 — Set up cron** (conversation history auto-ingestion + weekly keyword autotune + weekly memory sweep)
 ```bash
 crontab -e
 # Add:
@@ -125,9 +125,16 @@ crontab -e
 0 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
   ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_autotune.py \
   >> ~/projects/simplex_mind/logs/subconscious_autotune.log 2>&1
+30 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
+  ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py \
+  >> ~/projects/simplex_mind/logs/memory_sweep.log 2>&1
 ```
 The second entry mines this machine's own conversations weekly for personal subconscious
 keyword candidates (gated pending queue — applied only after in-session user approval).
+The third compiles a weekly proposal of memory.db entries to retire (deterministic rules:
+pending entries whose tickets are all closed, older duplicates, events older than 45 days)
+into a pending queue the session walks you through — nothing is retired until you approve,
+and `simplex memory restore <ID>` reverses a retirement.
 
 > This step turns on verbatim transcript storage. [PRIVACY.md](PRIVACY.md) documents exactly
 > what is collected, where it lives, and how to remove it (`simplex history purge`). For manual

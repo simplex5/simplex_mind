@@ -127,3 +127,19 @@ def test_projects_yaml_warns_on_missing_ref_file(fake_repo):
     assert res["level"] == doctor.WARN and "ref_file missing" in res["detail"]
     (proj / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
     assert doctor.check_projects_yaml(root)["level"] == doctor.OK
+
+
+# ── SIMP-D2-102 weekly retire sweep ──────────────────────────────────────────
+
+def test_memory_sweep_check_states(fake_repo):
+    import json
+    root = fake_repo(config={"onboarding_complete": True})
+    state = root / "database" / "memory" / "memory_sweep_state.json"
+    assert doctor.check_memory_sweep(root)["level"] == doctor.WARN          # never run
+    state.write_text(json.dumps({"last_run": "2026-09-13T04:30:00", "pending": [{"id": 1}]}), encoding="utf-8")
+    ok = doctor.check_memory_sweep(root)
+    assert ok["level"] == doctor.OK and "1 retire candidates pending" in ok["detail"]
+    state.write_text(json.dumps({"last_run_error": {"error": "boom"}}), encoding="utf-8")
+    assert doctor.check_memory_sweep(root)["level"] == doctor.FAIL
+    state.write_text("{nope", encoding="utf-8")
+    assert doctor.check_memory_sweep(root)["level"] == doctor.FAIL

@@ -36,6 +36,8 @@ COMMANDS = {
     ("memory", "sync"): ("memory.memory_sync", []),
     ("memory", "explain"): ("memory.memory_recall", ["--explain"]),
     ("memory", "retire"): ("memory.memory_retire", []),
+    ("memory", "restore"): ("memory.memory_restore", []),
+    ("memory", "sweep"): ("memory.memory_sweep", []),
     ("history", "ingest"): ("conversation.conversation_ingest", []),
     ("history", "search"): ("conversation.conversation_read", ["--action", "search"]),
     ("history", "stats"): ("conversation.conversation_read", ["--action", "stats"]),

@@ -51,6 +51,7 @@ DIGEST_DECISIONS = 5      # newest decisions shown (SIMP-D2-071)
 DECISION_CHARS = 800      # per-decision cap; avg entry is ~800 chars, 150 made the section decorative
 SYSTEMS_FILE = MEMORY_DIR / "systems.md"
 DISTILLER_STATE = MEMORY_DIR / "distiller_state.json"
+SWEEP_STATE = MEMORY_DIR / "memory_sweep_state.json"
 
 # Import memory_db
 try:
@@ -294,6 +295,32 @@ def _get_distiller_status() -> List[str]:
     return []
 
 
+def _get_sweep_status() -> List[str]:
+    """Weekly retire sweep (SIMP-D2-102): last-run line, a failed-cron line,
+    and the PENDING RETIRE CANDIDATES line when the queue is non-empty.
+    A missing state file means the sweep never ran — section omitted."""
+    try:
+        if not SWEEP_STATE.exists():
+            return []
+        state = json.loads(SWEEP_STATE.read_text(encoding='utf-8'))
+    except Exception as e:
+        log.warning("digest: sweep state unreadable (%s)", e)
+        return [f"PENDING RETIRE CANDIDATES: UNAVAILABLE — {type(e).__name__}: {e} (memory_sweep_state.json)"]
+    lines = []
+    err = state.get('last_run_error')
+    if err:
+        lines.append(f"MEMORY SWEEP CRON FAILED [{str(err.get('at', ''))[:10]}]: "
+                     f"{err.get('error', 'unknown')} — check logs/memory_sweep.log")
+    if state.get('last_run'):
+        lines.append(f"Memory sweep last run: {state['last_run'][:10]} — {state.get('last_run_summary', '')}")
+    pending = state.get('pending', [])
+    if pending:
+        lines.append(f"PENDING RETIRE CANDIDATES: {len(pending)} — propose them to the user by rule "
+                     f"(simplex memory sweep --review, then --approve/--reject <id|all>); "
+                     f"nothing is retired until approved, simplex memory restore reverses it")
+    return lines
+
+
 def _check_subconscious_index_staleness() -> List[str]:
     """Warn when pieces/keyword-overlay were edited after the index was built —
     the recall hook would silently serve stale text (SIMP-L1-028)."""
@@ -515,6 +542,13 @@ def generate_digest() -> str:
     if pending_mem:
         parts.append("## Memory Candidates")
         parts.extend(pending_mem)
+        parts.append("")
+
+    # 7. Retire sweep — only once the weekly job has run (SIMP-D2-102)
+    sweep = _get_sweep_status()
+    if sweep:
+        parts.append("## Memory Sweep")
+        parts.extend(sweep)
         parts.append("")
 
     env_issues = _check_onboarding_state() + _check_venv_drift()

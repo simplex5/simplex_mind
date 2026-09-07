@@ -162,6 +162,8 @@ simplex checklist audit            # pending manual-test checklists: closed cita
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
 simplex checklist complete <path> --result "..." --tickets <IDs>        # summary entry + move to completed/
 simplex distill --dry-run          # memory distiller (manual; see Memory Protocol)
+simplex memory sweep --review      # weekly retire proposal: review, then --approve/--reject <id|all>
+simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is ever deleted)
 ```
 
 ---
@@ -312,6 +314,17 @@ quiet, undistilled sessions and writes a prose session summary plus memory CANDI
 pending queue — nothing reaches memory.db until the user approves (`--review`, then
 `--approve <id>` / `--reject <id>`). The digest and protocol gate surface `PENDING MEMORY
 CANDIDATES`; propose them to the user, never approve on your own. Never run it unattended.
+
+**Retire sweep (weekly cron, SIMP-D2-102):** `memory/memory_sweep.py` compiles a proposal of
+entries to retire from deterministic rules only — pending-wording entries whose cited tickets
+are all closed, older near-duplicates, events older than 45 days at importance ≤ 8; preferences
+are never proposed — into a pending queue. When the digest shows `PENDING RETIRE CANDIDATES`
+(the protocol gate re-surfaces it once per session), run `simplex memory sweep --review`,
+walk the user through the candidates grouped by rule with one line each, and resolve with
+`--approve`/`--reject <id|all>`. Nothing is retired until the user approves; retiring is
+soft (the row stays, `is_active = 0`) and `simplex memory restore <ID> --reason "..."`
+reverses it. Retirement is a conversation, never a chore and never automatic (user decision
+2026-09-06).
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Use Read + Edit tools on `database/memory/MEMORY.md`.

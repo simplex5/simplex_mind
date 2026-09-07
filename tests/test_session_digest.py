@@ -229,3 +229,22 @@ def test_recent_low_importance_decision_survives_a_deep_pool(monkeypatch, mem_db
     out = session_digest.generate_digest()
     assert "checklist 093: decided today" in out
     assert "big old decision" not in out
+
+
+# ── SIMP-D2-102 weekly retire sweep ──────────────────────────────────────────
+
+def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
+    import json
+    state = tmp_path / "memory_sweep_state.json"
+    monkeypatch.setattr(session_digest, "SWEEP_STATE", state)
+    assert "Memory Sweep" not in session_digest.generate_digest()          # never ran: silent
+    state.write_text(json.dumps({"last_run": "2026-09-13T04:30:00+00:00", "last_run_summary": "scanned 3: 0 queued",
+                                 "pending": [], "last_run_error": None}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "Memory sweep last run: 2026-09-13" in out and "PENDING RETIRE" not in out
+    state.write_text(json.dumps({"last_run": "2026-09-13T04:30:00+00:00", "pending": [{"id": 1}, {"id": 2}],
+                                 "last_run_error": {"at": "2026-09-13", "error": "boom"}}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "PENDING RETIRE CANDIDATES: 2" in out and "MEMORY SWEEP CRON FAILED [2026-09-13]: boom" in out
+    state.write_text("{not json", encoding="utf-8")
+    assert "PENDING RETIRE CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
