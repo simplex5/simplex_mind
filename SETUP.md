@@ -197,8 +197,9 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Git**: `git_commit.py` — `init`, `status`, `commit`, `diff`, `merge-master` (develop → master with the develop-only `testing/` tree stripped)
 - **Review rounds**: `checklist_new.py`, `checklist_complete.py`, `checklist_audit.py` — every user-facing change ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
 - **Distiller**: `memory/distiller.py` — manual `simplex distill`; summaries + memory candidates, nothing written without `--approve`
+- **Memory sweep**: `memory/memory_sweep.py` — weekly `simplex memory sweep`; deterministic retire proposal, nothing retired without `--approve`; `memory/memory_restore.py` reverses a retirement
 - **Init**: `init.py` — bootstraps `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
-- **Doctor**: `doctor.py` — 15 health checks, exit 1 when degraded; `--status` compact page
+- **Doctor**: `doctor.py` — 16 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
 - **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill tools (`simplex --help`); activate the venv first, or call it by path; git and subconscious tools are script-path only; script paths stay canonical
 ```
