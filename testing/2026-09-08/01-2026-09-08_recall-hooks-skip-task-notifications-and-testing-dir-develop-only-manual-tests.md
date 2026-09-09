@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-09-08_recall-hooks-skip-task-notifications-and-testing-dir-develop-only-manual-tests_reviewed.md`. Ticket SIMP-D2-020 closes only on your marks.
 
-**Verified against:** 6f640a0949a8631cdeda2536115e0f1247d6fbd4 (dirty)
+**Verified against:** 4e15b5e — the SIMP-D2-020/123 implementation is committed at this sha; re-stamped 2026-09-08 from 6f640a0 (dirty) at commit time (protocol rule 1). Every fenced command was dry-run as pasted on 2026-09-08 (Git Bash, venv active): A2/A4 silent, A3/A5 `('skipped', 'task-notification')`, A6 ADMITTED #375 and #80, B2 printed the Skipping line, B3 `0`, B5 `37 passed`.
 **Covers:** src/utils/agent_skills/memory/hook_state.py,src/utils/agent_skills/memory/memory_recall.py,src/utils/agent_skills/subconscious/subconscious_recall.py,src/utils/agent_skills/git_commit.py
 **Branch under test:** develop (SIMP-D2-020 and SIMP-D2-123 share this checklist) — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -18,7 +18,7 @@ code (a different branch runs different code; verify after the merge, not before
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `6f640a0` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `4e15b5e` or later.
 
 ---
 
