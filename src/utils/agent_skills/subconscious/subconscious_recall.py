@@ -160,6 +160,9 @@ def main() -> int:
 
     if not prompt or prompt.startswith("/") or len(prompt.split()) < MIN_PROMPT_WORDS:
         return _done("skipped", "short-or-command-prompt")
+    if hook_state.is_task_notification(prompt):
+        # A finished subagent's report, not the user's words (SIMP-D2-020).
+        return _done("skipped", "task-notification")
     if not INDEX_PATH.exists():
         return _done("skipped", "no-index")
     index = json.loads(INDEX_PATH.read_text(encoding="utf-8"))

@@ -296,7 +296,10 @@ python3 src/utils/agent_skills/memory/memory_read.py --format markdown
 to two memory.db entries that match each prompt (active project + global, importance ≥ 6,
 once per session each) with a `[memory-recall: #id]` marker. Treat injected entries as
 recorded background, verify anything time-sensitive, and still search explicitly when a
-prompt depends on past decisions the hook did not surface.
+prompt depends on past decisions the hook did not surface. Both recall hooks (memory and
+subconscious) skip background-task completion notices - a finished subagent's report wrapped
+in the `<task-notification>` envelope is not the user's words and no longer spends the
+once-per-session budget (SIMP-D2-020; hooks.db logs the skip as `task-notification`).
 
 **Write a memory entry:**
 ```bash

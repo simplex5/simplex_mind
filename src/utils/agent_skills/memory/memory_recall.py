@@ -416,6 +416,9 @@ def main() -> int:
 
     if not prompt or prompt.startswith("/") or len(prompt.split()) < MIN_PROMPT_WORDS:
         return _done("skipped", "short-or-command-prompt")
+    if hook_state.is_task_notification(prompt):
+        # A finished subagent's report, not the user's words (SIMP-D2-020).
+        return _done("skipped", "task-notification")
 
     state = hook_state.get_state("memory_recall", session_id, default={}) or {}
     injected = set(state.get("injected", []))

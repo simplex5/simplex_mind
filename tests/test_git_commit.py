@@ -108,3 +108,35 @@ def test_git_add_lock_persisting_exits_cleanly(repo, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         git_commit._git_add(["src/"])
     assert len(calls) == 2 and "index.lock" in capsys.readouterr().err
+
+
+def _checkout(root, branch, new=True):
+    args = ["git", "checkout", "-q"] + (["-b"] if new else []) + [branch]
+    subprocess.run(args, cwd=root, check=True)
+
+
+def test_testing_dir_is_staged_on_develop_only(repo, capsys):
+    """SIMP-D2-123: the brain testing/ tree is develop-only; a blanket commit on
+    any other branch must leave it untracked and say so."""
+    _commit("base")
+    (repo / "testing" / "2026-09-07").mkdir(parents=True)
+    (repo / "testing" / "2026-09-07" / "01-x-manual-tests.md").write_text("- [ ] a\n", encoding="utf-8")
+    _checkout(repo, "some-project")
+    (repo / "src" / "tool.py").write_text("x = 2" + chr(10), encoding="utf-8")
+    _commit("project branch commit")
+    out = capsys.readouterr().out
+    assert "testing/2026-09-07/01-x-manual-tests.md" not in _tracked(repo)
+    assert "Skipping testing/ on branch 'some-project'" in out
+    _checkout(repo, "develop")
+    (repo / "src" / "tool.py").write_text("x = 3" + chr(10), encoding="utf-8")
+    _commit("develop commit")
+    assert "testing/2026-09-07/01-x-manual-tests.md" in _tracked(repo)
+
+
+def test_explicit_paths_stage_testing_anywhere(repo):
+    _commit("base")
+    _checkout(repo, "other")
+    (repo / "testing").mkdir()
+    (repo / "testing" / "t.md").write_text("- [ ] a\n", encoding="utf-8")
+    _commit("forced", paths=["testing/t.md"])
+    assert "testing/t.md" in _tracked(repo)

@@ -329,3 +329,14 @@ def test_recall_survives_a_pre_v4_memory_db(recall_env):
     assert rc == 0 and out is not None
     assert "[memory-recall: #" in out["systemMessage"]
     assert "degraded" not in out["systemMessage"]
+
+
+def test_task_notification_is_skipped_and_logged(recall_env):
+    """A finished subagent report arrives as a user-turn message wrapped in the
+    harness envelope; it must not spend the once-per-session budget (SIMP-D2-020)."""
+    eid = recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    note = "<task-notification>\n<task-id>afb8fbefe43bd56cb</task-id>\n<summary>Agent Verify wave 2 finished</summary>\n<result>Verified the unity navmesh agent snap during validate; evidence, assumption, risk, trade-off, rebase git history confirmed.</result>\n</task-notification>"
+    assert recall_env.run(note)[1] is None
+    assert ("skipped", "task-notification") in recall_env.events()
+    rc, out = recall_env.run(PROMPT)
+    assert out is not None and f"#{eid}" in out["systemMessage"]

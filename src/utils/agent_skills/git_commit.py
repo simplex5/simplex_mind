@@ -102,13 +102,32 @@ def _git_add(paths: list[str]) -> None:
     sys.exit(1)
 
 
+def _current_branch() -> str:
+    res = _git("rev-parse", "--abbrev-ref", "HEAD", check=False)
+    return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+
 def _collect_framework_paths() -> list[str]:
-    """Return list of existing framework paths to stage."""
+    """Return list of existing framework paths to stage.
+
+    DEVELOP_ONLY_DIRS are staged on develop only (SIMP-D2-123): on any other
+    branch the brain's testing/ tree is untracked by design (merge-master
+    strips it from master; project branches never carry it), so a blanket
+    stage there re-adds whatever checklist sits in the working tree and the
+    next session has to untrack it again - three chore commits on animal-town
+    before this guard. An explicit `--paths testing/...` still works anywhere.
+    """
     paths = []
+    branch = _current_branch()
     for d in FRAMEWORK_DIRS:
         full = _PROJECT_ROOT / d
-        if full.is_dir():
-            paths.append(d)
+        if not full.is_dir():
+            continue
+        if d.rstrip("/") in DEVELOP_ONLY_DIRS and branch != "develop":
+            print(f"[git_commit] Skipping {d} on branch '{branch or '?'}' - "
+                  f"develop-only (SIMP-D2-123); pass --paths to force")
+            continue
+        paths.append(d)
     for f in FRAMEWORK_FILES:
         full = _PROJECT_ROOT / f
         if full.is_file():

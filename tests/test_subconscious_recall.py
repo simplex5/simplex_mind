@@ -107,3 +107,17 @@ def test_legacy_list_state_migrates_as_fired(recall_env):
     assert out["systemMessage"] == "[subconscious: beta]"  # alpha cooling from prompt 0
     st = recall_env.state("old")
     assert st["fired"]["alpha"] == 0 and st["flags"] == ["__dim_mismatch_warned__"]
+
+
+def test_task_notification_is_skipped_and_does_not_consume_cooldown(recall_env):
+    """SIMP-D2-020: a subagent report matching the reasoning-craft vocabulary must
+    not fire a piece nor count as an eligible prompt."""
+    note = "<task-notification>\n<task-id>afb8fbefe43bd56cb</task-id>\n<summary>Agent Verify wave 2 finished</summary>\n<result>Verified the unity navmesh agent snap during validate; evidence, assumption, risk, trade-off, rebase git history confirmed.</result>\n</task-notification>"
+    assert recall_env.run(note) is None
+    assert recall_env.calls["embed"] == 0
+    assert recall_env.state() is None
+    con = sqlite3.connect(hook_state.DB_PATH)
+    rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='subconscious_recall'").fetchall()
+    con.close()
+    assert ("skipped", "task-notification") in rows
+    assert recall_env.run("please rebase this onto the git history cleanly now") is not None

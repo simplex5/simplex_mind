@@ -1,0 +1,165 @@
+# Recall hooks skip task notifications and testing dir develop only — manual tests (SIMP-D2-020)
+
+Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
+back as `01-2026-09-08_recall-hooks-skip-task-notifications-and-testing-dir-develop-only-manual-tests_reviewed.md`. Ticket SIMP-D2-020 closes only on your marks.
+
+**Verified against:** 6f640a0949a8631cdeda2536115e0f1247d6fbd4 (dirty)
+**Covers:** src/utils/agent_skills/memory/hook_state.py,src/utils/agent_skills/memory/memory_recall.py,src/utils/agent_skills/subconscious/subconscious_recall.py,src/utils/agent_skills/git_commit.py
+**Branch under test:** develop (SIMP-D2-020 and SIMP-D2-123 share this checklist) — this check is only valid on a checkout that carries the
+code (a different branch runs different code; verify after the merge, not before).
+
+## Prerequisites
+
+- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+      ```
+      cd /h/projects/simplex_mind
+      source venv/Scripts/activate
+      ```
+      PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
+      active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
+- [ ] `git branch --show-current` prints `develop`.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `6f640a0` or later.
+
+---
+
+## A. Both recall hooks skip a task-notification payload (SIMP-D2-020)
+
+The harness delivers a finished subagent's report to the main session as a user-turn message
+wrapped in a `<task-notification>` envelope. Before this fix both hooks matched that text like a
+prompt of yours (measured 2026-09-08: 6 real prompts, 25 fires of each hook). These steps feed
+the hooks exactly what the harness feeds them - a JSON payload on stdin - with a session id
+minted here (`chk-020`) so the hooks.db rows you read are this run's and nobody else's.
+
+- [ ] **A1. Write the notification payload.**
+      ```
+      printf '%s' '{"session_id":"chk-020","prompt":"<task-notification>\n<task-id>abc</task-id>\n<summary>Agent finished</summary>\n<result>verify evidence assumption risk trade-off rebase git history navmesh agent snap validate enabling</result>\n</task-notification>"}' > /tmp/chk020.json && grep -c '<task-notification>' /tmp/chk020.json
+      ```
+      Pass: `1` (the file holds the envelope tag; A2/A3 prove it also parses - Windows Python cannot
+      open Git Bash's `/tmp` path directly, which is why this check is a grep and not a json.load).
+      Fail: `0` or `grep: … No such file` - re-paste the command; the quotes must survive intact.
+
+- [ ] **A2. memory_recall stays silent on it.**
+      ```
+      python src/utils/agent_skills/memory/memory_recall.py < /tmp/chk020.json || echo "FAIL exit=$?"
+      ```
+      Pass: NOTHING is printed (no JSON, no `[memory-recall: …]` marker, no FAIL line).
+      <!-- src: memory/memory_recall.py main - is_task_notification -> _done("skipped", "task-notification") before any DB read -->
+      Fail: a JSON block containing `"systemMessage": "[memory-recall: #` - the hook injected memories for an agent report.
+
+- [ ] **A3. The skip is logged, keyed on this run's session id.**
+      ```
+      python -c "import sqlite3;print(sqlite3.connect('database/hooks.db').execute(\"select outcome, reason from hook_events where hook='memory_recall' and session_id='chk-020' order by id desc limit 1\").fetchone())"
+      ```
+      Pass: `('skipped', 'task-notification')`.
+      <!-- src: memory/hook_state.py is_task_notification; memory/memory_recall.py main -->
+      Fail: `None` (the hook never ran - check the venv is active and you are in /h/projects/simplex_mind) or `('fired', …)`.
+
+- [ ] **A4. subconscious_recall stays silent on it.**
+      ```
+      python src/utils/agent_skills/subconscious/subconscious_recall.py < /tmp/chk020.json || echo "FAIL exit=$?"
+      ```
+      Pass: NOTHING is printed (no `[subconscious: …]` marker). The payload deliberately carries
+      the reasoning-craft words (evidence, assumption, risk, trade-off) that used to match pieces.
+      <!-- src: subconscious/subconscious_recall.py main - is_task_notification -> _done("skipped", "task-notification") before the index is read -->
+      Fail: a JSON block with `"systemMessage": "[subconscious:`.
+
+- [ ] **A5. That skip is logged too.**
+      ```
+      python -c "import sqlite3;print(sqlite3.connect('database/hooks.db').execute(\"select outcome, reason from hook_events where hook='subconscious_recall' and session_id='chk-020' order by id desc limit 1\").fetchone())"
+      ```
+      Pass: `('skipped', 'task-notification')`.
+      Fail: `None` or `('fired', …)`.
+
+- [ ] **A6. Your own words still fire (the budget was not spent).** This replays the decision
+      read-only against memory.db, so it proves the matcher is intact without injecting anything.
+      ```
+      python src/utils/agent_skills/memory/memory_recall.py --explain "why do the recall hooks fire on background task notifications instead of my prompts"
+      ```
+      Pass: the report lists at least one `ADMITTED` entry (the SIMP-D2-020 decision, memory #375,
+      is a global entry and matches this wording).
+      <!-- src: memory/memory_recall.py explain() - prints signal tokens and ADMITTED/REJECTED rows -->
+      Fail: every row `REJECTED` or `no candidates` - the matcher itself regressed; report it.
+      **Expected - do not report:** this command runs OUTSIDE a hook, so no `[memory-recall: #…]`
+      marker appears and nothing is injected anywhere; the ADMITTED line is the whole proof.
+
+---
+
+## B. `git_commit.py` stages `testing/` on develop only (SIMP-D2-123)
+
+Three chore commits on the animal-town branch untracked a brain checklist that a blanket
+`git_commit.py commit` had swept in. On any branch but develop the tool now skips `testing/`
+and says so. This section uses a throwaway branch and deletes it.
+
+- [ ] **B0. Your tree must be clean first - B2 commits EVERY modified framework file onto the
+      throwaway branch and B4 deletes that branch.** (The author lost uncommitted work exactly this
+      way on 2026-09-08 and recovered it from the reflog; do not skip this step.)
+      ```
+      git status --short | grep -vE '^\?\?' || echo "CLEAN"
+      ```
+      Pass: `CLEAN` (no ` M`/`A `/`D ` lines; untracked `??` files are fine).
+      Fail: any modified line - commit or `git stash` it first, then re-run B0.
+
+- [ ] **B1. Make a throwaway branch with a checklist in the tree and one framework change.**
+      ```
+      git checkout -q -b chk-123-throwaway && mkdir -p testing/2099-01-01 && printf '%s' '- [ ] probe' > testing/2099-01-01/01-probe-manual-tests.md && printf '%s' '# probe' > src/utils/agent_skills/_chk123_probe.md && git branch --show-current
+      ```
+      Pass: `chk-123-throwaway`.
+      Fail: anything else - do not continue; `git checkout develop` and start B1 again.
+
+- [ ] **B2. A blanket commit skips the checklist and says why.**
+      ```
+      python src/utils/agent_skills/git_commit.py commit -m "chk-123 probe" | grep -E "Skipping testing/|Committed"
+      ```
+      Pass: two lines: `[git_commit] Skipping testing/ on branch 'chk-123-throwaway' - develop-only (SIMP-D2-123); pass --paths to force` then `[git_commit] Committed: …`.
+      <!-- src: git_commit.py _collect_framework_paths - the DEVELOP_ONLY_DIRS branch check -->
+      Fail: no `Skipping` line, or B3 shows the probe checklist tracked.
+
+- [ ] **B3. The checklist is not in that commit.**
+      ```
+      git ls-files testing/2099-01-01 | grep -c probe
+      ```
+      Pass: `0` (B2 printed `Committed`, so the commit itself happened - that is what makes this
+      `0` meaningful; before the fix it read `1`).
+      Fail: `1`.
+
+- [ ] **B4. Clean up: back to develop, delete the branch and the probe file.**
+      ```
+      git checkout -q develop && git branch -q -D chk-123-throwaway && rm -rf testing/2099-01-01 && git status --short testing/2099-01-01 src/utils/agent_skills/_chk123_probe.md && git branch --show-current
+      ```
+      Pass: only `develop` is printed (the status output for the two probe paths is empty - the
+      probe file lived on the deleted branch and the untracked checklist is removed).
+      **Expected - do not report:** an unscoped `git status` may list other untracked files under
+      `testing/`; only the two probe paths matter here.
+      Fail: any path listed - remove it by hand before continuing.
+
+- [ ] **B5. The develop half and both skips are covered by tests.**
+      ```
+      python -m pytest tests/test_git_commit.py tests/test_memory_recall.py tests/test_subconscious_recall.py
+      ```
+      Pass: the summary line reads `37 passed in …` (never add `-q`; the count must show).
+      <!-- src: tests/test_git_commit.py test_testing_dir_is_staged_on_develop_only + test_explicit_paths_stage_testing_anywhere; tests/test_memory_recall.py test_task_notification_is_skipped_and_logged; tests/test_subconscious_recall.py test_task_notification_is_skipped_and_does_not_consume_cooldown -->
+      Fail: any `failed` in the summary - paste it.
+
+---
+
+## Known limits
+
+- The live case (a real subagent finishing while you watch) is not scripted here; the payload in
+  A1 is the envelope shape captured from the conversation history on 2026-09-08. If the harness
+  ever changes the envelope (`<task-notification>` + `<task-id>`), the hooks fall back to their
+  old behaviour silently - the A3/A5 rows are the canary.
+- `protocol_gate.py` is deliberately unchanged: its demands are wanted on notification turns too.
+- `--paths testing/…` still stages a checklist on any branch (by design; covered by a test, not here).
+
+## Dev command appendix
+
+| Command | What it does |
+|---|---|
+| `source venv/Scripts/activate` | Puts `simplex`/`python` on PATH for this terminal window |
+| `python src/utils/agent_skills/memory/memory_recall.py < file.json` | Runs the memory recall hook exactly as the harness does (stdin JSON); prints JSON only when it injects |
+| `python src/utils/agent_skills/subconscious/subconscious_recall.py < file.json` | Same for the subconscious hook |
+| `python src/utils/agent_skills/memory/memory_recall.py --explain "…"` | Read-only replay of the recall decision; no injection, no DB write |
+| `python src/utils/agent_skills/git_commit.py commit -m "…"` | Stages framework paths and commits (B2 commits on a throwaway branch only) |
+| `python -m pytest tests/…` | Runs the named test files; no spend |
+
+Nothing here writes to memory.db. A2-A5 add rows to `database/hooks.db` (runtime, gitignored).

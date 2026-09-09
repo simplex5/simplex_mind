@@ -139,7 +139,7 @@ Extended 2026-09-05 (SIMP-D2-072): **memory recall hook** (`memory/memory_recall
 UserPromptSubmit) — the read half of memory.db made automatic after telemetry showed 299
 entries written and 5 ever read: per prompt, BM25 + stored-embedding cosine against the
 active project's + global entries (importance ≥ 6), ≤ 2 injected once per session each with a
-`[memory-recall: #id]` marker, access bookkeeping written back so pruning finally has data. Precision floor added the same day (SIMP-D2-077) after a
+`[memory-recall: #id]` marker, access bookkeeping written back so pruning finally has data. Since 2026-09-08 (SIMP-D2-020) both this hook and the subconscious recall hook skip background-task completion notices - a finished subagent's report arrives as a user-turn message in the `<task-notification>` envelope (`hook_state.is_task_notification`), and one measured session had 6 real prompts against 25 fires of each hook, the tail hours after the last prompt; the skip is logged as `task-notification`. Precision floor added the same day (SIMP-D2-077) after a
 replay of real prompts showed stopword-only overlap injecting unrelated entries: stopwords
 dropped, ≥ 2 shared content tokens and ≥ 25% coverage required before any keyword score.
 Extended 2026-09-06 (SIMP-D2-092): the floor counts only signal tokens (a static `BRAIN_NOISE`

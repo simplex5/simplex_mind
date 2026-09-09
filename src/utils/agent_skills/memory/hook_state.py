@@ -74,6 +74,29 @@ CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id, created_
 """
 
 
+TASK_NOTIFICATION_TAG = "<task-notification>"
+
+
+def is_task_notification(prompt: str) -> bool:
+    """True when a UserPromptSubmit payload is a background-task completion
+    notice rather than the user's own words (SIMP-D2-020).
+
+    The harness delivers a finished subagent's report to the main session as a
+    user-turn message wrapped in a fixed ``<task-notification>`` envelope
+    (``<task-id>``, ``<summary>``, ``<result>``), sometimes behind a
+    ``[SYSTEM NOTIFICATION - NOT USER INPUT]`` preamble. Measured 2026-09-08:
+    one session had 6 user prompts but 25 fires of each recall hook, the tail of
+    them hours after the last real prompt, each spending the once-per-session
+    injection budget on an agent's vocabulary. Recall hooks skip these; the
+    outcome is logged as ``task-notification`` so hooks.db shows the skip.
+    """
+    if not prompt:
+        return False
+    head = prompt.lstrip()[:600]
+    return head.startswith(TASK_NOTIFICATION_TAG) or (
+        TASK_NOTIFICATION_TAG in head and "<task-id>" in head)
+
+
 def get_connection() -> sqlite3.Connection:
     """WAL from day one — multiple hooks write here on every prompt."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
