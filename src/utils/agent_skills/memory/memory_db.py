@@ -254,11 +254,55 @@ def _migration_4_supersede_authored(conn):
     conn.commit()
 
 
+def _migration_5_repair_access_log_fk(conn):
+    """v5: repair memory_access_log's foreign key (SIMP-D1-064).
+
+    Migration 2 renames memory_entries to memory_entries_old before rebuilding
+    it. SQLite >= 3.26 rewrites child-table FK references on RENAME, so on
+    every DB that ran migration 2 the access log ended up REFERENCES
+    "memory_entries_old" — a table the same migration then drops. Every row
+    fails PRAGMA foreign_key_check (doctor db-integrity FAIL). Rebuild the
+    table from the frozen v1 DDL, rows preserved, in one transaction; guarded
+    no-op on healthy DBs. The rebuild creates the new table under a temporary
+    name and renames it — nothing references memory_access_log, so that
+    RENAME cannot repeat the defect. DDL is frozen literal SQL (SIMP-D2-040)."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='memory_access_log'").fetchone()
+    if not row or "memory_entries_old" not in row[0]:
+        return
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DROP TABLE IF EXISTS memory_access_log_repair")
+        conn.execute('''
+            CREATE TABLE memory_access_log_repair (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id INTEGER,
+                access_type TEXT CHECK(access_type IN ('read', 'search', 'update', 'reference')),
+                query TEXT,
+                accessed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                session_id TEXT,
+                FOREIGN KEY (memory_id) REFERENCES memory_entries(id)
+            )
+        ''')
+        conn.execute('''
+            INSERT INTO memory_access_log_repair (id, memory_id, access_type, query, accessed_at, session_id)
+            SELECT id, memory_id, access_type, query, accessed_at, session_id FROM memory_access_log
+        ''')
+        conn.execute("DROP TABLE memory_access_log")
+        conn.execute("ALTER TABLE memory_access_log_repair RENAME TO memory_access_log")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migrate_type_constraint),
     (3, _migration_3_scope_provenance),
     (4, _migration_4_supersede_authored),
+    (5, _migration_5_repair_access_log_fk),
 ]
 
 
