@@ -76,7 +76,24 @@ engine-side verification with evidence, never saves mutated scenes), scribe
 (sonnet/xhigh, tickets/memory/checklists via the CLI tools), game-designer (opus/xhigh,
 read-only design proposals), researcher (opus/high, sourced lookups). All project-agnostic per the framework guardrail; the
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
-workflow.
+workflow. A project branch may retier its own copies. Those pins are recorded on that branch
+and never here.
+
+**Agent bench** (`src/utils/agent_skills/agent_bench.py`, `simplex bench`, SIMP-D2-126,
+2026-09-22): decides roster pins with evidence instead of guesses. It runs one agent
+definition headless (`claude -p --agent`) under each MODEL:EFFORT config against a fixed task
+suite. The scribe suite has five tasks: ticket batch, memory batch with scope and supersede,
+systems.md entry, checklist authoring, and checklist correction. Grading is deterministic, and
+silent failures (wrong scope, ticked boxes, stale re-stamp, out-of-scope edits, git
+mutations) are reported apart from loud ones. Every run gets a hermetic sandbox: a copied
+brain tree with fresh DBs, the fixture project `benchtown`, hooks and user settings and MCP
+off, and the parent session's CLAUDE_* env stripped (an inherited CLAUDE_EFFORT would
+override the effort under test). A leak guard aborts the run if the real memory.db or any
+registered tickets.db changes. `--self-test` proves that every outcome check fails on the
+seeded baseline and passes on a golden solution. It and `--dry-run` never call a model;
+every other mode spends money, capped per run and per matrix. Known limit: the stream-json
+init event names neither the agent nor the effort. The agent is confirmed by its exact tool
+grant, and the effort is trusted from the flag.
 
 **Protocol enforcement layer** (SIMP-D2-017, 2026-07-26): hooks enforce what instructions
 couldn't. SessionStart hook auto-injects `session_digest.py` (start protocol can no longer be

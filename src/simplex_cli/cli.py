@@ -47,6 +47,7 @@ COMMANDS = {
     ("checklist", "new"): ("checklist_new", []),
     ("checklist", "complete"): ("checklist_complete", []),
     ("distill",): ("memory.distiller", []),
+    ("bench",): ("agent_bench", []),
 }
 
 
