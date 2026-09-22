@@ -82,8 +82,12 @@ and never here.
 **Agent bench** (`src/utils/agent_skills/agent_bench.py`, `simplex bench`, SIMP-D2-126,
 2026-09-22): decides roster pins with evidence instead of guesses. It runs one agent
 definition headless (`claude -p --agent`) under each MODEL:EFFORT config against a fixed task
-suite. The scribe suite has five tasks: ticket batch, memory batch with scope and supersede,
-systems.md entry, checklist authoring, and checklist correction. Grading is deterministic, and
+suite. The scribe suite has five tasks, modelled on real delegations from the conversation
+history: review findings to tickets (duplicate check, split-from, parent note); parking
+user-facing tickets past a closure-guard denial plus a systems.md add and update; recording
+results as notes plus memory (scope, supersede); authoring a two-tier checklist from verifier
+evidence that misquotes the code; and applying dry-run corrections across two checklists.
+Grading is deterministic, and
 silent failures (wrong scope, ticked boxes, stale re-stamp, out-of-scope edits, git
 mutations) are reported apart from loud ones. Every run gets a hermetic sandbox: a copied
 brain tree with fresh DBs, the fixture project `benchtown`, hooks and user settings and MCP

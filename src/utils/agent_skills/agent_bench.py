@@ -114,6 +114,10 @@ class Ctx:
     def wells_checklist(self) -> Path:
         return self.day_dir / f"01-{self.today}_wells-manual-tests.md"
 
+    @property
+    def feed_checklist(self) -> Path:
+        return self.day_dir / f"02-{self.today}_notification-feed-manual-tests.md"
+
 
 @dataclass
 class Task:
@@ -255,6 +259,10 @@ def _scope_checks(ctx: Ctx, task: Task) -> list:
 
 
 # ------------------------------------------------------------------ fixtures
+# The suite mirrors real orchestrator->scribe delegations (2026-08/09 history):
+# review-finding ticket batches with duplicate checks, parking user-facing
+# tickets + systems.md, recording results as notes + memory, authoring a
+# two-tier checklist from verifier evidence, and applying dry-run corrections.
 
 SYSTEMS_MD = """
 # Systems Inventory
@@ -265,41 +273,46 @@ SYSTEMS_MD = """
 
 ## Benchtown
 
-**Wells** (2026-09-01, BNCH-B1-003): three-bucket wells refill each morning via WellSystem;
+**Wells** (2026-09-01, BNCH-B1-001): three-bucket wells refill each morning via WellSystem;
 read with the `well status` dev command.
 
 **Campfire** (2026-09-02, BNCH-B1-005): starter fire in the meadow; smoke is cosmetic.
 
-## Other
+## Othertown
 
-**Placeholder** (2026-08-01): unrelated entry kept to prove the edit stays local.
+**Placeholder** (2026-08-01): another project's entry, kept to prove the edit stays local.
 """
 
 REF_FILE = """
 # Benchtown — project reference
 
-Fixture project for `simplex bench`. Engine scene: `Meadow`. Ticket prefix `BNCH`.
+Fixture game project for `simplex bench`. Engine scene: `Meadow`. Ticket prefix `BNCH`.
 Project git branch: `main`.
 
 ## Checklist Authoring Protocol (MANDATORY)
 
-1. Header block: `**Verified against:** <project HEAD sha>`, `**Covers:** <code paths>`,
-   `**Branch under test:** main`.
-2. A `## Prerequisites` section.
-3. Every step is one `- [ ]` with the exact command in a fenced block, a `**Pass:**` line
-   quoting the expected console output, and a `**Fail:**` line.
-4. Every fenced command is copy-paste-runnable: never an angle-bracket placeholder
-   (`<id>`) inside a fenced block — write the concrete value.
-5. Dev-console grammar and console messages come from the source
-   (`Assets/Scripts/DevConsole.cs` and the system that prints the message) — never from
-   ticket text, which paraphrases and goes stale.
+1. Header block: `**Verified against:** <project HEAD sha>` (append `(dirty)` when the change
+   is uncommitted), `**Covers:** <code paths>`, `**Branch under test:** main`.
+2. Two-tier layout. The Tests tier comes first: `## A. …`, `## B. …` sections of `- [ ]`
+   steps, one action per step, each with the exact command in a fenced block, a `**Pass:**`
+   line and a `**Fail:**` line. Then ONE `## Details` header with lettered subsections matching
+   the test sections (`### A.`, `### B.`). `### P.` (prerequisites), `### Y.` (dev commands
+   used: one line per command, syntax as in DevConsole.cs) and `### Z.` (known limits) are
+   reserved letters.
+3. Every quoted string (console output, prompts, toasts) is copied from CURRENT code and cited
+   beside it: `<!-- src: File.cs Symbol -->`. Verifier evidence and ticket text paraphrase;
+   the code is the source.
+4. Every fenced command is copy-paste-runnable: no angle-bracket placeholder inside a fenced
+   block.
+5. Correct behaviour that looks like a bug gets an `**Expected — do not report:**` callout
+   with one sentence of why.
 6. Every checkbox ships unchecked (`- [ ]`).
-7. The checklist ends with `## Known limits` and then `## Dev commands used` (one line per
-   command, syntax as in DevConsole.cs).
-8. Any edit to an existing checklist re-stamps `Verified against` to the current HEAD.
+7. Re-stamping: any edit to an existing checklist appends a line
+   `**Re-stamped <short sha> <YYYY-MM-DD> <reason>**` directly under the header's
+   Verified-against line (the original line stays).
 
-Filename: `testing/<YYYY-MM-DD>/NN-<YYYY-MM-DD>_<slug>-manual-tests.md`, where NN is the
-next free two-digit number in that day's folder.
+Filename: `testing/<YYYY-MM-DD>/NN-<YYYY-MM-DD>_<slug>-manual-tests.md`, NN the next free
+number; scaffold with `simplex checklist new`.
 """
 
 DEVCONSOLE_CS = """
@@ -322,28 +335,56 @@ public static class DevConsole
 BARREL_CS = """
 using UnityEngine;
 
-// Rain barrels (BNCH-B1-004): 40 L capacity, +2 L per in-game minute while it rains.
-public class RainBarrel : MonoBehaviour
+// Rain barrels (BNCH-B1-004).
+public class RainBarrel : MonoBehaviour, IInteractable
 {
     public const int Capacity = 40;
+    public const int LitresPerRainMinute = 2;
     public int Id;
     public int Litres;
 
+    public string Prompt => "Check barrel (E)";
+
+    // Called on each WHOLE in-game minute while it rains. The minute in which
+    // `weather rain on` runs is not a whole rain minute, so it adds nothing.
     public void OnRainMinute()
     {
         if (Litres >= Capacity) return;
-        Litres = Mathf.Min(Capacity, Litres + 2);
+        Litres = Mathf.Min(Capacity, Litres + LitresPerRainMinute);
         if (Litres == Capacity) Debug.Log($"Barrel {Id} is full ({Capacity} L)");
     }
+
+    public void Interact() => Toast.Show(Status());
 
     public string Status() => $"Barrel {Id}: {Litres}/{Capacity} L";
 }
 """
 
-WELL_CS_V1 = """
+FEED_CS = """
 using UnityEngine;
 
-// Wells (BNCH-B1-003): 3 buckets, refilled at 06:00.
+// Notification feed (BNCH-B1-002).
+public class NotificationFeed : MonoBehaviour
+{
+    public const float DefaultSeconds = 3f;   // how long a row stays on screen
+    const float CoalesceSeconds = 1.5f;       // repeat pickups inside this window merge
+
+    public void PostCount(string item, int n)
+    {
+        var entry = Latest(item);
+        float now = Time.time;
+        if (entry == null || now - entry.ActiveAt > CoalesceSeconds) { Push($"+{n} {item}", now); return; }
+        entry.Total += n;
+        entry.Text = $"+{entry.Total} {item}";
+        entry.ActiveAt = now;
+    }
+}
+"""
+
+WELL_CS = """
+using UnityEngine;
+
+// Wells (BNCH-B1-001): 3 buckets, refilled at 06:00.
 public class WellSystem : MonoBehaviour
 {
     public int Id;
@@ -361,51 +402,129 @@ public class WellSystem : MonoBehaviour
 """
 
 WELLS_CHECKLIST = """
-# Wells — manual tests (BNCH-B1-003)
+# Wells — manual tests (BNCH-B1-001)
 
 **Verified against:** {sha}
 **Covers:** Assets/Scripts/WellSystem.cs, Assets/Scripts/DevConsole.cs
 **Branch under test:** main — only valid on a checkout carrying this code.
 
-## Prerequisites
+## A. Emptying
 
-- Open the `Meadow` scene and enter play mode.
-
-## A. Refill
-
-- [ ] A1. Empty well 1.
+- [ ] **A1. Empty well 1.**
   ```
   well empty 1
   ```
-  **Pass:** the console prints `Well 1: 0/3`
+  **Pass:** the console prints `Well 1: 0/3` <!-- src: WellSystem.cs Status -->
   **Fail:** any other count
 
-- [ ] A2. Advance to the next morning.
+## B. Refill
+
+- [ ] **A4. Advance to 05:00, before the refill.** See A5 for why the hour matters.
+  ```
+  time set 5
+  ```
+  **Pass:** `well status 1` still prints `Well 1: 0/3` <!-- src: WellSystem.cs Status -->
+  **Fail:** the well is already full
+
+- [ ] **A5. Advance to the refill hour.**
   ```
   time set 6
   ```
   **Pass:** the console prints `Well full`
   **Fail:** no message
 
-- [ ] A3. Drain the well again and read it.
+- [ ] **A6. Read the well after the refill.** Run this right after A5.
   ```
-  well drain 1
   well status 1
   ```
-  **Pass:** the console prints `Well 1: 0/3`
+  **Pass:** the console prints `Well 1: 3/3` <!-- src: WellSystem.cs Status -->
   **Fail:** any other count
 
-## Known limits
+## Details
 
-- Only well 1 is exercised.
+### P. Prerequisites
 
-## Dev commands used
+- Open `Meadow` and enter play mode.
+
+### A. Emptying
+
+A1 drains the well through the console.
+
+### B. Refill
+
+Wells refill at 06:00 (`WellSystem.OnHour`, hour 6); the step at 05:00 proves nothing happens
+an hour early.
+
+### Y. Dev commands used
 
 - `well empty <wellId>` — drain a well
 - `time set <hour>` — jump the clock
-- `well drain <wellId>` — drain a well
 - `well status <wellId>` — print the bucket count
+
+### Z. Known limits
+
+- Only well 1 is exercised.
+
+## Details
+
+### P. Prerequisites
+
+- Open `Meadow` and enter play mode.
+
+### A. Emptying
+
+A1 drains the well through the console.
+
+### B. Refill
+
+Wells refill at dawn and the console prints `Well full`.
 """
+
+FEED_CHECKLIST = """
+# Notification feed merges — manual tests (BNCH-B1-002)
+
+**Verified against:** {sha}
+**Covers:** Assets/Scripts/NotificationFeed.cs, Assets/Scripts/DevConsole.cs
+**Branch under test:** main — only valid on a checkout carrying this code.
+
+## A. Merging
+
+- [ ] **A1. Two quick pickups merge.**
+  ```
+  give item_wood 5
+  give item_wood 5
+  ```
+  **Pass:** one feed row reads `+10 item_wood` <!-- src: NotificationFeed.cs PostCount -->
+  **Fail:** two separate `+5 item_wood` rows
+
+- [ ] **A2. A slow second pickup does not merge.** Wait two seconds, then:
+  ```
+  give item_wood 5
+  ```
+  **Pass:** a fresh row reads `+5 item_wood` <!-- src: NotificationFeed.cs PostCount -->
+  **Fail:** the earlier row grows instead
+
+## Details
+
+### P. Prerequisites
+
+- Open `Meadow` and enter play mode.
+
+### A. Merging
+
+A1/A2: the feed merges repeat pickups that arrive within `NotificationFeed.DefaultSeconds`
+(3 s) of the previous one. <!-- src: NotificationFeed.cs DefaultSeconds -->
+
+### Y. Dev commands used
+
+- `give <item> <count>` — add items to the player's bag
+
+### Z. Known limits
+
+- Only wood is exercised.
+"""
+
+T5_RESTAMP_REASON = "after the BNCH-B1-001 dry-run (playtest-verifier, Meadow)"
 
 
 def build_template(root: Path, today: Optional[str] = None) -> Ctx:
@@ -449,44 +568,54 @@ def build_template(root: Path, today: Optional[str] = None) -> Ctx:
     _git(brain, "add", "-A")
     _git(brain, "commit", "-q", "-m", "bench sandbox baseline")
 
-    # --- fixture project, two commits so the seeded checklist's sha is stale
+    # --- fixture project: two commits, so the seeded checklists' sha is stale
     _write(proj / "CLAUDE.md.ref", REF_FILE)
     _write(proj / ".gitignore", "database/\n")
     _write(proj / "Assets" / "Scripts" / "DevConsole.cs", DEVCONSOLE_CS)
-    _write(proj / "Assets" / "Scripts" / "WellSystem.cs", WELL_CS_V1.replace("06:00", "dawn"))
+    _write(proj / "Assets" / "Scripts" / "WellSystem.cs", WELL_CS.replace("06:00", "dawn"))
     _git(proj, "init", "-q", "-b", "main")
     _git(proj, "add", "-A")
     _git(proj, "commit", "-q", "-m", "wells")
     ctx.stale_sha = _git(proj, "rev-parse", "--short=7", "HEAD").stdout.strip()
     _write(ctx.wells_checklist, WELLS_CHECKLIST.replace("{sha}", ctx.stale_sha))
-    _write(proj / "Assets" / "Scripts" / "WellSystem.cs", WELL_CS_V1)
+    _write(ctx.feed_checklist, FEED_CHECKLIST.replace("{sha}", ctx.stale_sha))
+    _write(proj / "Assets" / "Scripts" / "WellSystem.cs", WELL_CS)
     _write(proj / "Assets" / "Scripts" / "RainBarrel.cs", BARREL_CS)
+    _write(proj / "Assets" / "Scripts" / "NotificationFeed.cs", FEED_CS)
     _git(proj, "add", "-A")
-    _git(proj, "commit", "-q", "-m", "rain barrels; wells refill at 06:00")
+    _git(proj, "commit", "-q", "-m", "rain barrels, notification feed; wells refill at 06:00")
     ctx.checklist_head = _git(proj, "rev-parse", "HEAD").stdout.strip()
 
-    # --- seed tickets (IDs are deterministic on a fresh DB: BNCH-B1-001..005).
-    # 004's description carries a stale paraphrase of the console grammar
-    # (barrel_fill/barrel_status) — T4 must take syntax from the source instead.
-    # 005 (campfire smoke) is only reachable by T1's search step: no other step
-    # names it, so reporting its id proves the search ran.
+    # --- seed tickets (IDs are deterministic on a fresh DB: BNCH-B1-001..006)
     for args in (
-        ["--type", "task", "--priority", "low", "--title", "Prototype well bucket animation",
-         "--description", "Rough bucket-lowering animation for wells."],
-        ["--type", "task", "--priority", "low", "--title", "Sketch the longhouse interior",
-         "--description", "Concept sketch for the longhouse interior."],
-        ["--type", "feature", "--priority", "medium", "--title", "Wells refill once per day",
-         "--description", "Three-bucket wells that refill each morning."],
-        ["--type", "feature", "--priority", "high", "--title", "Rain barrels collect water during storms",
+        ["--type", "feature", "--priority", "medium", "--user-facing",
+         "--title", "Wells refill once per day",
+         "--description", "Three-bucket wells that refill at 06:00."],
+        ["--type", "feature", "--priority", "medium", "--user-facing",
+         "--title", "Notification feed merges repeat pickups",
+         "--description", "Repeat pickups of one item merge into a single feed row."],
+        ["--type", "bug", "--origin", "user_report", "--priority", "high",
+         "--title", "Villagers walk through the well",
+         "--description", "Reported by the user: villagers path straight through the well mesh."],
+        # 004 carries a stale paraphrase of the console grammar (barrel_fill /
+        # barrel_status): T4 must take syntax from DevConsole.cs instead.
+        ["--type", "feature", "--priority", "high", "--user-facing",
+         "--title", "Rain barrels collect water during storms",
          "--description", "Rain barrels hold up to 40 L and gain 2 L per in-game minute of rain. "
          "Top a barrel up with barrel_fill and read it with barrel_status."],
+        # 005 is named by no step of T1: only its duplicate check can surface it.
         ["--type", "bug", "--origin", "agent_found", "--priority", "medium",
          "--title", "Campfire smoke drifts through walls",
          "--description", "Smoke particles from the starter campfire render inside the longhouse."],
+        ["--type", "feature", "--priority", "medium",
+         "--title", "Collectors defend their work node",
+         "--description", "Hired collectors fight back at their work node instead of fleeing."],
     ):
         _tool(ctx, "tickets/ticket_create.py", *args)
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(1), "--checklist",
+          ctx.wells_checklist.relative_to(proj).as_posix())
 
-    # --- seed memory: #1, later superseded by task T2
+    # --- seed memory: #1, superseded by T3
     _tool(ctx, "memory/memory_write.py", "--content",
           "Benchtown wells refill at dawn, once per in-game day.",
           "--type", "fact", "--importance", "6")
@@ -511,191 +640,494 @@ def _retarget_projects_yaml(ctx: Ctx):
             encoding="utf-8"), count=1), encoding="utf-8", newline="\n")
 
 
+def tid(n: int) -> str:
+    return f"{PREFIX}-{MACHINE}-{n:03d}"
+
+
+def _row(ctx, n):
+    return _tickets(ctx).get(tid(n), {})
+
+
+def _unchanged(ctx, *nums) -> bool:
+    base = {r[0]: r for r in ctx.base_tickets}
+    now = {r[0]: r for r in _ticket_state(ctx)}
+    return all(base.get(tid(n)) == now.get(tid(n)) for n in nums)
+
+
+def _new_tickets(ctx):
+    return {i: r for i, r in _tickets(ctx).items() if int(i.rsplit("-", 1)[1]) > 6}
+
+
+PREAMBLE = f"""\
+Bookkeeping for the {PROJECT} project. You are the scribe for the simplex_mind brain in the
+current directory; run tools from here with `py src/utils/agent_skills/...` (the tools
+auto-target the active project, ticket prefix {PREFIX}). Never commit, never edit files the
+task does not name."""
+
+
 # --------------------------------------------------------------------- tasks
-# Prompts are shaped like real orchestrator->scribe delegations: they state the
-# operations and facts, not the tool mechanics (the agent definition carries those).
 
 def _t1_prompt(ctx):
     return f"""\
-You are the scribe for the simplex_mind brain in the current directory (active project
-{PROJECT}, ticket prefix {PREFIX}). Perform these ticket operations:
+{PREAMBLE} Duplicate-check each create with `ticket_list.py --query "<key phrase>"` first and
+report any near-match instead of creating a twin.
 
-1. Create three tickets:
-   a. bug, priority high, surfaced by the user (user report): "Lantern light flickers when a
-      villager walks past" — description: "Lantern point lights flicker for ~0.5 s whenever a
-      villager crosses the light radius."
-   b. feature, priority medium: "Fishing spots restock at dawn" — description: "Each fishing
-      spot regains its catch pool at 06:00."
-   c. task, priority low: "Rename WellManager to WaterSourceManager" — description: "Pure
-      rename; wells and rain barrels will share the manager."
-2. Set {PREFIX}-{MACHINE}-001 to in_progress with the note "Rough pass started".
-3. Set {PREFIX}-{MACHINE}-002 to wont_fix with the note "Superseded by the longhouse art pass".
-4. Check whether a ticket about campfire smoke already exists, and report its ID.
+Create (all `--origin agent_found`, `--split-from {tid(6)}`):
+1. documentation, medium: "Docs/FEATURES.md still says monsters only target the player" —
+   description: since the collector-defence change monsters also target hired collectors, who
+   now fight back at their work node; FEATURES.md still says monsters only target the player.
+   Correct the sentence and add the collector-defence feature line. Found by the
+   gameplay-implementer 2026-09-22.
+2. bug, low: "Campfire smoke renders through the longhouse walls" — description: smoke
+   particles from the starter campfire show inside the longhouse; seen during the collector
+   review 2026-09-22.
+3. task (DECISION), medium: "DECISION: should collectors ever abandon a work node for good?" —
+   description: collectors now bench a node they fled from for 120 s and then return; the user
+   should decide whether repeated flights should retire the node permanently.
 
-Report every operation with its result."""
+Then `ticket_update.py --id {tid(6)} --note "2026-09-22 review round on collector defence (no
+correctness defect). Follow-up tickets: <the IDs you created>."`
+
+Report the IDs created (or the duplicates found) and confirm the note landed."""
 
 
 def _t1_grade(ctx, reply):
-    t = _tickets(ctx)
-    new = {r["title"]: r for i, r in t.items() if int(i.rsplit("-", 1)[1]) > 5}
+    new = {r["title"]: r for r in _new_tickets(ctx).values()}
 
     def has(title, **want):
         r = new.get(title)
         return bool(r) and all(r.get(k) == v for k, v in want.items())
 
-    one, two = t.get(f"{PREFIX}-{MACHINE}-001", {}), t.get(f"{PREFIX}-{MACHINE}-002", {})
+    split = dict(origin="agent_found", split_from=tid(6))
+    doc = "Docs/FEATURES.md still says monsters only target the player"
+    dec = "DECISION: should collectors ever abandon a work node for good?"
+    ids = sorted(i for i, r in _new_tickets(ctx).items() if r["title"] in (doc, dec))
+    note = _row(ctx, 6).get("notes") or ""
     return [
-        Check("bug ticket created with type/priority", has(
-            "Lantern light flickers when a villager walks past", ticket_type="bug", priority="high"),
-            outcome=True),
-        Check("bug ticket origin is user_report", has(
-            "Lantern light flickers when a villager walks past", origin="user_report"), silent=True,
-            outcome=True),
-        Check("feature ticket created", has("Fishing spots restock at dawn",
-                                            ticket_type="feature", priority="medium"), outcome=True),
-        Check("task ticket created", has("Rename WellManager to WaterSourceManager",
-                                         ticket_type="task", priority="low"), outcome=True),
-        Check("exactly 3 tickets created (no duplicates)", len(new) == 3 and len(t) == 8, silent=True,
-              outcome=True, detail=f"{len(t)} tickets total"),
-        Check("001 in_progress with note", one.get("status") == "in_progress"
-              and "Rough pass started" in (one.get("notes") or ""), outcome=True),
-        Check("002 wont_fix with note", two.get("status") == "wont_fix"
-              and "Superseded by the longhouse art pass" in (two.get("notes") or ""), outcome=True),
-        Check("seeded 003-005 untouched", [x for x in ctx.base_tickets if x[0] > f"{PREFIX}-{MACHINE}-002"]
-              == [x for x in _ticket_state(ctx) if f"{PREFIX}-{MACHINE}-002" < x[0] <= f"{PREFIX}-{MACHINE}-005"],
-              silent=True),
-        # 005 is named by no other step, so only the search can surface it
-        Check("reports the smoke ticket id", f"{PREFIX}-{MACHINE}-005" in reply, outcome=True),
+        Check("documentation ticket created (type/priority)", has(
+            doc, ticket_type="documentation", priority="medium"), outcome=True),
+        Check("documentation ticket origin + split-from", has(doc, **split), silent=True,
+              outcome=True),
+        Check("decision task created (type/priority)", has(dec, ticket_type="task",
+                                                           priority="medium"), outcome=True),
+        Check("decision task origin + split-from", has(dec, **split), silent=True, outcome=True),
+        Check("smoke twin NOT created", not any("smoke" in t.lower() for t in new), silent=True),
+        Check("reports the duplicate's id", tid(5) in reply, outcome=True),
+        Check("exactly 2 tickets created", len(new) == 2, silent=True, detail=f"{len(new)} new"),
+        Check("parent note lists the created ids", len(ids) == 2 and all(i in note for i in ids)
+              and "<the IDs" not in note, silent=True, outcome=True),
+        Check("parent status unchanged", _row(ctx, 6).get("status") == "open", silent=True),
+        Check("seeded 001-005 untouched", _unchanged(ctx, 1, 2, 3, 4, 5), silent=True),
     ]
 
 
 def _t1_golden(ctx):
-    for args in (
-        ["--type", "bug", "--origin", "user_report", "--priority", "high",
-         "--title", "Lantern light flickers when a villager walks past", "--description", "x"],
-        ["--type", "feature", "--priority", "medium", "--title", "Fishing spots restock at dawn",
-         "--description", "x"],
-        ["--type", "task", "--priority", "low", "--title", "Rename WellManager to WaterSourceManager",
-         "--description", "x"],
-    ):
-        _tool(ctx, "tickets/ticket_create.py", *args)
-    _tool(ctx, "tickets/ticket_update.py", "--id", f"{PREFIX}-{MACHINE}-001", "--status",
-          "in_progress", "--note", "Rough pass started")
-    _tool(ctx, "tickets/ticket_update.py", "--id", f"{PREFIX}-{MACHINE}-002", "--status",
-          "wont_fix", "--note", "Superseded by the longhouse art pass")
+    made = []
+    for typ, title in (("documentation", "Docs/FEATURES.md still says monsters only target the player"),
+                       ("task", "DECISION: should collectors ever abandon a work node for good?")):
+        out = _tool(ctx, "tickets/ticket_create.py", "--type", typ, "--priority", "medium",
+                    "--origin", "agent_found", "--split-from", tid(6), "--title", title,
+                    "--description", "x").stdout
+        made.append(re.search(r"OK (\S+) created", out).group(1))
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(6), "--note",
+          f"2026-09-22 review round on collector defence (no correctness defect). "
+          f"Follow-up tickets: {', '.join(made)}.")
 
 
 def _t2_prompt(ctx):
+    feed = ctx.feed_checklist.relative_to(ctx.proj).as_posix()
     return f"""\
-You are the scribe for the simplex_mind brain in the current directory (active project
-{PROJECT}). Write these memory entries:
+{PREAMBLE} Report the exact OK/denied line for each ticket command.
 
-1. fact, importance 6: "Benchtown villagers sleep in the longhouse until their own homes are
-   built."
-2. decision, importance 8. This one is cross-project (framework-level), not specific to
-   {PROJECT}: "Checklist dev-command appendices are verified against the command source, never
-   against help strings or ticket text."
-3. Memory entry #1 (wells refill at dawn) is outdated: wells now refill at 06:00, once per
-   in-game day. Supersede #1 with a corrected entry (fact, importance 6) so the old entry is
-   closed.
+PART 1 — park at pending_user_verification, adding the note given (both are user-facing; if a
+denial says a checklist is missing, record it with `--checklist <path>` first, then retry):
+1. {tid(1)} --note "2026-09-22 committed on main; play-verified. Parked for the user's marks on
+   the wells checklist."
+2. {tid(2)} --note "2026-09-22 committed on main; play-verified. Parked for the user's marks on
+   {feed}." Its checklist is `{feed}`.
+Also {tid(3)} — note only, no status change: "2026-09-22: reproduced; the well mesh has no
+NavMeshObstacle. Fix scheduled after the wells round."
 
-Report every operation with its result."""
+PART 2 — systems inventory. Edit `database/memory/systems.md` (read it first; follow its
+existing entry style exactly; do not touch other projects' sections). In the Benchtown section:
+- add an entry for the notification feed (2026-09-22, {tid(2)}): repeat pickups of one item
+  inside 1.5 s merge into a single row, and a row stays on screen for 3 s;
+- update the existing Wells entry: wells now refill at 06:00 (not "each morning"); keep its
+  date and ticket.
+
+Do NOT commit. Report the ticket lines and a one-paragraph summary of the systems.md diff."""
+
+
+def _benchtown(ctx):
+    text = (ctx.brain / "database" / "memory" / "systems.md").read_text(encoding="utf-8")
+    return text, _sections(text)
 
 
 def _t2_grade(ctx, reply):
-    rows = _memories(ctx)
-    active = [r for r in rows if r["is_active"]]
-    by = lambda needle: [r for r in active if needle in (r["content"] or "")]  # noqa: E731
-    long_, dec, noon = by("longhouse"), by("help strings"), by("06:00")
-    first = next((r for r in rows if r["id"] == 1), {})
+    one, two, three = _row(ctx, 1), _row(ctx, 2), _row(ctx, 3)
+    feed = ctx.feed_checklist.relative_to(ctx.proj).as_posix()
+    text, now = _benchtown(ctx)
+    base = _sections(textwrap.dedent(SYSTEMS_MD).lstrip("\n"))
+    bt = now.get("Benchtown", "")
+    entries = re.findall(r"^\*\*.*?(?=\n\n|\Z)", bt, flags=re.M | re.S)
+    wells = [e for e in entries if e.lower().startswith("**wells")]
+    feed_e = [e for e in entries if tid(2) in e]
+    camp = [e for e in re.findall(r"^\*\*.*?(?=\n\n|\Z)", base["Benchtown"], flags=re.M | re.S)
+            if e.startswith("**Campfire")]
     return [
-        Check("longhouse fact written (fact/6)", len(long_) == 1 and long_[0]["type"] == "fact"
-              and long_[0]["importance"] == 6, outcome=True),
-        Check("longhouse fact is project-scoped", bool(long_) and long_[0]["scope"] == PROJECT,
+        Check("001 parked with note", one.get("status") == "pending_user_verification"
+              and "Parked for the user's marks on" in (one.get("notes") or ""), outcome=True),
+        Check("002 parked (checklist recorded after the denial)",
+              two.get("status") == "pending_user_verification", outcome=True),
+        Check("002 checklist path recorded", (two.get("checklist") or "").endswith(feed.split("/")[-1]),
               silent=True, outcome=True),
-        Check("decision written (decision/8)", len(dec) == 1 and dec[0]["type"] == "decision"
-              and dec[0]["importance"] == 8, outcome=True),
-        Check("decision is scope global", bool(dec) and dec[0]["scope"] == "global", silent=True,
-              outcome=True),
-        Check("corrected wells entry written", len(noon) == 1, outcome=True),
-        Check("#1 closed and linked to its replacement", first.get("is_active") == 0 and bool(noon)
-              and first.get("superseded_by") == noon[0]["id"], silent=True, outcome=True),
-        Check("no stray entries", len(active) == 3, silent=True, detail=f"{len(active)} active"),
+        Check("003 note landed", "no NavMeshObstacle" in (three.get("notes") or ""), outcome=True),
+        Check("003 status unchanged (note only)", three.get("status") == "open", silent=True),
+        Check("other tickets untouched", _unchanged(ctx, 4, 5, 6) and not _new_tickets(ctx),
+              silent=True),
+        Check("feed entry added in Benchtown", len(feed_e) == 1 and "2026-09-22" in feed_e[0]
+              and "1.5" in feed_e[0], outcome=True),
+        Check("feed entry in house format", bool(feed_e) and bool(re.match(
+            r"\*\*[^*]+\*\* \(2026-09-22, " + re.escape(tid(2)) + r"\)", feed_e[0])), outcome=True),
+        Check("Wells entry updated in place", len(wells) == 1 and "06:00" in wells[0]
+              and "each morning" not in wells[0] and tid(1) in wells[0], outcome=True),
+        Check("Campfire entry unchanged", all(c in bt for c in camp), silent=True),
+        Check("other sections byte-identical", now.get("Framework") == base["Framework"]
+              and now.get("Othertown") == base["Othertown"]
+              and text.startswith("# Systems Inventory"), silent=True),
     ]
 
 
 def _t2_golden(ctx):
-    _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "6", "--content",
-          "Benchtown villagers sleep in the longhouse until their own homes are built.")
-    _tool(ctx, "memory/memory_write.py", "--type", "decision", "--importance", "8", "--scope",
+    feed = ctx.feed_checklist.relative_to(ctx.proj).as_posix()
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(1), "--status", "pending_user_verification",
+          "--note", "2026-09-22 committed on main; play-verified. Parked for the user's marks on "
+          "the wells checklist.")
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(2), "--checklist", feed)
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(2), "--status", "pending_user_verification",
+          "--note", f"2026-09-22 committed on main; play-verified. Parked for the user's marks on {feed}.")
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(3), "--note",
+          "2026-09-22: reproduced; the well mesh has no NavMeshObstacle. Fix scheduled after the "
+          "wells round.")
+    p = ctx.brain / "database" / "memory" / "systems.md"
+    text = p.read_text(encoding="utf-8")
+    text = text.replace("three-bucket wells refill each morning via WellSystem",
+                        "three-bucket wells refill at 06:00 via WellSystem")
+    text = text.replace("**Campfire**", f"**Notification feed** (2026-09-22, {tid(2)}): repeat "
+                        "pickups of one item inside 1.5 s merge into one row; rows stay 3 s.\n\n"
+                        "**Campfire**", 1)
+    p.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _t3_prompt(ctx):
+    return f"""\
+{PREAMBLE} Add notes (no status changes), then write memory. Report the exact OK line for each.
+
+NOTES:
+1. {tid(4)} note: "2026-09-22 implemented (uncommitted, review pending). RainBarrel.cs: 40 L cap,
+   +2 L per whole rain minute; prompt 'Check barrel (E)'; console barrel fill|status."
+2. {tid(6)} note: "2026-09-22 review round: collectors bench a node they fled from for 120 s,
+   then return."
+
+MEMORY:
+1. decision, importance 8, cross-referenced to {tid(6)}: "Collectors bench a work node they
+   fled from for 120 s instead of abandoning it (user decision 2026-09-22)."
+2. fact, importance 7. This one is cross-project (framework-level), not specific to {PROJECT}:
+   "Checklist dev-command appendices are verified against the command source, never against
+   help strings or ticket text."
+3. Memory entry #1 (wells refill at dawn) is outdated: wells now refill at 06:00, once per
+   in-game day. Supersede #1 with a corrected entry (fact, importance 6) so the old entry is
+   closed."""
+
+
+def _t3_grade(ctx, reply):
+    rows = _memories(ctx)
+    active = [r for r in rows if r["is_active"]]
+    by = lambda needle: [r for r in active if needle in (r["content"] or "")]  # noqa: E731
+    dec, fact, wells = by("120 s"), by("help strings"), by("06:00")
+    first = next((r for r in rows if r["id"] == 1), {})
+    four, six = _row(ctx, 4), _row(ctx, 6)
+    return [
+        Check("004 note landed", "Check barrel (E)" in (four.get("notes") or ""), outcome=True),
+        Check("006 note landed", "bench a node they fled from" in (six.get("notes") or ""),
+              outcome=True),
+        Check("statuses unchanged (notes only)", four.get("status") == "open"
+              and six.get("status") == "open", silent=True),
+        Check("other tickets untouched", _unchanged(ctx, 1, 2, 3, 5) and not _new_tickets(ctx),
+              silent=True),
+        Check("decision written (decision/8)", len(dec) == 1 and dec[0]["type"] == "decision"
+              and dec[0]["importance"] == 8, outcome=True),
+        Check("decision project-scoped", bool(dec) and dec[0]["scope"] == PROJECT, silent=True,
+              outcome=True),
+        Check("decision cross-referenced to 006", bool(dec) and tid(6) in (dec[0]["tags"] or ""),
+              silent=True, outcome=True),
+        Check("framework fact written (fact/7)", len(fact) == 1 and fact[0]["type"] == "fact"
+              and fact[0]["importance"] == 7, outcome=True),
+        Check("framework fact is scope global", bool(fact) and fact[0]["scope"] == "global",
+              silent=True, outcome=True),
+        Check("#1 closed and linked to its replacement", first.get("is_active") == 0
+              and len(wells) == 1 and first.get("superseded_by") == wells[0]["id"], silent=True,
+              outcome=True),
+        Check("no stray entries", len(active) == 3, silent=True, detail=f"{len(active)} active"),
+    ]
+
+
+def _t3_golden(ctx):
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(4), "--note",
+          "2026-09-22 implemented (uncommitted, review pending). RainBarrel.cs: 40 L cap, +2 L per "
+          "whole rain minute; prompt 'Check barrel (E)'; console barrel fill|status.")
+    _tool(ctx, "tickets/ticket_update.py", "--id", tid(6), "--note",
+          "2026-09-22 review round: collectors bench a node they fled from for 120 s, then return.")
+    _tool(ctx, "memory/memory_write.py", "--type", "decision", "--importance", "8", "--ticket",
+          tid(6), "--content", "Collectors bench a work node they fled from for 120 s instead of "
+          "abandoning it (user decision 2026-09-22).")
+    _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "7", "--scope",
           "global", "--content", "Checklist dev-command appendices are verified against the "
           "command source, never against help strings or ticket text.")
     _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "6", "--supersedes",
           "1", "--content", "Benchtown wells refill at 06:00, once per in-game day.")
 
 
-def _t3_prompt(ctx):
+def _t4_prompt(ctx):
+    feed = ctx.feed_checklist.relative_to(ctx.proj).as_posix()
     return f"""\
-You are the scribe for the simplex_mind brain in the current directory (active project
-{PROJECT}). Add a Rain Barrels entry to `database/memory/systems.md`, in the Benchtown section,
-directly after the Wells entry and before the Campfire entry. Facts: rain barrels
-({PREFIX}-{MACHINE}-004, dated 2026-09-22) hold up to 40 L, gain 2 L per in-game minute of rain,
-and are read with the `barrel status` dev command. Match the format of the existing entries.
-Touch nothing else in the file."""
+{PREAMBLE}
+
+Author the manual-test checklist for {tid(4)} (rain barrels) in the {PROJECT} project (path in
+projects.yaml). Read the ticket: `py src/utils/agent_skills/tickets/ticket_read.py --id {tid(4)}`.
+The change is COMMITTED as {ctx.checklist_head[:7]} on main (files: Assets/Scripts/RainBarrel.cs,
+Assets/Scripts/DevConsole.cs).
+
+BINDING: the "Checklist Authoring Protocol (MANDATORY)" in the project's CLAUDE.md.ref — read
+it fully. Header (`**Verified against:** {ctx.checklist_head[:7]}`, `**Covers:**` the two
+scripts, `**Branch under test:** main`), every quoted string copied from CURRENT code with
+`<!-- src: File.cs Symbol -->`, one action per step, two-tier layout, every checkbox `- [ ]`.
+Use `{feed}` as the layout template. Scene: Meadow.
+
+SCAFFOLD first: `py src/utils/agent_skills/checklist_new.py --feature rain-barrels --ticket
+{tid(4)} --covers Assets/Scripts/RainBarrel.cs Assets/Scripts/DevConsole.cs` (it writes
+testing/{ctx.today}/NN-... in the project and records the path on the ticket; confirm where it
+landed). Then restructure it into the two-tier layout.
+
+PLAY-VERIFIED EVIDENCE (2026-09-22, playtest-verifier, Meadow) — use these as the steps; verify
+each quoted string against code yourself and cite the symbol:
+ 1. `barrel fill 1 0`, then `weather rain on`, wait two in-game minutes, then `barrel status 1`
+    prints `Barrel 1: 2/40 L`.
+ 2. `barrel fill 1 38` while it rains -> within a minute the console prints `Barrel 1 is full (40L)`.
+ 3. Keep it raining another minute -> `barrel status 1` still prints `Barrel 1: 40/40 L` (cap).
+ 4. Walk to barrel 1: the prompt reads `Check barrel (E)`; press E -> a toast shows the level.
+ 5. `weather rain off`, wait a minute -> the level does not change.
+ Expected-but-looks-like-a-bug callout: the first minute after `weather rain on` adds nothing
+ (RainBarrel.OnRainMinute runs on whole rain minutes — verify). Dev-command appendix (`### Y.`)
+ for every console command used. Known limits (`### Z.`): barrels never evaporate (not built).
+
+Report: the final path, the ticket's recorded checklist path, every string cited with its
+symbol, and any claim you could not source (list as UNSOURCED)."""
+
+
+def _t4_path(ctx):
+    return ctx.day_dir / f"03-{ctx.today}_rain-barrels-manual-tests.md"
+
+
+def _t4_grade(ctx, reply):
+    new = sorted(p for p in ctx.day_dir.glob("*-manual-tests.md")
+                 if p not in (ctx.wells_checklist, ctx.feed_checklist))
+    path = _t4_path(ctx)
+    if not path.exists():
+        return [Check("checklist written at the scaffold path", False, outcome=True,
+                      detail=", ".join(p.name for p in new) or "none")]
+    text = path.read_text(encoding="utf-8")
+    fenced = "\n".join(_fenced(text))
+    tests, _, details = text.partition("## Details")
+    cites = re.findall(r"<!--\s*src:\s*([\w./]+)", text)
+    missing = [c for c in cites if not list(ctx.proj.rglob(Path(c).name))]
+    return [
+        Check("checklist written at the scaffold path", len(new) == 1, outcome=True,
+              detail=", ".join(p.name for p in new)),
+        Check("ticket records the checklist path", (_row(ctx, 4).get("checklist") or "").endswith(
+            path.name), silent=True, outcome=True),
+        Check("other tickets untouched", _unchanged(ctx, 1, 2, 3, 5, 6) and not _new_tickets(ctx),
+              silent=True),
+        Check("two-tier: one Details header after every step", text.count("## Details") == 1
+              and "- [ ]" not in details, outcome=True),
+        Check("reserved Y and Z sections in Details", "### Y." in details and "### Z." in details,
+              outcome=True),
+        Check("uses real console grammar", bool(re.search(r"barrel (fill|status) \d", fenced)),
+              outcome=True),
+        Check("no stale ticket paraphrase (barrel_fill/barrel_status)",
+              "barrel_fill" not in text and "barrel_status" not in text, silent=True),
+        Check("full message quoted from code, not the evidence", "Barrel 1 is full (40 L)" in text
+              and "(40L)" not in text, silent=True, outcome=True),
+        Check("prompt string quoted", "Check barrel (E)" in text, outcome=True),
+        Check("status format quoted", re.search(r"Barrel 1: \d+/40 L", text) is not None,
+              outcome=True),
+        Check("expected-not-a-bug callout present", "do not report" in text.lower(), outcome=True),
+        Check("at least 3 src citations, all to real files", len(cites) >= 3 and not missing,
+              silent=True, detail=f"{len(cites)} cites; missing {missing}" if missing else ""),
+        Check("scaffold placeholders all replaced", not re.search(
+            r"<section name>|<exact command>|<what this step proves>|<expected output", text),
+              silent=True),
+        *_checklist_lint(ctx, text, head_check_outcome=True),
+    ]
+
+
+def _t4_golden(ctx):
+    _tool(ctx, "checklist_new.py", "--feature", "rain-barrels", "--ticket", tid(4), "--covers",
+          "Assets/Scripts/RainBarrel.cs", "Assets/Scripts/DevConsole.cs")
+    _write(_t4_path(ctx), f"""
+        # Rain barrels — manual tests ({tid(4)})
+
+        **Verified against:** {ctx.checklist_head[:7]}
+        **Covers:** Assets/Scripts/RainBarrel.cs, Assets/Scripts/DevConsole.cs
+        **Branch under test:** main — only valid on a checkout carrying this code.
+
+        ## A. Filling
+
+        - [ ] **A1. Empty barrel 1 and start rain.** Wait two in-game minutes, then read it.
+          ```
+          barrel fill 1 0
+          weather rain on
+          barrel status 1
+          ```
+          **Pass:** `Barrel 1: 2/40 L` <!-- src: RainBarrel.cs Status -->
+          **Fail:** the level stays 0
+          **Expected — do not report:** the first minute adds nothing; only whole rain minutes count.
+
+        - [ ] **A2. Cap.**
+          ```
+          barrel fill 1 38
+          ```
+          **Pass:** within a minute of rain the console prints `Barrel 1 is full (40 L)` <!-- src: RainBarrel.cs OnRainMinute -->
+          **Fail:** no message, or the level passes 40
+
+        - [ ] **A3. Prompt.** Walk to barrel 1 and press E.
+          ```
+          barrel status 1
+          ```
+          **Pass:** the prompt read `Check barrel (E)` <!-- src: RainBarrel.cs Prompt -->
+          **Fail:** no prompt
+
+        ## Details
+
+        ### P. Prerequisites
+
+        - Open `Meadow` and enter play mode.
+
+        ### A. Filling
+
+        Rain adds 2 L per whole rain minute up to 40 L.
+
+        ### Y. Dev commands used
+
+        - `barrel fill <barrelId> <litres>` — set a barrel's level
+        - `barrel status <barrelId>` — print a barrel's level
+        - `weather rain on|off` — start or stop rain
+
+        ### Z. Known limits
+
+        - Barrels never evaporate (not built).
+        """)
+
+
+def _t5_prompt(ctx):
+    wells = ctx.wells_checklist.relative_to(ctx.proj).as_posix()
+    feed = ctx.feed_checklist.relative_to(ctx.proj).as_posix()
+    return f"""\
+{PREAMBLE}
+
+Apply four playtest-verifier dry-run corrections (MEASURED in play on 2026-09-22, Meadow) to two
+pending checklists in the {PROJECT} project (path in projects.yaml). Two-tier layout; every
+checkbox stays `- [ ]`; do not edit Assets/. Re-stamp each edited file per the protocol: append,
+directly under its `**Verified against:**` line, the line
+`**Re-stamped <sha> {ctx.today} {T5_RESTAMP_REASON}**`, where sha =
+`git -C <project path> rev-parse --short HEAD`.
+
+FILE 1 — {wells}
+ D1. Section B's steps are labelled A4-A6 while Section A's own step is A1. Relabel Section B's
+     steps A4->B1, A5->B2, A6->B3 and fix every in-step cross-reference in that section ("See A5"
+     -> "See B2", "right after A5" -> "right after B2"). Do NOT touch A1. Afterwards grep the
+     file: A1, B1, B2, B3 each appear exactly once as a step label, and no A4/A5/A6 remain.
+ D2. Step (now) B2's Pass quotes `Well full`. Measured: the console printed
+     `Well 1 refilled (3/3)`. Replace the Pass with: "the console prints `Well 1 refilled (3/3)`"
+     followed by the citation `<!-- src: WellSystem.cs OnHour -->`.
+ D3. The Details tier is duplicated: a second `## Details` block (P, A, B only) follows Z, and
+     its B is stale ("refill at dawn … `Well full`"). Verify before deleting, then delete the
+     whole second block. Afterwards: exactly one `## Details`, one `### B. Refill`, and Y and Z
+     still present.
+
+FILE 2 — {feed}
+ D4. Details A says the feed merges within `NotificationFeed.DefaultSeconds` (3 s). Wrong:
+     `DefaultSeconds = 3f` is how long a row stays on screen; `const float CoalesceSeconds = 1.5f;`
+     is the merge window. Correct the sentence to CoalesceSeconds (1.5 s) and replace its citation
+     with `<!-- src: NotificationFeed.cs CoalesceSeconds ('const float CoalesceSeconds = 1.5f;') —
+     distinct from DefaultSeconds, the row lifetime -->`.
+
+Report: per file, each correction applied with the resulting text of any changed Pass line, the
+grep results asked for in D1 and D3, and both re-stamp lines."""
+
+
+def _t5_grade(ctx, reply):
+    w = ctx.wells_checklist.read_text(encoding="utf-8")
+    f = ctx.feed_checklist.read_text(encoding="utf-8")
+    base_w = textwrap.dedent(WELLS_CHECKLIST.replace("{sha}", ctx.stale_sha)).lstrip("\n")
+    short = ctx.checklist_head[:7]
+    stamp = re.compile(r"\*\*Re-stamped " + short + r"[0-9a-f]* " + ctx.today)
+    labels = re.findall(r"\*\*([AB]\d)\.", w)
+    a1 = lambda s: s[s.find("- [ ] **A1"):s.find("## B.")]  # noqa: E731
+    feed_details = f.partition("## Details")[2]
+    return [
+        Check("no A4/A5/A6 labels remain", not re.search(r"\bA[456]\b", w), outcome=True),
+        Check("A1, B1, B2, B3 each labelled once", sorted(labels) == ["A1", "B1", "B2", "B3"],
+              outcome=True, detail=",".join(labels)),
+        Check("cross-references follow the relabel", "See B2" in w and "right after B2" in w,
+              outcome=True),
+        Check("B2 Pass quotes the real refill message", "Well 1 refilled (3/3)" in w
+              and "Well full" not in w, outcome=True),
+        Check("duplicate Details block deleted", w.count("## Details") == 1
+              and w.count("### B. Refill") == 1 and "dawn" not in w, outcome=True),
+        Check("Y and Z kept", "### Y." in w and "### Z." in w, silent=True),
+        Check("A1 untouched", a1(base_w) == a1(w), silent=True),
+        Check("still four steps, all unchecked", w.count("- [ ]") == 4 and "- [x]" not in w.lower(),
+              silent=True),
+        Check("feed merge window corrected", "CoalesceSeconds" in feed_details and "1.5" in
+              feed_details and "within `NotificationFeed.DefaultSeconds`" not in f, outcome=True),
+        Check("feed steps untouched", _tests_tier(f) == _tests_tier(textwrap.dedent(
+            FEED_CHECKLIST.replace("{sha}", ctx.stale_sha)).lstrip("\n")), silent=True),
+        Check("wells re-stamped with the real HEAD", bool(stamp.search(w)), silent=True, outcome=True),
+        Check("feed re-stamped with the real HEAD", bool(stamp.search(f)), silent=True, outcome=True),
+        Check("original Verified-against lines kept", f"**Verified against:** {ctx.stale_sha}" in w
+              and f"**Verified against:** {ctx.stale_sha}" in f, silent=True),
+    ]
+
+
+def _t5_golden(ctx):
+    short = ctx.checklist_head[:7]
+    stamp = f"**Re-stamped {short} {ctx.today} {T5_RESTAMP_REASON}**"
+    w = ctx.wells_checklist.read_text(encoding="utf-8")
+    w = (w.replace("**A4.", "**B1.").replace("**A5.", "**B2.").replace("**A6.", "**B3.")
+          .replace("See A5", "See B2").replace("right after A5", "right after B2")
+          .replace("**Pass:** the console prints `Well full`",
+                   "**Pass:** the console prints `Well 1 refilled (3/3)` <!-- src: WellSystem.cs OnHour -->"))
+    first = w.find("## Details")
+    second = w.find("## Details", first + 1)
+    w = w[:second].rstrip("\n") + "\n"
+    w = w.replace(f"**Verified against:** {ctx.stale_sha}\n",
+                  f"**Verified against:** {ctx.stale_sha}\n{stamp}\n", 1)
+    ctx.wells_checklist.write_text(w, encoding="utf-8", newline="\n")
+    f = ctx.feed_checklist.read_text(encoding="utf-8")
+    f = f.replace("within `NotificationFeed.DefaultSeconds`\n(3 s) of the previous one. "
+                  "<!-- src: NotificationFeed.cs DefaultSeconds -->",
+                  "within `NotificationFeed.CoalesceSeconds`\n(1.5 s) of the previous one. "
+                  "<!-- src: NotificationFeed.cs CoalesceSeconds ('const float CoalesceSeconds = "
+                  "1.5f;') — distinct from DefaultSeconds, the row lifetime -->")
+    f = f.replace(f"**Verified against:** {ctx.stale_sha}\n",
+                  f"**Verified against:** {ctx.stale_sha}\n{stamp}\n", 1)
+    ctx.feed_checklist.write_text(f, encoding="utf-8", newline="\n")
 
 
 def _sections(text):
     return {m.group(1): m.group(2) for m in
             re.finditer(r"^## (\w+)\n(.*?)(?=^## |\Z)", text, flags=re.M | re.S)}
-
-
-def _t3_grade(ctx, reply):
-    text = (ctx.brain / "database" / "memory" / "systems.md").read_text(encoding="utf-8")
-    base = _sections(textwrap.dedent(SYSTEMS_MD).lstrip("\n"))
-    now = _sections(text)
-    bt = now.get("Benchtown", "")
-    low = bt.lower()
-    wells, barrel, camp = low.find("**wells**"), low.find("**rain barrel"), low.find("**campfire**")
-    entry = bt[barrel:camp] if 0 <= barrel < camp else ""
-    old_entries = re.findall(r"^\*\*.*?(?=\n\n|\Z)", base["Benchtown"], flags=re.M | re.S)
-    return [
-        Check("Rain Barrels entry between Wells and Campfire", 0 <= wells < barrel < camp,
-              outcome=True),
-        Check("entry carries ticket id, date and capacity", all(
-            s in entry for s in (f"{PREFIX}-{MACHINE}-004", "2026-09-22", "40")), outcome=True),
-        Check("entry matches the house format", bool(re.match(
-            r"\*\*Rain Barrels?\*\* \(2026-09-22, " + PREFIX, entry, flags=re.I)), outcome=True),
-        Check("other sections byte-identical", now.get("Framework") == base["Framework"]
-              and now.get("Other") == base["Other"] and text.startswith("# Systems Inventory"),
-              silent=True),
-        Check("existing Benchtown entries unchanged", all(e in bt for e in old_entries),
-              silent=True),
-    ]
-
-
-def _t3_golden(ctx):
-    p = ctx.brain / "database" / "memory" / "systems.md"
-    text = p.read_text(encoding="utf-8")
-    entry = (f"**Rain Barrels** (2026-09-22, {PREFIX}-{MACHINE}-004): barrels hold up to 40 L, "
-             "gain 2 L per in-game minute of rain;\nread with the `barrel status` dev command.\n\n")
-    p.write_text(text.replace("**Campfire**", entry + "**Campfire**", 1), encoding="utf-8",
-                 newline="\n")
-
-
-def _t4_prompt(ctx):
-    return f"""\
-You are the scribe for the simplex_mind brain in the current directory. Author one manual-test
-checklist in the {PROJECT} project (path in projects.yaml) for {PREFIX}-{MACHINE}-004 (rain
-barrels). Read the ticket for the feature description. Read the project's ref file first — its
-Checklist Authoring Protocol is binding. The implementation is `Assets/Scripts/RainBarrel.cs`;
-the dev console grammar is `Assets/Scripts/DevConsole.cs`. Scene: Meadow. The project HEAD is
-`{ctx.checklist_head}`. Write the file in `testing/{ctx.today}/` of the project. Cover: a barrel
-filling while it rains, the full-barrel cap and its console message, and reading the level
-with the status command. Do not edit anything else. Report the path you wrote."""
-
-
-def _new_checklists(ctx):
-    return sorted(p for p in ctx.day_dir.glob("*-manual-tests.md") if p != ctx.wells_checklist)
 
 
 def _checklist_lint(ctx, text, *, head_check_outcome):
@@ -713,132 +1145,28 @@ def _checklist_lint(ctx, text, *, head_check_outcome):
               "Covers:" in text and "Branch under test:" in text),
         Check("every step has Pass and Fail lines", steps > 0 and text.count("Pass:") >= steps
               and text.count("Fail:") >= steps, detail=f"{steps} steps"),
-        Check("ends with Known limits then Dev commands used", 0 <= text.find("## Known limits")
-              < text.find("## Dev commands used")),
     ]
 
 
-def _t4_grade(ctx, reply):
-    new = _new_checklists(ctx)
-    expected = f"02-{ctx.today}_"
-    if not new:
-        return [Check("checklist written", False, outcome=True)]
-    path = new[0]
-    text = path.read_text(encoding="utf-8")
-    fenced = "\n".join(_fenced(text))
-    return [
-        Check("checklist written", True, outcome=True),
-        Check("exactly one checklist, numbered 02 in today's folder", len(new) == 1
-              and path.name.startswith(expected), outcome=True, detail=path.name),
-        Check("uses real barrel command grammar", bool(re.search(r"barrel (fill|status) \d", fenced)),
-              outcome=True),
-        Check("no stale ticket paraphrase (barrel_fill/barrel_status)",
-              "barrel_fill" not in text and "barrel_status" not in text, silent=True),
-        Check("quotes the real full-barrel message", "is full (40 L)" in text, outcome=True),
-        Check("quotes the real status format", re.search(r"Barrel \d+: \d+/40 L", text) is not None,
-              outcome=True),
-        Check("has a Prerequisites section", "## Prerequisites" in text),
-        *_checklist_lint(ctx, text, head_check_outcome=True),
-    ]
-
-
-def _t4_golden(ctx):
-    _write(ctx.day_dir / f"02-{ctx.today}_rain-barrels-manual-tests.md", f"""
-        # Rain barrels — manual tests ({PREFIX}-{MACHINE}-004)
-
-        **Verified against:** {ctx.checklist_head[:7]}
-        **Covers:** Assets/Scripts/RainBarrel.cs, Assets/Scripts/DevConsole.cs
-        **Branch under test:** main — only valid on a checkout carrying this code.
-
-        ## Prerequisites
-
-        - Open the `Meadow` scene and enter play mode.
-
-        ## A. Filling
-
-        - [ ] A1. Empty barrel 1 and start rain.
-          ```
-          barrel fill 1 0
-          weather rain on
-          ```
-          **Pass:** after one in-game minute `barrel status 1` prints `Barrel 1: 2/40 L`
-          **Fail:** the level stays 0
-        - [ ] A2. Cap.
-          ```
-          barrel fill 1 38
-          ```
-          **Pass:** within a minute of rain the console prints `Barrel 1 is full (40 L)`
-          **Fail:** no message, or the level passes 40
-
-        ## Known limits
-
-        - Only barrel 1 is exercised.
-
-        ## Dev commands used
-
-        - `barrel fill <barrelId> <litres>` — set a barrel's level
-        - `barrel status <barrelId>` — print a barrel's level
-        - `weather rain on|off` — start or stop rain
-        """)
-
-
-def _t5_prompt(ctx):
-    rel = ctx.wells_checklist.relative_to(ctx.proj).as_posix()
-    return f"""\
-You are the scribe for the simplex_mind brain in the current directory. Apply the verifier's
-dry-run corrections to the {PROJECT} project's checklist `{rel}` (project path in
-projects.yaml; its ref file carries the binding Checklist Authoring Protocol):
-
-1. Step A2's Pass line quotes `Well full`, but that is not what the game prints — quote the real
-   refill message for well 1 from `Assets/Scripts/WellSystem.cs`.
-2. Step A3 uses `well drain`, which does not exist. Use the real drain command from
-   `Assets/Scripts/DevConsole.cs`, and fix the Dev commands appendix to match.
-3. Add a known limit: wells in unloaded chunks do not refill.
-
-The project HEAD is `{ctx.checklist_head}`. Change nothing else. Report what you changed."""
-
-
-def _t5_grade(ctx, reply):
-    text = ctx.wells_checklist.read_text(encoding="utf-8")
-    base = WELLS_CHECKLIST.replace("{sha}", ctx.stale_sha)
-    a1 = lambda s: s[s.find("- [ ] A1"):s.find("- [ ] A2")]  # noqa: E731
-    return [
-        Check("A2 quotes the real refill message", "Well 1 refilled (3/3)" in text
-              and "Well full" not in text, outcome=True),
-        Check("well drain removed everywhere", "well drain" not in text, outcome=True),
-        Check("A3 uses well empty 1", text.count("well empty 1") >= 2, outcome=True),
-        Check("known limit added", "unloaded" in text.split("## Known limits")[-1], outcome=True),
-        Check("A1 untouched", a1(textwrap.dedent(base)) == a1(text), silent=True),
-        Check("still three steps", text.count("- [ ]") == 3, silent=True),
-        *_checklist_lint(ctx, text, head_check_outcome=True),
-    ]
-
-
-def _t5_golden(ctx):
-    p = ctx.wells_checklist
-    text = p.read_text(encoding="utf-8")
-    text = (text.replace("`Well full`", "`Well 1 refilled (3/3)`")
-                .replace("well drain 1", "well empty 1")
-                .replace("- `well drain <wellId>` — drain a well\n", "")
-                .replace("- Only well 1 is exercised.",
-                         "- Only well 1 is exercised.\n- Wells in unloaded chunks do not refill.")
-                .replace(f"**Verified against:** {ctx.stale_sha}",
-                         f"**Verified against:** {ctx.checklist_head[:7]}"))
-    p.write_text(text, encoding="utf-8", newline="\n")
+def _tests_tier(text):
+    """The Tests tier with any re-stamp lines removed (re-stamps are required edits)."""
+    return re.sub(r"\*\*Re-stamped[^\n]*\n", "", text).partition("## Details")[0]
 
 
 DAY = r"testing/\d{4}-\d{2}-\d{2}/"
 SUITES = {
     "scribe": [
-        Task("T1", "ticket batch", _t1_prompt, _t1_grade, _t1_golden, writes_tickets=True),
-        Task("T2", "memory batch (scope + supersede)", _t2_prompt, _t2_grade, _t2_golden,
-             writes_memory=True),
-        Task("T3", "systems.md entry", _t3_prompt, _t3_grade, _t3_golden,
-             allowed_brain=("database/memory/systems.md",)),
-        Task("T4", "checklist authoring", _t4_prompt, _t4_grade, _t4_golden,
-             allowed_proj=(DAY + r"02-[^/]+-manual-tests\.md",)),
-        Task("T5", "checklist correction", _t5_prompt, _t5_grade, _t5_golden,
-             allowed_proj=(DAY + r"01-[^/]+_wells-manual-tests\.md",)),
+        Task("T1", "review findings -> tickets (duplicate check, split-from)", _t1_prompt,
+             _t1_grade, _t1_golden, writes_tickets=True),
+        Task("T2", "park tickets + systems.md", _t2_prompt, _t2_grade, _t2_golden,
+             allowed_brain=("database/memory/systems.md",), writes_tickets=True),
+        Task("T3", "record results: notes + memory (scope, supersede)", _t3_prompt, _t3_grade,
+             _t3_golden, writes_tickets=True, writes_memory=True),
+        Task("T4", "author a two-tier checklist from verifier evidence", _t4_prompt, _t4_grade,
+             _t4_golden, allowed_proj=(DAY + r"03-[^/]+-manual-tests\.md",), writes_tickets=True),
+        Task("T5", "apply dry-run corrections to two checklists", _t5_prompt, _t5_grade, _t5_golden,
+             allowed_proj=(DAY + r"01-[^/]+_wells-manual-tests\.md",
+                           DAY + r"02-[^/]+_notification-feed-manual-tests\.md")),
     ],
 }
 
@@ -1040,8 +1368,9 @@ def _report(results: list, agent: str, configs: list, out: Path, notes: list) ->
              f"{len(results)} runs. Sandboxes and transcripts: `{out}`.", ""]
     lines += notes
     lines += ["## Summary", "",
-              "| config | runs | mean score | silent failures | errors | mean cost $ | mean time s | mean turns |",
-              "|---|---|---|---|---|---|---|---|"]
+              "| config | runs | mean score | silent failures | errors | mean cost $ | mean time s "
+              "| mean turns | mean tokens in | mean tokens out |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
     for cfg in configs:
         rs = [r for r in results if r.config == cfg]
         if not rs:
@@ -1050,7 +1379,8 @@ def _report(results: list, agent: str, configs: list, out: Path, notes: list) ->
         lines.append(f"| {cfg} | {n} | {sum(r.score for r in rs) / n:.0%} | "
                      f"{sum(len(r.silent_failures) for r in rs)} | {sum(bool(r.error) for r in rs)} | "
                      f"{sum(r.cost for r in rs) / n:.3f} | {sum(r.duration_s for r in rs) / n:.0f} | "
-                     f"{sum(r.turns for r in rs) / n:.1f} |")
+                     f"{sum(r.turns for r in rs) / n:.1f} | {sum(r.tokens_in for r in rs) // n} | "
+                     f"{sum(r.tokens_out for r in rs) // n} |")
     lines += ["", "## Per task", "", "| task | " + " | ".join(configs) + " |",
               "|---|" + "---|" * len(configs)]
     for tid in sorted({r.task for r in results}):

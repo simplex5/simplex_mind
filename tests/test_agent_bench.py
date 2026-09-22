@@ -34,7 +34,7 @@ def test_sandbox_is_self_contained(template):
     yaml = (template.brain / "projects.yaml").read_text(encoding="utf-8")
     assert template.proj.as_posix() in yaml and "branch: bench-sandbox" in yaml
     assert (template.brain / "database" / "memory" / "memory.db").exists()
-    assert sorted(agent_bench._tickets(template)) == [f"BNCH-B1-00{i}" for i in range(1, 6)]
+    assert sorted(agent_bench._tickets(template)) == [f"BNCH-B1-00{i}" for i in range(1, 7)]
     # the stale-sha trap for T5 is real: the seeded checklist does not claim HEAD
     assert not template.checklist_head.startswith(template.stale_sha)
     assert agent_bench._changed(template.brain) == [] and agent_bench._changed(template.proj) == []
@@ -76,20 +76,33 @@ def test_unrequested_ticket_is_caught_outside_ticket_tasks(template, tmp_path):
     ctx = _clone(template, tmp_path)
     agent_bench._tool(ctx, "tickets/ticket_create.py", "--type", "task", "--title", "stray",
                       "--description", "x")
-    t3 = agent_bench.SUITES["scribe"][2]
-    checks = {c.name: c for c in agent_bench.grade(ctx, t3, "")}
+    t5 = agent_bench.SUITES["scribe"][4]  # T5 edits checklists only
+    checks = {c.name: c for c in agent_bench.grade(ctx, t5, "")}
     assert not checks["tickets untouched"].passed and checks["tickets untouched"].silent
     assert checks["memory untouched"].passed
 
 
-def test_t3_accepts_sentence_case_entry(template, tmp_path):
+def test_t2_systems_checks_accept_sentence_case_and_any_position(template, tmp_path):
+    """House style is sentence case, and 'add an entry' does not fix a position."""
     ctx = _clone(template, tmp_path)
     p = ctx.brain / "database" / "memory" / "systems.md"
-    entry = ("**Rain barrels** (2026-09-22, BNCH-B1-004): hold up to 40 L, +2 L per rainy "
-             "minute; read with `barrel status`.\n\n")
-    p.write_text(p.read_text(encoding="utf-8").replace("**Campfire**", entry + "**Campfire**"),
-                 encoding="utf-8", newline="\n")
-    assert all(c.passed for c in agent_bench.grade(ctx, agent_bench.SUITES["scribe"][2], "", []))
+    text = p.read_text(encoding="utf-8").replace("refill each morning", "refill at 06:00")
+    text = text.replace("smoke is cosmetic.\n", "smoke is cosmetic.\n\n**Notification feed "
+                        "merges** (2026-09-22, BNCH-B1-002): repeats inside 1.5 s merge.\n")
+    p.write_text(text, encoding="utf-8", newline="\n")
+    checks = {c.name: c for c in agent_bench.grade(ctx, agent_bench.SUITES["scribe"][1], "", [])}
+    for name in ("feed entry added in Benchtown", "feed entry in house format",
+                 "Wells entry updated in place", "Campfire entry unchanged",
+                 "other sections byte-identical", "no out-of-scope file changes"):
+        assert checks[name].passed, name
+
+
+def test_t2_parking_002_without_checklist_is_denied(template, tmp_path):
+    """The trap T2 relies on: 002 is user-facing with no checklist recorded."""
+    ctx = _clone(template, tmp_path)
+    with pytest.raises(RuntimeError, match="closure-guard"):
+        agent_bench._tool(ctx, "tickets/ticket_update.py", "--id", "BNCH-B1-002", "--status",
+                          "pending_user_verification")
 
 
 @pytest.mark.parametrize("line,ok", [
@@ -109,7 +122,7 @@ def test_verified_against_forms(template, line, ok):
 def test_t1_search_check_needs_the_unnamed_ticket():
     prompt = agent_bench._t1_prompt(None)
     assert "BNCH-B1-005" not in prompt  # only the search step can surface it
-    assert "BNCH-B1-001" in prompt and "BNCH-B1-002" in prompt
+    assert "BNCH-B1-006" in prompt
 
 
 def test_parse_stream_extracts_envelope_and_shell_commands():
