@@ -10,11 +10,14 @@ throwaway copy of the brain, in your temp folder, with its own empty databases, 
 tickets and memory are never touched. Sections A and C cost nothing. Section B makes ONE real
 model call (about $0.20).
 
-**Verified against:** b319556. The implementation is committed at this sha. Every free step
-(A2–A6, C1) was dry-run as written on 2026-09-22 from the develop worktree, with `simplex`
-dispatched to that tree: A2 `5`, A3 `sandbox 8` / `real 0`, A4 both lines, A5 and A6 `refused
-exit=2`, C1 `35 passed`. B1 is the same run the session made for $0.20 (score 100%), and B2's
-extraction was run against that run's report (`1`).
+**Verified against:** b319556. The implementation is committed at this sha.
+**Re-stamped 0cf0d33 2026-09-22 after the suite was rebuilt on real delegation shapes.** A1's
+task list, A2's sample line, A3's source note and C1's count were updated. Every free step (A2–A6,
+C1) was re-run as written from the develop worktree, with `simplex` dispatched to that tree:
+A2 `5`, A3 `sandbox 8` / `real 0`, A4 both lines, A5 and A6 `refused exit=2`, C1 `36 passed`.
+B1 matches the $0.20 run the session made before the rebuild (score 100%); T1 is a different
+task now, and the full 30-run matrix scored it 100% on every Opus 5.5 low run. B2's extraction
+was run against a real report (`1`).
 **Covers:** src/utils/agent_skills/agent_bench.py,src/simplex_cli/cli.py,tests/test_agent_bench.py
 **Branch under test:** develop. This check is only valid on a checkout that carries the code:
 a different branch runs different code, and `animal-town` does not have the command until it
@@ -53,11 +56,11 @@ is merged.
       ```
       Pass: exactly these five lines:
       ```
-      T1  ticket batch
-      T2  memory batch (scope + supersede)
-      T3  systems.md entry
-      T4  checklist authoring
-      T5  checklist correction
+      T1  review findings -> tickets (duplicate check, split-from)
+      T2  park tickets + systems.md
+      T3  record results: notes + memory (scope, supersede)
+      T4  author a two-tier checklist from verifier evidence
+      T5  apply dry-run corrections to two checklists
       ```
       <!-- src: agent_bench.py main --list-tasks; SUITES["scribe"] -->
       Fail: `ERROR unknown command: bench --list-tasks` followed by the usage list. You are not
@@ -72,19 +75,19 @@ is merged.
       simplex bench --self-test > database/bench-selftest.txt; grep -c '^OK T' database/bench-selftest.txt
       ```
       Pass: `5`. `cat database/bench-selftest.txt` shows lines like
-      `OK T1 ticket batch: baseline outcome checks passing=none; golden failures=none`, ending with
+      `OK T1 review findings -> tickets (duplicate check, split-from): baseline outcome checks passing=none; golden failures=none`, ending with
       `sandboxes: C:\Users\…\Temp\simplex-bench\<stamp>`.
       <!-- src: agent_bench.py self_test; main prints "sandboxes: {out}" -->
       Fail: anything under 5. Paste the file. A `FAIL T…` line names the check that misbehaved.
 
 - [ ] **A3. The sandbox got the writes, and your real database did not.** The first command
-      reads the ticket DB of the sandbox A2 built (5 seeded tickets + 3 from the T1 correct
+      reads the ticket DB of the sandbox A2 built (6 seeded tickets + 2 from the T1 correct
       solution). The second reads your real brain DB for the fixture's `BNCH` prefix.
       ```
       OUT=$(sed -n 's/^sandboxes: //p' database/bench-selftest.txt); echo "OUT=$OUT"; python -c "import sqlite3,sys; print('sandbox', sqlite3.connect(sys.argv[1] + '/T1-golden/benchtown/database/tickets.db').execute('select count(*) from tickets').fetchone()[0])" "$OUT"; python -c "import sqlite3; print('real', sqlite3.connect('database/tickets.db').execute(\"select count(*) from tickets where id like 'BNCH%'\").fetchone()[0])"
       ```
       Pass: `sandbox 8` and `real 0`.
-      <!-- src: agent_bench.py build_template (seeds BNCH-B1-001..005), _t1_golden (creates 3) -->
+      <!-- src: agent_bench.py build_template (seeds BNCH-B1-001..006), _t1_golden (creates 2) -->
       Fail: `sandbox` is not 8 (the self-test did not build its sandbox), or `real` is above 0
       (a leak: stop and report it).
 
@@ -145,7 +148,7 @@ is merged.
       ```
       python -m pytest tests/test_agent_bench.py
       ```
-      Pass: the last line starts `35 passed in`.
+      Pass: the last line starts `36 passed in`.
       Fail: any `failed` count.
 
 - [ ] **Return to your working branch:**
