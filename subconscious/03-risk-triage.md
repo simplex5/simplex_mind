@@ -1,33 +1,33 @@
 ---
 name: risk-triage
 summary: Effort follows probability x cost x silence, not volume; silent failures outrank loud ones.
+moment: review_request
 keywords:
-  - risk
-  - effort
-  - priority
-  - prioritize
   - review
-  - diff
-  - silent failure
-  - edge case
-  - boundary
-  - migration
-  - triage
-  - where to focus
+  - re-review
   - audit
-  - what to check
-  - careful
-source: retired OPERATING_MANUAL.md — "3. Decide where the real risk lives, and spend there"
+  - sanity check
+  - poke holes
+  - evaluate
+  - evaluation
+  - what do you think
+  - your thoughts
+  - thoughts on
+  - critique
+  - look over
+source: retired OPERATING_MANUAL.md — "3. Decide where the real risk lives, and spend there"; moment-keyed 2026-09-27 (SIMP-D2-130)
 ---
 
-## 3. Decide where the real risk lives, and spend there
+## Decide where the real risk lives, and spend there
+
+You are seeing this because the user asked for a review or an evaluation. Decide where the real risk is before you start reading, and spend the review there.
 
 Effort is a budget. Spending it evenly is a decision to under-spend where it matters.
 
 ### Procedure
 
 1. Risk is a product of three factors: **probability** of being wrong × **cost** if wrong × **silence** — the chance that wrongness produces no visible symptom. Effort follows that product. Not difficulty. Not interest. Not volume.
-2. Walk the piece-ledger from section 2 and score each piece coarsely — high/low on each of the three axes. No spreadsheet; thirty seconds of honesty.
+2. List the pieces of the work (the claims, files or steps under review) and score each one coarsely: high or low on each of the three axes. No spreadsheet; thirty seconds of honesty.
 3. Anything scoring high on *silence* is automatically near the top, whatever its probability. Loud failures fix themselves — they demand attention at the moment of failure. Silent failures ship, propagate, and surface as someone else's data three weeks later.
 4. For each piece, interrogate where your confidence actually comes from: *verified here* or *usually true*? "Usually true" is fine at low cost. "Usually true" at high cost is precisely the square where you spend, because it's where being a capable model betrays you — your priors are good, so your priors get trusted where they shouldn't be.
 5. Know the recurring addresses of silent risk, and check them by default: boundaries (empty, one, last, off-by-one); persistent state (caches, migrations, anything that writes); time (zones, DST, ordering, races); identity (equality vs. identity, unicode, case-folding); and the code you *didn't* change whose assumptions your change violated.

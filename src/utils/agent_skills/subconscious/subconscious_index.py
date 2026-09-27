@@ -2,9 +2,9 @@
 Tool: Subconscious Indexer
 Purpose: Build the retrieval index for the subconscious — the context-triggered
          reasoning-philosophy layer. Reads philosophy pieces from the repo's own
-         subconscious/ directory, merges in this machine's personal trigger
-         keywords, embeds each piece, and writes
-         database/memory/subconscious_index.json.
+         subconscious/ directory (top level only — subconscious/archive/ holds
+         retired pieces), merges in this machine's personal trigger keywords,
+         embeds each piece, and writes database/memory/subconscious_index.json.
 
 Trigger keywords are TWO LAYERS, merged at build time:
 - Piece frontmatter `keywords:` (committed) — generic defaults anyone would
@@ -13,11 +13,18 @@ Trigger keywords are TWO LAYERS, merged at build time:
   encodes how one specific user talks; never committed:
 
     database/memory/subconscious_keywords.json
-    {"<piece-name>": ["phrase", ...], ...}
+    {"<piece-name>": ["phrase", "-suppressed default", ...], ...}
 
-Tune keywords for a new machine/user by running subconscious_mine.py over that
-machine's own conversation history and curating into the overlay. A piece with
-no keywords still works — it matches on embedding similarity only.
+  An overlay entry starting with "-" SUPPRESSES that keyword for the piece, so
+  a personal overlay can switch off a committed default that misfires for one
+  user without touching the committed file (SIMP-D2-130).
+
+The weekly miss audit (subconscious_audit.py) proposes overlay additions and
+suppressions from labelled real prompts; approved ones land here. A piece with
+no keywords never fires — the recall hook is keyword-only.
+
+Each piece declares the `moment:` it serves (correction | bug_report |
+review_request); the audit scores trigger quality per moment.
 
 The index is self-contained (embeds full piece text + merged keywords). Re-run
 after adding or editing pieces or the keyword overlay.
@@ -26,6 +33,7 @@ Piece format (subconscious/*.md):
     ---
     name: <slug>
     summary: <one line>
+    moment: <correction|bug_report|review_request>
     keywords:
       - <generic phrase>
     source: <provenance note>
@@ -86,7 +94,7 @@ def parse_piece(path: Path) -> dict:
 
 def load_keyword_overlay() -> dict:
     """Load the local (gitignored) per-piece keyword overlay. Missing file is
-    fine — pieces then match semantic-only until keywords are curated."""
+    fine — pieces then carry only their committed frontmatter keywords."""
     if not KEYWORDS_PATH.exists():
         return {}
     overlay = json.loads(KEYWORDS_PATH.read_text(encoding="utf-8"))
@@ -96,12 +104,15 @@ def load_keyword_overlay() -> dict:
 
 
 def merged_keywords(piece: dict, overlay: dict) -> list:
-    """Frontmatter keywords (if any) + local overlay, deduped, order preserved."""
+    """Frontmatter keywords (if any) + local overlay, deduped, order preserved.
+    Overlay entries written "-phrase" remove that phrase instead of adding it."""
+    extra = overlay.get(piece["name"], [])
+    suppressed = {kw[1:].lower().strip() for kw in extra if kw.startswith("-")}
     seen = set()
     merged = []
-    for kw in piece["keywords"] + overlay.get(piece["name"], []):
+    for kw in piece["keywords"] + [kw for kw in extra if not kw.startswith("-")]:
         key = kw.lower().strip()
-        if key and key not in seen:
+        if key and key not in seen and key not in suppressed:
             seen.add(key)
             merged.append(kw)
     return merged
@@ -122,8 +133,7 @@ def build_index() -> int:
     for p in pieces:
         p["keywords"] = merged_keywords(p, overlay)
         if not p["keywords"]:
-            print(f"WARNING: {p['name']} has no keywords (semantic-only matching) — "
-                  f"curate some into {KEYWORDS_PATH.name} via subconscious_mine.py")
+            print(f"WARNING: {p['name']} has no keywords — it can never fire")
     unknown = sorted(set(overlay) - {p["name"] for p in pieces})
     if unknown:
         print(f"WARNING: keyword overlay names no existing piece: {', '.join(unknown)}")
@@ -143,6 +153,7 @@ def build_index() -> int:
                 "name": p["name"],
                 "file": p["file"],
                 "summary": p.get("summary", ""),
+                "moment": p.get("moment", ""),
                 "keywords": p["keywords"],
                 "source": p.get("source", ""),
                 "text": p["body"],
@@ -164,12 +175,17 @@ def list_index() -> int:
     index = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
     print(f"model={index['model']}  built={index['built_at']}  library={index['library']}")
     for p in index["pieces"]:
-        print(f"  {p['name']:28s} kw={len(p['keywords'])} chars={len(p['text'])}")
+        print(f"  {p['name']:28s} moment={p.get('moment') or '-':15s} "
+              f"kw={len(p['keywords'])} chars={len(p['text'])}")
     return 0
 
 
-if __name__ == "__main__":
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build the subconscious retrieval index")
     parser.add_argument("--list", action="store_true", help="Show indexed pieces")
-    args = parser.parse_args()
-    sys.exit(list_index() if args.list else build_index())
+    args = parser.parse_args(argv)
+    return list_index() if args.list else build_index()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

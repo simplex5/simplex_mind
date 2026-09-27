@@ -43,12 +43,6 @@ def recall_env(tmp_path, monkeypatch):
     monkeypatch.setattr(recall, "PIECES_DIR", tmp_path / "nopieces")
     monkeypatch.setattr(recall, "KEYWORD_OVERLAY", tmp_path / "nooverlay.json")
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
-    calls = {"embed": 0}
-
-    def fake_embed(prompt):
-        calls["embed"] += 1
-        return [1.0, 1.0, 1.0]  # equidistant: cosine 0.577 to every piece, below the floor
-    monkeypatch.setattr(recall, "_embed", fake_embed)
 
     def run(prompt, session="s"):
         payload = json.dumps({"session_id": session, "prompt": prompt}).encode()
@@ -59,31 +53,50 @@ def recall_env(tmp_path, monkeypatch):
         out = buf.getvalue().strip()
         return json.loads(out) if out else None
 
-    return SimpleNamespace(run=run, calls=calls, state=lambda s="s": hook_state.get_state("subconscious_recall", s))
+    def reasons():
+        con = sqlite3.connect(hook_state.DB_PATH)
+        try:
+            return [r[0] for r in con.execute(
+                "SELECT reason FROM hook_events WHERE hook='subconscious_recall' ORDER BY rowid")]
+        finally:
+            con.close()
+
+    return SimpleNamespace(run=run, reasons=reasons,
+                           state=lambda s="s": hook_state.get_state("subconscious_recall", s))
 
 
-def test_keyword_fill_skips_embedding_and_fires_both(recall_env):
+def test_keyword_hits_fire_both_and_log_matched_keywords(recall_env):
     out = recall_env.run("please rebase this branch onto the latest git history first")
     assert out["systemMessage"] == "[subconscious: alpha, beta]"
-    assert recall_env.calls["embed"] == 0  # two keyword hits = slots full, no model load
     assert recall_env.state()["fired"] == {"alpha": 1, "beta": 1}
+    # SIMP-D2-130: the fire reason names the keywords that matched, per piece
+    assert recall_env.reasons()[-1] == "alpha[rebase|git history],beta[rebase]"
 
 
-def test_semantic_rescue_only_when_slots_remain(recall_env, monkeypatch):
-    monkeypatch.setattr(recall, "_embed", lambda prompt: [0.0, 0.0, 1.0])  # near gamma
+def test_no_keyword_match_is_a_skip(recall_env):
     out = recall_env.run("this prompt matches nothing by keyword at all really")
-    assert out["systemMessage"] == "[subconscious: gamma]"  # cosine 1.0 >= threshold
+    assert out is None
+    assert recall_env.reasons()[-1] == "no-match"
 
 
-def test_no_match_still_pays_embedding_only_once_per_prompt(recall_env):
-    out = recall_env.run("this prompt matches nothing by keyword at all really")
-    assert out is None and recall_env.calls["embed"] == 1
+def test_keywords_match_whole_words_only():
+    """SIMP-D2-130: prefix matching fired "diff" on "different" and "review" on
+    "reviewer" — a measured week of random fires."""
+    from subconscious.subconscious_recall import matched_keywords, normalize
+    assert matched_keywords(normalize("working on a different branch"), ["diff"]) == []
+    assert matched_keywords(normalize("make the reviewer agent opus"), ["review"]) == []
+    assert matched_keywords(normalize("can you review the docs"), ["review"]) == ["review"]
+    assert matched_keywords(normalize("a checklist item"), ["check"]) == []
+    # phrases need boundaries too, and punctuation/case/hyphens normalize away
+    assert matched_keywords(normalize("There's a bug where it crashes"), ["there's a bug"]) == ["there's a bug"]
+    assert matched_keywords(normalize("theres a bugfix"), ["there's a bug"]) == []
+    assert matched_keywords(normalize("please re-review it"), ["re-review", "review"]) == ["re-review", "review"]
 
 
 def test_piece_stays_silent_during_cooldown_then_rearms(recall_env, monkeypatch):
     recall_env.run("please rebase this branch onto the latest git history first")
     out = recall_env.run("please rebase this branch onto the latest git history again")
-    assert out is None  # alpha/beta cooling; gamma has no keyword and the neutral embedding is below the floor
+    assert out is None  # alpha/beta cooling; gamma's keyword is absent
     st = recall_env.state()
     assert st["prompts"] == 2 and "alpha" in st["fired"]
     monkeypatch.setattr(recall, "COOLDOWN_PROMPTS", 3)
@@ -114,7 +127,6 @@ def test_task_notification_is_skipped_and_does_not_consume_cooldown(recall_env):
     not fire a piece nor count as an eligible prompt."""
     note = "<task-notification>\n<task-id>afb8fbefe43bd56cb</task-id>\n<summary>Agent Verify wave 2 finished</summary>\n<result>Verified the unity navmesh agent snap during validate; evidence, assumption, risk, trade-off, rebase git history confirmed.</result>\n</task-notification>"
     assert recall_env.run(note) is None
-    assert recall_env.calls["embed"] == 0
     assert recall_env.state() is None
     con = sqlite3.connect(hook_state.DB_PATH)
     rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='subconscious_recall'").fetchall()

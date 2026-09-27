@@ -255,26 +255,32 @@ def _get_current_branch() -> str:
 
 
 def _get_subconscious_status() -> List[str]:
-    """Autotune state summary + index staleness. Empty list = section omitted.
-    The staleness check runs even when no autotune state file exists yet."""
+    """Weekly miss-audit summary (SIMP-D2-130) + index staleness. Empty list =
+    section omitted. The staleness check runs even when no audit state exists."""
     lines = []
-    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_autotune_state.json'
+    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_audit_state.json'
     try:
         if state_path.exists():
             state = json.loads(state_path.read_text(encoding='utf-8'))
             err = state.get('last_run_error')
             if err:
-                lines.append(f"AUTOTUNE CRON FAILED [{str(err.get('at', ''))[:10]}]: "
-                             f"{err.get('error', 'unknown')} — check logs/subconscious_autotune.log")
+                lines.append(f"SUBCONSCIOUS AUDIT FAILED [{str(err.get('at', ''))[:10]}]: "
+                             f"{err.get('error', 'unknown')} — check logs/subconscious_audit.log")
             if state.get('last_run'):
-                lines.append(f"Autotune last run: {state['last_run'][:10]} — "
+                lines.append(f"Subconscious audit last run: {state['last_run'][:10]} — "
                              f"{state.get('last_run_summary', '')}")
             pending = state.get('pending', [])
             if pending:
-                lines.append(f"PENDING KEYWORD CANDIDATES: {len(pending)} — propose them to the "
-                             f"user (subconscious_autotune.py --review, then --approve/--reject)")
+                lines.append(f"PENDING SUBCONSCIOUS CANDIDATES: {len(pending)} — render the proposal "
+                             f"table for the user (simplex subconscious audit --review --json, then "
+                             f"--approve/--reject <id|all>)")
+            due = state.get('review_due')
+            if due and due <= datetime.now().date().isoformat():
+                lines.append(f"SUBCONSCIOUS REVIEW DUE (since {due}): keep or retire the subconscious — "
+                             f"show the user 'simplex subconscious audit --report', record the decision, "
+                             f"then --review-done")
     except Exception as e:
-        log.warning("digest: autotune state unreadable (%s)", e)
+        log.warning("digest: subconscious audit state unreadable (%s)", e)
     lines.extend(_check_subconscious_index_staleness())
     return lines
 
@@ -529,7 +535,7 @@ def generate_digest() -> str:
             parts.append(f"- {c}")
         parts.append("")
 
-    # 5. Subconscious autotune — only when there is something to act on
+    # 5. Subconscious miss audit — only when there is something to act on
     sub = _get_subconscious_status()
     if sub:
         parts.append("## Subconscious")

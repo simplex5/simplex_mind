@@ -197,29 +197,31 @@ def check_subconscious(root: Path) -> dict:
     return _result("subconscious", OK, "index built and fresh")
 
 
-def check_autotune(root: Path) -> dict:
-    state_path = root / "database" / "memory" / "subconscious_autotune_state.json"
+def check_subconscious_audit(root: Path) -> dict:
+    """Weekly subconscious miss audit (SIMP-D2-130; replaced autotune)."""
+    state_path = root / "database" / "memory" / "subconscious_audit_state.json"
     if not state_path.exists():
-        return _result("autotune", WARN, "never run (expected before the first weekly cron run)",
-                       "run subconscious_autotune.py manually or wait for cron")
+        return _result("subconscious audit", WARN, "never run (expected before the first weekly run)",
+                       "run: simplex subconscious audit --dry-run, then without --dry-run")
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
-        return _result("autotune", FAIL, f"state file unreadable ({e})",
-                       "delete it and re-run subconscious_autotune.py")
+        return _result("subconscious audit", FAIL, f"state file unreadable ({e})",
+                       "delete it and re-run simplex subconscious audit (labels are re-bought)")
     err = state.get("last_run_error")
     if err:
-        return _result("autotune", FAIL, f"last cron run failed: {err.get('error', 'unknown')}",
-                       "check logs/subconscious_autotune.log")
+        return _result("subconscious audit", FAIL, f"last run failed: {err.get('error', 'unknown')}",
+                       "check logs/subconscious_audit.log")
     pending = len(state.get("pending", []))
-    detail = f"last run {str(state.get('last_run', 'unknown'))[:10]}"
+    detail = (f"last run {str(state.get('last_run', 'unknown'))[:10]}, "
+              f"{len(state.get('labels', {}))} prompts labelled")
     if pending:
-        detail += f", {pending} candidates pending review"
-    return _result("autotune", OK, detail)
+        detail += f", {pending} trigger candidates pending review"
+    return _result("subconscious audit", OK, detail)
 
 
 def check_memory_sweep(root: Path) -> dict:
-    """Weekly retire sweep (SIMP-D2-102): same state-file contract as autotune."""
+    """Weekly retire sweep (SIMP-D2-102): same state-file contract as the subconscious audit."""
     state_path = root / "database" / "memory" / "memory_sweep_state.json"
     if not state_path.exists():
         return _result("memory sweep", WARN, "never run (expected before the first weekly cron run)",
@@ -442,7 +444,7 @@ CHECKS = [
     check_memory_db,
     check_conversation_db,
     check_subconscious,
-    check_autotune,
+    check_subconscious_audit,
     check_memory_sweep,
     check_venv,
     check_hooks,

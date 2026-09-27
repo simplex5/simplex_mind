@@ -1,30 +1,38 @@
 ---
 name: read-the-request
 summary: Extract deliverable, motive, and silent constraints; classify do/explain/decide before starting any work.
+moment: correction
 keywords:
-  - request
-  - asking
-  - intent
-  - deliverable
-  - motive
-  - scope
-  - ambiguous
-  - requirements
-  - what the user wants
-  - misread
-  - literal
-  - question behind the question
-  - interpret
-  - what do you think i mean
-  - forget that
-  - never mind
   - no i meant
-  - i didn't say
+  - i meant
   - that's not what
-source: retired OPERATING_MANUAL.md — "1. Read what the request is actually asking for"
+  - not what i asked
+  - not what i said
+  - not what i meant
+  - incorrect
+  - you misunderstood
+  - misunderstood
+  - you misread
+  - misread
+  - wait you're
+  - absolutely not
+  - that's wrong
+  - you're wrong
+  - that's not right
+  - you got it wrong
+  - i didn't say
+  - i never said
+  - i didn't ask
+  - i never asked
+  - why would you
+  - why did you
+  - read it again
+source: retired OPERATING_MANUAL.md — "1. Read what the request is actually asking for"; moment-keyed 2026-09-27 (SIMP-D2-130)
 ---
 
-## 1. Read what the request is actually asking for
+## Read what the request is actually asking for
+
+You are seeing this because the user just corrected or pushed back on you. The previous answer most likely solved a neighbour of what they asked. Re-read their original request and this correction together, and name what you misread before you reply.
 
 The words are evidence of the want. They are not the want.
 
