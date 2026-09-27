@@ -31,6 +31,27 @@ recontextualise what they're asking. If the conversation history has no record o
 that as a bug in the memory system — surface it to the user immediately rather than
 compensating by figuring things out manually.
 
+### Moments that change the answer (always on — SIMP-D2-130)
+
+These were keyword-injected subconscious pieces until a labelled audit of 691 real prompts
+showed the user almost never words a correction (82) or a bug report (70) the same way twice —
+no keyword list catches them, so you recognise them yourself. Full text: `subconscious/archive/`.
+
+- **The user corrects you or pushes back.** Your last answer most likely solved a neighbour of
+  what they asked. Re-read their original request beside the correction, say in one line what
+  you misread, then answer the request they actually made.
+- **The user reports a bug.** Their symptom, in their scenario, is the acceptance test. Split it
+  into claims you can check one at a time, upstream first. If the cause is somewhere other than
+  what they named, tell them before implementing the reframe; the bug closes on their word.
+
+**Before you send** any substantive answer:
+1. Point to the sentence of the request it answers — your first sentence answers that.
+2. Label load-bearing claims by provenance — verified here (ran it, read it), inferred, or
+   assumed — and say what would show an assumption wrong.
+3. Effort went where being wrong is costly and silent, not where the volume was.
+4. Name the attack you actually ran on your conclusion (a counterexample, a flipped assumption).
+5. The risk stays in: what breaks first if you are wrong, and the cheapest check.
+
 ---
 
 ## Session Start Protocol
@@ -48,7 +69,7 @@ At the start of every new session:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
    ```
-   This outputs: open tickets (count + critical/high, AWAITING YOUR CONFIRMATION with checklist paths), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / autotune / memory-sweep queues when non-empty.
+   This outputs: open tickets (count + critical/high, AWAITING YOUR CONFIRMATION with checklist paths), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / subconscious-audit / memory-sweep queues when non-empty.
 
 2. **Load project config:**
    Read `projects.yaml` in this repo root. Find the project whose `branch:` matches the current simplex_mind git branch (`git branch --show-current`).
@@ -184,6 +205,7 @@ python3 src/utils/agent_skills/memory/memory_sync.py --dry-run # preview
 headless model pass over quiet, undistilled sessions and writes a prose session summary plus
 memory CANDIDATES to a pending queue — nothing reaches memory.db until the user approves
 (`--review`, then `--approve <id>` / `--reject <id>`). Never run it unattended; it spends tokens.
+(The weekly subconscious audit is the one bounded exception — see Subconscious.)
 
 **Retire sweep (weekly cron, SIMP-D2-102):** `memory/memory_sweep.py` (or `simplex memory sweep`)
 compiles a proposal of entries to retire from deterministic rules only — pending-wording
@@ -218,9 +240,10 @@ Reply with ids to flip, or "run it".
 - `rec` is `keep` or `retire`; `why` ≤ 8 words. Start from the tool's `default_rec` /
   `default_why` and override after reading the entry — the override is what `why` explains.
 - Rows sort `keep` first, then rule rank (closed-ticket, duplicate-of, stale-event), then id.
-- Autotune keyword candidates use the same block with columns
-  `piece | phrase | support | sessions | precision | rec | why` and a
-  `Run: python3 src/utils/agent_skills/subconscious/subconscious_autotune.py --approve piece:"phrase" …` line.
+- Subconscious audit trigger candidates use the same block titled `TRIGGER PROPOSAL`, with
+  columns `id | action | moment | phrase | support | sessions | precision | rec | why`
+  (`rec` is `add`, `remove` or `reject`) and a
+  `Run: simplex subconscious audit --approve … --reject …` line.
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Read and edit `database/memory/MEMORY.md` directly.
@@ -365,8 +388,10 @@ intent, and names the exact command for every step. Every claim needs a source.
 
 ## Subconscious — Context-Triggered Reasoning Philosophy
 
-A library of reasoning-craft "pieces" is matched against the user's prompt, so philosophy
-costs context only when relevant.
+A small library of reasoning-craft "pieces" is matched against the user's prompt when it
+signals a **moment** keywords can recognise — today only review requests ("can you review",
+"audit", "sanity check"), which match `risk-triage` and `attack-your-conclusion`. Corrections
+and bug reports are always-on rules under Your Behavior instead (SIMP-D2-130).
 
 > **IMPORTANT — this is NOT automatic outside Claude Code.** The matcher runs from a
 > `UserPromptSubmit` hook configured in `.claude/settings.json`, and **only Claude Code
@@ -382,8 +407,7 @@ costs context only when relevant.
 >
 > Keep `session_id` stable for the whole session — it backs the per-piece cooldown (a piece
 > re-arms 30 eligible prompts after it fired, SIMP-D2-074), so a changing value re-injects the
-> same pieces repeatedly. Do this at session start and whenever
-> a request looks like it matches a piece (debugging, planning, reviewing, estimating).
+> same pieces repeatedly. Do this whenever the user asks for a review or an evaluation.
 >
 > **It fails silently by design**, so no output is ambiguous. It prints nothing when the prompt
 > is under `MIN_PROMPT_WORDS`, starts with `/`, or matches no piece — and *also* when
@@ -394,31 +418,32 @@ costs context only when relevant.
 > Never assume a piece is already in your context because this document describes the
 > mechanism — in your runtime, nothing ran it.
 
-- **Library:** this repo's own `subconscious/` directory — committed, canonical,
-  no configuration needed. Works across all projects and machines out of the box.
-- **Engine:** `src/utils/agent_skills/subconscious/subconscious_recall.py` matches the prompt
-  against `database/memory/subconscious_index.json`
-  (keywords primary, embedding-cosine >= 0.70 as rescue), injects at most 2 pieces,
-  each at most once per 30 eligible prompts (cooldown re-arm, SIMP-D2-074), and always fails open.
-- **Piece format:** frontmatter (`name`, `summary`, `keywords`, `source`) + prose body.
-- **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults (works
-  out of the box); personal phrasing lives in the local, gitignored overlay
-  `database/memory/subconscious_keywords.json` (`{"<piece-name>": ["phrase", ...]}`),
-  merged at index build; tune via the miner. Never commit personal phrasing.
-- **Rebuild after editing pieces or the keyword overlay:** `python3 src/utils/agent_skills/subconscious/subconscious_index.py`
+- **Library:** top-level `subconscious/*.md` — committed, canonical. Retired pieces live in
+  `subconscious/archive/` and are never indexed.
+- **Engine:** `src/utils/agent_skills/subconscious/subconscious_recall.py` — keyword-only,
+  whole-word matching, at most 2 pieces, each re-armed after 30 eligible prompts
+  (SIMP-D2-074), skips task notifications (SIMP-D2-020), always fails open.
+- **Piece format:** frontmatter (`name`, `summary`, `moment`, `keywords`, `source`) + prose body.
+- **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults; personal
+  tuning lives in the gitignored overlay `database/memory/subconscious_keywords.json`
+  (`{"<piece-name>": ["phrase", "-suppressed default"]}`), merged at index build. Never commit
+  personal phrasing.
+- **Rebuild after editing pieces or the overlay:** `python3 src/utils/agent_skills/subconscious/subconscious_index.py`
 
-**Growth loop:** when a session produces a durable reasoning lesson — a failure worth
-preventing or an approach worth repeating — write it as a new piece in the library
-and re-run the indexer. The library is meant to accumulate.
+**Miss audit (weekly, SIMP-D2-130):** `subconscious_audit.py` (`simplex subconscious audit`)
+labels the user's new real prompts with a headless `claude -p` call (correction / bug_report /
+review_request / none), caches each label, scores the live triggers per moment and queues
+add/remove trigger proposals. The Sunday 04:00 scheduled run is capped at 5 model calls — the
+one bounded exception to never-unattended spend. When the digest shows `PENDING SUBCONSCIOUS
+CANDIDATES`, run `simplex subconscious audit --review --json`, render the MANDATORY proposal
+table (TRIGGER PROPOSAL variant) and resolve with `--approve`/`--reject <id|all>`; never approve
+on your own. `--report` shows recall/precision and example misses. When the digest shows
+`SUBCONSCIOUS REVIEW DUE`, show the user `--report`, record their keep-or-retire decision, then
+`--review-done`.
 
-Periodically run `src/utils/agent_skills/subconscious/subconscious_mine.py` against conversation history to
-surface new trigger phrasings and candidate groups from real usage.
-
-**Autotune (weekly cron):** `src/utils/agent_skills/subconscious/subconscious_autotune.py` mines and queues gated
-keyword candidates — nothing is applied without user approval. When the session digest shows
-`PENDING KEYWORD CANDIDATES`, run `--review`, render the proposal table (same MANDATORY block as
-the retire sweep in the Memory Protocol, autotune columns), then resolve with
-`--approve`/`--reject piece:"phrase"`.
+**Growth loop:** a durable reasoning lesson becomes a new piece only if its moment is
+keyword-recognisable (the audit's labels show whether it is); otherwise it belongs in the
+always-on rules. `subconscious_mine.py` remains a manual research tool.
 
 ---
 
@@ -738,7 +763,7 @@ simplex_mind/                          <- brain repo (agent launches here)
     |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook; distiller.py, memory_retire/restore/sweep.py)
     |-- tickets/                       <- ticket tools (pretooluse_gate.py is a Claude Code hook)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
-    |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, autotune
+    |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, miss audit
     |-- git_commit.py                  <- git operations
     |-- push_guard.py                  <- Claude Code PreToolUse hook: denies pushes of brain branches other than master/develop (other agents: ignore)
     |-- init.py                        <- project bootstrapper (--mark-onboarded)

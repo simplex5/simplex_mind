@@ -120,7 +120,7 @@ simplex doctor
 
 This runs a battery of health checks — databases, config, hooks, search index, venv — and prints a
 one-line fix for anything broken. `RESULT: HEALTHY` (exit 0) means everything is wired up.
-A fresh setup may show `[WARN] autotune: never run` and `[WARN] memory sweep: never run`; both
+A fresh setup may show `[WARN] subconscious audit: never run` and `[WARN] memory sweep: never run`; both
 clear after the first weekly run.
 
 Then see the digest your agent gets at session start:

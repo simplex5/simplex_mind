@@ -84,7 +84,7 @@ Cursor …) and the next one puts on the same backpack.
 - **Memory system** — SQLite-backed with daily logs, MEMORY.md sync, systems inventory, session digest, and local semantic search (fastembed)
 - **Memory hygiene** — entries are superseded (`memory write --supersedes <ID>`) or retired (`simplex memory retire`) rather than deleted, and `simplex memory restore` reverses either; a near-duplicate guard refuses a write that an existing entry already covers and names the exits; `authored_at` dates a fact by when it was decided; a weekly sweep (`simplex memory sweep`) proposes retirements from deterministic rules into a queue that only the user approves (SIMP-D2-093/094/102)
 - **Ticket tracker** — JIRA-like issue tracking (configurable PREFIX-<MACHINE>-NNN IDs) with CLI tools; per-project databases routed via `projects.yaml`; a closure guard keeps user-reported bugs from closing without the user's verbatim confirmation
-- **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt topically matches (keyword + embedding triggers via a UserPromptSubmit hook); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay), mined from each user's own conversations
+- **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt matches (whole-word keyword triggers via a UserPromptSubmit hook); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay); a weekly miss audit (`simplex subconscious audit`) labels real prompts with a capped headless model call, scores the triggers, and queues add/remove proposals for your approval (SIMP-D2-130)
 - **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts, plus compact tool-call and tool-result rows so history can answer "what command ran" (SIMP-D2-073); every session carries a stored header (first prompt, tickets touched, files edited) and keyword list, and `get-session` shows an outline, `--query` context windows or `--around` one window instead of the whole transcript (SIMP-D2-043); Stop-hook + cron ingested; FTS5 search with `--kind` filter
 - **Git wrapper** — Structured git operations scoped to framework files; `merge-master` merges develop into master while stripping the develop-only `testing/` tree
 - **Review-round workflow** — every user-facing change ships with a checkbox checklist the user runs (`simplex checklist new` scaffolds it, `simplex checklist complete` closes the round, `simplex checklist audit` reports staleness); the ticket tool refuses to close a user-facing ticket without the checklist and the user's marks (SIMP-D2-080)
@@ -93,7 +93,7 @@ Cursor …) and the next one puts on the same backpack.
 - **Project registry** — `projects.yaml` maps project names to paths; the agent loads the active project's ref file
 - **`simplex` CLI** — one installed command fronting the daily-driver tools (`pip install -e .`): `simplex doctor`, `simplex ticket list`, `simplex memory search`, `simplex memory explain "<prompt>"` (why the recall hook would or would not fire), `simplex memory retire|restore|sweep`, `simplex project use <name>`, `simplex checklist new|complete|audit`, `simplex distill`, … (the command lives in the repo venv — activate it first, see HUMAN_INSTRUCTIONS.md; output is forced to UTF-8 so piping in Git Bash is safe)
 - **Doctor** — a full battery of read-only health checks with per-check remediation (`simplex doctor`, exit 1 when degraded); classifies fresh-clone vs lost-config onboarding states
-- **Protocol hooks** — beyond subconscious recall: a SessionStart digest (with the project ref file injected), a UserPromptSubmit protocol gate (memory-cadence, pending distiller/autotune/retire-candidate, ref-file-changed and `[branch-drift: …]` demands, plus a preference/correction detector that demands the memory.db write when the user's own words carry a directive), a UserPromptSubmit memory-recall hook that injects the one or two memory.db entries matching the prompt (`[memory-recall: #id]` marker), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit — including Unity MCP authoring calls — starts with no ticket created or touched this session, a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` and of a master that carries `testing/` (`[push-guard: ...]` marker), a PostToolUse evidence capture that records edits and test/lint runs, and a Stop-hook `[verify-gate: …]` nag when code was edited and no test run passed since (SIMP-D2-042)
+- **Protocol hooks** — beyond subconscious recall: a SessionStart digest (with the project ref file injected), a UserPromptSubmit protocol gate (memory-cadence, pending distiller/subconscious-audit/retire-candidate, ref-file-changed and `[branch-drift: …]` demands, plus a preference/correction detector that demands the memory.db write when the user's own words carry a directive), a UserPromptSubmit memory-recall hook that injects the one or two memory.db entries matching the prompt (`[memory-recall: #id]` marker), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit — including Unity MCP authoring calls — starts with no ticket created or touched this session, a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` and of a master that carries `testing/` (`[push-guard: ...]` marker), a PostToolUse evidence capture that records edits and test/lint runs, and a Stop-hook `[verify-gate: …]` nag when code was edited and no test run passed since (SIMP-D2-042)
 - **Backup & retention** — `simplex backup` (consistent SQLite snapshots) and `simplex history purge` (transcript deletion by project/age; see [PRIVACY.md](PRIVACY.md))
 
 ## Installation
@@ -124,13 +124,13 @@ what routes your agent into the SETUP.md onboarding flow, which sets it at the e
 (The flag still exists for the lost-config recovery path — see SETUP.md.)
 
 4. Set up the scheduled jobs (cron): conversation history auto-ingestion, the weekly
-subconscious keyword autotune and the weekly memory retire sweep (both queue candidates for
-your in-session approval; nothing is applied on its own):
+subconscious miss audit (at most 5 model calls per run) and the weekly memory retire sweep
+(both queue candidates for your in-session approval; nothing is applied on its own):
 ```bash
 crontab -e
 # Add:
 */5 * * * * ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
-0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_autotune.py >> ~/projects/simplex_mind/logs/subconscious_autotune.log 2>&1
+0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py >> ~/projects/simplex_mind/logs/subconscious_audit.log 2>&1
 30 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py >> ~/projects/simplex_mind/logs/memory_sweep.log 2>&1
 ```
 
@@ -226,7 +226,7 @@ src/utils/agent_skills/
 │   ├── memory_read.py       # Load memory at session start
 │   ├── memory_sync.py       # Regenerate MEMORY.md from DB
 │   ├── session_digest.py    # Session-start context digest (UNAVAILABLE on failure)
-│   ├── protocol_gate.py     # UserPromptSubmit hook: cadence/autotune/routing demands
+│   ├── protocol_gate.py     # UserPromptSubmit hook: cadence/subconscious-audit/routing demands
 │   ├── memory_recall.py     # UserPromptSubmit hook: inject matching memory.db entries
 │   ├── hook_state.py        # hooks.db: durable hook session state + event log + verification evidence
 │   ├── distiller.py         # simplex distill: session summaries + memory candidates (manual)
@@ -252,10 +252,10 @@ src/utils/agent_skills/
 │   ├── conversation_read.py  # CLI: search, list, session header/outline/windows
 │   └── conversation_purge.py # CLI: delete transcripts (see PRIVACY.md)
 └── subconscious/
-    ├── subconscious_index.py  # embed library pieces → retrieval index
-    ├── subconscious_recall.py # UserPromptSubmit hook: inject matching pieces
-    ├── subconscious_mine.py   # mine conversation history for triggers
-    └── subconscious_autotune.py # weekly cron: queue gated keyword candidates
+    ├── subconscious_index.py  # library pieces → retrieval index
+    ├── subconscious_recall.py # UserPromptSubmit hook: inject keyword-matched pieces
+    ├── subconscious_mine.py   # manual: mine conversation history for triggers
+    └── subconscious_audit.py  # weekly cron: label real prompts, score triggers, queue proposals
 ```
 
 ## Usage
@@ -263,8 +263,8 @@ src/utils/agent_skills/
 All scripts run from the simplex_mind root via `python3 src/utils/agent_skills/...`.
 With the venv active, every ticket, memory, history, and health/backup command below
 also has a `simplex` equivalent (`simplex ticket list`, `simplex memory search`,
-`simplex history stats`, …) — run `simplex --help` for the full list. The git,
-subconscious, and maintenance scripts are script-path only. Script paths stay
+`simplex history stats`, …) — run `simplex --help` for the full list. The git and
+maintenance scripts are script-path only (subconscious: only `simplex subconscious index|audit`). Script paths stay
 canonical; the CLI is a convenience. `simplex` is installed into the repo's venv, so
 activate it first (`source venv/Scripts/activate` on Windows Git Bash, `source venv/bin/activate`
 elsewhere) or call `venv/Scripts/simplex.exe` by path.
@@ -322,7 +322,9 @@ python3 src/utils/agent_skills/tickets/ticket_update.py --id PROJ-L1-001 --user-
 ```bash
 python3 src/utils/agent_skills/subconscious/subconscious_index.py          # rebuild after editing pieces
 python3 src/utils/agent_skills/subconscious/subconscious_index.py --list   # inspect
-python3 src/utils/agent_skills/subconscious/subconscious_mine.py           # mine history for new triggers
+python3 src/utils/agent_skills/subconscious/subconscious_mine.py           # manual research: mine history for triggers
+simplex subconscious audit --report          # per-moment recall/precision + example misses/false fires
+simplex subconscious audit --review          # queued trigger proposals; --approve/--reject <id|all>
 ```
 The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.claude/settings.json` — no manual invocation, as do the other registered hooks: the SessionStart digest, the protocol gate, the memory-recall hook (`memory/memory_recall.py`), the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`, warns once per session when a file edit starts with no ticket created or touched this session), the PreToolUse push guard (`push_guard.py`, denies pushes of brain branches other than `master`/`develop`), the PostToolUse evidence capture (`evidence_capture.py`), and the two Stop hooks — the `[verify-gate: …]` nag (`verification_stop.py`) and the transcript ingest. See the Subconscious section of `CLAUDE.md` / `AGENT_PROTOCOL.md` for how pieces and triggers work.
 

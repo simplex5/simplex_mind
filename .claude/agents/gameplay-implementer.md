@@ -46,7 +46,7 @@ Return structured text, not prose for a human chat:
 - **Changed:** list of files with a one-line summary each
 - **Compiles:** yes/no — this is a parse check, nothing more. Do not present it as verification.
 - **Traced:** the runtime reasoning you actually did — the path you walked, with concrete values, and what you confirmed by reading versus what you assumed. If a claim rests on an approximation ("these agree to first order"), say so; that is a hypothesis for the verifier, not a result.
-- **Sibling sweep:** for any bug fixed, every other site you checked for the same pattern and its verdict.
+- **Sibling sweep:** for any bug fixed, every other site you checked for the same pattern and its verdict — plus the search you used and proof it matches a known site. A search that finds nothing proves nothing until it is shown to find the thing when present (SIMP-D2-130).
 - **Not verified:** what only a playtest-verifier can confirm, stated plainly so nobody mistakes your confidence for evidence.
 - **Deferred/Found:** anything out of scope worth ticketing
 - **Open questions:** anything the orchestrator must decide

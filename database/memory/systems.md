@@ -23,28 +23,45 @@ SIMP-D2-002):** framework runs on native Windows + Git Bash; transcript dirs are
 matching the JSONL `cwd` field (Windows slug encoding is undocumented), hooks auto-select `py`
 vs `python3` via uname, settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
 `scripts/setup_windows_tasks.ps1` registers Task Scheduler mirrors of the cron jobs
-(SimplexMind-Ingest 5-min safety net, SimplexMind-Autotune Sun 4am, SimplexMind-MemorySweep
-Sun 4:30am; venv pythonw, per-user).
+(SimplexMind-Ingest 5-min safety net, SimplexMind-SubconsciousAudit Sun 4am, SimplexMind-MemorySweep
+Sun 4:30am; venv pythonw, per-user); it unregisters the retired SimplexMind-Autotune task the audit replaced.
 Onboarding: SETUP-WINDOWS.md.
 
 **Subconscious** (`src/utils/agent_skills/subconscious/` + `subconscious/` library): context-
-triggered reasoning-philosophy injection. Piece library (markdown, no keywords) lives
+triggered reasoning-philosophy injection. Piece library (markdown) lives
 canonically in the repo root `subconscious/` directory — migrated in-repo 2026-07-16
 (SIMP-L1-019); the projects.yaml `subconscious:` key and `get_subconscious_source()` were
 removed. Trigger keywords are two layers (SIMP-D1-045/046, 2026-07-16): generic defaults in
 piece frontmatter (committed — works out of the box) + personal phrasing in the local
-gitignored overlay `database/memory/subconscious_keywords.json`, merged at index build and
-tuned by mining one's own conversation history. Indexer embeds pieces + merged keywords
-into `database/memory/subconscious_index.json` (derived, gitignored — rebuild once per
-machine and after piece/keyword edits); `subconscious_recall.py` runs as a UserPromptSubmit
-hook, injects ≤2 matching pieces, each re-armed 30 eligible prompts after it fired
-(SIMP-D2-074), fails open. Weekly autotune cron
-(`subconscious_autotune.py`, Sun 4am, SIMP-D1-047): mines gated keyword candidates into a
-pending queue surfaced by session_digest; applied only after in-session user approval.
+gitignored overlay `database/memory/subconscious_keywords.json` (a leading `-` suppresses a
+committed default), merged at index build. Indexer (`simplex subconscious index`) reads only
+top-level `subconscious/*.md` into `database/memory/subconscious_index.json` (derived,
+gitignored — rebuild once per machine and after piece/keyword edits; still stores embeddings
+for the manual miner); `subconscious_recall.py` runs as a UserPromptSubmit hook, keyword-only on
+whole-word boundaries, injects ≤2 matching pieces, each re-armed 30 eligible prompts after it
+fired (SIMP-D2-074), logs matched keywords per piece (`risk-triage[can you review]`), fails open.
+**Redesigned 2026-09-27 (SIMP-D2-130):** pieces carry a `moment:` field; only `risk-triage` and
+`attack-your-conclusion` are live (`moment: review_request`, data-chosen triggers), the other 8
+sit in `subconscious/archive/`. The first audit of 691 real prompts found corrections (82) and
+bug reports (70) almost never phrased the same way twice, so those moments moved to always-on
+CLAUDE.md rules; old triggers fired on 46% of prompts at 0.11–0.25 precision, the review
+triggers measure recall 0.55 / precision 0.70. The embedding rescue (bge-small 0.60–0.69 on
+every reasoning-flavoured prompt, ~1 rescue/week for ~1.1 s per no-match prompt) and prefix
+matching ("diff" fired on "different") were removed. The weekly **miss audit**
+(`subconscious_audit.py`, `simplex subconscious audit`, Sun 4am; replaced keyword autotune)
+labels unlabelled real prompts via headless `claude -p` (correction / bug_report /
+review_request / none, cached by message uuid), scores triggers per moment, and queues
+add/remove proposals — applied to the overlay only after in-session approval. Unattended spend
+capped at 5 model calls per run (~200 prompts), a documented exception to the distiller's
+never-unattended rule (user decision 2026-09-27). State
+`database/memory/subconscious_audit_state.json`, journal `logs/subconscious_audit.log`;
+session_digest `## Subconscious` section (pending candidates, failures, `SUBCONSCIOUS REVIEW
+DUE` 14 days after the first run), protocol_gate `subconscious_audit` check, doctor
+`subconscious audit` check.
 
 **Memory retire sweep** (`memory/memory_sweep.py` + `memory/memory_restore.py`, SIMP-D2-102/103,
 2026-09-06, user decision: retirement is a conversation, never a chore and never automatic):
-weekly cron (Sun 04:30, beside autotune; `SimplexMind-MemorySweep` on Windows) compiles a retire
+weekly cron (Sun 04:30, beside the subconscious audit; `SimplexMind-MemorySweep` on Windows) compiles a retire
 PROPOSAL from deterministic rules — `closed-ticket` (pending-wording task/event/decision whose
 cited tickets are all done/wont_fix), `duplicate-of` (older twin ≥ 0.85 covered by a newer
 visible entry), `stale-event` (event > 45 days, importance ≤ 8); preferences never proposed —
@@ -103,7 +120,7 @@ grant, and the effort is trusted from the flag.
 couldn't. SessionStart hook auto-injects `session_digest.py` (start protocol can no longer be
 skipped); `memory/protocol_gate.py` on UserPromptSubmit machine-counts the 5-ticket memory
 cadence (`tickets.resolved_at` vs `MAX(memory_entries.created_at)`), re-surfaces pending
-autotune candidates mid-session, and detects harness-auto-memory-instead-of-memory.db
+subconscious trigger candidates mid-session, and detects harness-auto-memory-instead-of-memory.db
 substitution. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
 always fail-open. Born from the 2026-07-26 breakdown: a ~5-hour session wrote zero memory.db
 entries while following the ticket protocol perfectly — response-shaped instructions fire,
@@ -150,8 +167,8 @@ gained a fourth check that demands reframes of user-reported bugs be surfaced be
 implementation — split-variant coverage only, honestly labelled). Fail-open with
 `[closure-guard degraded]` marker; outcomes logged to hooks.db event `closure_guard`;
 doctor gained a closure-guard schema check. Extended 2026-09-05 (SIMP-D2-074): subconscious recall re-arms a piece 30 eligible prompts
-after it fired (was once per session — 366/651 prompts skipped as exhausted) and skips the
-~1 s prompt embedding when keyword hits already fill both slots; legacy list state migrates.
+after it fired (was once per session — 366/651 prompts skipped as exhausted); legacy list
+state migrates. (Its prompt embedding was removed outright by SIMP-D2-130.)
 Extended 2026-09-05 (SIMP-D2-073): **tool rows in conversation history** — ingest stores
 compact `tool_use` (name + key inputs) and `tool_result` (first 500 chars) rows under a new
 `messages.kind` column (migration v3, ADD COLUMN); `conversation_read --kind` filters them.
@@ -191,8 +208,8 @@ suffix and classified test/lint/build runs with pass/fail into hooks.db `evidenc
 Bash payload has no exit code — output heuristics, keys logged); `verification_stop.py`
 (Stop) prints `[verify-gate: N code edit(s) since last passing test run]` once per gap.
 push_guard skips shell redirect tokens (SIMP-D2-076); git_commit stages `.claude/agents|skills`
-and lists untracked files (SIMP-D2-050); autotune applies --approve and --reject together
-atomically (SIMP-D2-067); memory_sync marker hardening + atomic writes (SIMP-D2-044).
+and lists untracked files (SIMP-D2-050); the subconscious audit (which replaced autotune,
+SIMP-D2-130) validates --approve and --reject together; memory_sync marker hardening + atomic writes (SIMP-D2-044).
 
 **Conversation views + memory distiller** (SIMP-D2-041/043/046, 2026-09-05, user-shaped):
 conversation_history migration 4 keys `ingest_state` by transcript directory with a tail-hash

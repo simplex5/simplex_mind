@@ -115,7 +115,7 @@ python3 src/utils/agent_skills/init.py --mark-onboarded
 ```
 This writes `"onboarding_complete": true` into `database/config.json` (local, untracked).
 
-**Step 8 — Set up cron** (conversation history auto-ingestion + weekly keyword autotune + weekly memory sweep)
+**Step 8 — Set up cron** (conversation history auto-ingestion + weekly subconscious miss audit + weekly memory sweep)
 ```bash
 crontab -e
 # Add:
@@ -123,14 +123,16 @@ crontab -e
   ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py \
   >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
 0 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
-  ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_autotune.py \
-  >> ~/projects/simplex_mind/logs/subconscious_autotune.log 2>&1
+  ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py \
+  >> ~/projects/simplex_mind/logs/subconscious_audit.log 2>&1
 30 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
   ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py \
   >> ~/projects/simplex_mind/logs/memory_sweep.log 2>&1
 ```
-The second entry mines this machine's own conversations weekly for personal subconscious
-keyword candidates (gated pending queue — applied only after in-session user approval).
+The second entry labels this machine's real prompts with a headless `claude -p` call (at most
+5 calls per run; the rest carries over), scores the subconscious triggers, and queues add/remove
+trigger proposals — applied only after in-session user approval. Its first full-history run is
+manual: `simplex subconscious audit --dry-run`, then `simplex subconscious audit --max-calls 30`.
 The third compiles a weekly proposal of memory.db entries to retire (deterministic rules:
 pending entries whose tickets are all closed, older duplicates, events older than 45 days)
 into a pending queue the session walks you through — nothing is retired until you approve,
@@ -167,7 +169,7 @@ python3 src/utils/agent_skills/git_commit.py commit -m "onboarding: initialize p
 python3 src/utils/agent_skills/doctor.py
 ```
 Expect `RESULT: HEALTHY` (exit 0). Any `[FAIL]` line comes with its one-line fix; a fresh
-setup may show `[WARN] autotune: never run` and `[WARN] memory sweep: never run` — both clear
+setup may show `[WARN] subconscious audit: never run` and `[WARN] memory sweep: never run` — both clear
 after the first weekly cron run.
 
 ---
@@ -202,7 +204,7 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Init**: `init.py` — bootstraps `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
 - **Doctor**: `doctor.py` — 16 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
-- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill tools (`simplex --help`); activate the venv first, or call it by path; git and subconscious tools are script-path only; script paths stay canonical
+- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical
 ```
 
 ---

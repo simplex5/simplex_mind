@@ -271,9 +271,40 @@ def evaluate(index: dict, prompts: list, labels: dict) -> dict:
     none_rows = [r for r in rows if r["label"] == "none"]
     metrics["none"] = {"labelled": len(none_rows),
                        "fired_on": sum(1 for r in none_rows if r["fired"])}
-    misses = [r for r in rows if r["label"] in MOMENTS and r["label"] not in r["fired"]]
+    active = active_moments(index)
+    misses = [r for r in rows if r["label"] in active and r["label"] not in r["fired"]]
     false_fires = [r for r in rows if any(m != r["label"] for m in r["fired"])]
-    return {"rows": rows, "metrics": metrics, "misses": misses, "false_fires": false_fires}
+    return {"rows": rows, "metrics": metrics, "misses": misses, "false_fires": false_fires,
+            "active": active}
+
+
+def active_moments(index: dict) -> list:
+    """Moments some indexed piece serves. The others are handled by always-on
+    rules in CLAUDE.md (SIMP-D2-130: corrections and bug reports share almost no
+    wording, so keywords cannot catch them) — still labelled and counted, never
+    tuned."""
+    return [m for m in MOMENTS if any(p.get("moment") == m for p in index["pieces"])]
+
+
+def refresh_pending(state: dict, index: dict) -> list:
+    """Drop queued candidates the library has moved past: their moment lost its
+    pieces, a remove whose keyword is already gone, an add already present.
+    Returns the dropped candidates (journaled as STALE)."""
+    active = set(active_moments(index))
+    current = {(p.get("moment"), normalize(kw)) for p in index["pieces"] for kw in p["keywords"]}
+    kept, dropped = [], []
+    for c in state["pending"]:
+        key = (c["moment"], normalize(c["phrase"]))
+        stale = (c["moment"] not in active
+                 or (c["action"] == "remove" and key not in current)
+                 or (c["action"] == "add" and key in current))
+        (dropped if stale else kept).append(c)
+    for c in dropped:
+        c["dropped_at"] = _now()
+        journal(f"STALE #{c['id']} {c['action']} {c['moment']}: \"{c['phrase']}\" — library moved on")
+    state["expired"].extend(dropped)
+    state["pending"] = kept
+    return dropped
 
 
 def _keyword_stats(rows: list, pieces: list) -> list:
@@ -357,13 +388,16 @@ def _expire_pending(state: dict) -> int:
     return len(expired)
 
 
-def _metrics_line(metrics: dict) -> str:
+def _metrics_line(metrics: dict, active: list) -> str:
     parts = []
-    for m in MOMENTS:
+    for m in active:
         mm = metrics.get(m, {})
         rec = "-" if mm.get("recall") is None else f"{mm['recall']:.2f}"
         prec = "-" if mm.get("precision") is None else f"{mm['precision']:.2f}"
         parts.append(f"{m} recall {rec} precision {prec} ({mm.get('labelled', 0)} labelled)")
+    rules = [f"{m} {metrics.get(m, {}).get('labelled', 0)}" for m in MOMENTS if m not in active]
+    if rules:
+        parts.append("always-on rules: " + ", ".join(rules))
     return "; ".join(parts)
 
 
@@ -381,14 +415,15 @@ def run(dry_run: bool = False, max_calls: int = MAX_CALLS_PER_RUN, model: str = 
         print(f"model calls needed: {needed} (batches of {BATCH_SIZE}); this run would make "
               f"{min(needed, max_calls)} (cap {max_calls})")
         if state["labels"] and INDEX_PATH.exists():
-            print("current triggers vs existing labels: "
-                  + _metrics_line(evaluate(load_index(), prompts, state["labels"])["metrics"]))
+            ev = evaluate(load_index(), prompts, state["labels"])
+            print("current triggers vs existing labels: " + _metrics_line(ev["metrics"], ev["active"]))
         print("DRY RUN — no model call, nothing written.")
         return 0
 
     n_expired = _expire_pending(state)
     res = label_new(state, prompts, max_calls, model)
     index = load_index()
+    stale = refresh_pending(state, index)
     ev = evaluate(index, prompts, state["labels"])
     queued = propose(state, index, ev)
     for c in queued:
@@ -405,13 +440,15 @@ def run(dry_run: bool = False, max_calls: int = MAX_CALLS_PER_RUN, model: str = 
                                + timedelta(days=REVIEW_AFTER_DAYS)).isoformat()
     summary = (f"labelled {res['labelled']} new prompt(s) in {res['calls']} call(s), "
                f"{res['remaining']} left; {len(queued)} queued, {len(state['pending'])} pending; "
-               + _metrics_line(ev["metrics"]))
+               + _metrics_line(ev["metrics"], ev["active"]))
     state["last_run_summary"] = summary
     state["last_run_error"] = ({"at": _now(), "error": res["error"]} if res["error"] else None)
     save_state(state)
     journal((f"ERROR {res['error']} | " if res["error"] else "") + summary)
     if n_expired:
         print(f"EXPIRED {n_expired} stale pending candidate(s) (> {PENDING_TTL_DAYS}d unreviewed)")
+    for c in stale:
+        print(f"STALE #{c['id']} {c['action']} {c['moment']}: \"{c['phrase']}\" dropped — library moved on")
     for c in queued:
         print(f"QUEUE #{c['id']} {c['action']} {c['moment']}: \"{c['phrase']}\" "
               f"(support={c['support']}, sessions={c['sessions']}, precision={c['precision']})")
@@ -434,11 +471,14 @@ def report(limit: int = 10) -> int:
     print("|---|---|---|---|---|---|---|")
     for m in MOMENTS:
         mm = ev["metrics"][m]
+        if m not in ev["active"]:
+            print(f"| {m} | {mm['labelled']} | always-on rule, no piece | - | - | - | - |")
+            continue
         print(f"| {m} | {mm['labelled']} | {mm['caught']} | {mm['recall']} | {mm['fires']} | "
               f"{mm['correct']} | {mm['precision']} |")
     nm = ev["metrics"]["none"]
     print(f"| none | {nm['labelled']} | - | - | {nm['fired_on']} | - | - |")
-    for title, rows in (("MISSES (moment happened, nothing of that moment fired)", ev["misses"]),
+    for title, rows in (("MISSES (a moment with pieces happened, none of them fired)", ev["misses"]),
                         ("FALSE FIRES (a piece fired for a different moment)", ev["false_fires"])):
         print(f"\n{title}: {len(rows)}")
         for r in rows[-limit:]:
@@ -457,6 +497,11 @@ def _sorted_pending(pending: list) -> list:
 
 def review(as_json: bool = False) -> int:
     state = load_state()
+    if INDEX_PATH.exists() and state["pending"]:
+        stale = refresh_pending(state, load_index())
+        if stale:
+            print(f"DROPPED {len(stale)} stale candidate(s) — library moved on", file=sys.stderr)
+            save_state(state)
     pending = _sorted_pending(state["pending"])
     if as_json:
         items = []
@@ -524,10 +569,16 @@ def resolve_many(approve_specs: list, reject_specs: list) -> int:
     """Approvals and rejections from ONE invocation, validated before anything
     mutates (the SIMP-D2-067 lesson)."""
     state = load_state()
+    index = load_index()
+    gone = {c["id"] for c in refresh_pending(state, index)}
+    for i in sorted(gone):
+        print(f"GONE #{i} — the library moved past it; dropped from the queue")
     pending = {c["id"]: c for c in state["pending"]}
     approve, errors = _parse_ids(approve_specs, set(pending))
     reject, more = _parse_ids(reject_specs, set(pending))
     errors += more
+    approve -= gone  # naming a candidate the library moved past is not an error
+    reject -= gone
     for i in sorted(approve & reject):
         errors.append(f"ERROR: named in both --approve and --reject: #{i}")
     for i in sorted((approve | reject) - set(pending)):
@@ -540,7 +591,7 @@ def resolve_many(approve_specs: list, reject_specs: list) -> int:
     approved = [pending[i] for i in sorted(approve)]
     rejected = [pending[i] for i in sorted(reject)]
     if approved:
-        apply_to_overlay(approved, load_index())
+        apply_to_overlay(approved, index)
     for verdict, items, stamp, dest in (("APPROVE", approved, "applied_at", "applied"),
                                         ("REJECT", rejected, "rejected_at", "rejected")):
         for c in items:

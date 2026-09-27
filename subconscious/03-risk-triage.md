@@ -3,18 +3,23 @@ name: risk-triage
 summary: Effort follows probability x cost x silence, not volume; silent failures outrank loud ones.
 moment: review_request
 keywords:
-  - review
+  - can you review
+  - please review
+  - want you to review
+  - you to review
+  - you review
+  - review this
+  - review my
   - re-review
   - audit
   - sanity check
   - poke holes
   - evaluate
   - evaluation
-  - what do you think
-  - your thoughts
-  - thoughts on
   - critique
   - look over
+  - second opinion
+  - assess
 source: retired OPERATING_MANUAL.md — "3. Decide where the real risk lives, and spend there"; moment-keyed 2026-09-27 (SIMP-D2-130)
 ---
 

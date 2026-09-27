@@ -187,3 +187,33 @@ def test_first_run_sets_review_due_and_review_done_clears_it(env):
 def test_overlay_minus_entry_suppresses_a_default():
     piece = {"name": "p", "keywords": ["review", "audit"]}
     assert subconscious_index.merged_keywords(piece, {"p": ["-review", "look over"]}) == ["audit", "look over"]
+
+
+def test_moments_without_pieces_are_counted_but_never_tuned(env, capsys):
+    """SIMP-D2-130 option C: corrections and bug reports moved to always-on
+    rules. Their labels still count; nothing is proposed or missed for them."""
+    index = json.loads((env.tmp / "index.json").read_text(encoding="utf-8"))
+    index["pieces"] = [p for p in index["pieces"] if p["moment"] == "review_request"]
+    (env.tmp / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    audit.run()
+    st = env.state()
+    assert all(c["moment"] == "review_request" for c in st["pending"])
+    assert st["metrics"]["bug_report"]["labelled"] == 2
+    out = capsys.readouterr().out
+    assert "always-on rules: correction 1, bug_report 2" in out
+    assert "bug_report recall" not in out
+
+
+def test_pending_for_a_retired_moment_goes_stale(env, capsys):
+    audit.run()
+    ids = {(c["action"], c["phrase"]): c["id"] for c in env.state()["pending"]}
+    index = json.loads((env.tmp / "index.json").read_text(encoding="utf-8"))
+    index["pieces"] = [p for p in index["pieces"] if p["moment"] != "bug_report"]
+    (env.tmp / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    add_id = ids[("add", "theres a bug")]
+    # approving a candidate the library moved past is reported, not an error
+    assert audit.resolve_many([str(add_id)], []) == 0
+    assert f"GONE #{add_id}" in capsys.readouterr().out
+    st = env.state()
+    assert [c["phrase"] for c in st["pending"]] == ["review"]
+    assert not (env.tmp / "overlay.json").exists()

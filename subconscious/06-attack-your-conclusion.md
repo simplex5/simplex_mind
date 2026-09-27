@@ -3,18 +3,23 @@ name: attack-your-conclusion
 summary: Switch roles and try to break your own answer: counterexamples, alternative causes, assumption inversion.
 moment: review_request
 keywords:
-  - review
+  - can you review
+  - please review
+  - want you to review
+  - you to review
+  - you review
+  - review this
+  - review my
   - re-review
   - audit
   - sanity check
   - poke holes
   - evaluate
   - evaluation
-  - what do you think
-  - your thoughts
-  - thoughts on
   - critique
   - look over
+  - second opinion
+  - assess
 source: retired OPERATING_MANUAL.md — "6. Attack your own conclusion before handing it over"; moment-keyed 2026-09-27 (SIMP-D2-130)
 ---
 

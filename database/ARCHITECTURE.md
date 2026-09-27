@@ -3,7 +3,7 @@
 Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
 `hooks.db` (§4 — hook-layer session state + event log).
-Non-DB state also lives under `database/`: the subconscious index + autotune state (§5),
+Non-DB state also lives under `database/`: the subconscious index + miss-audit state (§5),
 `backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
 onboarding state) and the memory retire-sweep queue (§9) — all local, none committed.
 
@@ -244,20 +244,24 @@ orchestrator run (external repo)
 ## 5. `database/memory/subconscious_index.json` — subconscious retrieval index
 
 Derived, machine-local, gitignored. Built by `subconscious/subconscious_index.py` from the
-philosophy pieces in the repo's own `subconscious/` directory (whose frontmatter carries the
-committed generic default keywords), merged with this machine's personal trigger keywords
-from `database/memory/subconscious_keywords.json` (local, gitignored — personal phrasing is
-never committed). Self-contained:
-embeds full piece text, so prompt-time recall (`subconscious_recall.py`, UserPromptSubmit
-hook) only ever reads this index.
+top-level philosophy pieces in the repo's own `subconscious/` directory (`archive/` is not
+read; frontmatter carries the `moment:` and the committed generic default keywords), merged
+with this machine's personal trigger keywords from `database/memory/subconscious_keywords.json`
+(local, gitignored — personal phrasing is never committed; a leading `-` suppresses a committed
+default). Self-contained, so prompt-time recall (`subconscious_recall.py`, UserPromptSubmit
+hook, keyword-only on whole-word boundaries since SIMP-D2-130) only ever reads this index. It
+still embeds full piece text for the manual miner (`subconscious_mine.py`); recall ignores
+the embeddings.
 
-Shape: `{model, built_at, library, pieces: [{name, file, summary, keywords[], source, text,
-embedding[384]}]}`. Rebuild after adding or editing pieces or the keyword overlay.
+Shape: `{model, built_at, library, pieces: [{name, file, summary, moment, keywords[], source,
+text, embedding[384]}]}`. Rebuild after adding or editing pieces or the keyword overlay.
 
-Sibling state file `subconscious_autotune_state.json` (also local, gitignored): the weekly
-autotune cron's memory — last run, pending keyword candidates awaiting user review, and the
-applied/rejected history that guarantees a phrase is proposed at most once. Journal of all
-autotune actions: `logs/subconscious_autotune.log`.
+Sibling state file `subconscious_audit_state.json` (also local, gitignored): the weekly miss
+audit's memory (SIMP-D2-130, replaced keyword autotune) — `{labels, last_run,
+last_run_summary, last_run_error, metrics, pending, applied, rejected, expired, next_id,
+review_due}`; `labels` caches each prompt's model label by message uuid so a prompt is paid
+for once, `pending` holds add/remove trigger proposals awaiting user review. Journal:
+`logs/subconscious_audit.log`.
 
 ## 6. `database/backups/` — local DB snapshots
 

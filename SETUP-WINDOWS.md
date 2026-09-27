@@ -81,12 +81,14 @@ Run SETUP.md's New Project Flow with these changes:
   powershell -ExecutionPolicy Bypass -File scripts\setup_windows_tasks.ps1
   ```
   This registers `SimplexMind-Ingest` (every 5 min — crash-recovery safety net; the
-  **Stop hook** remains the primary ingest path), `SimplexMind-Autotune`
-  (Sunday 04:00 weekly keyword mining) and `SimplexMind-MemorySweep` (Sunday 04:30
-  weekly retire proposal for memory.db — a pending queue you approve in-session).
-  All run the venv's `pythonw.exe` windowless and log to `logs/`. Skipping this is
-  acceptable: ingest still works via the Stop hook; autotune and the sweep would then
-  only run manually (`py src/utils/agent_skills/subconscious/subconscious_autotune.py`,
+  **Stop hook** remains the primary ingest path), `SimplexMind-SubconsciousAudit`
+  (Sunday 04:00 weekly subconscious miss audit — at most 5 headless `claude -p` calls
+  per run, trigger proposals you approve in-session) and `SimplexMind-MemorySweep`
+  (Sunday 04:30 weekly retire proposal for memory.db — a pending queue you approve
+  in-session). It also unregisters the old `SimplexMind-Autotune` task, which the audit
+  replaced. All run the venv's `pythonw.exe` windowless and log to `logs/`. Skipping this is
+  acceptable: ingest still works via the Stop hook; the audit and the sweep would then
+  only run manually (`py src/utils/agent_skills/subconscious/subconscious_audit.py`,
   `py src/utils/agent_skills/memory/memory_sweep.py`).
 - **Step 11 (verify):** identical on Windows — `py src/utils/agent_skills/doctor.py`
   (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY`, exit 0.
@@ -95,7 +97,7 @@ Run SETUP.md's New Project Flow with these changes:
 
 For overall health, `simplex doctor` is the one-shot check — 16 read-only
 subsystem checks (databases, hooks, venv drift, git identity, branch mapping, the weekly
-autotune and memory-sweep state, master free of the develop-only `testing/` tree) with a
+subconscious-audit and memory-sweep state, master free of the develop-only `testing/` tree) with a
 one-line fix per failure, exit 1 when
 degraded. `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
 (`venv\Scripts\Activate.ps1` in PowerShell) once per terminal, or run
