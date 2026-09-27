@@ -105,7 +105,7 @@ def _staleness_note(index) -> str:
     try:
         from datetime import datetime
         built = datetime.fromisoformat(index.get("built_at", "")).timestamp()
-        sources = list(PIECES_DIR.glob("*.md"))
+        sources = [p for p in PIECES_DIR.glob("*.md") if p.name != "README.md"]  # indexer skips it
         if KEYWORD_OVERLAY.exists():
             sources.append(KEYWORD_OVERLAY)
         newest = max((f.stat().st_mtime for f in sources), default=0)

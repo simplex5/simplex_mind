@@ -340,7 +340,10 @@ def _check_subconscious_index_staleness() -> List[str]:
             return []
         built_at = json.loads(index_path.read_text(encoding='utf-8')).get('built_at', '')
         built = datetime.fromisoformat(built_at).timestamp()
-        sources = list(pieces_dir.glob('*.md')) if pieces_dir.exists() else []
+        # README.md is the library's docs, not a piece — the indexer skips it,
+        # so editing it must not flag the index stale (SIMP-D2-130).
+        sources = ([p for p in pieces_dir.glob('*.md') if p.name != 'README.md']
+                   if pieces_dir.exists() else [])
         if overlay.exists():
             sources.append(overlay)
         newest = max((f.stat().st_mtime for f in sources), default=0)
