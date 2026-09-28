@@ -231,11 +231,55 @@ def _migration_3_scope_provenance(conn):
     conn.commit()
 
 
+def _migration_4_supersede_authored(conn):
+    """v4: supersede links + authorship date (SIMP-D2-093, MemPalace adoption).
+
+    superseded_by — id of the entry that replaced this one; the old row is
+    closed (is_active = 0, expires_at = the supersede instant) in the same
+    transaction, so every reader's scope_predicate already excludes it and
+    the chain stays walkable. expires_at is reused as the validity end
+    ("valid_to") rather than adding a second boundary column.
+    authored_at — when the fact was decided, as opposed to created_at, when
+    it was filed; distiller approvals of old sessions carry the session date.
+    Backfilled from created_at. Guarded ALTERs keep a crash mid-migration
+    re-runnable. DDL is frozen literal SQL (SIMP-D2-040)."""
+    cursor = conn.cursor()
+    cols = {r[1] for r in cursor.execute("PRAGMA table_info(memory_entries)").fetchall()}
+    if "superseded_by" not in cols:
+        cursor.execute("ALTER TABLE memory_entries ADD COLUMN superseded_by INTEGER")
+    if "authored_at" not in cols:
+        cursor.execute("ALTER TABLE memory_entries ADD COLUMN authored_at DATETIME")
+    cursor.execute("UPDATE memory_entries SET authored_at = created_at WHERE authored_at IS NULL")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_memory_superseded_by ON memory_entries(superseded_by)")
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migrate_type_constraint),
     (3, _migration_3_scope_provenance),
+    (4, _migration_4_supersede_authored),
 ]
+
+
+def normalize_datetime(value: Optional[str]) -> Optional[str]:
+    """Coerce a user/ISO date into the DB's CURRENT_TIMESTAMP shape
+    ('YYYY-MM-DD HH:MM:SS', UTC) so string comparisons against created_at
+    stay valid. Accepts 'YYYY-MM-DD' (midnight), 'YYYY-MM-DD HH:MM:SS' and
+    ISO-8601 with 'T' / trailing 'Z'. Returns None for None; raises
+    ValueError for anything else."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if s.endswith("Z"):
+        s = s[:-1]
+    s = s.replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    raise ValueError(f"unrecognised date {value!r} — use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS")
 
 
 def _default_scope() -> str:
@@ -300,7 +344,8 @@ def add_entry(
     context: Optional[str] = None,
     expires_at: Optional[str] = None,
     scope: Optional[str] = None,
-    provenance: str = 'agent'
+    provenance: str = 'agent',
+    authored_at: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Add a new memory entry.
@@ -318,10 +363,31 @@ def add_entry(
                project (SIMP-D2-037) — pass 'global' explicitly to write a
                cross-project fact from inside a project session.
         provenance: who wrote this ('agent', 'user', 'distiller', ...)
+        authored_at: when the fact was decided (SIMP-D2-093); None = now,
+               the same instant as created_at. Any shape normalize_datetime
+               accepts.
 
     Returns:
         dict with success status and entry data
     """
+    conn = get_connection()
+    try:
+        return _insert_entry(conn, content=content, entry_type=entry_type, source=source,
+                             confidence=confidence, importance=importance, tags=tags,
+                             context=context, expires_at=expires_at, scope=scope,
+                             provenance=provenance, authored_at=authored_at, commit=True)
+    finally:
+        conn.close()
+
+
+def _insert_entry(conn, content: str, entry_type: str = 'fact', source: str = 'session',
+                  confidence: float = 1.0, importance: int = 5, tags: Optional[List[str]] = None,
+                  context: Optional[str] = None, expires_at: Optional[str] = None,
+                  scope: Optional[str] = None, provenance: str = 'agent',
+                  authored_at: Optional[str] = None, commit: bool = True) -> Dict[str, Any]:
+    """Validate + insert on an open connection. add_entry() wraps it with its
+    own connection; supersede_entry() reuses it inside one transaction so the
+    insert and the close of the old row commit or roll back together."""
     if entry_type not in VALID_TYPES:
         hint = " ('note' entries are log-only — use memory_write.py)" if entry_type == 'note' else ""
         return {"success": False, "error": f"Invalid type. Must be one of: {VALID_TYPES}{hint}"}
@@ -335,16 +401,18 @@ def add_entry(
     if not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
         return {"success": False, "error": f"Invalid confidence {confidence!r} — must be a number 0-1"}
 
-    content_hash = compute_content_hash(content)
+    try:
+        authored_at = normalize_datetime(authored_at)
+    except ValueError as e:
+        return {"success": False, "error": f"Invalid authored_at: {e}"}
 
-    conn = get_connection()
+    content_hash = compute_content_hash(content)
     cursor = conn.cursor()
 
     # Check for duplicate
     cursor.execute('SELECT id, content FROM memory_entries WHERE content_hash = ?', (content_hash,))
     existing = cursor.fetchone()
     if existing:
-        conn.close()
         return {
             "success": False,
             "error": "Duplicate content already exists",
@@ -354,34 +422,284 @@ def add_entry(
 
     tags_json = json.dumps(tags) if tags else None
 
-    if scope is None:
-        scope = _default_scope()
-        if scope == '*':  # resolver failed — never store the wildcard
-            scope = 'global'
+    scope = resolve_scope(scope)
     if not isinstance(scope, str) or not scope.strip():
-        conn.close()
         return {"success": False, "error": f"Invalid scope {scope!r} — 'global' or a project name"}
     if not isinstance(provenance, str) or not provenance.strip():
-        conn.close()
         return {"success": False, "error": f"Invalid provenance {provenance!r}"}
 
+    # authored_at defaults to the row's own created_at: CURRENT_TIMESTAMP is
+    # evaluated once per statement, so both columns get the same instant.
     cursor.execute('''
         INSERT INTO memory_entries
-        (type, content, content_hash, source, confidence, importance, tags, context, expires_at, scope, provenance)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (type, content, content_hash, source, confidence, importance, tags, context, expires_at, scope, provenance,
+         authored_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
     ''', (entry_type, content, content_hash, source, confidence, importance, tags_json, context, expires_at,
-          scope.strip(), provenance.strip()))
+          scope.strip(), provenance.strip(), authored_at))
 
     entry_id = cursor.lastrowid
-    conn.commit()
+    if commit:
+        conn.commit()
 
     # Fetch the created entry
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
     entry = row_to_dict(cursor.fetchone())
 
-    conn.close()
-
     return {"success": True, "entry": entry, "message": f"Memory entry created with ID {entry_id}"}
+
+
+def resolve_scope(scope: Optional[str]) -> Optional[str]:
+    """None -> the active project's name (else 'global'); the resolver's
+    failure wildcard '*' is never stored. Explicit values pass through."""
+    if scope is None:
+        scope = _default_scope()
+        if scope == '*':
+            scope = 'global'
+    return scope
+
+
+def supersede_entry(old_id: int, **new_entry) -> Dict[str, Any]:
+    """Replace one entry with another at a single instant (SIMP-D2-093;
+    MemPalace's KG supersede()). One transaction: insert the successor, then
+    close the predecessor — is_active = 0, expires_at = now (its validity
+    end), superseded_by = the new id — so scope_predicate() hides it on every
+    read path while entry_chain() can still walk it. The successor's context
+    records 'supersedes #<old>'.
+
+    Scope rule: allowed when the scopes are equal or the successor is
+    'global' (widening); refused when it would narrow (a global fact replaced
+    by a project-scoped one would vanish for every other project — pass
+    scope='global') and across two different projects (separate pools —
+    retire the old one explicitly instead). Refused when old_id is missing or
+    already superseded. A refusal writes nothing."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (old_id,))
+        old = cursor.fetchone()
+        if not old:
+            return {"success": False, "error": f"Memory entry {old_id} not found"}
+        old = dict(old)
+        if old.get('superseded_by'):
+            return {"success": False,
+                    "error": f"Memory entry {old_id} is already superseded by #{old['superseded_by']}"}
+        if not old.get('is_active'):
+            return {"success": False, "error": f"Memory entry {old_id} is inactive (retired) — nothing to supersede"}
+
+        new_scope = resolve_scope(new_entry.get('scope'))
+        old_scope = old.get('scope') or 'global'
+        if new_scope != old_scope and new_scope != 'global':
+            if old_scope == 'global':
+                return {"success": False,
+                        "error": (f"Refused: #{old_id} is global and the replacement is scoped to "
+                                  f"'{new_scope}' — narrowing would hide the fact from every other "
+                                  f"project. Pass --scope global to replace it, or write the new "
+                                  f"entry without --supersedes.")}
+            return {"success": False,
+                    "error": (f"Refused: #{old_id} belongs to project '{old_scope}', the replacement to "
+                              f"'{new_scope}' — separate pools. Write the new entry on its own and "
+                              f"retire #{old_id} explicitly (simplex memory retire {old_id} --reason ...).")}
+        new_entry['scope'] = new_scope
+
+        marker = f"supersedes #{old_id}"
+        ctx = new_entry.get('context')
+        new_entry['context'] = f"{ctx}; {marker}" if ctx else marker
+
+        conn.execute("BEGIN IMMEDIATE")
+        res = _insert_entry(conn, commit=False, **new_entry)
+        if not res.get('success'):
+            conn.rollback()
+            return res
+        new_id = res['entry']['id']
+        cursor.execute('''
+            UPDATE memory_entries
+            SET is_active = 0, expires_at = CURRENT_TIMESTAMP, superseded_by = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (new_id, old_id))
+        cursor.execute('INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, ?)',
+                       (old_id, 'update'))
+        conn.commit()
+        res['superseded'] = old_id
+        res['message'] = f"Memory entry created with ID {new_id}, superseding #{old_id}"
+        return res
+    finally:
+        conn.close()
+
+
+def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
+    """Close an entry without a successor (SIMP-D2-093; MemPalace's KG
+    invalidate()): is_active = 0, expires_at = now, and the reason appended
+    to context as 'retired <date>: <reason>' so the row explains itself in
+    the admin view. Refused when the entry is missing or already inactive."""
+    reason = (reason or "").strip()
+    if not reason:
+        return {"success": False, "error": "A --reason is required to retire an entry"}
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        row = cursor.fetchone()
+        if not row:
+            return {"success": False, "error": f"Memory entry {entry_id} not found"}
+        row = dict(row)
+        if not row.get('is_active'):
+            return {"success": False, "error": f"Memory entry {entry_id} is already inactive"}
+        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        note = f"retired {stamp}: {reason}"
+        ctx = row.get('context')
+        new_ctx = f"{ctx}; {note}" if ctx else note
+        cursor.execute('''
+            UPDATE memory_entries
+            SET is_active = 0, expires_at = CURRENT_TIMESTAMP, context = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (new_ctx, entry_id))
+        cursor.execute('INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, ?)',
+                       (entry_id, 'update'))
+        conn.commit()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        return {"success": True, "entry": row_to_dict(cursor.fetchone()),
+                "message": f"Memory entry {entry_id} retired: {reason}"}
+    finally:
+        conn.close()
+
+
+def restore_entry(entry_id: int, reason: str) -> Dict[str, Any]:
+    """Reverse a retirement (SIMP-D2-103): is_active = 1, expires_at cleared,
+    'restored <date>: <reason>' appended to context. The safety net that makes
+    approving weekly sweep candidates low-stakes. Refused when the entry is
+    missing, still active, or superseded — a superseded row has a successor
+    that IS the current truth; retire the successor or write the fact again
+    instead of resurrecting the predecessor behind it."""
+    reason = (reason or "").strip()
+    if not reason:
+        return {"success": False, "error": "A --reason is required to restore an entry"}
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        row = cursor.fetchone()
+        if not row:
+            return {"success": False, "error": f"Memory entry {entry_id} not found"}
+        row = dict(row)
+        if row.get('is_active'):
+            return {"success": False, "error": f"Memory entry {entry_id} is already active"}
+        if row.get('superseded_by'):
+            return {"success": False,
+                    "error": (f"Memory entry {entry_id} was superseded by #{row['superseded_by']} — "
+                              f"the successor is the current truth. Retire #{row['superseded_by']} "
+                              f"and write the fact again instead of restoring the predecessor.")}
+        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        note = f"restored {stamp}: {reason}"
+        ctx = row.get('context')
+        new_ctx = f"{ctx}; {note}" if ctx else note
+        cursor.execute('''
+            UPDATE memory_entries
+            SET is_active = 1, expires_at = NULL, context = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (new_ctx, entry_id))
+        cursor.execute('INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, ?)',
+                       (entry_id, 'update'))
+        conn.commit()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        return {"success": True, "entry": row_to_dict(cursor.fetchone()),
+                "message": f"Memory entry {entry_id} restored: {reason}"}
+    finally:
+        conn.close()
+
+
+DUP_MIN_TOKENS = 6   # fewer content tokens cannot be judged by overlap (SIMP-D2-083; raised 4->6 by SIMP-D2-098 after a 4-word entry scored 100%)
+SNIPPET_CHARS = 100  # guard messages quote the hit up to here, cut on a word boundary (SIMP-D2-101)
+
+
+def _snippet(content: Optional[str], limit: int = SNIPPET_CHARS) -> str:
+    """Whitespace-normalised head of an entry, never cut mid-word: the last
+    full word before `limit` plus an ellipsis when anything was dropped."""
+    text = " ".join((content or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)
+    if cut <= 0:
+        cut = limit
+    return text[:cut].rstrip() + "…"
+
+
+def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3) -> List[Dict[str, Any]]:
+    """Active entries that already contain most of this content's words
+    (SIMP-D2-094; MemPalace check_duplicate adopted). Score = coverage: the
+    share of the candidate's content tokens (stopwords removed) present in one
+    existing entry — absolute, not rank-relative, so it cannot flag the best
+    of a pool of strangers (SIMP-D2-083). Scans ALL active rows regardless of
+    scope and reports each hit's scope; the caller decides what a hit in
+    another scope means. Returns [{id, coverage, scope, snippet,
+    signal_tokens}] sorted by coverage, best first; [] when the content has
+    fewer than DUP_MIN_TOKENS tokens. Never raises — [] on any failure."""
+    try:
+        try:
+            from .memory_recall import content_tokens
+            from .hybrid_search import tokenize
+        except ImportError:
+            from memory_recall import content_tokens
+            from hybrid_search import tokenize
+        q = set(content_tokens(content or ""))
+        if len(q) < DUP_MIN_TOKENS:
+            return []
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT id, content, scope FROM memory_entries WHERE is_active = 1").fetchall()
+        finally:
+            conn.close()
+        hits = []
+        for r in rows:
+            cov = len(q & set(tokenize(r["content"] or ""))) / len(q)
+            if cov >= min_coverage:
+                hits.append({"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or "global",
+                             "snippet": _snippet(r["content"]),
+                             "signal_tokens": len(q)})
+        hits.sort(key=lambda h: (-h["coverage"], h["id"]))
+        return hits[:limit]
+    except Exception:
+        return []
+
+
+def entry_chain(entry_id: int) -> Dict[str, Any]:
+    """The supersede lineage around one entry: predecessors (entries whose
+    superseded_by leads here, oldest first) and successors (following this
+    entry's superseded_by links, nearest first)."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        row = cursor.fetchone()
+        if not row:
+            return {"success": False, "error": f"Memory entry {entry_id} not found"}
+        entry = row_to_dict(row)
+        seen = {entry_id}
+        predecessors = []
+        cur = entry_id
+        while True:
+            cursor.execute('SELECT * FROM memory_entries WHERE superseded_by = ? ORDER BY id LIMIT 1', (cur,))
+            prev = cursor.fetchone()
+            if not prev or prev['id'] in seen:
+                break
+            seen.add(prev['id'])
+            predecessors.insert(0, row_to_dict(prev))
+            cur = prev['id']
+        successors = []
+        nxt = entry.get('superseded_by')
+        while nxt and nxt not in seen:
+            cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (nxt,))
+            s = cursor.fetchone()
+            if not s:
+                break
+            seen.add(nxt)
+            successors.append(row_to_dict(s))
+            nxt = s['superseded_by']
+        return {"success": True, "entry": entry, "predecessors": predecessors, "successors": successors}
+    finally:
+        conn.close()
 
 
 def get_entry(entry_id: int) -> Dict[str, Any]:
@@ -670,17 +988,19 @@ def get_recent(hours: int = 24, entry_type: Optional[str] = None,
 
     pred_sql, pred_params = scope_predicate(project_scope)
 
+    # Recency means when the fact was decided, not when it was filed
+    # (SIMP-D2-093): a distiller approval of an old session must not look new.
     if entry_type:
         cursor.execute(f'''
             SELECT * FROM memory_entries
-            WHERE {pred_sql} AND type = ? AND created_at >= ?
-            ORDER BY created_at DESC
+            WHERE {pred_sql} AND type = ? AND COALESCE(authored_at, created_at) >= ?
+            ORDER BY COALESCE(authored_at, created_at) DESC
         ''', (*pred_params, entry_type, cutoff))
     else:
         cursor.execute(f'''
             SELECT * FROM memory_entries
-            WHERE {pred_sql} AND created_at >= ?
-            ORDER BY created_at DESC
+            WHERE {pred_sql} AND COALESCE(authored_at, created_at) >= ?
+            ORDER BY COALESCE(authored_at, created_at) DESC
         ''', (*pred_params, cutoff))
 
     entries = [row_to_dict(row) for row in cursor.fetchall()]

@@ -6,11 +6,14 @@ Purpose: Durable per-session state + append-only event log for the hook layer
          those leaked forever (never cleaned), died on temp wipes, and left no
          queryable trail of what the enforcement layer actually did.
 
-Two tables:
+Three tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
         throttle state the hooks already kept, now durable and inspectable.
     hook_events — append-only observability: one row per check outcome plus one
-        'invocation' row per hook run (with duration_ms). This is the
+        'invocation' row per hook run (with duration_ms).
+    evidence — verification evidence per session (SIMP-D2-042): edits with
+        their file suffix, and test/lint/build runs with pass/fail, written by
+        evidence_capture.py (PostToolUse) and read by verification_stop.py. This is the
         measurement substrate the reports batch called for: gate fire rates
         decide warn->deny, invocation latency decides the warm-daemon question,
         piece injection counts decide whether subconscious pieces earn their
@@ -26,6 +29,7 @@ never blocking). doctor.py reads this DB for health reporting.
 import json
 import sqlite3
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -57,7 +61,53 @@ CREATE TABLE IF NOT EXISTS hook_events (
 );
 CREATE INDEX IF NOT EXISTS idx_hook_events_created ON hook_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_hook_events_hook ON hook_events(hook, outcome);
+CREATE TABLE IF NOT EXISTS evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    kind TEXT NOT NULL,
+    tool TEXT,
+    passed INTEGER,
+    scope TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id, created_at);
 """
+
+
+TASK_NOTIFICATION_TAG = "<task-notification>"
+
+
+def is_task_notification(prompt: str) -> bool:
+    """True when a UserPromptSubmit payload is a background-task completion
+    notice rather than the user's own words (SIMP-D2-020).
+
+    The harness delivers a finished subagent's report to the main session as a
+    user-turn message wrapped in a fixed ``<task-notification>`` envelope
+    (``<task-id>``, ``<summary>``, ``<result>``), sometimes behind a
+    ``[SYSTEM NOTIFICATION - NOT USER INPUT]`` preamble. Measured 2026-09-08:
+    one session had 6 user prompts but 25 fires of each recall hook, the tail of
+    them hours after the last real prompt, each spending the once-per-session
+    injection budget on an agent's vocabulary. Recall hooks skip these; the
+    outcome is logged as ``task-notification`` so hooks.db shows the skip.
+    """
+    if not prompt:
+        return False
+    head = prompt.lstrip()[:600]
+    return head.startswith(TASK_NOTIFICATION_TAG) or (
+        TASK_NOTIFICATION_TAG in head and "<task-id>" in head)
+
+
+# Fixed texts the harness submits as a prompt on its own (SIMP-D2-133).
+HARNESS_PROMPT_PREFIXES = (
+    "Your claude.ai usage limit has reset.",
+)
+
+
+def is_harness_prompt(prompt: str) -> bool:
+    """True when a UserPromptSubmit payload is a fixed text the harness sent
+    itself, e.g. the resume notice after a usage-limit reset (2026-09-23 it made
+    memory_recall inject an unrelated memory). Logged as ``harness-prompt``."""
+    return bool(prompt) and prompt.lstrip().startswith(HARNESS_PROMPT_PREFIXES)
 
 
 def get_connection() -> sqlite3.Connection:
@@ -69,6 +119,29 @@ def get_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
     return conn
+
+
+SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
+
+
+def stamp_session_start(session_id: str, when: str = None) -> str:
+    """Record the one authoritative session_start for a session (SIMP-D2-108).
+    Written by the SessionStart hook (session_digest --hook), read by every
+    gate that scopes "this session". Idempotent: a resume re-fires SessionStart
+    with the same id and must keep the original start. Fail-open: returns the
+    stamp it holds (or just computed) even if the write failed."""
+    state = get_state(SESSION_HOOK, session_id) or {}
+    if not state.get("session_start"):
+        state["session_start"] = when or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        set_state(SESSION_HOOK, session_id, state)
+    return state["session_start"]
+
+
+def get_session_start(session_id: str):
+    """The SessionStart stamp for this session, or None when the session
+    started before the stamp existed (or SessionStart never ran)."""
+    state = get_state(SESSION_HOOK, session_id)
+    return state.get("session_start") if isinstance(state, dict) else None
 
 
 def get_state(hook: str, session_id: str, default=None):
@@ -96,6 +169,27 @@ def set_state(hook: str, session_id: str, state) -> bool:
             conn.execute(
                 "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) VALUES (?, ?, ?)",
                 (session_id, hook, json.dumps(state)))
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def log_evidence(session_id: str, kind: str, tool: str = None, passed=None,
+                 scope: str = None) -> bool:
+    """Append one verification-evidence row (SIMP-D2-042): kind is 'edit' or
+    'test' | 'lint' | 'build'; passed is 1/0/None. Pruned with the same
+    retention as hook_events. Fail-open: returns False, never raises."""
+    try:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT INTO evidence (session_id, kind, tool, passed, scope) VALUES (?, ?, ?, ?, ?)",
+                (session_id, kind, tool, passed, scope))
+            conn.execute("DELETE FROM evidence WHERE created_at < datetime('now', ?)",
+                         (f"-{RETENTION_DAYS} days",))
             conn.commit()
         finally:
             conn.close()

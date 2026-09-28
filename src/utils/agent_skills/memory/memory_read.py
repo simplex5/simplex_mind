@@ -50,10 +50,10 @@ LOGS_DIR = MEMORY_DIR / "logs"
 
 # Import memory_db functions
 try:
-    from .memory_db import get_recent, list_entries, get_daily_log
+    from .memory_db import get_recent, list_entries, get_daily_log, entry_chain
 except ImportError:
     try:
-        from memory_db import get_recent, list_entries, get_daily_log
+        from memory_db import get_recent, list_entries, get_daily_log, entry_chain
     except ImportError:
         # Fallback stubs if neither import works
         def get_recent(hours=24, entry_type=None):
@@ -62,6 +62,36 @@ except ImportError:
             return {"success": False, "entries": []}
         def get_daily_log(date):
             return {"success": False}
+        def entry_chain(entry_id):
+            return {"success": False, "error": "memory_db not available"}
+
+
+def _entry_line(e: Dict[str, Any]) -> str:
+    when = str(e.get('authored_at') or e.get('created_at') or '')[:10]
+    state = 'active' if e.get('is_active') else 'retired'
+    return (f"#{e['id']} [{e.get('type')}, importance {e.get('importance')}, scope {e.get('scope')}, "
+            f"authored {when}, {state}]\n{e.get('content')}")
+
+
+def describe_entry(entry_id: int) -> str:
+    """One entry with its supersede lineage (SIMP-D2-093): the entries it
+    replaced (oldest first) and the ones that replaced it (nearest first),
+    plus its context line — where 'retired <date>: <reason>' and
+    'supersedes #N' live."""
+    chain = entry_chain(entry_id)
+    if not chain.get('success'):
+        return f"ERROR {chain.get('error', 'memory entry not found')}"
+    e = chain['entry']
+    parts = [_entry_line(e)]
+    if e.get('context'):
+        parts.append(f"  context: {e['context']}")
+    for p in chain.get('predecessors', []):
+        parts.append(f"  supersedes #{p['id']} (authored {str(p.get('authored_at') or p.get('created_at') or '')[:10]}): "
+                     f"{p.get('content')}")
+    for s in chain.get('successors', []):
+        parts.append(f"  superseded by #{s['id']} (authored {str(s.get('authored_at') or s.get('created_at') or '')[:10]}): "
+                     f"{s.get('content')}")
+    return '\n'.join(parts)
 
 
 def read_memory_file() -> Dict[str, Any]:
@@ -361,8 +391,15 @@ def main():
     parser.add_argument('--format', choices=['markdown', 'json', 'summary'], default='markdown',
                        help='Output format')
     parser.add_argument('--quiet', action='store_true', help='Suppress status messages')
+    parser.add_argument('--id', type=int, metavar='ID',
+                       help='Show one memory entry with its supersede chain (SIMP-D2-093) and exit')
 
     args = parser.parse_args()
+
+    if args.id is not None:
+        text = describe_entry(args.id)
+        print(text)
+        sys.exit(1 if text.startswith('ERROR') else 0)
 
     # Determine what to load
     include_memory = not args.logs_only

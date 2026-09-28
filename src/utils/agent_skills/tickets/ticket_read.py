@@ -30,6 +30,10 @@ def format_ticket(t: dict) -> str:
     ]
     if t.get('resolved_at'):
         lines.append(f"Resolved: {t.get('resolved_at')}")
+    if t.get('user_facing'):
+        lines.append("User-facing: yes — closes only on the user's checklist marks (SIMP-D2-080)")
+    if t.get('checklist'):
+        lines.append(f"Checklist: {t.get('checklist')}")
     lines.append('')
     lines.append('Description:')
     lines.append(t.get('description', '(none)') or '(none)')

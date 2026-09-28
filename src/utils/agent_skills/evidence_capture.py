@@ -1,0 +1,176 @@
+"""
+Tool: Evidence Capture (PostToolUse hook — SIMP-D2-042)
+Purpose: Record the verification evidence a session actually produced so the
+         Stop hook (verification_stop.py) can tell "edited code, then ran the
+         tests" from "edited code, then said done". Instructions carry
+         routing; hooks carry enforcement (SIMP-D2-017).
+
+Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit calls
+(settings.json matcher) and appends one row to hooks.db `evidence`:
+
+    edits           kind='edit',  scope=<file suffix>; docs-only suffixes
+                    (.md/.txt/.rst/.adoc) are what verification_stop exempts
+    Bash/PowerShell kind='test' | 'lint' | 'build' when the command matches
+                    the classifier table, passed = 1/0/NULL from the tool
+                    response (exit status when the payload carries one, else
+                    output heuristics — unknown stays NULL, never guessed)
+
+Payload note (measured 2026-09-05 on a live pytest run): the harness's Bash
+tool_response is an object with keys interrupted, isImage, noOutputExpected,
+stderr, stdout — NO exit code. Pass/fail therefore comes from output
+heuristics (pytest summary / [100%] progress line, ruff "All checks passed",
+doctor HEALTHY) and an "Exit code N" line when one is present. The raw key
+set is logged in the hook_events reason column on every capture so the parser
+can be re-checked against reality at any time.
+
+Guarantees: always exits 0; never emits a decision (PostToolUse cannot block
+anyway); writes only to hooks.db; fail-open with a `[evidence-capture
+degraded: …]` marker once per session.
+"""
+
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from .memory import hook_state
+except ImportError:
+    from memory import hook_state
+
+EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+SHELL_TOOLS = {"Bash", "PowerShell"}
+DOC_SUFFIXES = {".md", ".txt", ".rst", ".adoc"}
+
+# (kind, pattern) — first match wins; keep test above build so `make test`
+# is a test run, and the doctor is a build-class check.
+CLASSIFIERS = [
+    ("test", re.compile(
+        r"\bpytest\b|\bpython[0-9.]*(?:\.exe)?\s+-m\s+pytest\b|\bnpm\s+(?:run\s+)?test\b|\bvitest\b|"
+        r"\bjest\b|\bdotnet\s+test\b|\bgo\s+test\b|\bcargo\s+test\b|\bmake\s+test\b|"
+        r"\bunity\b.*\b(?:run_tests|test)\b|\brun_tests\b", re.I)),
+    ("lint", re.compile(
+        r"\bruff(?:\.exe)?\b|\beslint\b|\bflake8\b|\bmypy\b|\bpylint\b|\bcargo\s+clippy\b", re.I)),
+    ("build", re.compile(
+        r"\bnpm\s+run\s+build\b|\bdotnet\s+build\b|\bcargo\s+build\b|\bmsbuild\b|\bmake\b|"
+        r"\bsimplex\s+doctor\b|\bdoctor\.py\b", re.I)),
+]
+
+_EXIT_RE = re.compile(r"\b[Ee]xit(?:ed|\s+code|\s+status)?[:\s]+(\d+)\b")
+
+
+def classify(command: str):
+    """'test' | 'lint' | 'build' | None."""
+    for kind, rx in CLASSIFIERS:
+        if rx.search(command or ""):
+            return kind
+    return None
+
+
+def _response_text(resp) -> str:
+    if isinstance(resp, str):
+        return resp
+    if isinstance(resp, dict):
+        parts = []
+        for key in ("stdout", "stderr", "output", "content", "text", "result", "error"):
+            val = resp.get(key)
+            if isinstance(val, str):
+                parts.append(val)
+            elif isinstance(val, list):
+                parts.extend(b.get("text", "") for b in val if isinstance(b, dict))
+        return "\n".join(parts)
+    if isinstance(resp, list):
+        return "\n".join(b.get("text", "") for b in resp if isinstance(b, dict))
+    return ""
+
+
+def passed_from_response(kind: str, resp):
+    """1 (passed) / 0 (failed) / None (unknown). Exit status first when the
+    payload carries one; then per-tool output heuristics; never a guess."""
+    if isinstance(resp, dict):
+        if resp.get("interrupted") or resp.get("is_error"):
+            return 0
+        for key in ("exit_code", "exitCode", "returncode", "code", "status"):
+            val = resp.get(key)
+            if isinstance(val, bool):
+                continue
+            if isinstance(val, int):
+                return 1 if val == 0 else 0
+    text = _response_text(resp)
+    m = _EXIT_RE.search(text[-400:]) if text else None
+    if m:
+        return 1 if int(m.group(1)) == 0 else 0
+    low = text.lower()
+    if kind == "test":
+        if re.search(r"\b\d+ failed\b|\berror(?:s)?\b.*collecting|\bfailures?:\s*[1-9]|"
+                     r"^(?:failed|error) ", low, re.M):
+            return 0
+        if re.search(r"\b\d+ passed\b|\ball tests passed\b|tests? (?:run|passed).*\b0 failed|"
+                     r"\[100%\]", low):
+            return 1  # pytest -q prints only the progress line when everything passes
+    elif kind == "lint":
+        if "all checks passed" in low or "no issues found" in low:
+            return 1
+        if re.search(r"found \d+ error|\berror\b", low):
+            return 0
+    elif kind == "build":
+        if "healthy" in low or "build succeeded" in low or "finished" in low:
+            return 1
+        if "degraded" in low or "build failed" in low or "error" in low:
+            return 0
+    return None
+
+
+def _edit_scope(tool_input: dict) -> str:
+    raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    suffix = Path(raw).suffix.lower() if raw else ""
+    return f"docs:{suffix}" if suffix in DOC_SUFFIXES else (suffix or "(no-suffix)")
+
+
+def main() -> int:
+    t0 = time.time()
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+    except Exception:
+        return 0
+    session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    tool = data.get("tool_name")
+
+    def _done(outcome: str, reason: str = "") -> int:
+        hook_state.log_event("evidence_capture", session_id, "invocation", outcome,
+                             reason=reason[:300], duration_ms=int((time.time() - t0) * 1000))
+        return 0
+
+    try:
+        tool_input = data.get("tool_input") or {}
+        if tool in EDIT_TOOLS:
+            scope = _edit_scope(tool_input)
+            hook_state.log_evidence(session_id, "edit", tool, None, scope)
+            return _done("captured", f"edit {scope}")
+        if tool in SHELL_TOOLS:
+            kind = classify(tool_input.get("command") or "")
+            if not kind:
+                return _done("skipped", "unclassified-command")
+            resp = data.get("tool_response")
+            passed = passed_from_response(kind, resp)
+            hook_state.log_evidence(session_id, kind, tool, passed, (tool_input.get("command") or "")[:120])
+            keys = sorted(resp.keys()) if isinstance(resp, dict) else type(resp).__name__
+            return _done("captured", f"{kind} passed={passed} keys={keys}")
+        return _done("skipped", "ungated-tool")
+    except Exception as e:
+        state = hook_state.get_state("evidence_capture", session_id) or {}
+        if not state.get("degraded_reported"):
+            state["degraded_reported"] = True
+            hook_state.set_state("evidence_capture", session_id, state)
+            print(json.dumps({"systemMessage":
+                              f"[evidence-capture degraded: {type(e).__name__} — run doctor.py]"}))
+        return _done("degraded", type(e).__name__)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        sys.exit(0)  # fail-open, always

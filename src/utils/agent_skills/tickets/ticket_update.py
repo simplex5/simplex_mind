@@ -39,17 +39,16 @@ def main():
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'When omitted, inferred from ticket ID prefix.')
+    parser.add_argument('--user-facing', action='store_true', dest='user_facing',
+                        help='Mark the ticket user-facing (SIMP-D2-080; set-only).')
+    parser.add_argument('--checklist', default=None,
+                        help='Path of the manual-test checklist for this ticket '
+                             '(testing/<date>/NN-<date>_<slug>-manual-tests.md); required before '
+                             'a user-facing ticket can park at pending_user_verification.')
 
     args = parser.parse_args()
 
     ticket_id = args.id.upper()
-
-    # Append note first (separate operation to preserve append semantics)
-    if args.note:
-        note_result = append_note(ticket_id, args.note, target=args.target)
-        if not note_result.get('success'):
-            print(f"ERROR {note_result.get('error')}")
-            sys.exit(1)
 
     # Collect field updates
     fields = {}
@@ -61,20 +60,35 @@ def main():
         fields['title'] = args.title
     if args.description:
         fields['description'] = args.description
+    if args.user_facing:
+        fields['user_facing'] = True
+    if args.checklist:
+        fields['checklist'] = args.checklist
 
+    if not fields and not args.note:
+        print("ERROR No fields to update. Provide --status, --priority, --note, --title, "
+              "--description, --user-facing, or --checklist.")
+        sys.exit(1)
+
+    # Field updates run FIRST so a closure-guard denial leaves the ticket
+    # untouched — the note used to be appended before the guard could deny,
+    # stranding a partial write on a rejected operation (SIMP-D2-071).
     if fields:
         result = update_ticket(ticket_id, target=args.target,
                                user_confirmed=args.user_confirmed, **fields)
-    elif args.note:
-        # note-only update — re-read current state for output
+        if not result.get('success'):
+            cli_finish(result, ok="")
+            return
+
+    if args.note:
+        note_result = append_note(ticket_id, args.note, target=args.target)
+        if not note_result.get('success'):
+            print(f"ERROR {note_result.get('error')}")
+            sys.exit(1)
+        # re-read so the printed ticket carries the note
         result = get_ticket(ticket_id, target=args.target)
         result['id'] = ticket_id
-    else:
-        print("ERROR No fields to update. Provide --status, --priority, --note, --title, or --description.")
-        sys.exit(1)
 
-    if result.get('success'):
-        pass
     cli_finish(result, ok=f"{ticket_id} updated")
 
 

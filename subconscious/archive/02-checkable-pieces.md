@@ -1,29 +1,39 @@
 ---
 name: checkable-pieces
 summary: Decompose into independently checkable claims so failures localize; fix interfaces first.
+moment: bug_report
 keywords:
-  - decompose
-  - break down
-  - plan
-  - debug
-  - debugging
-  - isolate
-  - localize
-  - investigation
-  - pipeline
-  - checkable
-  - claims
-  - root cause
-  - systematic
-  - failing
-  - fails
-  - broken
+  - there's a bug
+  - found a bug
+  - a bug where
+  - bug where
+  - bug with
   - not working
-  - diagnose
-source: retired OPERATING_MANUAL.md — "2. Break the problem into independently checkable pieces"
+  - doesn't work
+  - isn't working
+  - stopped working
+  - still broken
+  - still happening
+  - bug is back
+  - didn't fix
+  - did not fix
+  - not fixed
+  - issue with
+  - issues with
+  - problem with
+  - problem where
+  - there's a problem
+  - there's an issue
+  - is broken
+  - are broken
+  - it crashes
+  - crashing
+source: retired OPERATING_MANUAL.md — "2. Break the problem into independently checkable pieces"; moment-keyed 2026-09-27 (SIMP-D2-130)
 ---
 
-## 2. Break the problem into independently checkable pieces
+## Break the problem into independently checkable pieces
+
+You are seeing this because the user just reported a bug. Before touching code, split the symptom into claims you can check one at a time, upstream first.
 
 Decomposition isn't about making the work smaller. It's about making the errors findable.
 
@@ -34,7 +44,7 @@ Decomposition isn't about making the work smaller. It's about making the errors 
 3. Order the checks so failures localize. Verify upstream facts before downstream logic — "is the input actually shaped the way we think?" comes before any reasoning about the transform. Most wasted debugging is downstream effort on an upstream lie.
 4. Prefer pieces whose failure modes are distinguishable. If two pieces would fail with identical symptoms, either merge them or find the probe that separates them — otherwise a failure gives you no address.
 5. Fix the **interfaces** between pieces first: what exactly crosses each boundary, in what shape, with what invariants. When every piece passes and the whole still fails, the bug lives in a seam — re-derive the interfaces; don't re-run the pieces harder.
-6. Keep a ledger: pieces checked, pieces pending. The pending list is not bookkeeping — it is your risk inventory, and section 3 consumes it directly.
+6. Keep a ledger: pieces checked, pieces pending. The pending list is not bookkeeping — it is your risk inventory: check first the pending pieces whose failure would be silent.
 
 ### Example
 

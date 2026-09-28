@@ -26,9 +26,11 @@ Output:
     Updated MEMORY.md (or preview to stdout with --dry-run)
 """
 
+import os
 import sys
 import json
 import argparse
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any
@@ -74,9 +76,17 @@ def _is_automated_insight(entry: Dict[str, Any]) -> bool:
     return AUTOMATED_INSIGHT_TAGS.issubset(set(tags))
 
 
+def _neutralize(text: str) -> str:
+    """Generated content must never be able to open or close an HTML comment:
+    an entry containing the END AUTO-SYNC marker would truncate the managed
+    block on the next merge and leak the rest of it into the curated area
+    (SIMP-D2-044). Breaking `<!--` is enough — both markers are comments."""
+    return (text or '').replace('<!--', '<!- -')
+
+
 def _format_decision(entry: Dict[str, Any]) -> str:
     """Format a decision entry."""
-    content = entry.get('content', '')
+    content = _neutralize(entry.get('content', ''))
     created = entry.get('created_at', '')[:10]
     tags_raw = entry.get('tags')
     tags = []
@@ -91,7 +101,7 @@ def _format_decision(entry: Dict[str, Any]) -> str:
 
 def _format_entry(entry: Dict[str, Any]) -> str:
     """Format a generic entry."""
-    content = entry.get('content', '')
+    content = _neutralize(entry.get('content', ''))
     importance = entry.get('importance', 5)
     return f"- [imp:{importance}] {content}"
 
@@ -144,7 +154,7 @@ def generate_auto_block() -> str:
         parts.append("### Events\n")
         for entry in events:
             created = entry.get('created_at', '')[:10]
-            parts.append(f"- [{created}] {entry.get('content', '')}")
+            parts.append(f"- [{created}] {_neutralize(entry.get('content', ''))}")
         parts.append("")
 
     parts.append(BLOCK_END)
@@ -154,10 +164,21 @@ def generate_auto_block() -> str:
 def merge_block_into_file(existing: str, block: str) -> str:
     """Replace the auto-sync block in existing content, or append it.
 
-    Everything outside the markers is preserved verbatim.
+    Everything outside the markers is preserved verbatim. Exactly one
+    well-ordered BEGIN/END pair is required — anything else means the file
+    was damaged (or a marker leaked in) and a merge would guess which text is
+    curated; refuse instead (SIMP-D2-044).
     """
+    n_begin = existing.count(BLOCK_BEGIN)
+    n_end = existing.count(BLOCK_END)
+    if (n_begin, n_end) not in ((0, 0), (1, 1)):
+        raise ValueError(
+            f"MEMORY.md has {n_begin} BEGIN and {n_end} END AUTO-SYNC markers — "
+            f"expected exactly one pair; repair the file by hand before syncing")
     begin_idx = existing.find(BLOCK_BEGIN)
     end_idx = existing.find(BLOCK_END)
+    if n_begin == 1 and end_idx < begin_idx:
+        raise ValueError("MEMORY.md END AUTO-SYNC marker precedes BEGIN — repair by hand")
 
     if begin_idx != -1 and end_idx != -1 and end_idx > begin_idx:
         before = existing[:begin_idx].rstrip('\n')
@@ -169,6 +190,23 @@ def merge_block_into_file(existing: str, block: str) -> str:
 
     # No block yet — append at end
     return existing.rstrip('\n') + '\n\n' + block + '\n'
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    """Temp file in the same directory + os.replace: a crash mid-write can
+    never leave a half-written MEMORY.md behind (SIMP-D2-044)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix='.MEMORY.md.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+            f.write(content)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def sync(dry_run: bool = False) -> Dict[str, Any]:
@@ -185,7 +223,10 @@ def sync(dry_run: bool = False) -> Dict[str, Any]:
 
     if MEMORY_FILE.exists():
         existing = MEMORY_FILE.read_text(encoding='utf-8')
-        content = merge_block_into_file(existing, block)
+        try:
+            content = merge_block_into_file(existing, block)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
     else:
         content = (
             "# Persistent Memory\n\n"
@@ -205,7 +246,7 @@ def sync(dry_run: bool = False) -> Dict[str, Any]:
             "message": f"Preview: {line_count} lines (not written)"
         }
 
-    MEMORY_FILE.write_text(content, encoding='utf-8')
+    _atomic_write(MEMORY_FILE, content)
     return {
         "success": True,
         "path": str(MEMORY_FILE),

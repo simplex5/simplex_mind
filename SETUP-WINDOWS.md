@@ -1,7 +1,8 @@
 # SETUP-WINDOWS.md: simplex_mind on Native Windows
 
-Windows companion to [SETUP.md](SETUP.md). Follow SETUP.md's onboarding flow, applying
-the substitutions below. Everything here assumes **Git Bash** (installed with Git for
+Windows companion to [SETUP.md](SETUP.md). `scripts/bootstrap.sh` is macOS/Linux only: on
+Windows, follow SETUP.md → *Initialize* → "What bootstrap.sh runs (manual equivalent)" step
+by step, applying the substitutions below. Everything here assumes **Git Bash** (installed with Git for
 Windows) as the working shell. Claude Code also uses Git Bash to run its shell
 commands and hooks on Windows, so one shell covers everything.
 
@@ -31,6 +32,12 @@ commands and hooks on Windows, so one shell covers everything.
    }
    ```
    Restart Claude Code afterwards; hook config is snapshotted at session start.
+
+   `simplex bench` cannot see that settings entry (its child sessions load project
+   settings only). Run from a plain terminal with Git installed elsewhere, it finds
+   `bash.exe` beside the `git` on your PATH, or refuses to spend. If it refuses, export
+   the variable in that shell first:
+   `export CLAUDE_CODE_GIT_BASH_PATH="F:\Program Files\Git\bin\bash.exe"` (your own path).
 2. **Python 3.10+ from python.org** (3.11 recommended): https://www.python.org/downloads/windows/
    Keep the **"py launcher"** component selected in the installer (it is on by
    default). The hooks and this guide invoke Python as `py` on Windows.
@@ -62,38 +69,51 @@ With the venv active, `simplex doctor` verifies the installation. Outside the
 venv, `venv/Scripts/simplex` or `py -m simplex_cli` (with `src` on PYTHONPATH)
 work as fallbacks.
 
-**Git identity is mandatory before any commit or push:** author must always be
-`simplex5 <dev@simplex5.com>`, never a real name. Verify with `git config user.name`
-before the first push from this machine.
+**Git identity:** The house convention is `simplex5 <dev@simplex5.com>`; doctor warns on
+any other identity (ignore that if this is your own fork). Set it before the first commit.
 
 Where SETUP.md references `venv/bin/python` or `venv/bin/pip`, the Windows
 equivalents are `venv/Scripts/python.exe` and `venv/Scripts/pip.exe`.
 
 ## Onboarding differences
 
-Run SETUP.md's New Project Flow with these changes:
+Run SETUP.md's *Initialize* manual equivalent (then *Add a project* for each project) with
+these changes:
 
-- **Step 2b (Machine identifier):** use this machine's ID (e.g. `D2` for a second
-  desktop) as the top-level `machine:` key in `projects.yaml`.
-- **Step 8 (cron):** Windows has no cron. The Task Scheduler equivalents are set up
+- **Branch:** `git checkout develop` as on macOS/Linux.
+- **Machine identifier (`projects.yaml`):** use this machine's ID (e.g. `D2` for a second
+  desktop) as the top-level `machine:` key, next to `projects: {}`.
+- **venv:** `py -m venv venv`, then `venv/Scripts/python.exe -m pip install -r requirements.txt -r requirements-dev.txt -e .`
+- **Cron (`scripts/setup_cron.sh`):** Windows has no cron. The Task Scheduler equivalents are set up
   with one command (per-user, no admin, idempotent; requires the venv from above):
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts\setup_windows_tasks.ps1
   ```
   This registers `SimplexMind-Ingest` (every 5 min — crash-recovery safety net; the
-  **Stop hook** remains the primary ingest path) and `SimplexMind-Autotune`
-  (Sunday 04:00 weekly keyword mining). Both run the venv's `pythonw.exe`
-  windowless and log to `logs/`. Skipping this is acceptable: ingest still works
-  via the Stop hook; autotune would then only run manually
-  (`py src/utils/agent_skills/subconscious/subconscious_autotune.py`).
-- **Step 11 (verify):** identical on Windows — `py src/utils/agent_skills/doctor.py`
-  (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY`, exit 0.
+  **Stop hook** remains the primary ingest path), `SimplexMind-SubconsciousAudit`
+  (Sunday 04:00 weekly subconscious miss audit — at most 5 headless `claude -p` calls
+  per run, trigger proposals you approve in-session) and `SimplexMind-MemorySweep`
+  (Sunday 04:30 weekly retire proposal for memory.db — a pending queue you approve
+  in-session). It also unregisters the old `SimplexMind-Autotune` task, which the audit
+  replaced. All run the venv's `pythonw.exe` windowless and log to `logs/`. Skipping this is
+  acceptable: ingest still works via the Stop hook; the audit and the sweep would then
+  only run manually (`py src/utils/agent_skills/subconscious/subconscious_audit.py`,
+  `py src/utils/agent_skills/memory/memory_sweep.py`).
+- **Verify (last step):** identical on Windows — `py src/utils/agent_skills/doctor.py`
+  (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY` or
+  `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh setup may warn
+  `subconscious audit: never run`, `memory sweep: never run` (both clear after the first
+  weekly run) and `git identity` (see the Git identity note above).
 
 ## Verify the installation
 
-For overall health, `simplex doctor` is the one-shot check — a battery of read-only
-subsystem checks (databases, hooks, venv drift, git identity, branch mapping) with a
-one-line fix per failure, exit 1 when degraded. The transcript-ingest check below is the one
+For overall health, `simplex doctor` is the one-shot check — 16 read-only
+subsystem checks (databases, hooks, venv drift, git identity, branch mapping, the weekly
+subconscious-audit and memory-sweep state, master free of the develop-only `testing/` tree) with a
+one-line fix per failure, exit 1 when
+degraded. `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
+(`venv\Scripts\Activate.ps1` in PowerShell) once per terminal, or run
+`venv\Scripts\simplex.exe` by path — a bare `simplex` outside the venv is `command not found`. The transcript-ingest check below is the one
 Windows-specific piece worth verifying separately. (Transcripts are stored
 verbatim — see [PRIVACY.md](PRIVACY.md) for what is collected and how to remove it.)
 

@@ -1,0 +1,252 @@
+"""
+Tool: Checklist Audit (SIMP-D2-032)
+Purpose: Staleness audit of a project's PENDING manual-test checklists — the
+         ones still sitting at the top level of the testing tree, i.e. not yet
+         reviewed and moved into the completed/ subdirectory.
+
+Two drift classes it surfaces (origin: ANML-D2-324 audit, F6/F7):
+1. A pending checklist cites a ticket that is already done/wont_fix — a WARN
+   with the citing line, never a verdict: pending checklists legitimately
+   cite closed tickets (the fix shipped, the manual test is what is pending).
+2. Code moved under the checklist since it was written: the header's
+   `**Verified against:** <sha>` and `**Covers:** <paths>` are re-checked with
+   `git log <sha>..HEAD -- <paths>` in the project repo. Without a Covers list
+   the whole-repo commit count is reported, labelled (unscoped) — an unscoped
+   number on an active repo alarms every session and trains ignoring.
+
+Layout is configured per project in projects.yaml, never hardcoded:
+    testing_dir: testing          # default
+    completed_subdir: completed   # default; comma-separated list allowed for
+                                  # projects with legacy done-dirs (completed,complete,archive)
+
+On master/develop (no active project) the brain's own `testing/` tree is
+audited — the brain runs the same review-round workflow (SIMP-D2-080).
+
+Standalone work-state tool — NOT a doctor check (doctor is brain health with
+exit-1 semantics; work-state staleness must never fail doctor). Exit 0 whenever
+an audit ran; 1 only when no project could be resolved. session_digest shows a
+single conditional line via digest_line().
+
+Usage:
+    checklist_audit.py                     # active project
+    checklist_audit.py --target <project>  # any registered project
+    checklist_audit.py --json
+    simplex checklist audit [...]
+"""
+
+import argparse
+import json
+import re
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from . import project_resolver
+except ImportError:
+    import project_resolver
+
+TICKET_RE = re.compile(r'\b[A-Z]{2,}-[A-Z0-9]+-[0-9]+\b')
+VERIFIED_RE = re.compile(r'\*\*Verified against:\*\*\s*([0-9a-fA-F]{7,40})')
+COVERS_RE = re.compile(r'\*\*Covers:\*\*\s*(.+)')
+CLOSED_STATUSES = {'done', 'wont_fix'}
+DEFAULT_TESTING_DIR = 'testing'
+DEFAULT_COMPLETED_SUBDIR = 'completed'
+SUMMARY_PREFIX = '00-'   # per-day review summaries are outputs, not checklists
+CHECKLIST_GLOB = '*-manual-tests.md'   # the CLAUDE.md naming convention; reports, notes and
+                                       # *_reviewed.md annotations are not checklists
+
+
+def pending_checklists(project: dict) -> list:
+    """*-manual-tests.md files in the testing tree that are not under a
+    completed/ subdirectory and are not the 00- review summary."""
+    testing_dir = Path(project['path']) / (project.get('testing_dir') or DEFAULT_TESTING_DIR)
+    completed = {c.strip() for c in (project.get('completed_subdir') or DEFAULT_COMPLETED_SUBDIR).split(',')
+                 if c.strip()}
+    if not testing_dir.is_dir():
+        return []
+    out = []
+    for p in sorted(testing_dir.rglob(CHECKLIST_GLOB)):
+        parts = p.relative_to(testing_dir).parts
+        if completed & set(parts[:-1]) or p.name.startswith(SUMMARY_PREFIX):
+            continue
+        out.append(p)
+    return out
+
+
+def parse_header(text: str):
+    """(sha or None, [covers paths])."""
+    sha = None
+    m = VERIFIED_RE.search(text)
+    if m:
+        sha = m.group(1)
+    covers = []
+    m = COVERS_RE.search(text)
+    if m:
+        for tok in re.split(r'[,\s]+', m.group(1).strip()):
+            tok = tok.strip('`*()[]<>;:').rstrip('.')
+            if tok and ('/' in tok or '.' in tok):
+                covers.append(tok)
+    return sha, covers
+
+
+def ticket_refs(text: str) -> list:
+    """[(ticket_id, line_no, line)] — first occurrence of each id."""
+    seen, refs = set(), []
+    for n, line in enumerate(text.splitlines(), 1):
+        for tid in TICKET_RE.findall(line):
+            if tid in seen:
+                continue
+            seen.add(tid)
+            refs.append((tid, n, line.strip()))
+    return refs
+
+
+def ticket_status(ticket_id: str):
+    """Status from the ticket's own project DB (prefix-routed), read-only;
+    None when the prefix is unknown, the DB is missing, or the id is absent."""
+    try:
+        target = project_resolver.infer_project_from_prefix(ticket_id)
+        if not target:
+            return None
+        db = Path(project_resolver.get_ticket_db_path(target))
+        if not db.exists():
+            return None
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+        finally:
+            con.close()
+        return row[0] if row else None
+    except Exception:
+        return None
+
+
+def commits_since(repo: Path, sha: str, covers: list):
+    """(commits [oneline], unscoped: bool, error: str|None)."""
+    cmd = ['git', '-C', str(repo), 'log', '--oneline', '--no-decorate', f'{sha}..HEAD']
+    unscoped = not covers
+    if covers:
+        cmd += ['--'] + covers
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except Exception as e:
+        return [], unscoped, f"{type(e).__name__}: {e}"
+    if res.returncode != 0:
+        return [], unscoped, (res.stderr.strip().splitlines() or ['git log failed'])[0]
+    commits = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    return commits, unscoped, None
+
+
+def audit_checklist(project: dict, path: Path) -> dict:
+    text = path.read_text(encoding='utf-8', errors='replace')
+    sha, covers = parse_header(text)
+    tickets = []
+    for tid, line_no, line in ticket_refs(text):
+        status = ticket_status(tid)
+        tickets.append({'id': tid, 'status': status, 'line_no': line_no,
+                        'line': line[:160], 'closed': status in CLOSED_STATUSES})
+    entry = {
+        'path': path.as_posix(),
+        'tickets': tickets,
+        'closed_refs': [t for t in tickets if t['closed']],
+        'verified_against': sha,
+        'covers': covers,
+        'commits_since': [],
+        'unscoped': False,
+        'error': None,
+    }
+    if sha:
+        commits, unscoped, err = commits_since(Path(project['path']), sha, covers)
+        entry.update({'commits_since': commits, 'unscoped': unscoped, 'error': err})
+    else:
+        entry['error'] = 'no "**Verified against:** <sha>" header'
+    return entry
+
+
+def audit(project: dict) -> dict:
+    testing_dir = Path(project['path']) / (project.get('testing_dir') or DEFAULT_TESTING_DIR)
+    entries = [audit_checklist(project, p) for p in pending_checklists(project)]
+    return {
+        'project': project['name'],
+        'testing_dir': testing_dir.as_posix(),
+        'testing_dir_exists': testing_dir.is_dir(),
+        'checklists': entries,
+        'summary': {
+            'pending': len(entries),
+            'citing_closed': sum(1 for e in entries if e['closed_refs']),
+            'stale': sum(1 for e in entries if e['commits_since']),
+            'errors': sum(1 for e in entries if e['error']),
+        },
+    }
+
+
+def digest_line(project: dict) -> str:
+    """One line for session_digest, '' when the project has no testing dir
+    (section omitted). Failures render UNAVAILABLE, never a healthy zero."""
+    try:
+        result = audit(project)
+    except Exception as e:
+        return f"Pending checklists: UNAVAILABLE — {type(e).__name__}: {e} (checklist_audit.py)"
+    if not result['testing_dir_exists']:
+        return ''
+    s = result['summary']
+    parts = [f"Pending checklists: {s['pending']}"]
+    if s['pending']:
+        detail = [f"{s['citing_closed']} cite closed tickets",
+                  f"{s['stale']} have commits since verification"]
+        if s['errors']:
+            detail.append(f"{s['errors']} unreadable header(s)")
+        parts.append(' — ' + ', '.join(detail) + ' (checklist_audit.py)')
+    return ''.join(parts)
+
+
+def render(result: dict) -> str:
+    lines = [f"Checklist audit — {result['project']} ({result['testing_dir']})"]
+    if not result['testing_dir_exists']:
+        lines.append("  no testing directory — nothing to audit")
+        return '\n'.join(lines)
+    s = result['summary']
+    lines.append(f"  pending: {s['pending']}   citing closed tickets: {s['citing_closed']}   "
+                 f"commits since verification: {s['stale']}   header errors: {s['errors']}")
+    for e in result['checklists']:
+        lines.append('')
+        lines.append(f"- {e['path']}")
+        if e['error']:
+            lines.append(f"    UNAVAILABLE: {e['error']}")
+        elif e['commits_since']:
+            scope = '(unscoped — no Covers list)' if e['unscoped'] else f"({len(e['covers'])} covered path(s))"
+            lines.append(f"    {len(e['commits_since'])} commit(s) since {e['verified_against'][:10]} {scope}:")
+            for c in e['commits_since'][:10]:
+                lines.append(f"      {c}")
+            if len(e['commits_since']) > 10:
+                lines.append(f"      … {len(e['commits_since']) - 10} more")
+        else:
+            lines.append(f"    no commits since {e['verified_against'][:10]}"
+                         + (' (unscoped)' if e['unscoped'] else ''))
+        for t in e['tickets']:
+            tag = 'WARN closed' if t['closed'] else (t['status'] or 'unknown')
+            lines.append(f"    {t['id']:<14} {tag:<12} L{t['line_no']}: {t['line'][:90]}")
+    return '\n'.join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Audit pending manual-test checklists for staleness")
+    ap.add_argument('--target', help='Project name (default: active project)')
+    ap.add_argument('--json', action='store_true', help='Machine-readable output')
+    args = ap.parse_args(argv)
+    # No active project (master/develop) = audit the brain's own testing/ tree (SIMP-D2-080)
+    project = (project_resolver.get_project(args.target) if args.target
+               else project_resolver.get_active_project() or project_resolver.get_project('simplex_mind'))
+    if not project:
+        print(f"ERROR: unknown project '{args.target}'", file=sys.stderr)
+        return 1
+    result = audit(project)
+    print(json.dumps(result, indent=2) if args.json else render(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

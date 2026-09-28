@@ -7,26 +7,41 @@ and structured git commit behaviour across all projects.
 
 ## 1. Prerequisites
 
-- Python 3.10+
-- Git repository initialised
+- Python 3.10+ (macOS: Apple's `/usr/bin/python3` is 3.9 — `brew install python@3.12`)
+- Git
 - simplex_mind cloned as a sibling repo (e.g. `~/projects/simplex_mind/`)
 - Tools live in `src/utils/agent_skills/` (memory, tickets, conversation, subconscious,
   doctor, backup, git); the installable `simplex` CLI lives in `src/simplex_cli/`
 
+**Which Python:** commands below are written `python3 src/...`. On macOS/Linux run them as
+`venv/bin/python src/...` inside agent shells (the venv is not activated there, and system
+`python3` lacks the requirements); on Windows use `py`. See
+[SETUP.md](SETUP.md#which-python-runs-the-tools).
+
 ---
 
 ## 2. Install dependencies
+
+On macOS/Linux, `scripts/bootstrap.sh --machine L1` does sections 2–3 in one idempotent run
+(venv, requirements, `simplex` CLI, `projects.yaml`, databases, cron, onboarding marker) — see
+[SETUP.md#initialize-macos--linux](SETUP.md#initialize-macos--linux). Install into the
+`venv/` only: pip without a venv fails on Homebrew Python and Debian 12+/Ubuntu 23.04+
+(PEP 668 `externally-managed-environment`). The commands below assume the venv is active.
 
 ```bash
 pip install -r requirements.txt
 # Includes fastembed — semantic memory search runs fully locally, no API key.
 pip install -e .
 # Installs the `simplex` CLI into the venv — a unified front for every tool below:
-# simplex doctor / status / digest / init / backup
+# simplex doctor / status / digest / init / backup / distill
 # simplex ticket create|list|read|update
-# simplex memory write|search|read|sync
+# simplex memory write|search|read|sync|explain|retire|restore|sweep
 # simplex history ingest|search|stats|purge
+# simplex checklist new|complete|audit
 # simplex project use <name> (= git checkout of the project's branch) / project list
+# simplex subconscious audit|index
+# simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
+# Output is forced to UTF-8, so piping it in Git Bash is safe (SIMP-D2-104).
 # The script paths in this document remain canonical and always work without the
 # install — hooks and cron call them directly.
 # Optional — OpenAI embeddings fallback instead of the local model:
@@ -38,7 +53,7 @@ pip install -e .
 ## 3. One-time init
 
 ```bash
-python src/utils/agent_skills/init.py
+python3 src/utils/agent_skills/init.py
 ```
 
 Creates:
@@ -53,7 +68,7 @@ Creates:
 
 After setup is complete, mark onboarding done (the session-start check depends on it):
 ```bash
-python src/utils/agent_skills/init.py --mark-onboarded
+python3 src/utils/agent_skills/init.py --mark-onboarded
 ```
 A missing/unmarked config.json routes agents into onboarding — deliberately, that is how
 fresh clones are detected. Two states look similar but differ: **fresh clone** (no
@@ -66,14 +81,36 @@ Ticket IDs are machine-scoped: `PREFIX-<MACHINE>-NNN` (e.g. `SIMP-L1-042`), wher
 Per-project ticket databases (`<project_path>/database/tickets.db`) are created automatically
 on first use, routed via `projects.yaml`.
 
-Then create the first commit:
+Only when simplex_mind is a brand-new folder that is not yet a git repo, create the first
+commit (a clone needs nothing here):
 ```bash
-python src/utils/agent_skills/git_commit.py init
+python3 src/utils/agent_skills/git_commit.py init
 ```
 
 ---
 
 ## 4. Protocol — Rules Claude or Codex must follow
+
+### 4.0 Moments that change the answer (always on — SIMP-D2-130)
+
+These were keyword-injected subconscious pieces until a labelled audit of 691 real prompts
+showed the user almost never words a correction (82) or a bug report (70) the same way twice —
+no keyword list catches them, so you recognise them yourself. Full text: `subconscious/archive/`.
+
+- **The user corrects you or pushes back.** Your last answer most likely solved a neighbour of
+  what they asked. Re-read their original request beside the correction, say in one line what
+  you misread, then answer the request they actually made.
+- **The user reports a bug.** Their symptom, in their scenario, is the acceptance test. Split it
+  into claims you can check one at a time, upstream first. If the cause is somewhere other than
+  what they named, tell them before implementing the reframe; the bug closes on their word.
+
+**Before you send** any substantive answer:
+1. Point to the sentence of the request it answers — your first sentence answers that.
+2. Label load-bearing claims by provenance — verified here (ran it, read it), inferred, or
+   assumed — and say what would show an assumption wrong.
+3. Effort went where being wrong is costly and silent, not where the volume was.
+4. Name the attack you actually ran on your conclusion (a counterexample, a flipped assumption).
+5. The risk stays in: what breaks first if you are wrong, and the cheapest check.
 
 ### 4.1 Ticket Protocol
 
@@ -89,36 +126,42 @@ auto-inferred for read/update operations (e.g. PROJ-L1-122 → my-project). On `
 **Commands:**
 ```bash
 # Create (targets active project by default)
-python src/utils/agent_skills/tickets/ticket_create.py \
+# --project is metadata only; --target picks the database
+# --origin is REQUIRED for --type bug
+# --user-facing: the change alters what the user runs/reads/sees: closes only on a checklist + their marks (SIMP-D2-080)
+python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type <bug|feature|task|improvement|documentation> \
     --title "Short summary" \
     --project <name> \
     --priority <low|medium|high|critical> \
     --description "Full details" \
-    --origin <user_report|agent_found|checklist_review|automated>  # REQUIRED for --type bug
+    --origin <user_report|agent_found|checklist_review|automated> \
+    --user-facing
 # Create targeting a specific project
-python src/utils/agent_skills/tickets/ticket_create.py \
+python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
 # Split during diagnosis of another ticket: record the parent
-python src/utils/agent_skills/tickets/ticket_create.py \
+python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type bug --origin agent_found --split-from PROJ-L1-001 --title "..."
 
 # Read / list
-python src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
-python src/utils/agent_skills/tickets/ticket_list.py --status open
-python src/utils/agent_skills/tickets/ticket_list.py --all
-python src/utils/agent_skills/tickets/ticket_list.py --target other-project
-python src/utils/agent_skills/tickets/ticket_list.py --all-projects
-python src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
-python src/utils/agent_skills/tickets/ticket_list.py --all --limit 0     # full plain listing (default limit 50 prints a truncation banner)
+python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
+python3 src/utils/agent_skills/tickets/ticket_list.py --status open
+python3 src/utils/agent_skills/tickets/ticket_list.py --all
+python3 src/utils/agent_skills/tickets/ticket_list.py --target other-project
+python3 src/utils/agent_skills/tickets/ticket_list.py --all-projects
+python3 src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
+python3 src/utils/agent_skills/tickets/ticket_list.py --all --limit 0     # full plain listing (default limit 50 prints a truncation banner)
 ```
 List output is table-only; add `--json` for the machine-readable block.
 ```bash
 # Update (auto-infers project from ticket ID prefix)
-python src/utils/agent_skills/tickets/ticket_update.py \
+python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --status <open|in_progress|blocked|pending_user_verification|done|wont_fix>
-python src/utils/agent_skills/tickets/ticket_update.py \
+python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --checklist testing/<date>/NN-<date>_<slug>-manual-tests.md --status pending_user_verification
 ```
 
 **Closure guard (SIMP-D2-063):** `done`/`wont_fix` on a user-reported bug
@@ -126,8 +169,31 @@ python src/utils/agent_skills/tickets/ticket_update.py \
 `--user-confirmed "<the user's verbatim confirmation>"` is passed — only pass words the
 user actually said; the quote is stored on the ticket as an audit string. Until the user
 confirms, park the fix with `--status pending_user_verification` (surfaced in the session
-digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
+digest as AWAITING YOUR CONFIRMATION — capped at 50 rows; a longer queue ends with
+`…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
+
+**Closure guard rule 2 (SIMP-D2-080):** a `--user-facing` ticket (set-only flag) cannot park at
+`pending_user_verification` without `--checklist <path>` recorded (an existing
+`*-manual-tests.md`), and cannot reach `done`/`wont_fix` without that checklist AND
+`--user-confirmed` quoting the user's marks. Scaffold the checklist with `checklist_new.py
+--feature <slug> --ticket <ID> --covers <paths>` (records the path), close the round with
+`checklist_complete.py <path> --result "…" --tickets <IDs>` after the user's `_reviewed.md` copy
+comes back (tickets from the annotations first, then the summary, then the move into
+`completed/`). Authoring rules: the Checklist Authoring Protocol in CLAUDE.md / AGENTS.md.
+**Declined before anything ships (SIMP-D2-136, user decision 2026-09-27).** The closure guard
+has no exception. Scaffold a one-box decline checklist with
+`simplex checklist new --feature <slug>-declined --ticket <ID>`: it states what was proposed
+and the user's words, and has one box
+`- [ ] D1. I declined <ID>; nothing was built and nothing should be.` with a blank for their
+reason. Park at `pending_user_verification`; when the ticked copy comes back,
+`simplex checklist complete`, then close `--status wont_fix --user-confirmed "<their mark>"`.
+
+**Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
+listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
+before creating — advisory only, creation proceeds; check the listed IDs before minting a
+twin. `ticket_update.py` applies field updates (status/priority/title/description) BEFORE
+`--note`, so a closure-guard denial leaves the ticket untouched.
 
 **Also create a ticket immediately (without being asked) for:**
 1. Bug discovered mid-task — log it even if it's not the current focus.
@@ -140,6 +206,8 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 
 **Session triggers:**
 - **Start**: run `ticket_list.py --status open`, report count + any critical/high items.
+- When the user asks about tickets without naming a project, ask which project — do not guess.
+- `--all-projects` only on master/develop; with a project active every ticket query scopes to it.
 - **During work**: create tickets as issues surface — do not batch at the end.
 - **End**: summarise tickets created this session by ID and title.
 
@@ -149,21 +217,43 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 
 **Load at session start:**
 ```bash
-python src/utils/agent_skills/memory/memory_read.py --format markdown
+python3 src/utils/agent_skills/memory/memory_read.py --format markdown
 ```
 
 **Write a memory entry:**
 ```bash
-python src/utils/agent_skills/memory/memory_write.py \
+python3 src/utils/agent_skills/memory/memory_write.py \
     --content "..." \
-    --type <fact|preference|event|insight|task|relationship|decision|note> \
+    --type <fact|preference|event|insight|task|relationship|decision> \
     --importance <1-10>
 ```
+(`--type note` is accepted but is daily-log-only — never persisted to memory.db.)
+
+Entries are auto-scoped to the active project; a cross-project or framework fact written on a
+project branch must pass `--scope global`, or sessions on master/develop never recall it
+(SIMP-D2-037).
+
+**Supersede, retire, restore (SIMP-D2-093/103):** `--supersedes <ID>` replaces an earlier entry
+and closes it in the same transaction (`is_active = 0`, `superseded_by` link; same scope or
+widening to global only); `simplex memory retire <ID> --reason "..."` closes an entry that
+stopped being true; `simplex memory restore <ID> --reason "..."` reverses either. Nothing is
+deleted — `memory_read.py --id <ID>` shows the chain. `--authored <DATE>` dates a fact by when
+it was decided. **Near-duplicate guard (SIMP-D2-094):** a plain write whose content is ≥ 0.85
+covered by an existing visible entry is refused and the message names the exits
+(`--supersedes <ID>`, `--supersedes <ID> --scope global`, `--allow-duplicate`); 0.6–0.85 warns.
+**Weekly retire sweep (SIMP-D2-102):** `memory_sweep.py` queues retire candidates from
+deterministic rules; the session renders them as the MANDATORY proposal table (CLAUDE.md /
+AGENTS.md Memory Protocol) and only `--approve` retires.
 
 **Search memory:**
 ```bash
-python src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
 ```
+
+> Claude Code additionally recalls memory automatically: the `memory/memory_recall.py`
+> `UserPromptSubmit` hook (SIMP-D2-072) injects up to two matching entries per prompt with a
+> `[memory-recall: #id]` marker. Agents without hooks must search explicitly.
 
 When a project is active, `memory_write.py` auto-appends a `project:<name>` tag to the
 database row (not the daily log). The `protocol_gate.py` UserPromptSubmit hook uses these
@@ -182,17 +272,18 @@ about another project no longer suppresses the active project's cadence.
 
 **Commands:**
 ```bash
-python src/utils/agent_skills/git_commit.py status   # see what's changed
-python src/utils/agent_skills/git_commit.py diff     # review before committing
-python src/utils/agent_skills/git_commit.py commit -m "message"
-python src/utils/agent_skills/git_commit.py commit -m "message" --paths path/to/file.py
+python3 src/utils/agent_skills/git_commit.py status   # see what's changed
+python3 src/utils/agent_skills/git_commit.py diff     # review before committing
+python3 src/utils/agent_skills/git_commit.py commit -m "message"
+python3 src/utils/agent_skills/git_commit.py commit -m "message" --paths path/to/file.py
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, runs pytest first (--skip-tests to skip)
 ```
 
-By default `commit` stages all framework source directories and root config files.
+By default `commit` stages all framework source directories and root config files (`testing/` only on develop).
 Use `--paths` to stage specific files only.
 
 **Commit automatically after:**
-- Running `init.py` for the first time → use `git_commit.py init`
+- Running `init.py` for the first time in a non-git folder → use `git_commit.py init` (a clone needs no init commit)
 - Writing or updating any source file
 - Modifying documentation, config, or instruction files at the project root
 
@@ -208,16 +299,19 @@ Append this block after **every** response that makes changes:
 
 ```
 ---
-**Git:** committed `<message>` / no commit — <reason>
+**Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
+**Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory / updated ticket db / no db write — <reason>
+**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items, anything actionable — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
 ```
 
 Valid "no commit" reasons: read-only task, no source changes, benchmark run.
 Valid "no ticket" reasons: pure conversation, already tracked, trivial one-liner.
-Valid "no db write" reasons: read-only task, pure conversation.
+Valid "no db write" reasons: read-only task, pure conversation. A turn that contained a user
+decision, correction, or preference, or a new/changed system, MUST cite the memory id written.
 `Commands` is always included and never omitted — it serves as a persistent cheatsheet for input prefix shortcuts.
 
 ---
@@ -226,33 +320,37 @@ Valid "no db write" reasons: read-only task, pure conversation.
 
 ## 4b. Subconscious — Context-Triggered Reasoning Philosophy
 
-A library of reasoning-craft "pieces" is injected into context automatically when the
-user's prompt matches — philosophy costs context only when relevant.
+A small library of reasoning-craft "pieces" is injected when the user's prompt signals a
+**moment** keywords can recognise — today only review requests ("can you review", "audit",
+"sanity check"), which fire `risk-triage` and `attack-your-conclusion`. Corrections and bug
+reports are always-on rules (4.0) instead (SIMP-D2-130).
 
-- **Library:** this repo's own `subconscious/` directory — committed, canonical,
-  no configuration needed. Works across all projects and machines out of the box.
-- **Engine:** a `UserPromptSubmit` hook runs `src/utils/agent_skills/subconscious/subconscious_recall.py`,
-  which matches the prompt against `database/memory/subconscious_index.json`
-  (keywords primary, embedding-cosine >= 0.70 as rescue), injects at most 2 pieces,
-  each at most once per session, and always fails open.
-- **Piece format:** frontmatter (`name`, `summary`, `keywords`, `source`) + prose body.
-- **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults (works
-  out of the box); personal phrasing lives in the local, gitignored overlay
-  `database/memory/subconscious_keywords.json` (`{"<piece-name>": ["phrase", ...]}`),
-  merged at index build; tune via the miner. Never commit personal phrasing.
-- **Rebuild after editing pieces or the keyword overlay:** `python3 src/utils/agent_skills/subconscious/subconscious_index.py`
+- **Library:** top-level `subconscious/*.md` — committed, canonical. Retired pieces live in
+  `subconscious/archive/` and are never indexed.
+- **Engine:** a `UserPromptSubmit` hook runs `src/utils/agent_skills/subconscious/subconscious_recall.py`
+  (Claude Code only): keyword-only, whole-word matching, at most 2 pieces, each re-armed after
+  30 eligible prompts (SIMP-D2-074), skips task notifications (SIMP-D2-020), always fails open.
+- **Piece format:** frontmatter (`name`, `summary`, `moment`, `keywords`, `source`) + prose body.
+- **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults; personal
+  tuning lives in the gitignored overlay `database/memory/subconscious_keywords.json`
+  (`{"<piece-name>": ["phrase", "-suppressed default"]}`), merged at index build. Never commit
+  personal phrasing.
+- **Rebuild after editing pieces or the overlay:** `python3 src/utils/agent_skills/subconscious/subconscious_index.py`
 
-**Growth loop:** when a session produces a durable reasoning lesson — a failure worth
-preventing or an approach worth repeating — write it as a new piece in the library
-and re-run the indexer. The library is meant to accumulate.
+**Miss audit (weekly, SIMP-D2-130):** `subconscious_audit.py` (`simplex subconscious audit`)
+labels the user's new real prompts with a headless `claude -p` call (correction / bug_report /
+review_request / none), caches each label, scores the live triggers per moment and queues
+add/remove trigger proposals. The Sunday 04:00 scheduled run is capped at 5 model calls — the
+one bounded exception to never-unattended spend. When the digest shows `PENDING SUBCONSCIOUS
+CANDIDATES`, run `simplex subconscious audit --review --json`, render the MANDATORY proposal
+table (CLAUDE.md / AGENTS.md Memory Protocol, TRIGGER PROPOSAL variant) and resolve with `--approve`/`--reject <id|all>`; never approve
+on your own. `--report` shows recall/precision and example misses. When the digest shows
+`SUBCONSCIOUS REVIEW DUE`, show the user `--report`, record their keep-or-retire decision, then
+`--review-done`.
 
-Periodically run `src/utils/agent_skills/subconscious/subconscious_mine.py` against conversation history to
-surface new trigger phrasings and candidate groups from real usage.
-
-**Autotune (weekly cron):** `src/utils/agent_skills/subconscious/subconscious_autotune.py` mines and queues gated
-keyword candidates — nothing is applied without user approval. When the session digest shows
-`PENDING KEYWORD CANDIDATES`, run `--review` and propose them to the user, then resolve with
-`--approve`/`--reject piece:"phrase"`.
+**Growth loop:** a durable reasoning lesson becomes a new piece only if its moment is
+keyword-recognisable (the audit's labels show whether it is); otherwise it belongs in the
+always-on rules. `subconscious_mine.py` remains a manual research tool.
 
 ## 5. Input Prefixes
 
@@ -274,11 +372,13 @@ When a prefix is present: ticket is created at the start, prefix stripped before
 
 ## 6. Schema Reference
 
-**Ticket fields:** `id` (`PREFIX-<MACHINE>-NNN`), `ticket_type` (CLI flag: `--type`), `status`, `priority`, `title`, `description`, `project`, `how_discovered`, `notes`, `created_at`, `updated_at`, `resolved_at`
+**Ticket fields:** `id` (`PREFIX-<MACHINE>-NNN`), `ticket_type` (CLI flag: `--type`), `status`, `priority`, `title`, `description`, `project`, `how_discovered`, `notes`, `origin` (set-only; required for bugs), `split_from`, `user_facing` (set-only), `checklist`, `created_at`, `updated_at`, `resolved_at`
 
 **Ticket types:** `bug` · `feature` · `task` · `improvement` · `documentation`
 
-**Ticket statuses:** `open` · `in_progress` · `blocked` · `done` · `wont_fix`
+**Ticket statuses:** `open` · `in_progress` · `blocked` · `pending_user_verification` (non-terminal — awaiting the user's confirmation or checklist marks) · `done` · `wont_fix`
+
+**Ticket origins:** `user_report` · `agent_found` · `checklist_review` · `automated`
 
 **Ticket priorities:** `low` · `medium` · `high` · `critical`
 
@@ -292,13 +392,17 @@ When a prefix is present: ticket is created at the start, prefix stripped before
 
 Conversation transcripts are ingested automatically from Claude Code JSONL files via two
 mechanisms: a Stop hook in `.claude/settings.json` (runs after every Claude Code response,
-~0 lag) and an optional cron job every 5 minutes (safety net for crashes or non-Claude agents).
+~0 lag) and an optional cron job every 5 minutes (safety net for crashes or missed hooks).
+The scheduled job ingests Claude Code transcripts only (`~/.claude/projects/*/`); sessions run
+in other agents are not captured, so decisions made there must go to memory.db/tickets explicitly.
 
 **Search past conversations:**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action search --query "..."
+    --action search --query "..."            # add --kind tool_use to find commands/paths, --kind tool_result for outputs
 ```
+Tool calls and results are stored as compact rows (SIMP-D2-073), so "what command ran" and
+"what did it return" are answerable from history, not only what was said.
 
 **List recent sessions:**
 ```bash
@@ -306,11 +410,21 @@ python3 src/utils/agent_skills/conversation/conversation_read.py \
     --action list-sessions --limit 10
 ```
 
-**View full transcript:**
+**Read a session without reading all of it (SIMP-D2-043):**
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py \
-    --action get-session --session-id <UUID>
+    --action get-session --session-id <UUID>                    # header + keywords + summary + outline of user prompts
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --query "..."      # only the windows around matching messages (--context N)
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action get-session --session-id <UUID> --around <uuid-prefix>   # one window; --full prints everything (head+tail truncated)
+python3 src/utils/agent_skills/conversation/conversation_read.py \
+    --action list-sessions --query "campfire smoke"             # sessions ranked by stored keywords
 ```
+The prose summary at the top of a session appears once it has been distilled (`memory/distiller.py`,
+manual `simplex distill`: summary + memory candidates queued for the user's approval — never run it
+unattended, it spends tokens). Sessions ingested before migration 4 get their header/keywords via
+`conversation_ingest.py --rebuild-headers` once per machine.
 
 **Manual ingest (if cron is not set up):**
 ```bash
@@ -334,15 +448,21 @@ python3 src/utils/agent_skills/conversation/conversation_purge.py \
 
 ### 4.6 Session Digest
 
-Run at the start of every session for focused context (< 200 lines):
+Run at the start of every session for focused context (< 200 lines; the ref-file section is appended after the cap):
 
 ```bash
 python3 src/utils/agent_skills/memory/session_digest.py
 ```
 
-Outputs: open ticket count + critical/high items, recent decisions, active systems summary,
-last 5 git commits. Broken subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` —
-never as a healthy-looking zero. The digest also self-heals onboarding state: it prints
+Outputs: open ticket count (the uncapped total — SIMP-D2-058) + critical/high items, in-progress
+and AWAITING YOUR CONFIRMATION lists (capped at 50 rows; a longer queue ends with
+`…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), the 5 newest decisions from the last 14 days (up to 800
+chars each — SIMP-D2-071; dated by `authored_at`), active systems summary, last 5 git commits,
+the `Pending checklists:` line, and — when non-empty — the distiller queue (`## Memory
+Candidates`), the subconscious audit (`PENDING SUBCONSCIOUS CANDIDATES`, `SUBCONSCIOUS REVIEW DUE`, run failure) and the retire sweep
+(`## Memory Sweep`: last run, `PENDING RETIRE CANDIDATES: N`, cron failure). On a project
+branch the project's ref file is injected verbatim under a `[ref-file: …]` marker. Broken
+subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` — never as a healthy-looking zero. The digest also self-heals onboarding state: it prints
 `CONFIG LOST: …` (config.json missing but databases exist → run `init.py --mark-onboarded`)
 or `ONBOARDING INCOMPLETE: …` (fresh clone → follow SETUP.md) under `## Environment`.
 
@@ -392,12 +512,15 @@ python3 src/utils/agent_skills/doctor.py --status   # compact status page, alway
 python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 ```
 
-Thirteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
-onboarding classification, projects.yaml validity, every ticket DB, memory.db,
-conversation DB + FTS, subconscious index freshness, autotune state, venv deps vs pins,
-hook registration, hook events (degraded-outcome scan of hooks.db), db integrity
-(FK + integrity_check over all local DBs incl. hooks.db), git identity,
-branch→project mapping. `classify_onboarding()` (the
+Sixteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
+onboarding classification, projects.yaml validity (incl. each project's ref file existing),
+every ticket DB, closure-guard schema (v3: origin + user_facing/checklist), memory.db,
+conversation DB + FTS, subconscious index freshness, subconscious audit state, memory sweep state
+(the weekly retire proposal, SIMP-D2-102), venv deps vs pins, hook
+registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard,
+evidence-capture, verify-gate), hook events (degraded-outcome scan of hooks.db), db integrity
+(FK + integrity_check over all local DBs incl. hooks.db), git identity, branch→project
+mapping, and master free of the develop-only `testing/` tree. `classify_onboarding()` (the
 fresh-clone vs lost-config distinction from §3) is exported for reuse — session_digest.py
 imports it. Run doctor after any pull that changes brain state, and whenever a digest
 line or a `[protocol-gate degraded: …]` marker tells you to.

@@ -20,7 +20,7 @@ Output:
 import argparse
 import sys
 
-from ticket_db import create_ticket, VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS
+from ticket_db import create_ticket, find_similar_tickets, VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS
 try:
     from .._common import cli_finish
 except ImportError:
@@ -34,8 +34,10 @@ def main():
     parser.add_argument('--title', required=True, help='Short summary')
     parser.add_argument('--description', default='', help='Full description')
     parser.add_argument('--project', default=None,
-                        help='Project name (metadata field). Defaults to the '
-                             'routed project (target/active), or "global" on the brain DB.')
+                        help='Project name (metadata field only — it does NOT choose the '
+                             'database; --target does). Defaults to the routed project '
+                             '(target/active); on the brain DB the stored value is "global", '
+                             'which is memory-scope wording, not a ticket target.')
     parser.add_argument('--priority', default='medium', choices=VALID_PRIORITIES,
                         help='Priority level')
     parser.add_argument('--how-discovered', default='manually logged',
@@ -52,6 +54,11 @@ def main():
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'Defaults to active project in projects.yaml.')
+    parser.add_argument('--user-facing', action='store_true', dest='user_facing',
+                        help='The change alters something the user runs, reads or sees '
+                             '(SIMP-D2-080): the ticket then ships with a checkbox checklist '
+                             '(simplex checklist new) and closes only on the user\'s marks. '
+                             'Set-only.')
 
     args = parser.parse_args()
 
@@ -63,6 +70,16 @@ def main():
               "(the ticket cannot be closed without the user's confirmation).")
         sys.exit(1)
 
+    # Duplicate warning (SIMP-D2-071): near-identical titles already in the
+    # routed DB are printed before creation. Warn only, never block — the
+    # agent decides; SIMP-D2-068 was a verbatim duplicate nobody caught.
+    similar = find_similar_tickets(args.title, target=args.target)
+    if similar:
+        print("WARN possible duplicate(s) of this title — creation proceeds, "
+              "consider updating the existing ticket instead:")
+        for s in similar:
+            print(f"  {s['id']}  [{s['status']}]  {s['title']}  (similarity {s['score']:.2f})")
+
     result = create_ticket(
         ticket_type=args.ticket_type,
         title=args.title,
@@ -73,6 +90,7 @@ def main():
         target=args.target,
         origin=args.origin,
         split_from=args.split_from.upper() if args.split_from else None,
+        user_facing=args.user_facing,
     )
 
     cli_finish(result, ok=f"{result.get('id')} created" if result.get('success') else "")

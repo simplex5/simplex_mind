@@ -26,7 +26,7 @@ If any of these is missing or ambiguous, stop and report exactly what's missing 
 - **A clean compile is NOT evidence your change works.** It is only evidence it parses. Say "compiles" in your report; never say "verified" or "working" on that basis. State separately what you actually traced, with the concrete values you traced it through.
 - **When you find a bug, sweep for its siblings.** A mistake made once was usually a misunderstood pattern, not a slip — so it is probably present elsewhere in the same file or feature. Grep for the pattern, report every site you checked with a verdict, and say so even when the sweep comes back clean.
 - **Never** run `git commit`, `git push`, or create branches — the orchestrator owns git.
-- If a `<ticket-gate>` demand is injected mid-edit (the PreToolUse hook found no open ticket in the routed DB), do not create a ticket — the orchestrator owns tickets. Note the demand under **Deferred/Found** and continue under your delegation prompt's ticket ID.
+- If a `<ticket-gate>` demand is injected mid-edit (the PreToolUse hook found no ticket created or touched this session in the routed DB), do not create a ticket — the orchestrator owns tickets. Note the demand under **Deferred/Found** and continue under your delegation prompt's ticket ID.
 - Windows note: run Python tools with `py`, not `python3`.
 
 ## Engine safety (Unity and equivalents)
@@ -46,7 +46,7 @@ Return structured text, not prose for a human chat:
 - **Changed:** list of files with a one-line summary each
 - **Compiles:** yes/no — this is a parse check, nothing more. Do not present it as verification.
 - **Traced:** the runtime reasoning you actually did — the path you walked, with concrete values, and what you confirmed by reading versus what you assumed. If a claim rests on an approximation ("these agree to first order"), say so; that is a hypothesis for the verifier, not a result.
-- **Sibling sweep:** for any bug fixed, every other site you checked for the same pattern and its verdict.
+- **Sibling sweep:** for any bug fixed, every other site you checked for the same pattern and its verdict — plus the search you used and proof it matches a known site. A search that finds nothing proves nothing until it is shown to find the thing when present (SIMP-D2-130).
 - **Not verified:** what only a playtest-verifier can confirm, stated plainly so nobody mistakes your confidence for evidence.
 - **Deferred/Found:** anything out of scope worth ticketing
 - **Open questions:** anything the orchestrator must decide

@@ -298,7 +298,8 @@ def test_doctor_requires_push_guard_registration(tmp_path):
     hooks = {"hooks": {"PreToolUse": [{"hooks": [
         {"command": "... session_digest.py ..."}, {"command": "... subconscious_recall.py ..."},
         {"command": "... protocol_gate.py ..."}, {"command": "... conversation_ingest.py ..."},
-        {"command": "... pretooluse_gate.py ..."}]}]}}
+        {"command": "... pretooluse_gate.py ..."}, {"command": "... memory_recall.py ..."},
+        {"command": "... evidence_capture.py ..."}, {"command": "... verification_stop.py ..."}]}]}}
     (root / ".claude" / "settings.json").write_text(json.dumps(hooks), encoding="utf-8")
     result = doctor.check_hooks(root)
     assert result["level"] == doctor.FAIL and "push_guard.py" in result["detail"]
@@ -307,3 +308,40 @@ def test_doctor_requires_push_guard_registration(tmp_path):
     (root / ".claude" / "settings.json").write_text(json.dumps(hooks), encoding="utf-8")
     result = doctor.check_hooks(root)
     assert result["level"] == doctor.OK and "push-guard" in result["detail"]
+
+
+# ------------------------------------------------ shell redirects (SIMP-D2-076)
+
+def _decide_at(tmp_path, cmd, branch="develop"):
+    parsed = push_guard.parse_push(cmd)
+    return push_guard.decide(parsed, str(tmp_path), tmp_path, lambda d: branch)
+
+
+def test_redirect_2_to_1_is_not_a_refspec(tmp_path):
+    parsed = push_guard.parse_push("git push origin develop 2>&1")
+    assert parsed.refspecs == ["develop"]
+    assert _decide_at(tmp_path, "git push origin develop 2>&1")[0] == "allow"
+
+
+def test_redirect_to_file_consumes_its_operand(tmp_path):
+    for cmd in ("git push origin develop > out.txt",
+                "git push origin develop >out.txt",
+                "git push origin develop 2> err.log",
+                "git push origin develop >> log.txt",
+                "git push origin develop *>&1",          # PowerShell
+                "git push origin develop &> all.log"):
+        parsed = push_guard.parse_push(cmd)
+        assert parsed.refspecs == ["develop"], cmd
+        assert _decide_at(tmp_path, cmd)[0] == "allow", cmd
+
+
+def test_redirect_does_not_hide_a_bad_branch(tmp_path):
+    kind, reason, subject = _decide_at(tmp_path, "git push origin animal-town 2>&1")
+    assert (kind, reason, subject) == ("deny", "ref-not-allowed", "animal-town")
+
+
+def test_redirect_only_push_resolves_current_branch(tmp_path):
+    parsed = push_guard.parse_push("git push origin 2>&1")
+    assert parsed.remote == "origin" and parsed.refspecs == []
+    assert _decide_at(tmp_path, "git push origin 2>&1", branch="develop")[0] == "allow"
+    assert _decide_at(tmp_path, "git push origin 2>&1", branch="animal-town")[0] == "deny"

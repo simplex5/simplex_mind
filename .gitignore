@@ -49,4 +49,11 @@ logs/
 .tmp/
 
 # Note: database/memory/* above already keeps the subconscious index, personal
-# keyword overlay, and autotune state machine-local — never shared.
+# keyword overlay, and miss-audit state machine-local — never shared.
+
+# Hermes CLI-driven simplex_mind variant: separate project scope, never on master/develop
+.hermes/
+
+# Manual-test checklists live in testing/ on develop only (stripped from master by
+# git_commit.py merge-master). Screenshot evidence never leaves the machine.
+testing/**/evidence/

@@ -8,9 +8,15 @@ Unlike memory_read.py which dumps everything, this produces focused output:
 3. Active systems summary — one line per system
 4. In-progress work — tickets with status=in_progress
 5. Recent git — last 5 commits on current branch
+6. Project ref file — the active project's <path>/<ref_file> injected VERBATIM
+   (SIMP-D2-062): the ref-file load was the only session-start step with zero
+   machine enforcement, and a task-shaped first prompt made a session skip it.
+   Appended AFTER the 200-line cap (the animal-town ref alone is 214 lines).
 
 Usage:
-    python src/utils/agent_skills/memory/session_digest.py
+    python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
+    python src/utils/agent_skills/memory/session_digest.py --hook   # SessionStart hook: JSON envelope
+                                                                    # with a visible [ref-file: …] marker
 
 Dependencies:
     - sqlite3 (stdlib)
@@ -21,6 +27,7 @@ Output:
     Markdown digest to stdout (< 200 lines)
 """
 
+import argparse
 import os
 import sys
 import json
@@ -40,16 +47,22 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from _common import REPO_ROOT as PROJECT_ROOT
 MEMORY_DIR = PROJECT_ROOT / "database" / "memory"
+DIGEST_DECISIONS = 5      # newest decisions shown (SIMP-D2-071)
+DECISION_CHARS = 800      # per-decision cap; avg entry is ~800 chars, 150 made the section decorative
 SYSTEMS_FILE = MEMORY_DIR / "systems.md"
+DISTILLER_STATE = MEMORY_DIR / "distiller_state.json"
+SWEEP_STATE = MEMORY_DIR / "memory_sweep_state.json"
 
 # Import memory_db
 try:
-    from .memory_db import list_entries, get_connection
+    from .memory_db import list_entries, get_recent, get_connection
 except ImportError:
     try:
-        from memory_db import list_entries, get_connection
+        from memory_db import list_entries, get_recent, get_connection
     except ImportError:
         def list_entries(**kwargs):
+            return {"success": False, "entries": []}
+        def get_recent(**kwargs):
             return {"success": False, "entries": []}
         def get_connection():
             return None
@@ -103,31 +116,71 @@ def _get_open_tickets() -> Dict[str, Any]:
         high = [t for t in tickets if t.get('priority') == 'high']
 
         return {
-            "count": len(tickets),
+            # 'total' is the uncapped COUNT(*); the row list is capped at the
+            # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
+            "count": result.get('total', len(tickets)),
             "critical": critical,
             "high": high,
             "in_progress": ip_tickets,
             "pending_user": pv_tickets,
+            # uncapped, like 'count': the row list stops at the default limit (SIMP-D2-135)
+            "pending_total": pv_result.get('total', len(pv_tickets)) if pv_result.get('success') else len(pv_tickets),
         }
     except Exception as e:
         log.warning("digest: ticket section unavailable (%s)", e)
         return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
+def _get_checklist_line() -> str:
+    """Pending-checklist staleness for the active project (SIMP-D2-032).
+    '' when no project is active or it has no testing dir; UNAVAILABLE on
+    failure (never a healthy-looking zero — SIMP-D2-022)."""
+    if not _get_active:
+        return ''
+    try:
+        active = _get_active()
+        if not active:  # master/develop: the brain's own testing/ tree (SIMP-D2-080)
+            try:
+                from ..project_resolver import get_project
+            except ImportError:
+                from project_resolver import get_project
+            active = get_project('simplex_mind')
+            if not active:
+                return ''
+        try:
+            from ..checklist_audit import digest_line
+        except ImportError:
+            from checklist_audit import digest_line
+        return digest_line(active)
+    except Exception as e:
+        log.warning("digest: checklist audit unavailable (%s)", e)
+        return f"Pending checklists: UNAVAILABLE — {type(e).__name__}: {e} (checklist_audit.py)"
+
+
+def _decided_at(entry: dict) -> str:
+    """authored_at when present, else created_at (SIMP-D2-093)."""
+    return str(entry.get('authored_at') or entry.get('created_at') or '')
+
+
 def _get_recent_decisions(days: int = 14):
     """Get decision entries from the last N days. Returns (entries, error) —
     an empty list is only trustworthy when error is None (SIMP-D2-022)."""
     try:
-        result = list_entries(entry_type='decision', min_importance=1, limit=20)
+        # Fetch by the date window itself, not the top-20 by importance: with
+        # more than 20 higher-importance decisions on file, a decision made
+        # today at importance 3 was cut before the window was applied
+        # (SIMP-D2-097, round 07 C3). get_recent filters and orders by
+        # COALESCE(authored_at, created_at) — when it was decided, not filed
+        # (SIMP-D2-093).
+        result = get_recent(hours=days * 24, entry_type='decision')
         if not result.get('success'):
             return [], result.get('error', 'memory query failed')
 
-        # created_at is UTC 'YYYY-MM-DD HH:MM:SS' (CURRENT_TIMESTAMP) — match it
+        # Defence in depth on the window and order (also keeps stubbed data honest).
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
-        return [
-            e for e in result.get('entries', [])
-            if e.get('created_at', '') >= cutoff
-        ], None
+        recent = [e for e in result.get('entries', []) if _decided_at(e) >= cutoff]
+        recent.sort(key=_decided_at, reverse=True)
+        return recent[:DIGEST_DECISIONS], None
     except Exception as e:
         log.warning("digest: recent-decisions section unavailable (%s)", e)
         return [], f"{type(e).__name__}: {e}"
@@ -204,27 +257,76 @@ def _get_current_branch() -> str:
 
 
 def _get_subconscious_status() -> List[str]:
-    """Autotune state summary + index staleness. Empty list = section omitted.
-    The staleness check runs even when no autotune state file exists yet."""
+    """Weekly miss-audit summary (SIMP-D2-130) + index staleness. Empty list =
+    section omitted. The staleness check runs even when no audit state exists."""
     lines = []
-    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_autotune_state.json'
+    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_audit_state.json'
     try:
         if state_path.exists():
             state = json.loads(state_path.read_text(encoding='utf-8'))
             err = state.get('last_run_error')
             if err:
-                lines.append(f"AUTOTUNE CRON FAILED [{str(err.get('at', ''))[:10]}]: "
-                             f"{err.get('error', 'unknown')} — check logs/subconscious_autotune.log")
+                lines.append(f"SUBCONSCIOUS AUDIT FAILED [{str(err.get('at', ''))[:10]}]: "
+                             f"{err.get('error', 'unknown')} — check logs/subconscious_audit.log")
             if state.get('last_run'):
-                lines.append(f"Autotune last run: {state['last_run'][:10]} — "
+                lines.append(f"Subconscious audit last run: {state['last_run'][:10]} — "
                              f"{state.get('last_run_summary', '')}")
             pending = state.get('pending', [])
             if pending:
-                lines.append(f"PENDING KEYWORD CANDIDATES: {len(pending)} — propose them to the "
-                             f"user (subconscious_autotune.py --review, then --approve/--reject)")
+                lines.append(f"PENDING SUBCONSCIOUS CANDIDATES: {len(pending)} — render the proposal "
+                             f"table for the user (simplex subconscious audit --review --json, then "
+                             f"--approve/--reject <id|all>)")
+            due = state.get('review_due')
+            if due and due <= datetime.now().date().isoformat():
+                lines.append(f"SUBCONSCIOUS REVIEW DUE (since {due}): keep or retire the subconscious — "
+                             f"show the user 'simplex subconscious audit --report', record the decision, "
+                             f"then --review-done")
     except Exception as e:
-        log.warning("digest: autotune state unreadable (%s)", e)
+        log.warning("digest: subconscious audit state unreadable (%s)", e)
     lines.extend(_check_subconscious_index_staleness())
+    return lines
+
+
+def _get_distiller_status() -> List[str]:
+    """Pending distiller candidates (SIMP-D2-046) — only when there is
+    something to review; a missing state file means the distiller never ran."""
+    try:
+        if not DISTILLER_STATE.exists():
+            return []
+        pending = json.loads(DISTILLER_STATE.read_text(encoding='utf-8')).get('pending', [])
+        if pending:
+            return [f"PENDING MEMORY CANDIDATES: {len(pending)} — review with 'simplex distill --review', "
+                    f"then --approve/--reject <id> (distiller.py)"]
+    except Exception as e:
+        log.warning("digest: distiller state unreadable (%s)", e)
+        return [f"PENDING MEMORY CANDIDATES: UNAVAILABLE — {type(e).__name__}: {e} (distiller_state.json)"]
+    return []
+
+
+def _get_sweep_status() -> List[str]:
+    """Weekly retire sweep (SIMP-D2-102): last-run line, a failed-cron line,
+    and the PENDING RETIRE CANDIDATES line when the queue is non-empty.
+    A missing state file means the sweep never ran — section omitted."""
+    try:
+        if not SWEEP_STATE.exists():
+            return []
+        state = json.loads(SWEEP_STATE.read_text(encoding='utf-8'))
+    except Exception as e:
+        log.warning("digest: sweep state unreadable (%s)", e)
+        return [f"PENDING RETIRE CANDIDATES: UNAVAILABLE — {type(e).__name__}: {e} (memory_sweep_state.json)"]
+    lines = []
+    err = state.get('last_run_error')
+    if err:
+        lines.append(f"MEMORY SWEEP CRON FAILED [{str(err.get('at', ''))[:10]}]: "
+                     f"{err.get('error', 'unknown')} — check logs/memory_sweep.log")
+    if state.get('last_run'):
+        lines.append(f"Memory sweep last run: {state['last_run'][:10]} — {state.get('last_run_summary', '')}")
+    pending = state.get('pending', [])
+    if pending:
+        lines.append(f"PENDING RETIRE CANDIDATES: {len(pending)} — render the MANDATORY proposal "
+                     f"table for the user (simplex memory sweep --review --json, then "
+                     f"--approve/--reject <id|all>); "
+                     f"nothing is retired until approved, simplex memory restore reverses it")
     return lines
 
 
@@ -241,7 +343,10 @@ def _check_subconscious_index_staleness() -> List[str]:
             return []
         built_at = json.loads(index_path.read_text(encoding='utf-8')).get('built_at', '')
         built = datetime.fromisoformat(built_at).timestamp()
-        sources = list(pieces_dir.glob('*.md')) if pieces_dir.exists() else []
+        # README.md is the library's docs, not a piece — the indexer skips it,
+        # so editing it must not flag the index stale (SIMP-D2-130).
+        sources = ([p for p in pieces_dir.glob('*.md') if p.name != 'README.md']
+                   if pieces_dir.exists() else [])
         if overlay.exists():
             sources.append(overlay)
         newest = max((f.stat().st_mtime for f in sources), default=0)
@@ -264,11 +369,13 @@ def _check_onboarding_state() -> List[str]:
             from doctor import classify_onboarding
         state = classify_onboarding(PROJECT_ROOT)
         if state == "lost_config":
-            return ["CONFIG LOST: database/config.json is missing but databases exist — the config "
-                    "untracking migration removed it. Run 'python3 src/utils/agent_skills/init.py "
-                    "--mark-onboarded' (do NOT re-run onboarding)."]
+            return ["CONFIG LOST: database/config.json is missing but projects.yaml or recorded "
+                    "tickets/memory exist — the config untracking migration removed it. Run "
+                    "'python3 src/utils/agent_skills/init.py --mark-onboarded' (do NOT re-run onboarding)."]
         if state == "fresh_clone":
-            return ["ONBOARDING INCOMPLETE: fresh clone detected — follow the onboarding flow in SETUP.md."]
+            return ["ONBOARDING INCOMPLETE: fresh clone, not initialized. Tell the user, and when they "
+                    "say 'initialize' run the Initialize procedure in SETUP.md (macOS/Linux: "
+                    "scripts/bootstrap.sh). Do not create tickets or memory before it finishes."]
     except Exception as e:
         log.warning("digest: onboarding check failed (%s)", e)
     return []
@@ -316,6 +423,55 @@ def _check_venv_drift() -> List[str]:
     return issues
 
 
+def _get_ref_file():
+    """(path, content, error) for the active project's ref file, or None when
+    no project is active. Errors are strings — the section must say MISSING
+    loudly, never render as a quietly absent project (SIMP-D2-022)."""
+    if not _get_active:
+        return None
+    try:
+        active = _get_active()
+    except Exception as e:
+        return (None, None, f"project resolution failed: {type(e).__name__}: {e}")
+    if not active:
+        return None
+    ref = active.get('ref_file')
+    if not ref:
+        return (None, None, f"project '{active.get('name')}' has no ref_file: in projects.yaml")
+    path = Path(active['path']) / ref
+    try:
+        return (path, path.read_text(encoding='utf-8'), None)
+    except OSError as e:
+        return (path, None, f"{type(e).__name__}: {e}")
+
+
+def ref_section():
+    """Render the project ref-file section. Returns (section_text, marker):
+    the marker is the one-line terminal notice (systemMessage) so the user can
+    see the injection happen (visible-markers rule, memory #78)."""
+    info = _get_ref_file()
+    branch = _get_current_branch()
+    if info is None:
+        return (f"## Project Ref File\nNo active project on branch `{branch}` — brain tools only "
+                f"(SIMP tickets).\n",
+                f"[ref-file: none — branch {branch}, no active project]")
+    path, content, error = info
+    if error:
+        shown = path.as_posix() if path else '?'
+        return (f"## Project Ref File\nREF FILE MISSING: {shown} — {error} "
+                f"(projects.yaml ref_file; run doctor.py). Session Start Protocol step 2 "
+                f"cannot complete until this is fixed.\n",
+                f"[ref-file MISSING: {shown} — run doctor.py]")
+    n = len(content.splitlines())
+    shown = path.as_posix()
+    return (f"## Project Ref File\n[ref-file: {shown} injected — {n} lines] These are the "
+            f"active project's standing instructions; follow them for the rest of the session. "
+            f"This is a session-start snapshot — the protocol gate demands a re-read if the "
+            f"file changes mid-session.\n"
+            f'<project-ref-file path="{shown}">\n{content.rstrip()}\n</project-ref-file>\n',
+            f"[ref-file: {shown} injected — {n} lines]")
+
+
 def generate_digest() -> str:
     """Generate the session digest."""
     parts = []
@@ -342,7 +498,17 @@ def generate_digest() -> str:
     if tickets.get('pending_user'):
         parts.append("AWAITING YOUR CONFIRMATION (user-reported fixes — please test):")
         for t in tickets['pending_user']:
-            parts.append(f"  {t.get('id')} — {t.get('title')}")
+            line = f"  {t.get('id')} — {t.get('title')}"
+            if t.get('checklist'):  # the file to run (SIMP-D2-080)
+                line += f" — checklist: {t['checklist']}"
+            parts.append(line)
+        hidden = tickets.get('pending_total', 0) - len(tickets['pending_user'])
+        if hidden > 0:  # a cut list must say so (SIMP-D2-135: 116 awaiting rendered as 50)
+            parts.append(f"  …and {hidden} more — run "
+                         f"`simplex ticket list --status pending_user_verification --limit 0`")
+    checklist_line = _get_checklist_line()
+    if checklist_line:
+        parts.append(checklist_line)
     parts.append("")
 
     # 2. Recent decisions
@@ -354,11 +520,10 @@ def generate_digest() -> str:
     elif decisions:
         parts.append("## Recent Decisions (14d)")
         for d in decisions:
-            created = d.get('created_at', '')[:10]
+            created = _decided_at(d)[:10]
             content = d.get('content', '')
-            # Truncate long entries
-            if len(content) > 150:
-                content = content[:147] + '...'
+            if len(content) > DECISION_CHARS:
+                content = content[:DECISION_CHARS - 3] + '...'
             parts.append(f"- [{created}] {content}")
         parts.append("")
 
@@ -382,12 +547,26 @@ def generate_digest() -> str:
             parts.append(f"- {c}")
         parts.append("")
 
-    # 5. Subconscious autotune — only when there is something to act on
+    # 5. Subconscious miss audit — only when there is something to act on
     sub = _get_subconscious_status()
     if sub:
         parts.append("## Subconscious")
         for line in sub:
             parts.append(line)
+        parts.append("")
+
+    # 6. Distiller queue — only when candidates await review
+    pending_mem = _get_distiller_status()
+    if pending_mem:
+        parts.append("## Memory Candidates")
+        parts.extend(pending_mem)
+        parts.append("")
+
+    # 7. Retire sweep — only once the weekly job has run (SIMP-D2-102)
+    sweep = _get_sweep_status()
+    if sweep:
+        parts.append("## Memory Sweep")
+        parts.extend(sweep)
         parts.append("")
 
     env_issues = _check_onboarding_state() + _check_venv_drift()
@@ -400,17 +579,71 @@ def generate_digest() -> str:
     return '\n'.join(parts)
 
 
-def main():
+def render(include_ref: bool = True):
+    """Digest body (capped at 200 lines) + the ref-file section appended
+    AFTER the cap. Returns (text, marker)."""
     digest = generate_digest()
     line_count = len(digest.split('\n'))
 
     if line_count > 200:
-        # Trim to keep under 200 lines
+        # Trim to keep under 200 lines — the ref section below is exempt
         lines = digest.split('\n')[:200]
         lines.append("\n*[truncated — digest exceeded 200 lines]*")
         digest = '\n'.join(lines)
 
-    print(digest)
+    if not include_ref:
+        return digest, ""
+    section, marker = ref_section()
+    return digest.rstrip('\n') + '\n\n' + section, marker
+
+
+def _stamp_session_start_from_stdin() -> str:
+    """SIMP-D2-108: the SessionStart hook is the only event guaranteed to run
+    before any work, so it writes the session's authoritative session_start
+    (hook_state.stamp_session_start). Both gates prefer this stamp; their own
+    lazy stamps stay as fallbacks. Background: a prompt that starts with '!'
+    never fires UserPromptSubmit, so protocol_gate's first-prompt stamp can
+    land AFTER a ticket touched via '! simplex ticket update', and the ticket
+    gate's first-call-minus-120 s fallback missed a touch 135 s earlier
+    (round 16, 2026-09-07). Reads the harness payload from stdin; a tty,
+    empty, or malformed stdin stamps nothing and never blocks. Output is
+    untouched (the digest stays byte-stable, SIMP-D2-036)."""
+    try:
+        try:
+            from . import hook_state
+        except ImportError:
+            import hook_state
+        stdin = sys.stdin
+        if stdin is None or stdin.isatty():
+            return ""
+        raw = stdin.buffer.read().decode("utf-8-sig")
+        data = json.loads(raw) if raw.strip() else {}
+        import re
+        sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id") or ""))[:64]
+        if not sid:
+            return ""
+        return hook_state.stamp_session_start(sid) or ""
+    except Exception:
+        return ""
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Session-start digest")
+    ap.add_argument('--hook', action='store_true',
+                    help='SessionStart hook mode: JSON envelope with additionalContext + a '
+                         'visible systemMessage marker (plain text otherwise)')
+    args = ap.parse_args(argv)
+    if args.hook:
+        _stamp_session_start_from_stdin()
+    text, marker = render()
+    if args.hook:
+        print(json.dumps({
+            "systemMessage": marker,
+            "hookSpecificOutput": {"hookEventName": "SessionStart",
+                                   "additionalContext": text},
+        }))
+    else:
+        print(text)
 
 
 if __name__ == "__main__":

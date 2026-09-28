@@ -3,12 +3,19 @@
 Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
 `hooks.db` (§4 — hook-layer session state + event log).
-Non-DB state also lives under `database/`: `config.json` (§7, local onboarding state),
-the subconscious index + autotune state (§5), and `backups/` snapshots (§6) — all local,
-none committed.
+Non-DB state also lives under `database/`: the subconscious index + miss-audit state (§5),
+`backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
+onboarding state) and the memory retire-sweep queue (§9) — all local, none committed.
+Also local and uncommitted: daily logs `database/memory/logs/YYYY-MM-DD.md` (memory_write), the
+personal keyword overlay `database/memory/subconscious_keywords.json` (§5), and journals under
+`logs/` (`conversation_ingest.log` via `--log`, `distiller.log`, `subconscious_audit.log`,
+`memory_sweep.log`). `subconscious_autotune_state.json` and `logs/subconscious_autotune.log`
+are leftovers of the retired autotune (SIMP-D2-130); nothing reads them and they can be
+deleted. `simplex bench` writes nothing under `database/`: its sandboxes and report live in
+`<system temp>/simplex-bench/`.
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–3), `ticket_db.py` (1–2), `conversation_db.py` (1–2) — declare an ordered
+(migrations 1–4), `ticket_db.py` (1–3), `conversation_db.py` (1–4) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -28,7 +35,9 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 |-------|---------|
 | `memory_entries` | Long-term facts, insights, preferences, events, tasks, relationships |
 | `daily_logs` | Per-day summaries and raw logs (date-keyed) |
-| `memory_access_log` | Analytics trail — which entries were read/searched/updated |
+| `memory_access_log` | Analytics trail — which entries were read/searched/updated, or injected by the memory-recall hook (`access_type = 'reference'`, SIMP-D2-072) |
+
+`memory_access_log` columns: `id`, `memory_id` (FK), `access_type` (`read`/`search`/`update`/`reference`), `query`, `accessed_at`, `session_id`.
 
 ### `memory_entries` columns
 
@@ -43,8 +52,8 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `importance` | INTEGER | 1–10 (default 5) |
 | `created_at` | DATETIME | Auto-set |
 | `updated_at` | DATETIME | Auto-set |
-| `last_accessed` | DATETIME | Updated on read |
-| `access_count` | INTEGER | Incremented on read |
+| `last_accessed` | DATETIME | Updated on read and on memory-recall injection |
+| `access_count` | INTEGER | Incremented on read and on memory-recall injection |
 | `embedding` | BLOB | Optional vector (for semantic search) |
 | `embedding_model` | TEXT | Model used for embedding |
 | `tags` | TEXT | JSON array of string tags. Reserved convention: `project:<name>` is auto-appended by `memory_write.py` when a project is active and queried by `protocol_gate.py` to scope the memory cadence per project |
@@ -53,18 +62,33 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `is_active` | INTEGER | Soft-delete flag |
 | `scope` | TEXT | `'global'` or a project name (migration v3, backfilled from `project:<name>` tags). Every read path defaults to active project + global; `--all-projects` widens (SIMP-D2-037) |
 | `provenance` | TEXT | Who wrote the entry: `'agent'` (default), `'user'`, `'distiller'`, … (SIMP-D2-037/046) |
+| `superseded_by` | INTEGER | Id of the entry that replaced this one (migration v4, SIMP-D2-093 — MemPalace KG `supersede()` adopted). Set by `supersede_entry()` in the same transaction that closes this row (`is_active = 0`, `expires_at = now` as its validity end), so every reader's `scope_predicate()` hides it while `entry_chain()` can still walk the lineage. Nullable; indexed |
+| `authored_at` | DATETIME | When the fact was decided, as opposed to `created_at` (when it was filed); backfilled from `created_at` (v4). Set by `memory_write --authored`, and by the distiller to the session's `first_message_at`. Recency in the digest, `get_recent` and the recall tie-break reads `COALESCE(authored_at, created_at)`; protocol_gate's cadence deliberately keeps `created_at` (last *write*) |
+
+Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way without a successor and carry `retired <date>: <reason>` in `context`. Nothing is deleted; `memory_read --id` shows the chain.
 
 ### Writers
 
-- `memory_write.py` — manual writes via CLI
+- `memory_write.py` — manual writes via CLI (`--supersedes`, `--authored` — SIMP-D2-093); near-duplicate guard before every plain write (SIMP-D2-094: coverage ≥ 0.85 on a visible entry refuses and names `--supersedes`/`--allow-duplicate`, ≥ 0.6 warns; outcomes in hooks.db `memory_write`/`dup`)
+- `memory_retire.py` — `simplex memory retire <ID> --reason` closes an entry without a successor (SIMP-D2-093)
+- `memory_restore.py` — `simplex memory restore <ID> --reason` reverses a retirement (`is_active = 1`, `expires_at` cleared; refused on active or superseded rows — SIMP-D2-103)
+- `memory_sweep.py` — weekly cron; `--approve` calls `retire_entry()` for user-approved candidates (SIMP-D2-102), otherwise read-only
+- `memory_recall.py` (hook) — the only hook write: bumps `last_accessed`/`access_count` and appends `memory_access_log`
+- `distiller.py` — `--approve` inserts candidates with `provenance='distiller'` and `authored_at` = the session's first message
 - `memory_post_run.py` — auto-called by orchestrator after each run:
   1. Writes an `insight` entry summarising the run
   2. Upserts a rolling-average `fact` entry for model performance
+- `embed_memory.py` — `store_embedding()` fills `embedding`/`embedding_model` (local fastembed `BAAI/bge-small-en-v1.5`, 384-dim; OpenAI fallback); `memory_write.py` auto-embeds each new entry
+- `memory_write.py --sync <date>` — `sync_log_to_db()` upserts `daily_logs`
+- `tickets/ticket_renumber.py` — rewrites legacy ticket ids in tags/content
 
 ### Readers
 
-- `memory_read.py` — session-start loader (MEMORY.md + daily logs + optional DB entries)
+- `memory_read.py` — session-start loader (MEMORY.md + daily logs + optional DB entries); `--id` prints one entry with its supersede chain
 - `hybrid_search.py` — semantic + keyword search across entries
+- `semantic_search.py`
+- `memory_recall.py` (hook), `session_digest.py` (Recent Decisions by `authored_at`), `protocol_gate.py` (cadence via `MAX(created_at)`), `memory_sweep.py` (candidate scan), `memory_sync.py` (AUTO-SYNC block)
+- `agent_bench.py` (leak-guard fingerprint)
 
 ---
 
@@ -74,7 +98,8 @@ Managed by `src/utils/agent_skills/tickets/ticket_db.py`, routed via `project_re
 Migration 2 (SIMP-D2-063) rebuilds the table to add `origin`/`split_from` and the
 `pending_user_verification` status; the rebuild runs inside one `BEGIN IMMEDIATE`
 transaction with a row-presence assertion (SIMP-D2-070), so an interrupted copy rolls back
-to the intact v1 table instead of stranding rows in `tickets_old`.
+to the intact v1 table instead of stranding rows in `tickets_old`. Migration 3 (SIMP-D2-080)
+adds `user_facing` and `checklist` (plain `ALTER TABLE ... ADD COLUMN`).
 
 **One database per project:** each project registered in `projects.yaml` has its own DB at
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
@@ -117,19 +142,30 @@ are historical records and are not rewritten.
 | `notes` | TEXT | Append-only notes field; a guarded closure appends the user's verbatim confirmation as an audit line |
 | `origin` | TEXT | `user_report`, `agent_found`, `checklist_review`, `automated`, or NULL (pre-v2 rows); the CLI requires it for bugs; not update-mutable. Drives the closure guard (SIMP-D2-063) |
 | `split_from` | TEXT | Parent ticket ID when split off during diagnosis; indexed; read by protocol_gate's reframe check |
+| `user_facing` | INTEGER | 1 when the change alters what the user runs/reads/sees (migration v3, SIMP-D2-080); set-only. Drives closure-guard rule 2 |
+| `checklist` | TEXT | Path of the manual-test checklist (`testing/<date>/NN-<date>_<slug>-manual-tests.md`, validated to exist); required before a user-facing ticket can park at `pending_user_verification` |
 
 ### Writers
 
-- `ticket_create.py` — manual ticket creation
-- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; outcomes logged to hooks.db event `closure_guard`
+- `ticket_create.py` — manual ticket creation; warns on near-duplicate titles via `find_similar_tickets()` (SIMP-D2-071, advisory)
+- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; rule 2 (SIMP-D2-080) denies `pending_user_verification` on `user_facing` rows without a recorded `checklist` and `done`/`wont_fix` without checklist + confirmation; outcomes logged to hooks.db event `closure_guard`
+- `checklist_new.py` — records the scaffolded checklist path (`checklist` column) and, with `--mark-user-facing`, the flag
 - `memory_post_run.py` → `_check_anomalies()` — auto-creates bug tickets for high fix-cycle files (with dedup against open tickets)
+- `memory/memory_write.py --ticket <ID>` — appends a cross-reference note via `ticket_db.append_note`
+- `tickets/ticket_renumber.py` — one-time legacy-id rewrite
 
 ### Readers
 
 - `ticket_list.py` — list/filter tickets (`--all-projects` iterates every project's DB; `--query` LIKE-searches title+description across all statuses, uncapped)
 - `ticket_read.py` — read single ticket by ID
 - `memory_post_run.py` — reads open tickets for dedup before creating new ones
-- `session_digest.py` — open/in-progress ticket summary at session start
+- `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`)
+- `tickets/pretooluse_gate.py` — read-only: any open/in_progress/pending_user_verification ticket created or touched since session start (SIMP-D2-071/099); session start = the SessionStart stamp in hooks.db (SIMP-D2-108)
+- `memory/memory_sweep.py` — read-only `get_ticket()` per cited ticket id for the `closed-ticket` rule (SIMP-D2-102)
+- `checklist_audit.py` / `checklist_complete.py` — read ticket status/titles for the checklist staleness report and the review summary
+- `memory/protocol_gate.py` — read-only; cadence counts `resolved_at`, the reframe check joins `split_from`/`origin`
+- `doctor.py` — `ticket DBs` and `closure-guard schema` checks
+- `agent_bench.py` — leak guard fingerprints every registered tickets.db before and after each run
 
 ---
 
@@ -141,16 +177,33 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 
 | Table | Purpose |
 |-------|---------|
-| `sessions` | One row per Claude Code session (UUID, project, timestamps) |
-| `messages` | Verbatim transcript messages (role, content, timestamp) |
+| `sessions` | One row per Claude Code session (UUID, project, timestamps) + `header` / `keywords` (deterministic, built at ingest — migration v4, SIMP-D2-043) and `summary` / `summary_source` (written by the distiller, SIMP-D2-046) |
+| `messages` | Verbatim transcript messages (role, content, timestamp) plus compact tool rows — `kind` = `text` / `tool_use` / `tool_result` (migration v3, SIMP-D2-073) |
 | `messages_fts` | FTS5 full-text index over message content |
-| `ingest_state` | Per-file byte offsets for incremental ingestion |
-| `message_usage` | Per-response API token counts (input/output/cache), incl. tool-call-only responses that never reach `messages`; survives Claude Code's ~30-day JSONL cleanup (SIMP-040) **and survives `conversation_purge.py` by default** — token accounting outlives transcript deletion unless `--with-usage` is passed |
+| `message_usage` | Per-response API token counts (uuid, session_id, timestamp, model, input/output/cache_creation/cache_read tokens); includes tool-call-only responses that never reach `messages`; survives Claude Code's ~30-day JSONL cleanup and `conversation_purge.py` by default (`--with-usage` deletes it) |
+| `ingest_state` | Per-file byte offsets for incremental ingestion; since migration v4 keyed by (`source_dir`, `file_name`) with a `tail_hash` fingerprint of the bytes before the offset — a rewritten file reparses in full (SIMP-D2-041); legacy rows (`source_dir=''`) are adopted on first lookup |
+| `distilled_sessions` | Distiller coverage: `session_id`, `distilled_at`, `model`, `candidates_n`, `summary_chars` (SIMP-D2-046; created lazily by distiller.py) |
+
+### `messages` columns
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `uuid` | TEXT PK | Transcript message uuid; tool rows use `<uuid>#<tool_use id>` |
+| `session_id` | TEXT | FK → `sessions` |
+| `parent_uuid` | TEXT | Transcript parent; tool rows point at their message |
+| `role` | TEXT | `user` or `assistant` — the transcript's own label (tool_use rows are `assistant`, tool_result rows `user`) |
+| `kind` | TEXT | `text` (default, every pre-v3 row), `tool_use` (tool name + key inputs such as `command`/`file_path`, ≤ 1,000 chars), `tool_result` (first 500 chars, `ERROR`-labelled when the tool failed) |
+| `content` | TEXT | Verbatim text, or the compact tool row |
+| `timestamp` | TEXT | ISO-8601 from the transcript |
+| `git_branch` | TEXT | Branch at the time |
+| `sequence_num` | INTEGER | Order within the session (tool rows interleave with their message) |
+| `ingested_at` | TEXT | Ingest time (UTC ISO) |
 
 ### Writers
 
 - `conversation_ingest.py` — parses Claude Code JSONL transcripts (source dirs derived from
-  `projects.yaml`); incremental via byte offsets. Triggered by the Stop hook in
+  `projects.yaml`); incremental via byte offsets; emits text rows plus `tool_use`/`tool_result`
+  rows (SIMP-D2-073). Triggered by the Stop hook in
   `.claude/settings.json` after every response, plus an optional 5-minute cron as safety net.
 - `conversation_purge.py` — deletes `messages` rows by project/age/session (the `messages_ad`
   trigger keeps `messages_fts` consistent), tombstones `sessions` (`message_count = 0`);
@@ -159,7 +212,11 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 
 ### Readers
 
-- `conversation_read.py` — list sessions, full transcripts, FTS search, recent messages, stats
+- `conversation_read.py` — list sessions (`--query` ranks by keyword coverage), session views (header + outline by default; `--full` head+tail truncated; `--query` context windows; `--around` one window), FTS search grouped by session with `--kind`, recent messages, stats incl. per-kind counts
+- `memory/distiller.py` — reads quiet undistilled sessions, writes `sessions.summary` + `distilled_sessions` (SIMP-D2-046)
+- `subconscious/subconscious_audit.py` — weekly miss audit; reads user `text` rows read-only to label prompts (SIMP-D2-130)
+- `subconscious/subconscious_mine.py` — manual trigger-gap research
+- `doctor.py` — `conversation DB` and `db integrity` checks
 
 ---
 
@@ -174,13 +231,16 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 
 | Table | Purpose |
 |-------|---------|
-| `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`) |
+| `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`). The row `hook = 'session'` carries the authoritative `session_start`, stamped by the SessionStart digest (`stamp_session_start`, SIMP-D2-108) and preferred by the ticket-gate and protocol_gate over their lazy stamps |
 | `hook_events` | Append-only observability log of every hook check outcome. Columns: `id`, `session_id`, `hook`, `check_name`, `outcome`, `reason`, `duration_ms`, `created_at`; two indexes; auto-pruned past `RETENTION_DAYS = 90` |
+| `evidence` | Verification evidence (SIMP-D2-042): `id`, `session_id`, `kind` (`edit` / `test` / `lint` / `build`), `tool`, `passed` (1/0/NULL), `scope` (file suffix — `docs:` prefix for docs-only — or the command), `created_at`; same retention |
 
 ### Writers / Readers
 
-- Writers: `protocol_gate.py`, `subconscious_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `tickets/ticket_db.py` (closure-guard outcomes)
-- Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), same hooks for their own state
+- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `evidence_capture.py` (evidence rows), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`)
+- Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), same hooks for their own state
+
+Recall hooks log every invocation as `hook = memory_recall|subconscious_recall`, `check_name = invocation`, outcome `fired`/`skipped`/`degraded`; skip reasons include `short-or-command-prompt`, `task-notification` (SIMP-D2-020), `harness-prompt` (memory_recall only, SIMP-D2-133), `no-index`, `all-pieces-cooling`, `no-match`.
 
 ---
 
@@ -199,7 +259,7 @@ orchestrator run (external repo)
 
 ## Known Limitations
 
-- Daily log sync between disk files and `daily_logs` table is manual (`sync_log_to_db()`)
+- Daily log sync between disk files and the `daily_logs` table is manual (`memory_write.py --sync <date>` → `sync_log_to_db()`)
 - Embedding/semantic search returns empty results if embeddings were never generated
 - `MEMORY.md` on disk is the primary curated memory; the DB holds structured/searchable entries
 - `conversation_purge.py` is irreversible — take a `simplex backup` snapshot first if in doubt
@@ -209,20 +269,27 @@ orchestrator run (external repo)
 ## 5. `database/memory/subconscious_index.json` — subconscious retrieval index
 
 Derived, machine-local, gitignored. Built by `subconscious/subconscious_index.py` from the
-philosophy pieces in the repo's own `subconscious/` directory (whose frontmatter carries the
-committed generic default keywords), merged with this machine's personal trigger keywords
-from `database/memory/subconscious_keywords.json` (local, gitignored — personal phrasing is
-never committed). Self-contained:
-embeds full piece text, so prompt-time recall (`subconscious_recall.py`, UserPromptSubmit
-hook) only ever reads this index.
+top-level philosophy pieces in the repo's own `subconscious/` directory (`archive/` is not
+read; frontmatter carries the `moment:` and the committed generic default keywords), merged
+with this machine's personal trigger keywords from `database/memory/subconscious_keywords.json`
+(local, gitignored — personal phrasing is never committed; a leading `-` suppresses a committed
+default). Self-contained, so prompt-time recall (`subconscious_recall.py`, UserPromptSubmit
+hook, keyword-only on whole-word boundaries since SIMP-D2-130) only ever reads this index. It
+still embeds each piece's summary + body for the manual miner (`subconscious_mine.py`); recall ignores
+the embeddings.
 
-Shape: `{model, built_at, library, pieces: [{name, file, summary, keywords[], source, text,
-embedding[384]}]}`. Rebuild after adding or editing pieces or the keyword overlay.
+Shape: `{model, built_at, library, pieces: [{name, file, summary, moment, keywords[], source,
+text, embedding[384]}]}`. Rebuild after adding or editing pieces or the keyword overlay.
 
-Sibling state file `subconscious_autotune_state.json` (also local, gitignored): the weekly
-autotune cron's memory — last run, pending keyword candidates awaiting user review, and the
-applied/rejected history that guarantees a phrase is proposed at most once. Journal of all
-autotune actions: `logs/subconscious_autotune.log`.
+Sibling state file `subconscious_audit_state.json` (also local, gitignored): the weekly miss
+audit's memory (SIMP-D2-130, replaced keyword autotune) — `{labels: {uuid: {moment, signal,
+session, ts}}, last_run, last_run_summary, last_run_error, metrics, pending: [{id, action,
+moment, phrase, support, sessions, precision, example, queued_at}], applied, rejected, expired,
+next_id, review_due, review_done_at}`; `labels` caches each prompt's model label by message uuid so a prompt is paid
+for once, `pending` holds add/remove trigger proposals awaiting user review. The queue caps at
+10; a candidate unreviewed for 28 days moves to `expired`, and one the library has moved past
+is dropped as STALE (or GONE when named in `--approve`/`--reject`). Journal:
+`logs/subconscious_audit.log`.
 
 ## 6. `database/backups/` — local DB snapshots
 
@@ -236,7 +303,16 @@ Related: `simplex history purge` deletes transcript rows from conversation_histo
 (messages + FTS via trigger, sessions tombstoned) while preserving `message_usage` by
 default — token accounting is designed to outlive transcript cleanup.
 
-## 7. `database/config.json` — local onboarding/config state
+## 7. `database/memory/distiller_state.json` — pending memory candidates
+
+Written by `memory/distiller.py` (SIMP-D2-046), gitignored. `{pending: [{id, session_id,
+branch, scope, content, type, importance, tags, dup_hint, queued_at}], applied: [...],
+rejected: [...]}`. Nothing in `pending` is memory until `--approve <id>` writes it through
+`memory_db.add_entry(provenance='distiller')`. Surfaced by `session_digest.py` and
+`protocol_gate.py`. Applied rows gain `applied_at` and `memory_id`, rejected rows
+`rejected_at`. Journal: `logs/distiller.log`.
+
+## 8. `database/config.json` — local onboarding/config state
 
 Written by `init.py` (flag args merge into it; `--mark-onboarded` sets
 `"onboarding_complete": true`). **Never committed** — it was untracked in SIMP-D2-021
@@ -246,3 +322,16 @@ present+true = onboarded; missing with no local state = fresh clone (run onboard
 missing but databases exist = lost config (run `init.py --mark-onboarded`, never
 re-onboard). Also holds user-supplied project metadata (name, description, tech stack,
 ticket prefix) — see PRIVACY.md.
+
+## 9. `database/memory/memory_sweep_state.json` — pending retire candidates
+
+Written by `memory/memory_sweep.py` (SIMP-D2-102), gitignored. `{last_run, last_run_summary,
+last_run_error, pending: [{id, rule, reason, type, importance, scope, authored, snippet,
+queued_at}], applied: [... approved_at, retire_result], rejected: [{id, rule, …, rejected_at}]}`. The
+weekly cron fills `pending` from deterministic rules (`closed-ticket`, `duplicate-of`,
+`stale-event`; cap 20; a rejected `(id, rule)` pair is never re-proposed). Nothing is retired
+until `--approve <id|all>` calls `memory_db.retire_entry()`; every entry point first drops
+pending ids that were superseded or retired by hand (SIMP-D2-106). Surfaced by
+`session_digest.py` (`## Memory Sweep`), `protocol_gate.py` (once per session) and `doctor.py`
+(`memory sweep` check: WARN never run, FAIL when `last_run_error` is set). Journal:
+`logs/memory_sweep.log`.

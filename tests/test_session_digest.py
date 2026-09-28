@@ -21,6 +21,10 @@ def isolated_digest(fake_repo, monkeypatch):
     monkeypatch.setattr(session_digest, "_get_active", None)
     monkeypatch.setattr(session_digest, "list_entries",
                         lambda **kw: {"success": True, "entries": []})
+    monkeypatch.setattr(session_digest, "get_recent",
+                        lambda **kw: {"success": True, "entries": []})
+    monkeypatch.setattr(session_digest, "SWEEP_STATE", root / "database" / "memory" / "memory_sweep_state.json")
+    monkeypatch.setattr(session_digest, "DISTILLER_STATE", root / "database" / "memory" / "distiller_state.json")
     return root
 
 
@@ -54,7 +58,7 @@ def test_healthy_zero_tickets_render_as_zero():
 
 
 def test_failed_memory_query_renders_unavailable(monkeypatch):
-    monkeypatch.setattr(session_digest, "list_entries",
+    monkeypatch.setattr(session_digest, "get_recent",
                         lambda **kw: {"success": False, "error": "memory.db locked"})
     out = session_digest.generate_digest()
     assert "## Recent Decisions" in out
@@ -69,7 +73,7 @@ def test_healthy_empty_decisions_stay_silent():
 
 def test_lost_config_prints_repair_line(isolated_digest, monkeypatch):
     (isolated_digest / "database" / "config.json").unlink()
-    (isolated_digest / "database" / "memory" / "memory.db").touch()
+    (isolated_digest / "projects.yaml").write_text("machine: T9\nprojects: {}\n", encoding="utf-8")
     out = session_digest.generate_digest()
     assert "CONFIG LOST" in out
     assert "--mark-onboarded" in out
@@ -78,6 +82,287 @@ def test_lost_config_prints_repair_line(isolated_digest, monkeypatch):
 
 def test_fresh_clone_prints_onboarding_line(isolated_digest):
     (isolated_digest / "database" / "config.json").unlink()
+    (isolated_digest / "database" / "memory" / "memory.db").touch()  # hook-created, empty
     out = session_digest.generate_digest()
     assert "ONBOARDING INCOMPLETE" in out
     assert "SETUP.md" in out
+    assert "initialize" in out
+    assert "CONFIG LOST" not in out
+
+
+# ── SIMP-D2-058 / SIMP-D2-071 ───────────────────────────────────────────────
+
+def test_open_count_uses_uncapped_total_not_row_count(monkeypatch):
+    rows = [{"id": f"X-{i}", "priority": "low"} for i in range(50)]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        lambda **kw: {"success": True,
+                                      "tickets": rows if kw.get("status") == "open" else [],
+                                      "total": 193 if kw.get("status") == "open" else 0})
+    out = session_digest.generate_digest()
+    assert "Open: 193" in out
+
+
+def test_recent_decisions_newest_first_capped_and_untruncated_to_800(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    entries = []
+    for i in range(8):
+        entries.append({"content": f"decision {i} " + "x" * 700,
+                        "created_at": (now - timedelta(days=i)).strftime("%Y-%m-%d %H:%M:%S"),
+                        "importance": 9 - i})
+    entries.reverse()  # oldest first, to prove the digest re-sorts
+    monkeypatch.setattr(session_digest, "get_recent",
+                        lambda **kw: {"success": True, "entries": entries})
+    out = session_digest.generate_digest()
+    section = out.split("## Recent Decisions")[1].split("##")[0]
+    shown = [ln for ln in section.splitlines() if ln.startswith("- [")]
+    assert len(shown) == session_digest.DIGEST_DECISIONS
+    assert "decision 0 " in shown[0] and "decision 4 " in shown[-1]
+    assert "decision 5 " not in section
+    assert len(shown[0]) > 600  # not cut at 150 anymore
+
+
+# ── SIMP-D2-062: project ref-file injection ──────────────────────────────────
+
+def _activate(monkeypatch, fake_projects, on_branch, branch="alpha-branch"):
+    import project_resolver
+    on_branch(branch)
+    monkeypatch.setattr(session_digest, "_get_active", project_resolver.get_active_project)
+    monkeypatch.setattr(session_digest, "_get_current_branch", lambda: branch)
+
+
+def test_ref_section_injects_verbatim_content_with_marker(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    ref.write_text("# Alpha rules\nline two\nline three\n", encoding="utf-8")
+    section, marker = session_digest.ref_section()
+    assert marker == f"[ref-file: {ref.as_posix()} injected — 3 lines]"
+    assert marker in section
+    assert "# Alpha rules\nline two\nline three" in section
+    assert f'<project-ref-file path="{ref.as_posix()}">' in section
+
+
+def test_ref_section_missing_file_is_loud(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    section, marker = session_digest.ref_section()
+    assert "REF FILE MISSING" in section and "CLAUDE.md.ref" in section
+    assert marker.startswith("[ref-file MISSING:")
+
+
+def test_ref_section_no_active_project(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch, branch="develop")
+    section, marker = session_digest.ref_section()
+    assert "No active project on branch `develop`" in section
+    assert marker == "[ref-file: none — branch develop, no active project]"
+
+
+def test_render_caps_body_but_never_the_ref_section(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    ref.write_text("\n".join(f"ref line {i}" for i in range(250)), encoding="utf-8")
+    monkeypatch.setattr(session_digest, "generate_digest",
+                        lambda: "\n".join(f"body {i}" for i in range(300)))
+    text, marker = session_digest.render()
+    assert "body 199" in text and "body 200" not in text
+    assert "*[truncated — digest exceeded 200 lines]*" in text
+    assert "ref line 249" in text  # ref content survives past the cap
+    assert marker.endswith("injected — 250 lines]")
+
+
+def test_main_hook_mode_emits_envelope_plain_mode_does_not(monkeypatch, fake_projects,
+                                                            on_branch, capsys):
+    import json
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    session_digest.main(["--hook"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["systemMessage"].startswith("[ref-file: ") and "injected — 1 lines]" in out["systemMessage"]
+    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert "<project-ref-file" in out["hookSpecificOutput"]["additionalContext"]
+    session_digest.main([])
+    plain = capsys.readouterr().out
+    assert plain.startswith("# Session Digest") and "<project-ref-file" in plain
+
+
+def test_hook_mode_stamps_session_start_from_stdin(monkeypatch, fake_projects, on_branch,
+                                                    capsys, tmp_path):
+    """SIMP-D2-108: SessionStart is the one hook guaranteed to run before any
+    work, so --hook stamps the session's authoritative session_start from the
+    harness payload; a resume keeps the first stamp; a tty or empty stdin
+    stamps nothing and never blocks; plain mode never reads stdin."""
+    import io
+    import json
+    import sys
+    from types import SimpleNamespace
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    payload = json.dumps({"session_id": "abc-123", "hook_event_name": "SessionStart"}).encode()
+
+    def feed(raw, tty=False):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw), isatty=lambda: tty))
+
+    feed(payload)
+    session_digest.main(["--hook"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    start = hook_state.get_session_start("abc-123")
+    assert start and len(start) == 19
+    feed(payload)                                   # resume: same id, first stamp kept
+    session_digest.main(["--hook"])
+    capsys.readouterr()
+    assert hook_state.get_session_start("abc-123") == start
+    feed(b"", tty=True)                             # manual run in a terminal
+    session_digest.main(["--hook"])
+    capsys.readouterr()
+    feed(b"not json")                               # malformed payload: fail-open
+    session_digest.main(["--hook"])
+    capsys.readouterr()
+    feed(json.dumps({"session_id": "plain-1"}).encode())
+    session_digest.main([])                         # plain mode never reads stdin
+    capsys.readouterr()
+    assert hook_state.get_session_start("plain-1") is None
+    assert hook_state.get_session_start("not_json") is None
+
+
+# ── SIMP-D2-046: distiller queue in the digest ────────────────────────────────
+
+def test_pending_memory_candidates_section(isolated_digest, monkeypatch):
+    import json as _json
+    state = isolated_digest / "database" / "memory" / "distiller_state.json"
+    monkeypatch.setattr(session_digest, "DISTILLER_STATE", state)
+    assert "Memory Candidates" not in session_digest.generate_digest()  # never ran: silent
+    state.write_text(_json.dumps({"pending": [{"id": "x"}]}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "## Memory Candidates" in out and "PENDING MEMORY CANDIDATES: 1" in out
+    state.write_text("{not json", encoding="utf-8")
+    assert "PENDING MEMORY CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
+
+
+def test_recent_decisions_use_authored_date_not_filing_date(monkeypatch):
+    """A distiller approval of an old session is filed today but decided
+    weeks ago — the digest must date and filter it by authored_at (SIMP-D2-093)."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    fresh = now.strftime('%Y-%m-%d %H:%M:%S')
+    old = (now - timedelta(days=40)).strftime('%Y-%m-%d %H:%M:%S')
+    monkeypatch.setattr(session_digest, "get_recent", lambda **kw: {"success": True, "entries": [
+        {"id": 1, "type": "decision", "content": "approved today, decided 40 days ago",
+         "created_at": fresh, "authored_at": old, "importance": 8},
+        {"id": 2, "type": "decision", "content": "filed 40 days ago but backdated? no - decided now",
+         "created_at": old, "authored_at": fresh, "importance": 8},
+    ]})
+    out = session_digest.generate_digest()
+    assert "decided 40 days ago" not in out
+    assert "decided now" in out
+    assert f"[{fresh[:10]}] filed 40 days ago" in out
+
+
+def test_recent_low_importance_decision_survives_a_deep_pool(monkeypatch, mem_db):
+    """SIMP-D2-097 (round 07 C3): with more than 20 higher-importance decisions
+    on file, a decision authored today at importance 3 vanished from the digest
+    because the top-20-by-importance cut ran before the 14-day window."""
+    from datetime import datetime, timedelta, timezone
+    old = (datetime.now(timezone.utc) - timedelta(days=40)).strftime('%Y-%m-%d %H:%M:%S')
+    for i in range(25):
+        mem_db.add_entry(f"big old decision number {i}", entry_type="decision", importance=9,
+                         scope="global", authored_at=old)
+    mem_db.add_entry("checklist 093: decided today", entry_type="decision", importance=3, scope="global")
+    # use the real memory_db (the autouse fixture stubs it out)
+    monkeypatch.setattr(session_digest, "list_entries", mem_db.list_entries)
+    if hasattr(session_digest, "get_recent"):
+        monkeypatch.setattr(session_digest, "get_recent", mem_db.get_recent)
+    out = session_digest.generate_digest()
+    assert "checklist 093: decided today" in out
+    assert "big old decision" not in out
+
+
+# ── SIMP-D2-102 weekly retire sweep ──────────────────────────────────────────
+
+def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
+    import json
+    state = tmp_path / "memory_sweep_state.json"
+    monkeypatch.setattr(session_digest, "SWEEP_STATE", state)
+    assert "Memory Sweep" not in session_digest.generate_digest()          # never ran: silent
+    state.write_text(json.dumps({"last_run": "2026-09-13T04:30:00+00:00", "last_run_summary": "scanned 3: 0 queued",
+                                 "pending": [], "last_run_error": None}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "Memory sweep last run: 2026-09-13" in out and "PENDING RETIRE" not in out
+    state.write_text(json.dumps({"last_run": "2026-09-13T04:30:00+00:00", "pending": [{"id": 1}, {"id": 2}],
+                                 "last_run_error": {"at": "2026-09-13", "error": "boom"}}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "PENDING RETIRE CANDIDATES: 2" in out and "MEMORY SWEEP CRON FAILED [2026-09-13]: boom" in out
+    # the MANDATORY proposal table (SIMP-D2-109), not a walk-through by rule
+    assert "simplex memory sweep --review --json" in out and "proposal table" in out and "by rule" not in out
+    state.write_text("{not json", encoding="utf-8")
+    assert "PENDING RETIRE CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
+
+
+# ── subconscious section (SIMP-D2-130) ──────────────────────────────────────
+
+def _subconscious_root(root, audit_state=None):
+    import json
+    import os
+    lib = root / "subconscious"
+    lib.mkdir(exist_ok=True)
+    piece = lib / "03-risk-triage.md"
+    piece.write_text("---\nname: risk-triage\n---\nbody\n", encoding="utf-8")
+    mem = root / "database" / "memory"
+    mem.mkdir(parents=True, exist_ok=True)
+    (mem / "subconscious_index.json").write_text(
+        json.dumps({"built_at": "2026-09-27T12:00:00+00:00", "pieces": []}), encoding="utf-8")
+    old = 1722211200  # 2024-07-29 — the piece predates the index build above
+    os.utime(piece, (old, old))
+    if audit_state is not None:
+        (mem / "subconscious_audit_state.json").write_text(json.dumps(audit_state), encoding="utf-8")
+    return lib
+
+
+def test_readme_edit_does_not_flag_index_stale(isolated_digest):
+    lib = _subconscious_root(isolated_digest)
+    (lib / "README.md").write_text("docs edited just now\n", encoding="utf-8")
+    assert session_digest._check_subconscious_index_staleness() == []
+    (lib / "03-risk-triage.md").write_text("---\nname: risk-triage\n---\nedited\n", encoding="utf-8")
+    assert session_digest._check_subconscious_index_staleness()[0].startswith("SUBCONSCIOUS INDEX STALE")
+
+
+def test_audit_section_shows_pending_failure_and_review_due(isolated_digest):
+    _subconscious_root(isolated_digest, audit_state={
+        "last_run": "2026-09-27T23:00:00+00:00", "last_run_summary": "labelled 1 new prompt(s)",
+        "last_run_error": {"at": "2026-09-28T04:00:00+00:00", "error": "claude exited 1: Not logged in"},
+        "pending": [{"id": 2}], "review_due": "2026-01-01"})
+    lines = session_digest._get_subconscious_status()
+    text = "\n".join(lines)
+    assert "SUBCONSCIOUS AUDIT FAILED [2026-09-28]: claude exited 1: Not logged in" in text
+    assert "Subconscious audit last run: 2026-09-27" in text
+    assert "PENDING SUBCONSCIOUS CANDIDATES: 1" in text
+    assert "SUBCONSCIOUS REVIEW DUE (since 2026-01-01)" in text
+
+
+def test_review_due_in_future_stays_quiet(isolated_digest):
+    _subconscious_root(isolated_digest, audit_state={"pending": [], "review_due": "2999-01-01"})
+    assert not any("REVIEW DUE" in line for line in session_digest._get_subconscious_status())
+
+
+# ── SIMP-D2-135: the awaiting list must say when it is cut ──────────────────
+
+def _pending(n_rows, total):
+    rows = [{"id": f"X-{i}", "title": f"t{i}", "priority": "low"} for i in range(n_rows)]
+    return lambda **kw: {"success": True,
+                         "tickets": rows if kw.get("status") == "pending_user_verification" else [],
+                         "total": total if kw.get("status") == "pending_user_verification" else 0}
+
+
+def test_awaiting_list_names_the_rows_it_does_not_show(monkeypatch):
+    """animal-town had 116 awaiting tickets; the digest showed 50 and said nothing."""
+    monkeypatch.setattr(session_digest, "_ticket_list", _pending(50, 116))
+    out = session_digest.generate_digest()
+    # the ticket list, not checklist audit: 46 of animal-town's 116 had no checklist to audit
+    assert "  …and 66 more — run `simplex ticket list --status pending_user_verification --limit 0`" in out
+
+
+def test_awaiting_list_that_fits_gets_no_more_line(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _pending(7, 7))
+    out = session_digest.generate_digest()
+    assert "AWAITING YOUR CONFIRMATION" in out and "more — run" not in out

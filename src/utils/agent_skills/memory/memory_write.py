@@ -43,15 +43,81 @@ LOGS_DIR = MEMORY_DIR / "logs"
 
 # Import memory_db functions
 try:
-    from .memory_db import add_entry, add_daily_log as db_add_daily_log
+    from .memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope,
+                            add_daily_log as db_add_daily_log)
 except ImportError:
     try:
-        from memory_db import add_entry, add_daily_log as db_add_daily_log
+        from memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope,
+                               add_daily_log as db_add_daily_log)
     except ImportError:
         def add_entry(**kwargs):
             return {"success": False, "error": "memory_db not available"}
+        def supersede_entry(old_id, **kwargs):
+            return {"success": False, "error": "memory_db not available"}
+        def find_similar_entries(content, min_coverage=0.6, limit=3):
+            return []
+        def resolve_scope(scope):
+            return scope or 'global'
         def db_add_daily_log(**kwargs):
             return {"success": False, "error": "memory_db not available"}
+
+try:
+    from . import hook_state as _hook_state
+except ImportError:
+    try:
+        import hook_state as _hook_state
+    except ImportError:
+        _hook_state = None
+
+# Near-duplicate guard (SIMP-D2-094; MemPalace check_duplicate adopted).
+# Coverage = share of the new entry's content tokens already present in one
+# existing active entry (absolute, SIMP-D2-083). Bands:
+#   >= DUP_REFUSE_COVERAGE with >= DUP_REFUSE_MIN_TOKENS tokens and the hit
+#     VISIBLE to the new entry (same scope, or global) -> refuse, print the
+#     exits memory_db.supersede_entry accepts (--supersedes / --allow-duplicate)
+#   same band but the hit lives in another project -> WARN, write proceeds
+#   >= DUP_WARN_COVERAGE -> WARN, write proceeds
+# Every outcome is logged to hooks.db (memory_write / dup) for retuning.
+DUP_REFUSE_COVERAGE = 0.85
+DUP_REFUSE_MIN_TOKENS = 6   # = memory_db.DUP_MIN_TOKENS since SIMP-D2-098: under it neither band applies
+DUP_WARN_COVERAGE = 0.6
+
+
+def _log_dup(outcome: str, reason: str = "") -> None:
+    if _hook_state is None:
+        return
+    try:
+        _hook_state.log_event("memory_write", None, "dup", outcome, reason=reason)
+    except Exception:
+        pass
+
+
+def check_duplicate(content: str, scope: Optional[str], allow_duplicate: bool = False) -> Dict[str, Any]:
+    """Apply the bands. Returns {"refuse": bool, "error": str|None,
+    "warning": str|None, "hit": dict|None}; logs the outcome."""
+    hits = find_similar_entries(content, min_coverage=DUP_WARN_COVERAGE, limit=1)
+    if not hits:
+        _log_dup("clean")
+        return {"refuse": False, "error": None, "warning": None, "hit": None}
+    hit = hits[0]
+    new_scope = resolve_scope(scope) or 'global'
+    visible = hit["scope"] == new_scope or hit["scope"] == "global"
+    pct = int(hit["coverage"] * 100)
+    reason = f"#{hit['id']} cov={hit['coverage']:.2f} scope={hit['scope']} new_scope={new_scope}"
+    strong = hit["coverage"] >= DUP_REFUSE_COVERAGE and hit["signal_tokens"] >= DUP_REFUSE_MIN_TOKENS
+    if strong and visible and not allow_duplicate:
+        replace = (f"--supersedes {hit['id']}" if hit["scope"] == new_scope
+                   else f"--supersedes {hit['id']} --scope global")
+        error = (f"Refused: near-duplicate of #{hit['id']} ({pct}% of this entry's words are already "
+                 f"in it, scope {hit['scope']}): \"{hit['snippet']}\" — if this replaces it, rerun with "
+                 f"{replace}; if both should exist, rerun with --allow-duplicate.")
+        _log_dup("refused", reason)
+        return {"refuse": True, "error": error, "warning": None, "hit": hit}
+    where = f"scope {hit['scope']}" + ("" if visible else " — another project's pool, not consolidated")
+    warning = (f"WARN near-duplicate of #{hit['id']} ({pct}% overlap, {where}): \"{hit['snippet']}\" "
+               f"— consider --supersedes {hit['id']} or `simplex memory retire {hit['id']} --reason ...`")
+    _log_dup("warned", reason + (" allow_duplicate" if allow_duplicate and strong and visible else ""))
+    return {"refuse": False, "error": None, "warning": warning, "hit": hit}
 
 # Import ticket_db for --ticket cross-reference
 _append_note = None
@@ -169,7 +235,10 @@ def write_to_memory(
     context: Optional[str] = None,
     log_to_file: bool = True,
     add_to_db: bool = True,
-    scope: Optional[str] = None
+    scope: Optional[str] = None,
+    supersedes: Optional[int] = None,
+    authored_at: Optional[str] = None,
+    allow_duplicate: bool = False
 ) -> Dict[str, Any]:
     """
     Write to both daily log and SQLite database.
@@ -186,6 +255,10 @@ def write_to_memory(
         scope: None = auto (active project, else 'global'); pass 'global'
                explicitly for a cross-project fact written mid-project
                (SIMP-D2-037)
+        supersedes: id of the entry this one replaces (SIMP-D2-093) — the old
+               row is closed in the same transaction; scope rules in
+               memory_db.supersede_entry(); a refusal writes nothing
+        authored_at: when the fact was decided, if not now (SIMP-D2-093)
 
     Returns:
         dict with results from both operations
@@ -195,6 +268,43 @@ def write_to_memory(
         "log_result": None,
         "db_result": None
     }
+
+    def _db_write():
+        # Auto-tagged with the active project; the daily log keeps the
+        # caller's tags so its category line doesn't become 'project:...'
+        fields = dict(content=content, entry_type=entry_type, source=source,
+                      importance=importance, tags=_with_project_tag(tags),
+                      context=context, scope=scope, authored_at=authored_at)
+        if supersedes is not None:
+            # Consolidating on purpose — the near-duplicate IS the old entry.
+            db_result = supersede_entry(int(supersedes), **fields)
+        else:
+            verdict = check_duplicate(content, scope, allow_duplicate=allow_duplicate)
+            if verdict["warning"]:
+                results["dup_warning"] = verdict["warning"]
+                print(verdict["warning"], file=sys.stderr)
+            if verdict["refuse"]:
+                results["db_result"] = {"success": False, "error": verdict["error"],
+                                        "duplicate_of": verdict["hit"]["id"]}
+                results["success"] = False
+                results["error"] = verdict["error"]
+                return
+            db_result = add_entry(**fields)
+        results["db_result"] = db_result
+        if db_result.get('success') and db_result.get('message'):
+            results["message"] = db_result['message']
+        # Don't fail if it's a duplicate - that's expected
+        if not db_result.get('success') and 'Duplicate' not in db_result.get('error', ''):
+            results["success"] = False
+            results["error"] = db_result.get('error', 'memory.db write failed')  # surfaced by cli_finish
+
+    # A supersede or a near-duplicate write can be refused, and a refusal must
+    # write NOTHING — so the DB goes first and a refusal skips the daily-log
+    # line that would otherwise claim the write happened.
+    if add_to_db:
+        _db_write()
+        if not results["success"]:
+            return results
 
     # Append to daily log
     if log_to_file:
@@ -207,22 +317,8 @@ def write_to_memory(
         if not log_result.get('success'):
             results["success"] = False
 
-    # Add to SQLite (auto-tagged with the active project; the daily log keeps
-    # the caller's tags so its category line doesn't become 'project:...')
     if add_to_db:
-        db_result = add_entry(
-            content=content,
-            entry_type=entry_type,
-            source=source,
-            importance=importance,
-            tags=_with_project_tag(tags),
-            context=context,
-            scope=scope
-        )
-        results["db_result"] = db_result
-        # Don't fail if it's a duplicate - that's expected
-        if not db_result.get('success') and 'Duplicate' not in db_result.get('error', ''):
-            results["success"] = False
+        db_result = results["db_result"]
 
         # Embed at write time so semantic search stays current. Best-effort:
         # a missing backend must never block the write itself.
@@ -374,6 +470,17 @@ def main():
     parser.add_argument('--scope', help="Recall scope: a project name or 'global'. "
                         "Default: the active project (else global). Use --scope global "
                         "for a cross-project fact written during a project session.")
+    parser.add_argument('--supersedes', type=int, metavar='ID',
+                        help='Replace memory entry ID with this one (SIMP-D2-093): the old row is '
+                             'closed in the same transaction and linked to the new one. Same scope '
+                             'or widening to global only; a refusal writes nothing.')
+    parser.add_argument('--authored', metavar='DATE',
+                        help='When the fact was decided, if not now (YYYY-MM-DD or '
+                             'YYYY-MM-DD HH:MM:SS UTC) — recency in digest/recall follows this date.')
+    parser.add_argument('--allow-duplicate', action='store_true',
+                        help='Write even though an existing entry already holds most of these words '
+                             '(SIMP-D2-094 near-duplicate guard); the default refuses and names the '
+                             'entry, --supersedes replaces it instead.')
 
     parser.add_argument('--log-only', action='store_true', help='Only write to daily log file')
     parser.add_argument('--db-only', action='store_true', help='Only write to SQLite database')
@@ -429,7 +536,10 @@ def main():
                 context=args.context,
                 log_to_file=log_to_file,
                 add_to_db=add_to_db,
-                scope=args.scope
+                scope=args.scope,
+                supersedes=args.supersedes,
+                authored_at=args.authored,
+                allow_duplicate=args.allow_duplicate
             )
 
         # Cross-reference: append note to ticket if --ticket provided

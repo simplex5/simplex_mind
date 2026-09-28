@@ -6,9 +6,27 @@ Purpose: Deterministic enforcement of the hardest rule in CLAUDE.md — "create 
          condition-shaped instructions fire ~0% of the time. protocol_gate
          proved the fix: detect the condition in code, inject the demand.
 
-Fires on Edit/Write/NotebookEdit tool calls (settings.json matcher). When the
-active project's ticket DB (brain DB on master/develop) has NO open or
-in_progress ticket, it injects a warn-once demand to create one.
+Fires on Edit/Write/NotebookEdit tool calls AND the Unity MCP authoring tools
+(apply_text_edits, script_apply_edits, create/delete/manage_script,
+manage_asset, manage_prefabs, manage_material, execute_code — SIMP-D2-049:
+the gameplay-implementer's main write surface bypassed the gate entirely).
+Read-only MCP actions (manage_asset search/get_info, manage_script read, …)
+are skipped. MCP paths are Assets-relative, never absolute, so they cannot be
+containment-checked — the Unity project is always a managed path, the gate
+runs.
+
+Subagent semantics (measured 2026-09-05, SIMP-D2-049): a subagent's PreToolUse
+payload carries the PARENT session_id (a haiku subagent's Write landed in
+hooks.db under the orchestrator's id), so the warn-once budget and the
+session_start stamp are shared across the whole session — one warning covers
+the orchestrator and every subagent it dispatches. session_start comes from
+the SessionStart hook's stamp (SIMP-D2-108), else protocol_gate's first-prompt
+stamp, else this gate's first call minus 120 s. When the
+active project's ticket DB (brain DB on master/develop) has NO open,
+in_progress or pending_user_verification ticket created or touched since the
+session started, it injects a
+warn-once demand to create one (SIMP-D2-071 — the original any-open-ticket
+check never fired in 2,177 invocations because backlog tickets always exist).
 
 v1 is warn-only, never deny: every decision is logged to hooks.db, and that
 false-positive record is what justifies (or vetoes) a future deny mode.
@@ -23,7 +41,7 @@ Guarantees:
 - Warns at most once per session; repeated no-ticket edits stay silent.
 - Skips paths outside the brain repo and all registered project paths —
   scratchpads, plan files, and harness auto-memory need no tickets.
-- Visible markers: `[ticket-gate: no open ticket]` on warn,
+- Visible markers: `[ticket-gate: no ticket created or touched this session]` on warn,
   `[ticket-gate degraded: ...]` once per session when the check itself breaks.
 """
 
@@ -32,6 +50,7 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -45,16 +64,35 @@ except ImportError:
     from _common import REPO_ROOT as _REPO_ROOT
     from memory import hook_state
 
-GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+MCP_AUTHORING_TOOLS = {
+    "mcp__UnityMCP__apply_text_edits", "mcp__UnityMCP__script_apply_edits",
+    "mcp__UnityMCP__create_script", "mcp__UnityMCP__delete_script",
+    "mcp__UnityMCP__manage_script", "mcp__UnityMCP__manage_asset",
+    "mcp__UnityMCP__manage_prefabs", "mcp__UnityMCP__manage_material",
+    "mcp__UnityMCP__execute_code",
+}
+GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"} | MCP_AUTHORING_TOOLS
+# action= values on the routed MCP tools that never mutate the project
+READ_ONLY_ACTIONS = {
+    "mcp__UnityMCP__manage_script": {"read"},
+    "mcp__UnityMCP__manage_asset": {"search", "get_info", "get_components"},
+    "mcp__UnityMCP__manage_prefabs": {"get_info", "get_hierarchy",
+                                      "open_prefab_stage", "close_prefab_stage"},
+}
+_MCP_URI_PREFIXES = ("mcpforunity://path/", "file://")
+FALLBACK_GRACE_SECONDS = 120  # own-stamp fallback looks back this far (ticket minted just before the first edit)
 
 DEMAND = (
-    "<ticket-gate> Deterministic protocol check (SIMP-D2-039): a file-editing "
-    "tool call is starting but the active ticket DB has NO open or in_progress "
-    "ticket. CLAUDE.md hard rule: create a ticket before any work that edits "
-    "files. Create one NOW via ticket_create.py (or simplex ticket create) "
-    "before continuing — this warning fires once per session. If you are a "
-    "delegated subagent, do NOT mint a ticket — the orchestrator owns tickets; "
-    "report the missing ticket in your report instead. </ticket-gate>"
+    "<ticket-gate> Deterministic protocol check (SIMP-D2-039/071): a file-editing "
+    "tool call is starting but NO open, in_progress or pending_user_verification "
+    "ticket in the routed DB has been created or touched since this session started. "
+    "CLAUDE.md hard rule: "
+    "create a ticket before any work that edits files. Create one NOW via "
+    "ticket_create.py (or simplex ticket create), or move the ticket you are "
+    "working under to in_progress / add a note to it, before continuing — this "
+    "warning fires once per session. If you are a delegated subagent, do NOT mint "
+    "a ticket — the orchestrator owns tickets; report the missing ticket in your "
+    "report instead. </ticket-gate>"
 )
 
 
@@ -74,25 +112,80 @@ def _managed_roots() -> list:
     return roots
 
 
+def _read_only_action(data: dict) -> bool:
+    """True for MCP calls whose action= cannot mutate the project (SIMP-D2-049)."""
+    ro = READ_ONLY_ACTIONS.get(data.get("tool_name"))
+    if not ro:
+        return False
+    return (data.get("tool_input") or {}).get("action") in ro
+
+
 def _target_path(data: dict) -> Path:
-    """Best-effort path of the file being edited, resolved against the hook's cwd."""
+    """Best-effort path of the file being edited, resolved against the hook's cwd.
+    MCP payloads carry uri/path/prefab_path (Assets-relative or
+    mcpforunity://path/…); a relative MCP target returns None so the gate runs
+    — the Unity project is always inside a registered project path."""
     tool_input = data.get("tool_input") or {}
-    raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    raw = (tool_input.get("file_path") or tool_input.get("notebook_path")
+           or tool_input.get("uri") or tool_input.get("path")
+           or tool_input.get("prefab_path") or "")
     if not raw:
         return None
+    for prefix in _MCP_URI_PREFIXES:
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
     p = Path(raw)
     if not p.is_absolute():
+        if data.get("tool_name") in MCP_AUTHORING_TOOLS:
+            return None
         p = Path(data.get("cwd") or ".") / p
     return p.resolve()
 
 
-def _has_open_ticket() -> bool:
-    """Read-only count in the routed ticket DB (active project, brain fallback)."""
+def _session_start(session_id: str, state: dict) -> str:
+    """UTC 'YYYY-MM-DD HH:MM:SS' the session began, in preference order:
+    1. the SessionStart stamp (hook_state.stamp_session_start, written by
+       session_digest --hook before anything else runs — SIMP-D2-108);
+    2. protocol_gate's stamp (first user prompt) — older sessions;
+    3. this gate's first invocation minus FALLBACK_GRACE_SECONDS.
+    Why 1 exists: a '! cmd' prompt never fires UserPromptSubmit, so a session
+    that touches a ticket via '! simplex ticket update' and then edits had no
+    protocol_gate stamp, and the 120 s fallback missed a touch made 135 s
+    before the first edit (round 16, 2026-09-07). Persisted in this gate's
+    own state so it stays stable for the session."""
+    if state.get("session_start"):
+        return state["session_start"]
+    start = hook_state.get_session_start(session_id)  # SIMP-D2-108: the SessionStart stamp
+    if not start:
+        pg = hook_state.get_state("protocol_gate", session_id)
+        start = pg.get("session_start") if isinstance(pg, dict) else None
+    if not start:
+        start = (datetime.now(timezone.utc) - timedelta(seconds=FALLBACK_GRACE_SECONDS)
+                 ).strftime("%Y-%m-%d %H:%M:%S")
+    state["session_start"] = start
+    return start
+
+
+def _has_session_ticket(session_start: str) -> bool:
+    """Read-only check in the routed ticket DB (active project, brain fallback):
+    an open/in_progress/pending_user_verification ticket that was created or
+    touched (status change, note, edit -> updated_at) since the session started.
+    pending_user_verification counts (SIMP-D2-099): review-round work —
+    re-issued checklists, notes, fixes from the user's marks — legitimately
+    happens under a parked ticket, and the v2 gate nagged on every such Write.
+
+    SIMP-D2-071: the v1 check ("does ANY open ticket exist") never fired in
+    2,177 invocations over 30 days because every DB always has open backlog
+    tickets — a gate that cannot trip enforces nothing. "Touched this session"
+    is the smallest signal that work is actually happening under a ticket."""
     db_path = Path(project_resolver.get_ticket_db_path(None))
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         (n,) = con.execute(
-            "SELECT COUNT(*) FROM tickets WHERE status IN ('open', 'in_progress')"
+            "SELECT COUNT(*) FROM tickets "
+            "WHERE status IN ('open', 'in_progress', 'pending_user_verification') "
+            "AND (created_at >= ? OR updated_at >= ?)",
+            (session_start, session_start),
         ).fetchone()
         return n > 0
     finally:
@@ -114,6 +207,8 @@ def main() -> int:
 
     if data.get("tool_name") not in GATED_TOOLS:
         return _done("skipped", "ungated-tool")
+    if _read_only_action(data):
+        return _done("skipped", "read-only-action")
 
     state = hook_state.get_state("ticket_gate", session_id) or {}
 
@@ -126,8 +221,11 @@ def main() -> int:
             pass  # containment check trouble → treat as managed, keep checking
 
     try:
-        if _has_open_ticket():
-            return _done("skipped", "open-ticket-exists")
+        if not state.get("session_start"):
+            _session_start(session_id, state)
+            hook_state.set_state("ticket_gate", session_id, state)  # stamp once, keep stable
+        if _has_session_ticket(state["session_start"]):
+            return _done("skipped", "session-ticket-exists")
     except Exception as e:
         if not state.get("degraded_reported"):
             state["degraded_reported"] = True
@@ -143,13 +241,14 @@ def main() -> int:
     hook_state.set_state("ticket_gate", session_id, state)
 
     print(json.dumps({
-        "systemMessage": "[ticket-gate: no open ticket — demanded one before this edit]",
+        "systemMessage": "[ticket-gate: no ticket created or touched this session — "
+                         "demanded one before this edit]",
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "additionalContext": DEMAND,
         },
     }))
-    return _done("fired", "no-open-ticket")
+    return _done("fired", "no-session-ticket")
 
 
 if __name__ == "__main__":

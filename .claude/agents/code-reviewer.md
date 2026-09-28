@@ -26,6 +26,7 @@ Your delegation prompt should state **what to review** (working tree diff, a com
 6. **When you find a bug, check whether it has siblings.** One mistake usually means a misunderstood pattern rather than a slip, so look for the same shape elsewhere in the diff and in the files it touches.
 7. **Weigh comments against the code they describe.** A comment claiming a condition is "rare" while another comment in the same file calls it "normal" means someone built on the wrong one — that contradiction is frequently the bug, and it is invisible if you only read the diff.
 8. Ask what the change costs when it is *right but unlucky*: what happens on the away-path, the empty case, the slow network, the second run. Silent, delayed failures outrank loud immediate ones — a loud failure gets fixed, a silent one ships.
+9. **A search that finds nothing proves nothing** until you have shown the pattern finds the thing when it is present — callers reached by string name, dispatch tables, reflection and generated code all miss a literal grep. For every "no other callers / no other sites" you rely on, state what the search actually ruled out (SIMP-D2-130, from the archived subconscious piece `competence-counterfeits`).
 
 ## Report format
 

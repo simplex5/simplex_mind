@@ -34,11 +34,22 @@ COMMANDS = {
     ("memory", "search"): ("memory.hybrid_search", []),
     ("memory", "read"): ("memory.memory_read", []),
     ("memory", "sync"): ("memory.memory_sync", []),
+    ("memory", "explain"): ("memory.memory_recall", ["--explain"]),
+    ("memory", "retire"): ("memory.memory_retire", []),
+    ("memory", "restore"): ("memory.memory_restore", []),
+    ("memory", "sweep"): ("memory.memory_sweep", []),
     ("history", "ingest"): ("conversation.conversation_ingest", []),
     ("history", "search"): ("conversation.conversation_read", ["--action", "search"]),
     ("history", "stats"): ("conversation.conversation_read", ["--action", "stats"]),
     ("history", "purge"): ("conversation.conversation_purge", []),
     ("backup",): ("backup_db", []),
+    ("checklist", "audit"): ("checklist_audit", []),
+    ("checklist", "new"): ("checklist_new", []),
+    ("checklist", "complete"): ("checklist_complete", []),
+    ("distill",): ("memory.distiller", []),
+    ("subconscious", "audit"): ("subconscious_audit", []),
+    ("subconscious", "index"): ("subconscious_index", []),
+    ("bench",): ("agent_bench", []),
 }
 
 
@@ -56,7 +67,8 @@ def _print_usage(file=None):
 def _ensure_skills_path():
     # The tools' import fallbacks assume script-mode sys.path (their own dir
     # present) — recreate that environment for package-mode dispatch too.
-    for d in (SKILLS, SKILLS / "memory", SKILLS / "tickets", SKILLS / "conversation"):
+    for d in (SKILLS, SKILLS / "memory", SKILLS / "tickets", SKILLS / "conversation",
+              SKILLS / "subconscious"):
         if str(d) not in sys.path:
             sys.path.insert(0, str(d))
 
@@ -110,7 +122,30 @@ def _project_list() -> int:
     return 0
 
 
+def _force_utf8() -> None:
+    """Make stdout/stderr UTF-8 whatever the shell says (SIMP-D2-104).
+
+    In a Git Bash pipe with PYTHONUTF8 unset, Windows Python encodes stdout as
+    cp1252: every em dash the tools print becomes byte 0x97, grep answers
+    'Binary file (standard input) matches' and the terminal shows a block
+    character (round 13, 2026-09-06). Hooks are protected by the PYTHONUTF8=1
+    in settings.json; the installed command is not — so it protects itself.
+    Streams without reconfigure() (pytest capture, custom wrappers) are left
+    alone; never raises."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            if stream is None or not hasattr(stream, "reconfigure"):
+                continue
+            if (getattr(stream, "encoding", "") or "").lower().replace("-", "") == "utf8":
+                continue
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv=None) -> int:
+    _force_utf8()
     args = list(sys.argv[1:] if argv is None else argv)
     if not SKILLS.is_dir():
         print("ERROR simplex requires an editable install from the simplex_mind repo: "

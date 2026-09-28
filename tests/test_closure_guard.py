@@ -214,7 +214,7 @@ def test_migration_rebuilds_existing_v1_db(fake_projects):
     rows = conn.execute("SELECT id, status, origin, split_from FROM tickets ORDER BY id").fetchall()
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert version == 2
+    assert version == 3  # v3 adds user_facing/checklist (SIMP-D2-080)
     assert [(r["id"], r["status"]) for r in rows] == [
         ("ALPH-T9-001", "open"), ("ALPH-T9-002", "done"), ("ALPH-T9-003", "in_progress")]
     assert all(r["origin"] is None and r["split_from"] is None for r in rows)
@@ -241,12 +241,12 @@ def test_migration_idempotent_on_rerun(fake_projects):
     assert n == 3
 
 
-def test_fresh_db_lands_on_v2(fake_projects):
+def test_fresh_db_lands_on_v3(fake_projects):
     conn = ticket_db.get_connection(target="alpha")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
     conn.close()
-    assert version == 2
+    assert version == 3  # v3 adds user_facing/checklist (SIMP-D2-080)
     assert {"origin", "split_from"} <= cols
 
 
@@ -301,7 +301,7 @@ def test_migration_recovers_rows_stranded_by_pre_fix_attempt(fake_projects):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
     assert ids == ["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-004"]
-    assert version == 2
+    assert version == 3  # v3 adds user_facing/checklist (SIMP-D2-080)
     assert "tickets_old" not in _tables(db_path)
 
 
@@ -315,3 +315,31 @@ def test_migration_refuses_ambiguous_v1_plus_remnant(fake_projects):
     with pytest.raises(RuntimeError, match="ambiguous"):
         ticket_db.get_connection(target="alpha")
     assert _tables(db_path) >= {"tickets", "tickets_old"}  # nothing dropped
+
+
+# ── ticket_update CLI ordering (SIMP-D2-071) ────────────────────────────────
+
+def test_cli_denied_closure_does_not_append_note(fake_projects, monkeypatch, capsys):
+    """--note used to be appended BEFORE the guard could deny the status
+    change, leaving a partial write on a rejected operation."""
+    import ticket_update
+    r = ticket_db.create_ticket("bug", "User saw it", target="alpha", origin="user_report")
+    monkeypatch.setattr(sys, "argv", ["ticket_update.py", "--id", r["id"],
+                                      "--status", "done", "--note", "fixed in fixture"])
+    with pytest.raises(SystemExit):
+        ticket_update.main()
+    out = capsys.readouterr().out
+    assert "[closure-guard]" in out
+    t = ticket_db.get_ticket(r["id"])["ticket"]
+    assert t["status"] == "open" and not (t["notes"] or "")
+
+
+def test_cli_confirmed_closure_appends_note_after_audit_line(fake_projects, monkeypatch, capsys):
+    import ticket_update
+    r = ticket_db.create_ticket("bug", "User saw it", target="alpha", origin="user_report")
+    monkeypatch.setattr(sys, "argv", ["ticket_update.py", "--id", r["id"], "--status", "done",
+                                      "--user-confirmed", "yep it is gone", "--note", "closing note"])
+    ticket_update.main()
+    t = ticket_db.get_ticket(r["id"])["ticket"]
+    assert t["status"] == "done"
+    assert t["notes"].index("CLOSURE CONFIRMED BY USER") < t["notes"].index("closing note")
