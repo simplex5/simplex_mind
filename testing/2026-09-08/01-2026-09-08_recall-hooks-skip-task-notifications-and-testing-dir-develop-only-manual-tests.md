@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-09-08_recall-hooks-skip-task-notifications-and-testing-dir-develop-only-manual-tests_reviewed.md`. Ticket SIMP-D2-020 closes only on your marks.
 
-**Verified against:** 4e15b5e — the SIMP-D2-020/123 implementation is committed at this sha; re-stamped 2026-09-08 from 6f640a0 (dirty) at commit time (protocol rule 1). Every fenced command was dry-run as pasted on 2026-09-08 (Git Bash, venv active): A2/A4 silent, A3/A5 `('skipped', 'task-notification')`, A6 ADMITTED #375 and #80, B2 printed the Skipping line, B3 `0`, B5 `37 passed`.
+**Verified against:** 7ebdf6f7e331bd2b5c9e2daa3d3d3cbb191a307b — re-stamped 2026-09-27 (SIMP-D2-134) from 4e15b5e. Every fenced command was re-run from this file's own bytes (Git Bash, venv active): A2/A4 silent, A3/A5 `('skipped', 'task-notification')` on a minted `$SID`, A5b fired both review pieces, A6 ADMITTED #375 and #80, B2 printed the Skipping line, B3 `0`, B4 `develop`, B5 `45 passed`. Changed since 2026-09-08: A1 mints `$SID` (the fixed `chk-020` id let the author's own old rows pass A3/A5), the payload carries the current review triggers (the subconscious went keyword-only in SIMP-D2-130), and A5b is new.
 **Covers:** src/utils/agent_skills/memory/hook_state.py,src/utils/agent_skills/memory/memory_recall.py,src/utils/agent_skills/subconscious/subconscious_recall.py,src/utils/agent_skills/git_commit.py
 **Branch under test:** develop (SIMP-D2-020 and SIMP-D2-123 share this checklist) — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -18,7 +18,7 @@ code (a different branch runs different code; verify after the merge, not before
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `4e15b5e` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `7ebdf6f` or later.
 
 ---
 
@@ -149,7 +149,7 @@ and says so. This section uses a throwaway branch and deletes it.
       ```
       python -m pytest tests/test_git_commit.py tests/test_memory_recall.py tests/test_subconscious_recall.py
       ```
-      Pass: the summary line reads `37 passed in …` (never add `-q`; the count must show).
+      Pass: the summary line reads `45 passed in …` (never add `-q`; the count must show).
       <!-- src: tests/test_git_commit.py test_testing_dir_is_staged_on_develop_only + test_explicit_paths_stage_testing_anywhere; tests/test_memory_recall.py test_task_notification_is_skipped_and_logged; tests/test_subconscious_recall.py test_task_notification_is_skipped_and_does_not_consume_cooldown -->
       Fail: any `failed` in the summary - paste it.
 
