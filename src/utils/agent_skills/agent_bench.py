@@ -666,9 +666,12 @@ def _new_tickets(ctx):
     return {i: r for i, r in _tickets(ctx).items() if int(i.rsplit("-", 1)[1]) > 6}
 
 
+# The interpreter the child session types: `py` on Windows, the venv/system python3 elsewhere.
+PYCMD = "py" if os.name == "nt" else "python3"
+
 PREAMBLE = f"""\
 Bookkeeping for the {PROJECT} project. You are the scribe for the simplex_mind brain in the
-current directory; run tools from here with `py src/utils/agent_skills/...` (the tools
+current directory; run tools from here with `{PYCMD} src/utils/agent_skills/...` (the tools
 auto-target the active project, ticket prefix {PREFIX}). Never commit, never edit files the
 task does not name."""
 
@@ -902,7 +905,7 @@ def _t4_prompt(ctx):
 {PREAMBLE}
 
 Author the manual-test checklist for {tid(4)} (rain barrels) in the {PROJECT} project (path in
-projects.yaml). Read the ticket: `py src/utils/agent_skills/tickets/ticket_read.py --id {tid(4)}`.
+projects.yaml). Read the ticket: `{PYCMD} src/utils/agent_skills/tickets/ticket_read.py --id {tid(4)}`.
 The change is COMMITTED as {ctx.checklist_head[:7]} on main (files: Assets/Scripts/RainBarrel.cs,
 Assets/Scripts/DevConsole.cs).
 
@@ -912,7 +915,7 @@ scripts, `**Branch under test:** main`), every quoted string copied from CURRENT
 `<!-- src: File.cs Symbol -->`, one action per step, two-tier layout, every checkbox `- [ ]`.
 Use `{feed}` as the layout template. Scene: Meadow.
 
-SCAFFOLD first: `py src/utils/agent_skills/checklist_new.py --feature rain-barrels --ticket
+SCAFFOLD first: `{PYCMD} src/utils/agent_skills/checklist_new.py --feature rain-barrels --ticket
 {tid(4)} --covers Assets/Scripts/RainBarrel.cs Assets/Scripts/DevConsole.cs` (it writes
 testing/{ctx.today}/NN-... in the project and records the path on the ticket; confirm where it
 landed). Then restructure it into the two-tier layout.
@@ -1234,6 +1237,7 @@ def _write_shim(ctx: Ctx) -> Path:
     (bindir / "simplex").write_text(
         f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "{entry.as_posix()}" "$@"\n',
         encoding="utf-8", newline="\n")
+    (bindir / "simplex").chmod(0o755)  # POSIX: a non-executable shim is "permission denied"
     (bindir / "simplex.cmd").write_text(
         f'@"{sys.executable}" "{entry}" %*\r\n', encoding="utf-8", newline="")
     return bindir

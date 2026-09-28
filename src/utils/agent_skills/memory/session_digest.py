@@ -369,11 +369,13 @@ def _check_onboarding_state() -> List[str]:
             from doctor import classify_onboarding
         state = classify_onboarding(PROJECT_ROOT)
         if state == "lost_config":
-            return ["CONFIG LOST: database/config.json is missing but databases exist — the config "
-                    "untracking migration removed it. Run 'python3 src/utils/agent_skills/init.py "
-                    "--mark-onboarded' (do NOT re-run onboarding)."]
+            return ["CONFIG LOST: database/config.json is missing but projects.yaml or recorded "
+                    "tickets/memory exist — the config untracking migration removed it. Run "
+                    "'python3 src/utils/agent_skills/init.py --mark-onboarded' (do NOT re-run onboarding)."]
         if state == "fresh_clone":
-            return ["ONBOARDING INCOMPLETE: fresh clone detected — follow the onboarding flow in SETUP.md."]
+            return ["ONBOARDING INCOMPLETE: fresh clone, not initialized. Tell the user, and when they "
+                    "say 'initialize' run the Initialize procedure in SETUP.md (macOS/Linux: "
+                    "scripts/bootstrap.sh). Do not create tickets or memory before it finishes."]
     except Exception as e:
         log.warning("digest: onboarding check failed (%s)", e)
     return []

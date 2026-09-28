@@ -4,15 +4,18 @@ Purpose: One command that says whether this checkout is actually operational,
          instead of subsystems failing silently into healthy-looking emptiness.
 
 Modes:
-    python src/utils/agent_skills/doctor.py            # full validation, exit 1 if any check FAILs
-    python src/utils/agent_skills/doctor.py --status   # compact status page, always exit 0
-    python src/utils/agent_skills/doctor.py --json     # machine-readable results
+    python3 src/utils/agent_skills/doctor.py            # full validation, exit 1 if any check FAILs
+    python3 src/utils/agent_skills/doctor.py --status   # compact status page, always exit 0
+    python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 
 Onboarding classification (the config.json untracking seam):
     onboarded    — config.json present with onboarding_complete: true
-    fresh_clone  — no config AND no local state (projects.yaml, DBs) → follow SETUP.md
-    lost_config  — no config but local state exists: an established machine pulled the
-                   untracking migration → run init.py --mark-onboarded, do NOT re-onboard
+    fresh_clone  — no config, no projects.yaml, and no recorded tickets/memory → initialize
+                   (SETUP.md "Initialize"; scripts/bootstrap.sh on macOS/Linux). Empty DB files
+                   do not count: session hooks create them before anyone checks (SIMP-L3-002)
+    lost_config  — no config but projects.yaml or recorded tickets/memory exist: an established
+                   machine pulled the untracking migration → run init.py --mark-onboarded,
+                   do NOT re-onboard
 
 Every check returns healthy/warn/fail plus a one-line remediation. Checks are
 read-only (sqlite opened with mode=ro) and independent — one broken subsystem
@@ -52,13 +55,26 @@ def classify_onboarding(root: Path = REPO_ROOT) -> str:
             return "onboarded"
     except (OSError, json.JSONDecodeError):
         pass
-    state_markers = [
-        root / "projects.yaml",
-        root / "database" / "memory" / "memory.db",
-        root / "database" / "tickets.db",
-        root / "database" / "conversation_history.db",
+    if (root / "projects.yaml").exists():
+        return "lost_config"
+    # A DB file alone is not evidence: the SessionStart/UserPromptSubmit hooks
+    # create empty memory.db/tickets.db (and the Stop hook fills
+    # conversation_history.db) before anyone checks, so a fresh clone opened in
+    # Claude Code looked established (SIMP-L3-002). Only recorded work counts.
+    evidence = [
+        (root / "database" / "memory" / "memory.db", "memory_entries"),
+        (root / "database" / "tickets.db", "tickets"),
     ]
-    return "lost_config" if any(m.exists() for m in state_markers) else "fresh_clone"
+    return "lost_config" if any(_has_rows(db, t) for db, t in evidence) else "fresh_clone"
+
+
+def _has_rows(db_path: Path, table: str) -> bool:
+    if not db_path.exists():
+        return False
+    try:
+        return _count_ro(db_path, f"SELECT EXISTS(SELECT 1 FROM {table})")[0] == 1
+    except sqlite3.Error:
+        return False
 
 
 def _result(name: str, level: str, detail: str, remedy: str = "") -> dict:
@@ -85,10 +101,11 @@ def check_onboarding(root: Path) -> dict:
     if state == "onboarded":
         return _result("onboarding", OK, "complete")
     if state == "fresh_clone":
-        return _result("onboarding", FAIL, "fresh clone detected — no config.json and no local state",
-                       "follow the onboarding flow in SETUP.md")
-    return _result("onboarding", FAIL, "config.json missing but databases exist (untracking migration)",
-                   "run: python src/utils/agent_skills/init.py --mark-onboarded (do NOT re-run onboarding)")
+        return _result("onboarding", FAIL, "fresh clone detected — not initialized yet",
+                       "initialize: follow SETUP.md \"Initialize\" (macOS/Linux: scripts/bootstrap.sh)")
+    return _result("onboarding", FAIL,
+                   "config.json missing but projects.yaml or recorded tickets/memory exist (untracking migration)",
+                   "run: python3 src/utils/agent_skills/init.py --mark-onboarded (do NOT re-run onboarding)")
 
 
 def check_projects_yaml(root: Path) -> dict:
@@ -125,7 +142,7 @@ def check_ticket_dbs(root: Path) -> dict:
     brain_db = root / "database" / "tickets.db"
     if not brain_db.exists():
         return _result("tickets", FAIL, "brain tickets.db missing",
-                       "run: python src/utils/agent_skills/init.py")
+                       "run: python3 src/utils/agent_skills/init.py")
     parts, issues = [], []
     try:
         (n_open,) = _count_ro(brain_db, "SELECT COUNT(*) FROM tickets WHERE status = 'open'")
@@ -153,7 +170,7 @@ def check_ticket_dbs(root: Path) -> dict:
 def check_memory_db(root: Path) -> dict:
     db = root / "database" / "memory" / "memory.db"
     if not db.exists():
-        return _result("memory", FAIL, "memory.db missing", "run: python src/utils/agent_skills/init.py")
+        return _result("memory", FAIL, "memory.db missing", "run: python3 src/utils/agent_skills/init.py")
     try:
         n, last = _count_ro(db, "SELECT COUNT(*), MAX(created_at) FROM memory_entries")
         return _result("memory", OK, f"{n} entries, last write {str(last)[:10] if last else 'never'}")
@@ -165,7 +182,7 @@ def check_conversation_db(root: Path) -> dict:
     db = root / "database" / "conversation_history.db"
     if not db.exists():
         return _result("history", FAIL, "conversation_history.db missing",
-                       "run: python src/utils/agent_skills/init.py")
+                       "run: python3 src/utils/agent_skills/init.py")
     try:
         (n_sessions,) = _count_ro(db, "SELECT COUNT(*) FROM sessions")
         (n_messages,) = _count_ro(db, "SELECT COUNT(*) FROM messages")
@@ -184,7 +201,7 @@ def check_subconscious(root: Path) -> dict:
     if not index.exists():
         if pieces.exists() and any(pieces.glob("*.md")):
             return _result("subconscious", FAIL, "index not built",
-                           "run: python src/utils/agent_skills/subconscious/subconscious_index.py")
+                           "run: python3 src/utils/agent_skills/subconscious/subconscious_index.py")
         return _result("subconscious", OK, "no pieces (nothing to index)")
     try:
         from memory.session_digest import _check_subconscious_index_staleness
@@ -193,7 +210,7 @@ def check_subconscious(root: Path) -> dict:
         return _result("subconscious", WARN, f"staleness check failed ({e})", "run doctor from the repo root")
     if stale:
         return _result("subconscious", WARN, "index stale — pieces/keywords edited after last build",
-                       "run: python src/utils/agent_skills/subconscious/subconscious_index.py")
+                       "run: python3 src/utils/agent_skills/subconscious/subconscious_index.py")
     return _result("subconscious", OK, "index built and fresh")
 
 
@@ -244,8 +261,11 @@ def check_memory_sweep(root: Path) -> dict:
 
 def check_venv(root: Path) -> dict:
     if not (root / "venv").is_dir():
-        return _result("venv", WARN, "no venv directory",
-                       "python3 -m venv venv && venv/bin/pip install -r requirements.txt -e .")
+        if sys.platform.startswith("win"):
+            fix = "py -m venv venv && venv\\Scripts\\pip install -r requirements.txt -e . (SETUP-WINDOWS.md)"
+        else:
+            fix = "run scripts/bootstrap.sh — until venv/ exists the hooks fall back to system python3"
+        return _result("venv", WARN, "no venv directory", fix)
     try:
         from memory.session_digest import _check_venv_drift
         issues = _check_venv_drift()

@@ -5,6 +5,7 @@ writes the day summary and moves the pair into completed/; merge-master strips
 testing/ from master; push_guard denies a master that still carries it; the
 digest names the checklist next to an awaiting ticket; the auditor falls back
 to the brain on develop."""
+import sys
 import json
 import subprocess
 from types import SimpleNamespace
@@ -104,7 +105,8 @@ def test_checklist_new_scaffolds_and_records(fake_projects, on_branch, capsys):
     assert t["checklist"].startswith("testing/") and t["checklist"].endswith("_digest-count-manual-tests.md")
     text = (root / t["checklist"]).read_text(encoding="utf-8")
     assert "**Verified against:**" in text and "**Covers:** src/a.py" in text
-    assert "**Branch under test:**" in text and "source venv/Scripts/activate" in text
+    activate = "venv/Scripts/activate" if sys.platform.startswith("win") else "venv/bin/activate"
+    assert "**Branch under test:**" in text and f"source {activate}" in text
     assert "- [ ] **A1." in text and "## Dev command appendix" in text
     # second scaffold the same day takes the next sequence number, and a
     # round already moved into completed/ still holds its number
@@ -274,3 +276,15 @@ def test_checklist_new_compiles_without_warnings():
     assert chr(1) not in checklist_new.TEMPLATE
     assert r"ID \([0-9]*\).*/\1/p'" in checklist_new.TEMPLATE
 
+
+
+def test_checklist_prereqs_follow_platform(tmp_path):
+    """SIMP-L3-004: the scaffold told macOS/Linux users to source venv/Scripts/activate."""
+    import checklist_new
+    project = {"path": str(tmp_path), "name": "brain"}
+    _, _, posix = checklist_new.build(project, "x", "SIMP-L3-004", [], platform="darwin")
+    _, _, win = checklist_new.build(project, "x", "SIMP-L3-004", [], platform="win32")
+    assert "source venv/bin/activate" in posix and "venv/Scripts" not in posix
+    assert "! venv/bin/simplex" in posix
+    assert "source venv/Scripts/activate" in win and "Activate.ps1" in win
+    assert "venv/bin/" not in win

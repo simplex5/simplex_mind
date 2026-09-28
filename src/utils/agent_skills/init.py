@@ -1,6 +1,6 @@
 """
 simplex_mind — Project Initializer
-Run once after installing: python src/utils/agent_skills/init.py
+Run once after installing: python3 src/utils/agent_skills/init.py (scripts/bootstrap.sh runs it)
 Creates project-specific runtime directories — never overwrites existing files.
 """
 
@@ -126,9 +126,9 @@ def main():
     _write_config(args)
 
     print("\nRuntime initialized.\n")
-    print("Next steps:")
-    print("  1. python src/utils/agent_skills/git_commit.py init")
-    print("  2. Configure your CLAUDE.md or AGENTS.md (see SETUP.md for the onboarding flow)")
+    if not args.mark_onboarded:
+        print("Next: finish setup with SETUP.md \"Initialize\" (macOS/Linux: scripts/bootstrap.sh,")
+        print("      which also runs this step). A fresh clone needs no git_commit.py init.")
 
 
 def _init_databases():

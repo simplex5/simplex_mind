@@ -73,7 +73,7 @@ def test_healthy_empty_decisions_stay_silent():
 
 def test_lost_config_prints_repair_line(isolated_digest, monkeypatch):
     (isolated_digest / "database" / "config.json").unlink()
-    (isolated_digest / "database" / "memory" / "memory.db").touch()
+    (isolated_digest / "projects.yaml").write_text("machine: T9\nprojects: {}\n", encoding="utf-8")
     out = session_digest.generate_digest()
     assert "CONFIG LOST" in out
     assert "--mark-onboarded" in out
@@ -82,9 +82,12 @@ def test_lost_config_prints_repair_line(isolated_digest, monkeypatch):
 
 def test_fresh_clone_prints_onboarding_line(isolated_digest):
     (isolated_digest / "database" / "config.json").unlink()
+    (isolated_digest / "database" / "memory" / "memory.db").touch()  # hook-created, empty
     out = session_digest.generate_digest()
     assert "ONBOARDING INCOMPLETE" in out
     assert "SETUP.md" in out
+    assert "initialize" in out
+    assert "CONFIG LOST" not in out
 
 
 # ── SIMP-D2-058 / SIMP-D2-071 ───────────────────────────────────────────────

@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# simplex_mind — one-command setup for a fresh clone on macOS or Linux (SIMP-L3-005).
+# Windows: follow SETUP-WINDOWS.md instead.
+#
+# Usage (from anywhere; the script finds its own checkout):
+#   scripts/bootstrap.sh --machine L1               # full setup
+#   scripts/bootstrap.sh --machine L1 --no-cron     # skip the cron jobs
+#
+# Options:
+#   --machine ID       this machine's ticket-ID segment: a letter + number, e.g. L1 (laptop 1),
+#                      D2 (desktop 2). Must differ from every other machine you use.
+#   --no-cron          do not install cron jobs (scripts/setup_cron.sh can be run later)
+#   --with-audit       also install the weekly subconscious audit (runs `claude -p`, spends usage)
+#   --stay-on-branch   do not switch a fresh master checkout to develop
+#   --python PATH      use this interpreter (must be Python >= 3.10)
+#   --git-name NAME / --git-email EMAIL
+#                      repo-local commit identity (default: simplex5 / dev@simplex5.com).
+#                      An identity already set in this repo's .git/config is never overwritten.
+#
+# Idempotent: every step checks before it acts, so re-running repairs a half-finished setup.
+# Bash 3.2-compatible (macOS ships bash 3.2).
+
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO"
+
+machine=""
+cron=1
+audit=0
+stay=0
+python_arg=""
+git_name="simplex5"
+git_email="dev@simplex5.com"
+reexec=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --machine) machine="${2:-}"; shift ;;
+        --machine=*) machine="${1#*=}" ;;
+        --no-cron) cron=0 ;;
+        --with-audit) audit=1 ;;
+        --stay-on-branch) stay=1 ;;
+        --python) python_arg="${2:-}"; shift ;;
+        --python=*) python_arg="${1#*=}" ;;
+        --git-name) git_name="${2:-}"; shift ;;
+        --git-email) git_email="${2:-}"; shift ;;
+        --_reexec) reexec=1 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        *) echo "bootstrap: unknown option '$1' (try --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+step() { printf '\n==> %s\n' "$*"; }
+ok() { printf '    OK  %s\n' "$*"; }
+die() { printf '\nbootstrap: FAILED — %s\n' "$*" >&2; exit 1; }
+
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) die "this is the macOS/Linux installer — on Windows follow SETUP-WINDOWS.md" ;;
+esac
+os="$(uname -s)"
+
+# ── 1. machine id ───────────────────────────────────────────────────────────
+existing_machine=""
+if [ -f projects.yaml ]; then
+    existing_machine="$(sed -n 's/^machine:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' projects.yaml | head -1)"
+fi
+if [ -z "$machine" ] && [ -n "$existing_machine" ]; then
+    machine="$existing_machine"
+fi
+if [ -z "$machine" ] && [ -t 0 ]; then
+    printf 'Machine ID for this computer (letter + number, e.g. L1 = laptop 1, D1 = desktop 1): '
+    read -r machine
+fi
+machine="$(printf '%s' "$machine" | tr '[:lower:]' '[:upper:]')"
+case "$machine" in
+    [A-Z][0-9]|[A-Z][0-9][0-9]) ;;
+    "") die "--machine is required (e.g. --machine L1)" ;;
+    *) die "machine ID '$machine' must be one letter + 1-2 digits, e.g. L1" ;;
+esac
+if [ -n "$existing_machine" ] && [ "$existing_machine" != "$machine" ]; then
+    die "projects.yaml already says machine: $existing_machine — not changing it to $machine (ticket IDs depend on it)"
+fi
+
+# ── 2. branch ───────────────────────────────────────────────────────────────
+if [ "$reexec" = 0 ]; then
+    step "1/9  git branch"
+    branch="$(git branch --show-current 2>/dev/null || true)"
+    if [ "$branch" = master ] && [ "$stay" = 0 ]; then
+        if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            die "on master with uncommitted changes — commit/stash them or pass --stay-on-branch"
+        fi
+        git fetch --quiet origin develop || die "could not fetch origin/develop"
+        if git show-ref --verify --quiet refs/heads/develop; then
+            git checkout --quiet develop
+            git merge --quiet --ff-only origin/develop || true
+        else
+            git checkout --quiet -b develop --track origin/develop
+        fi
+        ok "switched master -> develop (the working branch; master is the stable merge target)"
+        # The checkout may have changed this very script: continue with develop's copy.
+        args=(--_reexec --machine "$machine" --git-name "$git_name" --git-email "$git_email")
+        [ "$cron" = 0 ] && args+=(--no-cron)
+        [ "$audit" = 1 ] && args+=(--with-audit)
+        [ -n "$python_arg" ] && args+=(--python "$python_arg")
+        exec bash "$REPO/scripts/bootstrap.sh" "${args[@]}"
+    fi
+    ok "on ${branch:-a detached HEAD}"
+fi
+
+# ── 3. python >= 3.10 ───────────────────────────────────────────────────────
+step "2/9  Python >= 3.10"
+is_ok_python() { [ -n "$1" ] && "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; }
+PYBASE=""
+if [ -n "$python_arg" ]; then
+    is_ok_python "$python_arg" || die "--python $python_arg is not a working Python >= 3.10"
+    PYBASE="$python_arg"
+else
+    for cand in python3.13 python3.12 python3.11 python3.10 python3 \
+                /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+        path="$(command -v "$cand" 2>/dev/null || true)"
+        if is_ok_python "$path"; then PYBASE="$path"; break; fi
+    done
+fi
+if [ -z "$PYBASE" ]; then
+    found="$(command -v python3 2>/dev/null || echo none)"
+    if [ "$os" = Darwin ]; then
+        die "no Python >= 3.10 found (python3 = $found; the Xcode one is 3.9).
+    Install one:  brew install python@3.12   (or the python.org installer), then re-run."
+    else
+        die "no Python >= 3.10 found (python3 = $found).
+    Debian/Ubuntu: sudo apt install python3 python3-venv   Fedora: sudo dnf install python3
+    Then re-run (or pass --python /path/to/python3.X)."
+    fi
+fi
+ok "$PYBASE ($("$PYBASE" -c 'import platform; print(platform.python_version())'))"
+
+# ── 4. venv + dependencies ──────────────────────────────────────────────────
+step "3/9  virtual environment (venv/) + dependencies"
+PY="$REPO/venv/bin/python"
+if [ -x "$PY" ] && ! is_ok_python "$PY"; then
+    echo "    venv/ uses Python < 3.10 or is broken — rebuilding it"
+    rm -rf "$REPO/venv"
+fi
+if [ ! -x "$PY" ]; then
+    if ! "$PYBASE" -m venv "$REPO/venv"; then
+        rm -rf "$REPO/venv"
+        ver="$("$PYBASE" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+        die "could not create the venv.
+    Debian/Ubuntu: sudo apt install python3-venv  (or python${ver}-venv), then re-run."
+    fi
+fi
+"$PY" -m pip install --quiet --upgrade pip
+"$PY" -m pip install --quiet -r requirements.txt -r requirements-dev.txt -e . \
+    || die "pip install failed (see the output above)"
+ok "venv/ ready — $("$PY" -c 'import sys; print(sys.version.split()[0])'), requirements + dev tools + simplex CLI"
+
+# ── 5. projects.yaml ────────────────────────────────────────────────────────
+step "4/9  projects.yaml (local, gitignored)"
+if [ ! -f projects.yaml ]; then
+    printf '# Local config: gitignored, never committed. See CLAUDE.md "Project Navigation".\nmachine: %s\nprojects: {}\n' \
+        "$machine" > projects.yaml
+    ok "created with machine: $machine and no projects"
+elif [ -z "$existing_machine" ]; then
+    printf '\nmachine: %s\n' "$machine" >> projects.yaml
+    ok "added machine: $machine"
+else
+    ok "exists, machine: $machine"
+fi
+
+# ── 6. git identity ─────────────────────────────────────────────────────────
+step "5/9  git identity for this repo"
+if [ -n "$(git config --local user.email 2>/dev/null || true)" ]; then
+    ok "kept existing repo-local identity: $(git config --local user.name) <$(git config --local user.email)>"
+else
+    git config --local user.name "$git_name"
+    git config --local user.email "$git_email"
+    ok "set repo-local identity: $git_name <$git_email> (your global identity is untouched)"
+fi
+
+# ── 7. runtime + databases ──────────────────────────────────────────────────
+step "6/9  databases and runtime directories"
+"$PY" src/utils/agent_skills/init.py | sed -E -n 's/^  (create|skip|write) +/    \1 /p'
+ok "database/ ready"
+
+# ── 8. subconscious index ───────────────────────────────────────────────────
+step "7/9  subconscious index (first run downloads a small embedding model)"
+idx_out="$("$PY" src/utils/agent_skills/subconscious/subconscious_index.py 2>&1)" \
+    || die "subconscious index build failed:
+$idx_out"
+printf '%s\n' "$idx_out" | { grep -v -E 'HF Hub|Fetching [0-9]+ files' || true; } | sed 's/^/    /'
+
+# ── 9. cron ─────────────────────────────────────────────────────────────────
+step "8/9  scheduled jobs (cron)"
+if [ "$cron" = 1 ]; then
+    if [ "$audit" = 1 ]; then
+        bash scripts/setup_cron.sh --with-audit | sed 's/^/    /' || echo "    WARN cron not installed (see above) — setup continues"
+    else
+        bash scripts/setup_cron.sh | sed 's/^/    /' || echo "    WARN cron not installed (see above) — setup continues"
+    fi
+else
+    ok "skipped (--no-cron); install later with scripts/setup_cron.sh"
+fi
+
+# ── 10. mark onboarded + verify ─────────────────────────────────────────────
+step "9/9  mark onboarded + health check"
+"$PY" src/utils/agent_skills/init.py --mark-onboarded >/dev/null
+ok "database/config.json: onboarding_complete = true"
+set +e
+"$PY" src/utils/agent_skills/doctor.py
+rc=$?
+set -e
+
+echo
+if [ $rc -eq 0 ]; then
+    echo "simplex_mind is initialized on machine $machine."
+else
+    echo "simplex_mind setup finished, but the health check above reports a FAIL — fix that line first."
+fi
+echo "Next: restart Claude Code in this folder so the hooks and the venv take effect."
+echo "      To add a project, tell Claude its path (see SETUP.md \"Add a project\")."
+exit $rc
