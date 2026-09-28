@@ -28,14 +28,18 @@ The harness delivers a finished subagent's report to the main session as a user-
 wrapped in a `<task-notification>` envelope. Before this fix both hooks matched that text like a
 prompt of yours (measured 2026-09-08: 6 real prompts, 25 fires of each hook). These steps feed
 the hooks exactly what the harness feeds them - a JSON payload on stdin - with a session id
-minted here (`chk-020`) so the hooks.db rows you read are this run's and nobody else's.
+minted in A1 (`$SID`, e.g. `chk-020-1790560130`) so the hooks.db rows you read are this run's
+and nobody else's. Run A1-A6 in the same terminal window: they share `$SID`.
 
-- [ ] **A1. Write the notification payload.**
+- [ ] **A1. Mint this run's session id and write the notification payload.** The report text
+      deliberately contains `can you review` and `audit`, the phrases that fire the subconscious
+      review pieces, so silence in A4 can only come from the notification skip.
       ```
-      printf '%s' '{"session_id":"chk-020","prompt":"<task-notification>\n<task-id>abc</task-id>\n<summary>Agent finished</summary>\n<result>verify evidence assumption risk trade-off rebase git history navmesh agent snap validate enabling</result>\n</task-notification>"}' > /tmp/chk020.json && grep -c '<task-notification>' /tmp/chk020.json
+      SID=chk-020-$(date +%s); printf '%s' '{"session_id":"'"$SID"'","prompt":"<task-notification>\n<task-id>abc</task-id>\n<summary>Agent finished</summary>\n<result>can you review the audit: navmesh agent snap validate enabling, git history rebase</result>\n</task-notification>"}' > /tmp/chk020.json && grep -c '<task-notification>' /tmp/chk020.json; echo "SID=$SID"
       ```
-      Pass: `1` (the file holds the envelope tag; A2/A3 prove it also parses - Windows Python cannot
-      open Git Bash's `/tmp` path directly, which is why this check is a grep and not a json.load).
+      Pass: `1`, then `SID=chk-020-` followed by digits (the file holds the envelope tag; A2/A3
+      prove it also parses - Windows Python cannot open Git Bash's `/tmp` path directly, which is
+      why this check is a grep and not a json.load). Write the SID here: ____
       Fail: `0` or `grep: … No such file` - re-paste the command; the quotes must survive intact.
 
 - [ ] **A2. memory_recall stays silent on it.**
@@ -48,35 +52,44 @@ minted here (`chk-020`) so the hooks.db rows you read are this run's and nobody 
 
 - [ ] **A3. The skip is logged, keyed on this run's session id.**
       ```
-      python -c "import sqlite3;print(sqlite3.connect('database/hooks.db').execute(\"select outcome, reason from hook_events where hook='memory_recall' and session_id='chk-020' order by id desc limit 1\").fetchone())"
+      python -c "import sqlite3,sys;print(sqlite3.connect('database/hooks.db').execute(\"select outcome, reason from hook_events where hook='memory_recall' and session_id=?\",(sys.argv[1],)).fetchone())" "$SID"
       ```
       Pass: `('skipped', 'task-notification')`.
       <!-- src: memory/hook_state.py is_task_notification; memory/memory_recall.py main -->
-      Fail: `None` (the hook never ran - check the venv is active and you are in /h/projects/simplex_mind) or `('fired', …)`.
+      Fail: `None` (the hook never ran or could not parse the payload - check the venv is active, you are in /h/projects/simplex_mind, and this is the A1 terminal) or `('fired', …)`.
 
 - [ ] **A4. subconscious_recall stays silent on it.**
       ```
       python src/utils/agent_skills/subconscious/subconscious_recall.py < /tmp/chk020.json || echo "FAIL exit=$?"
       ```
-      Pass: NOTHING is printed (no `[subconscious: …]` marker). The payload deliberately carries
-      the reasoning-craft words (evidence, assumption, risk, trade-off) that used to match pieces.
+      Pass: NOTHING is printed (no `[subconscious: …]` marker), although the report contains
+      `can you review` and `audit` (A5b proves those words fire without the envelope).
       <!-- src: subconscious/subconscious_recall.py main - is_task_notification -> _done("skipped", "task-notification") before the index is read -->
       Fail: a JSON block with `"systemMessage": "[subconscious:`.
 
 - [ ] **A5. That skip is logged too.**
       ```
-      python -c "import sqlite3;print(sqlite3.connect('database/hooks.db').execute(\"select outcome, reason from hook_events where hook='subconscious_recall' and session_id='chk-020' order by id desc limit 1\").fetchone())"
+      python -c "import sqlite3,sys;print(sqlite3.connect('database/hooks.db').execute(\"select outcome, reason from hook_events where hook='subconscious_recall' and session_id=?\",(sys.argv[1],)).fetchone())" "$SID"
       ```
       Pass: `('skipped', 'task-notification')`.
       Fail: `None` or `('fired', …)`.
+
+- [ ] **A5b. Control: the same words WITHOUT the envelope do fire the subconscious** (under a
+      separate session id, `$SID-ctl`, so the cooldown from A4 cannot interfere).
+      ```
+      printf '%s' '{"session_id":"'"$SID"'-ctl","prompt":"can you review the audit: navmesh agent snap validate enabling, git history rebase"}' | python src/utils/agent_skills/subconscious/subconscious_recall.py | cut -c1-72
+      ```
+      Pass: `{"systemMessage": "[subconscious: risk-triage, attack-your-conclusion]",` (the trailing comma is part of the cut). <!-- src: subconscious_recall.py main systemMessage; subconscious/03-risk-triage.md + 06-attack-your-conclusion.md keywords -->
+      Fail: an empty line - then A4's silence proves nothing; report it.
+      **Expected - do not report:** this one injects into nothing (it runs outside a Claude session); it only writes a hooks.db row.
 
 - [ ] **A6. Your own words still fire (the budget was not spent).** This replays the decision
       read-only against memory.db, so it proves the matcher is intact without injecting anything.
       ```
       python src/utils/agent_skills/memory/memory_recall.py --explain "why do the recall hooks fire on background task notifications instead of my prompts"
       ```
-      Pass: the report lists at least one `ADMITTED` entry (the SIMP-D2-020 decision, memory #375,
-      is a global entry and matches this wording).
+      Pass: under `ADMITTED:` the first line starts with `#375 kw` (the SIMP-D2-020 decision, a
+      global entry that matches this wording).
       <!-- src: memory/memory_recall.py explain() - prints signal tokens and ADMITTED/REJECTED rows -->
       Fail: every row `REJECTED` or `no candidates` - the matcher itself regressed; report it.
       **Expected - do not report:** this command runs OUTSIDE a hook, so no `[memory-recall: #…]`
