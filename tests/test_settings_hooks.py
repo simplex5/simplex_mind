@@ -1,0 +1,45 @@
+"""Hook interpreter contract (SIMP-L3-003): every non-Windows hook command runs
+the repo venv's python when it exists and falls back to python3 otherwise. Bare
+python3 is system python on macOS — no requirements installed — so the Stop-hook
+ingest crashed on `import yaml` and recall/digest silently lost fastembed."""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+VENV_PREFIX = r'P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P=python3; "$P" '
+
+
+def _commands():
+    data = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    return [h["command"] for groups in data["hooks"].values()
+            for g in groups for h in g["hooks"]]
+
+
+def _unix_arm(cmd):
+    return cmd.split(";; *) ", 1)[1]
+
+
+def test_every_unix_hook_prefers_venv():
+    cmds = _commands()
+    assert cmds
+    for cmd in cmds:
+        assert _unix_arm(cmd).startswith(VENV_PREFIX), cmd
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="POSIX shell arm")
+@pytest.mark.parametrize("with_venv", [True, False])
+def test_interpreter_selection(tmp_path, with_venv):
+    fake = tmp_path / "venv" / "bin" / "python"
+    if with_venv:
+        fake.parent.mkdir(parents=True)
+        fake.write_text("#!/bin/sh\necho venv\n")
+        fake.chmod(0o755)
+    probe = VENV_PREFIX + "-c 'print(\"system\")'"
+    out = subprocess.run(["sh", "-c", probe], capture_output=True, text=True,
+                         env={**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)})
+    assert out.stdout.strip() == ("venv" if with_venv else "system")
