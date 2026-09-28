@@ -16,3 +16,18 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-133 — memory_recall hook audit: measure whether its per-prompt injections actually help
 
+## 03-2026-09-27_digest-audit-declined-manual-tests.md — 2026-09-27 23:16
+
+**Result:** D1 ticked: SIMP-D2-132 declined (reason blank; the user's words 'none of this sounds worth it. leave it alone' are quoted in the form)
+
+**Tickets:**
+- SIMP-D2-132 — Session digest audit: 48 KB (~12k tokens) injected every session - trim to what earns its place
+
+## 04-2026-09-27_bench-git-bash-and-unity-project-path-manual-tests.md — 2026-09-27 23:16
+
+**Result:** All 6 boxes passed; A3 from a plain terminal: score 100%, no ERROR, report errors 0, transcript has Bash ($0.32). Cosmetic: A3's grep also matched the report table header
+
+**Tickets:**
+- SIMP-D2-137 — simplex bench run from a plain terminal drops the scribe's Bash tool - child session cannot find Git Bash on F:
+- SIMP-D2-126 — simplex bench: sandboxed subagent model/effort benchmark (first use: scribe Opus 5.5 low vs Sonnet 5 xhigh)
+
