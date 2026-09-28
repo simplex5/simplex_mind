@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-09-07_readme-why-section-manual-tests_reviewed.md`. Ticket SIMP-D2-116 closes only on your marks.
 
-**Verified against:** c6875c450c91a68edac049d9152da25c64174cf8
+**Verified against:** 65aa7069091042fd6b214b9fb29b711f2d5c9061 — re-stamped 2026-09-27 (SIMP-D2-134) from c6875c4 after re-running A1-A3 as pasted; the only README edit since (fd81f54, SIMP-D2-130) is in the Features and Installation sections, outside this one.
 **Covers:** README.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -26,7 +26,7 @@ that matters.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `c6875c4` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `65aa706` or later.
 
 ---
 
@@ -36,7 +36,7 @@ that matters.
       ```
       grep -n -E '^## ' README.md | head -2; grep -c '^## Why does an AI need a brain? (the five-year-old version)$' README.md
       ```
-      Pass: `13:## Why does an AI need a brain? (the five-year-old version)`, then `40:## Architecture`, then `1`. <!-- src: README.md lines 13 and 40 at c6875c4 -->
+      Pass: `13:## Why does an AI need a brain? (the five-year-old version)`, then `40:## Architecture`, then `1`. <!-- src: README.md lines 13 and 40 at 65aa706 -->
       Fail: the first `## ` line is `Architecture` (section missing), a count other than `1`, or the heading at a different line (something else moved).
 
 - [ ] **A2. The four bullets end with the four mappings, in this order.**
