@@ -338,3 +338,25 @@ def test_audit_section_shows_pending_failure_and_review_due(isolated_digest):
 def test_review_due_in_future_stays_quiet(isolated_digest):
     _subconscious_root(isolated_digest, audit_state={"pending": [], "review_due": "2999-01-01"})
     assert not any("REVIEW DUE" in line for line in session_digest._get_subconscious_status())
+
+
+# ── SIMP-D2-135: the awaiting list must say when it is cut ──────────────────
+
+def _pending(n_rows, total):
+    rows = [{"id": f"X-{i}", "title": f"t{i}", "priority": "low"} for i in range(n_rows)]
+    return lambda **kw: {"success": True,
+                         "tickets": rows if kw.get("status") == "pending_user_verification" else [],
+                         "total": total if kw.get("status") == "pending_user_verification" else 0}
+
+
+def test_awaiting_list_names_the_rows_it_does_not_show(monkeypatch):
+    """animal-town had 116 awaiting tickets; the digest showed 50 and said nothing."""
+    monkeypatch.setattr(session_digest, "_ticket_list", _pending(50, 116))
+    out = session_digest.generate_digest()
+    assert "  …and 66 more — run `simplex checklist audit`" in out
+
+
+def test_awaiting_list_that_fits_gets_no_more_line(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _pending(7, 7))
+    out = session_digest.generate_digest()
+    assert "AWAITING YOUR CONFIRMATION" in out and "more — run" not in out

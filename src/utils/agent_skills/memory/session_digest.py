@@ -123,6 +123,8 @@ def _get_open_tickets() -> Dict[str, Any]:
             "high": high,
             "in_progress": ip_tickets,
             "pending_user": pv_tickets,
+            # uncapped, like 'count': the row list stops at the default limit (SIMP-D2-135)
+            "pending_total": pv_result.get('total', len(pv_tickets)) if pv_result.get('success') else len(pv_tickets),
         }
     except Exception as e:
         log.warning("digest: ticket section unavailable (%s)", e)
@@ -497,6 +499,9 @@ def generate_digest() -> str:
             if t.get('checklist'):  # the file to run (SIMP-D2-080)
                 line += f" — checklist: {t['checklist']}"
             parts.append(line)
+        hidden = tickets.get('pending_total', 0) - len(tickets['pending_user'])
+        if hidden > 0:  # a cut list must say so (SIMP-D2-135: 116 awaiting rendered as 50)
+            parts.append(f"  …and {hidden} more — run `simplex checklist audit`")
     checklist_line = _get_checklist_line()
     if checklist_line:
         parts.append(checklist_line)
