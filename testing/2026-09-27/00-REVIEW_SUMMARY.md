@@ -31,3 +31,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D2-137 — simplex bench run from a plain terminal drops the scribe's Bash tool - child session cannot find Git Bash on F:
 - SIMP-D2-126 — simplex bench: sandboxed subagent model/effort benchmark (first use: scribe Opus 5.5 low vs Sonnet 5 xhigh)
 
+## 05-2026-09-27_digest-awaiting-more-line-manual-tests.md — 2026-09-27 23:41
+
+**Result:** Prereqs, A1, A2 marked [x]; first A3 printed True (checklist defect: matched memory #495 under Recent Decisions); corrected A3 rerun by the user in chat: 'develop ticket section more-lines: 0'
+
+**Tickets:**
+- SIMP-D2-135 — Digest AWAITING YOUR CONFIRMATION list silently capped at 50 rows - animal-town has 116, no truncation line
+
