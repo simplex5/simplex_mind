@@ -29,11 +29,14 @@ for the limits and how to stop it). This file is the honest inventory.
 ## Where it does NOT go
 
 - Not into git: `database/*` is gitignored (only `ARCHITECTURE.md`, `MEMORY.md`, `systems.md` are tracked). The exception is `testing/` (checklists with your pasted evidence), which is committed on develop and stripped from every master merge.
-- Not to any server: there is no telemetry, no sync, no remote storage in this system.
+- Not to any storage server: there is no telemetry, no sync, and no remote copy of your databases.
+  The only outbound traffic is the model-provider calls below.
 - Two paths send data automatically. (1) The **weekly subconscious miss audit** (cron /
   `SimplexMind-SubconsciousAudit`, Sunday 04:00) sends your not-yet-labelled prompts to the model
   provider through headless `claude -p`: at most 5 calls of 40 prompts per run, and long prompts
-  are clipped to their first 600 and last 200 characters. Skip or unregister the job to stop it.
+  are clipped to their first 600 and last 200 characters. To stop it, remove its cron line, or on
+  Windows run `Unregister-ScheduledTask -TaskName SimplexMind-SubconsciousAudit -Confirm:$false`
+  in PowerShell.
   (2) The **optional** OpenAI embedding fallback above, which stays off unless you configure it.
   `simplex distill` and `simplex bench` send data only when you run them.
 
