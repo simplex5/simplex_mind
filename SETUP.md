@@ -119,15 +119,13 @@ This writes `"onboarding_complete": true` into `database/config.json` (local, un
 ```bash
 crontab -e
 # Add:
-*/5 * * * * ~/projects/simplex_mind/venv/bin/python \
-  ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py \
-  >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
-0 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
-  ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py \
-  >> ~/projects/simplex_mind/logs/subconscious_audit.log 2>&1
-30 4 * * 0 ~/projects/simplex_mind/venv/bin/python \
-  ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py \
-  >> ~/projects/simplex_mind/logs/memory_sweep.log 2>&1
+# cron's PATH is minimal and cron does not expand $HOME here: replace /home/YOU/.local/bin with the
+# directory printed by  dirname "$(command -v claude)"  (the weekly audit needs the claude CLI).
+# One entry per line: crontab has no line continuation. Untested on Linux/macOS (SIMP-D2-131).
+PATH=/usr/local/bin:/usr/bin:/bin:/home/YOU/.local/bin
+*/5 * * * * ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
+0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py >> ~/projects/simplex_mind/logs/subconscious_audit.cron.log 2>&1
+30 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py >> ~/projects/simplex_mind/logs/memory_sweep.cron.log 2>&1
 ```
 The second entry labels this machine's real prompts with a headless `claude -p` call (at most
 5 calls per run; the rest carries over), scores the subconscious triggers, and queues add/remove
@@ -136,7 +134,7 @@ manual: `simplex subconscious audit --dry-run`, then `simplex subconscious audit
 The third compiles a weekly proposal of memory.db entries to retire (deterministic rules:
 pending entries whose tickets are all closed, older duplicates, events older than 45 days)
 into a pending queue the session walks you through — nothing is retired until you approve,
-and `simplex memory restore <ID>` reverses a retirement.
+and `simplex memory restore <ID> --reason "..."` reverses a retirement.
 
 > This step turns on verbatim transcript storage. [PRIVACY.md](PRIVACY.md) documents exactly
 > what is collected, where it lives, and how to remove it (`simplex history purge`). For manual
@@ -168,9 +166,10 @@ python3 src/utils/agent_skills/git_commit.py commit -m "onboarding: initialize p
 ```bash
 python3 src/utils/agent_skills/doctor.py
 ```
-Expect `RESULT: HEALTHY` (exit 0). Any `[FAIL]` line comes with its one-line fix; a fresh
-setup may show `[WARN] subconscious audit: never run` and `[WARN] memory sweep: never run` — both clear
-after the first weekly cron run.
+Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)` (exit 0). Any `[FAIL]` line
+comes with its one-line fix. A fresh setup may warn `subconscious audit: never run`,
+`memory sweep: never run` (both clear after the first weekly run) and `git identity` (see
+SETUP-WINDOWS.md).
 
 ---
 
@@ -204,7 +203,7 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Init**: `init.py` — bootstraps `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
 - **Doctor**: `doctor.py` — 16 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
-- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical
+- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical
 ```
 
 ---

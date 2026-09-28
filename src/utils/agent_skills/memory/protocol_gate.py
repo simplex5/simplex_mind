@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Seven read-only checks per prompt:
+Nine read-only checks per prompt:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -38,6 +38,11 @@ Seven read-only checks per prompt:
 7. Pending distiller candidates — the memory distiller queued candidates
    that await the user's approve/reject (SIMP-D2-046); same shape as the
    subconscious audit check, once per session.
+8. Pending retire candidates — the weekly memory sweep queued entries to
+   retire (SIMP-D2-102); re-surfaced once per session, never applied.
+9. Preference/correction detector — the user's own words carry a directive
+   or correction and memory.db has not been written since (SIMP-D2-095):
+   demand the write.
 8. Preference / correction detector (SIMP-D2-095) — the user's own words
    match a directive shape ("from now on", "i'd prefer", "stop doing",
    "don't push …", "you keep …") -> demand the memory.db write now; on the
@@ -228,7 +233,8 @@ def check_distiller(state: dict) -> str:
 def check_sweep(state: dict) -> str:
     """Pending retire candidates from the weekly memory sweep -> surface them,
     once per session (SIMP-D2-102). The user decided retirement is a
-    conversation, not a chore: the session presents the queue by rule."""
+    conversation, not a chore: the session renders the MANDATORY proposal
+    table (SIMP-D2-109) from `--review --json`."""
     if "sweep" in state["once"]:
         return ""
     if not SWEEP_STATE.exists():
@@ -239,9 +245,9 @@ def check_sweep(state: dict) -> str:
     state["once"].append("sweep")
     return (
         f"- PENDING RETIRE CANDIDATES: {len(pending)} memory entries were proposed for "
-        f"retirement by the weekly sweep. Walk the user through them by rule this session "
-        f"(simplex memory sweep --review, then --approve/--reject <id|all>) — nothing is "
-        f"retired until the user approves; simplex memory restore reverses a mistake."
+        f"retirement by the weekly sweep. Render the MANDATORY proposal table for the user "
+        f"this session (simplex memory sweep --review --json, then --approve/--reject <id|all>) "
+        f"— nothing is retired until the user approves; simplex memory restore reverses a mistake."
     )
 
 

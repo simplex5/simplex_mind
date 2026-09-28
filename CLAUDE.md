@@ -119,7 +119,7 @@ projects:
 - **To switch projects:** `git checkout <branch>` in simplex_mind. That's the whole operation. On `master` or `develop`, no project is active.
 - To add a project: add an entry with `path`, `ref_file`, `ticket_prefix`, and `branch`.
 - New project branches are always created from `master`.
-- CLAUDE.md protocols are shared — commit protocol changes to master first, then merge into project branches.
+- CLAUDE.md protocols are shared — protocol changes land on `develop`, merge to `master` once verified, then project branches merge from `master` (ask the user which).
 
 ### Ref files are agent-agnostic
 
@@ -179,6 +179,7 @@ simplex memory search --query "..."
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
 simplex project use <name>         # = git checkout of that project's branch
+simplex project list
 simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
 simplex checklist complete <path> --result "..." --tickets <IDs>        # summary entry + move to completed/
@@ -186,6 +187,8 @@ simplex distill --dry-run          # memory distiller (manual; see Memory Protoc
 simplex subconscious audit --report   # trigger recall/precision per moment; --review --json for proposals
 simplex memory sweep --review      # weekly retire proposal: review, then --approve/--reject <id|all>
 simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is ever deleted)
+simplex memory explain "<prompt>"   # replay the memory-recall decision read-only
+simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 ```
 
 ---
@@ -205,8 +208,11 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
    `simplex checklist new --feature <slug> --ticket <ID> --covers <paths>`, which writes
    `testing/<YYYY-MM-DD>/NN-<YYYY-MM-DD>_<slug>-manual-tests.md` and records the path on the
    ticket. `pending_user_verification` is DENIED until a checklist path is recorded.
+   `simplex checklist new … --mark-user-facing` sets the ticket's flag in the same call.
 3. Park the ticket at `pending_user_verification`; the digest lists it under AWAITING YOUR
-   CONFIRMATION with the checklist path. Hand the user the path in the response.
+   CONFIRMATION with the checklist path (capped at 50 rows; a longer queue ends with
+   `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). Hand the user the path in the
+   response.
 4. The user runs it and returns `<name>_reviewed.md` with `[x]` marks and pasted evidence.
 5. Review round, in this fixed order: (a) create tickets from the annotations first;
    (b) `simplex checklist complete <path> --result "<one line>" --tickets <IDs>` appends the
@@ -214,12 +220,23 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
    `testing/<date>/completed/`; (c) close the ticket with `--user-confirmed` quoting their
    marks. `done`/`wont_fix` on a user-facing ticket is DENIED without a recorded checklist
    AND the user's quoted marks. The summary is a user-facing digest only — never read it to
-   reconstruct state; the queue lives in the ticket DB.
+   reconstruct state; the queue lives in the ticket DB. `simplex checklist complete` replaces
+   shell prompts, home paths and user/host names in pasted evidence with placeholders unless
+   `--no-scrub` is passed (SIMP-D2-090).
+6. **Declined before anything ships (SIMP-D2-136, user decision 2026-09-27).** The closure
+   guard has no exception. Scaffold a one-box decline checklist with
+   `simplex checklist new --feature <slug>-declined --ticket <ID>`: it states what was
+   proposed and the user's words, and has one box
+   `- [ ] D1. I declined <ID>; nothing was built and nothing should be.` with a blank for
+   their reason. Park at `pending_user_verification`; when the ticked copy comes back,
+   `simplex checklist complete`, then close `--status wont_fix --user-confirmed "<their mark>"`.
 
 Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
 folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is
 committed on **develop only** — `git_commit.py merge-master` strips it from every master merge
-and `push_guard.py` denies pushing a master that carries it. On a project branch the same
+and `push_guard.py` denies pushing a master that carries it. `git_commit.py commit` stages
+`testing/` only on `develop`; on any other branch it prints a Skipping line, and
+`--paths testing/...` forces it (SIMP-D2-123). On a project branch the same
 rule applies to that project's own `testing/` tree (its ref file may add project rules).
 
 ## Checklist Authoring Protocol (MANDATORY)
@@ -302,8 +319,10 @@ a legible report and the harness auto-memory; both felt like recording memory, a
 queryable systems stayed empty for five hours. SIMP-D2-017.)
 
 The `protocol_gate.py` UserPromptSubmit hook enforces this deterministically: it detects
-auto-memory-instead-of-memory.db substitution, overdue ticket-cadence summaries, and pending
-subconscious-audit trigger candidates, and injects a demand when a condition holds. Treat its demands as
+auto-memory-instead-of-memory.db substitution, overdue ticket-cadence summaries, pending
+distiller / retire-sweep / subconscious-audit candidates, an unsurfaced diagnosis reframe
+(split-from on a user-reported bug), ref-file and branch drift, and a user preference or
+correction not yet written to memory.db (SIMP-D2-095), and injects a demand when a condition holds. Treat its demands as
 non-optional. The cadence is scoped per project via the `project:<name>` tags memory_write
 auto-appends (global fallback until a project's first tagged write). A
 `[protocol-gate degraded: <check> failed]` marker means a gate check itself is broken — that
@@ -321,7 +340,11 @@ recorded background, verify anything time-sensitive, and still search explicitly
 prompt depends on past decisions the hook did not surface. Both recall hooks (memory and
 subconscious) skip background-task completion notices - a finished subagent's report wrapped
 in the `<task-notification>` envelope is not the user's words and no longer spends the
-once-per-session budget (SIMP-D2-020; hooks.db logs the skip as `task-notification`).
+once-per-session budget (SIMP-D2-020; hooks.db logs outcome `skipped`, reason `task-notification`).
+The memory hook also skips prompts under 5 words, slash commands, and harness-sent notices
+such as the usage-limit-reset message (reason `harness-prompt`, SIMP-D2-133), and never
+injects an `event` entry older than 14 days (`EVENT_MAX_AGE_DAYS`).
+`simplex memory explain "<prompt>"` replays its decision read-only.
 
 **Write a memory entry:**
 ```bash
@@ -375,6 +398,12 @@ pending queue — nothing reaches memory.db until the user approves (`--review`,
 `--approve <id>` / `--reject <id>`). The digest and protocol gate surface `PENDING MEMORY
 CANDIDATES`; propose them to the user, never approve on your own. Never run it unattended.
 (The weekly subconscious audit is the one bounded exception — see Subconscious.)
+
+**Bench (manual, SIMP-D2-126):** `simplex bench` spends money on every run except `--dry-run`,
+`--self-test` and `--list-tasks`; run it only when the user asks. Capped by `--budget-usd` per
+run and `--total-budget-usd` per matrix. On Windows it hands its child session
+`CLAUDE_CODE_GIT_BASH_PATH` (from the environment, or `bin/bash.exe` beside `git` on PATH) and
+refuses to spend when no Git Bash is found (SIMP-D2-137).
 
 **Retire sweep (weekly cron, SIMP-D2-102):** `memory/memory_sweep.py` compiles a proposal of
 entries to retire from deterministic rules only — pending-wording entries whose cited tickets
@@ -512,6 +541,7 @@ On `master` or `develop` (no active project), tickets fall through to simplex_mi
 **Commands:**
 ```bash
 # Create (targets active project by default)
+# --project is metadata only; --target picks the database
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type <bug|feature|task|improvement|documentation> \
     --title "Short summary" \
@@ -549,7 +579,8 @@ python3 src/utils/agent_skills/tickets/ticket_update.py \
 `--user-confirmed "<the user's verbatim confirmation>"` is passed — only pass words the
 user actually said; the quote is stored on the ticket as an audit string. Until the user
 confirms, park the fix with `--status pending_user_verification` (surfaced in the session
-digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
+digest as AWAITING YOUR CONFIRMATION — capped at 50 rows; a longer queue ends with
+`…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
 
 **Closure guard rule 2 (SIMP-D2-080):** a ticket marked `--user-facing` (set-only; `UF *` in
@@ -573,7 +604,7 @@ twin. `ticket_update.py` applies field updates (status/priority/title/descriptio
 **Hard rule: Create a ticket before starting any work that edits files.**
 No exceptions. `question:` prefix is the only exemption.
 Machine-enforced by `tickets/pretooluse_gate.py` (PreToolUse hook): when an
-Edit/Write/NotebookEdit call starts and no open/in_progress/pending_user_verification ticket in
+Edit/Write/NotebookEdit/MultiEdit call starts and no open/in_progress/pending_user_verification ticket in
 the routed DB has been created or touched since the session started (SIMP-D2-071 — backlog
 tickets do not count; SIMP-D2-099 — review-round work under a parked ticket counts; the session
 start is the SessionStart stamp, SIMP-D2-108), it
@@ -760,7 +791,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 **Never commit:**
 - `projects.yaml` — local config, gitignored
 - `database/config.json` — local onboarding/config state (committing it made fresh clones skip onboarding — SIMP-D2-021)
-- Benchmark runs — output is gitignored
+- Benchmark runs — `simplex bench` writes to `%TEMP%/simplex-bench/<UTC>/`, outside the repo, and refuses an `--out` inside the checkout
 - Edits to `database/memory/logs/` or `database/*.db` — local session state
 
 ---
@@ -783,7 +814,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 - `master` and `develop` are the only branches pushed online and both must stay project-free: never merge project branches into them, and never let project registrations (systems.md/MEMORY.md/config entries naming a project) land on them. Framework work reaches master by merging develop once verified. User-preference config (e.g. the statusline script) lives outside the repo in `~/.claude/`.
 - **MANDATORY after every git pull that brings major changes into master:** immediately offer to update project branches, and ALWAYS ask the user which projects should receive the update (`git merge master` per selected branch). Never merge into project branches unprompted, and never skip the ask.
 
-*(Add new guardrails as mistakes happen. Keep this under 15 items.)*
+*(Add new guardrails as mistakes happen. Keep this at 15 items or fewer.)*
 
 ---
 
@@ -801,7 +832,9 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, ingest)
 │   └── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe)
-├── tests/                             ← pytest suite (hermetic; "a new tool needs a test")
+├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
+├── scripts/
+│   └── setup_windows_tasks.ps1        ← Task Scheduler: Ingest every 5 min, SubconsciousAudit Sun 04:00, MemorySweep Sun 04:30
 ├── testing/                           ← manual-test checklists by day (develop only; stripped from master by merge-master)
 ├── database/
 │   ├── memory/
@@ -822,6 +855,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, miss audit
     ├── git_commit.py                  ← git operations
+    ├── agent_bench.py                 ← simplex bench: sandboxed subagent model/effort benchmark (spends money)
     ├── checklist_audit.py             ← pending manual-test checklist staleness (simplex checklist audit)
     ├── checklist_new.py               ← scaffold a checklist + record it on the ticket (simplex checklist new)
     ├── checklist_complete.py          ← review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)

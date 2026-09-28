@@ -92,6 +92,12 @@ caches labels by message uuid (each prompt paid for once), scores the live
 triggers per moment (recall + precision), and **queues** add/remove trigger
 proposals. **Nothing is applied without approval.**
 
+Proposals: add = a missed prompt's signal phrase with support ≥ 2 prompts across
+≥ 2 sessions and label precision ≥ 0.6 (≤ 5 words), applied to every piece of that
+moment; remove = a keyword with ≥ 3 fires at precision ≤ 0.4. The queue is capped
+at 10; a candidate unreviewed for 28 days moves to `expired`, and candidates the
+library has moved past are dropped (STALE/GONE).
+
 Unattended spend is capped at 5 model calls per weekly run (~200 prompts,
 batches of 40); the rest carries to the next run — a deliberate, documented
 exception to the distiller's never-unattended rule (user decision 2026-09-27).
@@ -113,8 +119,12 @@ Sunday 04:00 — Windows task `SimplexMind-SubconsciousAudit`
 (`scripts/setup_windows_tasks.ps1`), elsewhere cron:
 
 ```
-0 4 * * 0 <repo>/venv/bin/python <repo>/src/utils/agent_skills/subconscious/subconscious_audit.py >> <repo>/logs/subconscious_audit.log 2>&1
+0 4 * * 0 <repo>/venv/bin/python <repo>/src/utils/agent_skills/subconscious/subconscious_audit.py >> <repo>/logs/subconscious_audit.cron.log 2>&1
 ```
+
+Known limit (SIMP-D2-131, open): cron's minimal PATH may not find `claude`; put
+its directory on the crontab's PATH or labelling fails (surfaced as
+`SUBCONSCIOUS AUDIT FAILED`).
 
 The audit replaced the keyword autotune, which mined candidate phrases by
 statistics alone.

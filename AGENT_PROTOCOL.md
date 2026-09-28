@@ -28,6 +28,8 @@ pip install -e .
 # simplex history ingest|search|stats|purge
 # simplex checklist new|complete|audit
 # simplex project use <name> (= git checkout of the project's branch) / project list
+# simplex subconscious audit|index
+# simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
 # Output is forced to UTF-8, so piping it in Git Bash is safe (SIMP-D2-104).
 # The script paths in this document remain canonical and always work without the
 # install — hooks and cron call them directly.
@@ -112,14 +114,17 @@ auto-inferred for read/update operations (e.g. PROJ-L1-122 → my-project). On `
 **Commands:**
 ```bash
 # Create (targets active project by default)
+# --project is metadata only; --target picks the database
+# --origin is REQUIRED for --type bug
+# --user-facing: the change alters what the user runs/reads/sees: closes only on a checklist + their marks (SIMP-D2-080)
 python src/utils/agent_skills/tickets/ticket_create.py \
     --type <bug|feature|task|improvement|documentation> \
     --title "Short summary" \
     --project <name> \
     --priority <low|medium|high|critical> \
     --description "Full details" \
-    --origin <user_report|agent_found|checklist_review|automated>  # REQUIRED for --type bug
-    --user-facing   # the change alters what the user runs/reads/sees: closes only on a checklist + their marks (SIMP-D2-080)
+    --origin <user_report|agent_found|checklist_review|automated> \
+    --user-facing
 # Create targeting a specific project
 python src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
@@ -152,7 +157,8 @@ python src/utils/agent_skills/tickets/ticket_update.py \
 `--user-confirmed "<the user's verbatim confirmation>"` is passed — only pass words the
 user actually said; the quote is stored on the ticket as an audit string. Until the user
 confirms, park the fix with `--status pending_user_verification` (surfaced in the session
-digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
+digest as AWAITING YOUR CONFIRMATION — capped at 50 rows; a longer queue ends with
+`…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
 
 **Closure guard rule 2 (SIMP-D2-080):** a `--user-facing` ticket (set-only flag) cannot park at
@@ -163,6 +169,13 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 `checklist_complete.py <path> --result "…" --tickets <IDs>` after the user's `_reviewed.md` copy
 comes back (tickets from the annotations first, then the summary, then the move into
 `completed/`). Authoring rules: the Checklist Authoring Protocol in CLAUDE.md / AGENTS.md.
+**Declined before anything ships (SIMP-D2-136, user decision 2026-09-27).** The closure guard
+has no exception. Scaffold a one-box decline checklist with
+`simplex checklist new --feature <slug>-declined --ticket <ID>`: it states what was proposed
+and the user's words, and has one box
+`- [ ] D1. I declined <ID>; nothing was built and nothing should be.` with a blank for their
+reason. Park at `pending_user_verification`; when the ticked copy comes back,
+`simplex checklist complete`, then close `--status wont_fix --user-confirmed "<their mark>"`.
 
 **Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
 listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
@@ -181,6 +194,8 @@ twin. `ticket_update.py` applies field updates (status/priority/title/descriptio
 
 **Session triggers:**
 - **Start**: run `ticket_list.py --status open`, report count + any critical/high items.
+- When the user asks about tickets without naming a project, ask which project — do not guess.
+- `--all-projects` only on master/develop; with a project active every ticket query scopes to it.
 - **During work**: create tickets as issues surface — do not batch at the end.
 - **End**: summarise tickets created this session by ID and title.
 
@@ -201,6 +216,10 @@ python src/utils/agent_skills/memory/memory_write.py \
     --importance <1-10>
 ```
 (`--type note` is accepted but is daily-log-only — never persisted to memory.db.)
+
+Entries are auto-scoped to the active project; a cross-project or framework fact written on a
+project branch must pass `--scope global`, or sessions on master/develop never recall it
+(SIMP-D2-037).
 
 **Supersede, retire, restore (SIMP-D2-093/103):** `--supersedes <ID>` replaces an earlier entry
 and closes it in the same transaction (`is_active = 0`, `superseded_by` link; same scope or
@@ -245,9 +264,10 @@ python src/utils/agent_skills/git_commit.py status   # see what's changed
 python src/utils/agent_skills/git_commit.py diff     # review before committing
 python src/utils/agent_skills/git_commit.py commit -m "message"
 python src/utils/agent_skills/git_commit.py commit -m "message" --paths path/to/file.py
+python src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, runs pytest first (--skip-tests to skip)
 ```
 
-By default `commit` stages all framework source directories and root config files.
+By default `commit` stages all framework source directories and root config files (`testing/` only on develop).
 Use `--paths` to stage specific files only.
 
 **Commit automatically after:**
@@ -360,7 +380,9 @@ When a prefix is present: ticket is created at the start, prefix stripped before
 
 Conversation transcripts are ingested automatically from Claude Code JSONL files via two
 mechanisms: a Stop hook in `.claude/settings.json` (runs after every Claude Code response,
-~0 lag) and an optional cron job every 5 minutes (safety net for crashes or non-Claude agents).
+~0 lag) and an optional cron job every 5 minutes (safety net for crashes or missed hooks).
+The scheduled job ingests Claude Code transcripts only (`~/.claude/projects/*/`); sessions run
+in other agents are not captured, so decisions made there must go to memory.db/tickets explicitly.
 
 **Search past conversations:**
 ```bash
@@ -414,14 +436,15 @@ python3 src/utils/agent_skills/conversation/conversation_purge.py \
 
 ### 4.6 Session Digest
 
-Run at the start of every session for focused context (< 200 lines):
+Run at the start of every session for focused context (< 200 lines; the ref-file section is appended after the cap):
 
 ```bash
 python3 src/utils/agent_skills/memory/session_digest.py
 ```
 
 Outputs: open ticket count (the uncapped total — SIMP-D2-058) + critical/high items, in-progress
-and AWAITING YOUR CONFIRMATION lists, the 5 newest decisions from the last 14 days (up to 800
+and AWAITING YOUR CONFIRMATION lists (capped at 50 rows; a longer queue ends with
+`…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), the 5 newest decisions from the last 14 days (up to 800
 chars each — SIMP-D2-071; dated by `authored_at`), active systems summary, last 5 git commits,
 the `Pending checklists:` line, and — when non-empty — the distiller queue (`## Memory
 Candidates`), the subconscious audit (`PENDING SUBCONSCIOUS CANDIDATES`, `SUBCONSCIOUS REVIEW DUE`, run failure) and the retire sweep

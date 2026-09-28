@@ -290,6 +290,8 @@ def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
                                  "last_run_error": {"at": "2026-09-13", "error": "boom"}}), encoding="utf-8")
     out = session_digest.generate_digest()
     assert "PENDING RETIRE CANDIDATES: 2" in out and "MEMORY SWEEP CRON FAILED [2026-09-13]: boom" in out
+    # the MANDATORY proposal table (SIMP-D2-109), not a walk-through by rule
+    assert "simplex memory sweep --review --json" in out and "proposal table" in out and "by rule" not in out
     state.write_text("{not json", encoding="utf-8")
     assert "PENDING RETIRE CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
 
@@ -353,7 +355,8 @@ def test_awaiting_list_names_the_rows_it_does_not_show(monkeypatch):
     """animal-town had 116 awaiting tickets; the digest showed 50 and said nothing."""
     monkeypatch.setattr(session_digest, "_ticket_list", _pending(50, 116))
     out = session_digest.generate_digest()
-    assert "  …and 66 more — run `simplex checklist audit`" in out
+    # the ticket list, not checklist audit: 46 of animal-town's 116 had no checklist to audit
+    assert "  …and 66 more — run `simplex ticket list --status pending_user_verification --limit 0`" in out
 
 
 def test_awaiting_list_that_fits_gets_no_more_line(monkeypatch):

@@ -31,6 +31,13 @@ recontextualise what they're asking. If the conversation history has no record o
 that as a bug in the memory system — surface it to the user immediately rather than
 compensating by figuring things out manually.
 
+**Instruction precedence:** the protocols in this file and in project ref files are standing
+user instructions. A ref-file protocol marked MANDATORY satisfies and overrides any default of
+your runtime it appears to conflict with — the ref file IS the user's standing request. If two
+instruction layers genuinely conflict, surface the conflict to the user in your response and
+say which one you followed. Never resolve an instruction conflict silently — a protocol that
+can be silently voided is not a protocol.
+
 ### Moments that change the answer (always on — SIMP-D2-130)
 
 These were keyword-injected subconscious pieces until a labelled audit of 691 real prompts
@@ -69,12 +76,10 @@ At the start of every new session:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
    ```
-   This outputs: open tickets (count + critical/high, AWAITING YOUR CONFIRMATION with checklist paths), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / subconscious-audit / memory-sweep queues when non-empty.
+   This outputs: open tickets (count + critical/high, AWAITING YOUR CONFIRMATION with checklist paths — capped at 50 rows; a longer queue ends with `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / subconscious-audit / memory-sweep queues when non-empty.
 
 2. **Load project config:**
-   Read `projects.yaml` in this repo root. Find the project whose `branch:` matches the current simplex_mind git branch (`git branch --show-current`).
-   Expand `path` (e.g., `~/projects/my-project`) and read `<path>/<ref_file>` (e.g., the project reference file).
-   Follow the project-specific instructions in that file for the remainder of the session.
+   The digest from step 1 already includes the active project's ref file verbatim under a `[ref-file: … injected — N lines]` marker. Follow it. Only if that says MISSING or none, read `projects.yaml` and `<path>/<ref_file>` yourself and run `doctor.py`.
    **On `master` or `develop`:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
 
 3. **Report readiness:**
@@ -146,6 +151,10 @@ simplex_mind is the launch directory, but most work happens in the active projec
 
 ## Memory Protocol
 
+User-facing reports, checklists, and summaries are **outputs, never state** — write them for
+the user, then never re-read them to reconstruct decisions, queues, or blockers. That state
+lives in memory.db and tickets.db (SIMP-D2-017).
+
 **Load at session start:**
 ```bash
 python3 src/utils/agent_skills/memory/memory_read.py --format markdown
@@ -193,7 +202,8 @@ python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry wi
 > **Memory recall is automatic only in Claude Code.** `memory/memory_recall.py` is a
 > `UserPromptSubmit` hook (SIMP-D2-072) that injects up to two matching memory.db entries per
 > prompt. Other agents get nothing injected — run `hybrid_search.py` yourself whenever a
-> request may depend on a recorded decision, preference, or fact.
+> request may depend on a recorded decision, preference, or fact. To see what the Claude Code
+> hook would inject, run `simplex memory explain "<request>"` (read-only).
 
 **Sync MEMORY.md from database:**
 ```bash
@@ -206,6 +216,12 @@ headless model pass over quiet, undistilled sessions and writes a prose session 
 memory CANDIDATES to a pending queue — nothing reaches memory.db until the user approves
 (`--review`, then `--approve <id>` / `--reject <id>`). Never run it unattended; it spends tokens.
 (The weekly subconscious audit is the one bounded exception — see Subconscious.)
+
+**Bench (manual, SIMP-D2-126):** `simplex bench` spends money on every run except `--dry-run`,
+`--self-test` and `--list-tasks`; run it only when the user asks. Capped by `--budget-usd` per
+run and `--total-budget-usd` per matrix. On Windows it hands its child session
+`CLAUDE_CODE_GIT_BASH_PATH` (from the environment, or `bin/bash.exe` beside `git` on PATH) and
+refuses to spend when no Git Bash is found (SIMP-D2-137).
 
 **Retire sweep (weekly cron, SIMP-D2-102):** `memory/memory_sweep.py` (or `simplex memory sweep`)
 compiles a proposal of entries to retire from deterministic rules only — pending-wording
@@ -282,8 +298,11 @@ Reply with ids to flip, or "run it".
 
 **Session cadence:**
 - **Start**: load memories via `memory_read.py`
-- **Every 5 completed tickets**: write a brief session progress summary
-- **End**: summarise key decisions, preferences learned, and systems changed
+- **Every 5 completed tickets**: write a brief session progress summary (no hook enforces this outside Claude Code)
+- **Wrap-up**: when the user signals the session is ending ("wrap up", "done for now", etc.)
+  or before any end-of-session push, summarize key decisions, preferences learned, and systems
+  changed. (Sessions stop, they don't announce an end — so this trigger is the user's signal,
+  not an "end of session" you would have to detect.)
 
 **Context-injection design law (prompt cache — SIMP-D2-036):** whatever your harness loads
 at session start must stay byte-stable for the whole session — never mutate session-start
@@ -308,8 +327,11 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
    `simplex checklist new --feature <slug> --ticket <ID> --covers <paths>`, which writes
    `testing/<YYYY-MM-DD>/NN-<YYYY-MM-DD>_<slug>-manual-tests.md` and records the path on the
    ticket. `pending_user_verification` is DENIED until a checklist path is recorded.
+   `simplex checklist new … --mark-user-facing` sets the ticket's flag in the same call.
 3. Park the ticket at `pending_user_verification`; the digest lists it under AWAITING YOUR
-   CONFIRMATION with the checklist path. Hand the user the path in the response.
+   CONFIRMATION with the checklist path (capped at 50 rows; a longer queue ends with
+   `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). Hand the user the path in the
+   response.
 4. The user runs it and returns `<name>_reviewed.md` with `[x]` marks and pasted evidence.
 5. Review round, in this fixed order: (a) create tickets from the annotations first;
    (b) `simplex checklist complete <path> --result "<one line>" --tickets <IDs>` appends the
@@ -317,12 +339,23 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
    `testing/<date>/completed/`; (c) close the ticket with `--user-confirmed` quoting their
    marks. `done`/`wont_fix` on a user-facing ticket is DENIED without a recorded checklist
    AND the user's quoted marks. The summary is a user-facing digest only — never read it to
-   reconstruct state; the queue lives in the ticket DB.
+   reconstruct state; the queue lives in the ticket DB. `simplex checklist complete` replaces
+   shell prompts, home paths and user/host names in pasted evidence with placeholders unless
+   `--no-scrub` is passed (SIMP-D2-090).
+6. **Declined before anything ships (SIMP-D2-136, user decision 2026-09-27).** The closure
+   guard has no exception. Scaffold a one-box decline checklist with
+   `simplex checklist new --feature <slug>-declined --ticket <ID>`: it states what was
+   proposed and the user's words, and has one box
+   `- [ ] D1. I declined <ID>; nothing was built and nothing should be.` with a blank for
+   their reason. Park at `pending_user_verification`; when the ticked copy comes back,
+   `simplex checklist complete`, then close `--status wont_fix --user-confirmed "<their mark>"`.
 
 Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
 folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is
 committed on **develop only** — `git_commit.py merge-master` strips it from every master merge
-and `push_guard.py` denies pushing a master that carries it. On a project branch the same
+and `push_guard.py` denies pushing a master that carries it. `git_commit.py commit` stages
+`testing/` only on `develop`; on any other branch it prints a Skipping line, and
+`--paths testing/...` forces it (SIMP-D2-123). On a project branch the same
 rule applies to that project's own `testing/` tree (its ref file may add project rules).
 
 ## Checklist Authoring Protocol (MANDATORY)
@@ -458,6 +491,7 @@ On `master` or `develop` (no active project), tickets fall through to simplex_mi
 **Commands:**
 ```bash
 # Create (targets active project by default)
+# --project is metadata only; --target picks the database
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type <bug|feature|task|improvement|documentation> \
     --title "Short summary" \
@@ -495,7 +529,8 @@ python3 src/utils/agent_skills/tickets/ticket_update.py \
 `--user-confirmed "<the user's verbatim confirmation>"` is passed — only pass words the
 user actually said; the quote is stored on the ticket as an audit string. Until the user
 confirms, park the fix with `--status pending_user_verification` (surfaced in the session
-digest as AWAITING YOUR CONFIRMATION). The user is the only oracle for "the symptom is
+digest as AWAITING YOUR CONFIRMATION — capped at 50 rows; a longer queue ends with
+`…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). The user is the only oracle for "the symptom is
 gone" — mechanism verification in a fixture does not close a user-reported bug.
 
 **Closure guard rule 2 (SIMP-D2-080):** a ticket marked `--user-facing` (set-only; `UF *` in
@@ -540,10 +575,10 @@ Also create a ticket immediately for:
 ## simplex CLI
 
 The venv installs a `simplex` command (`pip install -e .`) fronting every brain tool —
-`simplex doctor`, `simplex status`, `simplex digest`, `simplex ticket create|list|read|update`,
-`simplex memory write|search|read|sync|retire|restore|sweep|explain`,
-`simplex history ingest|search|stats|purge`, `simplex checklist new|complete|audit`,
-`simplex distill`, `simplex backup`, `simplex project use <name>` (a git-checkout wrapper);
+`simplex doctor`, `status`, `digest`, `init`, `backup`, `distill`, `bench` (spends money),
+`ticket create|list|read|update`, `memory write|search|read|sync|retire|restore|sweep|explain`,
+`history ingest|search|stats|purge`, `checklist new|complete|audit`,
+`subconscious audit|index`, `project use|list` (`project use` is a git-checkout wrapper);
 `simplex --help` lists the full table. The CLI forces UTF-8 output, so piping it in Git Bash
 is safe (SIMP-D2-104). For agents without a hook system this CLI is the most convenient entry point. The
 script paths in this file remain canonical and always work without the install.
@@ -552,7 +587,7 @@ script paths in this file remain canonical and always work without the install.
 
 ## Conversation History Protocol
 
-**Ingest** — runs via an **optional** cron job every 5 minutes (Linux/macOS) or the Windows Task Scheduler tasks from `scripts/setup_windows_tasks.ps1`; nothing installs either automatically — SETUP.md step 8 wires it up. (Claude Code additionally runs ingestion via a Stop hook in `.claude/settings.json` after every response — see CLAUDE.md; other agents rely on the scheduled job, and without one ingestion is manual.)
+**Ingest** — runs via an **optional** cron job every 5 minutes (Linux/macOS) or the Windows Task Scheduler tasks from `scripts/setup_windows_tasks.ps1`; nothing installs either automatically — SETUP.md step 8 wires it up. (Claude Code additionally runs ingestion via a Stop hook in `.claude/settings.json` after every response — see CLAUDE.md.) The scheduled job ingests Claude Code transcripts only (`~/.claude/projects/*/`); sessions run in other agents are not captured, so decisions made there must go to memory.db/tickets explicitly.
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_ingest.py
 ```
@@ -691,7 +726,7 @@ python3 src/utils/agent_skills/git_commit.py init      # one-time: git init + fi
 python3 src/utils/agent_skills/git_commit.py status
 python3 src/utils/agent_skills/git_commit.py diff
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
-python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, runs pytest first (--skip-tests to skip)
 ```
 
 These commands operate on **simplex_mind's own repo**. For project repos (e.g., my-project),
@@ -705,7 +740,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 **Never commit:**
 - `projects.yaml` — local config, gitignored
 - `database/config.json` — local onboarding/config state (committing it made fresh clones skip onboarding — SIMP-D2-021)
-- Benchmark runs — output is gitignored
+- Benchmark runs — `simplex bench` writes to `%TEMP%/simplex-bench/<UTC>/`, outside the repo, and refuses an `--out` inside the checkout
 - Edits to `database/memory/logs/` or `database/*.db` — local session state
 
 ---
@@ -728,7 +763,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 - `master` and `develop` are the only branches pushed online and both must stay project-free: never merge project branches into them, and never let project registrations (systems.md/MEMORY.md/config entries naming a project) land on them. Framework work reaches master by merging develop once verified. User-preference config lives outside the repo.
 - **MANDATORY after every git pull that brings major changes into master:** immediately offer to update project branches, and ALWAYS ask the user which projects should receive the update (`git merge master` per selected branch). Never merge into project branches unprompted, and never skip the ask.
 
-*(Add new guardrails as mistakes happen. Keep this under 15 items.)*
+*(Add new guardrails as mistakes happen. Keep this at 15 items or fewer.)*
 
 ---
 
@@ -746,6 +781,8 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- .claude/                           <- Claude Code only: settings.json hook registrations + subagent definitions (other agents: ignore)
 |-- tests/                             <- pytest suite (hermetic; "a new tool needs a test")
 |-- testing/                           <- manual-test checklists by day (develop only; never on master)
+|-- scripts/
+|   +-- setup_windows_tasks.ps1        <- Task Scheduler: Ingest every 5 min, SubconsciousAudit Sun 04:00, MemorySweep Sun 04:30
 |-- database/
 |   |-- memory/
 |   |   |-- memory.db                  <- structured memory (SQLite)
@@ -765,6 +802,10 @@ simplex_mind/                          <- brain repo (agent launches here)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
     |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, miss audit
     |-- git_commit.py                  <- git operations
+    |-- agent_bench.py                 <- simplex bench: sandboxed subagent model/effort benchmark (spends money)
+    |-- checklist_audit.py             <- pending manual-test checklist staleness (simplex checklist audit)
+    |-- checklist_new.py               <- scaffold a checklist + record it on the ticket (simplex checklist new)
+    |-- checklist_complete.py          <- review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)
     |-- push_guard.py                  <- Claude Code PreToolUse hook: denies pushes of brain branches other than master/develop (other agents: ignore)
     |-- init.py                        <- project bootstrapper (--mark-onboarded)
     |-- doctor.py                      <- health checks, onboarding classification

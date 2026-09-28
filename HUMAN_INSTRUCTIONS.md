@@ -84,7 +84,7 @@ python3 src/utils/agent_skills/doctor.py
 Onboarding asks for your project's path, name, ticket prefix, and goals, then writes
 `projects.yaml` (local config — gitignored, never committed) and the project's reference file.
 
-## Step 4 — Conversation history
+## Step 4 — Conversation history and weekly jobs
 
 **Claude Code: nothing to do.** Ingestion runs automatically via a Stop hook in
 `.claude/settings.json` after every response.
@@ -96,9 +96,13 @@ safety net for crashed sessions:
 ```bash
 crontab -e
 # Add (adjust the path if simplex_mind isn't at ~/projects/simplex_mind):
-*/5 * * * * ~/projects/simplex_mind/venv/bin/python \
-  ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py \
-  >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
+# cron's PATH is minimal and cron does not expand $HOME here: replace /home/YOU/.local/bin with the
+# directory printed by  dirname "$(command -v claude)"  (the weekly audit needs the claude CLI).
+# One entry per line: crontab has no line continuation. Untested on Linux/macOS (SIMP-D2-131).
+PATH=/usr/local/bin:/usr/bin:/bin:/home/YOU/.local/bin
+*/5 * * * * ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
+0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py >> ~/projects/simplex_mind/logs/subconscious_audit.cron.log 2>&1
+30 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py >> ~/projects/simplex_mind/logs/memory_sweep.cron.log 2>&1
 ```
 
 **Windows:** run `scripts/setup_windows_tasks.ps1` instead — it registers the equivalent
@@ -106,7 +110,8 @@ Task Scheduler jobs (per-user, no admin required).
 
 > This step turns on verbatim transcript storage — your prompts and the agent's responses are
 > saved to a local database. [PRIVACY.md](PRIVACY.md) lists exactly what is collected, where
-> it lives (all local, nothing leaves the machine), and how to delete any of it.
+> it lives (stored locally; the weekly subconscious audit sends recent prompts to the model
+> provider to label them — PRIVACY.md says how to stop it), and how to delete any of it.
 
 ---
 
@@ -119,9 +124,9 @@ simplex doctor
 ```
 
 This runs a battery of health checks — databases, config, hooks, search index, venv — and prints a
-one-line fix for anything broken. `RESULT: HEALTHY` (exit 0) means everything is wired up.
-A fresh setup may show `[WARN] subconscious audit: never run` and `[WARN] memory sweep: never run`; both
-clear after the first weekly run.
+one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
+(exit 0). A fresh setup may warn `subconscious audit: never run`, `memory sweep: never run`
+(both clear after the first weekly run) and `git identity` (see SETUP-WINDOWS.md).
 
 Then see the digest your agent gets at session start:
 
@@ -145,13 +150,16 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 - **Start every session in `simplex_mind`**, not in your project folder. The agent reads the
   session digest, works out which project is active, and loads that project's instructions.
 - **Which project is active is derived from the git branch** in `simplex_mind`. To switch
-  projects, `git checkout <branch>` — or the friendlier `simplex project use <name>`, which
+  projects, `git checkout <branch>` — or the friendlier `simplex project use <name>`
+  (`simplex project list` shows the registered projects with the active one starred), which
   looks the branch up for you. On `master` or `develop`, no project is active.
 - **To add another project**, see [Adding a Project](README.md#adding-a-project) — one brain
   serves all of them.
 - **To snapshot your data** (memories, tickets, conversation history): `simplex backup`
   copies every persistent database to a timestamped folder under `database/backups/`
   (hooks.db is excluded — regenerable runtime state that self-prunes at 90 days).
+  (The JSON queues and caches under `database/memory/` — audit labels, your approved trigger
+  overlay, distiller and sweep queues — are not included; copy them by hand if you want them.)
 - **When the agent changes something you use** (a command, the digest, a report), it hands
   you a checklist under `testing/<date>/` with `[ ]` boxes, exact commands and expected
   output. Run it, mark the boxes, paste what you saw, and send it back as

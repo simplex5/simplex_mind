@@ -323,8 +323,9 @@ def _get_sweep_status() -> List[str]:
         lines.append(f"Memory sweep last run: {state['last_run'][:10]} — {state.get('last_run_summary', '')}")
     pending = state.get('pending', [])
     if pending:
-        lines.append(f"PENDING RETIRE CANDIDATES: {len(pending)} — propose them to the user by rule "
-                     f"(simplex memory sweep --review, then --approve/--reject <id|all>); "
+        lines.append(f"PENDING RETIRE CANDIDATES: {len(pending)} — render the MANDATORY proposal "
+                     f"table for the user (simplex memory sweep --review --json, then "
+                     f"--approve/--reject <id|all>); "
                      f"nothing is retired until approved, simplex memory restore reverses it")
     return lines
 
@@ -501,7 +502,8 @@ def generate_digest() -> str:
             parts.append(line)
         hidden = tickets.get('pending_total', 0) - len(tickets['pending_user'])
         if hidden > 0:  # a cut list must say so (SIMP-D2-135: 116 awaiting rendered as 50)
-            parts.append(f"  …and {hidden} more — run `simplex checklist audit`")
+            parts.append(f"  …and {hidden} more — run "
+                         f"`simplex ticket list --status pending_user_verification --limit 0`")
     checklist_line = _get_checklist_line()
     if checklist_line:
         parts.append(checklist_line)

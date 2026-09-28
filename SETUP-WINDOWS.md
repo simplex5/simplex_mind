@@ -31,6 +31,12 @@ commands and hooks on Windows, so one shell covers everything.
    }
    ```
    Restart Claude Code afterwards; hook config is snapshotted at session start.
+
+   `simplex bench` cannot see that settings entry (its child sessions load project
+   settings only). Run from a plain terminal with Git installed elsewhere, it finds
+   `bash.exe` beside the `git` on your PATH, or refuses to spend. If it refuses, export
+   the variable in that shell first:
+   `export CLAUDE_CODE_GIT_BASH_PATH="F:\Program Files\Git\bin\bash.exe"` (your own path).
 2. **Python 3.10+ from python.org** (3.11 recommended): https://www.python.org/downloads/windows/
    Keep the **"py launcher"** component selected in the installer (it is on by
    default). The hooks and this guide invoke Python as `py` on Windows.
@@ -62,9 +68,8 @@ With the venv active, `simplex doctor` verifies the installation. Outside the
 venv, `venv/Scripts/simplex` or `py -m simplex_cli` (with `src` on PYTHONPATH)
 work as fallbacks.
 
-**Git identity is mandatory before any commit or push:** author must always be
-`simplex5 <dev@simplex5.com>`, never a real name. Verify with `git config user.name`
-before the first push from this machine.
+**Git identity:** The house convention is `simplex5 <dev@simplex5.com>`; doctor warns on
+any other identity (ignore that if this is your own fork). Set it before the first commit.
 
 Where SETUP.md references `venv/bin/python` or `venv/bin/pip`, the Windows
 equivalents are `venv/Scripts/python.exe` and `venv/Scripts/pip.exe`.
@@ -91,7 +96,10 @@ Run SETUP.md's New Project Flow with these changes:
   only run manually (`py src/utils/agent_skills/subconscious/subconscious_audit.py`,
   `py src/utils/agent_skills/memory/memory_sweep.py`).
 - **Step 11 (verify):** identical on Windows — `py src/utils/agent_skills/doctor.py`
-  (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY`, exit 0.
+  (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY` or
+  `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh setup may warn
+  `subconscious audit: never run`, `memory sweep: never run` (both clear after the first
+  weekly run) and `git identity` (see the Git identity note above).
 
 ## Verify the installation
 

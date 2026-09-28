@@ -254,6 +254,8 @@ def test_pending_sweep_candidates_surface_once(gate_env, monkeypatch):
     assert "sweep" in out["systemMessage"]
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "PENDING RETIRE CANDIDATES: 1" in ctx and "nothing is retired until the user approves" in ctx
+    # the MANDATORY proposal table (SIMP-D2-109), not a walk-through by rule
+    assert "simplex memory sweep --review --json" in ctx and "proposal table" in ctx and "by rule" not in ctx
     rc, out = gate_env.run("sw1")
     assert out is None
 
