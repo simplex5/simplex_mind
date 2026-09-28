@@ -77,7 +77,7 @@ is merged.
       ```
       Pass: `5`. `cat database/bench-selftest.txt` shows lines like
       `OK T1 review findings -> tickets (duplicate check, split-from): baseline outcome checks passing=none; golden failures=none`, ending with
-      `sandboxes: C:\Users\…\Temp\simplex-bench\<stamp>`.
+      `sandboxes: C:\Users\<user>\Temp\simplex-bench\<stamp>`.
       <!-- src: agent_bench.py self_test; main prints "sandboxes: {out}" -->
       Fail: anything under 5. Paste the file. A `FAIL T…` line names the check that misbehaved.
 
@@ -127,7 +127,7 @@ is merged.
       ```
       Pass: three lines. `leak guard watching N real DBs`, with N above 0 (it counts your real
       memory.db plus every project's tickets.db). Then a line like `  score 100%  $0.201  11.5s`.
-      Then `report: C:\Users\…\simplex-bench\<stamp>\report.md  total spend $0.20`.
+      Then `report: C:\Users\<user>\simplex-bench\<stamp>\report.md  total spend $0.20`.
       <!-- src: agent_bench.py main — leak-guard print, per-run print, final report line -->
       Fail: `ERROR leak guard has nothing to watch`, `ERROR claude CLI not found on PATH`, an
       `ERROR … model not honoured` or `agent not honoured` suffix, or a `LEAK` line.

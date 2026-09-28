@@ -141,3 +141,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-111 — Documentation refresh: bring README, SETUP, AGENTS.md, PRIVACY, manifest, systems.md, ARCHITECTURE.md and CLAUDE.md file map in line with the current code
 
+## 20-2026-09-06_ci-bare-checkout-isolation-manual-tests.md — 2026-09-27 22:50
+
+**Result:** All 10 boxes passed; develop pushed, CI run 36368026518 success on 6aa4f0c
+
+**Tickets:**
+- SIMP-D2-113 — CI fails on develop: pytest leaves a real memory.db in a bare checkout, doctor then reports lost-config instead of fresh clone
+
