@@ -247,3 +247,39 @@ def test_child_env_drops_parent_state_and_real_brain_path(tmp_path, monkeypatch)
     assert str(tmp_path / "other") in parts
     shim = (tmp_path / "bin" / "simplex").read_text(encoding="utf-8")
     assert (tmp_path / "brain" / "src" / "simplex_cli" / "__main__.py").as_posix() in shim
+
+
+# --- SIMP-D2-137: the child session must find Git Bash or the scribe loses its Bash tool ---
+
+def _fake_git_install(tmp_path):
+    root = tmp_path / "Program Files" / "Git"
+    (root / "cmd").mkdir(parents=True)
+    (root / "bin").mkdir()
+    (root / "cmd" / "git.exe").write_text("")
+    (root / "bin" / "bash.exe").write_text("")
+    return root
+
+
+def test_child_env_supplies_git_bash_when_the_parent_lacks_it(tmp_path, monkeypatch):
+    """Run from a plain terminal the parent has no CLAUDE_CODE_GIT_BASH_PATH (only
+    ~/.claude/settings.json sets it, and the child loads project settings only), so
+    Claude Code cannot find a Git install off C: and drops the Bash tool."""
+    root = _fake_git_install(tmp_path)
+    monkeypatch.setattr(agent_bench, "IS_WINDOWS", True)
+    monkeypatch.delenv("CLAUDE_CODE_GIT_BASH_PATH", raising=False)
+    monkeypatch.setattr(agent_bench.shutil, "which",
+                        lambda name: str(root / "cmd" / "git.exe") if name == "git" else None)
+    env = agent_bench.child_env()
+    assert env["CLAUDE_CODE_GIT_BASH_PATH"] == str(root / "bin" / "bash.exe")
+
+
+def test_spending_run_is_refused_when_bash_is_declared_and_no_git_bash_is_found(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(agent_bench, "IS_WINDOWS", True)
+    monkeypatch.setattr(agent_bench, "DEFAULT_GIT_BASH", tmp_path / "nowhere" / "bash.exe")
+    monkeypatch.delenv("CLAUDE_CODE_GIT_BASH_PATH", raising=False)
+    monkeypatch.setattr(agent_bench.shutil, "which", lambda name: None)
+    out = tmp_path / "never-created"
+    assert agent_bench.main(["--config", "claude-opus-5-5:low", "--out", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "Git Bash" in err and "CLAUDE_CODE_GIT_BASH_PATH" in err
+    assert not out.exists()  # refused before any directory is made, so nothing is spent

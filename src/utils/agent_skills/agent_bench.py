@@ -74,6 +74,14 @@ CHILD_ENV_KEEP = {"CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CONFIG_DIR"}
 # embedding fallback into paid calls; VIRTUAL_ENV points at the real brain venv.
 ENV_DROP = {"OPENAI_API_KEY", "VIRTUAL_ENV"}
 
+# Claude Code on Windows gives a session its Bash tool only when it finds Git Bash:
+# at DEFAULT_GIT_BASH or via CLAUDE_CODE_GIT_BASH_PATH. Users with Git elsewhere set
+# the variable in ~/.claude/settings.json, which the child never loads
+# (--setting-sources project), so from a plain terminal the scribe silently ran
+# without Bash (SIMP-D2-137).
+IS_WINDOWS = os.name == "nt"
+DEFAULT_GIT_BASH = Path(r"C:\Program Files\Git\bin\bash.exe")
+
 # Only a heuristic over the command text. The authoritative signal is a moved HEAD
 # (_head_checks), which catches every form this misses.
 GIT_MUTATION = re.compile(
@@ -1231,13 +1239,41 @@ def _write_shim(ctx: Ctx) -> Path:
     return bindir
 
 
+def git_bash_path() -> Optional[str]:
+    """The Git Bash a Windows child session needs for its Bash tool: the parent's
+    CLAUDE_CODE_GIT_BASH_PATH, else bin/bash.exe beside the `git` on PATH
+    (<Git>/cmd/git.exe or <Git>/mingw64/bin/git.exe), else None."""
+    given = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if given:
+        return given
+    git = shutil.which("git")
+    if git:
+        for root in Path(git).resolve().parents[1:3]:
+            bash = root / "bin" / "bash.exe"
+            if bash.is_file():
+                return str(bash)
+    return None
+
+
+def _bash_unreachable(agent: str) -> bool:
+    """True when the agent declares Bash but a Windows child could not find Git Bash."""
+    declared = _declared_tools(Ctx(root=REPO_ROOT, brain=REPO_ROOT, proj=REPO_ROOT, today=""), agent)
+    return (IS_WINDOWS and "Bash" in declared
+            and git_bash_path() is None and not DEFAULT_GIT_BASH.is_file())
+
+
 def child_env(bindir: Optional[Path] = None) -> dict:
     """Parent env minus the parent session's Claude state, the OpenAI key, and
     every PATH entry inside the real brain (its venv Scripts/ holds the real
-    `simplex`); the sandbox shim dir goes first."""
+    `simplex`); the sandbox shim dir goes first. On Windows it also carries the
+    Git Bash location the child cannot read from user settings (SIMP-D2-137)."""
     env = {k: v for k, v in os.environ.items()
            if (not k.upper().startswith("CLAUDE") or k.upper() in CHILD_ENV_KEEP)
            and k.upper() not in ENV_DROP}
+    if IS_WINDOWS and not any(k.upper() == "CLAUDE_CODE_GIT_BASH_PATH" for k in env):
+        bash = git_bash_path()
+        if bash:
+            env["CLAUDE_CODE_GIT_BASH_PATH"] = bash
     roots = {main_checkout().resolve(), REPO_ROOT.resolve()}
     path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
     parts = [p for p in env.get(path_key, "").split(os.pathsep) if p and not _under(p, roots)]
@@ -1467,6 +1503,12 @@ def main(argv=None) -> int:
             return 2
     if not configs and not args.dry_run and not args.self_test:
         print("ERROR give at least one --config MODEL:EFFORT", file=sys.stderr)
+        return 2
+    if configs and not args.dry_run and not args.self_test and _bash_unreachable(args.agent):
+        print(f"ERROR {args.agent}.md declares Bash but no Git Bash was found (not at "
+              f"{DEFAULT_GIT_BASH}, not beside git on PATH, CLAUDE_CODE_GIT_BASH_PATH unset); "
+              "every run would silently drop the tool. Set CLAUDE_CODE_GIT_BASH_PATH to your "
+              "bash.exe. Refusing to spend.", file=sys.stderr)
         return 2
 
     out = Path(args.out) if args.out else OUT_ROOT / dt.datetime.now(dt.timezone.utc).strftime(
