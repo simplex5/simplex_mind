@@ -1,5 +1,6 @@
 """Shared fixtures: isolate every test from the real projects.yaml, git branch,
 and live databases. No test may touch database/ or the user's projects."""
+import os
 import sys
 import textwrap
 from pathlib import Path
@@ -30,6 +31,22 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
             monkeypatch.setattr(mod, "DB_PATH", tmp_path / f"isolated-{name}.db", raising=False)
             if hasattr(mod, "_schema_ready"):
                 monkeypatch.setattr(mod, "_schema_ready", False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_fsmonitor_daemons():
+    """Every git the suite runs sees core.fsmonitor=false (SIMP-D2-129). With it
+    on in a system/global gitconfig, each temp repo a test creates starts a
+    detached fsmonitor daemon that outlives the repo: 1,406 (~5.3 GB) on D2 by
+    2026-09-25. GIT_CONFIG_COUNT entries beat every config file, and subprocesses
+    inherit os.environ; an already-set count is appended to, not replaced."""
+    mp = pytest.MonkeyPatch()
+    n = int(os.environ.get("GIT_CONFIG_COUNT", "0") or 0)
+    mp.setenv(f"GIT_CONFIG_KEY_{n}", "core.fsmonitor")
+    mp.setenv(f"GIT_CONFIG_VALUE_{n}", "false")
+    mp.setenv("GIT_CONFIG_COUNT", str(n + 1))
+    yield
+    mp.undo()
 
 
 def _live_db_files():
