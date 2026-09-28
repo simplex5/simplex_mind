@@ -81,7 +81,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 <!-- Every fenced command must run as pasted: NO <placeholders> inside a command — bash reads
      <N> as a redirect (SIMP-D2-096). Capture a minted value into a shell variable in the step
-     that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
+     that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \\([0-9]*\\).*/\\1/p'); echo "N=$N"
      and use $N in later commands. The "write it here: ____" blank is the reviewer's record. -->
 
 <!-- A Pass line must be FALSE before the action and TRUE only after it — trace both states

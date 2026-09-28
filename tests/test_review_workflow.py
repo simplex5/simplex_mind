@@ -258,3 +258,19 @@ def test_cli_rows_exist():
     assert cli.COMMANDS[("checklist", "new")] == ("checklist_new", [])
     assert cli.COMMANDS[("checklist", "complete")] == ("checklist_complete", [])
     assert json.dumps(sorted(k for k in cli.COMMANDS if k[0] == "checklist"))
+
+
+def test_checklist_new_compiles_without_warnings():
+    r"""A fresh compile (bare clone, CI) warned: invalid escape sequence '\(' in the
+    TEMPLATE's sed example (SIMP-D2-114). Newer Pythons make it an error."""
+    import warnings
+    from pathlib import Path
+    src = Path(checklist_new.__file__).read_text(encoding="utf-8")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        compile(src, checklist_new.__file__, "exec")
+    assert [str(w.message) for w in caught] == []
+    # ...and the sed example in the author note renders as typed: its \1 had become chr(1)
+    assert chr(1) not in checklist_new.TEMPLATE
+    assert r"ID \([0-9]*\).*/\1/p'" in checklist_new.TEMPLATE
+
