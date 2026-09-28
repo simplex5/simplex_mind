@@ -10,7 +10,8 @@ throwaway copy of the brain, in your temp folder, with its own empty databases, 
 tickets and memory are never touched. Sections A and C cost nothing. Section B makes ONE real
 model call (about $0.20).
 
-**Verified against:** b319556. The implementation is committed at this sha.
+**Verified against:** 8bf6c30f566622a15ada433e7234f32886b6183b. Re-stamped 2026-09-27 (SIMP-D2-134): the free steps (prerequisites, A1–A6, C1) were re-run from this file's own bytes on develop and printed exactly the Pass lines below; agent_bench.py is unchanged since 0cf0d33 (the only later change in the covered paths is two unrelated `simplex subconscious` entries in cli.py), so B1/B2 rest on the 0cf0d33 evidence below and were not re-spent.
+Original stamp: b319556.
 **Re-stamped 0cf0d33 2026-09-22 after the suite was rebuilt on real delegation shapes.** A1's
 task list, A2's sample line, A3's source note and C1's count were updated. Every free step (A2–A6,
 C1) was re-run as written from the develop worktree, with `simplex` dispatched to that tree:
@@ -151,7 +152,7 @@ is merged.
       Pass: the last line starts `36 passed in`.
       Fail: any `failed` count.
 
-- [ ] **Return to your working branch:**
+- [ ] **Return to your working branch — only if the prerequisites switched you away from `animal-town`** (if you were already on develop, tick this box and skip the command):
       ```
       git checkout animal-town && git branch --show-current
       ```
