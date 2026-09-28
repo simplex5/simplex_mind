@@ -1,7 +1,8 @@
 # SETUP-WINDOWS.md: simplex_mind on Native Windows
 
-Windows companion to [SETUP.md](SETUP.md). Follow SETUP.md's onboarding flow, applying
-the substitutions below. Everything here assumes **Git Bash** (installed with Git for
+Windows companion to [SETUP.md](SETUP.md). `scripts/bootstrap.sh` is macOS/Linux only: on
+Windows, follow SETUP.md → *Initialize* → "What bootstrap.sh runs (manual equivalent)" step
+by step, applying the substitutions below. Everything here assumes **Git Bash** (installed with Git for
 Windows) as the working shell. Claude Code also uses Git Bash to run its shell
 commands and hooks on Windows, so one shell covers everything.
 
@@ -76,11 +77,14 @@ equivalents are `venv/Scripts/python.exe` and `venv/Scripts/pip.exe`.
 
 ## Onboarding differences
 
-Run SETUP.md's New Project Flow with these changes:
+Run SETUP.md's *Initialize* manual equivalent (then *Add a project* for each project) with
+these changes:
 
-- **Step 2b (Machine identifier):** use this machine's ID (e.g. `D2` for a second
-  desktop) as the top-level `machine:` key in `projects.yaml`.
-- **Step 8 (cron):** Windows has no cron. The Task Scheduler equivalents are set up
+- **Branch:** `git checkout develop` as on macOS/Linux.
+- **Machine identifier (`projects.yaml`):** use this machine's ID (e.g. `D2` for a second
+  desktop) as the top-level `machine:` key, next to `projects: {}`.
+- **venv:** `py -m venv venv`, then `venv/Scripts/python.exe -m pip install -r requirements.txt -r requirements-dev.txt -e .`
+- **Cron (`scripts/setup_cron.sh`):** Windows has no cron. The Task Scheduler equivalents are set up
   with one command (per-user, no admin, idempotent; requires the venv from above):
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts\setup_windows_tasks.ps1
@@ -95,7 +99,7 @@ Run SETUP.md's New Project Flow with these changes:
   acceptable: ingest still works via the Stop hook; the audit and the sweep would then
   only run manually (`py src/utils/agent_skills/subconscious/subconscious_audit.py`,
   `py src/utils/agent_skills/memory/memory_sweep.py`).
-- **Step 11 (verify):** identical on Windows — `py src/utils/agent_skills/doctor.py`
+- **Verify (last step):** identical on Windows — `py src/utils/agent_skills/doctor.py`
   (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY` or
   `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh setup may warn
   `subconscious audit: never run`, `memory sweep: never run` (both clear after the first

@@ -1,188 +1,239 @@
-# SETUP.md — simplex_mind Onboarding
+# SETUP.md — simplex_mind Setup
 
-simplex_mind is the **brain repo** that sits alongside your project repos. It provides persistent memory, ticket tracking, conversation history, and a response summary protocol.
+simplex_mind is the **brain repo** that sits alongside your project repos. It provides persistent
+memory, ticket tracking, conversation history, and a response summary protocol.
 
-> **On native Windows?** Follow this flow together with [SETUP-WINDOWS.md](SETUP-WINDOWS.md): it substitutes the Linux-only steps (`python3`, venv paths, cron).
-
----
-
-DO NOT PROCEED WITH INITIALIZING THE PROJECT WITHOUT DOING STEP 0 FIRST
-READ THE EXISTING CLAUDE.md or AGENTS.md FILE BEFORE WELCOMING THE USER SO YOU KNOW THEIR PROJECT
-DURING STEP 0 GUIDE THEM, BASED ON YOUR ANALYSIS OF THE EXISTING CLAUDE.md or AGENTS.md, ON HOW TO CHANGE THEIR CLAUDE.md or AGENTS.md
+- **macOS / Linux:** follow [Initialize](#initialize-macos--linux) below: one script does the setup.
+- **Windows:** follow [SETUP-WINDOWS.md](SETUP-WINDOWS.md) (Git Bash / PowerShell, Task Scheduler).
 
 ## Your Behavior
 
 Do not assume the user is right. Think critically about every request. Keep descriptions short.
-
-Before acting on any non-trivial request, restate your understanding in plain language. Wait for confirmation before proceeding.
+Before acting on any non-trivial request, restate your understanding in plain language.
 
 ---
 
-## Onboarding
+## Detection: which state is this checkout in?
 
-### Detection
+The SessionStart digest and `doctor.py` classify the checkout (`doctor.classify_onboarding`):
 
-At the start of every new session, check for `database/config.json`. If it contains `"onboarding_complete": true`, skip onboarding and proceed to normal session startup:
+| State | How it is recognised | What to do |
+|---|---|---|
+| **Onboarded** | `database/config.json` has `"onboarding_complete": true` | Normal session start (CLAUDE.md / AGENTS.md) |
+| **Fresh clone** | no config, no `projects.yaml`, no recorded tickets or memory | Digest prints `ONBOARDING INCOMPLETE` → run **Initialize** |
+| **Lost config** | no config, but `projects.yaml` or recorded tickets/memory exist | Run `python3 src/utils/agent_skills/init.py --mark-onboarded`; do **not** re-onboard |
 
-1. Run session digest: `python3 src/utils/agent_skills/memory/session_digest.py`
-2. Read `projects.yaml` and find the project whose `branch:` matches the current simplex_mind git branch (on `master`, no project is active)
-3. Read the active project's `CLAUDE.md.ref` (at `<path>/<ref_file>`)
-4. Report open ticket count + critical/high items
-5. Proceed to normal conversation
+Empty database files do **not** count as an established machine: the session hooks create
+`hooks.db`, `tickets.db` and `memory.db` the moment Claude Code opens a fresh clone
+(SIMP-L3-002: that used to misread a brand-new Mac as "lost config").
 
-If `database/config.json` is missing or `onboarding_complete` is not `true`, first distinguish
-two cases (`doctor.py` automates this):
+---
 
-- **Fresh clone** — no `projects.yaml` and no `database/*.db` files exist → run the onboarding flow below.
-- **Lost config** — databases exist but `config.json` is gone (an established machine pulled the
-  config-untracking migration) → run `python3 src/utils/agent_skills/init.py --mark-onboarded`
-  and do **not** re-run onboarding.
+## Initialize (macOS / Linux)
 
-`database/config.json` is local runtime state — never committed. Verify any checkout with:
+The whole setup is one idempotent script, `scripts/bootstrap.sh`. Safe to re-run: every step
+checks before it acts, so a re-run repairs a half-finished setup.
+
+### What the user does
+
 ```bash
-python3 src/utils/agent_skills/doctor.py
+git clone <simplex_mind repo URL> ~/projects/simplex_mind
+cd ~/projects/simplex_mind
+claude            # then type: initialize
 ```
 
-### New Project Flow
+### What the agent does when the user says "initialize"
 
-**Step 0 — Welcome & Project Path**
-Print a brief welcome. Ask for:
-- Path to the project repo (e.g., `~/projects/my-project`)
-- Create a `projects.yaml` entry for it
+Do these in order. Do **not** create tickets or memory entries before step 3 finishes: ticket
+creation refuses without a machine ID, and recorded memory would make the checkout look
+established.
 
-How should I integrate the simplex_mind agent protocol with your existing CLAUDE.md or AGENTS.md?
-  1. Integration discussion — walk through together
-  2. Append — add agent protocol sections to existing file
-  3. Replace — use simplex_mind template (original saved as backup)
+**Step 1 — Ask three questions** (one question round, each explained in plain words):
+
+1. **Machine ID**: one letter + number, unique across every computer the user runs simplex_mind
+   on (`L1` = laptop 1, `D1` = desktop 1). It is stamped into every ticket ID
+   (`SIMP-L1-001`) so tickets from different machines never collide. Ask which IDs their
+   other machines already use.
+2. **Cron jobs** (recommended yes): every 5 min, backfill conversation history (the Stop hook
+   already captures it; this catches crashed sessions). Sundays 04:30, a local memory-sweep
+   proposal. Transcripts stay on this machine; see [PRIVACY.md](PRIVACY.md).
+3. **Weekly subconscious audit** (default no): Sundays 04:00, up to 5 headless `claude -p`
+   calls that use the user's plan. Only install it on an explicit yes.
+
+**Step 2 — Check the machine** (skip what the script will report anyway):
+
+```bash
+git --version && uname -s
+```
+
+**Step 3 — Run the installer** with the answers:
+
+```bash
+scripts/bootstrap.sh --machine L1                  # cron: yes, audit: no
+scripts/bootstrap.sh --machine L1 --no-cron        # cron: no
+scripts/bootstrap.sh --machine L1 --with-audit     # cron + weekly audit
+```
+
+It prints nine numbered steps:
+
+| # | Step | What it does |
+|---|---|---|
+| 1 | git branch | a fresh clone lands on `master`; switches to **`develop`**, the working branch (`--stay-on-branch` skips this) |
+| 2 | Python ≥ 3.10 | finds one: `python3.13` … `python3`, Homebrew, `/usr/local/bin`; `--python PATH` overrides |
+| 3 | venv | `venv/` + `requirements.txt` + `requirements-dev.txt` + editable install (`simplex` CLI) |
+| 4 | projects.yaml | local, gitignored: `machine: <ID>` and `projects: {}` |
+| 5 | git identity | repo-local `simplex5 <dev@simplex5.com>` unless this repo already has one (`--git-name/--git-email`); the global identity is never touched |
+| 6 | databases | `init.py`: `memory.db`, `tickets.db`, `conversation_history.db`, `logs/` |
+| 7 | subconscious index | first run downloads a small embedding model (needs internet) |
+| 8 | cron | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched |
+| 9 | verify | marks onboarding complete, then runs `doctor.py` |
+
+**Success:** the last lines read `RESULT: HEALTHY with 2 warning(s)` and
+`simplex_mind is initialized on machine L1`, exit code 0. The two warnings
+(`subconscious audit: never run`, `memory sweep: never run`) are expected on a new machine.
+**Failure:** a `bootstrap: FAILED — …` line naming the fix; see
+[Troubleshooting](#troubleshooting-macos--linux). Fix it and re-run the same command.
+
+**Step 4 — Restart Claude Code.** Tell the user to quit and start `claude` again in the repo.
+The branch switch changed CLAUDE.md, and the hooks and digest must start from the new state.
+After the restart the digest has no `ONBOARDING INCOMPLETE` line.
+
+**Step 5 — Offer to add a project** ([Add a project](#add-a-project)). Brain-only is a
+complete setup; projects can be added any time.
+
+### What bootstrap.sh runs (manual equivalent)
+
+For transparency, or for an agent that cannot run the script:
+
+```bash
+git checkout develop                                     # fresh clones land on master
+python3.12 -m venv venv                                  # any Python >= 3.10
+venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -e .
+printf 'machine: L1\nprojects: {}\n' > projects.yaml     # local, gitignored
+git config --local user.name simplex5 && git config --local user.email dev@simplex5.com
+venv/bin/python src/utils/agent_skills/init.py
+venv/bin/python src/utils/agent_skills/subconscious/subconscious_index.py
+scripts/setup_cron.sh                                    # or skip cron
+venv/bin/python src/utils/agent_skills/init.py --mark-onboarded
+venv/bin/python src/utils/agent_skills/doctor.py
+```
+
+### Which Python runs the tools
+
+- **Hooks** run `venv/bin/python` when it exists and fall back to `python3`
+  (`.claude/settings.json`, SIMP-L3-003).
+- **Cron** runs `venv/bin/python`.
+- **The agent's own commands:** CLAUDE.md and AGENTS.md write tool commands as `python3 …`.
+  On macOS/Linux, run them as `venv/bin/python …`. Claude Code's shell does not activate the
+  venv, and system `python3` lacks the requirements: on macOS it may be Apple's 3.9.
+- **You, in a terminal:** `source venv/bin/activate`, then `python` and `simplex` are the
+  venv's.
+
+### Troubleshooting (macOS / Linux)
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `no Python >= 3.10 found (python3 = /usr/bin/python3 …)` | macOS: `/usr/bin/python3` is Apple's Xcode Python 3.9 | `brew install python@3.12` (or the python.org installer), re-run |
+| `could not create the venv` / `ensurepip is not available` | Debian/Ubuntu split `venv` into a package | `sudo apt install python3-venv` (or `python3.12-venv`), re-run |
+| `externally-managed-environment` from pip | PEP 668: system pip refuses installs | Never pip-install into system Python; use the venv (`bootstrap.sh` does) |
+| `setup_cron: 'crontab' not found` | minimal Linux without cron | Debian/Ubuntu `sudo apt install cron && sudo systemctl enable --now cron`; Fedora/Arch `cronie` + `crond`; re-run `scripts/setup_cron.sh` |
+| `ModuleNotFoundError: No module named 'yaml'` under a response | a hook ran system `python3` (no `venv/` yet, or an old checkout) | run `scripts/bootstrap.sh`, restart Claude Code |
+| cron jobs never write `logs/conversation_ingest.log` on macOS | the repo sits in a privacy-protected folder (`~/Documents`, `~/Desktop`, iCloud) that `cron` may not read | keep the repo outside those folders (e.g. `~/projects/`), or grant `/usr/sbin/cron` Full Disk Access |
+| `on master with uncommitted changes` | the branch switch would carry local edits | commit/stash them, or `--stay-on-branch` |
+| `projects.yaml already says machine: X` | re-run with a different ID | IDs are permanent per machine (ticket IDs depend on them); re-run with `--machine X` |
+| Hugging Face "unauthenticated requests" warning | first-run model download | expected; no token needed |
+
+Remove the cron jobs: `scripts/setup_cron.sh --remove`. Show what would be installed:
+`scripts/setup_cron.sh --print`.
+
+---
+
+## Add a project
+
+A project is a separate repo the brain tracks. It gets its own branch in simplex_mind, its own
+ticket prefix, and one ref file. Everything project-specific lands on **the project's branch**;
+`master` and `develop` stay project-free (CLAUDE.md guardrails).
+
+**Step 0 — Ask for the project path** (e.g. `~/projects/my-project`) and read its existing
+`CLAUDE.md` / `AGENTS.md`, if any, before welcoming the user, so you know the project. Then ask
+how to integrate the simplex_mind protocol with that file:
+  1. Integration discussion (walk through together)
+  2. Append (add the agent-protocol sections below to the existing file)
+  3. Replace (use the simplex_mind template; original saved as a backup)
   4. Custom
 
-**Step 1 — Project basics**
-Ask the user for:
-- Project name
-- One-line project description
-- Tech stack (languages, frameworks, key libraries)
+**Step 1 — Project basics:** name, one-line description, tech stack.
 
-**Step 2 — Ticket prefix**
-Ask for a ticket prefix: 3–5 uppercase letters (e.g., `CORN`, `FLUX`, `EGG`).
-Validate: must be 3–5 characters, uppercase letters only.
+**Step 2 — Ticket prefix:** 3–5 uppercase letters (`CORN`, `FLUX`, `EGG`); validate it.
 
-**Step 2b — Machine identifier** (skip if projects.yaml already has a `machine:` key)
-Ask for this machine's identifier: a letter for the machine type plus an index
-(e.g., `L1` = first laptop, `D1` = first desktop, `L2` = second laptop).
-Write it as a top-level key in `projects.yaml`:
+**Step 3 — Create the project branch from `master`**, then register the project in
+`projects.yaml` (local, never committed):
+
+```bash
+git checkout master && git pull --ff-only && git checkout -b my-project
+```
 ```yaml
 machine: L1
-```
-Ticket IDs embed it (`PREFIX-<MACHINE>-NNN`, e.g. `SIMP-L1-042`) so that ticket
-databases on different machines can never mint colliding IDs. projects.yaml is
-gitignored, so each machine keeps its own identifier. Ticket creation refuses
-to run until this key is set.
-
-**Step 2c — Subconscious index**
-The reasoning-philosophy piece library ships with this repo (`subconscious/`) —
-no configuration needed. Build the machine-local retrieval index once:
-```bash
-python3 src/utils/agent_skills/subconscious/subconscious_index.py
-```
-Re-run after adding or editing pieces. See the Subconscious section in
-CLAUDE.md for the full protocol.
-
-**Step 3 — Project goals**
-Ask for top 1–3 project goals (one sentence each).
-
-**Step 4 — Existing code check**
-If the project directory has existing source code:
-- (a) Auto-summarize the codebase into MEMORY.md
-- (b) Learn as we go — skip for now
-- (c) User will brief you manually
-
-**Step 5 — Run init**
-```bash
-python3 src/utils/agent_skills/init.py \
-    --prefix <PREFIX> \
-    --project-name "<name>" \
-    --project-description "<description>" \
-    --tech-stack "<stack>"
-python3 src/utils/agent_skills/git_commit.py init
+projects:
+  my-project:
+    path: ~/projects/my-project
+    ref_file: CLAUDE.md.ref
+    ticket_prefix: PROJ
+    branch: my-project
 ```
 
-**Step 6 — Seed MEMORY.md**
-Update `database/memory/MEMORY.md` with project info: name, description, goals, tech stack.
+Now the project is active (the branch matches). Create the first ticket for the onboarding work
+itself before editing files.
 
-**Step 7 — Mark onboarding complete**
-```bash
-python3 src/utils/agent_skills/init.py --mark-onboarded
-```
-This writes `"onboarding_complete": true` into `database/config.json` (local, untracked).
+**Step 4 — Project goals:** top 1–3 goals, one sentence each.
 
-**Step 8 — Set up cron** (conversation history auto-ingestion + weekly subconscious miss audit + weekly memory sweep)
-```bash
-crontab -e
-# Add:
-# cron's PATH is minimal and cron does not expand $HOME here: replace /home/YOU/.local/bin with the
-# directory printed by  dirname "$(command -v claude)"  (the weekly audit needs the claude CLI).
-# One entry per line: crontab has no line continuation. Untested on Linux/macOS (SIMP-D2-131).
-PATH=/usr/local/bin:/usr/bin:/bin:/home/YOU/.local/bin
-*/5 * * * * ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
-0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py >> ~/projects/simplex_mind/logs/subconscious_audit.cron.log 2>&1
-30 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py >> ~/projects/simplex_mind/logs/memory_sweep.cron.log 2>&1
-```
-The second entry labels this machine's real prompts with a headless `claude -p` call (at most
-5 calls per run; the rest carries over), scores the subconscious triggers, and queues add/remove
-trigger proposals — applied only after in-session user approval. Its first full-history run is
-manual: `simplex subconscious audit --dry-run`, then `simplex subconscious audit --max-calls 30`.
-The third compiles a weekly proposal of memory.db entries to retire (deterministic rules:
-pending entries whose tickets are all closed, older duplicates, events older than 45 days)
-into a pending queue the session walks you through — nothing is retired until you approve,
-and `simplex memory restore <ID> --reason "..."` reverses a retirement.
+**Step 5 — Existing code check.** If the project has source code:
+(a) auto-summarise it into memory, (b) learn as we go, or (c) the user briefs you.
 
-> This step turns on verbatim transcript storage. [PRIVACY.md](PRIVACY.md) documents exactly
-> what is collected, where it lives, and how to remove it (`simplex history purge`). For manual
-> snapshots of the persistent databases: `simplex backup`.
+**Step 6 — Seed memory** with name, description, goals and stack via `memory_write.py`
+(auto-scoped to the project), and on the project branch only, optionally in
+`database/memory/MEMORY.md`.
 
-**Step 9 — Create the project ref file**
-Create `CLAUDE.md.ref` in the project root with project-specific instructions. Register it in
-`projects.yaml` under `ref_file`.
+**Step 7 — Create the project ref file** `<project>/CLAUDE.md.ref`, registered under
+`ref_file`.
 
 > **Write it agent-agnostic.** `ref_file` is a single key, so this one file is read by *every*
-> agent — Claude Code, Codex, Cursor, Windsurf. The name is conventional, not functional; do
-> not create a second per-agent ref file, and note nothing supports one.
+> agent: Claude Code, Codex, Cursor, Windsurf. The name is conventional, not functional; do
+> not create a second per-agent ref file, and note that nothing supports one.
 >
-> Put project **facts** here — paths, git rules and branch names, tech stack and versions,
+> Put project **facts** here: paths, git rules and branch names, tech stack and versions,
 > engine/meta-file handling, ticket prefix, testing conventions. Those are true whichever agent
 > reads them.
 >
 > **If the project genuinely needs agent-specific workflow, fence it under a heading naming the
 > agent** (e.g. `## Claude Code only — subagent delegation`), so other agents skip it rather
 > than attempting instructions for tools they lack. Unfenced agent-specific instructions are the
-> defect — an agent that cannot follow them will either fail trying or discard the whole file.
+> defect: an agent that cannot follow them will either fail trying or discard the whole file.
 
-**Step 10 — Commit onboarding artifacts**
+**Step 8 — Commit on the project branch** (never on master/develop):
+
 ```bash
-python3 src/utils/agent_skills/git_commit.py commit -m "onboarding: initialize project with simplex_mind"
+venv/bin/python src/utils/agent_skills/git_commit.py commit -m "onboarding: register my-project (PROJ-L1-001)"
 ```
 
-**Step 11 — Verify**
-```bash
-python3 src/utils/agent_skills/doctor.py
-```
-Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)` (exit 0). Any `[FAIL]` line
-comes with its one-line fix. A fresh setup may warn `subconscious audit: never run`,
-`memory sweep: never run` (both clear after the first weekly run) and `git identity` (see
-SETUP-WINDOWS.md).
+**Step 9 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY`
+(warnings allowed); the next session's digest shows `[ref-file: … injected — N lines]`.
 
 ---
 
 ## Python Virtual Environment
 
+`scripts/bootstrap.sh` creates and maintains `venv/`. To rebuild it by hand on macOS/Linux:
+
 ```bash
-cd ~/projects/simplex_mind
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-pip install -e .   # installs the `simplex` CLI into the venv
-# Optional: pip install openai rank_bm25
+rm -rf venv
+python3.12 -m venv venv          # any Python >= 3.10, never Apple's /usr/bin/python3 (3.9)
+venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -e .
+source venv/bin/activate         # optional: puts `python` and `simplex` on PATH in this terminal
+# Optional extras: venv/bin/pip install openai rank_bm25
 ```
+
+Windows: see [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 
 ---
 
@@ -200,7 +251,8 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Review rounds**: `checklist_new.py`, `checklist_complete.py`, `checklist_audit.py` — every user-facing change ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
 - **Distiller**: `memory/distiller.py` — manual `simplex distill`; summaries + memory candidates, nothing written without `--approve`
 - **Memory sweep**: `memory/memory_sweep.py` — weekly `simplex memory sweep`; deterministic retire proposal, nothing retired without `--approve`; `memory/memory_restore.py` reverses a retirement
-- **Init**: `init.py` — bootstraps `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
+- **Setup (macOS/Linux)**: `scripts/bootstrap.sh` — one-command, idempotent initialize (venv, projects.yaml, identity, DBs, index, cron, doctor); `scripts/setup_cron.sh` — managed crontab block (`--print`, `--remove`, `--with-audit`)
+- **Init**: `init.py` — creates the `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
 - **Doctor**: `doctor.py` — 16 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
 - **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical

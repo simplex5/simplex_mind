@@ -7,15 +7,26 @@ and structured git commit behaviour across all projects.
 
 ## 1. Prerequisites
 
-- Python 3.10+
-- Git repository initialised
+- Python 3.10+ (macOS: Apple's `/usr/bin/python3` is 3.9 — `brew install python@3.12`)
+- Git
 - simplex_mind cloned as a sibling repo (e.g. `~/projects/simplex_mind/`)
 - Tools live in `src/utils/agent_skills/` (memory, tickets, conversation, subconscious,
   doctor, backup, git); the installable `simplex` CLI lives in `src/simplex_cli/`
 
+**Which Python:** commands below are written `python3 src/...`. On macOS/Linux run them as
+`venv/bin/python src/...` inside agent shells (the venv is not activated there, and system
+`python3` lacks the requirements); on Windows use `py`. See
+[SETUP.md](SETUP.md#which-python-runs-the-tools).
+
 ---
 
 ## 2. Install dependencies
+
+On macOS/Linux, `scripts/bootstrap.sh --machine L1` does sections 2–3 in one idempotent run
+(venv, requirements, `simplex` CLI, `projects.yaml`, databases, cron, onboarding marker) — see
+[SETUP.md#initialize-macos--linux](SETUP.md#initialize-macos--linux). Install into the
+`venv/` only: pip without a venv fails on Homebrew Python and Debian 12+/Ubuntu 23.04+
+(PEP 668 `externally-managed-environment`). The commands below assume the venv is active.
 
 ```bash
 pip install -r requirements.txt
@@ -42,7 +53,7 @@ pip install -e .
 ## 3. One-time init
 
 ```bash
-python src/utils/agent_skills/init.py
+python3 src/utils/agent_skills/init.py
 ```
 
 Creates:
@@ -57,7 +68,7 @@ Creates:
 
 After setup is complete, mark onboarding done (the session-start check depends on it):
 ```bash
-python src/utils/agent_skills/init.py --mark-onboarded
+python3 src/utils/agent_skills/init.py --mark-onboarded
 ```
 A missing/unmarked config.json routes agents into onboarding — deliberately, that is how
 fresh clones are detected. Two states look similar but differ: **fresh clone** (no
@@ -70,9 +81,10 @@ Ticket IDs are machine-scoped: `PREFIX-<MACHINE>-NNN` (e.g. `SIMP-L1-042`), wher
 Per-project ticket databases (`<project_path>/database/tickets.db`) are created automatically
 on first use, routed via `projects.yaml`.
 
-Then create the first commit:
+Only when simplex_mind is a brand-new folder that is not yet a git repo, create the first
+commit (a clone needs nothing here):
 ```bash
-python src/utils/agent_skills/git_commit.py init
+python3 src/utils/agent_skills/git_commit.py init
 ```
 
 ---
@@ -117,7 +129,7 @@ auto-inferred for read/update operations (e.g. PROJ-L1-122 → my-project). On `
 # --project is metadata only; --target picks the database
 # --origin is REQUIRED for --type bug
 # --user-facing: the change alters what the user runs/reads/sees: closes only on a checklist + their marks (SIMP-D2-080)
-python src/utils/agent_skills/tickets/ticket_create.py \
+python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type <bug|feature|task|improvement|documentation> \
     --title "Short summary" \
     --project <name> \
@@ -126,29 +138,29 @@ python src/utils/agent_skills/tickets/ticket_create.py \
     --origin <user_report|agent_found|checklist_review|automated> \
     --user-facing
 # Create targeting a specific project
-python src/utils/agent_skills/tickets/ticket_create.py \
+python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
 # Split during diagnosis of another ticket: record the parent
-python src/utils/agent_skills/tickets/ticket_create.py \
+python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type bug --origin agent_found --split-from PROJ-L1-001 --title "..."
 
 # Read / list
-python src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
-python src/utils/agent_skills/tickets/ticket_list.py --status open
-python src/utils/agent_skills/tickets/ticket_list.py --all
-python src/utils/agent_skills/tickets/ticket_list.py --target other-project
-python src/utils/agent_skills/tickets/ticket_list.py --all-projects
-python src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
-python src/utils/agent_skills/tickets/ticket_list.py --all --limit 0     # full plain listing (default limit 50 prints a truncation banner)
+python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
+python3 src/utils/agent_skills/tickets/ticket_list.py --status open
+python3 src/utils/agent_skills/tickets/ticket_list.py --all
+python3 src/utils/agent_skills/tickets/ticket_list.py --target other-project
+python3 src/utils/agent_skills/tickets/ticket_list.py --all-projects
+python3 src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
+python3 src/utils/agent_skills/tickets/ticket_list.py --all --limit 0     # full plain listing (default limit 50 prints a truncation banner)
 ```
 List output is table-only; add `--json` for the machine-readable block.
 ```bash
 # Update (auto-infers project from ticket ID prefix)
-python src/utils/agent_skills/tickets/ticket_update.py \
+python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --status <open|in_progress|blocked|pending_user_verification|done|wont_fix>
-python src/utils/agent_skills/tickets/ticket_update.py \
+python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
-python src/utils/agent_skills/tickets/ticket_update.py \
+python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --checklist testing/<date>/NN-<date>_<slug>-manual-tests.md --status pending_user_verification
 ```
 
@@ -205,12 +217,12 @@ twin. `ticket_update.py` applies field updates (status/priority/title/descriptio
 
 **Load at session start:**
 ```bash
-python src/utils/agent_skills/memory/memory_read.py --format markdown
+python3 src/utils/agent_skills/memory/memory_read.py --format markdown
 ```
 
 **Write a memory entry:**
 ```bash
-python src/utils/agent_skills/memory/memory_write.py \
+python3 src/utils/agent_skills/memory/memory_write.py \
     --content "..." \
     --type <fact|preference|event|insight|task|relationship|decision> \
     --importance <1-10>
@@ -235,8 +247,8 @@ AGENTS.md Memory Protocol) and only `--approve` retires.
 
 **Search memory:**
 ```bash
-python src/utils/agent_skills/memory/hybrid_search.py --query "..."
-python src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
+python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
 ```
 
 > Claude Code additionally recalls memory automatically: the `memory/memory_recall.py`
@@ -260,18 +272,18 @@ about another project no longer suppresses the active project's cadence.
 
 **Commands:**
 ```bash
-python src/utils/agent_skills/git_commit.py status   # see what's changed
-python src/utils/agent_skills/git_commit.py diff     # review before committing
-python src/utils/agent_skills/git_commit.py commit -m "message"
-python src/utils/agent_skills/git_commit.py commit -m "message" --paths path/to/file.py
-python src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, runs pytest first (--skip-tests to skip)
+python3 src/utils/agent_skills/git_commit.py status   # see what's changed
+python3 src/utils/agent_skills/git_commit.py diff     # review before committing
+python3 src/utils/agent_skills/git_commit.py commit -m "message"
+python3 src/utils/agent_skills/git_commit.py commit -m "message" --paths path/to/file.py
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, runs pytest first (--skip-tests to skip)
 ```
 
 By default `commit` stages all framework source directories and root config files (`testing/` only on develop).
 Use `--paths` to stage specific files only.
 
 **Commit automatically after:**
-- Running `init.py` for the first time → use `git_commit.py init`
+- Running `init.py` for the first time in a non-git folder → use `git_commit.py init` (a clone needs no init commit)
 - Writing or updating any source file
 - Modifying documentation, config, or instruction files at the project root
 

@@ -2,15 +2,16 @@
 
 simplex_mind is a local-first system: everything it collects lives in SQLite files under
 `database/` in this repo, which is gitignored runtime state — **nothing is committed or
-synced**. One scheduled job sends data out by default: the weekly subconscious miss audit
-sends your recent prompts to the model provider to label them (see "Where it does NOT go"
-for the limits and how to stop it). This file is the honest inventory.
+synced**. One scheduled job sends data out: the weekly subconscious miss audit sends your
+recent prompts to the model provider to label them. On Windows it is registered by default; on
+macOS/Linux only if you opted in (`bootstrap.sh --with-audit` / `setup_cron.sh --with-audit`).
+See "Where it does NOT go" for the limits and how to stop it. This file is the honest inventory.
 
 ## What is collected
 
 | Data | Where | How |
 |------|-------|-----|
-| **Verbatim conversation transcripts** (your prompts + assistant responses, plus compact tool rows: tool name and key inputs such as the shell command or file path, capped at 1,000 chars, and the first 500 chars of each tool result — SIMP-D2-073) | `database/conversation_history.db` (`sessions`, `messages` + full-text index) | Ingested from Claude Code's own JSONL transcripts under `~/.claude/projects/` — by a Stop hook after every response and a 5-minute cron/Task Scheduler job |
+| **Verbatim conversation transcripts** (your prompts + assistant responses, plus compact tool rows: tool name and key inputs such as the shell command or file path, capped at 1,000 chars, and the first 500 chars of each tool result — SIMP-D2-073) | `database/conversation_history.db` (`sessions`, `messages` + full-text index) | Ingested from Claude Code's own JSONL transcripts under `~/.claude/projects/` — by a Stop hook after every response and a 5-minute cron (`scripts/setup_cron.sh`) / Task Scheduler job |
 | **Per-response token usage** (input/output/cache counts, model, timestamps) | `database/conversation_history.db` (`message_usage`) | Same ingestion; kept deliberately long-term so cost accounting survives Claude Code's ~30-day transcript cleanup |
 | **Memories** (facts, decisions, preferences you or the agent record) | `database/memory/memory.db`, `database/memory/MEMORY.md`, daily logs | Written explicitly via `memory_write.py` / `simplex memory write`. The memory-recall hook records which entries it injected (`last_accessed`, `access_count`, `memory_access_log`) — local access bookkeeping, nothing leaves the machine |
 | **Memory embeddings** (vector representations of memory content) | `database/memory/memory.db` | Computed **locally** via fastembed (required dependency). Only if fastembed is missing **and** `openai` is installed **and** `OPENAI_API_KEY` is set does `embed_memory.py` use OpenAI, and memory content then goes to OpenAI. If `HELICONE_API_KEY` is also set, those calls go through Helicone (oai.helicone.ai). The first fastembed use downloads the model once. |
@@ -24,17 +25,20 @@ for the limits and how to stop it). This file is the honest inventory.
 | **Retire proposals** (memory.db entry ids + a reason per rule, awaiting your approve/reject; the rejected history) | `database/memory/memory_sweep_state.json` (local, gitignored); journal in `logs/memory_sweep.log` | Written by the weekly `memory_sweep.py` job from deterministic rules, locally; approving retires the entry softly (`is_active = 0`, row kept); delete the file to discard the queue |
 | **Manual-test checklists** (steps, your `[x]` marks and pasted terminal output; screenshots you add) | `testing/<date>/` in the repo (committed on develop only, never on master); `testing/**/evidence/` is gitignored | Written by `simplex checklist new` and by you; `simplex checklist complete` moves finished rounds into `completed/`. Remember that pasted output is committed on develop — keep secrets out of it. `simplex checklist complete` replaces your username, hostname, shell prompts and home paths with `<user>`/`<host>` before the files move (`--no-scrub` skips this) |
 | `logs/*.log` (gitignored) | one-line job journals (ingest, distiller, subconscious audit, memory sweep); `subconscious_audit.log` quotes proposed trigger phrases from your prompts | delete freely. |
-| **Agent bench runs** (sandbox copies of the brain's code and instruction files, fixture data only, each run's stream-json transcript, `report.md`) | `%TEMP%\simplex-bench\<UTC>\` (`/tmp/simplex-bench/…` on Linux), or `--out` | Written only by `simplex bench`. Each run sends the fixture task and the copied instruction files to the model provider and spends money; `--dry-run`, `--self-test` and `--list-tasks` make no calls. Never cleaned automatically, so delete the folder when done. |
+| **Agent bench runs** (sandbox copies of the brain's code and instruction files, fixture data only, each run's stream-json transcript, `report.md`) | `%TEMP%\simplex-bench\<UTC>\` on Windows, `$TMPDIR/simplex-bench/…` on macOS (a `/var/folders/…` path), `/tmp/simplex-bench/…` on Linux, or `--out` | Written only by `simplex bench`. Each run sends the fixture task and the copied instruction files to the model provider and spends money; `--dry-run`, `--self-test` and `--list-tasks` make no calls. Never cleaned automatically, so delete the folder when done. |
 
 ## Where it does NOT go
 
 - Not into git: `database/*` is gitignored (only `ARCHITECTURE.md`, `MEMORY.md`, `systems.md` are tracked). The exception is `testing/` (checklists with your pasted evidence), which is committed on develop and stripped from every master merge.
 - Not to any storage server: there is no telemetry, no sync, and no remote copy of your databases.
   The only outbound traffic is the model-provider calls below.
-- Two paths send data automatically. (1) The **weekly subconscious miss audit** (cron /
-  `SimplexMind-SubconsciousAudit`, Sunday 04:00) sends your not-yet-labelled prompts to the model
-  provider through headless `claude -p`: at most 5 calls of 40 prompts per run, and long prompts
-  are clipped to their first 600 and last 200 characters. To stop it, remove its cron line, or on
+- Two paths send data automatically. (1) The **weekly subconscious miss audit** (Sunday 04:00;
+  cron only if installed with `--with-audit`, Windows task `SimplexMind-SubconsciousAudit`)
+  sends your not-yet-labelled prompts to the model provider through headless `claude -p`: at
+  most 5 calls of 40 prompts per run, and long prompts are clipped to their first 600 and last
+  200 characters. To stop it on macOS/Linux, re-run
+  `scripts/setup_cron.sh` without `--with-audit` (the managed block is rewritten without the
+  audit line) or `scripts/setup_cron.sh --remove` to drop all simplex_mind cron jobs; on
   Windows run `Unregister-ScheduledTask -TaskName SimplexMind-SubconsciousAudit -Confirm:$false`
   in PowerShell.
   (2) The **optional** OpenAI embedding fallback above, which stays off unless you configure it.

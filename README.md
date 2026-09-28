@@ -4,9 +4,9 @@
 
 The **brain repo** — a project-agnostic AI agent toolkit that provides persistent memory, ticket tracking, conversation history, structured git commits, and a response summary protocol. It sits alongside your project repos as a sibling, not inside them.
 
-> **New here?** [HUMAN_INSTRUCTIONS.md](HUMAN_INSTRUCTIONS.md) is the step-by-step quick start — clone, venv, onboarding, and how to verify it worked.
+> **New here?** [HUMAN_INSTRUCTIONS.md](HUMAN_INSTRUCTIONS.md) is the step-by-step quick start — clone, initialize, add a project, and how to verify it worked.
 
-> **On native Windows?** See [SETUP-WINDOWS.md](SETUP-WINDOWS.md) — use `py` instead of `python3`, and `scripts/setup_windows_tasks.ps1` instead of the cron lines below.
+> **On native Windows?** See [SETUP-WINDOWS.md](SETUP-WINDOWS.md) — use `py` instead of `python3`, and `scripts/setup_windows_tasks.ps1` instead of `scripts/bootstrap.sh` / `scripts/setup_cron.sh`.
 
 > **What does it store about me?** [PRIVACY.md](PRIVACY.md) — the honest inventory: transcripts, token usage, memories; all local SQLite, and how to remove any of it.
 
@@ -48,7 +48,7 @@ Cursor …) and the next one puts on the same backpack.
 │   ├── projects.yaml          ← maps project names → paths
 │   ├── subconscious/          ← reasoning-philosophy piece library (canonical)
 │   ├── testing/               ← manual-test checklists by day (develop only — never on master)
-│   ├── .github/workflows/     ← CI (pytest + ruff, ubuntu + windows)
+│   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job)
 │   ├── .claude/agents/        ← subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe; simplex bench tests them)
 │   ├── logs/                  ← job journals (ingest, audit, sweep, distiller; gitignored)
 │   ├── database/              ← all persistent data
@@ -103,75 +103,50 @@ Cursor …) and the next one puts on the same backpack.
 
 ## Installation
 
-1. Clone this repo alongside your project:
-```bash
-cd ~/projects
-git clone <repo-url> simplex_mind
-```
+Full procedure and troubleshooting: [SETUP.md](SETUP.md). Native Windows: [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 
-2. Create and activate the virtual environment:
+**macOS / Linux** — clone, open Claude Code in the repo, and type `initialize`:
 ```bash
+git clone <repo-url> ~/projects/simplex_mind
 cd ~/projects/simplex_mind
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt   # includes fastembed — local semantic search works out of the box
-pip install -e .                  # installs the `simplex` CLI into the venv
-# Optional — OpenAI embeddings fallback instead of the local model:
-# pip install openai
+claude            # then type: initialize
 ```
-
-3. Run the initializer:
+The agent asks three questions (machine ID, cron jobs, weekly audit), runs
+`scripts/bootstrap.sh`, and asks you to restart Claude Code. Without an agent, run the
+installer yourself (pick one line):
 ```bash
-python3 src/utils/agent_skills/init.py --prefix PROJ
+scripts/bootstrap.sh --machine L1                  # cron: yes, weekly audit: no
+scripts/bootstrap.sh --machine L1 --no-cron        # skip cron
+scripts/bootstrap.sh --machine L1 --with-audit     # cron + weekly subconscious audit
 ```
-Do **not** pass `--mark-onboarded` here — a fresh clone without that marker is exactly
-what routes your agent into the SETUP.md onboarding flow, which sets it at the end.
-(The flag still exists for the lost-config recovery path — see SETUP.md.)
+It is idempotent (re-running repairs a half-finished setup) and does everything: switches
+the fresh clone from `master` to `develop`, finds a Python ≥ 3.10, builds `venv/` with the
+requirements and the `simplex` CLI, writes `projects.yaml` (`machine: L1`, no projects),
+sets a repo-local git identity if none exists, creates the databases, builds the subconscious
+index, installs the cron jobs via `scripts/setup_cron.sh`, marks onboarding complete and runs
+`doctor.py`. Success ends with `RESULT: HEALTHY with 2 warning(s)` and
+`simplex_mind is initialized on machine L1`. A clone needs no `git_commit.py init`.
 
-4. Set up the scheduled jobs (cron): conversation history auto-ingestion, the weekly
-subconscious miss audit (at most 5 model calls per run) and the weekly memory retire sweep
-(both queue candidates for your in-session approval; nothing is applied on its own):
-```bash
-crontab -e
-# Add:
-# cron's PATH is minimal and cron does not expand $HOME here: replace /home/YOU/.local/bin with the
-# directory printed by  dirname "$(command -v claude)"  (the weekly audit needs the claude CLI).
-# One entry per line: crontab has no line continuation. Untested on Linux/macOS (SIMP-D2-131).
-PATH=/usr/local/bin:/usr/bin:/bin:/home/YOU/.local/bin
-*/5 * * * * ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
-0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py >> ~/projects/simplex_mind/logs/subconscious_audit.cron.log 2>&1
-30 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py >> ~/projects/simplex_mind/logs/memory_sweep.cron.log 2>&1
-```
+**Scheduled jobs (cron)** — `scripts/setup_cron.sh` installs one managed block in your
+crontab and leaves every other line alone: conversation-history ingestion every 5 minutes and
+the weekly memory retire sweep; the weekly subconscious miss audit (at most 5 headless model
+calls per run) only with `--with-audit`. The sweep and audit only queue candidates for your
+in-session approval. `scripts/setup_cron.sh --print` shows the block without installing it;
+`scripts/setup_cron.sh --remove` removes it.
 
-5. Register your project in `projects.yaml`:
-```yaml
-machine: L1  # this machine's ticket-ID segment (e.g. L1 = laptop 1, D1 = desktop 1)
-projects:
-  my-project:
-    path: ~/projects/my-project
-    ref_file: CLAUDE.md.ref
-    ticket_prefix: PROJ
-    branch: my-project
-```
-
-6. Create the initial git commit:
-```bash
-python3 src/utils/agent_skills/git_commit.py init
-```
-
-7. Verify everything is wired up:
-```bash
-python3 src/utils/agent_skills/doctor.py   # or: simplex doctor — exit 0 = HEALTHY
-```
+**Projects** are added afterwards, each on its own simplex_mind branch — see
+[Adding a Project](#adding-a-project).
 
 ## Adding a Project
 
+Full agent-guided flow: [SETUP.md#add-a-project](SETUP.md#add-a-project).
+
 1. Add an entry to `projects.yaml` with `path`, `ref_file`, `ticket_prefix`, and `branch`
 2. Create `CLAUDE.md.ref` in the project root with project-specific instructions
-3. Create the project's branch in simplex_mind from master: `git checkout master && git checkout -b <branch>`
-4. `git checkout <branch>` to activate the project, then start a new session — your agent will load the new project's instructions
+3. Create the project's branch in simplex_mind from master (not from `develop`, where a fresh machine works): `git checkout master && git pull --ff-only && git checkout -b <branch>`
+4. With `<branch>` checked out the project is active; start a new session — your agent will load the new project's instructions. Commit the onboarding on that branch, never on `master`/`develop`
 
-The active project is derived from the current simplex_mind git branch (matching against each project's `branch:` field). On `master`, no project is active.
+The active project is derived from the current simplex_mind git branch (matching against each project's `branch:` field). On `master` or `develop`, no project is active. A freshly initialized machine sits on `develop` (`bootstrap.sh` switches the clone there from `master`) and both stay project-free.
 
 **Ref files are agent-agnostic.** `ref_file` is a single key, so that one file is read by every
 agent — Claude Code, Codex, Cursor, Windsurf. The `CLAUDE.md.ref` name is conventional, not
@@ -200,18 +175,21 @@ usage, memories), where it lives, and how to remove it.
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.10+ — macOS: Apple's `/usr/bin/python3` is 3.9, so `brew install python@3.12` (or the python.org installer); Debian/Ubuntu: also `sudo apt install python3-venv`
 - Git
-- `pip install -r requirements.txt` (required — includes fastembed for local semantic search)
-- `pip install -e .` (required for the `simplex` CLI; editable install only)
+- cron (optional — scheduled jobs; `scripts/setup_cron.sh`)
+- `pip install -r requirements.txt` (required — includes fastembed for local semantic search; `bootstrap.sh` installs it into `venv/`)
+- `pip install -e .` (required for the `simplex` CLI; editable install only; `bootstrap.sh` does it)
 - `pip install openai` (optional — OpenAI embeddings fallback)
+
+Install packages into the venv only (`venv/bin/python -m pip …`): Homebrew Python and Debian 12+/Ubuntu 23.04+ refuse system-wide pip installs (PEP 668 `externally-managed-environment`).
 
 ## Directory Structure
 
 ```
 src/simplex_cli/             # installable `simplex` CLI (pip install -e .)
 ├── cli.py                   # thin dispatcher over the agent-skills tools
-└── __main__.py              # `py -m simplex_cli` fallback
+└── __main__.py              # `venv/bin/python -m simplex_cli` fallback (Windows: `py -m simplex_cli`)
 
 src/utils/agent_skills/
 ├── __init__.py
@@ -276,7 +254,10 @@ also has a `simplex` equivalent (`simplex ticket list`, `simplex memory search`,
 `simplex history stats`, …) — run `simplex --help` for the full list. The git scripts are script-path only, and so are the subconscious tools apart from `simplex subconscious index|audit`. `simplex digest`, `simplex init` and `simplex bench` also exist. Script paths stay
 canonical; the CLI is a convenience. `simplex` is installed into the repo's venv, so
 activate it first (`source venv/Scripts/activate` on Windows Git Bash, `source venv/bin/activate`
-elsewhere) or call `venv/Scripts/simplex.exe` by path.
+elsewhere) or call it by path: `venv/bin/simplex` on macOS/Linux, `venv/Scripts/simplex.exe` on Windows.
+On macOS/Linux, agent shells (Claude Code's included) do not activate the venv, so run the
+`python3 src/...` commands below as `venv/bin/python src/...` there — see
+[SETUP.md](SETUP.md#which-python-runs-the-tools).
 
 ### Health & maintenance
 ```bash
@@ -358,7 +339,7 @@ project, age, or session (token usage preserved by default).
 
 ### Git
 ```bash
-python3 src/utils/agent_skills/git_commit.py init
+python3 src/utils/agent_skills/git_commit.py init      # only for a brand-new non-git folder; a clone needs nothing
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
 python3 src/utils/agent_skills/git_commit.py status
 python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master with testing/ stripped
@@ -367,12 +348,14 @@ python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt   # pytest + ruff
+pip install -r requirements-dev.txt   # pytest + ruff (bootstrap.sh already installs it into venv/)
 pytest                                # test suite (hermetic — temp DBs; the run fails if a test creates any *.db under database/; git runs with core.fsmonitor=false)
 ruff check .                          # lint
 ```
 
-CI (`.github/workflows/ci.yml`) runs both on ubuntu-latest and windows-latest
+CI (`.github/workflows/ci.yml`) runs both on ubuntu-latest, macos-latest and windows-latest
 (Python 3.10 and 3.12) for every push/PR to `develop` and `master`, then runs
 `simplex doctor` on the bare checkout and asserts it exits nonzero reporting a
-fresh clone — the onboarding-detection path is exercised on every push.
+fresh clone — the onboarding-detection path is exercised on every push. A separate
+`bootstrap` job runs `scripts/bootstrap.sh` twice (the re-run proves idempotence) on
+ubuntu and macos and requires a HEALTHY `doctor.py` afterwards.

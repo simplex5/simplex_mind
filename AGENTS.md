@@ -7,6 +7,12 @@
 > Windows, run scripts with `py` instead of `python3` (see SETUP-WINDOWS.md);
 > cron jobs are replaced by Task Scheduler tasks (`scripts/setup_windows_tasks.ps1`).
 
+> **macOS/Linux note:** in an agent shell, run the `python3 src/...` commands below as
+> `venv/bin/python src/...` (and `simplex` as `venv/bin/simplex`). The agent's shell does not
+> activate the venv, and system `python3` lacks the requirements; on macOS it can be Apple's
+> 3.9. Hooks and cron already use the venv. No `venv/` yet means the checkout is not
+> initialized (SETUP.md "Initialize").
+
 ## Your Behavior
 
 You are the author of this entire infrastructure — the brain, the skills system, the
@@ -66,10 +72,16 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 At the start of every new session:
 
 **0. Onboarding check:**
-   Check for `database/config.json`. If it is missing or `onboarding_complete` is not `true`:
-   - No `projects.yaml` and no `database/*.db` files → fresh clone: follow the onboarding flow in `SETUP.md`.
-   - Databases exist but config is gone → lost config (untracking migration): run
-     `python3 src/utils/agent_skills/init.py --mark-onboarded` and do NOT re-onboard.
+   The digest classifies the checkout (`doctor.classify_onboarding`). If `database/config.json`
+   is missing or `onboarding_complete` is not `true`:
+   - **Fresh clone** (digest line `ONBOARDING INCOMPLETE`): no `projects.yaml` and no recorded
+     tickets or memory. Tell the user the checkout is not initialized; when they say
+     **"initialize"**, run SETUP.md → *Initialize*: ask machine ID / cron / audit, then run
+     `scripts/bootstrap.sh --machine <ID>` (macOS/Linux; Windows: SETUP-WINDOWS.md), then ask
+     them to restart the agent. Create no tickets or memory until it finishes. Empty DB files
+     prove nothing: the session hooks create them on first launch (SIMP-L3-002).
+   - **Lost config** (digest line `CONFIG LOST`): `projects.yaml` or recorded tickets/memory
+     exist. Run `python3 src/utils/agent_skills/init.py --mark-onboarded` and do NOT re-onboard.
    `python3 src/utils/agent_skills/doctor.py` performs this classification plus full health checks.
 
 1. **Run session digest:**
@@ -370,9 +382,12 @@ intent, and names the exact command for every step. Every claim needs a source.
    `**Branch under test:** <branch>` with the sentence that the check is only valid on a
    checkout carrying that code — switching to a project branch also switches which code
    runs (the SIMP-D2-058 lesson). Any later edit re-stamps Verified against.
-2. **Prerequisites block, always.** venv activation (`source venv/Scripts/activate` in Git
-   Bash, `venv\Scripts\Activate.ps1` in PowerShell), the note that inside an agent session
-   the venv may not be active (spell out `venv/Scripts/simplex.exe …`), the branch check, `git pull`.
+2. **Prerequisites block, always.** venv activation for the tester's OS. On macOS/Linux:
+   `source venv/bin/activate`, and inside an agent session the venv may not be active (spell
+   out `venv/bin/simplex …`). On Windows: `source venv/Scripts/activate` in Git Bash,
+   `venv\Scripts\Activate.ps1` in PowerShell, `venv/Scripts/simplex.exe …`. Add the branch
+   check and `git pull`. `simplex checklist new` scaffolds the block for the platform it runs
+   on (SIMP-L3-004).
 3. **Every step is one `- [ ]`** with the exact command in a fenced block, a **Pass:** line
    quoting the expected output, a **Fail:** line, and where any id or value comes from
    ("the id is the first token of the DISTILLED line in A2 — write it here: ____").
@@ -587,7 +602,7 @@ script paths in this file remain canonical and always work without the install.
 
 ## Conversation History Protocol
 
-**Ingest** — runs via an **optional** cron job every 5 minutes (Linux/macOS) or the Windows Task Scheduler tasks from `scripts/setup_windows_tasks.ps1`; nothing installs either automatically — SETUP.md step 8 wires it up. (Claude Code additionally runs ingestion via a Stop hook in `.claude/settings.json` after every response — see CLAUDE.md.) The scheduled job ingests Claude Code transcripts only (`~/.claude/projects/*/`); sessions run in other agents are not captured, so decisions made there must go to memory.db/tickets explicitly.
+**Ingest** — runs via an **optional** cron job every 5 minutes (Linux/macOS) or the Windows Task Scheduler tasks from `scripts/setup_windows_tasks.ps1`; `scripts/bootstrap.sh` installs the cron job on macOS/Linux (or `scripts/setup_cron.sh` on its own; SETUP.md "Initialize"). (Claude Code additionally runs ingestion via a Stop hook in `.claude/settings.json` after every response — see CLAUDE.md.) The scheduled job ingests Claude Code transcripts only (`~/.claude/projects/*/`); sessions run in other agents are not captured, so decisions made there must go to memory.db/tickets explicitly.
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_ingest.py
 ```
@@ -722,7 +737,7 @@ Commits always happen. The only decision is whether to create a new branch first
 
 **Commands (simplex_mind repo only):**
 ```bash
-python3 src/utils/agent_skills/git_commit.py init      # one-time: git init + first framework commit
+python3 src/utils/agent_skills/git_commit.py init      # only for a non-git folder; a clone needs nothing
 python3 src/utils/agent_skills/git_commit.py status
 python3 src/utils/agent_skills/git_commit.py diff
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
@@ -740,7 +755,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 **Never commit:**
 - `projects.yaml` — local config, gitignored
 - `database/config.json` — local onboarding/config state (committing it made fresh clones skip onboarding — SIMP-D2-021)
-- Benchmark runs — `simplex bench` writes to `%TEMP%/simplex-bench/<UTC>/`, outside the repo, and refuses an `--out` inside the checkout
+- Benchmark runs — `simplex bench` writes to the OS temp dir (`%TEMP%` / `$TMPDIR` / `/tmp`) under `simplex-bench/<UTC>/`, outside the repo, and refuses an `--out` inside the checkout
 - Edits to `database/memory/logs/` or `database/*.db` — local session state
 
 ---
@@ -782,6 +797,8 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- tests/                             <- pytest suite (hermetic; "a new tool needs a test")
 |-- testing/                           <- manual-test checklists by day (develop only; never on master)
 |-- scripts/
+|   |-- bootstrap.sh                   <- macOS/Linux one-command initialize (SETUP.md "Initialize"), idempotent
+|   |-- setup_cron.sh                  <- macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30, audit opt-in
 |   +-- setup_windows_tasks.ps1        <- Task Scheduler: Ingest every 5 min, SubconsciousAudit Sun 04:00, MemorySweep Sun 04:30
 |-- database/
 |   |-- memory/

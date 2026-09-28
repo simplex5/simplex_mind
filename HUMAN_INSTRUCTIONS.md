@@ -33,10 +33,12 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.10+ — **macOS:** Apple's `/usr/bin/python3` is 3.9, too old: `brew install python@3.12`
+  (or the python.org installer). **Debian/Ubuntu:** also `sudo apt install python3-venv`
 - Git — **on Windows this must be [Git for Windows](https://gitforwindows.org/)**, and you
   should work in Git Bash (see the callout above for why)
 - An AI coding assistant (Claude Code, Codex, Cursor, Windsurf, or similar)
+- cron (optional; Linux/macOS scheduled jobs — Step 4)
 
 ## Step 1 — Clone simplex_mind
 
@@ -49,40 +51,50 @@ git clone <repo-url> simplex_mind
 
 Afterwards you should have `~/projects/simplex_mind/` sitting beside `~/projects/your-project/`.
 
-## Step 2 — Create the virtual environment
+## Step 2 — Initialize
+
+Open Claude Code **in the `simplex_mind` directory** and type `initialize`:
 
 ```bash
-cd simplex_mind
-python3 -m venv venv
-source venv/bin/activate   # bash/zsh — fish users: source venv/bin/activate.fish
-pip install -r requirements.txt
-pip install -e .           # installs the `simplex` CLI into the venv
+cd ~/projects/simplex_mind
+claude            # then type: initialize
 ```
 
-With the venv active, `simplex doctor` verifies the whole installation and
-`simplex --help` lists every command (`simplex ticket list`, `simplex memory search`, …).
+The agent asks three questions — your machine ID (`L1` = laptop 1, `D1` = desktop 1; unique
+per computer), whether to install the cron jobs (recommended), and whether to add the weekly
+subconscious audit (default no) — then runs `scripts/bootstrap.sh`. That one script switches
+the fresh clone from `master` to `develop`, builds the `venv/` (requirements + the `simplex`
+CLI), writes `projects.yaml`, creates the databases, builds the search index, installs the
+cron jobs and runs the health check. Success ends with `RESULT: HEALTHY with 2 warning(s)`
+and `simplex_mind is initialized on machine L1`.
+
+**Then quit Claude Code and start `claude` again in the repo.** The hooks and the session
+digest must start from the new state; after the restart the digest no longer says
+`ONBOARDING INCOMPLETE`.
+
+**Codex / Cursor / Windsurf, or no agent:** run the installer yourself (pick one line) — it is
+idempotent, so re-running it repairs a half-finished setup:
+
+```bash
+cd ~/projects/simplex_mind
+scripts/bootstrap.sh --machine L1                  # cron: yes, weekly audit: no
+scripts/bootstrap.sh --machine L1 --no-cron        # skip cron
+scripts/bootstrap.sh --machine L1 --with-audit     # cron + weekly subconscious audit
+```
+
+If it stops with `bootstrap: FAILED — …`, the line names the fix; see
+[SETUP.md#troubleshooting-macos--linux](SETUP.md#troubleshooting-macos--linux).
 
 **Windows:** don't run the above — see [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 
-## Step 3 — Let your agent onboard the brain
+## Step 3 — Add your project
 
-Open your AI assistant **in the `simplex_mind` directory** and start a session:
-
-- **Claude Code:** open Claude Code in `~/projects/simplex_mind`
-- **Codex / Cursor / Windsurf:** open the folder with `AGENTS.md` loaded
-
-**You don't need a magic command.** The agent checks for `database/config.json` at the start of
-every session; if it's missing or onboarding isn't marked complete, it runs the onboarding flow
-in [SETUP.md](SETUP.md) automatically. If it doesn't, say `run onboarding` and point it at
-`SETUP.md`. (`config.json` is local state, never committed — a fresh clone not having one is
-what triggers onboarding.) To check any machine's health at any time:
-
-```bash
-python3 src/utils/agent_skills/doctor.py
-```
-
-Onboarding asks for your project's path, name, ticket prefix, and goals, then writes
-`projects.yaml` (local config — gitignored, never committed) and the project's reference file.
+After initialize the agent offers to add a project (or just say `add a project`). Give it the
+project's path (e.g. `~/projects/my-project`); it asks for a name, ticket prefix and goals, creates the
+project's own simplex_mind branch from `master`, registers it in `projects.yaml` (local
+config — gitignored, never committed) and writes the project's reference file. The full flow
+is [SETUP.md#add-a-project](SETUP.md#add-a-project). Brain-only is a complete setup; projects
+can be added any time.
 
 ## Step 4 — Conversation history and weekly jobs
 
@@ -91,19 +103,18 @@ Onboarding asks for your project's path, name, ticket prefix, and goals, then wr
 
 **Other agents: the cron job is required, not optional** — they have no hook system, so this is
 the only thing keeping your conversation history. Claude Code users may still want it as a
-safety net for crashed sessions:
+safety net for crashed sessions. `bootstrap.sh` installs it unless you passed `--no-cron`; to
+add or change it later:
 
 ```bash
-crontab -e
-# Add (adjust the path if simplex_mind isn't at ~/projects/simplex_mind):
-# cron's PATH is minimal and cron does not expand $HOME here: replace /home/YOU/.local/bin with the
-# directory printed by  dirname "$(command -v claude)"  (the weekly audit needs the claude CLI).
-# One entry per line: crontab has no line continuation. Untested on Linux/macOS (SIMP-D2-131).
-PATH=/usr/local/bin:/usr/bin:/bin:/home/YOU/.local/bin
-*/5 * * * * ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
-0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_audit.py >> ~/projects/simplex_mind/logs/subconscious_audit.cron.log 2>&1
-30 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py >> ~/projects/simplex_mind/logs/memory_sweep.cron.log 2>&1
+# pick one:
+scripts/setup_cron.sh                 # every 5 min history ingest + Sunday memory sweep
+scripts/setup_cron.sh --with-audit    # also the Sunday subconscious audit (uses your plan)
+scripts/setup_cron.sh --print         # show the block, change nothing
+scripts/setup_cron.sh --remove        # remove it
 ```
+
+It writes one managed block into your crontab and leaves every other line alone.
 
 **Windows:** run `scripts/setup_windows_tasks.ps1` instead — it registers the equivalent
 Task Scheduler jobs (per-user, no admin required).
@@ -126,7 +137,7 @@ simplex doctor
 This runs a battery of health checks — databases, config, hooks, search index, venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
 (exit 0). A fresh setup may warn `subconscious audit: never run`, `memory sweep: never run`
-(both clear after the first weekly run) and `git identity` (see SETUP-WINDOWS.md).
+(both clear after the first weekly run) and, on Windows, `git identity` (see SETUP-WINDOWS.md).
 
 Then see the digest your agent gets at session start:
 
@@ -152,7 +163,8 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 - **Which project is active is derived from the git branch** in `simplex_mind`. To switch
   projects, `git checkout <branch>` — or the friendlier `simplex project use <name>`
   (`simplex project list` shows the registered projects with the active one starred), which
-  looks the branch up for you. On `master` or `develop`, no project is active.
+  looks the branch up for you. On `master` or `develop`, no project is active; a freshly
+  initialized machine works on `develop` (`bootstrap.sh` switches the clone there).
 - **To add another project**, see [Adding a Project](README.md#adding-a-project) — one brain
   serves all of them.
 - **To snapshot your data** (memories, tickets, conversation history): `simplex backup`
@@ -167,7 +179,8 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   is waiting under AWAITING YOUR CONFIRMATION with the file path.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
-  with `(venv)`. Otherwise call it by path, e.g. `venv/Scripts/simplex.exe doctor`.
+  with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or
+  `venv/Scripts/simplex.exe doctor` (Windows).
 - **To turn old conversations into memory**: `simplex distill --limit 1` summarises one
   finished session with a model call and queues memory *candidates*; review with
   `simplex distill --review`, then `--approve <id>` / `--reject <id>`. Nothing is written
@@ -181,7 +194,8 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 
 ## Notes
 
-- Run agent scripts with `python3` on Linux/macOS, or `py` on Windows
+- Docs write agent scripts as `python3 src/...`. On Linux/macOS run them as
+  `venv/bin/python src/...` (or `python` with the venv active); on Windows use `py`
   (see [SETUP-WINDOWS.md](SETUP-WINDOWS.md))
 - simplex_mind is a **sibling** of your project repos — it does not go inside them
 - `CLAUDE.md` and `AGENTS.md` can coexist: the same tooling, worded for different agents.
@@ -189,12 +203,12 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 
 ### Semantic memory search
 
-Runs fully locally via `fastembed`, installed by Step 2 — no API key, no extra setup.
+Runs fully locally via `fastembed`, installed by Step 2 (`bootstrap.sh`) — no API key, no extra setup.
 
 Optional OpenAI fallback instead of the local model:
 
 ```bash
-pip install openai
+pip install openai   # with the venv active
 cp .env.example .env
 # Edit .env and add your OPENAI_API_KEY
 ```

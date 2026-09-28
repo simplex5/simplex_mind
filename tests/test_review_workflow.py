@@ -288,3 +288,14 @@ def test_checklist_prereqs_follow_platform(tmp_path):
     assert "! venv/bin/simplex" in posix
     assert "source venv/Scripts/activate" in win and "Activate.ps1" in win
     assert "venv/bin/" not in win
+
+
+def test_merge_master_note_stays_on_subject_line(tmp_path, monkeypatch, capsys):
+    """A multi-line message keeps its trailer intact; the strip note joins line 1."""
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    msg = "merge: develop into master (X-1)\n\nCo-Authored-By: Bot <bot@example.com>"
+    git_commit.cmd_merge_master(SimpleNamespace(message=msg, skip_tests=True))
+    log = _git(root, "log", "-1", "--format=%B", "master").splitlines()
+    assert log[0].endswith("(testing/ stripped — develop-only)")
+    assert log[-1] == "Co-Authored-By: Bot <bot@example.com>"

@@ -313,14 +313,29 @@ reporting `Binary file matches`). `doctor.py` runs 16 health checks with per-che
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established
 machines pulling the untrack commit lose their config.json; digest + doctor print the repair
-(`init.py --mark-onboarded`). CI (`.github/workflows/ci.yml`): pytest + ruff on
-ubuntu/windows × py3.10/3.12, plus a live bare-checkout doctor assertion (must exit nonzero
-and say "fresh clone"). Since 2026-09 the suite is hermetic by fixture: autouse conftest
+(`init.py --mark-onboarded`). Since 2026-09-28 (SIMP-L3-002) only `projects.yaml` or recorded
+ticket/memory rows count as an established machine — the session hooks create empty
+`memory.db`/`tickets.db` on first launch, which had made a fresh macOS clone read as lost-config.
+CI (`.github/workflows/ci.yml`): pytest + ruff on ubuntu/macos/windows × py3.10/3.12, plus a
+live bare-checkout doctor assertion run AFTER the SessionStart digest hook (must exit nonzero
+and say "fresh clone"), plus a `bootstrap` job (ubuntu + macos) that runs `scripts/bootstrap.sh`
+twice and requires a healthy doctor and a venv hook interpreter.
+
+**macOS/Linux initialize** (SIMP-L3-005/002/003/004, 2026-09-28 — born from a buggy first macOS
+setup on L3): the user clones, opens Claude Code and says "initialize"; the agent asks machine ID
+/ cron / audit and runs `scripts/bootstrap.sh --machine <ID>` (SETUP.md "Initialize"): develop
+checkout, Python ≥ 3.10 discovery (Apple's 3.9 skipped), venv + requirements + dev tools +
+editable install, `projects.yaml`, repo-local simplex5 identity when none is set, init.py,
+subconscious index, `scripts/setup_cron.sh` (one path-labelled managed crontab block; the paid
+weekly audit only with `--with-audit`), mark onboarded, doctor. Idempotent: re-running repairs a
+half-finished setup. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
+(CLAUDE.md/AGENTS.md macOS/Linux note) to run tools as `venv/bin/python`. Checklist scaffolds pick
+venv/bin vs venv/Scripts by platform. Linux is verified by CI only (no local Linux on L3). Since 2026-09 the suite is hermetic by fixture: autouse conftest
 isolation points memory_db/hook_state at tmp DBs and a session guard fails the run on any new
 `database/*.db` (a test had leaked a live memory.db onto the bare CI checkout and doctor called
 it lost-config — SIMP-D2-113). Every test git runs with `core.fsmonitor=false`, after 1,406
 orphaned fsmonitor daemons (~5.3 GB) piled up on D2 (SIMP-D2-129). Deferred: full bootstrap state machine (SIMP-D2-028, do not start
-without user).
+without user) — the L3 `scripts/bootstrap.sh` is a plain idempotent script, not that state machine.
 
 ---
 

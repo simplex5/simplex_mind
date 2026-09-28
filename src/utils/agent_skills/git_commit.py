@@ -287,7 +287,10 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
             _git("rm", "-r", "-q", "-f", "--", d)   # -f: staged by the merge; index + worktree, the files return on develop
             stripped.append(d)
     note = f" ({', '.join(stripped)}/ stripped — develop-only)" if stripped else ""
-    _git("commit", "-m", (args.message or "merge: develop into master") + note)
+    # The note joins the subject line: appended to the end it would land on a
+    # trailer line (Co-Authored-By) and break trailer parsing.
+    subject, sep, body = (args.message or "merge: develop into master").partition("\n")
+    _git("commit", "-m", subject + note + sep + body)
     sha = _git("rev-parse", "--short", "HEAD").stdout.strip()
     _git("checkout", "develop")
     print(f"[git_commit] master is now {sha}{note}; back on develop")
