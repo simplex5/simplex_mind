@@ -38,3 +38,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-135 — Digest AWAITING YOUR CONFIRMATION list silently capped at 50 rows - animal-town has 116, no truncation line
 
+## 06-2026-09-27_docs-sweep-manual-tests.md — 2026-09-28 00:03
+
+**Result:** D1 ticked: user approved the docs sweep as a whole without a line-by-line review
+
+**Tickets:**
+- SIMP-D2-139 — Docs sweep: bring every simplex_mind doc in line with develop after the 2026-09-27 maintenance pass
+
