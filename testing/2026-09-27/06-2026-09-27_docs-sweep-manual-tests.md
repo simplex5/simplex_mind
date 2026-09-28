@@ -89,9 +89,9 @@ user through by rule".
       much, and how to stop it — and nothing in it contradicts that.
       Fail: anything that reads as untrue or unclear — paste the sentence.
 
-- [ ] **B4. Skim the README "Features" list as a newcomer would. Judgement box.**
+- [ ] **B4. Skim the README "What's included" list as a newcomer would. Judgement box.**
       ```
-      sed -n '/^## Features/,/^## Installation/p' README.md
+      sed -n "/^## What's included/,/^## Installation/p" README.md
       ```
       Pass: nothing describes a feature that no longer exists (autotune, "nothing leaves the machine") and `simplex bench` is there.
       Fail: paste any line that reads wrong.
