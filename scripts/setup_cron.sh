@@ -23,8 +23,9 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$REPO/venv/bin/python"
 SK="$REPO/src/utils/agent_skills"
 LOGS="$REPO/logs"
-BEGIN="# >>> simplex_mind (managed by scripts/setup_cron.sh — edit there, not here) >>>"
-END="# <<< simplex_mind <<<"
+# The markers carry the checkout path so two clones on one machine keep separate blocks.
+BEGIN="# >>> simplex_mind $REPO (managed by scripts/setup_cron.sh — edit there, not here) >>>"
+END="# <<< simplex_mind $REPO <<<"
 
 mode=install
 with_audit=0

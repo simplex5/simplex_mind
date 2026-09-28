@@ -134,3 +134,15 @@ def test_missing_crontab_binary_explains(cron):
     r = cron(with_crontab=False)
     assert r.returncode == 3
     assert "cron" in r.stderr
+
+
+def test_two_checkouts_keep_separate_blocks(cron, tmp_path):
+    other = tmp_path / "other-clone"
+    block = (f"# >>> simplex_mind {other} (managed by scripts/setup_cron.sh — edit there, not here) >>>\n"
+             f"*/5 * * * * {other}/venv/bin/python {other}/src/utils/agent_skills/conversation/conversation_ingest.py\n"
+             f"# <<< simplex_mind {other} <<<\n")
+    cron.table.write_text(block)
+    assert cron().returncode == 0
+    text = cron.table.read_text()
+    assert block in text
+    assert text.count("# >>> simplex_mind") == 2
