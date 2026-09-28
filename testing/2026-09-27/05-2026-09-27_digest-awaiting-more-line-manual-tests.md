@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `05-2026-09-27_digest-awaiting-more-line-manual-tests_reviewed.md`. Ticket SIMP-D2-135 closes only on your marks.
 
-**Verified against:** 46038f2 — every command below was run as pasted before handing over.
+**Verified against:** 46038f2 — every command below was run as pasted before handing over; A2 and A3 re-run after the 2026-09-27 correction (both now read only the digest's ticket section).
 **Covers:** src/utils/agent_skills/memory/session_digest.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -38,7 +38,7 @@ When everything fits, nothing is added.
 
 - [ ] **A2. Rendered against Animal Town's real tickets (read-only), the list shows 50 rows and then says how many more there are.**
       ```
-      python -c "import sys; sys.path[:0]=['src/utils/agent_skills','src/utils/agent_skills/memory']; import session_digest as d; d._get_active=lambda: {'name': 'animal-town'}; out=d.generate_digest(); lines=out.split(chr(10)); i=[n for n,l in enumerate(lines) if l.startswith('AWAITING')][0]; j=[n for n,l in enumerate(lines) if 'more — run' in l]; print(lines[i]); print('rows shown:', (j[0] if j else len(lines))-i-1); print(lines[j[0]] if j else 'NO MORE LINE')"
+      python -c "import sys; sys.path[:0]=['src/utils/agent_skills','src/utils/agent_skills/memory']; import session_digest as d; d._get_active=lambda: {'name': 'animal-town'}; out=d.generate_digest().split(chr(10)+'## Recent')[0]; lines=out.split(chr(10)); i=[n for n,l in enumerate(lines) if l.startswith('AWAITING')][0]; j=[n for n,l in enumerate(lines) if 'more — run' in l]; print(lines[i]); print('rows shown:', (j[0] if j else len(lines))-i-1); print(lines[j[0]] if j else 'NO MORE LINE')"
       ```
       Pass: three lines — `AWAITING YOUR CONFIRMATION (user-reported fixes — please test):`, then `rows shown: 50`, then `  …and 66 more — run `simplex checklist audit``. <!-- src: session_digest.py generate_digest (hidden = pending_total - rows) -->
       Fail: `NO MORE LINE` — that is the old behaviour, 66 tickets silently missing.
@@ -46,10 +46,11 @@ When everything fits, nothing is added.
 
 - [ ] **A3. Guard: when everything fits, no line is added.** `develop`'s own list is short.
       ```
-      python -c "import sys; sys.path[:0]=['src/utils/agent_skills','src/utils/agent_skills/memory']; import session_digest as d; out=d.generate_digest(); print('develop digest has more-line:', 'more — run' in out)"
+      python -c "import sys; sys.path[:0]=['src/utils/agent_skills','src/utils/agent_skills/memory']; import session_digest as d; t=d.generate_digest().split('## Tickets')[1].split(chr(10)+'## ')[0]; print('develop ticket section more-lines:', sum(1 for l in t.split(chr(10)) if l.startswith('  …and')))"
       ```
-      Pass: `develop digest has more-line: False`.
-      Fail: `True` — the line appears even though nothing is hidden.
+      Pass: `develop ticket section more-lines: 0`.
+      Fail: `1` or more — the line appears even though nothing is hidden.
+      **Corrected 2026-09-27 after your round:** the first version searched the whole digest and printed `True`, because memory #495 (written after the dry-run, describing this fix) shows up under Recent Decisions. The check now reads only the ticket section.
       This step does not prove the change; it proves the change does not add noise.
 
 ---
