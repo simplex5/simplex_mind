@@ -97,6 +97,19 @@ def is_task_notification(prompt: str) -> bool:
         TASK_NOTIFICATION_TAG in head and "<task-id>" in head)
 
 
+# Fixed texts the harness submits as a prompt on its own (SIMP-D2-133).
+HARNESS_PROMPT_PREFIXES = (
+    "Your claude.ai usage limit has reset.",
+)
+
+
+def is_harness_prompt(prompt: str) -> bool:
+    """True when a UserPromptSubmit payload is a fixed text the harness sent
+    itself, e.g. the resume notice after a usage-limit reset (2026-09-23 it made
+    memory_recall inject an unrelated memory). Logged as ``harness-prompt``."""
+    return bool(prompt) and prompt.lstrip().startswith(HARNESS_PROMPT_PREFIXES)
+
+
 def get_connection() -> sqlite3.Connection:
     """WAL from day one — multiple hooks write here on every prompt."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)

@@ -340,3 +340,42 @@ def test_task_notification_is_skipped_and_logged(recall_env):
     assert ("skipped", "task-notification") in recall_env.events()
     rc, out = recall_env.run(PROMPT)
     assert out is not None and f"#{eid}" in out["systemMessage"]
+
+
+# --- SIMP-D2-133: stale progress notes and harness-sent prompts ---
+
+def test_old_event_entries_are_not_recalled(recall_env):
+    """Session-progress events match almost any prompt (29% of injections, mostly
+    noise); past EVENT_MAX_AGE_DAYS they are history, not context."""
+    old = recall_env.mem_db.add_entry(
+        "unity navmesh agent snap after enabling during validate is async",
+        entry_type="event", importance=8, scope="alpha", authored_at="2020-01-01")["entry"]["id"]
+    rc, out = recall_env.run(PROMPT)
+    assert out is None
+    assert not any(f"#{old}" in (r or "") for o, r in recall_env.events() if o == "fired")
+
+
+def test_recent_event_entries_are_still_recalled(recall_env):
+    """A fresh checkpoint is exactly what a 'continue' prompt needs."""
+    eid = recall_env.add("unity navmesh agent snap after enabling during validate is async",
+                         entry_type="event")
+    rc, out = recall_env.run(PROMPT)
+    assert out is not None and f"#{eid}" in out["systemMessage"]
+
+
+def test_old_non_event_entries_are_unaffected_by_the_event_age_limit(recall_env):
+    eid = recall_env.mem_db.add_entry(
+        "unity navmesh agent snap after enabling during validate is async",
+        entry_type="decision", importance=8, scope="alpha", authored_at="2020-01-01")["entry"]["id"]
+    rc, out = recall_env.run(PROMPT)
+    assert out is not None and f"#{eid}" in out["systemMessage"]
+
+
+def test_usage_limit_resume_notice_is_skipped_and_logged(recall_env):
+    """The harness submits this after a usage-limit reset; it is not the user's
+    words (2026-09-23 it injected an unrelated subconscious-hook memory)."""
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    notice = ("Your claude.ai usage limit has reset. Continue the task you were working on when "
+              "the limit was reached; do not repeat work that is already complete. unity navmesh agent snap validate")
+    assert recall_env.run(notice)[1] is None
+    assert ("skipped", "harness-prompt") in recall_env.events()
