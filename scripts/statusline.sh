@@ -27,6 +27,27 @@ case "$(uname -s)" in
     *)  PY=python3; STATE_DIR=/tmp ;;
 esac
 
+# ── Cache dir + numeric guard (SIMP-D2-144) ─────────────────────────────────
+# The caches are read back and fed to arithmetic, so they live where only this user
+# can write: /tmp is shared on Linux/macOS, and a cache file planted there by another
+# user would be evaluated by (( )). %LOCALAPPDATA%\Temp is already per-user.
+# claude_session_state.json stays in STATE_DIR — track_tokens.py reads it there.
+if [[ "$STATE_DIR" == /tmp ]]; then
+    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline"
+    mkdir -p "$CACHE_DIR" 2>/dev/null || true
+    chmod 700 "$CACHE_DIR" 2>/dev/null || true   # best effort; it sits under $HOME either way
+    [[ -d "$CACHE_DIR" && -w "$CACHE_DIR" ]] || CACHE_DIR="$STATE_DIR"
+else
+    CACHE_DIR="$STATE_DIR"
+fi
+
+# num <value> [default] — the value when it is a plain non-negative integer, else the
+# default. Everything read back from a file or the network passes through here before
+# it reaches (( )), which evaluates its operands as expressions.
+num() {
+    if [[ "${1:-}" =~ ^[0-9]+$ ]]; then printf '%d' "$((10#$1))"; else printf '%s' "${2:-0}"; fi
+}
+
 # ── Read stdin ──────────────────────────────────────────────────────────────
 INPUT=$(cat)
 echo "$INPUT" > "$STATE_DIR/claude_session_state.json"
@@ -166,18 +187,19 @@ SESSION_COST=$(jget "$INPUT" '.cost.total_cost_usd // empty')
 
 # Elapsed - from session start if available
 ELAPSED=$(jget "$INPUT" '.session.elapsed_ms // empty')
-if [[ -n "$ELAPSED" ]] && [[ "$ELAPSED" != "null" ]]; then
-    ELAPSED_S=$(( ELAPSED / 1000 ))
+if [[ "$ELAPSED" =~ ^[0-9]+$ ]]; then
+    ELAPSED_S=$(( 10#$ELAPSED / 1000 ))
     ELAPSED_FMT=$(printf '%02d:%02d:%02d' $(( ELAPSED_S/3600 )) $(( (ELAPSED_S%3600)/60 )) $(( ELAPSED_S%60 )))
 else
     # Fallback: track via temp file
     SESS_ID=$(jget "$INPUT" '.session_id // empty')
-    SESS_FILE="$STATE_DIR/claude-statusline-start-${SESS_ID:-default}"
+    SESS_ID=${SESS_ID//[^a-zA-Z0-9_-]/}   # it becomes part of a file name
+    SESS_FILE="$CACHE_DIR/claude-statusline-start-${SESS_ID:-default}"
     if [[ ! -f "$SESS_FILE" ]]; then
         date +%s > "$SESS_FILE"
     fi
-    START_TS=$(cat "$SESS_FILE")
     NOW_TS=$(date +%s)
+    START_TS=$(num "$(cat "$SESS_FILE")" "$NOW_TS")
     DIFF=$(( NOW_TS - START_TS ))
     ELAPSED_FMT=$(printf '%02d:%02d:%02d' $(( DIFF/3600 )) $(( (DIFF%3600)/60 )) $(( DIFF%60 )))
 fi
@@ -245,7 +267,7 @@ OUT_FMT=$(fmt_tokens "$OUT_TOK")
 CACHE_FMT=$(fmt_tokens "$CACHE_TOTAL")
 
 # ── OAuth usage API (block/week limits) ──────────────────────────────────────
-CACHE_FILE="$STATE_DIR/claude-statusline-usage-cache.json"
+CACHE_FILE="$CACHE_DIR/claude-statusline-usage-cache.json"
 CACHE_MAX_AGE=60  # seconds
 
 USAGE_DATA=""
@@ -274,9 +296,11 @@ print(d.get('claudeAiOauth',{}).get('accessToken',''), end='')
         fi
 
         if [[ -n "$TOKEN" ]]; then
-            RESP=$(curl -s --max-time 5 \
+            # The Authorization header goes in on stdin (-H @-), never as an argument:
+            # arguments show in the process list, printf is a builtin and does not.
+            RESP=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s --max-time 5 \
+                -H @- \
                 -H "Accept: application/json" \
-                -H "Authorization: Bearer $TOKEN" \
                 -H "anthropic-beta: oauth-2025-04-20" \
                 -H "User-Agent: claude-code/2.1.34" \
                 "https://api.anthropic.com/api/oauth/usage" 2>/dev/null || true)
@@ -356,6 +380,7 @@ except:
     dt=datetime.fromisoformat(s.replace('Z','+00:00'))
     print(int(dt.timestamp()),end='')
 " "$iso" 2>/dev/null || echo 0)
+        future_ts=$(num "$future_ts")
         local now_ts
         now_ts=$(date +%s)
         local diff_s=$(( future_ts - now_ts ))
@@ -368,13 +393,15 @@ except:
     SEVEN_DAY_RESET=$(fmt_reset_hours "$RAW_7D")
 fi
 
-# Clamp pcts
+# Clamp pcts (the values come from the usage cache or the network — see num)
+FIVE_HOUR_PCT=$(num "$FIVE_HOUR_PCT")
+SEVEN_DAY_PCT=$(num "$SEVEN_DAY_PCT")
 (( FIVE_HOUR_PCT > 100 )) && FIVE_HOUR_PCT=100
 (( SEVEN_DAY_PCT > 100 )) && SEVEN_DAY_PCT=100
 
 # ── Ticket summary (database/tickets.db in workspace) ────────────────────────
 TICKET_DB="${ACTIVE_PROJECT_PATH}/database/tickets.db"
-TICKETS_CACHE="$STATE_DIR/claude-tickets-cache-${ACTIVE_PROJECT_NAME}.txt"
+TICKETS_CACHE="$CACHE_DIR/claude-tickets-cache-${ACTIVE_PROJECT_NAME//[^a-zA-Z0-9_-]/}.txt"
 TICKETS_CACHE_AGE=30
 
 TICKET_DATA=""
@@ -421,6 +448,7 @@ D_FEAT=0; D_BUG=0; D_IMPR=0; D_TASK=0; D_DOCS=0; D_OTHER=0
 A_FEAT=0; A_BUG=0; A_IMPR=0; A_TASK=0; A_DOCS=0; A_OTHER=0
 while IFS='|' read -r tag col2 col3; do
     [[ -z "$tag" ]] && continue
+    [[ "$col3" =~ ^[0-9]+$ ]] || continue   # counts only — never evaluate cache text
     if [[ "$tag" == "active" ]]; then
         case "$col2" in
             critical) T_CRIT=$col3 ;;

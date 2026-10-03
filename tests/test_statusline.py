@@ -36,6 +36,41 @@ def test_statusline_has_bash_shebang_and_lf_endings():
     assert b"\r" not in data
 
 
+def test_statusline_keeps_the_token_out_of_argv():
+    """SIMP-D2-144: the Authorization header reaches curl on stdin (-H @-); as an
+    argument it would sit in the process list for the length of the request."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert '-H "Authorization' not in text
+    assert "printf 'Authorization: Bearer %s\\n' \"$TOKEN\" | curl" in text
+    assert "-H @-" in text
+
+
+def test_statusline_never_evaluates_cache_text(tmp_path):
+    """SIMP-D2-144: (( )) evaluates its operands as expressions, so a cache field like
+    T[$(cmd)] ran cmd. num() must hand back a plain integer or the default, and the
+    ticket loop must skip any row whose count is not one."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert '[[ "$col3" =~ ^[0-9]+$ ]] || continue' in text
+    bash = _bash()
+    if not bash:
+        pytest.skip("no bash available")
+    start = text.index("num() {")
+    func = text[start:text.index("\n}\n", start) + 3]
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        "set -euo pipefail\n" + func +
+        "T=5\n"
+        "for v in 42 007 '' abc 'T[$(touch PWNED)]' -5 3.7; do\n"
+        "    printf '%s,' \"$(( T + $(num \"$v\") ))\"\n"
+        "done\n"
+        "printf '%s' \"$(num abc 9)\"\n",
+        encoding="utf-8", newline="\n")
+    proc = subprocess.run([bash, "probe.sh"], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "47,12,5,5,5,5,5,9"
+    assert not (tmp_path / "PWNED").exists()
+
+
 def test_statusline_parses_as_bash():
     bash = _bash()
     if not bash:
