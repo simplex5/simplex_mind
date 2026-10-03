@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-03_statusline-in-repo-manual-tests_reviewed.md`. Ticket SIMP-D2-143 closes only on your marks.
 
-**Verified against:** a6ff614258c05258bdea249bd203413583475df2
+**Verified against:** 621c72356088a4caa49b59f2bab28591875c136e
 **Covers:** scripts/statusline.sh, CLAUDE.md, src/utils/agent_skills/manifest.md, tests/test_statusline.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -11,6 +11,12 @@ code (a different branch runs different code; verify after the merge, not before
 What changed: your statusline script (`~/.claude/statusline.sh`, with the SIMP-D2-141
 per-type ticket rows) was never in the repo. A copy now lives at `scripts/statusline.sh`
 on develop and is pushed to origin. Master was not touched.
+
+Correction 2026-10-03 (SIMP-D2-144): an automated security review of the new file found
+two problems that were already in the script. Both copies are fixed: the login token no
+longer appears in the process list during the usage fetch, and numbers read back from
+cache files are checked before use (on Linux/macOS the caches also moved out of the
+shared `/tmp`). Nothing looks different on screen. C1 and D2 cover it.
 
 ## Prerequisites
 
@@ -22,7 +28,7 @@ on develop and is pushed to origin. Master was not touched.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `a6ff614` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `621c723` or later.
 
 ---
 
@@ -81,8 +87,8 @@ on develop and is pushed to origin. Master was not touched.
       ```
       python -m pytest tests/test_statusline.py
       ```
-      Pass: the last line starts with `2 passed in`. <!-- src: tests/test_statusline.py, two test functions -->
-      Fail: `file or directory not found`, any `failed`, or `1 passed, 1 skipped` (no
+      Pass: the last line starts with `4 passed in`. <!-- src: tests/test_statusline.py, four test functions -->
+      Fail: `file or directory not found`, any `failed`, or `2 passed, 2 skipped` (no
       Git Bash was found beside `git`). Paste the last line under this box.
 
 ## D. The statusline itself (closes SIMP-D2-141)
@@ -100,6 +106,22 @@ on develop and is pushed to origin. Master was not touched.
       on you, and the `DONE` row is absent when the project has no closed tickets; the
       script prints each row only when its total is above zero.
 
+- [ ] **D2. The usage fetch still works after the token fix (SIMP-D2-144).**
+      Run this in Git Bash while a Claude Code session is open, at least a minute after
+      that session last printed something (the statusline refreshes usage at most once
+      every 60 seconds).
+      ```
+      C="$(cygpath -u "$LOCALAPPDATA")/Temp/claude-statusline-usage-cache.json"; echo "fresh=$(find "$C" -newer ~/.claude/statusline.sh | grep -c .) usage=$(grep -c '"five_hour"' "$C")"
+      ```
+      Pass: `fresh=1 usage=1` — the usage cache was written after the fixed script was
+      installed, and it holds usage data. In the Claude window the `BLOCK` and `WEEK`
+      rows show a bar and a percentage. <!-- src: scripts/statusline.sh "OAuth usage API" block, CACHE_FILE -->
+      Fail: `fresh=0` (the fixed script has not fetched yet — wait a minute with a
+      session open and rerun; still `0` is a failure) or `usage=0` (the fetch returned
+      an error instead of usage). Paste the line under this box.
+      Expected — do not report: `fresh=0` right after you edit or re-copy
+      `~/.claude/statusline.sh`; the check compares the cache's time with the script's.
+
 ---
 
 ## Known limits
@@ -109,8 +131,15 @@ on develop and is pushed to origin. Master was not touched.
   `bash ~/.claude/statusline.sh` in `~/.claude/settings.json`; that is untested.
 - The two copies are kept in step by hand. No tool or hook copies an edit from one to
   the other or warns when they differ; A3 only proves they matched on 2026-10-03.
-- The test checks that the script parses and has Unix line endings. It never runs the
-  script, so it does not prove the statusline renders correctly — D1 does that, by eye.
+- The test checks that the script parses, has Unix line endings, sends the token on
+  stdin and guards numbers before arithmetic. It never runs the whole script, so it
+  does not prove the statusline renders correctly — D1 does that, by eye.
+- The Linux/macOS cache move (`~/.cache/claude-statusline/`) was only exercised on this
+  Windows machine with a faked `uname`; it has not run on a real Mac or Linux box. On
+  those systems the ELAPSED counter restarts once after the update.
+- `claude_session_state.json` still goes to the shared `/tmp` on Linux/macOS because
+  `track_tokens.py` reads it there. Other users of such a machine can read it (model,
+  folder, token counts, cost — no credentials).
 - AGENTS.md still says "User-preference config lives outside the repo." with no
   exception, and SETUP-WINDOWS.md / PRIVACY.md do not mention the script. They were not
   edited.
@@ -127,6 +156,8 @@ on develop and is pushed to origin. Master was not touched.
 | `git show origin/develop:scripts/statusline.sh` | Prints the file as stored on origin/develop; read-only |
 | `cmp - ~/.claude/statusline.sh` | Compares the piped file with your live statusline byte for byte; silent when equal |
 | `grep -c` / `grep -o` | Counts or prints matching lines; read-only |
-| `python -m pytest tests/test_statusline.py` | Runs the two statusline tests; a syntax check only, no network, no spend |
+| `find FILE -newer OTHER` | Prints FILE only if it was modified after OTHER; read-only |
+| `cygpath -u "$LOCALAPPDATA"` | Converts the Windows temp-folder path to the form Git Bash uses; read-only |
+| `python -m pytest tests/test_statusline.py` | Runs the four statusline tests; static checks and a small bash probe in a temp folder, no network, no spend |
 
 Nothing here writes anything except `git fetch`, which updates the local record of origin.
