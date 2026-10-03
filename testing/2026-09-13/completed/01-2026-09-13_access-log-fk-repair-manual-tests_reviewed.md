@@ -1,5 +1,24 @@
 # Access log FK repair: manual tests (SIMP-D1-064)
 
+> **REVIEW ROUND 2026-10-03: WAIVED BY THE USER. This copy was written by the agent, not the user.**
+>
+> The user did not run this checklist. Their words, verbatim: "as for the checklist just say its
+> a pass. i don't want to check it." Every box below is left unticked on purpose: no step was
+> tested by the user.
+>
+> Agent-run evidence, D1 (Linux), develop at 3da7965, 2026-10-03, on a scratch copy of the
+> pre-fix backup (the live memory.db was not touched):
+>
+> ```
+> A1  copied
+> A2  before: user_version 4 | fk violations 73
+> A3  after: user_version 5 | fk violations 0 | access-log rows 73
+> A4  backup access-log rows 73
+> A5  cleaned
+> B1  2 passed, 31 deselected in 0.50s
+> C1  [ OK ] db integrity: 4 database(s): FKs + integrity clean
+> ```
+
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-09-13_access-log-fk-repair-manual-tests_reviewed.md`. Ticket SIMP-D1-064 closes only on your marks.
 
@@ -10,9 +29,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/home/<user>/projects/<user>_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/<user>_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: prefix commands with `! venv/bin/python ...` instead of `! python ...`.
