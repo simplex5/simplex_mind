@@ -123,6 +123,8 @@ def _get_open_tickets() -> Dict[str, Any]:
             "high": high,
             "in_progress": ip_tickets,
             "pending_user": pv_tickets,
+            # uncapped, like 'count': the row list stops at the default limit (SIMP-D2-135)
+            "pending_total": pv_result.get('total', len(pv_tickets)) if pv_result.get('success') else len(pv_tickets),
         }
     except Exception as e:
         log.warning("digest: ticket section unavailable (%s)", e)
@@ -255,26 +257,32 @@ def _get_current_branch() -> str:
 
 
 def _get_subconscious_status() -> List[str]:
-    """Autotune state summary + index staleness. Empty list = section omitted.
-    The staleness check runs even when no autotune state file exists yet."""
+    """Weekly miss-audit summary (SIMP-D2-130) + index staleness. Empty list =
+    section omitted. The staleness check runs even when no audit state exists."""
     lines = []
-    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_autotune_state.json'
+    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_audit_state.json'
     try:
         if state_path.exists():
             state = json.loads(state_path.read_text(encoding='utf-8'))
             err = state.get('last_run_error')
             if err:
-                lines.append(f"AUTOTUNE CRON FAILED [{str(err.get('at', ''))[:10]}]: "
-                             f"{err.get('error', 'unknown')} — check logs/subconscious_autotune.log")
+                lines.append(f"SUBCONSCIOUS AUDIT FAILED [{str(err.get('at', ''))[:10]}]: "
+                             f"{err.get('error', 'unknown')} — check logs/subconscious_audit.log")
             if state.get('last_run'):
-                lines.append(f"Autotune last run: {state['last_run'][:10]} — "
+                lines.append(f"Subconscious audit last run: {state['last_run'][:10]} — "
                              f"{state.get('last_run_summary', '')}")
             pending = state.get('pending', [])
             if pending:
-                lines.append(f"PENDING KEYWORD CANDIDATES: {len(pending)} — propose them to the "
-                             f"user (subconscious_autotune.py --review, then --approve/--reject)")
+                lines.append(f"PENDING SUBCONSCIOUS CANDIDATES: {len(pending)} — render the proposal "
+                             f"table for the user (simplex subconscious audit --review --json, then "
+                             f"--approve/--reject <id|all>)")
+            due = state.get('review_due')
+            if due and due <= datetime.now().date().isoformat():
+                lines.append(f"SUBCONSCIOUS REVIEW DUE (since {due}): keep or retire the subconscious — "
+                             f"show the user 'simplex subconscious audit --report', record the decision, "
+                             f"then --review-done")
     except Exception as e:
-        log.warning("digest: autotune state unreadable (%s)", e)
+        log.warning("digest: subconscious audit state unreadable (%s)", e)
     lines.extend(_check_subconscious_index_staleness())
     return lines
 
@@ -315,8 +323,9 @@ def _get_sweep_status() -> List[str]:
         lines.append(f"Memory sweep last run: {state['last_run'][:10]} — {state.get('last_run_summary', '')}")
     pending = state.get('pending', [])
     if pending:
-        lines.append(f"PENDING RETIRE CANDIDATES: {len(pending)} — propose them to the user by rule "
-                     f"(simplex memory sweep --review, then --approve/--reject <id|all>); "
+        lines.append(f"PENDING RETIRE CANDIDATES: {len(pending)} — render the MANDATORY proposal "
+                     f"table for the user (simplex memory sweep --review --json, then "
+                     f"--approve/--reject <id|all>); "
                      f"nothing is retired until approved, simplex memory restore reverses it")
     return lines
 
@@ -334,7 +343,10 @@ def _check_subconscious_index_staleness() -> List[str]:
             return []
         built_at = json.loads(index_path.read_text(encoding='utf-8')).get('built_at', '')
         built = datetime.fromisoformat(built_at).timestamp()
-        sources = list(pieces_dir.glob('*.md')) if pieces_dir.exists() else []
+        # README.md is the library's docs, not a piece — the indexer skips it,
+        # so editing it must not flag the index stale (SIMP-D2-130).
+        sources = ([p for p in pieces_dir.glob('*.md') if p.name != 'README.md']
+                   if pieces_dir.exists() else [])
         if overlay.exists():
             sources.append(overlay)
         newest = max((f.stat().st_mtime for f in sources), default=0)
@@ -357,11 +369,13 @@ def _check_onboarding_state() -> List[str]:
             from doctor import classify_onboarding
         state = classify_onboarding(PROJECT_ROOT)
         if state == "lost_config":
-            return ["CONFIG LOST: database/config.json is missing but databases exist — the config "
-                    "untracking migration removed it. Run 'python3 src/utils/agent_skills/init.py "
-                    "--mark-onboarded' (do NOT re-run onboarding)."]
+            return ["CONFIG LOST: database/config.json is missing but projects.yaml or recorded "
+                    "tickets/memory exist — the config untracking migration removed it. Run "
+                    "'python3 src/utils/agent_skills/init.py --mark-onboarded' (do NOT re-run onboarding)."]
         if state == "fresh_clone":
-            return ["ONBOARDING INCOMPLETE: fresh clone detected — follow the onboarding flow in SETUP.md."]
+            return ["ONBOARDING INCOMPLETE: fresh clone, not initialized. Tell the user, and when they "
+                    "say 'initialize' run the Initialize procedure in SETUP.md (macOS/Linux: "
+                    "scripts/bootstrap.sh). Do not create tickets or memory before it finishes."]
     except Exception as e:
         log.warning("digest: onboarding check failed (%s)", e)
     return []
@@ -488,6 +502,10 @@ def generate_digest() -> str:
             if t.get('checklist'):  # the file to run (SIMP-D2-080)
                 line += f" — checklist: {t['checklist']}"
             parts.append(line)
+        hidden = tickets.get('pending_total', 0) - len(tickets['pending_user'])
+        if hidden > 0:  # a cut list must say so (SIMP-D2-135: 116 awaiting rendered as 50)
+            parts.append(f"  …and {hidden} more — run "
+                         f"`simplex ticket list --status pending_user_verification --limit 0`")
     checklist_line = _get_checklist_line()
     if checklist_line:
         parts.append(checklist_line)
@@ -529,7 +547,7 @@ def generate_digest() -> str:
             parts.append(f"- {c}")
         parts.append("")
 
-    # 5. Subconscious autotune — only when there is something to act on
+    # 5. Subconscious miss audit — only when there is something to act on
     sub = _get_subconscious_status()
     if sub:
         parts.append("## Subconscious")

@@ -4,9 +4,9 @@
 
 The **brain repo** — a project-agnostic AI agent toolkit that provides persistent memory, ticket tracking, conversation history, structured git commits, and a response summary protocol. It sits alongside your project repos as a sibling, not inside them.
 
-> **New here?** [HUMAN_INSTRUCTIONS.md](HUMAN_INSTRUCTIONS.md) is the step-by-step quick start — clone, venv, onboarding, and how to verify it worked.
+> **New here?** [HUMAN_INSTRUCTIONS.md](HUMAN_INSTRUCTIONS.md) is the step-by-step quick start — clone, initialize, add a project, and how to verify it worked.
 
-> **On native Windows?** See [SETUP-WINDOWS.md](SETUP-WINDOWS.md) — use `py` instead of `python3`, and `scripts/setup_windows_tasks.ps1` instead of the cron lines below.
+> **On native Windows?** See [SETUP-WINDOWS.md](SETUP-WINDOWS.md) — use `py` instead of `python3`, and `scripts/setup_windows_tasks.ps1` instead of `scripts/bootstrap.sh` / `scripts/setup_cron.sh`.
 
 > **What does it store about me?** [PRIVACY.md](PRIVACY.md) — the honest inventory: transcripts, token usage, memories; all local SQLite, and how to remove any of it.
 
@@ -48,10 +48,14 @@ Cursor …) and the next one puts on the same backpack.
 │   ├── projects.yaml          ← maps project names → paths
 │   ├── subconscious/          ← reasoning-philosophy piece library (canonical)
 │   ├── testing/               ← manual-test checklists by day (develop only — never on master)
-│   ├── .github/workflows/     ← CI (pytest + ruff, ubuntu + windows)
+│   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job)
+│   ├── .claude/agents/        ← subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe; simplex bench tests them)
+│   ├── logs/                  ← job journals (ingest, audit, sweep, distiller; gitignored)
 │   ├── database/              ← all persistent data
 │   │   ├── memory/            ← memory.db, MEMORY.md, systems.md, logs/,
-│   │   │                            subconscious_index.json (derived, gitignored)
+│   │   │                            subconscious_index.json (derived, gitignored),
+│   │   │                            distiller_state.json, memory_sweep_state.json,
+│   │   │                            subconscious_audit_state.json, subconscious_keywords.json (queues/overlay, gitignored)
 │   │   ├── config.json        ← local onboarding/config state (never committed)
 │   │   ├── tickets.db         ← simplex_mind's own (fallback) ticket DB
 │   │   ├── conversation_history.db  ← conversation transcripts + token usage
@@ -84,85 +88,65 @@ Cursor …) and the next one puts on the same backpack.
 - **Memory system** — SQLite-backed with daily logs, MEMORY.md sync, systems inventory, session digest, and local semantic search (fastembed)
 - **Memory hygiene** — entries are superseded (`memory write --supersedes <ID>`) or retired (`simplex memory retire`) rather than deleted, and `simplex memory restore` reverses either; a near-duplicate guard refuses a write that an existing entry already covers and names the exits; `authored_at` dates a fact by when it was decided; a weekly sweep (`simplex memory sweep`) proposes retirements from deterministic rules into a queue that only the user approves (SIMP-D2-093/094/102)
 - **Ticket tracker** — JIRA-like issue tracking (configurable PREFIX-<MACHINE>-NNN IDs) with CLI tools; per-project databases routed via `projects.yaml`; a closure guard keeps user-reported bugs from closing without the user's verbatim confirmation
-- **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt topically matches (keyword + embedding triggers via a UserPromptSubmit hook); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay), mined from each user's own conversations
+- **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt matches (whole-word keyword triggers via a UserPromptSubmit hook; today the live pieces fire only on review requests ("can you review", "audit", "sanity check"), and corrections and bug reports are handled by always-on rules in CLAUDE.md instead, because no keyword list caught them); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay); a weekly miss audit (`simplex subconscious audit`) labels real prompts with a capped headless model call, scores the triggers, and queues add/remove proposals for your approval (SIMP-D2-130)
 - **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts, plus compact tool-call and tool-result rows so history can answer "what command ran" (SIMP-D2-073); every session carries a stored header (first prompt, tickets touched, files edited) and keyword list, and `get-session` shows an outline, `--query` context windows or `--around` one window instead of the whole transcript (SIMP-D2-043); Stop-hook + cron ingested; FTS5 search with `--kind` filter
-- **Git wrapper** — Structured git operations scoped to framework files; `merge-master` merges develop into master while stripping the develop-only `testing/` tree
+- **Git wrapper** — Structured git operations scoped to framework files; `merge-master` merges develop into master while stripping the develop-only `testing/` tree; `commit` stages `testing/` only on develop (elsewhere it prints a Skipping line; `--paths testing/...` forces it — SIMP-D2-123)
 - **Review-round workflow** — every user-facing change ships with a checkbox checklist the user runs (`simplex checklist new` scaffolds it, `simplex checklist complete` closes the round, `simplex checklist audit` reports staleness); the ticket tool refuses to close a user-facing ticket without the checklist and the user's marks (SIMP-D2-080)
+- **Agent bench** — `simplex bench --config MODEL:EFFORT [--config …] [--reps N]` runs a subagent definition from `.claude/agents/` (today only `scribe`, a 5-task suite) headless in throwaway sandboxes under the temp folder, grades each run deterministically and writes `report.md`; a leak guard aborts if your real memory.db or any tickets.db changes. **It spends money** (per-run cap `--budget-usd`, default 2; matrix cap `--total-budget-usd`, default 25); `--dry-run`, `--self-test` and `--list-tasks` make no model calls (SIMP-D2-126).
 - **Memory distiller** — `simplex distill` (manual, never unattended) summarises quiet sessions with a headless model call and queues memory *candidates* for approval; nothing reaches memory.db without `--approve` (SIMP-D2-046)
-- **Session digest** — Focused context loader (< 200 lines): open tickets (with the checklist path next to anything awaiting your confirmation), decisions, systems, git, pending checklists and memory candidates; on a project branch the project's ref file is injected verbatim under a `[ref-file: …]` marker (SIMP-D2-062); broken subsystems render as `UNAVAILABLE`, never as healthy emptiness
+- **Session digest** — Focused context loader (< 200 lines): open tickets (with the checklist path next to anything awaiting your confirmation; a capped list ends with `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), decisions, systems, git, pending checklists and memory candidates; on a project branch the project's ref file is injected verbatim under a `[ref-file: …]` marker (SIMP-D2-062); broken subsystems render as `UNAVAILABLE`, never as healthy emptiness
 - **Project registry** — `projects.yaml` maps project names to paths; the agent loads the active project's ref file
-- **`simplex` CLI** — one installed command fronting the daily-driver tools (`pip install -e .`): `simplex doctor`, `simplex ticket list`, `simplex memory search`, `simplex memory explain "<prompt>"` (why the recall hook would or would not fire), `simplex memory retire|restore|sweep`, `simplex project use <name>`, `simplex checklist new|complete|audit`, `simplex distill`, … (the command lives in the repo venv — activate it first, see HUMAN_INSTRUCTIONS.md; output is forced to UTF-8 so piping in Git Bash is safe)
+- **`simplex` CLI** — one installed command fronting the daily-driver tools (`pip install -e .`): `simplex doctor`, `simplex ticket list`, `simplex memory search`, `simplex memory explain "<prompt>"` (why the recall hook would or would not fire), `simplex memory retire|restore|sweep`, `simplex project use <name>`, `simplex checklist new|complete|audit`, `simplex distill`, `simplex subconscious index|audit`, `simplex bench` (subagent model/effort benchmark: spends money per run, free with `--dry-run`/`--self-test`/`--list-tasks`), `simplex project list`, `simplex digest`, … (the command lives in the repo venv — activate it first, see HUMAN_INSTRUCTIONS.md; output is forced to UTF-8 so piping in Git Bash is safe)
 - **Doctor** — a full battery of read-only health checks with per-check remediation (`simplex doctor`, exit 1 when degraded); classifies fresh-clone vs lost-config onboarding states
-- **Protocol hooks** — beyond subconscious recall: a SessionStart digest (with the project ref file injected), a UserPromptSubmit protocol gate (memory-cadence, pending distiller/autotune/retire-candidate, ref-file-changed and `[branch-drift: …]` demands, plus a preference/correction detector that demands the memory.db write when the user's own words carry a directive), a UserPromptSubmit memory-recall hook that injects the one or two memory.db entries matching the prompt (`[memory-recall: #id]` marker), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit — including Unity MCP authoring calls — starts with no ticket created or touched this session, a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` and of a master that carries `testing/` (`[push-guard: ...]` marker), a PostToolUse evidence capture that records edits and test/lint runs, and a Stop-hook `[verify-gate: …]` nag when code was edited and no test run passed since (SIMP-D2-042)
+- **Protocol hooks** — beyond subconscious recall: a SessionStart digest (with the project ref file injected), a UserPromptSubmit protocol gate (memory-cadence, pending distiller/subconscious-audit/retire-candidate, ref-file-changed and `[branch-drift: …]` demands, plus a preference/correction detector that demands the memory.db write when the user's own words carry a directive), a UserPromptSubmit memory-recall hook that injects the one or two matching memory.db entries (importance ≥ 6, each once per session; `event` entries older than 14 days, background-task notifications and harness-sent prompts are skipped — SIMP-D2-020/133) (`[memory-recall: #id]` marker), a PreToolUse ticket-gate that warns once per session (`[ticket-gate: ...]` marker) when a file edit — including Unity MCP authoring calls — starts with no ticket created or touched this session, a PreToolUse push guard that denies agent-driven pushes of any brain branch other than `master`/`develop` and of a master that carries `testing/` (`[push-guard: ...]` marker), a PostToolUse evidence capture that records edits and test/lint runs, and a Stop-hook `[verify-gate: …]` nag when code was edited and no test run passed since (SIMP-D2-042)
 - **Backup & retention** — `simplex backup` (consistent SQLite snapshots) and `simplex history purge` (transcript deletion by project/age; see [PRIVACY.md](PRIVACY.md))
 
 ## Installation
 
-1. Clone this repo alongside your project:
-```bash
-cd ~/projects
-git clone <repo-url> simplex_mind
-```
+Full procedure and troubleshooting: [SETUP.md](SETUP.md). Native Windows: [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 
-2. Create and activate the virtual environment:
+**macOS / Linux** — clone, open Claude Code in the repo, and type `initialize`:
 ```bash
+git clone <repo-url> ~/projects/simplex_mind
 cd ~/projects/simplex_mind
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt   # includes fastembed — local semantic search works out of the box
-pip install -e .                  # installs the `simplex` CLI into the venv
-# Optional — OpenAI embeddings fallback instead of the local model:
-# pip install openai
+claude            # then type: initialize
 ```
-
-3. Run the initializer:
+The agent asks three questions (machine ID, cron jobs, weekly audit), runs
+`scripts/bootstrap.sh`, and asks you to restart Claude Code. Without an agent, run the
+installer yourself (pick one line):
 ```bash
-python3 src/utils/agent_skills/init.py --prefix PROJ
+scripts/bootstrap.sh --machine L1                  # cron: yes, weekly audit: no
+scripts/bootstrap.sh --machine L1 --no-cron        # skip cron
+scripts/bootstrap.sh --machine L1 --with-audit     # cron + weekly subconscious audit
 ```
-Do **not** pass `--mark-onboarded` here — a fresh clone without that marker is exactly
-what routes your agent into the SETUP.md onboarding flow, which sets it at the end.
-(The flag still exists for the lost-config recovery path — see SETUP.md.)
+It is idempotent (re-running repairs a half-finished setup) and does everything: switches
+the fresh clone from `master` to `develop`, finds a Python ≥ 3.10, builds `venv/` with the
+requirements and the `simplex` CLI, writes `projects.yaml` (`machine: L1`, no projects),
+sets a repo-local git identity if none exists, creates the databases, builds the subconscious
+index, installs the cron jobs via `scripts/setup_cron.sh`, marks onboarding complete and runs
+`doctor.py`. Success ends with `RESULT: HEALTHY with 2 warning(s)` and
+`simplex_mind is initialized on machine L1`. A clone needs no `git_commit.py init`.
 
-4. Set up the scheduled jobs (cron): conversation history auto-ingestion, the weekly
-subconscious keyword autotune and the weekly memory retire sweep (both queue candidates for
-your in-session approval; nothing is applied on its own):
-```bash
-crontab -e
-# Add:
-*/5 * * * * ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/conversation/conversation_ingest.py >> ~/projects/simplex_mind/logs/conversation_ingest.log 2>&1
-0 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/subconscious/subconscious_autotune.py >> ~/projects/simplex_mind/logs/subconscious_autotune.log 2>&1
-30 4 * * 0 ~/projects/simplex_mind/venv/bin/python ~/projects/simplex_mind/src/utils/agent_skills/memory/memory_sweep.py >> ~/projects/simplex_mind/logs/memory_sweep.log 2>&1
-```
+**Scheduled jobs (cron)** — `scripts/setup_cron.sh` installs one managed block in your
+crontab and leaves every other line alone: conversation-history ingestion every 5 minutes and
+the weekly memory retire sweep; the weekly subconscious miss audit (at most 5 headless model
+calls per run) only with `--with-audit`. The sweep and audit only queue candidates for your
+in-session approval. `scripts/setup_cron.sh --print` shows the block without installing it;
+`scripts/setup_cron.sh --remove` removes it.
 
-5. Register your project in `projects.yaml`:
-```yaml
-machine: L1  # this machine's ticket-ID segment (e.g. L1 = laptop 1, D1 = desktop 1)
-projects:
-  my-project:
-    path: ~/projects/my-project
-    ref_file: CLAUDE.md.ref
-    ticket_prefix: PROJ
-    branch: my-project
-```
-
-6. Create the initial git commit:
-```bash
-python3 src/utils/agent_skills/git_commit.py init
-```
-
-7. Verify everything is wired up:
-```bash
-python3 src/utils/agent_skills/doctor.py   # or: simplex doctor — exit 0 = HEALTHY
-```
+**Projects** are added afterwards, each on its own simplex_mind branch — see
+[Adding a Project](#adding-a-project).
 
 ## Adding a Project
 
+Full agent-guided flow: [SETUP.md#add-a-project](SETUP.md#add-a-project).
+
 1. Add an entry to `projects.yaml` with `path`, `ref_file`, `ticket_prefix`, and `branch`
 2. Create `CLAUDE.md.ref` in the project root with project-specific instructions
-3. Create the project's branch in simplex_mind from master: `git checkout master && git checkout -b <branch>`
-4. `git checkout <branch>` to activate the project, then start a new session — your agent will load the new project's instructions
+3. Create the project's branch in simplex_mind from master (not from `develop`, where a fresh machine works): `git checkout master && git pull --ff-only && git checkout -b <branch>`
+4. With `<branch>` checked out the project is active; start a new session — your agent will load the new project's instructions. Commit the onboarding on that branch, never on `master`/`develop`
 
-The active project is derived from the current simplex_mind git branch (matching against each project's `branch:` field). On `master`, no project is active.
+The active project is derived from the current simplex_mind git branch (matching against each project's `branch:` field). On `master` or `develop`, no project is active. A freshly initialized machine sits on `develop` (`bootstrap.sh` switches the clone there from `master`) and both stay project-free.
 
 **Ref files are agent-agnostic.** `ref_file` is a single key, so that one file is read by every
 agent — Claude Code, Codex, Cursor, Windsurf. The `CLAUDE.md.ref` name is conventional, not
@@ -191,18 +175,21 @@ usage, memories), where it lives, and how to remove it.
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.10+ — macOS: Apple's `/usr/bin/python3` is 3.9, so `brew install python@3.12` (or the python.org installer); Debian/Ubuntu: also `sudo apt install python3-venv`
 - Git
-- `pip install -r requirements.txt` (required — includes fastembed for local semantic search)
-- `pip install -e .` (required for the `simplex` CLI; editable install only)
+- cron (optional — scheduled jobs; `scripts/setup_cron.sh`)
+- `pip install -r requirements.txt` (required — includes fastembed for local semantic search; `bootstrap.sh` installs it into `venv/`)
+- `pip install -e .` (required for the `simplex` CLI; editable install only; `bootstrap.sh` does it)
 - `pip install openai` (optional — OpenAI embeddings fallback)
+
+Install packages into the venv only (`venv/bin/python -m pip …`): Homebrew Python and Debian 12+/Ubuntu 23.04+ refuse system-wide pip installs (PEP 668 `externally-managed-environment`).
 
 ## Directory Structure
 
 ```
 src/simplex_cli/             # installable `simplex` CLI (pip install -e .)
 ├── cli.py                   # thin dispatcher over the agent-skills tools
-└── __main__.py              # `py -m simplex_cli` fallback
+└── __main__.py              # `venv/bin/python -m simplex_cli` fallback (Windows: `py -m simplex_cli`)
 
 src/utils/agent_skills/
 ├── __init__.py
@@ -220,13 +207,14 @@ src/utils/agent_skills/
 ├── verification_stop.py     # Stop hook: [verify-gate] nag when code edits outlive the last passing test run
 ├── project_resolver.py      # Branch → project resolution, ticket DB routing
 ├── track_tokens.py          # Token tracking (optional)
+├── agent_bench.py           # simplex bench — sandboxed subagent model/effort benchmark (spends money; --dry-run/--self-test free)
 ├── memory/
 │   ├── memory_db.py         # SQLite CRUD
 │   ├── memory_write.py      # Write to logs + DB (auto project:<name> tag)
 │   ├── memory_read.py       # Load memory at session start
 │   ├── memory_sync.py       # Regenerate MEMORY.md from DB
 │   ├── session_digest.py    # Session-start context digest (UNAVAILABLE on failure)
-│   ├── protocol_gate.py     # UserPromptSubmit hook: cadence/autotune/routing demands
+│   ├── protocol_gate.py     # UserPromptSubmit hook: cadence/subconscious-audit/routing demands
 │   ├── memory_recall.py     # UserPromptSubmit hook: inject matching memory.db entries
 │   ├── hook_state.py        # hooks.db: durable hook session state + event log + verification evidence
 │   ├── distiller.py         # simplex distill: session summaries + memory candidates (manual)
@@ -252,10 +240,10 @@ src/utils/agent_skills/
 │   ├── conversation_read.py  # CLI: search, list, session header/outline/windows
 │   └── conversation_purge.py # CLI: delete transcripts (see PRIVACY.md)
 └── subconscious/
-    ├── subconscious_index.py  # embed library pieces → retrieval index
-    ├── subconscious_recall.py # UserPromptSubmit hook: inject matching pieces
-    ├── subconscious_mine.py   # mine conversation history for triggers
-    └── subconscious_autotune.py # weekly cron: queue gated keyword candidates
+    ├── subconscious_index.py  # library pieces → retrieval index
+    ├── subconscious_recall.py # UserPromptSubmit hook: inject keyword-matched pieces
+    ├── subconscious_mine.py   # manual: mine conversation history for triggers
+    └── subconscious_audit.py  # weekly cron: label real prompts, score triggers, queue proposals
 ```
 
 ## Usage
@@ -263,11 +251,13 @@ src/utils/agent_skills/
 All scripts run from the simplex_mind root via `python3 src/utils/agent_skills/...`.
 With the venv active, every ticket, memory, history, and health/backup command below
 also has a `simplex` equivalent (`simplex ticket list`, `simplex memory search`,
-`simplex history stats`, …) — run `simplex --help` for the full list. The git,
-subconscious, and maintenance scripts are script-path only. Script paths stay
+`simplex history stats`, …) — run `simplex --help` for the full list. The git scripts are script-path only, and so are the subconscious tools apart from `simplex subconscious index|audit`. `simplex digest`, `simplex init` and `simplex bench` also exist. Script paths stay
 canonical; the CLI is a convenience. `simplex` is installed into the repo's venv, so
 activate it first (`source venv/Scripts/activate` on Windows Git Bash, `source venv/bin/activate`
-elsewhere) or call `venv/Scripts/simplex.exe` by path.
+elsewhere) or call it by path: `venv/bin/simplex` on macOS/Linux, `venv/Scripts/simplex.exe` on Windows.
+On macOS/Linux, agent shells (Claude Code's included) do not activate the venv, so run the
+`python3 src/...` commands below as `venv/bin/python src/...` there — see
+[SETUP.md](SETUP.md#which-python-runs-the-tools).
 
 ### Health & maintenance
 ```bash
@@ -322,7 +312,9 @@ python3 src/utils/agent_skills/tickets/ticket_update.py --id PROJ-L1-001 --user-
 ```bash
 python3 src/utils/agent_skills/subconscious/subconscious_index.py          # rebuild after editing pieces
 python3 src/utils/agent_skills/subconscious/subconscious_index.py --list   # inspect
-python3 src/utils/agent_skills/subconscious/subconscious_mine.py           # mine history for new triggers
+python3 src/utils/agent_skills/subconscious/subconscious_mine.py           # manual research: mine history for triggers
+simplex subconscious audit --report          # per-moment recall/precision + example misses/false fires
+simplex subconscious audit --review          # queued trigger proposals; --approve/--reject <id|all>
 ```
 The recall hook (`subconscious_recall.py`) runs automatically per prompt via `.claude/settings.json` — no manual invocation, as do the other registered hooks: the SessionStart digest, the protocol gate, the memory-recall hook (`memory/memory_recall.py`), the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`, warns once per session when a file edit starts with no ticket created or touched this session), the PreToolUse push guard (`push_guard.py`, denies pushes of brain branches other than `master`/`develop`), the PostToolUse evidence capture (`evidence_capture.py`), and the two Stop hooks — the `[verify-gate: …]` nag (`verification_stop.py`) and the transcript ingest. See the Subconscious section of `CLAUDE.md` / `AGENT_PROTOCOL.md` for how pieces and triggers work.
 
@@ -347,7 +339,7 @@ project, age, or session (token usage preserved by default).
 
 ### Git
 ```bash
-python3 src/utils/agent_skills/git_commit.py init
+python3 src/utils/agent_skills/git_commit.py init      # only for a brand-new non-git folder; a clone needs nothing
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
 python3 src/utils/agent_skills/git_commit.py status
 python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master with testing/ stripped
@@ -356,12 +348,14 @@ python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt   # pytest + ruff
-pytest                                # test suite (hermetic — never touches your real DBs)
+pip install -r requirements-dev.txt   # pytest + ruff (bootstrap.sh already installs it into venv/)
+pytest                                # test suite (hermetic — temp DBs; the run fails if a test creates any *.db under database/; git runs with core.fsmonitor=false)
 ruff check .                          # lint
 ```
 
-CI (`.github/workflows/ci.yml`) runs both on ubuntu-latest and windows-latest
+CI (`.github/workflows/ci.yml`) runs both on ubuntu-latest, macos-latest and windows-latest
 (Python 3.10 and 3.12) for every push/PR to `develop` and `master`, then runs
 `simplex doctor` on the bare checkout and asserts it exits nonzero reporting a
-fresh clone — the onboarding-detection path is exercised on every push.
+fresh clone — the onboarding-detection path is exercised on every push. A separate
+`bootstrap` job runs `scripts/bootstrap.sh` twice (the re-run proves idempotence) on
+ubuntu and macos and requires a HEALTHY `doctor.py` afterwards.

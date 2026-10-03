@@ -1,6 +1,6 @@
 """Protocol gate hook I/O contract (SIMP-D2-022): always exit 0, stdout is
 empty or one JSON object, broken checks surface once per session as a
-degraded marker, missing autotune state is a clean skip."""
+degraded marker, missing subconscious-audit state is a clean skip."""
 import io
 import json
 import sqlite3
@@ -15,7 +15,7 @@ from memory import protocol_gate
 @pytest.fixture
 def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     """Healthy gate environment on temp state: valid empty memory.db, valid
-    empty tickets.db for the active project, no autotune file, temp hooks.db
+    empty tickets.db for the active project, no subconscious-audit file, temp hooks.db
     (SIMP-D2-038). Returns a runner: run(session_id) -> (exit_code, parsed_stdout|None)."""
     mem_db = tmp_path / "memory.db"
     con = sqlite3.connect(mem_db)
@@ -23,7 +23,7 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     con.commit()
     con.close()
     monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
-    monkeypatch.setattr(protocol_gate, "AUTOTUNE_STATE", tmp_path / "autotune_state.json")
+    monkeypatch.setattr(protocol_gate, "AUDIT_STATE", tmp_path / "audit_state.json")
     monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "distiller_state.json")
     monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "memory_sweep_state.json")
     # keep the substitution check off this machine's real harness auto-memory dir
@@ -61,7 +61,7 @@ def test_healthy_quiet_prompt(gate_env):
     assert out is None  # nothing to demand, nothing degraded
 
 
-def test_missing_autotune_state_is_clean_skip(gate_env):
+def test_missing_audit_state_is_clean_skip(gate_env):
     # regression: this used to raise FileNotFoundError on every prompt
     rc, out = gate_env.run("skipcheck")
     assert rc == 0
@@ -167,13 +167,14 @@ def test_state_durable_and_events_logged(gate_env):
     assert json.loads(state_rows[0]["state"])["prompts"] == 1
 
 
-def test_autotune_pending_surfaces_once(gate_env):
-    (gate_env.tmp / "autotune_state.json").write_text(
-        json.dumps({"pending": [{"piece": "p", "phrase": "x"}]}), encoding="utf-8")
+def test_subconscious_audit_pending_surfaces_once(gate_env):
+    (gate_env.tmp / "audit_state.json").write_text(
+        json.dumps({"pending": [{"id": 1, "action": "add", "moment": "correction", "phrase": "x"}]}),
+        encoding="utf-8")
     rc, out = gate_env.run("auto1")
     assert rc == 0
-    assert "[protocol-gate: autotune]" in out["systemMessage"]
-    assert "1 subconscious keyword candidates" in out["hookSpecificOutput"]["additionalContext"]
+    assert "[protocol-gate: subconscious_audit]" in out["systemMessage"]
+    assert "1 subconscious trigger candidates" in out["hookSpecificOutput"]["additionalContext"]
     rc, out = gate_env.run("auto1")  # once per session
     assert out is None
 
@@ -253,6 +254,8 @@ def test_pending_sweep_candidates_surface_once(gate_env, monkeypatch):
     assert "sweep" in out["systemMessage"]
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "PENDING RETIRE CANDIDATES: 1" in ctx and "nothing is retired until the user approves" in ctx
+    # the MANDATORY proposal table (SIMP-D2-109), not a walk-through by rule
+    assert "simplex memory sweep --review --json" in ctx and "proposal table" in ctx and "by rule" not in ctx
     rc, out = gate_env.run("sw1")
     assert out is None
 

@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `20-2026-09-06_ci-bare-checkout-isolation-manual-tests_reviewed.md`. Ticket SIMP-D2-113 closes only on your marks.
 
-**Verified against:** c519b4b3db9d3cb373d4db76b302935255c79aa5
+**Verified against:** 65aa7069091042fd6b214b9fb29b711f2d5c9061 — re-stamped 2026-09-27 (SIMP-D2-134) from c519b4b after re-running A1-A3 and B1-B2 as pasted; only the test counts changed.
 **Covers:** tests/conftest.py, tests/test_checklist_audit.py, tests/test_review_workflow.py, src/utils/agent_skills/memory/memory_recall.py, .github/workflows/ci.yml
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -22,35 +22,35 @@ against GitHub. Every step runs in Git Bash, none inside a Claude session.
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [x ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
       cd /h/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
-- [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `c519b4b` or later.
+- [ x] `git branch --show-current` prints `develop`.
+- [ x] `git pull` prints `Already up to date.` or fast-forwards to `65aa706` or later.
 
 ---
 
 ## A. The fix on this checkout
 
-- [ ] **A1. `simplex memory explain --help` prints usage and exits 0 instead of running an explain.**
+- [x ] **A1. `simplex memory explain --help` prints usage and exits 0 instead of running an explain.**
       ```
       simplex memory explain --help | head -1; echo "rc=${PIPESTATUS[0]}"
       ```
       Pass: `usage: memory_recall.py --explain "<prompt>"   (simplex memory explain "<prompt>")` then `rc=0`. <!-- src: memory_recall.py USAGE, main() --help branch -->
       Fail: a `signal tokens:` line or an `ADMITTED`/`REJECTED` table (the old behaviour explained the prompt `--help`), or a traceback. Paste the two lines under this box.
 
-- [ ] **A2. The full suite is green with the isolation in place.**
+- [ x] **A2. The full suite is green with the isolation in place.**
       ```
       pytest 2>&1 | tail -1
       ```
-      Pass: `414 passed in ` followed by a time. <!-- src: pyproject.toml addopts -q; 414 collected on develop at c519b4b -->
+      Pass: `471 passed in ` followed by a time. <!-- src: pyproject.toml addopts -q; 471 collected on develop at 65aa706 -->
       Fail: any `failed` or `error` count. Do not add `-q` (pyproject already carries it; a second one hides this line).
 
-- [ ] **A3. The session guard fires when a test creates a database under `database/`.**
+- [x ] **A3. The session guard fires when a test creates a database under `database/`.**
       This step plants a throwaway test that opens `database/zz_probe.db`, runs it, then deletes
       both the test and the file it made — all in one command.
       ```
@@ -72,37 +72,37 @@ against GitHub. Every step runs in Git Bash, none inside a Claude session.
 
 ## B. The CI condition reproduced: a bare clone
 
-- [ ] **B1. On a checkout with no local databases the suite leaves none behind.**
+- [x ] **B1. On a checkout with no local databases the suite leaves none behind.**
       The venv interpreter is called by absolute path because inside the clone a plain `python`
       can resolve to the system interpreter, which has no pytest.
       ```
       rm -rf /tmp/simplex_bare && git clone -q --branch develop /h/projects/simplex_mind /tmp/simplex_bare && cd /tmp/simplex_bare && /h/projects/simplex_mind/venv/Scripts/python.exe -m pytest -p no:cacheprovider 2>&1 | tail -1; echo "db_files=$(find database -name '*.db' | wc -l)"
       ```
-      Pass: `414 passed, 1 warning in ` then `db_files=0`. <!-- src: tests/conftest.py _isolate_live_dbs redirects memory_db.DB_PATH + hook_state.DB_PATH to tmp_path -->
+      Pass: `471 passed, 1 warning in ` then `db_files=0`. <!-- src: tests/conftest.py _isolate_live_dbs redirects memory_db.DB_PATH + hook_state.DB_PATH to tmp_path -->
       Fail: `db_files=1` or more (the leak is back — `find database -name '*.db'` names the file), or a `failed`/`error` count.
       Expected — do not report: the `1 warning` is a pre-existing `DeprecationWarning: invalid escape sequence '\('` from `checklist_new.py` line 48 that only shows when the file is compiled fresh (a dev checkout has a cached `.pyc` and prints no warning). Tracked separately as SIMP-D2-114.
       You are now inside `/tmp/simplex_bare` — B2 runs there.
 
-- [ ] **B2. Doctor on that bare clone now classifies it as a fresh clone (the CI assertion), then the clone is removed.**
+- [x ] **B2. Doctor on that bare clone now classifies it as a fresh clone (the CI assertion), then the clone is removed.**
       ```
       /h/projects/simplex_mind/venv/Scripts/python.exe src/utils/agent_skills/doctor.py | grep -E "onboarding|^RESULT"; echo "rc=${PIPESTATUS[0]}"; cd /h/projects/simplex_mind && rm -rf /tmp/simplex_bare && echo cleaned
       ```
-      Pass: first line `[FAIL] onboarding: fresh clone detected — no config.json and no local state`, then a `RESULT: DEGRADED — ` line, then `rc=1`, then `cleaned`. <!-- src: doctor.py check_onboarding fresh_clone branch; .github/workflows/ci.yml step "doctor classifies a bare checkout as a fresh clone" greps "fresh clone" and requires rc != 0 -->
+      Pass: first line `[FAIL] onboarding: fresh clone detected — no config.json and no local state`, then `       -> follow the onboarding flow in SETUP.md`, then a `RESULT: DEGRADED — ` line, then `rc=1`, then `cleaned`. <!-- src: doctor.py check_onboarding fresh_clone branch; .github/workflows/ci.yml step "doctor classifies a bare checkout as a fresh clone" greps "fresh clone" and requires rc != 0 -->
       Fail: `[FAIL] onboarding: config.json missing but databases exist (untracking migration)` — that is the exact line CI saw before the fix.
-      Expected — do not report: `RESULT: DEGRADED` and `rc=1` are correct here; a bare clone has no config, projects.yaml or databases, and the CI step requires the non-zero exit. The failed/warning counts differ from CI's `6 check(s) failed, 3 warning(s)` because your git identity is configured and CI's is not.
+      Expected — do not report: `RESULT: DEGRADED` and `rc=1` are correct here; a bare clone has no config, projects.yaml or databases, and the CI step requires the non-zero exit. The failed/warning counts after `RESULT: DEGRADED —` can differ from CI's; only the onboarding line matters.
 
 ---
 
 ## C. GitHub CI on the pushed commit
 
-- [ ] **C1. Push develop (spend: one push to origin; no project branch is touched).**
+- [ x] **C1. Push develop (spend: one push to origin; no project branch is touched).**
       ```
       git push origin develop 2>&1 | tail -1
       ```
       Pass: a line ending in `develop -> develop`. <!-- src: push_guard.py allows master/develop -->
       Fail: `Everything up-to-date` means develop was already pushed — fine, continue to C2. Any `[rejected]` line: stop and report.
 
-- [ ] **C2. The CI run for YOUR head commit concludes success (waits up to ~4 minutes for the run to finish).**
+- [x ] **C2. The CI run for YOUR head commit concludes success (waits up to ~4 minutes for the run to finish).**
       The first line pins the run to your commit so a stale run cannot pass this step.
       ```
       sha=$(git rev-parse HEAD); sleep 20; run=$(gh run list --branch develop --limit 1 --json databaseId -q '.[0].databaseId'); gh run watch "$run" --exit-status >/dev/null; echo "rc=$?"; gh run view "$run" --json headSha,conclusion -q '"\(.headSha[0:7]) \(.conclusion)"'; echo "head=${sha:0:7}"

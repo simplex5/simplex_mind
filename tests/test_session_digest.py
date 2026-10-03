@@ -73,7 +73,7 @@ def test_healthy_empty_decisions_stay_silent():
 
 def test_lost_config_prints_repair_line(isolated_digest, monkeypatch):
     (isolated_digest / "database" / "config.json").unlink()
-    (isolated_digest / "database" / "memory" / "memory.db").touch()
+    (isolated_digest / "projects.yaml").write_text("machine: T9\nprojects: {}\n", encoding="utf-8")
     out = session_digest.generate_digest()
     assert "CONFIG LOST" in out
     assert "--mark-onboarded" in out
@@ -82,9 +82,12 @@ def test_lost_config_prints_repair_line(isolated_digest, monkeypatch):
 
 def test_fresh_clone_prints_onboarding_line(isolated_digest):
     (isolated_digest / "database" / "config.json").unlink()
+    (isolated_digest / "database" / "memory" / "memory.db").touch()  # hook-created, empty
     out = session_digest.generate_digest()
     assert "ONBOARDING INCOMPLETE" in out
     assert "SETUP.md" in out
+    assert "initialize" in out
+    assert "CONFIG LOST" not in out
 
 
 # ── SIMP-D2-058 / SIMP-D2-071 ───────────────────────────────────────────────
@@ -290,5 +293,76 @@ def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
                                  "last_run_error": {"at": "2026-09-13", "error": "boom"}}), encoding="utf-8")
     out = session_digest.generate_digest()
     assert "PENDING RETIRE CANDIDATES: 2" in out and "MEMORY SWEEP CRON FAILED [2026-09-13]: boom" in out
+    # the MANDATORY proposal table (SIMP-D2-109), not a walk-through by rule
+    assert "simplex memory sweep --review --json" in out and "proposal table" in out and "by rule" not in out
     state.write_text("{not json", encoding="utf-8")
     assert "PENDING RETIRE CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
+
+
+# ── subconscious section (SIMP-D2-130) ──────────────────────────────────────
+
+def _subconscious_root(root, audit_state=None):
+    import json
+    import os
+    lib = root / "subconscious"
+    lib.mkdir(exist_ok=True)
+    piece = lib / "03-risk-triage.md"
+    piece.write_text("---\nname: risk-triage\n---\nbody\n", encoding="utf-8")
+    mem = root / "database" / "memory"
+    mem.mkdir(parents=True, exist_ok=True)
+    (mem / "subconscious_index.json").write_text(
+        json.dumps({"built_at": "2026-09-27T12:00:00+00:00", "pieces": []}), encoding="utf-8")
+    old = 1722211200  # 2024-07-29 — the piece predates the index build above
+    os.utime(piece, (old, old))
+    if audit_state is not None:
+        (mem / "subconscious_audit_state.json").write_text(json.dumps(audit_state), encoding="utf-8")
+    return lib
+
+
+def test_readme_edit_does_not_flag_index_stale(isolated_digest):
+    lib = _subconscious_root(isolated_digest)
+    (lib / "README.md").write_text("docs edited just now\n", encoding="utf-8")
+    assert session_digest._check_subconscious_index_staleness() == []
+    (lib / "03-risk-triage.md").write_text("---\nname: risk-triage\n---\nedited\n", encoding="utf-8")
+    assert session_digest._check_subconscious_index_staleness()[0].startswith("SUBCONSCIOUS INDEX STALE")
+
+
+def test_audit_section_shows_pending_failure_and_review_due(isolated_digest):
+    _subconscious_root(isolated_digest, audit_state={
+        "last_run": "2026-09-27T23:00:00+00:00", "last_run_summary": "labelled 1 new prompt(s)",
+        "last_run_error": {"at": "2026-09-28T04:00:00+00:00", "error": "claude exited 1: Not logged in"},
+        "pending": [{"id": 2}], "review_due": "2026-01-01"})
+    lines = session_digest._get_subconscious_status()
+    text = "\n".join(lines)
+    assert "SUBCONSCIOUS AUDIT FAILED [2026-09-28]: claude exited 1: Not logged in" in text
+    assert "Subconscious audit last run: 2026-09-27" in text
+    assert "PENDING SUBCONSCIOUS CANDIDATES: 1" in text
+    assert "SUBCONSCIOUS REVIEW DUE (since 2026-01-01)" in text
+
+
+def test_review_due_in_future_stays_quiet(isolated_digest):
+    _subconscious_root(isolated_digest, audit_state={"pending": [], "review_due": "2999-01-01"})
+    assert not any("REVIEW DUE" in line for line in session_digest._get_subconscious_status())
+
+
+# ── SIMP-D2-135: the awaiting list must say when it is cut ──────────────────
+
+def _pending(n_rows, total):
+    rows = [{"id": f"X-{i}", "title": f"t{i}", "priority": "low"} for i in range(n_rows)]
+    return lambda **kw: {"success": True,
+                         "tickets": rows if kw.get("status") == "pending_user_verification" else [],
+                         "total": total if kw.get("status") == "pending_user_verification" else 0}
+
+
+def test_awaiting_list_names_the_rows_it_does_not_show(monkeypatch):
+    """animal-town had 116 awaiting tickets; the digest showed 50 and said nothing."""
+    monkeypatch.setattr(session_digest, "_ticket_list", _pending(50, 116))
+    out = session_digest.generate_digest()
+    # the ticket list, not checklist audit: 46 of animal-town's 116 had no checklist to audit
+    assert "  …and 66 more — run `simplex ticket list --status pending_user_verification --limit 0`" in out
+
+
+def test_awaiting_list_that_fits_gets_no_more_line(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _pending(7, 7))
+    out = session_digest.generate_digest()
+    assert "AWAITING YOUR CONFIRMATION" in out and "more — run" not in out

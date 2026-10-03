@@ -5,6 +5,7 @@ writes the day summary and moves the pair into completed/; merge-master strips
 testing/ from master; push_guard denies a master that still carries it; the
 digest names the checklist next to an awaiting ticket; the auditor falls back
 to the brain on develop."""
+import sys
 import json
 import subprocess
 from types import SimpleNamespace
@@ -104,7 +105,8 @@ def test_checklist_new_scaffolds_and_records(fake_projects, on_branch, capsys):
     assert t["checklist"].startswith("testing/") and t["checklist"].endswith("_digest-count-manual-tests.md")
     text = (root / t["checklist"]).read_text(encoding="utf-8")
     assert "**Verified against:**" in text and "**Covers:** src/a.py" in text
-    assert "**Branch under test:**" in text and "source venv/Scripts/activate" in text
+    activate = "venv/Scripts/activate" if sys.platform.startswith("win") else "venv/bin/activate"
+    assert "**Branch under test:**" in text and f"source {activate}" in text
     assert "- [ ] **A1." in text and "## Dev command appendix" in text
     # second scaffold the same day takes the next sequence number, and a
     # round already moved into completed/ still holds its number
@@ -258,3 +260,42 @@ def test_cli_rows_exist():
     assert cli.COMMANDS[("checklist", "new")] == ("checklist_new", [])
     assert cli.COMMANDS[("checklist", "complete")] == ("checklist_complete", [])
     assert json.dumps(sorted(k for k in cli.COMMANDS if k[0] == "checklist"))
+
+
+def test_checklist_new_compiles_without_warnings():
+    r"""A fresh compile (bare clone, CI) warned: invalid escape sequence '\(' in the
+    TEMPLATE's sed example (SIMP-D2-114). Newer Pythons make it an error."""
+    import warnings
+    from pathlib import Path
+    src = Path(checklist_new.__file__).read_text(encoding="utf-8")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        compile(src, checklist_new.__file__, "exec")
+    assert [str(w.message) for w in caught] == []
+    # ...and the sed example in the author note renders as typed: its \1 had become chr(1)
+    assert chr(1) not in checklist_new.TEMPLATE
+    assert r"ID \([0-9]*\).*/\1/p'" in checklist_new.TEMPLATE
+
+
+
+def test_checklist_prereqs_follow_platform(tmp_path):
+    """SIMP-L3-004: the scaffold told macOS/Linux users to source venv/Scripts/activate."""
+    import checklist_new
+    project = {"path": str(tmp_path), "name": "brain"}
+    _, _, posix = checklist_new.build(project, "x", "SIMP-L3-004", [], platform="darwin")
+    _, _, win = checklist_new.build(project, "x", "SIMP-L3-004", [], platform="win32")
+    assert "source venv/bin/activate" in posix and "venv/Scripts" not in posix
+    assert "! venv/bin/simplex" in posix
+    assert "source venv/Scripts/activate" in win and "Activate.ps1" in win
+    assert "venv/bin/" not in win
+
+
+def test_merge_master_note_stays_on_subject_line(tmp_path, monkeypatch, capsys):
+    """A multi-line message keeps its trailer intact; the strip note joins line 1."""
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    msg = "merge: develop into master (X-1)\n\nCo-Authored-By: Bot <bot@example.com>"
+    git_commit.cmd_merge_master(SimpleNamespace(message=msg, skip_tests=True))
+    log = _git(root, "log", "-1", "--format=%B", "master").splitlines()
+    assert log[0].endswith("(testing/ stripped — develop-only)")
+    assert log[-1] == "Co-Authored-By: Bot <bot@example.com>"

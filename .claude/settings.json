@@ -10,7 +10,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/session_digest.py\" --hook ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/session_digest.py\" --hook ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/session_digest.py\" --hook ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/session_digest.py\" --hook ;; esac",
             "shell": "bash",
             "timeout": 30
           }
@@ -23,19 +23,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; esac",
             "shell": "bash",
             "timeout": 20
           },
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; esac",
             "shell": "bash",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/memory_recall.py\" ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/memory_recall.py\" ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/memory_recall.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/memory_recall.py\" ;; esac",
             "shell": "bash",
             "timeout": 15
           }
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/tickets/pretooluse_gate.py\" ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/tickets/pretooluse_gate.py\" ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/tickets/pretooluse_gate.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/tickets/pretooluse_gate.py\" ;; esac",
             "shell": "bash",
             "timeout": 10
           }
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/push_guard.py\" ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/push_guard.py\" ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/push_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/push_guard.py\" ;; esac",
             "shell": "bash",
             "timeout": 10
           }
@@ -72,7 +72,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/evidence_capture.py\" ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/evidence_capture.py\" ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/evidence_capture.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/evidence_capture.py\" ;; esac",
             "shell": "bash",
             "timeout": 10
           }
@@ -85,13 +85,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/verification_stop.py\" ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/verification_stop.py\" ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/verification_stop.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/verification_stop.py\" ;; esac",
             "shell": "bash",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/conversation/conversation_ingest.py\" --quiet --log ;; *) python3 \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/conversation/conversation_ingest.py\" --quiet --log ;; esac",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/conversation/conversation_ingest.py\" --quiet --log ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/conversation/conversation_ingest.py\" --quiet --log ;; esac",
             "shell": "bash",
             "timeout": 30
           }

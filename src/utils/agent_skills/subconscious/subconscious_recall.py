@@ -2,29 +2,31 @@
 Tool: Subconscious Recall (UserPromptSubmit hook)
 Purpose: The trigger half of the subconscious. Claude Code pipes each user
          prompt to this script; it matches the prompt against the piece index
-         (keywords fast-path + embedding cosine) and, when the topic applies,
-         injects the matching philosophy piece(s) as additional context.
-         Philosophy costs context only when it's relevant.
+         by keyword and, when one of the moments the library covers is
+         happening (the user corrects the agent, reports a bug, asks for a
+         review), injects the matching piece(s) as additional context.
 
 Registered in .claude/settings.json under hooks.UserPromptSubmit.
 
 Guarantees:
 - Always exits 0 — a broken subconscious must never block a prompt (fail-open).
+- Keywords match on whole-word boundaries only (SIMP-D2-130): prefix matching
+  let "diff" fire on "different" and "check" on "checklist", which made most
+  fires in a measured week random. Keyword lists spell out their variants.
+- Keyword-only (SIMP-D2-130): the embedding rescue was removed — bge-small
+  scores every reasoning-flavoured prompt 0.60-0.69 against every piece, so the
+  0.70 floor rescued ~1 prompt a week and cost ~1.1 s on every no-match prompt.
 - Cooldown dedup (SIMP-D2-074): a piece re-arms COOLDOWN_PROMPTS eligible
-  prompts after it last fired, instead of once per session — 30-day telemetry
-  showed 366 of 651 prompts skipped as 'all pieces injected' because a 10-piece
-  library at 2 per prompt exhausts itself ~5 prompts into a long session.
+  prompts after it last fired, instead of once per session.
   Durable state in database/hooks.db keyed by session_id (SIMP-D2-038); every
-  invocation also logs an outcome+duration event there for observability.
-- Latency: the prompt embedding (~1 s model load) is computed only when keyword
-  hits leave room for a semantic rescue — with MAX_PIECES keyword matches
-  already in hand the embedding cannot change the outcome and is skipped.
-- Skips trivial prompts (short confirmations) and slash commands.
+  invocation also logs an outcome+duration event there, and a fire logs the
+  matched keywords per piece — "risk-triage[review]" — so the weekly miss audit
+  (subconscious_audit.py) and humans can see why a piece fired.
+- Skips trivial prompts (short confirmations), slash commands, and background
+  task notifications (SIMP-D2-020).
 - At most MAX_PIECES pieces per prompt, well under the 10k injection cap.
 - Prints a visible `[subconscious: <piece names>]` marker line (systemMessage)
   so the user can see in the terminal when pieces fire (SIMP-D2-019).
-
-Tuning knobs are the constants below; SEMANTIC_THRESHOLD is the main one.
 """
 
 import json
@@ -48,11 +50,6 @@ INDEX_PATH = _REPO_ROOT / "database" / "memory" / "subconscious_index.json"
 PIECES_DIR = _REPO_ROOT / "subconscious"
 KEYWORD_OVERLAY = _REPO_ROOT / "database" / "memory" / "subconscious_keywords.json"
 
-SEMANTIC_THRESHOLD = 0.70   # cosine floor for embedding-only matches.
-# Calibrated 2026-07-15 against bge-small's narrow range: unrelated prompts
-# score ~0.45-0.51, topical ones ~0.60-0.69 across MANY pieces — an absolute
-# bar below 0.70 lets second-tier pieces leak in on every reasoning-flavored
-# prompt. Keywords are the primary trigger; semantic only rescues near-twins.
 MAX_PIECES = 2              # max pieces injected per prompt
 COOLDOWN_PROMPTS = 30       # eligible prompts before a fired piece may fire again (SIMP-D2-074)
 MIN_PROMPT_WORDS = 5        # "ok", "yes do that" etc. never trigger
@@ -73,24 +70,25 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def keyword_hits(prompt_norm: str, keywords: list) -> int:
-    """Count keyword matches against a normalize()d prompt. Single words match
-    as word-prefixes ("verify" catches "verifying"); phrases as substrings of
-    the normalized text ("double check" catches "double-checking")."""
-    hits = 0
+def matched_keywords(prompt_norm: str, keywords: list) -> list:
+    """Keywords found in a normalize()d prompt, on whole-word boundaries for
+    single words and phrases alike: "review" does not match "reviewer", "diff"
+    does not match "different" (SIMP-D2-130). Returns the keywords as written."""
+    found = []
     for kw in keywords:
-        kw = normalize(kw)
-        if not kw:
-            continue
-        if " " in kw:
-            if kw in prompt_norm:
-                hits += 1
-        elif re.search(rf"\b{re.escape(kw)}\w*", prompt_norm):
-            hits += 1
-    return hits
+        kw_norm = normalize(kw)
+        if kw_norm and re.search(rf"(?<!\w){re.escape(kw_norm)}(?!\w)", prompt_norm):
+            found.append(kw)
+    return found
+
+
+def keyword_hits(prompt_norm: str, keywords: list) -> int:
+    """Count of matched_keywords()."""
+    return len(matched_keywords(prompt_norm, keywords))
 
 
 def cosine(a: list, b: list) -> float:
+    """Kept for subconscious_mine.py; the hook itself no longer embeds prompts."""
     if len(a) != len(b):
         # Different embedding models: zip() would silently truncate and score
         # nonsense. 0.0 = "no semantic signal", never garbage. (SIMP-D2-034)
@@ -107,7 +105,7 @@ def _staleness_note(index) -> str:
     try:
         from datetime import datetime
         built = datetime.fromisoformat(index.get("built_at", "")).timestamp()
-        sources = list(PIECES_DIR.glob("*.md"))
+        sources = [p for p in PIECES_DIR.glob("*.md") if p.name != "README.md"]  # indexer skips it
         if KEYWORD_OVERLAY.exists():
             sources.append(KEYWORD_OVERLAY)
         newest = max((f.stat().st_mtime for f in sources), default=0)
@@ -132,16 +130,6 @@ def _load_state(raw) -> dict:
     return {"prompts": 0,
             "fired": {n: 0 for n in names if not str(n).startswith("__")},
             "flags": [n for n in names if str(n).startswith("__")]}
-
-
-def _embed(prompt: str):
-    """Local fastembed vector for the prompt, or None (keyword-only mode)."""
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
-        import embed_memory
-        return list(embed_memory._get_local_model().embed([prompt]))[0].tolist()
-    except Exception:
-        return None
 
 
 def main() -> int:
@@ -171,7 +159,6 @@ def main() -> int:
     state = _load_state(hook_state.get_state("subconscious_recall", session_id, default=None))
     state["prompts"] += 1  # eligible prompts only (short/command prompts returned above)
     fired = state["fired"]
-    flags = set(state["flags"])
 
     candidates = [p for p in index["pieces"]
                   if p["name"] not in fired or state["prompts"] - fired[p["name"]] >= COOLDOWN_PROMPTS]
@@ -181,57 +168,31 @@ def main() -> int:
 
     prompt_norm = normalize(prompt)
     scored = []
-    kw_scores = {p["name"]: keyword_hits(prompt_norm, p["keywords"]) for p in candidates}
+    for order, p in enumerate(candidates):
+        hits = matched_keywords(prompt_norm, p["keywords"])
+        if hits:
+            scored.append((len(hits), -order, p, hits))
 
-    # Embed the prompt only if it could change the outcome: keyword hits alone
-    # select, cosine ranks them and rescues synonym phrasings — but once
-    # MAX_PIECES keyword matches exist, no rescue can enter the top set, so the
-    # ~1 s model load is pure latency and is skipped (SIMP-D2-074).
-    prompt_emb = None
-    if sum(1 for v in kw_scores.values() if v >= 1) < MAX_PIECES:
-        prompt_emb = _embed(prompt)
-
-    # Index built with a different embedding model → every cosine would be
-    # garbage. Drop to keyword-only mode, visibly, once per session. (SIMP-D2-034)
-    degraded = ""
-    if prompt_emb and candidates and len(candidates[0].get("embedding", [])) != len(prompt_emb):
-        prompt_emb = None
-        if "__dim_mismatch_warned__" not in flags:
-            flags.add("__dim_mismatch_warned__")
-            degraded = ("[subconscious degraded: index embedding dimension != model — "
-                        "semantic rescue off; run subconscious_index.py]")
-
-    for p in candidates:
-        kw = kw_scores[p["name"]]
-        sem = cosine(prompt_emb, p["embedding"]) if prompt_emb else 0.0
-        if kw >= 1 or sem >= SEMANTIC_THRESHOLD:
-            scored.append((kw, sem, p))
-
-    state["flags"] = sorted(flags)
     if not scored:
         hook_state.set_state("subconscious_recall", session_id, state)
-        if degraded:
-            print(json.dumps({"systemMessage": degraded}))
-            return _done("degraded", "embedding-dim-mismatch")
         return _done("skipped", "no-match")
     scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    chosen = [p for _, _, p in scored[:MAX_PIECES]]
+    chosen = scored[:MAX_PIECES]
 
-    context = (PREAMBLE + "\n\n---\n\n".join(p["text"] for p in chosen)
+    context = (PREAMBLE + "\n\n---\n\n".join(p["text"] for _, _, p, _ in chosen)
                + stale_note + "\n</subconscious>")
     print(json.dumps({
-        "systemMessage": ("[subconscious: " + ", ".join(p["name"] for p in chosen) + "]"
-                          + (" " + degraded if degraded else "")),
+        "systemMessage": "[subconscious: " + ", ".join(p["name"] for _, _, p, _ in chosen) + "]",
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": context,
         }
     }))
 
-    for p in chosen:
+    for _, _, p, _ in chosen:
         fired[p["name"]] = state["prompts"]
     hook_state.set_state("subconscious_recall", session_id, state)
-    return _done("degraded" if degraded else "fired", ",".join(p["name"] for p in chosen))
+    return _done("fired", ",".join(f"{p['name']}[{'|'.join(hits)}]" for _, _, p, hits in chosen))
 
 
 if __name__ == "__main__":

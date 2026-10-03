@@ -7,14 +7,15 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Seven read-only checks per prompt:
+Nine read-only checks per prompt:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
    tickets.resolved_at vs MAX(memory_entries.created_at), scoped to entries
    tagged 'project:<name>' when a project is active (global fallback until the
    first tagged write); the agent-counted version fired 0 times in 8 closures.
-2. Pending autotune candidates — re-surface mid-session. Anything announced
+2. Pending subconscious trigger candidates from the weekly miss audit
+   (SIMP-D2-130; replaced autotune) — re-surface mid-session. Anything announced
    only in the t=0 digest competes with the user's first request and loses.
 3. Substitution detector — the harness's own auto-memory directory received a
    write more recently than memory.db while memory.db has been silent for
@@ -36,7 +37,12 @@ Seven read-only checks per prompt:
    session boundaries.
 7. Pending distiller candidates — the memory distiller queued candidates
    that await the user's approve/reject (SIMP-D2-046); same shape as the
-   autotune check, once per session.
+   subconscious audit check, once per session.
+8. Pending retire candidates — the weekly memory sweep queued entries to
+   retire (SIMP-D2-102); re-surfaced once per session, never applied.
+9. Preference/correction detector — the user's own words carry a directive
+   or correction and memory.db has not been written since (SIMP-D2-095):
+   demand the write.
 8. Preference / correction detector (SIMP-D2-095) — the user's own words
    match a directive shape ("from now on", "i'd prefer", "stop doing",
    "don't push …", "you keep …") -> demand the memory.db write now; on the
@@ -57,7 +63,7 @@ Guarantees:
   to database/hooks.db — durable session throttle state plus an append-only
   event log, replacing the leaked temp-dir JSON files (SIMP-D2-038).
 - Throttled: the cadence nag repeats at most every CADENCE_NAG_EVERY prompts
-  while the condition holds; autotune and substitution nag once per session.
+  while the condition holds; the subconscious audit and substitution nag once per session.
 - Prints a visible `[protocol-gate: <check names>]` marker line (systemMessage)
   so the user can see in the terminal when enforcement fires (SIMP-D2-019).
 - A check that raises is reported once per session as a visible
@@ -93,7 +99,7 @@ except ImportError:
     import project_resolver
 
 MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
-AUTOTUNE_STATE = _REPO_ROOT / "database" / "memory" / "subconscious_autotune_state.json"
+AUDIT_STATE = _REPO_ROOT / "database" / "memory" / "subconscious_audit_state.json"
 DISTILLER_STATE = _REPO_ROOT / "database" / "memory" / "distiller_state.json"
 SWEEP_STATE = _REPO_ROOT / "database" / "memory" / "memory_sweep_state.json"
 
@@ -190,20 +196,20 @@ def cadence_followup(session_id: str, last_mem, state: dict) -> None:
                          reason=f"prompts_after={elapsed}")
 
 
-def check_autotune(state: dict) -> str:
-    """Pending subconscious keyword candidates -> surface them, once per session."""
-    if "autotune" in state["once"]:
+def check_subconscious_audit(state: dict) -> str:
+    """Pending subconscious trigger candidates -> surface them, once per session."""
+    if "subconscious_audit" in state["once"]:
         return ""
-    if not AUTOTUNE_STATE.exists():
-        return ""  # autotune never ran on this machine — nothing pending, not an error
-    pending = json.loads(AUTOTUNE_STATE.read_text(encoding="utf-8")).get("pending", [])
+    if not AUDIT_STATE.exists():
+        return ""  # the audit never ran on this machine — nothing pending, not an error
+    pending = json.loads(AUDIT_STATE.read_text(encoding="utf-8")).get("pending", [])
     if not pending:
         return ""
-    state["once"].append("autotune")
+    state["once"].append("subconscious_audit")
     return (
-        f"- PENDING CANDIDATES: {len(pending)} subconscious keyword candidates await "
-        f"review. Propose them to the user this session "
-        f"(subconscious_autotune.py --review, then --approve/--reject)."
+        f"- PENDING CANDIDATES: {len(pending)} subconscious trigger candidates from the "
+        f"weekly miss audit await review. Propose them to the user this session as the "
+        f"proposal table (simplex subconscious audit --review --json, then --approve/--reject <id|all>)."
     )
 
 
@@ -227,7 +233,8 @@ def check_distiller(state: dict) -> str:
 def check_sweep(state: dict) -> str:
     """Pending retire candidates from the weekly memory sweep -> surface them,
     once per session (SIMP-D2-102). The user decided retirement is a
-    conversation, not a chore: the session presents the queue by rule."""
+    conversation, not a chore: the session renders the MANDATORY proposal
+    table (SIMP-D2-109) from `--review --json`."""
     if "sweep" in state["once"]:
         return ""
     if not SWEEP_STATE.exists():
@@ -238,9 +245,9 @@ def check_sweep(state: dict) -> str:
     state["once"].append("sweep")
     return (
         f"- PENDING RETIRE CANDIDATES: {len(pending)} memory entries were proposed for "
-        f"retirement by the weekly sweep. Walk the user through them by rule this session "
-        f"(simplex memory sweep --review, then --approve/--reject <id|all>) — nothing is "
-        f"retired until the user approves; simplex memory restore reverses a mistake."
+        f"retirement by the weekly sweep. Render the MANDATORY proposal table for the user "
+        f"this session (simplex memory sweep --review --json, then --approve/--reject <id|all>) "
+        f"— nothing is retired until the user approves; simplex memory restore reverses a mistake."
     )
 
 
@@ -482,7 +489,7 @@ def main() -> int:
     reasons = {}  # check name -> hooks.db reason (checks that have one)
     for name, check in (
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
-        ("autotune", lambda: check_autotune(state)),
+        ("subconscious_audit", lambda: check_subconscious_audit(state)),
         ("distiller", lambda: check_distiller(state)),
         ("sweep", lambda: check_sweep(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),

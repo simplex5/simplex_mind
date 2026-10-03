@@ -10,7 +10,8 @@ Purpose: Create a manual-test checklist for a user-facing change in the
 Header: **Verified against:** <HEAD sha>[ (dirty)], **Covers:** <paths>,
 **Branch under test:** <branch> (the 058 lesson: a checkout that does not carry
 the code cannot verify it). Prerequisites: venv activation (Git Bash +
-PowerShell), the `!`-prefix note, branch check, git pull. Body: one template
+PowerShell on Windows; venv/bin on macOS/Linux), the `!`-prefix note, branch
+check, git pull. Body: one template
 step (command / Pass / Fail / where the value comes from), known limits, dev
 command appendix. The author replaces the template; the scaffold guarantees
 the shape.
@@ -57,13 +58,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] Git Bash in `{repo_posix}` with the venv active (prompt starts with `(venv)`):
-      ```
-      cd {repo_bash}
-      source venv/Scripts/activate
-      ```
-      PowerShell: `venv\\Scripts\\Activate.ps1`. Inside a Claude session the venv is not
-      active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
+{prereq_venv}
 - [ ] `git branch --show-current` prints `{branch}`.
 - [ ] `git pull` prints `Already up to date.` or fast-forwards to `{sha_short}` or later.
 
@@ -81,7 +76,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 <!-- Every fenced command must run as pasted: NO <placeholders> inside a command — bash reads
      <N> as a redirect (SIMP-D2-096). Capture a minted value into a shell variable in the step
-     that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
+     that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \\([0-9]*\\).*/\\1/p'); echo "N=$N"
      and use $N in later commands. The "write it here: ____" blank is the reviewer's record. -->
 
 <!-- A Pass line must be FALSE before the action and TRUE only after it — trace both states
@@ -100,11 +95,30 @@ code (a different branch runs different code; verify after the merge, not before
 
 | Command | What it does |
 |---|---|
-| `source venv/Scripts/activate` | Puts `simplex` on PATH for this terminal window |
+| `{activate}` | Puts `simplex` on PATH for this terminal window |
 | `<command used above>` | <one line; call out any spend> |
 
 Nothing here writes anything unless a step says so.
 '''
+
+
+# Venv activation differs by OS (SIMP-L3-004): Windows venvs keep executables in
+# venv/Scripts, macOS/Linux in venv/bin. The checklist is run on the machine that
+# scaffolds it, so the scaffolding platform picks the block.
+PREREQ_WINDOWS = """- [ ] Git Bash in `{repo_posix}` with the venv active (prompt starts with `(venv)`):
+      ```
+      cd {repo_bash}
+      source venv/Scripts/activate
+      ```
+      PowerShell: `venv\\Scripts\\Activate.ps1`. Inside a Claude session the venv is not
+      active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`."""
+PREREQ_POSIX = """- [ ] A terminal in `{repo_posix}` with the venv active (prompt starts with `(venv)`):
+      ```
+      cd {repo_posix}
+      source venv/bin/activate
+      ```
+      Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
+      of `! simplex ...`, and `venv/bin/python` instead of `python`."""
 
 
 def _git(repo: Path, *args) -> str:
@@ -142,7 +156,7 @@ def next_sequence(day_dir: Path) -> str:
 
 
 def build(project: dict, feature: str, ticket_id: str, covers: list, title: str = None,
-          today: date = None) -> tuple:
+          today: date = None, platform: str = None) -> tuple:
     """(absolute path, relative path posix, content). Does not write."""
     if not SLUG_RE.match(feature):
         raise ValueError("--feature must be a lowercase slug like 'digest-count' (a-z, 0-9, dashes)")
@@ -156,6 +170,7 @@ def build(project: dict, feature: str, ticket_id: str, covers: list, title: str 
     sha = _git(root, 'rev-parse', 'HEAD') or 'no-git'
     dirty = bool(_git(root, 'status', '--porcelain'))
     branch = _git(root, 'branch', '--show-current') or '?'
+    windows = (platform or sys.platform).startswith('win')
     content = TEMPLATE.format(
         title=title or f"{feature.replace('-', ' ').capitalize()} — manual tests ({ticket_id})",
         reviewed_name=name.replace('.md', '_reviewed.md'),
@@ -164,8 +179,11 @@ def build(project: dict, feature: str, ticket_id: str, covers: list, title: str 
         sha_short=sha[:7],
         covers=', '.join(covers) if covers else '<code paths this checklist depends on>',
         branch=branch,
-        repo_posix=root.as_posix(),
-        repo_bash=re.sub(r'^([A-Za-z]):', lambda m: '/' + m.group(1).lower(), root.as_posix()),
+        prereq_venv=(PREREQ_WINDOWS if windows else PREREQ_POSIX).format(
+            repo_posix=root.as_posix(),
+            repo_bash=re.sub(r'^([A-Za-z]):', lambda m: '/' + m.group(1).lower(), root.as_posix()),
+        ),
+        activate='source venv/Scripts/activate' if windows else 'source venv/bin/activate',
     )
     rel = path.relative_to(root).as_posix()
     return path, rel, content

@@ -34,6 +34,7 @@ import sqlite3
 import sys
 import time
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # script-mode fallback imports
@@ -50,6 +51,7 @@ except ImportError:
 MAX_ENTRIES = 2            # injected per prompt
 ENTRY_CHARS = 1500         # per-entry cap in the injection
 MIN_IMPORTANCE = 6         # below this an entry is not worth unprompted context
+EVENT_MAX_AGE_DAYS = 14    # older session-progress events are history: 29% of injections, mostly noise (SIMP-D2-133)
 MIN_PROMPT_WORDS = 5       # "ok", "yes do that" never trigger
 MIN_BM25 = 0.35            # normalized BM25 floor (share of the best possible score)
 STRONG_BM25 = 0.6          # BM25 alone selects at this level (no embedding needed)
@@ -127,7 +129,9 @@ def candidates(injected: set) -> list:
         ).fetchall()
     finally:
         con.close()
-    return [dict(r) for r in rows if r["id"] not in injected]
+    stale_before = (datetime.now(timezone.utc) - timedelta(days=EVENT_MAX_AGE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    return [dict(r) for r in rows if r["id"] not in injected
+            and not (r["type"] == "event" and _decided_at(dict(r)) < stale_before)]
 
 
 def content_tokens(text: str) -> list:
@@ -419,6 +423,8 @@ def main() -> int:
     if hook_state.is_task_notification(prompt):
         # A finished subagent's report, not the user's words (SIMP-D2-020).
         return _done("skipped", "task-notification")
+    if hook_state.is_harness_prompt(prompt):
+        return _done("skipped", "harness-prompt")
 
     state = hook_state.get_state("memory_recall", session_id, default={}) or {}
     injected = set(state.get("injected", []))

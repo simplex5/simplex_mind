@@ -8,9 +8,35 @@ def test_bare_root_is_fresh_clone(fake_repo):
     assert doctor.classify_onboarding(root) == "fresh_clone"
 
 
-def test_dbs_without_config_is_lost_config(fake_repo):
+def _add_row(path, table):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.execute(f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY)")
+    con.execute(f"INSERT INTO {table} DEFAULT VALUES")
+    con.commit()
+    con.close()
+
+
+def test_recorded_memory_without_config_is_lost_config(fake_repo):
     root = fake_repo(dbs=["database/memory/memory.db"])
+    _add_row(root / "database/memory/memory.db", "memory_entries")
     assert doctor.classify_onboarding(root) == "lost_config"
+
+
+def test_recorded_tickets_without_config_is_lost_config(fake_repo):
+    root = fake_repo(dbs=["database/tickets.db"])
+    _add_row(root / "database/tickets.db", "tickets")
+    assert doctor.classify_onboarding(root) == "lost_config"
+
+
+def test_hook_created_empty_dbs_are_still_fresh_clone(fake_repo):
+    """SIMP-L3-002: opening a fresh clone in Claude Code runs the session hooks,
+    which create empty memory.db/tickets.db/hooks.db and (Stop hook) fill
+    conversation_history.db — none of that is an established machine."""
+    root = fake_repo(dbs=["database/memory/memory.db", "database/tickets.db",
+                          "database/hooks.db", "database/conversation_history.db"])
+    _add_row(root / "database/conversation_history.db", "messages")
+    assert doctor.classify_onboarding(root) == "fresh_clone"
 
 
 def test_projects_yaml_without_config_is_lost_config(fake_repo):
@@ -26,6 +52,7 @@ def test_config_true_is_onboarded(fake_repo):
 def test_config_false_with_dbs_is_lost_config(fake_repo):
     # onboarding_complete: false + existing DBs = interrupted state, not fresh
     root = fake_repo(config={"onboarding_complete": False}, dbs=["database/tickets.db"])
+    _add_row(root / "database/tickets.db", "tickets")
     assert doctor.classify_onboarding(root) == "lost_config"
 
 
@@ -87,6 +114,7 @@ def test_doctor_exits_1_on_fresh_clone(fake_repo, monkeypatch, capsys):
 
 def test_doctor_reports_lost_config_remedy(fake_repo, monkeypatch, capsys):
     root = fake_repo(dbs=["database/memory/memory.db"])
+    _add_row(root / "database/memory/memory.db", "memory_entries")
     rc = _run_main(monkeypatch, ["--root", str(root)])
     out = capsys.readouterr().out
     assert rc == 1

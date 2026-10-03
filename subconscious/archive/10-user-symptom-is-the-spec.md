@@ -1,26 +1,39 @@
 ---
 name: user-symptom-is-the-spec
 summary: A user-reported bug is closed by their symptom disappearing in their scenario; a reframed diagnosis is surfaced before it is implemented.
+moment: bug_report
 keywords:
-  - root cause
-  - exonerated
-  - the real bug
-  - actually caused by
-  - diagnosis confirmed
-  - works correctly for
-  - not the component
-  - still happening
+  - there's a bug
+  - found a bug
+  - a bug where
+  - bug where
+  - bug with
+  - not working
+  - doesn't work
+  - isn't working
+  - stopped working
   - still broken
+  - still happening
   - bug is back
   - didn't fix
-  - reframe
-  - user reported
-  - reported bug
-  - symptom
-source: 2026-08-11 ANML-D2-557 incident (SIMP-D2-063) — reframed diagnosis implemented and closed without the user
+  - did not fix
+  - not fixed
+  - issue with
+  - issues with
+  - problem with
+  - problem where
+  - there's a problem
+  - there's an issue
+  - is broken
+  - are broken
+  - it crashes
+  - crashing
+source: 2026-08-11 ANML-D2-557 incident (SIMP-D2-063); moment-keyed 2026-09-27 (SIMP-D2-130)
 ---
 
-## 10. The user's symptom is the spec
+## The user's symptom is the spec
+
+You are seeing this because the user just reported a bug. Their scenario is the acceptance test.
 
 Your diagnosis explains the bug. It does not replace it. The thing the user pointed at
 is the deliverable; the mechanisms you found underneath are your implementation detail.

@@ -47,6 +47,9 @@ COMMANDS = {
     ("checklist", "new"): ("checklist_new", []),
     ("checklist", "complete"): ("checklist_complete", []),
     ("distill",): ("memory.distiller", []),
+    ("subconscious", "audit"): ("subconscious_audit", []),
+    ("subconscious", "index"): ("subconscious_index", []),
+    ("bench",): ("agent_bench", []),
 }
 
 
@@ -64,7 +67,8 @@ def _print_usage(file=None):
 def _ensure_skills_path():
     # The tools' import fallbacks assume script-mode sys.path (their own dir
     # present) — recreate that environment for package-mode dispatch too.
-    for d in (SKILLS, SKILLS / "memory", SKILLS / "tickets", SKILLS / "conversation"):
+    for d in (SKILLS, SKILLS / "memory", SKILLS / "tickets", SKILLS / "conversation",
+              SKILLS / "subconscious"):
         if str(d) not in sys.path:
             sys.path.insert(0, str(d))
 
