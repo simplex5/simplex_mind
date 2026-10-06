@@ -80,6 +80,12 @@ def _norm_path_key(p) -> str:
 
 _DIR_CWD_CACHE: dict = None
 
+# How far into a transcript to look for the first 'cwd' (SIMP-D2-146). Claude Code
+# opens each JSONL with header records that carry none (last-prompt, mode,
+# permission-mode, atis-latch, bridge-session); at 5 lines the fifth header pushed
+# 'cwd' out of reach and the whole launch directory silently left discovery.
+CWD_PROBE_LINES = 50
+
 
 def _transcript_dir_cwds() -> dict:
     """Map each ~/.claude/projects/<dir> to the normalized 'cwd' values found
@@ -101,7 +107,7 @@ def _transcript_dir_cwds() -> dict:
             for f in jsonls[:3]:
                 try:
                     with open(f, "r", encoding="utf-8") as fh:
-                        for _ in range(5):
+                        for _ in range(CWD_PROBE_LINES):
                             line = fh.readline()
                             if not line:
                                 break

@@ -218,3 +218,20 @@ def test_rebuild_headers_fills_missing_only(transcript, tmp_path, monkeypatch):
     assert conversation_db.get_session(conn, "S9")["header"] == "keep me"
     conn.close()
     assert conversation_ingest.rebuild_headers(only_missing=False) == 2
+
+
+def test_cwd_probe_reads_past_header_records(tmp_path, monkeypatch):
+    """SIMP-D2-146: five cwd-less header records must not hide the directory."""
+    home = tmp_path / "home"
+    d = home / ".claude" / "projects" / "H--projects-brain"
+    d.mkdir(parents=True)
+    headers = [json.dumps({"type": t}) for t in
+               ("last-prompt", "mode", "permission-mode", "atis-latch", "bridge-session")]
+    project = tmp_path / "brain"
+    project.mkdir()
+    body = json.dumps({"type": "attachment", "cwd": str(project)})
+    (d / "s1.jsonl").write_text("\n".join(headers + [body]) + "\n", encoding="utf-8")
+    monkeypatch.setattr(conversation_ingest.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_IS_WINDOWS", True)
+    assert conversation_ingest._transcript_dirs_for(project) == [d]
