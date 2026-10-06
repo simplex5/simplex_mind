@@ -202,6 +202,89 @@ def test_fresh_schema_type_check_is_byte_pinned(mem_db):
             "'task', 'relationship', 'decision'))") in sql
 
 
+# --- access-log FK repair (SIMP-D1-064) ---
+
+def _legacy_v1_db(db_path):
+    """A pre-'decision' v1 database with access-log rows, as old machines have it."""
+    import sqlite3
+    conn = sqlite3.connect(db_path)
+    conn.execute('''
+        CREATE TABLE memory_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            type TEXT NOT NULL CHECK(type IN ('fact', 'preference', 'event', 'insight', 'task', 'relationship')),
+            content TEXT NOT NULL,
+            content_hash TEXT UNIQUE,
+            source TEXT DEFAULT 'session' CHECK(source IN ('user', 'inferred', 'session', 'external', 'system')),
+            confidence REAL DEFAULT 1.0,
+            importance INTEGER DEFAULT 5 CHECK(importance BETWEEN 1 AND 10),
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            last_accessed DATETIME,
+            access_count INTEGER DEFAULT 0,
+            embedding BLOB,
+            embedding_model TEXT,
+            tags TEXT,
+            context TEXT,
+            expires_at DATETIME,
+            is_active INTEGER DEFAULT 1
+        )
+    ''')
+    conn.execute('''
+        CREATE TABLE memory_access_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            memory_id INTEGER,
+            access_type TEXT CHECK(access_type IN ('read', 'search', 'update', 'reference')),
+            query TEXT,
+            accessed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            session_id TEXT,
+            FOREIGN KEY (memory_id) REFERENCES memory_entries(id)
+        )
+    ''')
+    conn.execute("INSERT INTO memory_entries (type, content, content_hash) VALUES ('fact', 'old fact', 'h1')")
+    conn.executemany(
+        "INSERT INTO memory_access_log (memory_id, access_type, query, session_id) VALUES (1, ?, ?, 's1')",
+        [("read", None), ("search", "old")])
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.close()
+
+
+def _access_log_state(conn):
+    (sql,) = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE name='memory_access_log'").fetchone()
+    rows = conn.execute(
+        "SELECT id, memory_id, access_type, query, session_id FROM memory_access_log ORDER BY id").fetchall()
+    return sql, [tuple(r) for r in rows], conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_legacy_db_access_log_fk_survives_migrations(tmp_path, monkeypatch):
+    """Migration 2's RENAME repoints the access-log FK at memory_entries_old
+    (SQLite >= 3.26), then drops that table; migration 5 must repair it with
+    every row preserved."""
+    from memory import memory_db
+    db_path = tmp_path / "legacy.db"
+    _legacy_v1_db(db_path)
+    monkeypatch.setattr(memory_db, "DB_PATH", db_path)
+    monkeypatch.setattr(memory_db, "_schema_ready", False)
+    conn = memory_db.get_connection()
+    sql, rows, fk_violations = _access_log_state(conn)
+    conn.close()
+    assert "memory_entries_old" not in sql
+    assert "REFERENCES memory_entries(id)" in sql
+    assert rows == [(1, 1, "read", None, "s1"), (2, 1, "search", "old", "s1")]
+    assert fk_violations == []
+
+
+def test_access_log_repair_is_noop_on_healthy_db(mem_db):
+    conn = mem_db.get_connection()
+    before = _access_log_state(conn)
+    mem_db._migration_5_repair_access_log_fk(conn)
+    after = _access_log_state(conn)
+    conn.close()
+    assert before == after
+    assert after[2] == []
+
+
 # --- supersede / retire / authored_at (SIMP-D2-093, MemPalace adoption B+F) ---
 
 def _raw(mem_db, eid):
