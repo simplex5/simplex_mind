@@ -337,6 +337,19 @@ it lost-config — SIMP-D2-113). Every test git runs with `core.fsmonitor=false`
 orphaned fsmonitor daemons (~5.3 GB) piled up on D2 (SIMP-D2-129). Deferred: full bootstrap state machine (SIMP-D2-028, do not start
 without user) — the L3 `scripts/bootstrap.sh` is a plain idempotent script, not that state machine.
 
+**Claude Code compatibility stamp + ingest staleness alarm** (SIMP-D2-148/147, 2026-10-06 — born from
+conversation ingest silently skipping the launch directory for 13 hours on 2026-10-05): the Claude Code
+facts the brain leans on live in `_common.py` — `CLAUDE_CODE_VERIFIED_VERSION` (2.1.291; bump only after
+re-running the audit), `HARNESS_PROMPT_PREFIXES` (the usage-limit auto-continuation wordings, one list for
+the hooks and the stored-row views) and `claude_project_folder` (every non-alphanumeric character of the
+launch path becomes `-`; None past 200 characters). `simplex doctor` (19 checks) warns when the installed
+CLI is newer than the verified one, when the brain's own transcript folder resolves to nothing, and when
+`conversation_history.db` is more than 15 minutes behind the transcripts (`conversation_ingest.ingest_health`,
+shared with the session digest's `INGEST STALE` / `INGEST NOT FINDING THIS REPO` lines). The recall hooks and
+the protocol gate skip task notifications and harness prompts; `push_guard` also gates the `Monitor` tool;
+prompts typed mid-turn (`queued_command` attachments) are stored as user rows. Known gaps, ticketed: token
+usage stored once per content block (SIMP-D2-149), subagent transcripts not ingested (SIMP-D2-150).
+
 ---
 
 ## Retired Systems
