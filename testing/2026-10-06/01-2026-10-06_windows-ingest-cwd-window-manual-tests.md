@@ -1,0 +1,111 @@
+# Windows ingest cwd window — manual tests (SIMP-L3-016)
+
+Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
+back as `01-2026-10-06_windows-ingest-cwd-window-manual-tests_reviewed.md`. Ticket SIMP-L3-016 closes only on your marks.
+
+**Verified against:** 58b5b8ede52a7b21b2d5a369768fbc6252e78e48 (dirty)
+**Covers:** src/utils/agent_skills/conversation/conversation_ingest.py, tests/test_conversation_ingest.py
+**Branch under test:** develop. This check is only valid on a checkout that carries the code
+(a different branch runs different code, so verify after the pull, not before).
+
+**Run this on the Windows machine (D2), where the bug was seen.** On macOS/Linux the ingester never
+reads `cwd` (it computes the folder name from the project path), so this check proves nothing there.
+
+## Prerequisites
+
+- [ ] Open **Git Bash** in your simplex_mind checkout on D2 and activate the venv (prompt shows `(venv)`):
+      ```
+      source venv/Scripts/activate
+      ```
+      PowerShell instead: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
+      active, so prefix commands with `!` and use `venv/Scripts/python.exe`.
+- [ ] `git branch --show-current` prints `develop`.
+- [ ] **Do NOT `git pull` yet.** A0 must run on the old code first: the 5-minute ingest task
+      and the Stop hook backfill the missing folders as soon as the fix arrives, which erases
+      the "before" picture.
+
+---
+
+## A. Before the fix: capture which folders are missing
+
+- [ ] **A0. Per-folder ingest coverage on the old code.** Prints one row per Claude transcript folder:
+      how many of its transcript files the ingester has ever processed.
+      ```
+      venv/Scripts/python.exe -c "import glob,os,sqlite3; from pathlib import Path; seen={r[0] for r in sqlite3.connect('file:database/conversation_history.db?mode=ro', uri=True).execute('SELECT file_name FROM ingest_state')}; rows=[(d.name,[os.path.basename(f) for f in glob.glob(str(d/'*.jsonl'))]) for d in sorted((Path.home()/'.claude'/'projects').iterdir()) if d.is_dir()]; [print('OK  ' if sum(f in seen for f in fs)==len(fs) else 'MISS', str(sum(f in seen for f in fs))+'/'+str(len(fs)), n) for n,fs in rows if fs]"
+      ```
+      Pass (the bug is present): at least one `MISS 0/N <folder>` row for a folder belonging to
+      simplex_mind or a project in `projects.yaml`. Write the folder name here: ____
+      Fail: every registered folder already shows `OK`. The bug isn't visible on D2 right now, so
+      paste the output and the remaining steps can only prove there's no regression.
+      Expected, do not report: `MISS` for a folder from a directory that is **not** registered in
+      `projects.yaml` (e.g. Claude started in your home folder). The ingester only reads
+      registered projects, by design. `N-1/N` on the folder of the session you are in right now
+      means the live session hasn't been ingested yet, which is normal.
+
+- [ ] **A1. Pull the fix.**
+      ```
+      git pull && git log --oneline -1 --grep=SIMP-L3-016
+      ```
+      Pass: one line starting with a short sha and `fix: Windows ingest finds transcript folders`.
+      (Before the pull this prints nothing, so the line only appears once the fix has arrived.)
+      Fail: no line printed (the fix isn't on this checkout yet), or a merge conflict.
+
+## B. After the fix
+
+- [ ] **B1. The new tests pass on Windows.**
+      ```
+      venv/Scripts/python.exe -m pytest tests/test_conversation_ingest.py
+      ```
+      Pass: `15 passed in` (the old checkout had 10 tests; the 5 new ones cover the Windows discovery).
+      Fail: any `FAILED` line, or a count other than 15. Paste the summary.
+
+- [ ] **B2. One ingest run picks up the missing folder.**
+      ```
+      venv/Scripts/python.exe src/utils/agent_skills/conversation/conversation_ingest.py
+      ```
+      Pass: the `Source dirs:` line now includes the A0 folder, and no `WARN:` line is printed.
+      <!-- src: conversation_ingest.py main() "Source dirs:" print; unresolved_warning() -->
+      Fail: the A0 folder is absent from `Source dirs:`, or a line
+      `WARN: N transcript folder(s) skipped, no cwd found: <names>` appears. Paste it: it names
+      folders the ingester still can't place.
+      Expected, do not report: `Files: 0 processed`. The 5-minute task or the Stop hook may have
+      backfilled already between A1 and B2; B3 is the real proof.
+
+- [ ] **B3. Coverage is complete.** Run the exact A0 command again.
+      Pass: the A0 folder now shows `OK   N/N` (or `N-1/N` if it is the folder of the
+      session you are in right now).
+      Fail: it still shows `MISS`. Paste the output.
+
+- [ ] **B4. Your symptom is gone.** Search for a conversation you knew was missing on D2.
+      Edit the word in quotes to something you remember saying in that conversation:
+      ```
+      Q="ingest"; venv/Scripts/python.exe src/utils/agent_skills/conversation/conversation_read.py --action list-sessions --query "$Q" --limit 10
+      ```
+      Pass: the session you were looking for is listed (check the PERIOD and HEADER columns).
+      Fail: it is not listed. Paste the output and tell me which conversation you expected.
+
+---
+
+## Known limits
+
+- The fix only changes how **Windows** finds transcript folders. Mac/Linux has a separate,
+  untouched gap: a registered path containing `.` or a space computes a folder name that doesn't
+  exist (SIMP-L3-017, not fixed here).
+- Folders for directories not registered in `projects.yaml` are still not ingested. That's by design.
+  `conversation_ingest.py --scan-all` ingests them on demand.
+- The scan reads up to 200 lines per transcript looking for `cwd`. A transcript with more than
+  200 header lines would still be missed, but now it's reported by the `WARN:` line instead of
+  dropped silently.
+
+## Dev command appendix
+
+| Command | What it does |
+|---|---|
+| `source venv/Scripts/activate` | Activates the repo venv in Git Bash for this terminal |
+| A0 one-liner (`venv/Scripts/python.exe -c "import glob…"`) | Read-only: compares transcript files on disk with `ingest_state` rows |
+| `git pull && git log --oneline -1 --grep=SIMP-L3-016` | Fetches develop and shows the fix commit |
+| `venv/Scripts/python.exe -m pytest tests/test_conversation_ingest.py` | Runs the ingest tests (temp DBs only) |
+| `venv/Scripts/python.exe src/utils/agent_skills/conversation/conversation_ingest.py` | Ingests new transcripts into conversation_history.db (writes; the same thing the 5-minute task does) |
+| `conversation_read.py --action list-sessions --query "$Q"` | Read-only: lists stored sessions ranked by keyword match |
+
+Nothing here spends money or pushes anything.

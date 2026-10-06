@@ -5,8 +5,9 @@ Purpose: Parse Claude Code JSONL transcripts and ingest verbatim user/assistant 
 
 Source directories are discovered dynamically from projects.yaml. On POSIX each registered
 project path is converted to Claude's slug format (~/.claude/projects/-home-simplex-projects-<name>/);
-on Windows the directories are discovered by matching the 'cwd' field inside the transcripts
-(the Windows slug encoding is undocumented; see SETUP-WINDOWS.md).
+on Windows the directories are discovered by matching the first 'cwd' field inside the transcripts
+(the Windows slug encoding is undocumented; see SETUP-WINDOWS.md). A directory whose transcripts
+carry no findable cwd is reported in the --log line and on stderr (SIMP-L3-016).
 simplex_mind itself is always included. Falls back to empty list if projects.yaml is missing.
 
 Usage:
@@ -79,15 +80,47 @@ def _norm_path_key(p) -> str:
 
 
 _DIR_CWD_CACHE: dict = None
+# Transcript dirs holding *.jsonl files in which no 'cwd' was found — reported,
+# never dropped silently (SIMP-L3-016).
+_UNRESOLVED_DIRS: list = []
+
+# Claude Code opens transcripts with cwd-less header lines (last-prompt, mode,
+# permission-mode, atis-latch, attachment...) and the count keeps growing; a
+# fixed 5-line window dropped whole folders on Windows (SIMP-L3-016).
+CWD_SCAN_LINES = 200
+CWD_FILES_WANTED = 3
+
+
+def _first_cwd(path: Path):
+    """The first 'cwd' value within CWD_SCAN_LINES lines of a transcript, or None."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for _ in range(CWD_SCAN_LINES):
+                line = fh.readline()
+                if not line:
+                    return None
+                if '"cwd"' not in line:  # skip json.loads on large attachment lines
+                    continue
+                try:
+                    cwd = json.loads(line).get("cwd")
+                except (json.JSONDecodeError, AttributeError):
+                    continue
+                if cwd:
+                    return cwd
+    except OSError:
+        pass
+    return None
 
 
 def _transcript_dir_cwds() -> dict:
     """Map each ~/.claude/projects/<dir> to the normalized 'cwd' values found
-    in its most recent JSONL transcripts. Cached per run."""
+    in its most recent JSONL transcripts. Cached per run; dirs with transcripts
+    but no findable cwd go to _UNRESOLVED_DIRS."""
     global _DIR_CWD_CACHE
     if _DIR_CWD_CACHE is not None:
         return _DIR_CWD_CACHE
     result = {}
+    _UNRESOLVED_DIRS.clear()
     base = Path.home() / ".claude" / "projects"
     if base.is_dir():
         for d in sorted(base.iterdir()):
@@ -98,24 +131,18 @@ def _transcript_dir_cwds() -> dict:
                 jsonls = sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
             except OSError:
                 continue
-            for f in jsonls[:3]:
-                try:
-                    with open(f, "r", encoding="utf-8") as fh:
-                        for _ in range(5):
-                            line = fh.readline()
-                            if not line:
-                                break
-                            try:
-                                cwd = json.loads(line).get("cwd")
-                            except (json.JSONDecodeError, AttributeError):
-                                continue
-                            if cwd:
-                                cwds.add(_norm_path_key(cwd))
-                                break
-                except OSError:
-                    continue
+            found = 0
+            for f in jsonls:  # newest first, until enough files yield a cwd
+                cwd = _first_cwd(f)
+                if cwd:
+                    cwds.add(_norm_path_key(cwd))
+                    found += 1
+                    if found >= CWD_FILES_WANTED:
+                        break
             if cwds:
                 result[d] = cwds
+            elif jsonls:
+                _UNRESOLVED_DIRS.append(d)
     _DIR_CWD_CACHE = result
     return result
 
@@ -564,9 +591,10 @@ def run_ingestion(force: bool = False, dry_run: bool = False,
     Returns summary stats.
     """
     source_dirs = _discover_source_dirs(scan_all=scan_all, extra_dirs=extra_dirs)
+    unresolved = [str(d) for d in _UNRESOLVED_DIRS]
 
     if not source_dirs:
-        return {'error': 'No source directories found', 'files': 0}
+        return {'error': 'No source directories found', 'files': 0, 'unresolved_dirs': unresolved}
 
     # Collect all JSONL files from all source dirs
     files = []
@@ -575,12 +603,13 @@ def run_ingestion(force: bool = False, dry_run: bool = False,
 
     if not files:
         dirs_str = ', '.join(str(d) for d in source_dirs)
-        return {'error': f'No JSONL files found in: {dirs_str}', 'files': 0}
+        return {'error': f'No JSONL files found in: {dirs_str}', 'files': 0, 'unresolved_dirs': unresolved}
 
     conn = get_connection()
 
     totals = {
         'source_dirs': [str(d) for d in source_dirs],
+        'unresolved_dirs': unresolved,
         'files_total': len(files),
         'files_processed': 0,
         'files_skipped': 0,
@@ -609,6 +638,15 @@ def run_ingestion(force: bool = False, dry_run: bool = False,
     conn.close()
 
     return totals
+
+
+def unresolved_warning(result: dict):
+    """One-line WARN for transcript dirs skipped for lack of a cwd, or None."""
+    dirs = result.get('unresolved_dirs') or []
+    if not dirs:
+        return None
+    names = ', '.join(os.path.basename(d.rstrip('/\\')) for d in dirs)
+    return f"WARN: {len(dirs)} transcript folder(s) skipped, no cwd found: {names}"
 
 
 def show_stats():
@@ -682,6 +720,9 @@ def main():
             else:
                 line = (f"{stamp} ok: {result['files_processed']} files, "
                         f"{result['messages_new']} new messages, {result['usage_new']} usage rows")
+            warn = unresolved_warning(result)
+            if warn:
+                line += f" {warn}"
         except Exception:
             line = f"{stamp} EXCEPTION:\n{traceback.format_exc()}"
         try:
@@ -709,6 +750,10 @@ def main():
 
     result = run_ingestion(force=args.force, dry_run=args.dry_run,
                            scan_all=args.scan_all, extra_dirs=args.source_dirs)
+
+    warn = unresolved_warning(result)
+    if warn:
+        print(warn, file=sys.stderr)
 
     if 'error' in result:
         print(f"ERROR: {result['error']}", file=sys.stderr)
