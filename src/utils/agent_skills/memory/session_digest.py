@@ -381,6 +381,38 @@ def _check_onboarding_state() -> List[str]:
     return []
 
 
+def _get_ingest_status() -> List[str]:
+    """Conversation-ingest staleness (SIMP-D2-147): one line when the DB is more
+    than 15 minutes behind the transcripts, one when this repo's own transcript
+    directory no longer resolves on a machine that has ingested before — and
+    nothing when fresh. On 2026-10-05 the ingest skipped the launch directory
+    for 13 hours and exited 0 each time; nothing surfaced it. Same measure as
+    doctor (conversation_ingest.ingest_health), taken once at session start, so
+    the digest stays byte-stable. Fail-open."""
+    try:
+        try:
+            from ..conversation import conversation_ingest
+        except ImportError:
+            from conversation import conversation_ingest
+        health = conversation_ingest.ingest_health(PROJECT_ROOT / 'database' / 'conversation_history.db')
+    except Exception as e:
+        log.warning("digest: ingest staleness check failed (%s)", e)
+        return []
+    lines = []
+    if health['unresolved'] and health['ingested']:
+        lines.append("INGEST NOT FINDING THIS REPO: no transcript directory resolves for simplex_mind "
+                     "although ~/.claude/projects has folders (likely cause: folder discovery) — "
+                     "sessions launched here are not being stored; run doctor.py")
+    if health['stale']:
+        worst = health['stale'][0]
+        more = f" (+{len(health['stale']) - 1} more)" if len(health['stale']) > 1 else ""
+        lines.append(f"INGEST STALE: conversation history is "
+                     f"{conversation_ingest.format_lag(worst['behind_seconds'])} behind the transcripts in "
+                     f"{Path(worst['dir']).as_posix()}{more} — recent sessions are missing from history "
+                     f"search; run doctor.py")
+    return lines
+
+
 def _check_venv_drift() -> List[str]:
     """Compare requirements.txt pins against packages actually installed in the
     repo venv. SIMP-L1-006's root cause: fastembed was added to requirements
@@ -569,7 +601,7 @@ def generate_digest() -> str:
         parts.extend(sweep)
         parts.append("")
 
-    env_issues = _check_onboarding_state() + _check_venv_drift()
+    env_issues = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
     if env_issues:
         parts.append("## Environment")
         for line in env_issues:

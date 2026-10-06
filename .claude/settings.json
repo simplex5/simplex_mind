@@ -31,7 +31,7 @@
             "type": "command",
             "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; esac",
             "shell": "bash",
-            "timeout": 15
+            "timeout": 30
           },
           {
             "type": "command",
@@ -50,18 +50,18 @@
             "type": "command",
             "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/tickets/pretooluse_gate.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/tickets/pretooluse_gate.py\" ;; esac",
             "shell": "bash",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|Monitor",
         "hooks": [
           {
             "type": "command",
             "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/push_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/push_guard.py\" ;; esac",
             "shell": "bash",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }

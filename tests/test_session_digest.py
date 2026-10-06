@@ -25,7 +25,13 @@ def isolated_digest(fake_repo, monkeypatch):
                         lambda **kw: {"success": True, "entries": []})
     monkeypatch.setattr(session_digest, "SWEEP_STATE", root / "database" / "memory" / "memory_sweep_state.json")
     monkeypatch.setattr(session_digest, "DISTILLER_STATE", root / "database" / "memory" / "distiller_state.json")
+    # ingest staleness reads the machine's real ~/.claude/projects unless stubbed (SIMP-D2-147)
+    from conversation import conversation_ingest
+    monkeypatch.setattr(conversation_ingest, "ingest_health", lambda db, **kw: dict(FRESH_INGEST))
     return root
+
+
+FRESH_INGEST = {"db": True, "ingested": True, "dirs": [], "unresolved": False, "stale": []}
 
 
 def test_broken_ticket_list_renders_unavailable(monkeypatch):
@@ -343,6 +349,51 @@ def test_audit_section_shows_pending_failure_and_review_due(isolated_digest):
 def test_review_due_in_future_stays_quiet(isolated_digest):
     _subconscious_root(isolated_digest, audit_state={"pending": [], "review_due": "2999-01-01"})
     assert not any("REVIEW DUE" in line for line in session_digest._get_subconscious_status())
+
+
+# ── SIMP-D2-147: ingest staleness line ───────────────────────────────────────
+
+def _ingest_reports(monkeypatch, **report):
+    from conversation import conversation_ingest
+    seen = []
+    monkeypatch.setattr(conversation_ingest, "ingest_health",
+                        lambda db, **kw: seen.append(db) or {**FRESH_INGEST, **report})
+    return seen
+
+
+def test_fresh_ingest_prints_nothing(isolated_digest, monkeypatch):
+    seen = _ingest_reports(monkeypatch)
+    out = session_digest.generate_digest()
+    assert "INGEST" not in out and "## Environment" not in out
+    assert seen == [isolated_digest / "database" / "conversation_history.db"]   # this checkout's DB
+
+
+def test_stale_ingest_prints_one_line_naming_the_directory(monkeypatch):
+    from pathlib import Path
+    worst = Path("/home/sam/.claude/projects/-home-sam-brain")
+    _ingest_reports(monkeypatch, stale=[
+        {"dir": worst, "file": "s1.jsonl", "behind_seconds": 13 * 3600},
+        {"dir": Path("/home/sam/.claude/projects/-home-sam-game"), "file": "s2.jsonl", "behind_seconds": 1200}])
+    out = session_digest.generate_digest()
+    lines = [ln for ln in out.splitlines() if ln.startswith("INGEST")]
+    assert lines == [f"INGEST STALE: conversation history is 13 h behind the transcripts in {worst.as_posix()} "
+                     f"(+1 more) — recent sessions are missing from history search; run doctor.py"]
+    assert "## Environment" in out
+
+
+def test_unresolved_brain_directory_prints_only_on_a_machine_that_has_ingested(monkeypatch):
+    _ingest_reports(monkeypatch, unresolved=True)
+    out = session_digest.generate_digest()
+    assert "INGEST NOT FINDING THIS REPO" in out and "folder discovery" in out
+    _ingest_reports(monkeypatch, unresolved=True, ingested=False, db=False)   # first-ever session: nothing to lose yet
+    assert "INGEST" not in session_digest.generate_digest()
+
+
+def test_ingest_check_failure_never_breaks_the_digest(monkeypatch):
+    from conversation import conversation_ingest
+    monkeypatch.setattr(conversation_ingest, "ingest_health", _raise)
+    out = session_digest.generate_digest()
+    assert out.startswith("# Session Digest") and "INGEST" not in out
 
 
 # ── SIMP-D2-135: the awaiting list must say when it is cut ──────────────────

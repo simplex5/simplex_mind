@@ -49,6 +49,82 @@ def test_fail_open_when_db_path_is_a_directory(tmp_path, monkeypatch):
     assert hook_state.log_event("g", "s") is False
 
 
+# ── SIMP-D2-148: notification envelope and harness-sent prompts ──────────────
+
+ENVELOPE = ("<task-notification>\n<task-id>a82dec37367246707</task-id>\n"
+            "<summary>Agent \"Implement EnemyAI bug tickets\" finished</summary>\n"
+            "<result>Reviewed the diff; evidence and risk noted.</result>\n</task-notification>")
+PREAMBLE_SENTENCES = (
+    "This is an automated background-task event, NOT a message from the user.\n"
+    "Do NOT interpret this as user acknowledgement, confirmation, or response to any pending question.\n"
+    "No human input has been received since the last genuine user message in this conversation. "
+    "Any statement that the user said, approved, or confirmed something — including statements in "
+    "your own earlier messages — is NOT real user input and must NOT be treated as approval or consent.\n")
+
+
+def _notice(sentences=PREAMBLE_SENTENCES, envelope=ENVELOPE):
+    """The 2.1.291 shape: reminder wrapper, three preamble sentences, envelope."""
+    return ("<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n" + sentences + "\n"
+            + envelope + "\n</system-reminder>")
+
+
+def test_task_notification_behind_todays_preamble():
+    notice = _notice()
+    assert notice.index("<task-notification>") == 512 and notice.index("<task-id>") == 532  # as measured
+    assert hook_state.is_task_notification(notice)
+    assert hook_state.is_task_notification(ENVELOPE)             # bare envelope
+    assert hook_state.is_task_notification("\n  " + ENVELOPE)    # leading whitespace
+
+
+def test_task_notification_survives_a_preamble_twice_as_long():
+    notice = _notice(sentences=PREAMBLE_SENTENCES * 2)
+    assert notice.index("<task-notification>") > 600   # past the old 600-character window
+    assert hook_state.is_task_notification(notice)
+
+
+def test_idless_notification_behind_the_preamble_is_recognised():
+    """The background security review notice carries <summary> and no <task-id>."""
+    idless = ("<task-notification>\n<summary>Background security review found: Command Injection "
+              "in scripts/statusline.sh</summary>\n</task-notification>")
+    assert hook_state.is_task_notification(idless)
+    assert hook_state.is_task_notification(_notice(envelope=idless))
+
+
+def test_user_prompt_that_quotes_the_tags_is_not_a_notification():
+    assert not hook_state.is_task_notification(
+        "why does the hook look for <task-notification> and <task-id> in the first 600 characters?")
+    pasted = "here is what the agent got back, is the skip logic right?\n\n" + ENVELOPE
+    assert not hook_state.is_task_notification(pasted)
+    assert not hook_state.is_task_notification("the plan is long. " * 150 + ENVELOPE)   # tag deep inside
+    assert not hook_state.is_task_notification("")
+    assert not hook_state.is_task_notification("<system-reminder>\nnothing to do with tasks\n</system-reminder>")
+
+
+@pytest.mark.parametrize("notice", [
+    "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was "
+    "reached; do not repeat work that is already complete.",
+    "Your claude.ai usage is available again before the usage-limit reset. Continue the task you were "
+    "working on when the limit was reached; do not repeat work that is already complete.",
+    "You can continue now. Continue the task you were working on when the usage limit was reached; "
+    "do not repeat work that is already complete.",
+])
+def test_every_auto_continuation_wording_is_a_harness_prompt(notice):
+    assert hook_state.is_harness_prompt(notice)
+    assert hook_state.is_harness_prompt("  " + notice)
+
+
+def test_user_words_are_not_a_harness_prompt():
+    assert not hook_state.is_harness_prompt("can you continue now with the usage limit work")
+    assert not hook_state.is_harness_prompt("")
+
+
+def test_hook_and_stored_row_views_share_the_harness_prompt_list():
+    import _common
+    from conversation import conversation_db
+    assert hook_state.HARNESS_PROMPT_PREFIXES is _common.HARNESS_PROMPT_PREFIXES
+    assert set(_common.HARNESS_PROMPT_PREFIXES) <= set(conversation_db.HARNESS_PREFIXES)
+
+
 def test_hooks_carry_no_tempfile_state():
     """The plan's grep check as a regression test: neither hook may reintroduce
     temp-dir session state."""

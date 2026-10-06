@@ -3,6 +3,8 @@ Tool: Shared constants and helpers for all agent-skill tools
 Purpose: Single source of truth for repo paths, sqlite row conversion, ticket
          priority ordering, the standard CLI epilogue, and optional dotenv
          loading — previously duplicated across ~15 scripts (SIMP-L1-033).
+         Also the Claude Code compatibility facts (verified version, harness
+         prompt wordings, project-folder naming rule — SIMP-D2-148).
 
 Import pattern from a subpackage (memory/, tickets/, ...):
     try:
@@ -57,6 +59,43 @@ def utc_now_db() -> str:
 def utc_now_iso_z() -> str:
     """UTC now in ISO-8601 Z format (conversation_history.db, index metadata)."""
     return datetime.now(timezone.utc).strftime(ISO_Z_FMT)
+
+
+# ── Claude Code compatibility (SIMP-D2-148) ─────────────────────────────────
+# Facts read out of the Claude Code binary, not promised by its docs: the
+# harness-sent prompt wordings and the project-folder naming rule below, plus
+# the transcript record shapes the ingester parses. The version they were last
+# verified against lives here; `simplex doctor` warns when the installed CLI is
+# newer. Bump it ONLY after re-running the compatibility audit (SIMP-D2-148)
+# against the new version — never just to silence the warning.
+CLAUDE_CODE_VERIFIED_VERSION = "2.1.291"
+
+# Fixed texts the harness submits as a prompt on its own (SIMP-D2-133). The two
+# prefixes cover the three auto-continuation wordings in 2.1.291: "Your claude.ai
+# usage limit has reset. Continue the task…", "Your claude.ai usage is available
+# again before the usage-limit reset. Continue the task…" and "You can continue
+# now. Continue the task you were working on when the usage limit was reached…".
+# One list for the hooks (hook_state.is_harness_prompt) and the stored-row views
+# (conversation_db.is_harness_row).
+HARNESS_PROMPT_PREFIXES = (
+    "Your claude.ai usage ",
+    "You can continue now.",
+)
+
+CLAUDE_FOLDER_MAX_CHARS = 200
+
+
+def claude_project_folder(path) -> Optional[str]:
+    """Folder name Claude Code uses under ~/.claude/projects/ for a launch
+    directory: `cwd.replace(/[^a-zA-Z0-9]/g, "-")` (2.1.291), so
+    H:\\projects\\simplex_mind -> H--projects-simplex-mind. Takes the path as
+    given — no resolving, the binary munges the string it has. None past
+    CLAUDE_FOLDER_MAX_CHARS: the binary then appends a hash this code cannot
+    reproduce, so callers fall back (discovery, or skipping their check)."""
+    # JS replaces per UTF-16 unit, so a character outside the BMP is two dashes.
+    name = "".join(c if c.isascii() and c.isalnum() else "-" * (2 if ord(c) > 0xFFFF else 1)
+                   for c in str(path))
+    return name if len(name) <= CLAUDE_FOLDER_MAX_CHARS else None
 
 
 def row_to_dict(row) -> Optional[Dict]:

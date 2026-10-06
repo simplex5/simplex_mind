@@ -157,7 +157,7 @@ def eligible(text: str) -> bool:
     t = (text or "").strip()
     if not t or t.startswith("/") or len(t.split()) < MIN_PROMPT_WORDS:
         return False
-    if hook_state.is_task_notification(t):
+    if hook_state.is_task_notification(t) or hook_state.is_harness_prompt(t):
         return False
     return not t.startswith(ARTIFACT_PREFIXES)
 

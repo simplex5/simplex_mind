@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the branch-publication rule: only
          did not fire at push time, the exact SIMP-D2-017 failure mode.
          Instructions carry routing; hooks carry enforcement.
 
-Fires on Bash/PowerShell tool calls (settings.json matcher). When a segment of
+Fires on Bash/PowerShell/Monitor tool calls (settings.json matcher). When a segment of
 the command is a `git push` whose effective directory is inside the simplex_mind
 repo, the decision matrix in plans/2026-08-04_push-guard-hook.md applies.
 
@@ -59,7 +59,9 @@ except ImportError:
     from _common import REPO_ROOT as _REPO_ROOT
     from memory import hook_state
 
-GATED_TOOLS = {"Bash", "PowerShell"}
+# Every tool that carries a shell `command`; the settings.json matcher must name each.
+# Monitor (SIMP-D2-148) runs one too and was outside both.
+GATED_TOOLS = {"Bash", "PowerShell", "Monitor"}
 ALLOWED_BRANCHES = {"master", "develop"}
 DEVELOP_ONLY_DIRS = ("testing",)  # must never reach master (SIMP-D2-080); merge-master strips them
 PROTECTED_DELETE = {"master", "develop", "main"}

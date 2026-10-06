@@ -258,6 +258,20 @@ def test_allow_delete_unprotected_with_marker(guard_env):
     assert ("allowed-delete", "remediation-path") in _events(guard_env.tmp)
 
 
+def test_monitor_command_is_gated_like_a_shell_tool(guard_env):
+    """SIMP-D2-148: Monitor carries a shell `command` and sat outside the guard."""
+    rc, out = guard_env.run("git push origin animal-town && tail -f deploy.log", tool_name="Monitor")
+    assert rc == 0 and _is_deny(out)
+    assert ("fired", "ref-not-allowed") in _events(guard_env.tmp)
+    rc, out = guard_env.run("tail -f deploy.log | grep --line-buffered ERROR", tool_name="Monitor")
+    assert out is None
+    # the ws form has no command at all
+    raw = json.dumps({"session_id": "s1", "tool_name": "Monitor", "cwd": str(guard_env.brain),
+                      "tool_input": {"ws": {"url": "wss://events.example.com"}, "description": "x"}}).encode()
+    rc, out = guard_env.run("", raw=raw)
+    assert rc == 0 and out is None
+
+
 def test_non_push_and_ungated_tool_silent(guard_env):
     rc, out = guard_env.run("git status && ls")
     assert out is None

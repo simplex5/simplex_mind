@@ -22,8 +22,9 @@ Guarantees:
   invocation also logs an outcome+duration event there, and a fire logs the
   matched keywords per piece — "risk-triage[review]" — so the weekly miss audit
   (subconscious_audit.py) and humans can see why a piece fired.
-- Skips trivial prompts (short confirmations), slash commands, and background
-  task notifications (SIMP-D2-020).
+- Skips trivial prompts (short confirmations), slash commands, background
+  task notifications (SIMP-D2-020) and harness-sent prompts such as the
+  usage-limit auto-continuation (SIMP-D2-148).
 - At most MAX_PIECES pieces per prompt, well under the 10k injection cap.
 - Prints a visible `[subconscious: <piece names>]` marker line (systemMessage)
   so the user can see in the terminal when pieces fire (SIMP-D2-019).
@@ -151,6 +152,9 @@ def main() -> int:
     if hook_state.is_task_notification(prompt):
         # A finished subagent's report, not the user's words (SIMP-D2-020).
         return _done("skipped", "task-notification")
+    if hook_state.is_harness_prompt(prompt):
+        # The harness's own auto-continuation text, as memory_recall skips it (SIMP-D2-148).
+        return _done("skipped", "harness-prompt")
     if not INDEX_PATH.exists():
         return _done("skipped", "no-index")
     index = json.loads(INDEX_PATH.read_text(encoding="utf-8"))

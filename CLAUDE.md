@@ -355,9 +355,12 @@ prompt depends on past decisions the hook did not surface. Both recall hooks (me
 subconscious) skip background-task completion notices - a finished subagent's report wrapped
 in the `<task-notification>` envelope is not the user's words and no longer spends the
 once-per-session budget (SIMP-D2-020; hooks.db logs outcome `skipped`, reason `task-notification`).
-The memory hook also skips prompts under 5 words, slash commands, and harness-sent notices
-such as the usage-limit-reset message (reason `harness-prompt`, SIMP-D2-133), and never
-injects an `event` entry older than 14 days (`EVENT_MAX_AGE_DAYS`).
+Both also skip the prompts the harness sends itself - the three usage-limit auto-continuation
+wordings ("Your claude.ai usage limit has reset…", "Your claude.ai usage is available again…",
+"You can continue now…"; reason `harness-prompt`, SIMP-D2-133, SIMP-D2-148) - and the protocol
+gate skips both kinds too, so they count toward none of its prompt windows and a demand that
+was due waits for the next real prompt. The memory hook also skips prompts under 5 words and
+slash commands, and never injects an `event` entry older than 14 days (`EVENT_MAX_AGE_DAYS`).
 `simplex memory explain "<prompt>"` replays its decision read-only.
 
 **Write a memory entry:**
@@ -517,7 +520,8 @@ reports are always-on rules under Your Behavior instead (SIMP-D2-130).
   `subconscious/archive/` and are never indexed.
 - **Engine:** a `UserPromptSubmit` hook runs `src/utils/agent_skills/subconscious/subconscious_recall.py`:
   keyword-only, whole-word matching, at most 2 pieces, each re-armed after 30 eligible prompts
-  (SIMP-D2-074), skips task notifications (SIMP-D2-020), always fails open. A fire logs its
+  (SIMP-D2-074), skips task notifications (SIMP-D2-020) and harness-sent prompts (SIMP-D2-148),
+  always fails open. A fire logs its
   matched keywords in the hooks.db reason (`risk-triage[can you review]`).
 - **Piece format:** frontmatter (`name`, `summary`, `moment`, `keywords`, `source`) + prose body.
 - **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults; personal

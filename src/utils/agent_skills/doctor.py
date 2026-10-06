@@ -24,6 +24,8 @@ never hides another.
 
 import argparse
 import json
+import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -34,9 +36,9 @@ if sys_path_entry not in sys.path:
     sys.path.insert(0, sys_path_entry)
 
 try:
-    from ._common import REPO_ROOT
+    from ._common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION
 except ImportError:
-    from _common import REPO_ROOT
+    from _common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION
 
 try:
     from . import project_resolver
@@ -456,6 +458,90 @@ def check_master_develop_only(root: Path) -> dict:
     return _result("master develop-only", OK, "master carries no develop-only dirs")
 
 
+def check_ingest_discovery(root: Path) -> dict:
+    """The brain's own transcript directory must resolve (SIMP-D2-147): when it
+    does not, every ingest run finds 0 files there and exits 0."""
+    try:
+        from conversation import conversation_ingest
+        unresolved = conversation_ingest.brain_dir_unresolved()
+        resolved = [d for d in conversation_ingest._default_source_dirs() if d.is_dir()]
+    except Exception as e:
+        return _result("ingest discovery", WARN, f"cannot measure ({type(e).__name__}: {e})",
+                       "run doctor from the repo root with the venv's python")
+    if unresolved:
+        return _result("ingest discovery", WARN,
+                       conversation_ingest.BRAIN_DIR_UNRESOLVED.format(root=conversation_ingest._REPO_ROOT),
+                       "compare the folder names in ~/.claude/projects with conversation_ingest."
+                       "_transcript_dirs_for; ignore if Claude Code was never launched from this directory")
+    return _result("ingest discovery", OK, f"{len(resolved)} transcript dir(s) resolved")
+
+
+def check_ingest_freshness(root: Path) -> dict:
+    """Is the conversation DB keeping up with the transcripts (SIMP-D2-147)?
+    WARN when a source directory holds a message more than 15 minutes old that
+    the DB does not. The measure is conversation_ingest.ingest_health, which
+    the session digest prints too."""
+    try:
+        from conversation import conversation_ingest
+        health = conversation_ingest.ingest_health(root / "database" / "conversation_history.db")
+    except Exception as e:
+        return _result("ingest freshness", WARN, f"cannot measure ({type(e).__name__}: {e})",
+                       "run: python3 src/utils/agent_skills/conversation/conversation_ingest.py")
+    if not health["db"]:
+        return _result("ingest freshness", OK, "no conversation DB to compare (see history)")
+    if health["stale"]:
+        detail = "; ".join(f"{conversation_ingest.format_lag(s['behind_seconds'])} behind {s['dir']} "
+                           f"({s['file']})" for s in health["stale"])
+        return _result("ingest freshness", WARN, f"conversation DB is {detail}",
+                       "run: python3 src/utils/agent_skills/conversation/conversation_ingest.py — if it "
+                       "ingests nothing, check logs/conversation_ingest.log and the Stop hook / scheduled task")
+    return _result("ingest freshness", OK,
+                   f"{len(health['dirs'])} transcript dir(s) within "
+                   f"{conversation_ingest.INGEST_STALE_SECONDS // 60} min of the DB")
+
+
+def _version_tuple(text: str):
+    """(2, 1, 291) from '2.1.291 (Claude Code)' — compared as numbers, so
+    2.1.291 < 2.1.1000. None when the text holds no dotted version."""
+    m = re.search(r"\d+(?:\.\d+)+", text or "")
+    return tuple(int(part) for part in m.group(0).split(".")) if m else None
+
+
+def _installed_claude_version():
+    """What `claude --version` prints; None when the CLI is not on PATH, '' when
+    it is but did not answer in time. Never raises."""
+    exe = shutil.which("claude")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
+        return (out.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def check_claude_code_version(root: Path) -> dict:
+    """Compatibility stamp (SIMP-D2-148): the hooks and the ingester lean on
+    Claude Code internals that were last audited at CLAUDE_CODE_VERIFIED_VERSION.
+    A newer CLI is a WARN — it may have moved them; an absent CLI is information."""
+    verified = CLAUDE_CODE_VERIFIED_VERSION
+    raw = _installed_claude_version()
+    if raw is None:
+        return _result("claude code", OK, f"verified against {verified}; installed: claude CLI not on PATH")
+    installed = _version_tuple(raw)
+    if installed is None:
+        return _result("claude code", OK,
+                       f"verified against {verified}; installed: unknown (claude --version gave no version)")
+    shown = ".".join(str(part) for part in installed)
+    if installed > _version_tuple(verified):
+        return _result("claude code", WARN,
+                       f"verified against {verified}, installed {shown} — newer than the last compatibility audit",
+                       "re-run the compatibility audit (ticket SIMP-D2-148: hook payloads, transcript record "
+                       "shapes, project-folder naming), then bump CLAUDE_CODE_VERIFIED_VERSION in "
+                       "src/utils/agent_skills/_common.py")
+    return _result("claude code", OK, f"verified against {verified}, installed {shown}")
+
+
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
@@ -463,12 +549,15 @@ CHECKS = [
     check_closure_guard,
     check_memory_db,
     check_conversation_db,
+    check_ingest_discovery,
+    check_ingest_freshness,
     check_subconscious,
     check_subconscious_audit,
     check_memory_sweep,
     check_venv,
     check_hooks,
     check_hook_events,
+    check_claude_code_version,
     check_db_integrity,
     check_git_identity,
     check_branch_mapping,

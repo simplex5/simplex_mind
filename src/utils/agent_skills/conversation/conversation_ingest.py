@@ -1,13 +1,16 @@
 """
 Tool: Conversation History Ingester
 Purpose: Parse Claude Code JSONL transcripts and ingest verbatim user/assistant text — plus
-         compact tool_use / tool_result rows (kind column, SIMP-D2-073) — into conversation_history.db
+         compact tool_use / tool_result rows (kind column, SIMP-D2-073) and prompts the user
+         typed mid-turn (queued_command attachments, SIMP-D2-148) — into conversation_history.db
 
 Source directories are discovered dynamically from projects.yaml. On POSIX each registered
-project path is converted to Claude's slug format (~/.claude/projects/-home-simplex-projects-<name>/);
+project path is converted to Claude's slug format (~/.claude/projects/-home-simplex-projects-<name>/),
+falling back to discovery when that folder does not exist (SIMP-D2-148);
 on Windows the directories are discovered by matching the 'cwd' field inside the transcripts
 (the Windows slug encoding is undocumented; see SETUP-WINDOWS.md).
 simplex_mind itself is always included. Falls back to empty list if projects.yaml is missing.
+ingest_health() is the read-only freshness measure doctor.py and session_digest.py share (SIMP-D2-147).
 
 Usage:
     python3 conversation_ingest.py              # ingest new/changed files
@@ -26,24 +29,27 @@ import hashlib
 import json
 import glob
 import os
+import sqlite3
 import sys
+import time
 import argparse
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
 
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
-from conversation_db import get_connection, upsert_session, insert_message, insert_usage, get_ingest_state, set_ingest_state, get_stats, build_session_header  # noqa: E501
+from conversation_db import get_connection, upsert_session, insert_message, insert_usage, get_ingest_state, set_ingest_state, get_stats, build_session_header, is_harness_row  # noqa: E501
 
 # Root of the simplex_mind repo (four levels up from this file)
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT
+    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder
 
 
 _IS_WINDOWS = os.name == 'nt'
@@ -53,23 +59,33 @@ _IS_WINDOWS = os.name == 'nt'
 # ran. Stored compactly, capped, under the transcript's own role labels.
 TOOL_USE_CHARS = 1000
 TOOL_RESULT_CHARS = 500
-# tool_use input keys worth keeping, in display order (everything else dropped)
-TOOL_INPUT_KEYS = ('command', 'file_path', 'notebook_path', 'pattern', 'query', 'url',
-                   'prompt', 'description', 'skill', 'subagent_type', 'to')
+# tool_use input keys worth keeping, in display order (everything else dropped).
+# Short identifying keys come before long bodies so they survive the row cap.
+# SIMP-D2-148: 'path' (Grep/Glob), 'recipient'/'summary'/'message' (SendMessage
+# kept only 'to' — 136 calls in 14 days lost their instruction text) and 'plan'
+# (plans arrive as an ExitPlanMode call). A value already shown under an earlier
+# key is not repeated (SendMessage sends 'recipient' as a copy of 'to').
+TOOL_INPUT_KEYS = ('command', 'file_path', 'notebook_path', 'pattern', 'path', 'query', 'url',
+                   'prompt', 'description', 'skill', 'subagent_type', 'to', 'recipient',
+                   'summary', 'message', 'plan')
 
 
-def _path_to_claude_slug(project_path: Path) -> Path:
-    """Convert an absolute POSIX project path to Claude's JSONL directory slug.
+def _path_to_claude_slug(project_path: Path):
+    """Convert an absolute POSIX project path to Claude's JSONL directory.
 
-    Example: /home/user/projects/my-project
+    Example: /home/user/projects/my.project
           -> ~/.claude/projects/-home-user-projects-my-project
+
+    The naming rule is _common.claude_project_folder (every non-alphanumeric
+    character becomes '-'; before SIMP-D2-148 only '/' and '_' were replaced, so
+    a path with a dot or a space computed a folder that does not exist). None
+    when the rule cannot name the folder (path past 200 characters).
 
     POSIX only; Windows resolution goes through _transcript_dirs_for(),
     which discovers directories instead of computing a slug.
     """
-    resolved = project_path.expanduser().resolve()
-    slug = str(resolved).replace("/", "-").replace("_", "-").lstrip("-")
-    return Path.home() / ".claude" / "projects" / f"-{slug}"
+    folder = claude_project_folder(project_path.expanduser().resolve())
+    return Path.home() / ".claude" / "projects" / folder if folder else None
 
 
 def _norm_path_key(p) -> str:
@@ -129,20 +145,47 @@ def _transcript_dir_cwds() -> dict:
 def _transcript_dirs_for(project_path: Path) -> list:
     """Return the Claude transcript directories for a project path.
 
-    POSIX: the deterministic slug (fast, verified format).
+    POSIX: the deterministic slug (fast, verified format) when that folder
+    exists; otherwise discovery, as on Windows (SIMP-D2-148) — a computed name
+    that is not on disk must not be the only answer, or a naming-rule drift
+    silently ingests nothing.
     Windows: Claude Code's folder-name encoding for drive letters/backslashes
     is undocumented, so guessing a slug could silently ingest nothing. Instead,
     discover: read the 'cwd' field from each candidate directory's transcripts
     and match it against the project path (exact or subdirectory). A project
     with no matches simply has no recorded sessions yet.
     """
-    if _IS_WINDOWS:
-        target = _norm_path_key(project_path)
-        return [
-            d for d, cwds in _transcript_dir_cwds().items()
-            if any(c == target or c.startswith(target + "/") for c in cwds)
-        ]
-    return [_path_to_claude_slug(project_path)]
+    if not _IS_WINDOWS:
+        computed = _path_to_claude_slug(project_path)
+        if computed is not None and computed.is_dir():
+            return [computed]
+    target = _norm_path_key(project_path)
+    return [
+        d for d, cwds in _transcript_dir_cwds().items()
+        if any(c == target or c.startswith(target + "/") for c in cwds)
+    ]
+
+
+BRAIN_DIR_UNRESOLVED = (
+    "no transcript directory resolves for the simplex_mind repo ({root}) although "
+    "~/.claude/projects has folders — likely cause: folder discovery (the folder-name rule or "
+    "the cwd probe no longer matches what Claude Code writes); sessions launched here are NOT "
+    "being ingested")
+
+
+def brain_dir_unresolved() -> bool:
+    """True when simplex_mind's own transcript directory resolves to nothing while
+    ~/.claude/projects holds folders (SIMP-D2-147). On 2026-10-05 exactly this ran
+    for 13 hours: hook and scheduled task found 0 files and exited 0. A machine
+    that never launched Claude Code here reads the same way — the wording says
+    'likely'."""
+    if _transcript_dirs_for(_REPO_ROOT):
+        return False
+    base = Path.home() / ".claude" / "projects"
+    try:
+        return base.is_dir() and any(d.is_dir() for d in base.iterdir())
+    except OSError:
+        return False
 
 
 def _load_source_dirs_from_config() -> list[Path]:
@@ -154,6 +197,9 @@ def _load_source_dirs_from_config() -> list[Path]:
 
     # Always include simplex_mind
     dirs.extend(_transcript_dirs_for(_REPO_ROOT))
+    if not dirs and brain_dir_unresolved():
+        import logging
+        logging.getLogger(__name__).warning(BRAIN_DIR_UNRESOLVED.format(root=_REPO_ROOT))
 
     config_path = _REPO_ROOT / "projects.yaml"
     if config_path.is_file():
@@ -249,9 +295,11 @@ def extract_tool_rows(content, tool_names: dict) -> list:
             inp = block.get('input') or {}
             parts = []
             if isinstance(inp, dict):
+                shown = set()
                 for key in TOOL_INPUT_KEYS:
                     val = inp.get(key)
-                    if val:
+                    if val and str(val) not in shown:
+                        shown.add(str(val))
                         parts.append(f"{key}: {_clip(str(val), TOOL_USE_CHARS)}")
             body = ' | '.join(parts) if parts else _clip(json.dumps(inp, default=str), TOOL_USE_CHARS)
             rows.append(('tool_use', bid, _clip(f"[tool_use: {name}] {body}", TOOL_USE_CHARS)))
@@ -279,11 +327,36 @@ def extract_text(content) -> str:
     return ''
 
 
-def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
+def _queued_human_prompt(obj: dict):
+    """Text of a prompt the user typed while the agent was working, or None.
+
+    Claude Code absorbs such a prompt into the running turn and writes it as an
+    `attachment` record, not a `user` one (SIMP-D2-148; shape read from a real
+    2.1.263 transcript — the one instance on disk, 'no we're not merging to
+    master', had never been stored):
+        {"type": "attachment", "uuid": …, "parentUuid": …, "timestamp": …,
+         "attachment": {"type": "queued_command", "commandMode": "prompt",
+                        "origin": {"kind": "human"}, "prompt": "<the text>"}}
+    Task notifications absorbed mid-turn use the same attachment type with
+    commandMode 'task-notification' and no human origin; they are not prompts.
+    """
+    att = obj.get('attachment')
+    if not isinstance(att, dict) or att.get('type') != 'queued_command':
+        return None
+    origin = att.get('origin')
+    if att.get('commandMode') != 'prompt' or not isinstance(origin, dict) or origin.get('kind') != 'human':
+        return None
+    text = extract_text(att.get('prompt'))
+    return text if text and text.strip() else None
+
+
+def parse_jsonl_file(filepath: str, start_offset: int = 0, max_bytes: int = None) -> tuple:
     """Parse a JSONL file (optionally from a byte offset) and group messages by session.
 
     Only complete lines (ending in a newline) are consumed, so a partially
-    written tail is left for the next run instead of being lost.
+    written tail is left for the next run instead of being lost. `max_bytes`
+    bounds the read for callers that only need the first records after the
+    offset (ingest_health); ingestion itself always reads to the end.
 
     Returns:
         (sessions_dict, lines_read, end_offset) where sessions_dict is
@@ -308,7 +381,7 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
     tool_names: dict = {}  # tool_use id -> name, for labelling results (SIMP-D2-073)
     with open(filepath, 'rb') as f:
         f.seek(start_offset)
-        data = f.read()
+        data = f.read() if max_bytes is None else f.read(max_bytes)
 
     last_nl = data.rfind(b'\n')
     if last_nl == -1:
@@ -331,10 +404,12 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
             continue
 
         msg_type = obj.get('type')
-        if msg_type not in ('user', 'assistant'):
+        queued = _queued_human_prompt(obj) if msg_type == 'attachment' else None
+        if msg_type not in ('user', 'assistant') and queued is None:
             continue
 
         # Skip sidechain messages
+        # Measured 2026-10-06: 0 sidechain records in top-level files — subagent records now live in <session>/subagents/*.jsonl, not ingested (policy: separate ticket).
         if obj.get('isSidechain'):
             continue
 
@@ -355,6 +430,20 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
         git_branch = obj.get('gitBranch')
         if git_branch and not sessions[session_id]['git_branch']:
             sessions[session_id]['git_branch'] = git_branch
+
+        if queued is not None:
+            # A prompt typed while the agent was working (SIMP-D2-148): stored as
+            # the user text row it is, under the record's own uuid/timestamp/parent.
+            sessions[session_id]['messages'].append({
+                'uuid': uuid,
+                'parent_uuid': obj.get('parentUuid'),
+                'role': 'user',
+                'content': queued,
+                'timestamp': obj.get('timestamp', ''),
+                'git_branch': git_branch,
+                'kind': 'text',
+            })
+            continue
 
         # Extract text content
         message = obj.get('message', {})
@@ -377,6 +466,7 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0) -> tuple:
                 })
 
         # Also check for planContent on user messages (plan mode)
+        # Measured 2026-10-06: 0 planContent fields in 89 transcripts — plans arrive as an ExitPlanMode tool call.
         if not content_raw and msg_type == 'user':
             content_raw = obj.get('planContent', '')
 
@@ -561,6 +651,117 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
 
     return {'skipped': False, 'sessions': len(sessions_data), 'messages_new': messages_new,
             'messages_total': messages_total, 'usage_new': usage_new, 'lines': lines_read}
+
+
+INGEST_STALE_SECONDS = 15 * 60          # three missed runs of the 5-minute scheduled ingest
+INGEST_HEALTH_FILES = 3                 # newest transcripts examined per directory
+INGEST_HEALTH_BYTES = 4 * 1024 * 1024   # read per file past its offset — the oldest waiting record comes first
+
+
+def _ts_epoch(ts):
+    """Epoch seconds of a transcript ISO-8601 timestamp (UTC when it names no zone), or None."""
+    try:
+        parsed = datetime.fromisoformat(str(ts).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _file_lag(con, path: Path, now: float):
+    """Seconds the DB is behind one transcript: the age of the oldest message
+    the ingester would store from it that `messages` does not hold. None when
+    the file is recorded at its current size and mtime, or nothing but harness
+    rows waits."""
+    stat = path.stat()
+    row = con.execute(
+        "SELECT file_size, file_mtime, byte_offset FROM ingest_state "
+        "WHERE file_name = ? AND source_dir IN (?, '') ORDER BY source_dir DESC LIMIT 1",
+        (path.name, _dir_key(str(path)))).fetchone()
+    if row and row[0] == stat.st_size and abs((row[1] or 0) - stat.st_mtime) < 0.01:
+        return None  # the same test ingest_file skips on
+    offset = row[2] if row and row[2] and 0 < row[2] <= stat.st_size else 0
+    sessions, _, _ = parse_jsonl_file(str(path), start_offset=offset, max_bytes=INGEST_HEALTH_BYTES)
+    # Harness rows do not count: `/exit` and its echoes are written after the last
+    # Stop hook, and would read as hours of lag wherever no scheduled ingest runs.
+    waiting = [(m['uuid'], m['timestamp']) for s in sessions.values() for m in s['messages']
+               if not (m['role'] == 'user' and m['kind'] == 'text' and is_harness_row(m['content']))]
+    oldest = None
+    for i in range(0, len(waiting), 500):
+        chunk = waiting[i:i + 500]
+        stored = {r[0] for r in con.execute(
+            f"SELECT uuid FROM messages WHERE uuid IN ({','.join('?' * len(chunk))})",
+            [u for u, _ in chunk])}
+        for u, ts in chunk:
+            stamp = None if u in stored else _ts_epoch(ts)
+            if stamp is not None and (oldest is None or stamp < oldest):
+                oldest = stamp
+    return None if oldest is None else max(0.0, now - oldest)
+
+
+def ingest_health(db_path, source_dirs: list = None, now: float = None) -> dict:
+    """Is conversation_history.db keeping up with the transcripts? Read-only;
+    the one measure doctor.py and session_digest.py share (SIMP-D2-147 — on
+    2026-10-05 the ingest skipped the launch directory for 13 hours while hook
+    and scheduled task ran, found 0 files and exited 0).
+
+    Per source directory the newest INGEST_HEALTH_FILES transcripts are held
+    against ingest_state. A file recorded at its current size and mtime is
+    ingested. For any other, the records past its stored byte offset go through
+    the ingester's own parser and the oldest message the DB does not hold dates
+    the lag — so records the ingester never stores (the attachments Claude Code
+    appends after the Stop hook ran) and harness rows (`/exit` echoes) are not
+    lag, and neither is a session that resumed seconds ago after days idle.
+
+    Returns {'db': bool, 'ingested': bool, 'dirs': [Path], 'unresolved': bool,
+             'stale': [{'dir': Path, 'file': str, 'behind_seconds': float}]}
+    with 'stale' holding the directories more than INGEST_STALE_SECONDS behind,
+    worst first, and 'ingested' saying whether the DB has ever recorded a file.
+    `source_dirs=None` uses the configured discovery, and only then is
+    'unresolved' (brain_dir_unresolved) measured. A missing DB reports
+    'db': False and no staleness — doctor's history check owns that state.
+    Raises sqlite3.Error on an unreadable DB; callers decide how loud that is.
+    """
+    db_path = Path(db_path)
+    now = time.time() if now is None else now
+    report = {'db': db_path.exists(), 'ingested': False, 'dirs': [], 'unresolved': False, 'stale': []}
+    if source_dirs is None:
+        report['unresolved'] = brain_dir_unresolved()
+        source_dirs = _default_source_dirs()
+    report['dirs'] = [Path(d) for d in source_dirs if Path(d).is_dir()]
+    if not report['db']:
+        return report
+    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        report['ingested'] = con.execute("SELECT EXISTS(SELECT 1 FROM ingest_state)").fetchone()[0] == 1
+        for d in report['dirs']:
+            try:
+                files = sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+            except OSError:
+                continue
+            worst = None
+            for f in files[:INGEST_HEALTH_FILES]:
+                try:
+                    behind = _file_lag(con, f, now)
+                except OSError:
+                    continue
+                if behind is not None and (worst is None or behind > worst[1]):
+                    worst = (f.name, behind)
+            if worst and worst[1] > INGEST_STALE_SECONDS:
+                report['stale'].append({'dir': d, 'file': worst[0], 'behind_seconds': worst[1]})
+    finally:
+        con.close()
+    report['stale'].sort(key=lambda s: s['behind_seconds'], reverse=True)
+    return report
+
+
+def format_lag(seconds: float) -> str:
+    """'40 min' / '13 h' / '3 d' — one unit, rounded down, for the doctor and digest lines."""
+    minutes = int(seconds // 60)
+    if minutes < 120:
+        return f"{minutes} min"
+    return f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} d"
 
 
 def run_ingestion(force: bool = False, dry_run: bool = False,
