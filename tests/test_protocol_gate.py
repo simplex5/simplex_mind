@@ -384,3 +384,97 @@ def test_pasted_or_harness_prompts_do_not_fire(gate_env):
 def test_narrative_time_phrases_do_not_fire(gate_env):
     _, out = gate_env.run("pref8", prompt="the building will be more complicated in the future, remember that the map is big")
     assert out is None
+
+
+# --- notification and harness turns are not the user's (SIMP-D2-148) ---
+
+NOTIFICATION = ("<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n"
+                "This is an automated background-task event, NOT a message from the user.\n\n"
+                "<task-notification>\n<task-id>a82dec37367246707</task-id>\n"
+                "<summary>Agent \"Verify wave 2\" finished</summary>\n</task-notification>\n</system-reminder>")
+USAGE_RESET = ("Your claude.ai usage limit has reset. Continue the task you were working on when the "
+               "limit was reached; do not repeat work that is already complete.")
+
+
+def _invocations(gate_env):
+    con = sqlite3.connect(gate_env.tmp / "hooks.db")
+    rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='protocol_gate' "
+                       "AND check_name='invocation' ORDER BY id").fetchall()
+    con.close()
+    return rows
+
+
+@pytest.mark.parametrize("prompt, reason", [(NOTIFICATION, "task-notification"),
+                                            (USAGE_RESET, "harness-prompt")])
+def test_demand_due_on_a_non_user_turn_waits_for_the_next_real_prompt(gate_env, prompt, reason):
+    from memory import hook_state
+    protocol_gate.DISTILLER_STATE.write_text(json.dumps({"pending": [{"id": "a"}]}), encoding="utf-8")
+    rc, out = gate_env.run("nt1", prompt=prompt)
+    assert rc == 0 and out is None                                # no demand on the notice
+    assert hook_state.get_state("protocol_gate", "nt1") is None   # nothing counted, nothing consumed
+    assert _invocations(gate_env) == [("skipped", reason)]
+    rc, out = gate_env.run("nt1", prompt=NEUTRAL)
+    assert "PENDING MEMORY CANDIDATES: 1" in _ctx(out)            # not lost: fires on the real prompt
+    rc, out = gate_env.run("nt1", prompt=NEUTRAL)
+    assert out is None                                            # and still only once per session
+
+
+def test_notification_turns_do_not_advance_the_prompt_counter(gate_env):
+    from memory import hook_state
+    gate_env.run("nt2", prompt=NEUTRAL)
+    for _ in range(5):
+        gate_env.run("nt2", prompt=NOTIFICATION)
+    gate_env.run("nt2", prompt=USAGE_RESET)
+    assert hook_state.get_state("protocol_gate", "nt2")["prompts"] == 1
+
+
+def test_preference_follow_up_is_not_spent_on_a_notification_turn(gate_env):
+    gate_env.run("nt3", prompt="i'd prefer shorter answers")
+    rc, out = gate_env.run("nt3", prompt=NOTIFICATION)
+    assert out is None
+    rc, out = gate_env.run("nt3", prompt=NEUTRAL)
+    assert "was not recorded" in _ctx(out)
+
+
+def test_cadence_grace_counts_real_prompts_only(gate_env):
+    _resolve_five(gate_env)
+    gate_env.run("nt4")
+    for _ in range(3):
+        gate_env.run("nt4", prompt=NOTIFICATION)
+    assert _followups(gate_env) == []          # three notices are not two ignored prompts
+    gate_env.run("nt4", prompt=NEUTRAL)
+    gate_env.run("nt4", prompt=NEUTRAL)
+    assert [r[0] for r in _followups(gate_env)] == ["ignored"]
+
+
+# --- auto-memory folder follows Claude Code's naming rule (SIMP-D2-148) ---
+
+def test_substitution_check_finds_the_auto_memory_folder_for_a_path_with_a_space(gate_env, monkeypatch):
+    """The old rule replaced only : \\ / _ . — a launch path holding any other
+    character (a space, a dash-less symbol) pointed at a folder that is not there."""
+    import _common
+    home = gate_env.tmp / "home"
+    repo = gate_env.tmp / "my brain (v2)"
+    repo.mkdir()
+    automem = home / ".claude" / "projects" / _common.claude_project_folder(repo) / "memory"
+    automem.mkdir(parents=True)
+    (automem / "MEMORY.md").write_text("- a project fact filed in the wrong system\n", encoding="utf-8")
+    monkeypatch.setattr(protocol_gate, "_REPO_ROOT", repo)
+    monkeypatch.setattr(protocol_gate.Path, "home", staticmethod(lambda: home))
+    con = sqlite3.connect(gate_env.mem_db)
+    con.execute("INSERT INTO memory_entries (created_at, tags) VALUES (datetime('now', '-3 hours'), NULL)")
+    con.commit()
+    con.close()
+    rc, out = gate_env.run("sub1", prompt=NEUTRAL)
+    assert "[protocol-gate: substitution]" in out["systemMessage"]
+    assert "MEMORY ROUTING" in _ctx(out)
+
+
+def test_substitution_check_is_quiet_when_the_folder_name_is_unknowable(gate_env, monkeypatch):
+    monkeypatch.setattr(protocol_gate, "claude_project_folder", lambda p: None)   # path past 200 chars
+    con = sqlite3.connect(gate_env.mem_db)
+    con.execute("INSERT INTO memory_entries (created_at, tags) VALUES (datetime('now', '-3 hours'), NULL)")
+    con.commit()
+    con.close()
+    rc, out = gate_env.run("sub2", prompt=NEUTRAL)
+    assert rc == 0 and out is None

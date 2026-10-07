@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the branch-publication rule: only
          did not fire at push time, the exact SIMP-D2-017 failure mode.
          Instructions carry routing; hooks carry enforcement.
 
-Fires on Bash/PowerShell tool calls (settings.json matcher). When a segment of
+Fires on Bash/PowerShell/Monitor tool calls (settings.json matcher). When a segment of
 the command is a `git push` whose effective directory is inside the simplex_mind
 repo, the decision matrix in plans/2026-08-04_push-guard-hook.md applies.
 
@@ -59,7 +59,9 @@ except ImportError:
     from _common import REPO_ROOT as _REPO_ROOT
     from memory import hook_state
 
-GATED_TOOLS = {"Bash", "PowerShell"}
+# Every tool that carries a shell `command`; the settings.json matcher must name each.
+# Monitor (SIMP-D2-148) runs one too and was outside both.
+GATED_TOOLS = {"Bash", "PowerShell", "Monitor"}
 ALLOWED_BRANCHES = {"master", "develop"}
 DEVELOP_ONLY_DIRS = ("testing",)  # must never reach master (SIMP-D2-080); merge-master strips them
 PROTECTED_DELETE = {"master", "develop", "main"}
@@ -267,7 +269,7 @@ def _master_carries_develop_only(git_dir):
     for d in DEVELOP_ONLY_DIRS:
         try:
             out = subprocess.run(["git", "-C", str(git_dir), "ls-tree", "-d", "master", d],
-                                 capture_output=True, text=True, timeout=5)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         except Exception:
             return None
         if out.returncode != 0:
@@ -281,7 +283,7 @@ def _current_branch(git_dir):
     """`git branch --show-current` in the target dir; None on any failure."""
     try:
         out = subprocess.run(["git", "-C", str(git_dir), "branch", "--show-current"],
-                             capture_output=True, text=True, timeout=5)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         branch = out.stdout.strip()
         return branch if out.returncode == 0 and branch else None
     except Exception:

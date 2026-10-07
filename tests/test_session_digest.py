@@ -25,7 +25,13 @@ def isolated_digest(fake_repo, monkeypatch):
                         lambda **kw: {"success": True, "entries": []})
     monkeypatch.setattr(session_digest, "SWEEP_STATE", root / "database" / "memory" / "memory_sweep_state.json")
     monkeypatch.setattr(session_digest, "DISTILLER_STATE", root / "database" / "memory" / "distiller_state.json")
+    # ingest staleness reads the machine's real ~/.claude/projects unless stubbed (SIMP-D2-147)
+    from conversation import conversation_ingest
+    monkeypatch.setattr(conversation_ingest, "ingest_health", lambda db, **kw: dict(FRESH_INGEST))
     return root
+
+
+FRESH_INGEST = {"db": True, "ingested": True, "dirs": [], "unresolved": False, "stale": []}
 
 
 def test_broken_ticket_list_renders_unavailable(monkeypatch):
@@ -345,6 +351,51 @@ def test_review_due_in_future_stays_quiet(isolated_digest):
     assert not any("REVIEW DUE" in line for line in session_digest._get_subconscious_status())
 
 
+# ── SIMP-D2-147: ingest staleness line ───────────────────────────────────────
+
+def _ingest_reports(monkeypatch, **report):
+    from conversation import conversation_ingest
+    seen = []
+    monkeypatch.setattr(conversation_ingest, "ingest_health",
+                        lambda db, **kw: seen.append(db) or {**FRESH_INGEST, **report})
+    return seen
+
+
+def test_fresh_ingest_prints_nothing(isolated_digest, monkeypatch):
+    seen = _ingest_reports(monkeypatch)
+    out = session_digest.generate_digest()
+    assert "INGEST" not in out and "## Environment" not in out
+    assert seen == [isolated_digest / "database" / "conversation_history.db"]   # this checkout's DB
+
+
+def test_stale_ingest_prints_one_line_naming_the_directory(monkeypatch):
+    from pathlib import Path
+    worst = Path("/home/sam/.claude/projects/-home-sam-brain")
+    _ingest_reports(monkeypatch, stale=[
+        {"dir": worst, "file": "s1.jsonl", "behind_seconds": 13 * 3600},
+        {"dir": Path("/home/sam/.claude/projects/-home-sam-game"), "file": "s2.jsonl", "behind_seconds": 1200}])
+    out = session_digest.generate_digest()
+    lines = [ln for ln in out.splitlines() if ln.startswith("INGEST")]
+    assert lines == [f"INGEST STALE: conversation history is 13 h behind the transcripts in {worst.as_posix()} "
+                     f"(+1 more) — recent sessions are missing from history search; run doctor.py"]
+    assert "## Environment" in out
+
+
+def test_unresolved_brain_directory_prints_only_on_a_machine_that_has_ingested(monkeypatch):
+    _ingest_reports(monkeypatch, unresolved=True)
+    out = session_digest.generate_digest()
+    assert "INGEST NOT FINDING THIS REPO" in out and "folder discovery" in out
+    _ingest_reports(monkeypatch, unresolved=True, ingested=False, db=False)   # first-ever session: nothing to lose yet
+    assert "INGEST" not in session_digest.generate_digest()
+
+
+def test_ingest_check_failure_never_breaks_the_digest(monkeypatch):
+    from conversation import conversation_ingest
+    monkeypatch.setattr(conversation_ingest, "ingest_health", _raise)
+    out = session_digest.generate_digest()
+    assert out.startswith("# Session Digest") and "INGEST" not in out
+
+
 # ── SIMP-D2-135: the awaiting list must say when it is cut ──────────────────
 
 def _pending(n_rows, total):
@@ -366,3 +417,70 @@ def test_awaiting_list_that_fits_gets_no_more_line(monkeypatch):
     monkeypatch.setattr(session_digest, "_ticket_list", _pending(7, 7))
     out = session_digest.generate_digest()
     assert "AWAITING YOUR CONFIRMATION" in out and "more — run" not in out
+
+
+# ── SIMP-D2-155: open bugs by subject, open findings ────────────────────────
+
+def _bugs(subjects, findings_summary=None):
+    rows = [{"id": f"X-{i}", "title": f"t{i}", "priority": "low", "subject": s}
+            for i, s in enumerate(subjects)]
+
+    def fake(**kw):
+        if kw.get("status") != "open":
+            return {"success": True, "tickets": [], "total": 0}
+        return {"success": True, "tickets": rows, "total": len(rows),
+                "findings_summary": findings_summary or {}}
+    return fake
+
+
+def test_open_bugs_by_subject_line_names_top_groups_and_the_ungrouped(monkeypatch):
+    subjects = (["mob-combat"] * 4 + ["ui"] * 3 + ["build"] * 3 + ["audio"] * 2 + ["save"] * 2
+                + ["nav"] + ["zoning"] + [None] * 6)
+    monkeypatch.setattr(session_digest, "_ticket_list", _bugs(subjects))
+    out = session_digest.generate_digest()
+    # most bugs first, slug breaks ties, groups past the fifth are summed, ungrouped last
+    assert ("Open bugs by subject: mob-combat 4 · build 3 · ui 3 · audio 2 · save 2 · "
+            "+2 more groups (2) · ungrouped 6") in out.splitlines()
+
+
+def test_bug_subject_query_is_uncapped_open_bugs(monkeypatch):
+    seen = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    out = session_digest.generate_digest()
+    assert {"status": "open", "ticket_type": "bug", "limit": 0, "target": None} in seen
+    assert "Open bugs by subject" not in out and "Open findings" not in out  # nothing to say
+
+
+def test_open_findings_line_and_the_closed_looking_callout(monkeypatch):
+    summary = {"open": 6, "tickets": 3,
+               "top": [{"id": "X-9", "status": "in_progress", "open": 3},
+                       {"id": "X-4", "status": "pending_user_verification", "open": 2},
+                       {"id": "X-7", "status": "open", "open": 1}],
+               "closed_looking": [{"id": "X-4", "status": "pending_user_verification", "open": 2}]}
+    monkeypatch.setattr(session_digest, "_ticket_list", _bugs([], summary))
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open findings: 6 on 3 ticket(s) — X-9 (3), X-4 (2), X-7 (1)" in lines
+    assert "  !! behind a closed-looking status: X-4 (pending_user_verification)" in lines
+
+
+def test_digest_block_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """End to end against list_tickets itself, not a stub of its result."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    a = ticket_db.create_ticket("bug", "Chase stalls", target="alpha", origin="agent_found",
+                                subject="mob-combat")["id"]
+    ticket_db.create_ticket("bug", "No group", target="alpha", origin="agent_found")
+    ticket_db.create_ticket("feature", "Not a bug", target="alpha", subject="mob-combat")
+    folded = ticket_db.create_ticket("bug", "Folded", target="alpha", origin="agent_found",
+                                     subject="mob-combat")["id"]
+    ticket_db.add_finding(a, "also on slopes")
+    ticket_db.merge_ticket(folded, a)
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 3" in lines                                   # the merged ticket is not open
+    assert "Open bugs by subject: mob-combat 1 · ungrouped 1" in lines
+    assert f"Open findings: 2 on 1 ticket(s) — {a} (2)" in lines

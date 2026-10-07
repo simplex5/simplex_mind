@@ -428,7 +428,7 @@ fi
 
 if [[ "$TICKET_NEEDS_REFRESH" == "true" ]]; then
     if [[ -f "$TICKET_DB" ]]; then
-        QUERY="SELECT 'active', priority, COUNT(*) FROM tickets WHERE status NOT IN ('done','wont_fix') GROUP BY priority UNION ALL SELECT 'done', ticket_type, COUNT(*) FROM tickets WHERE status='done' GROUP BY ticket_type UNION ALL SELECT 'awaiting', ticket_type, COUNT(*) FROM tickets WHERE status='pending_user_verification' GROUP BY ticket_type;"
+        QUERY="SELECT 'active', priority, COUNT(*) FROM tickets WHERE status NOT IN ('done','wont_fix','merged') GROUP BY priority UNION ALL SELECT 'done', ticket_type, COUNT(*) FROM tickets WHERE status='done' GROUP BY ticket_type UNION ALL SELECT 'awaiting', ticket_type, COUNT(*) FROM tickets WHERE status='pending_user_verification' GROUP BY ticket_type;"
         if command -v sqlite3 &>/dev/null; then
             TICKET_DATA=$(sqlite3 "$TICKET_DB" "$QUERY" 2>/dev/null || true)
         else

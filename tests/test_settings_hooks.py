@@ -31,6 +31,29 @@ def test_every_unix_hook_prefers_venv():
         assert _unix_arm(cmd).startswith(VENV_PREFIX), cmd
 
 
+def _hooks_running(script):
+    """[(matcher, hook)] for every registration of a script."""
+    data = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    return [(g.get("matcher", ""), h) for groups in data["hooks"].values()
+            for g in groups for h in g["hooks"] if script in h["command"]]
+
+
+def test_push_guard_matcher_names_every_gated_tool():
+    """SIMP-D2-148: a tool in push_guard.GATED_TOOLS the matcher does not name never
+    reaches the guard (Monitor carried a shell command past both)."""
+    import push_guard
+    (matcher, _), = _hooks_running("push_guard.py")
+    assert set(matcher.split("|")) == push_guard.GATED_TOOLS
+
+
+@pytest.mark.parametrize("script", ["push_guard.py", "pretooluse_gate.py", "protocol_gate.py"])
+def test_gate_hooks_get_thirty_seconds(script):
+    """Measured cancellations at the old limits: push_guard at 10 s (4x on 2026-09-27 — a
+    timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s."""
+    (_, hook), = _hooks_running(script)
+    assert hook["timeout"] >= 30
+
+
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="POSIX shell arm")
 @pytest.mark.parametrize("with_venv", [True, False])
 def test_interpreter_selection(tmp_path, with_venv):

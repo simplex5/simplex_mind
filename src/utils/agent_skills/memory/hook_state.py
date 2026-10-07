@@ -27,16 +27,17 @@ never blocking). doctor.py reads this DB for health reporting.
 """
 
 import json
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT
+    from .._common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES
 
 DB_PATH = _REPO_ROOT / "database" / "hooks.db"
 RETENTION_DAYS = 90
@@ -75,6 +76,13 @@ CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id, created_
 
 
 TASK_NOTIFICATION_TAG = "<task-notification>"
+# How far into a prompt the envelope may start (SIMP-D2-148). The 2.1.291
+# preamble puts <task-notification> at character 512 and <task-id> at 532; the
+# old 600-character window held that with ~70 characters to spare.
+TASK_NOTIFICATION_HEAD_CHARS = 4000
+# The envelope itself: the tag directly followed by its first child. <summary>
+# is the id-less shape (background security review, measured 2026-10-06).
+_TASK_ENVELOPE_RE = re.compile(r"<task-notification>\s*<(?:task-id|summary)>")
 
 
 def is_task_notification(prompt: str) -> bool:
@@ -89,24 +97,25 @@ def is_task_notification(prompt: str) -> bool:
     them hours after the last real prompt, each spending the once-per-session
     injection budget on an agent's vocabulary. Recall hooks skip these; the
     outcome is logged as ``task-notification`` so hooks.db shows the skip.
+
+    A preamble of any length inside TASK_NOTIFICATION_HEAD_CHARS is accepted,
+    but only a harness one: it opens with ``<`` (``<system-reminder>``) or
+    ``[``. A prompt that opens with the user's own words and quotes the tags
+    further down is theirs.
     """
     if not prompt:
         return False
-    head = prompt.lstrip()[:600]
-    return head.startswith(TASK_NOTIFICATION_TAG) or (
-        TASK_NOTIFICATION_TAG in head and "<task-id>" in head)
-
-
-# Fixed texts the harness submits as a prompt on its own (SIMP-D2-133).
-HARNESS_PROMPT_PREFIXES = (
-    "Your claude.ai usage limit has reset.",
-)
+    head = prompt.lstrip()[:TASK_NOTIFICATION_HEAD_CHARS]
+    if head.startswith(TASK_NOTIFICATION_TAG):
+        return True
+    return head.startswith(("<", "[")) and bool(_TASK_ENVELOPE_RE.search(head))
 
 
 def is_harness_prompt(prompt: str) -> bool:
     """True when a UserPromptSubmit payload is a fixed text the harness sent
     itself, e.g. the resume notice after a usage-limit reset (2026-09-23 it made
-    memory_recall inject an unrelated memory). Logged as ``harness-prompt``."""
+    memory_recall inject an unrelated memory). The wordings live in
+    _common.HARNESS_PROMPT_PREFIXES. Logged as ``harness-prompt``."""
     return bool(prompt) and prompt.lstrip().startswith(HARNESS_PROMPT_PREFIXES)
 
 

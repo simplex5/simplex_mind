@@ -339,6 +339,35 @@ it lost-config — SIMP-D2-113). Every test git runs with `core.fsmonitor=false`
 orphaned fsmonitor daemons (~5.3 GB) piled up on D2 (SIMP-D2-129). Deferred: full bootstrap state machine (SIMP-D2-028, do not start
 without user) — the L3 `scripts/bootstrap.sh` is a plain idempotent script, not that state machine.
 
+**Claude Code compatibility stamp + ingest staleness alarm** (SIMP-D2-148/147, 2026-10-06 — born from
+conversation ingest silently skipping the launch directory for 13 hours on 2026-10-05): the Claude Code
+facts the brain leans on live in `_common.py` — `CLAUDE_CODE_VERIFIED_VERSION` (2.1.291; bump only after
+re-running the audit), `HARNESS_PROMPT_PREFIXES` (the usage-limit auto-continuation wordings, one list for
+the hooks and the stored-row views) and `claude_project_folder` (every non-alphanumeric character of the
+launch path becomes `-`; None past 200 characters). `simplex doctor` (19 checks) warns when the installed
+CLI is newer than the verified one, when the brain's own transcript folder resolves to nothing, and when
+`conversation_history.db` is more than 15 minutes behind the transcripts (`conversation_ingest.ingest_health`,
+shared with the session digest's `INGEST STALE` / `INGEST NOT FINDING THIS REPO` lines). The recall hooks and
+the protocol gate skip task notifications and harness prompts; `push_guard` also gates the `Monitor` tool;
+prompts typed mid-turn (`queued_command` attachments) are stored as user rows. Known gaps, ticketed: token
+usage stored once per content block (SIMP-D2-149), subagent transcripts not ingested (SIMP-D2-150).
+
+**Ticket findings, merge, subject groups and epics** (SIMP-D2-155, 2026-10-07 — user decision after agents
+created 56 bug tickets against 37 handled in three days, 35 of them split off a ticket being fixed): a
+finding made while resolving a ticket is recorded ON that ticket (`ticket_update --finding`, shown as
+F1, F2 …; states open / fixed / accepted_limit / wont_fix / moved) instead of minted as a new ticket.
+Closure guard rule 3 denies `pending_user_verification` / `done` / `wont_fix` while a finding is open;
+the exits are `--resolve-finding N --as …` (a note is required for a limit or a decline) and
+`--promote-finding N` (an entirely new bug: its own ticket, recorded and not worked right away).
+`ticket_merge.py CHILD --into PARENT` folds an existing ticket into another as one finding, leaves the
+child at status `merged` with a pointer, carries a user-reported child's confirmation requirement to the
+parent, and reverses with `--undo`. Tickets carry `subject` (kebab-case group) and `epic` (another
+ticket's id); `ticket_list` gains `--subject`, `--epic`, `--group-by subject|epic`, `--epics` and
+`--next N` (open bugs critical → low, oldest first — the order bug work is taken in). The session digest
+prints open bugs by subject and open findings. tickets.db migration 4; level-3 code keeps working on a
+migrated file but does not see findings or apply rule 3, so findings and merges are recorded in a
+project's DB only once that project's branch carries this code.
+
 ---
 
 ## Retired Systems

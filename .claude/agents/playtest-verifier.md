@@ -65,4 +65,6 @@ through `execute_code` or the shell; that defeats the point of the grant and hid
 - **Verdict:** PASS / FAIL / BLOCKED — per acceptance criterion, not one blanket verdict
 - **Evidence:** the actual test output, console lines, or inspected values that support each verdict — never assert "works" without pasted evidence
 - **Pre-existing issues:** console errors or broken state that predate the change
+- **Findings for the ticket being worked:** what your checks turned up that is part of THIS ticket's work — a failed or partial criterion, a neighbouring case of the same problem, a measured limit of the fix. One line each with the evidence. A finding made while resolving a ticket is recorded ON that ticket, not minted as a new one (SIMP-D2-155) — so the orchestrator needs the two kinds apart.
+- **Entirely new bugs:** different problems you observed (with the evidence that each is real) that only surfaced while verifying here. They become their own tickets and are not worked now. Unsure which list: put it under Findings and say why. You never mint tickets yourself.
 - **Blockers:** anything that prevented a criterion from being checked

@@ -379,3 +379,16 @@ def test_usage_limit_resume_notice_is_skipped_and_logged(recall_env):
               "the limit was reached; do not repeat work that is already complete. unity navmesh agent snap validate")
     assert recall_env.run(notice)[1] is None
     assert ("skipped", "harness-prompt") in recall_env.events()
+
+
+@pytest.mark.parametrize("opening", [
+    "Your claude.ai usage is available again before the usage-limit reset.",
+    "You can continue now.",
+])
+def test_the_other_auto_continuation_wordings_are_skipped_too(recall_env, opening):
+    """SIMP-D2-148: Claude Code 2.1.291 has three resume wordings, not one."""
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    notice = (opening + " Continue the task you were working on when the usage limit was reached; "
+              "do not repeat work that is already complete. unity navmesh agent snap validate")
+    assert recall_env.run(notice)[1] is None
+    assert ("skipped", "harness-prompt") in recall_env.events()

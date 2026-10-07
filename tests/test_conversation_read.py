@@ -160,3 +160,31 @@ def test_harness_rows_excluded_from_outline_header_and_keywords(conv, capsys):
     assert "<command-name>" not in out and "<bash-input>" not in out
     assert conversation_db.is_harness_row("  <task-notification>x") is True
     assert conversation_db.is_harness_row("tell me about <task-notification> handling") is False
+
+
+@pytest.mark.parametrize("row", [
+    # row-level: stored user-text rows the list missed (SIMP-D2-148; shapes from real transcripts)
+    "Review this change for security vulnerabilities.\n\nChanged files (you may Read these and any other file in the repo):",
+    "Base directory for this skill: C:\\Users\\x\\.claude\\plugins\\cache\\superpowers\\skills\\brainstorming\n\n# Brainstorming",
+    "[Image: original 3438x1432, displayed at 2000x833. Multiply coordinates by 1.72 to map to original image.]",
+    "Stop hook feedback:\n[unity-compile] The Unity editor's real compiler rejected the current .cs set (3 errors)",
+    "[Usage limit reached; a short grace allowance remains, then this turn is cut off without warning.",
+    "[Earlier usage-limit notes no longer apply. Continue working normally. Don't mention this to the user.]",
+    "Background agent \"Play-verify 806 follow-ups + 807 checklist dry-run\" was stopped by the user.",
+    # hook-level: the three auto-continuation wordings, shared with hook_state
+    "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached;",
+    "Your claude.ai usage is available again before the usage-limit reset. Continue the task you were working on",
+    "You can continue now. Continue the task you were working on when the usage limit was reached;",
+])
+def test_harness_rows_the_list_used_to_miss(row):
+    assert conversation_db.is_harness_row(row) is True
+
+
+def test_user_rows_that_resemble_harness_rows_stay_prompts():
+    assert conversation_db.is_harness_row("please review this change for security before i merge") is False
+    assert conversation_db.is_harness_row("the background agent stopped, what happened?") is False
+    assert conversation_db.is_harness_row("my claude.ai usage limit has reset, carry on") is False
+
+
+def test_every_harness_prefix_fits_the_window_is_harness_row_reads():
+    assert all(len(p) <= 40 for p in conversation_db.HARNESS_PREFIXES)

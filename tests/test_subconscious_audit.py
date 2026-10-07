@@ -217,3 +217,12 @@ def test_pending_for_a_retired_moment_goes_stale(env, capsys):
     st = env.state()
     assert [c["phrase"] for c in st["pending"]] == ["review"]
     assert not (env.tmp / "overlay.json").exists()
+
+
+def test_harness_auto_continuation_is_not_an_audit_prompt():
+    """eligible() mirrors the hook, which skips these since SIMP-D2-148."""
+    assert audit.eligible("please review the docs folder for stale sections")
+    assert not audit.eligible("Your claude.ai usage limit has reset. Continue the task you were working "
+                              "on when the limit was reached; do not repeat work that is already complete.")
+    assert not audit.eligible("You can continue now. Continue the task you were working on when the "
+                              "usage limit was reached; do not repeat work that is already complete.")

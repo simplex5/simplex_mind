@@ -41,6 +41,16 @@ def test_priority_map_and_sql_case_agree():
         assert f"WHEN '{name}' THEN {rank}" in PRIORITY_SQL_CASE
 
 
+def test_claude_project_folder_follows_the_binary_rule():
+    """SIMP-D2-148: cwd.replace(/[^a-zA-Z0-9]/g, "-") — every other character, not a short list."""
+    from _common import claude_project_folder
+    assert claude_project_folder("H:\\projects\\simplex_mind") == "H--projects-simplex-mind"
+    assert claude_project_folder("/home/sam/my.project v2") == "-home-sam-my-project-v2"
+    assert claude_project_folder("/srv/caf\u00e9/\U0001F600x") == "-srv-caf----x"   # astral char = 2 UTF-16 units
+    assert claude_project_folder("/" + "a" * 199) == "-" + "a" * 199                # 200 characters: still named
+    assert claude_project_folder("/" + "a" * 249) is None                           # 250: hashed, unknown
+
+
 def test_timestamp_formats():
     db_ts = utc_now_db()
     iso_ts = utc_now_iso_z()

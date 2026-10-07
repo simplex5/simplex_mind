@@ -133,3 +133,19 @@ def test_task_notification_is_skipped_and_does_not_consume_cooldown(recall_env):
     con.close()
     assert ("skipped", "task-notification") in rows
     assert recall_env.run("please rebase this onto the git history cleanly now") is not None
+
+
+@pytest.mark.parametrize("opening", [
+    "Your claude.ai usage limit has reset.",
+    "Your claude.ai usage is available again before the usage-limit reset.",
+    "You can continue now.",
+])
+def test_harness_auto_continuation_is_skipped_like_memory_recall_skips_it(recall_env, opening):
+    """SIMP-D2-148: the harness's own resume text must not fire a piece nor count
+    as an eligible prompt, whatever task vocabulary it drags along."""
+    notice = (opening + " Continue the task you were working on when the usage limit was reached; "
+              "do not repeat work that is already complete. rebase git history")
+    assert recall_env.run(notice) is None
+    assert recall_env.state() is None
+    assert recall_env.reasons() == ["harness-prompt"]
+    assert recall_env.run("please rebase this onto the git history cleanly now") is not None

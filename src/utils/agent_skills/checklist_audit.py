@@ -131,7 +131,7 @@ def commits_since(repo: Path, sha: str, covers: list):
     if covers:
         cmd += ['--'] + covers
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
     except Exception as e:
         return [], unscoped, f"{type(e).__name__}: {e}"
     if res.returncode != 0:

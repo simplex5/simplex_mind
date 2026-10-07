@@ -27,11 +27,11 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 try:
-    from .._common import DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations
+    from .._common import DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations, HARNESS_PROMPT_PREFIXES
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations
+    from _common import DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations, HARNESS_PROMPT_PREFIXES
 
 # Database path
 DB_PATH = DATABASE_DIR / "conversation_history.db"
@@ -244,13 +244,19 @@ MIGRATIONS = [
 TICKET_RE = re.compile(r'\b[A-Z]{2,}-[A-Z0-9]+-[0-9]+\b')
 # User-role rows the harness writes into the transcript that are not the
 # user's own words (SIMP-D2-084). They stay stored; the views skip them.
+# Every prefix must fit the 40 characters is_harness_row looks at.
 HARNESS_PREFIXES = (
     '<local-command-caveat>', '<local-command-stdout>', '<local-command-stderr>',
     '<command-name>', '<command-message>', '<command-args>',
     '<bash-input>', '<bash-stdout>', '<bash-stderr>',
     '<task-notification>', '<system-reminder>', '[Request interrupted',
-    'You can continue now.',
-)
+    # Stored rows the list missed, counted 2026-10-06 (SIMP-D2-148): security-review
+    # template 49, skill body 32, image-size note 20, Stop-hook feedback 8,
+    # usage-limit grace/clear notes 2 + 2, stopped-background-agent notice 2.
+    'Review this change for security', 'Base directory for this skill',
+    '[Image: original ', 'Stop hook feedback:',
+    '[Usage limit reached;', '[Earlier usage-limit notes ', 'Background agent "',
+) + HARNESS_PROMPT_PREFIXES  # the auto-continuation prompts, shared with the hooks
 # Harness/tool vocabulary that dominates keyword lists without saying what
 # the session was about.
 KEYWORD_NOISE = frozenset((

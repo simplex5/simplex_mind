@@ -72,7 +72,7 @@ FRAMEWORK_FILES = [
 def _run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
     """Run a git command from the project root."""
     return subprocess.run(
-        cmd, cwd=_PROJECT_ROOT, capture_output=True, text=True, check=check
+        cmd, cwd=_PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=check
     )
 
 
@@ -268,7 +268,7 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
     if not args.skip_tests:
         py = _PROJECT_ROOT / "venv" / ("Scripts" if sys.platform.startswith("win") else "bin") / "python"
         exe = str(py) if py.exists() or py.with_suffix(".exe").exists() else sys.executable
-        res = subprocess.run([exe, "-m", "pytest", "-q"], cwd=_PROJECT_ROOT, capture_output=True, text=True)
+        res = subprocess.run([exe, "-m", "pytest", "-q"], cwd=_PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             print("[git_commit] pytest failed — not merging:\n" + (res.stdout[-1500:]), file=sys.stderr)
             sys.exit(1)

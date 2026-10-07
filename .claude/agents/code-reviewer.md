@@ -30,4 +30,9 @@ Your delegation prompt should state **what to review** (working tree diff, a com
 
 ## Report format
 
-Findings ranked most-severe first. Each: `file:line` — one-sentence defect — concrete failure scenario (inputs/state → wrong outcome). If nothing survives verification, say so plainly; do not pad with nitpicks. Style comments go in a separate short "Minor" list at the end, max 3.
+Two lists, each ranked most-severe first. A finding made while resolving a ticket is recorded ON that ticket, not minted as a new one (SIMP-D2-155) — so the orchestrator needs the two kinds apart.
+
+- **Findings for the ticket being worked:** defects in the change under review, or caused or exposed by it.
+- **Entirely new bugs:** defects you came across that are a different problem — already there before this change and not what the ticket set out to fix. They become their own tickets and are not worked now. Unsure which list: put it under Findings and say why.
+
+You never mint tickets; the orchestrator records both lists. Each entry: `file:line` — one-sentence defect — concrete failure scenario (inputs/state → wrong outcome). If nothing survives verification, say so plainly; do not pad with nitpicks. Style comments go in a separate short "Minor" list at the end, max 3.

@@ -64,6 +64,11 @@ Guarantees:
   event log, replacing the leaked temp-dir JSON files (SIMP-D2-038).
 - Throttled: the cadence nag repeats at most every CADENCE_NAG_EVERY prompts
   while the condition holds; the subconscious audit and substitution nag once per session.
+- Background-task notifications and harness-sent prompts are not the user's
+  turn (SIMP-D2-148): the gate returns before loading its state, so they count
+  toward no prompt window and consume no once-per-session demand — whatever
+  would have fired waits for the next real prompt. Logged `skipped` with the
+  reason (`task-notification` / `harness-prompt`), like the recall hooks.
 - Prints a visible `[protocol-gate: <check names>]` marker line (systemMessage)
   so the user can see in the terminal when enforcement fires (SIMP-D2-019).
 - A check that raises is reported once per session as a visible
@@ -81,10 +86,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT
+    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder
 
 try:
     from . import hook_state
@@ -255,9 +260,12 @@ def check_substitution(last_mem: str, state: dict) -> str:
     """Harness auto-memory written more recently than a stale memory.db -> routing demand."""
     if "substitution" in state["once"]:
         return ""
-    # The harness's auto-memory dir name is the launch dir with :\/_. munged to '-'
-    munged = re.sub(r"[:\\/_.]", "-", str(_REPO_ROOT))
-    automem = Path.home() / ".claude" / "projects" / munged / "memory"
+    # The harness's auto-memory dir sits in the launch dir's project folder
+    # (naming rule shared with the ingester — _common.claude_project_folder).
+    folder = claude_project_folder(_REPO_ROOT)
+    if folder is None:
+        return ""  # launch path past 200 chars: hashed folder name, not computable here
+    automem = Path.home() / ".claude" / "projects" / folder / "memory"
     newest = max((f.stat().st_mtime for f in automem.glob("*.md")), default=0.0)
     last_mem_ts = (
         datetime.strptime(last_mem, "%Y-%m-%d %H:%M:%S")
@@ -447,6 +455,18 @@ def main() -> int:
     prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
     if prompt.startswith("/"):
         prompt = ""  # slash commands are not the user's words
+
+    # Not the user's turn (SIMP-D2-148). Measured 2026-10-06: one session's
+    # state read prompts=30 for 2 human prompts, and 18 of 86 demands in 30 days
+    # landed on a notification turn. Returning before the state is loaded keeps
+    # every counter and once-guard untouched, so nothing is lost — the demand
+    # fires on the next real prompt.
+    not_user = ("task-notification" if hook_state.is_task_notification(prompt)
+                else "harness-prompt" if hook_state.is_harness_prompt(prompt) else "")
+    if not_user:
+        hook_state.log_event("protocol_gate", session_id, "invocation", "skipped",
+                             reason=not_user, duration_ms=int((time.time() - t0) * 1000))
+        return 0
 
     state = {"prompts": 0, "once": []}
     loaded = hook_state.get_state("protocol_gate", session_id)

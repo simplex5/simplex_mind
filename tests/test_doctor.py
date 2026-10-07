@@ -1,6 +1,20 @@
 """Doctor: onboarding classification (the config-untracking seam) and exit
 codes (SIMP-D2-021)."""
+import pytest
+
 import doctor
+
+_REAL_VERSION_PROBE = doctor._installed_claude_version
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_probes(monkeypatch):
+    """Whole-doctor runs must not shell out to the installed `claude` nor scan the
+    real ~/.claude/projects; the tests of those checks stub what they need."""
+    from conversation import conversation_ingest
+    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: None)
+    monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
+    monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
 
 
 def test_bare_root_is_fresh_clone(fake_repo):
@@ -171,3 +185,167 @@ def test_memory_sweep_check_states(fake_repo):
     assert doctor.check_memory_sweep(root)["level"] == doctor.FAIL
     state.write_text("{nope", encoding="utf-8")
     assert doctor.check_memory_sweep(root)["level"] == doctor.FAIL
+
+
+# ── SIMP-D2-148: Claude Code version stamp ───────────────────────────────────
+
+def test_versions_compare_as_numbers_not_strings():
+    assert doctor._version_tuple("2.1.291 (Claude Code)") == (2, 1, 291)
+    assert doctor._version_tuple("2.1.291") < doctor._version_tuple("2.1.1000")   # "2.1.291" > "2.1.1000" as text
+    assert doctor._version_tuple("2.1.291") < doctor._version_tuple("2.2")
+    assert doctor._version_tuple("2.1") < doctor._version_tuple("2.1.291")
+    assert doctor._version_tuple("no version here") is None and doctor._version_tuple("") is None
+
+
+def _claude_says(monkeypatch, text):
+    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: text)
+    return doctor.check_claude_code_version(None)
+
+
+def test_claude_version_older_or_equal_is_ok(monkeypatch):
+    monkeypatch.setattr(doctor, "CLAUDE_CODE_VERIFIED_VERSION", "2.1.291")
+    same = _claude_says(monkeypatch, "2.1.291 (Claude Code)")
+    assert same["level"] == doctor.OK and same["detail"] == "verified against 2.1.291, installed 2.1.291"
+    older = _claude_says(monkeypatch, "2.1.99 (Claude Code)")     # 99 < 291 only as a number
+    assert older["level"] == doctor.OK and "installed 2.1.99" in older["detail"]
+
+
+def test_claude_version_newer_warns_and_says_what_to_do(monkeypatch):
+    monkeypatch.setattr(doctor, "CLAUDE_CODE_VERIFIED_VERSION", "2.1.291")
+    newer = _claude_says(monkeypatch, "2.1.1000 (Claude Code)")
+    assert newer["level"] == doctor.WARN
+    assert "verified against 2.1.291" in newer["detail"] and "installed 2.1.1000" in newer["detail"]
+    assert "re-run the compatibility audit" in newer["remedy"] and "SIMP-D2-148" in newer["remedy"]
+    assert "CLAUDE_CODE_VERIFIED_VERSION" in newer["remedy"]
+
+
+def test_claude_cli_missing_is_information_not_a_failure(monkeypatch):
+    missing = _claude_says(monkeypatch, None)
+    assert missing["level"] == doctor.OK
+    assert "verified against" in missing["detail"] and "installed: claude CLI not on PATH" in missing["detail"]
+    silent = _claude_says(monkeypatch, "")       # on PATH, but timed out or printed nothing
+    assert silent["level"] == doctor.OK and "installed: unknown" in silent["detail"]
+
+
+def test_installed_version_probe_never_raises(monkeypatch):
+    monkeypatch.setattr(doctor, "_installed_claude_version", _REAL_VERSION_PROBE)   # the probe itself
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw.get("timeout")))
+        raise doctor.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
+    assert doctor._installed_claude_version() is None and calls == []      # absent: nothing is run
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/opt/bin/claude")
+    assert doctor._installed_claude_version() == ""
+    assert calls == [(["/opt/bin/claude", "--version"], 10)]
+    monkeypatch.setattr(doctor.subprocess, "run",
+                        lambda cmd, **kw: doctor.subprocess.CompletedProcess(cmd, 0, "2.1.291 (Claude Code)\n", ""))
+    assert doctor._installed_claude_version() == "2.1.291 (Claude Code)"
+
+
+def test_verified_version_is_stamped_in_common():
+    import _common
+    assert doctor._version_tuple(_common.CLAUDE_CODE_VERIFIED_VERSION) == (2, 1, 291)
+    assert doctor.check_claude_code_version in doctor.CHECKS
+
+
+def test_a_newer_claude_is_a_warning_and_never_changes_the_exit_code(fake_repo, monkeypatch, capsys):
+    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: "9.0.0 (Claude Code)")
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_claude_code_version])
+    rc = _run_main(monkeypatch, ["--root", str(fake_repo())])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "[WARN] claude code: verified against" in out and "RESULT: HEALTHY with 1 warning(s)" in out
+
+
+# ── SIMP-D2-147: ingest staleness and discovery ──────────────────────────────
+
+def _health(monkeypatch, **report):
+    from conversation import conversation_ingest
+    base = {"db": True, "ingested": True, "dirs": [], "unresolved": False, "stale": []}
+    monkeypatch.setattr(conversation_ingest, "ingest_health", lambda db, **kw: {**base, **report})
+    return conversation_ingest
+
+
+def test_ingest_freshness_warns_and_names_the_directory(fake_repo, monkeypatch):
+    from pathlib import Path
+    d = Path("/home/sam/.claude/projects/-home-sam-brain")
+    _health(monkeypatch, dirs=[d], stale=[{"dir": d, "file": "s1.jsonl", "behind_seconds": 13 * 3600}])
+    res = doctor.check_ingest_freshness(fake_repo())
+    assert res["level"] == doctor.WARN
+    assert "13 h behind" in res["detail"] and str(d) in res["detail"] and "s1.jsonl" in res["detail"]
+    assert "conversation_ingest.py" in res["remedy"]
+
+
+def test_ingest_freshness_ok_when_fresh_or_no_db(fake_repo, monkeypatch):
+    from pathlib import Path
+    _health(monkeypatch, dirs=[Path("a"), Path("b")])
+    fresh = doctor.check_ingest_freshness(fake_repo())
+    assert fresh["level"] == doctor.OK and "2 transcript dir(s) within 15 min" in fresh["detail"]
+    _health(monkeypatch, db=False)
+    assert doctor.check_ingest_freshness(fake_repo())["level"] == doctor.OK
+
+
+def test_ingest_freshness_reads_this_roots_db_and_survives_a_broken_one(fake_repo, monkeypatch):
+    import sqlite3
+    from conversation import conversation_ingest
+    root = fake_repo(dbs=["database/conversation_history.db"])
+    seen = []
+
+    def boom(db, **kw):
+        seen.append(db)
+        raise sqlite3.OperationalError("no such table: ingest_state")
+    monkeypatch.setattr(conversation_ingest, "ingest_health", boom)
+    res = doctor.check_ingest_freshness(root)
+    assert seen == [root / "database" / "conversation_history.db"]
+    assert res["level"] == doctor.WARN and "cannot measure" in res["detail"]
+
+
+def test_ingest_discovery_warns_when_the_brain_resolves_to_nothing(fake_repo, monkeypatch, tmp_path):
+    from conversation import conversation_ingest
+    monkeypatch.setattr(conversation_ingest, "_REPO_ROOT", tmp_path / "brain")
+    monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: True)
+    monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
+    res = doctor.check_ingest_discovery(fake_repo())
+    assert res["level"] == doctor.WARN
+    assert "folder discovery" in res["detail"] and str(tmp_path / "brain") in res["detail"]
+    monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
+    monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [tmp_path])
+    ok = doctor.check_ingest_discovery(fake_repo())
+    assert ok["level"] == doctor.OK and ok["detail"] == "1 transcript dir(s) resolved"
+
+
+def test_doctor_and_digest_share_one_staleness_measure(fake_repo, tmp_path, monkeypatch):
+    """A real stale transcript, a real temp DB: both surfaces report the same directory."""
+    import json
+    import time
+    import conversation_db as bare_db
+    from conversation import conversation_db, conversation_ingest
+    from memory import session_digest
+    root = fake_repo(config={"onboarding_complete": True})
+    db = root / "database" / "conversation_history.db"
+    monkeypatch.setattr(conversation_db, "DB_PATH", db)
+    monkeypatch.setattr(bare_db, "DB_PATH", db)
+    conversation_db.get_connection().close()                    # schema only: nothing ingested yet
+    src = tmp_path / "transcripts"
+    src.mkdir()
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 3600))
+    (src / "s1.jsonl").write_text(json.dumps({
+        "type": "user", "uuid": "u1", "sessionId": "S1", "timestamp": old,
+        "message": {"role": "user", "content": "a prompt the ingest never picked up"}}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [src])
+    monkeypatch.setattr(session_digest, "PROJECT_ROOT", root)
+
+    res = doctor.check_ingest_freshness(root)
+    assert res["level"] == doctor.WARN and str(src) in res["detail"] and "behind" in res["detail"]
+    (line,) = session_digest._get_ingest_status()
+    assert line.startswith("INGEST STALE: conversation history is ") and src.as_posix() in line
+
+    conn = conversation_db.get_connection()                     # the ingest catches up
+    conversation_ingest.ingest_file(conn, str(src / "s1.jsonl"))
+    conn.commit()
+    conn.close()
+    assert doctor.check_ingest_freshness(root)["level"] == doctor.OK
+    assert session_digest._get_ingest_status() == []

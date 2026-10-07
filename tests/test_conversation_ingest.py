@@ -220,6 +220,255 @@ def test_rebuild_headers_fills_missing_only(transcript, tmp_path, monkeypatch):
     assert conversation_ingest.rebuild_headers(only_missing=False) == 2
 
 
+# ── SIMP-D2-148: prompts typed mid-turn, wider tool rows, folder naming ──────
+
+def _queued(uuid, session, prompt, ts, parent, mode="prompt", origin=None):
+    """A queued_command attachment, field for field as Claude Code 2.1.263 wrote
+    the one human instance on disk (session 5bd1ca38…)."""
+    att = {"type": "queued_command", "prompt": prompt,
+           "source_uuid": "cb057225-9269-43d5-b2aa-a943bbf50387", "commandMode": mode}
+    if origin is not None:
+        att["origin"] = origin
+    att["timestamp"] = ts
+    return json.dumps({
+        "parentUuid": parent, "isSidechain": False, "attachment": att, "type": "attachment",
+        "uuid": uuid, "timestamp": ts,
+        "rendered": [{"content": "<system-reminder>\nThe user sent a new message while you were working:\n"
+                                 + prompt + "\n\nAddress the message above as you continue this turn.\n"
+                                            "</system-reminder>"}],
+        "session_id": "f0f1b754-16a2-4fbd-b23c-07243b540a3f", "userType": "external", "entrypoint": "cli",
+        "cwd": "H:\\projects\\simplex_mind", "sessionId": session, "version": "2.1.263",
+        "gitBranch": "develop"})
+
+
+NOTICE = "<task-notification>\n<task-id>bn00867uo</task-id>\n<status>completed</status>\n</task-notification>"
+
+
+@pytest.fixture
+def transcript_with_queued(transcript):
+    extra = [
+        _queued("q1", "S1", "no we're not merging to master", "2026-09-05T10:00:01.500Z", "a1",
+                origin={"kind": "human"}),
+        # absorbed task notifications: same attachment type, never a prompt
+        _queued("q2", "S1", NOTICE, "2026-09-05T10:00:01.600Z", "a1", mode="task-notification"),
+        _queued("q3", "S1", NOTICE, "2026-09-05T10:00:01.700Z", "a1", mode="task-notification",
+                origin={"kind": "task-notification", "producer": "session-task"}),
+        # prompt mode without a human origin is not the user's either
+        _queued("q4", "S1", "auto-continue", "2026-09-05T10:00:01.800Z", "a1"),
+        _queued("q5", "S1", "auto-continue", "2026-09-05T10:00:01.900Z", "a1", origin={"kind": "harness"}),
+        json.dumps({"type": "attachment", "uuid": "h1", "sessionId": "S1", "timestamp": "2026-09-05T10:00:02Z",
+                    "attachment": {"type": "hook_success", "content": "ok"}}),
+    ]
+    with open(transcript, "a", encoding="utf-8") as f:
+        f.write("\n".join(extra) + "\n")
+    return transcript
+
+
+def test_prompt_typed_mid_turn_is_parsed_as_a_user_text_row(transcript_with_queued):
+    sessions, _, _ = conversation_ingest.parse_jsonl_file(str(transcript_with_queued))
+    extra = [m for m in sessions["S1"]["messages"] if m["uuid"][0] in "qh"]
+    assert extra == [{"uuid": "q1", "parent_uuid": "a1", "role": "user", "kind": "text",
+                      "content": "no we're not merging to master",
+                      "timestamp": "2026-09-05T10:00:01.500Z", "git_branch": "develop"}]
+
+
+def test_queued_prompt_is_stored_once_and_reaches_the_outline(transcript_with_queued, tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    first = conversation_ingest.ingest_file(conn, str(transcript_with_queued))
+    again = conversation_ingest.ingest_file(conn, str(transcript_with_queued), force=True)
+    conn.commit()
+    assert first["messages_new"] == 7 and again["messages_new"] == 0     # the 6 rows of before + q1
+    row = conn.execute("SELECT role, kind, parent_uuid, timestamp FROM messages WHERE uuid = 'q1'").fetchone()
+    assert tuple(row) == ("user", "text", "a1", "2026-09-05T10:00:01.500Z")
+    hits = conversation_db.search_messages(conn, "merging to master", kind="text")
+    assert [h["uuid"] for h in hits] == ["q1"]
+    assert conn.execute("SELECT COUNT(*) FROM messages WHERE uuid IN ('q2','q3','q4','q5','h1')").fetchone()[0] == 0
+    conn.close()
+
+
+def _row(name, inp):
+    block = [{"type": "tool_use", "id": "toolu_x", "name": name, "input": inp}]
+    return conversation_ingest.extract_tool_rows(block, {})[0][2]
+
+
+def test_tool_rows_keep_message_path_and_plan():
+    # SendMessage as 2.1.29x sends it: recipient copies `to`, content is a clipped preview of message
+    assert _row("SendMessage", {
+        "to": "a572cb0e0b42b74ea", "summary": "Review fixes: throw refusals", "type": "message",
+        "message": "Code review is back on your diff. Same scope: only Scripts/.",
+        "recipient": "a572cb0e0b42b74ea", "content": "Code review is back on your diff. Same scope: on…",
+    }) == ("[tool_use: SendMessage] to: a572cb0e0b42b74ea | summary: Review fixes: throw refusals | "
+           "message: Code review is back on your diff. Same scope: only Scripts/.")
+    assert _row("SendMessage", {"recipient": "older-schema-agent"}) == \
+        "[tool_use: SendMessage] recipient: older-schema-agent"
+    assert _row("Grep", {"pattern": "is_harness_row", "path": "src/utils", "output_mode": "content"}) == \
+        "[tool_use: Grep] pattern: is_harness_row | path: src/utils"
+    assert _row("Glob", {"pattern": "**/*.jsonl", "path": "C:/Users/x/.claude"}) == \
+        "[tool_use: Glob] pattern: **/*.jsonl | path: C:/Users/x/.claude"
+    assert _row("ExitPlanMode", {"plan": "# Plan\n1. stamp the version", "planFilePath": "C:/x/plan.md"}) == \
+        "[tool_use: ExitPlanMode] plan: # Plan\n1. stamp the version"
+    # a written file's body stays out of the DB: `content` is deliberately not a kept key
+    assert _row("Write", {"file_path": "H:/x/secrets.env", "content": "TOKEN=abc"}) == \
+        "[tool_use: Write] file_path: H:/x/secrets.env"
+
+
+def test_long_message_and_plan_stay_inside_the_row_cap():
+    cap = conversation_ingest.TOOL_USE_CHARS
+    row = _row("SendMessage", {"to": "a57", "recipient": "a57", "summary": "apply fixes", "message": "m" * 5000})
+    assert len(row) == cap and row.endswith("...")
+    assert row.startswith("[tool_use: SendMessage] to: a57 | summary: apply fixes | message: mmm")
+    assert len(_row("ExitPlanMode", {"plan": "p" * 9000})) == cap
+
+
+def test_posix_folder_name_follows_claude_codes_rule(tmp_path, monkeypatch):
+    """A dot and a space: the old slug replaced only '/' and '_' and missed the folder."""
+    from _common import claude_project_folder
+    home = tmp_path / "home"
+    project = tmp_path / "my.project v2"
+    project.mkdir()
+    monkeypatch.setattr(conversation_ingest.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_IS_WINDOWS", False)
+    folder = home / ".claude" / "projects" / claude_project_folder(project.resolve())
+    assert folder.name.endswith("-my-project-v2")
+    folder.mkdir(parents=True)
+    assert conversation_ingest._transcript_dirs_for(project) == [folder]
+
+
+def test_posix_falls_back_to_discovery_when_the_computed_folder_is_missing(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    d = home / ".claude" / "projects" / "a-folder-the-rule-would-not-compute"
+    d.mkdir(parents=True)
+    project = tmp_path / "brain"
+    project.mkdir()
+    (d / "s1.jsonl").write_text(json.dumps({"type": "user", "cwd": str(project)}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(conversation_ingest.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_IS_WINDOWS", False)
+    assert conversation_ingest._transcript_dirs_for(project) == [d]
+    assert conversation_ingest._transcript_dirs_for(tmp_path / "never-launched") == []
+
+
+# ── SIMP-D2-147: ingest staleness ───────────────────────────────────────────
+
+def _epoch(iso):
+    from datetime import datetime
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def _append(path, *lines):
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def test_ingest_health_fresh_stale_and_caught_up(transcript, tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    db, d = tmp_path / "conv.db", transcript.parent
+    health = conversation_ingest.ingest_health
+    t0 = _epoch("2026-09-05T10:00:00Z")
+
+    # never ingested: behind by the age of the oldest message on disk
+    first = health(db, source_dirs=[d], now=t0 + 3600)
+    assert first["db"] and not first["ingested"]
+    assert first["stale"] == [{"dir": d, "file": "s1.jsonl", "behind_seconds": 3600.0}]
+    assert health(db, source_dirs=[d], now=t0 + 600)["stale"] == []     # 10 minutes: inside the window
+
+    conversation_ingest.ingest_file(conn, str(transcript))
+    conn.commit()
+    fresh = health(db, source_dirs=[d], now=t0 + 10 ** 7)               # recorded at its size and mtime
+    assert fresh["ingested"] and fresh["stale"] == [] and fresh["dirs"] == [d]
+
+    # `/exit` echoes land after the last Stop hook: stored, but not lag
+    _append(transcript, _line("user", "u8", "S1", "<command-name>/exit</command-name>", "2026-09-05T11:00:00Z"))
+    assert health(db, source_dirs=[d], now=_epoch("2026-09-05T11:00:00Z") + 86400)["stale"] == []
+
+    # a real prompt the DB lacks: stale once it has waited past 15 minutes
+    _append(transcript, _line("user", "u9", "S1", "one more prompt", "2026-09-05T12:00:00Z"))
+    t9 = _epoch("2026-09-05T12:00:00Z")
+    assert health(db, source_dirs=[d], now=t9 + 14 * 60)["stale"] == []
+    assert health(db, source_dirs=[d], now=t9 + 13 * 3600)["stale"] == [
+        {"dir": d, "file": "s1.jsonl", "behind_seconds": 13 * 3600.0}]
+
+    conversation_ingest.ingest_file(conn, str(transcript))
+    conn.commit()
+    assert health(db, source_dirs=[d], now=t9 + 13 * 3600)["stale"] == []
+    conn.close()
+
+
+def test_ingest_health_without_a_db_reports_no_staleness(transcript, tmp_path):
+    report = conversation_ingest.ingest_health(tmp_path / "absent.db", source_dirs=[transcript.parent],
+                                               now=_epoch("2030-01-01T00:00:00Z"))
+    assert report["db"] is False and report["stale"] == []
+    assert not (tmp_path / "absent.db").exists()   # read-only: never creates it
+
+
+def test_format_lag_uses_one_unit():
+    assert conversation_ingest.format_lag(40 * 60) == "40 min"
+    assert conversation_ingest.format_lag(13 * 3600 + 59) == "13 h"
+    assert conversation_ingest.format_lag(3 * 86400) == "3 d"
+
+
+@pytest.fixture
+def unresolved_home(tmp_path, monkeypatch):
+    """~/.claude/projects holds another project's folder; nothing matches the brain."""
+    home, brain = tmp_path / "home", tmp_path / "brain"
+    brain.mkdir()
+    other = home / ".claude" / "projects" / "-home-sam-other"
+    other.mkdir(parents=True)
+    (other / "s.jsonl").write_text(json.dumps({"type": "user", "cwd": str(tmp_path / "other")}) + "\n",
+                                   encoding="utf-8")
+    monkeypatch.setattr(conversation_ingest.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(conversation_ingest, "_REPO_ROOT", brain)
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", None)
+    return home, brain
+
+
+def test_unresolved_brain_directory_is_logged_and_reported(unresolved_home, tmp_path, caplog):
+    """2026-10-05: hook and scheduled task ran, found 0 files, exited 0 — for 13 hours."""
+    import logging
+    home, brain = unresolved_home
+    assert conversation_ingest.brain_dir_unresolved() is True
+    with caplog.at_level(logging.WARNING):
+        assert conversation_ingest._load_source_dirs_from_config() == []
+    assert "folder discovery" in caplog.text and str(brain) in caplog.text
+    report = conversation_ingest.ingest_health(tmp_path / "absent.db")
+    assert report["unresolved"] is True and report["dirs"] == []
+
+
+def test_resolved_or_empty_claude_home_is_not_flagged(unresolved_home, monkeypatch, caplog):
+    import logging
+    home, brain = unresolved_home
+    mine = home / ".claude" / "projects" / "whatever-claude-named-it"
+    mine.mkdir()
+    (mine / "s.jsonl").write_text(json.dumps({"type": "user", "cwd": str(brain)}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    with caplog.at_level(logging.WARNING):
+        assert conversation_ingest._load_source_dirs_from_config() == [mine]
+    assert conversation_ingest.brain_dir_unresolved() is False and "folder discovery" not in caplog.text
+    # a machine where Claude Code has no project folders at all is simply new
+    monkeypatch.setattr(conversation_ingest.Path, "home", staticmethod(lambda: home / "nobody"))
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    assert conversation_ingest.brain_dir_unresolved() is False
+
+
+def test_cwd_probe_reads_past_header_records(tmp_path, monkeypatch):
+    """SIMP-D2-146: five cwd-less header records must not hide the directory."""
+    home = tmp_path / "home"
+    d = home / ".claude" / "projects" / "H--projects-brain"
+    d.mkdir(parents=True)
+    headers = [json.dumps({"type": t}) for t in
+               ("last-prompt", "mode", "permission-mode", "atis-latch", "bridge-session")]
+    project = tmp_path / "brain"
+    project.mkdir()
+    body = json.dumps({"type": "attachment", "cwd": str(project)})
+    (d / "s1.jsonl").write_text("\n".join(headers + [body]) + "\n", encoding="utf-8")
+    monkeypatch.setattr(conversation_ingest.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_IS_WINDOWS", True)
+    assert conversation_ingest._transcript_dirs_for(project) == [d]
+
+
 # --- Windows transcript-dir discovery (SIMP-L3-016) -------------------------
 # Claude Code opens transcripts with cwd-less header lines; the old 5-line
 # window dropped whole folders on Windows with no log line.

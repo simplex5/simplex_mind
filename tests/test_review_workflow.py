@@ -171,7 +171,7 @@ def _repo_with_develop_and_master(tmp_path):
 
 
 def _git(root, *args):
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 
 
 def test_merge_master_strips_testing_and_returns_to_develop(tmp_path, monkeypatch, capsys):
@@ -299,3 +299,25 @@ def test_merge_master_note_stays_on_subject_line(tmp_path, monkeypatch, capsys):
     log = _git(root, "log", "-1", "--format=%B", "master").splitlines()
     assert log[0].endswith("(testing/ stripped — develop-only)")
     assert log[-1] == "Co-Authored-By: Bot <bot@example.com>"
+
+
+def test_subprocess_text_calls_name_their_encoding():
+    """SIMP-D2-156: text=True alone decodes with the machine's code page. On the
+    Windows CI runners (cp1252) git's UTF-8 output came back with the em dash of
+    the merge note as three wrong characters, and one test failed on every push
+    for nine days while every UTF-8 machine stayed green."""
+    import re
+    from pathlib import Path
+    src = Path(git_commit.__file__).resolve().parent
+    missing = []
+    for path in sorted(src.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for m in re.finditer(r"subprocess\.run\(", text):
+            depth, i = 1, m.end()
+            while depth and i < len(text):
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                i += 1
+            call = text[m.start():i]
+            if "text=True" in call and "encoding=" not in call:
+                missing.append(f"{path.relative_to(src)}:{text.count(chr(10), 0, m.start()) + 1}")
+    assert missing == []

@@ -15,10 +15,20 @@ Commands are written with `python3`. On macOS/Linux run them with `venv/bin/pyth
 
 Ticket create:
 ```
-python3 src/utils/agent_skills/tickets/ticket_create.py --type <bug|feature|task|improvement|documentation> --title "..." --priority <low|medium|high|critical> --description "..." [--origin <user_report|agent_found|checklist_review|automated>] [--split-from <PARENT-ID>] [--user-facing]
+python3 src/utils/agent_skills/tickets/ticket_create.py --type <bug|feature|task|improvement|documentation> --title "..." --priority <low|medium|high|critical> --description "..." [--origin <user_report|agent_found|checklist_review|automated>] [--split-from <PARENT-ID>] [--user-facing] [--subject <slug>] [--epic <EPIC-ID>]
 ```
 `--origin` is REQUIRED for `--type bug` (the tool exits 1 without it); use the origin the orchestrator names.
 Add `--target <project>` only when the orchestrator names a target project explicitly.
+`--split-from` is for an ENTIRELY NEW bug found while another ticket was being worked; the tool prints a NOTE stating that test and proceeds. `--subject` is the group slug (e.g. `mob-combat`), `--epic` the id of the epic ticket in the same DB.
+
+Findings (SIMP-D2-155) — what was found while working a ticket is recorded ON that ticket, never as a new ticket unless the orchestrator says it is an entirely new bug:
+```
+python3 src/utils/agent_skills/tickets/ticket_update.py --id <ID> --finding "..." [--finding "..."] [--found-by <implementer|reviewer|verifier|user|orchestrator>]
+python3 src/utils/agent_skills/tickets/ticket_update.py --id <ID> --resolve-finding <N> [<N> ...] --as <fixed|accepted_limit|wont_fix|open> [--finding-note "..."]
+python3 src/utils/agent_skills/tickets/ticket_update.py --id <ID> --promote-finding <N>
+python3 src/utils/agent_skills/tickets/ticket_merge.py <CHILD-ID> --into <PARENT-ID> [--reason "..."] [--dry-run]
+```
+`--as accepted_limit` and `--as wont_fix` need `--finding-note` (the tool refuses without it). `--promote-finding` mints a new open bug and prints both ids — report both. Run a merge with `--dry-run` first only when the orchestrator asks for a preview; `ticket_merge.py <CHILD-ID> --undo` reverses one.
 
 Ticket update / read / list:
 ```
@@ -26,8 +36,12 @@ python3 src/utils/agent_skills/tickets/ticket_update.py --id <ID> --status <open
 python3 src/utils/agent_skills/tickets/ticket_update.py --id <ID> --priority <p> --note "..."
 python3 src/utils/agent_skills/tickets/ticket_read.py --id <ID>
 python3 src/utils/agent_skills/tickets/ticket_list.py --status open
+python3 src/utils/agent_skills/tickets/ticket_update.py --id <ID> --subject <slug> --epic <EPIC-ID>
+python3 src/utils/agent_skills/tickets/ticket_list.py --next <N>            # open bugs in work order: critical > high > medium > low, oldest first
+python3 src/utils/agent_skills/tickets/ticket_list.py --subject <slug> | --epic <EPIC-ID> | --group-by <subject|epic> | --epics
 ```
 A closure-guard DENY is expected on user-reported or user-facing tickets: park at `pending_user_verification` (user-facing needs `--checklist`), never invent `--user-confirmed` text, and report the denial verbatim.
+A DENY naming open findings (rule 3) is also expected: `pending_user_verification`, `done` and `wont_fix` wait until every finding is resolved or promoted. Never resolve or promote a finding the orchestrator did not name — report the denial and the listed findings verbatim.
 For duplicate detection, use `--query "<phrase>"` — a database-side LIKE search over title+description that covers all statuses with no row cap by default. For full plain listings, pass `--limit 0` (the default limit is 50 and the list is priority-sorted, so a capped scan systematically misses low-priority tickets).
 
 Memory write:
