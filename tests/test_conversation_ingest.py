@@ -467,3 +467,97 @@ def test_cwd_probe_reads_past_header_records(tmp_path, monkeypatch):
     monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
     monkeypatch.setattr(conversation_ingest, "_IS_WINDOWS", True)
     assert conversation_ingest._transcript_dirs_for(project) == [d]
+
+
+# --- Windows transcript-dir discovery (SIMP-L3-016) -------------------------
+# Claude Code opens transcripts with cwd-less header lines; the old 5-line
+# window dropped whole folders on Windows with no log line.
+
+HEADERS = [{"type": t} for t in ("last-prompt", "mode", "permission-mode", "atis-latch",
+                                 "attachment", "attachment", "attachment")]
+
+
+def _transcript_file(path, cwd, mtime, headers=HEADERS):
+    rows = [json.dumps(h) for h in headers]
+    if cwd:
+        rows.append(json.dumps({"type": "user", "uuid": "u1", "sessionId": path.stem, "cwd": str(cwd),
+                                "timestamp": "2026-10-06T10:00:00Z",
+                                "message": {"role": "user", "content": "hello from windows"}}))
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    import os
+    os.utime(path, (mtime, mtime))
+
+
+@pytest.fixture
+def windows_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude" / "projects").mkdir(parents=True)
+    monkeypatch.setattr(conversation_ingest.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(conversation_ingest, "_IS_WINDOWS", True)
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", None)
+    monkeypatch.setattr(conversation_ingest, "_UNRESOLVED_DIRS", [])
+    return home / ".claude" / "projects"
+
+
+def test_windows_finds_cwd_after_seven_header_lines(windows_home, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    d = windows_home / "C--proj"
+    d.mkdir()
+    _transcript_file(d / "s1.jsonl", project, 1000)
+    assert conversation_ingest._transcript_dirs_for(project) == [d]
+    assert conversation_ingest._UNRESOLVED_DIRS == []
+
+
+def test_windows_newest_file_without_cwd_falls_back_to_older(windows_home, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    d = windows_home / "C--proj"
+    d.mkdir()
+    for i, name in enumerate(("new1", "new2", "new3")):
+        _transcript_file(d / f"{name}.jsonl", None, 3000 + i)  # newest three: no cwd
+    _transcript_file(d / "old.jsonl", project, 1000)
+    assert conversation_ingest._transcript_dirs_for(project) == [d]
+
+
+def test_windows_subdirectory_cwd_still_matches(windows_home, tmp_path):
+    project = tmp_path / "proj"
+    (project / "sub").mkdir(parents=True)
+    d = windows_home / "C--proj-sub"
+    d.mkdir()
+    _transcript_file(d / "s1.jsonl", project / "sub", 1000)
+    assert conversation_ingest._transcript_dirs_for(project) == [d]
+
+
+def test_windows_unresolved_dir_is_reported_in_log_line(windows_home, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(conversation_ingest, "_REPO_ROOT", repo)
+    _db(tmp_path, monkeypatch).close()
+    good = windows_home / "C--repo"
+    good.mkdir()
+    _transcript_file(good / "s1.jsonl", repo, 1000)
+    bad = windows_home / "C--lost"
+    bad.mkdir()
+    _transcript_file(bad / "s2.jsonl", None, 1000)
+
+    result = conversation_ingest.run_ingestion()
+    assert result["files_processed"] == 1
+    assert result["unresolved_dirs"] == [str(bad)]
+
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", None)
+    monkeypatch.setattr("sys.argv", ["conversation_ingest.py", "--quiet", "--log"])
+    conversation_ingest.main()
+    log = (repo / "logs" / "conversation_ingest.log").read_text(encoding="utf-8")
+    assert "WARN: 1 transcript folder(s) skipped, no cwd found: C--lost" in log
+
+
+def test_posix_reports_no_unresolved_dirs(transcript, tmp_path, monkeypatch):
+    _db(tmp_path, monkeypatch).close()
+    monkeypatch.setattr(conversation_ingest, "_UNRESOLVED_DIRS", [])
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", [])  # hermetic: no real home dirs
+    result = conversation_ingest.run_ingestion(extra_dirs=[str(transcript.parent)])
+    assert result["unresolved_dirs"] == []
+    assert conversation_ingest.unresolved_warning(result) is None

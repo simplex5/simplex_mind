@@ -20,7 +20,9 @@ breakdown in `conversation_read.py --action stats`. Caveat: default source dirs 
 `projects.yaml` paths; sessions launched from unregistered subdirs (e.g. ~/projects/comfy/ComfyUI)
 need `--scan-all` — the ComfyUI transcripts were rescued this way. **Windows (SIMP-D1-052,
 SIMP-D2-002):** framework runs on native Windows + Git Bash; transcript dirs are discovered by
-matching the JSONL `cwd` field (Windows slug encoding is undocumented), hooks auto-select `py`
+matching the first JSONL `cwd` field (Windows slug encoding is undocumented; scans up to 200 lines,
+newest files first, and a folder with transcripts but no cwd is reported as a `WARN:` in the ingest
+log instead of dropped silently — SIMP-L3-016), hooks auto-select `py`
 vs `python3` via uname, settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
 `scripts/setup_windows_tasks.ps1` registers Task Scheduler mirrors of the cron jobs
 (SimplexMind-Ingest 5-min safety net, SimplexMind-SubconsciousAudit Sun 4am, SimplexMind-MemorySweep

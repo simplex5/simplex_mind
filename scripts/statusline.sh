@@ -113,8 +113,10 @@ VERSION=$(jget "$INPUT" '.version // empty')
 
 CWD=$(jget "$INPUT" '.workspace.current_dir // empty')
 [[ -z "$CWD" ]] && CWD=$(pwd)
-# Expand ~ equivalent
-CWD="${CWD/#$HOME/\~}"
+# Expand ~ equivalent. The ~ comes from a variable: macOS /bin/bash 3.2 keeps the
+# backslash of a \~ replacement literally, which broke every ${CWD/#\~/$HOME} below (SIMP-L3-015).
+TILDE='~'
+CWD="${CWD/#$HOME/$TILDE}"
 
 PROJECT=$(basename "${CWD/#\~/$HOME}" 2>/dev/null || printf '%s' "$CWD")
 
@@ -282,17 +284,26 @@ if [[ -f "$CACHE_FILE" ]]; then
 fi
 
 if [[ "$NEEDS_REFRESH" == "true" ]]; then
+    # Linux and Windows keep the OAuth credentials in a file; macOS keeps them in the
+    # Keychain item "Claude Code-credentials" and there is no file (SIMP-L3-015).
     CREDS_PATH="$HOME/.claude/.credentials.json"
-    if [[ -f "$CREDS_PATH" ]] && command -v curl &>/dev/null; then
+    CREDS_JSON=""
+    if [[ -f "$CREDS_PATH" ]]; then
+        CREDS_JSON=$(cat "$CREDS_PATH" 2>/dev/null || true)
+    elif command -v security &>/dev/null; then
+        CREDS_JSON=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null || true)
+    fi
+    if [[ -n "$CREDS_JSON" ]] && command -v curl &>/dev/null; then
         TOKEN=""
+        # The credentials go in on stdin, never as an argument (see the header note below).
         if command -v jq &>/dev/null; then
-            TOKEN=$(jq -r '.claudeAiOauth.accessToken // empty' "$CREDS_PATH" 2>/dev/null)
+            TOKEN=$(printf '%s' "$CREDS_JSON" | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null || true)
         else
-            TOKEN=$("$PY" -c "
+            TOKEN=$(printf '%s' "$CREDS_JSON" | "$PY" -c "
 import json, sys
-with open(sys.argv[1]) as f: d = json.load(f)
+d = json.load(sys.stdin)
 print(d.get('claudeAiOauth',{}).get('accessToken',''), end='')
-" "$CREDS_PATH" 2>/dev/null)
+" 2>/dev/null || true)
         fi
 
         if [[ -n "$TOKEN" ]]; then
