@@ -358,7 +358,7 @@ def check_git_identity(root: Path) -> dict:
     def _config(key):
         try:
             r = subprocess.run(["git", "-C", str(root), "config", key],
-                               capture_output=True, text=True, timeout=5)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             return r.stdout.strip()
         except Exception:
             return ""
@@ -375,7 +375,7 @@ def check_git_identity(root: Path) -> dict:
 def check_branch_mapping(root: Path) -> dict:
     try:
         r = subprocess.run(["git", "-C", str(root), "branch", "--show-current"],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         branch = r.stdout.strip()
     except Exception:
         branch = ""
@@ -445,7 +445,7 @@ def check_master_develop_only(root: Path) -> dict:
     for d in ("testing",):
         try:
             out = subprocess.run(["git", "-C", str(root), "ls-tree", "-d", "master", d],
-                                 capture_output=True, text=True, timeout=5)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         except Exception as e:
             return _result("master develop-only", WARN, f"cannot probe master ({type(e).__name__})",
                            "run from a git checkout")
@@ -516,7 +516,7 @@ def _installed_claude_version():
     if not exe:
         return None
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         return (out.stdout or "").strip()
     except Exception:
         return ""

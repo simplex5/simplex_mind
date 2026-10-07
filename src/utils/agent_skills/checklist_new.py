@@ -123,7 +123,7 @@ PREREQ_POSIX = """- [ ] A terminal in `{repo_posix}` with the venv active (promp
 
 def _git(repo: Path, *args) -> str:
     try:
-        res = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
         return res.stdout.strip() if res.returncode == 0 else ''
     except Exception:
         return ''

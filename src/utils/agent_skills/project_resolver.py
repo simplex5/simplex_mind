@@ -160,7 +160,7 @@ def _get_current_branch() -> Optional[str]:
     try:
         result = subprocess.run(
             ["git", "branch", "--show-current"],
-            capture_output=True, text=True, cwd=str(_REPO_ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(_REPO_ROOT),
             timeout=5,
         )
         if result.returncode == 0:

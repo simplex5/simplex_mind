@@ -92,7 +92,7 @@ def scrub_file(path: Path) -> int:
 def _tracked(path: Path) -> bool:
     try:
         res = subprocess.run(['git', '-C', str(path.parent), 'ls-files', '--error-unmatch', path.name],
-                             capture_output=True, text=True, timeout=10)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         return res.returncode == 0
     except Exception:
         return False
@@ -102,7 +102,7 @@ def _move(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if _tracked(src):
         res = subprocess.run(['git', '-C', str(src.parent), 'mv', src.name, str(dst)],
-                             capture_output=True, text=True, timeout=10)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         if res.returncode == 0:
             return
     shutil.move(str(src), str(dst))

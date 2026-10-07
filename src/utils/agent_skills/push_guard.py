@@ -269,7 +269,7 @@ def _master_carries_develop_only(git_dir):
     for d in DEVELOP_ONLY_DIRS:
         try:
             out = subprocess.run(["git", "-C", str(git_dir), "ls-tree", "-d", "master", d],
-                                 capture_output=True, text=True, timeout=5)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         except Exception:
             return None
         if out.returncode != 0:
@@ -283,7 +283,7 @@ def _current_branch(git_dir):
     """`git branch --show-current` in the target dir; None on any failure."""
     try:
         out = subprocess.run(["git", "-C", str(git_dir), "branch", "--show-current"],
-                             capture_output=True, text=True, timeout=5)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         branch = out.stdout.strip()
         return branch if out.returncode == 0 and branch else None
     except Exception:

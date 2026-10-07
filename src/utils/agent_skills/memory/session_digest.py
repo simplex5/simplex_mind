@@ -277,7 +277,7 @@ def _get_recent_git(count: int = 5):
     try:
         result = subprocess.run(
             ['git', 'log', f'-{count}', '--oneline', '--no-decorate'],
-            capture_output=True, text=True, cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(PROJECT_ROOT),
             timeout=5
         )
         if result.returncode == 0:
@@ -293,7 +293,7 @@ def _get_current_branch() -> str:
     try:
         result = subprocess.run(
             ['git', 'branch', '--show-current'],
-            capture_output=True, text=True, cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(PROJECT_ROOT),
             timeout=5
         )
         if result.returncode == 0:
