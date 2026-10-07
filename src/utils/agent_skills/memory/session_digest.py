@@ -195,6 +195,12 @@ def _get_checklist_line() -> str:
             if not active:
                 return ''
         try:
+            from ..project_resolver import checklists_enabled
+        except ImportError:
+            from project_resolver import checklists_enabled
+        if not checklists_enabled(active.get('name')):  # checklists: false (SIMP-L3-025)
+            return ''
+        try:
             from ..checklist_audit import digest_line
         except ImportError:
             from checklist_audit import digest_line
