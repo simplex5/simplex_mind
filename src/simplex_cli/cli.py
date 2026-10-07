@@ -30,6 +30,7 @@ COMMANDS = {
     ("ticket", "list"): ("tickets.ticket_list", []),
     ("ticket", "read"): ("tickets.ticket_read", []),
     ("ticket", "update"): ("tickets.ticket_update", []),
+    ("ticket", "merge"): ("tickets.ticket_merge", []),
     ("memory", "write"): ("memory.memory_write", []),
     ("memory", "search"): ("memory.hybrid_search", []),
     ("memory", "read"): ("memory.memory_read", []),

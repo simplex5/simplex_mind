@@ -82,8 +82,8 @@ At the start of every new session:
      exist. Run `python3 src/utils/agent_skills/init.py --mark-onboarded` and do NOT re-onboard.
    `python3 src/utils/agent_skills/doctor.py` performs this classification plus full health checks.
 
-1. **Session digest** — injected automatically by the `SessionStart` hook (open tickets,
-   recent decisions, active systems, recent git commits). Verify it is present in context;
+1. **Session digest** — injected automatically by the `SessionStart` hook (open tickets with
+   open bugs by subject and open findings, recent decisions, active systems, recent git commits). Verify it is present in context;
    only if it is missing, run it manually:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
@@ -186,6 +186,8 @@ simplex doctor                     # full health validation (exit 1 when degrade
 simplex status                     # compact status page
 simplex digest                     # session-start digest (same output as the hook)
 simplex ticket list --status open  # any ticket/memory/history tool flag works
+simplex ticket list --next 10      # the 10 open bugs to work next: critical > high > medium > low, oldest first
+simplex ticket merge <CHILD> --into <PARENT> --dry-run   # fold a ticket into the one it belongs to (--undo reverses)
 simplex memory search --query "..."
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
@@ -225,7 +227,9 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
    `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). Hand the user the path in the
    response.
 4. The user runs it and returns `<name>_reviewed.md` with `[x]` marks and pasted evidence.
-5. Review round, in this fixed order: (a) create tickets from the annotations first;
+5. Review round, in this fixed order: (a) record the annotations first — what the user found
+   about this change is a finding on its ticket (`ticket_update --id <ID> --finding "..."
+   --found-by user`), an entirely new bug is its own ticket (Ticket Protocol, SIMP-D2-155);
    (b) `simplex checklist complete <path> --result "<one line>" --tickets <IDs>` appends the
    result to `testing/<date>/00-REVIEW_SUMMARY.md` and moves checklist + `_reviewed` into
    `testing/<date>/completed/`; (c) close the ticket with `--user-confirmed` quoting their
@@ -570,9 +574,13 @@ python3 src/utils/agent_skills/tickets/ticket_create.py \
 # Create targeting a specific project
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
-# Split during diagnosis of another ticket: record the parent
+# An ENTIRELY NEW bug found while working another ticket: record the ticket being worked
+# (prints the new-bug test; inherits that ticket's subject and epic)
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type bug --origin agent_found --split-from PROJ-L1-001 --title "..."
+# Group related tickets: a subject slug, and the ticket that is their epic (same DB)
+python3 src/utils/agent_skills/tickets/ticket_create.py \
+    --type bug --origin agent_found --title "..." --subject mob-combat --epic PROJ-L1-009
 
 # Read / list
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -582,14 +590,38 @@ python3 src/utils/agent_skills/tickets/ticket_list.py --target other-project
 python3 src/utils/agent_skills/tickets/ticket_list.py --all-projects
 python3 src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
 python3 src/utils/agent_skills/tickets/ticket_list.py --all --limit 0     # full plain listing (default limit 50 prints a truncation banner)
+python3 src/utils/agent_skills/tickets/ticket_list.py --next 10           # the 10 open bugs to work next (0 = all)
+python3 src/utils/agent_skills/tickets/ticket_list.py --subject mob-combat   # one group ("none" = ungrouped); --epic <ID> likewise
+python3 src/utils/agent_skills/tickets/ticket_list.py --type bug --group-by subject   # or --group-by epic: counts per group, then its rows
+python3 src/utils/agent_skills/tickets/ticket_list.py --epics             # one row per epic: tickets tied to it by status, open findings
 ```
-List output is table-only; add `--json` for the machine-readable block.
+List output is table-only; add `--json` for the machine-readable block. Every listing is
+ordered critical → high → medium → low, oldest first within a priority. The `Find` column is
+open/total findings; merged tickets are hidden from `--all` (a `+N merged` line says so;
+`--include-merged`, `--status merged` and `--query` show them).
 ```bash
 # Update (auto-infers project from ticket ID prefix)
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --status <open|in_progress|blocked|pending_user_verification|done|wont_fix>
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --subject mob-combat --epic PROJ-L1-009      # "" or none clears either
+
+# Findings: what was found while working PROJ-L1-001 goes ON PROJ-L1-001 (repeat --finding)
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --finding "Chase also stalls on slopes" --found-by reviewer
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --resolve-finding 1 --as fixed               # several numbers share one --as
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --resolve-finding 2 --as accepted_limit --finding-note "Slopes over 40 degrees still stall"
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --promote-finding 3                          # entirely new bug after all: its own ticket
+
+# Merge: a ticket that was part of another's work becomes ONE finding on it; nothing is deleted
+python3 src/utils/agent_skills/tickets/ticket_merge.py PROJ-L1-014 --into PROJ-L1-009 --dry-run
+python3 src/utils/agent_skills/tickets/ticket_merge.py PROJ-L1-014 --into PROJ-L1-009 --reason "..."
+python3 src/utils/agent_skills/tickets/ticket_merge.py PROJ-L1-014 --undo   # its own ticket again
 ```
 
 **Closure guard (SIMP-D2-063):** `done`/`wont_fix` on a user-reported bug
@@ -607,11 +639,36 @@ list output) cannot park at `pending_user_verification` without `--checklist <pa
 AND `--user-confirmed` quoting the user's marks. See "User-Facing Changes Ship With a
 Checklist" above. `ticket_read` prints `User-facing:` and `Checklist:` lines.
 
+**Closure guard rule 3 (SIMP-D2-155):** `pending_user_verification`, `done` and `wont_fix`
+are DENIED while any finding on the ticket is `open`; the denial lists them and names the
+exits per finding: `--resolve-finding N --as fixed`, `--resolve-finding N --as accepted_limit
+--finding-note "<the limit, as the user will be told>"`, or `--promote-finding N` (an entirely
+new bug: its own ticket). `--as wont_fix` also needs `--finding-note`; `--as open` reopens.
+Rules 1 and 2 still apply afterwards. Accepted limits are known limits the user is told about —
+`simplex checklist new` copies them into the scaffold's Known limits section.
+
+**Findings, groups, merge (SIMP-D2-155):** a finding (`F1`, `F2`, … per ticket; states `open`,
+`fixed`, `accepted_limit`, `wont_fix`, `moved`) is recorded on the ticket being worked;
+`ticket_read` prints a Findings section. A finding is refused on a `done`/`wont_fix`/`merged`
+ticket (reopen it first, or it is a new ticket) and warned about on a parked one.
+`--subject <slug>` groups related tickets; `--epic <ID>` ties a ticket to the ticket in the same
+DB that is its epic (one level deep). `ticket_merge.py CHILD --into PARENT` turns the child's
+title, description and notes digest into one finding on the parent (state from the child's
+status: open/in_progress/blocked → `open`, pending_user_verification/done → `fixed`, wont_fix →
+`wont_fix`), moves the child's findings over, and leaves the child `merged` with
+`ticket_read CHILD` leading `MERGED into PARENT (finding F<n>)`. Merging is not a way round the
+guard: the parent inherits what the child still owed the user (an unconfirmed user-reported
+child → the parent needs `--user-confirmed`; an unfinished user-facing child → the parent
+becomes user-facing), unfinished work cannot be folded into a `done`/`wont_fix` parent, and an
+open child raises the parent's priority to its own. `merged` is set only by the merge tool —
+`--status` can neither set nor undo it; `--undo` can.
+
 **Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
 listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
 before creating — advisory only, creation proceeds; check the listed IDs before minting a
-twin. `ticket_update.py` applies field updates (status/priority/title/description) BEFORE
-`--note`, so a closure-guard denial leaves the ticket untouched.
+twin. `ticket_update.py` runs finding steps first (each stays recorded), then field updates
+(status/priority/title/description), then `--note` — a closure-guard denial leaves the
+ticket's fields and notes untouched.
 
 ### Ambiguous ticket queries
 
@@ -631,21 +688,47 @@ this session]` marker
 (`[ticket-gate degraded: ...]` = the gate itself broke — run doctor.py). Outcomes are
 logged to `database/hooks.db`.
 
-Also create a ticket immediately for:
-1. Bug discovered mid-task
+**A finding made while resolving a ticket is NOT a new ticket (SIMP-D2-155, user decision
+2026-10-07).** It is recorded on the ticket being worked —
+`ticket_update.py --id <ID> --finding "..." --found-by <role>` — and that ticket closes the way
+its kind closes (closure guard rules 1–3). In three days 56 bug tickets were minted against 37
+handled, 35 of them split off a ticket that was being fixed; the queue grew while the work got
+done. A side measurement, a neighbouring case, a limit of the fix, something unexpected seen
+on the way: all findings.
+
+**The new-bug test.** A bug an agent finds is first shown to be real (play verification, a
+test, a reproduction), then checked against the ticket being worked:
+- **Part of that ticket's work** — it concerns what the ticket set out to fix or change, or
+  the work caused or exposed it → a finding on that ticket. It is fixed there, accepted as a
+  known limit the user is told about, or declined — never dropped.
+- **Entirely new** — a different problem that only surfaced while working here → its own ticket:
+  `ticket_create.py --split-from <ID>`, or `--promote-finding N` if it was first recorded as a
+  finding. **The ticket is the whole job: it is recorded and NOT worked right away.**
+- A ticket already minted that turns out to be part of another's work is folded back with
+  `ticket_merge.py CHILD --into PARENT`.
+
+Create a ticket immediately for:
+1. An entirely new bug (the test above) — recorded, not worked now
 2. Feature or improvement requested
 3. Topic shifted before resolution
 4. Deferred by choice
-5. Anything unexpected observed
-6. Memory writes as part of a task
-7. Task incomplete — work stopped before finishing
+5. Memory writes as part of a task
+6. Task incomplete — work stopped before finishing
+
+**Bug work order.** When the user asks for bugs to be resolved, take them from high priority
+to low: `ticket_list.py --next N` lists the open bugs critical → high → medium → low, oldest
+first within a priority. Do not pick by recency or convenience.
+
+**Groups and epics.** Related tickets share a `--subject` slug and are tied to their epic
+ticket with `--epic`; set both when creating a ticket that belongs to a known group, and
+review `ticket_list.py --group-by subject` / `--epics` when the user asks how the work stands.
 
 ### Session triggers
 
 - **Start**: run `ticket_list.py --status open` (targets active project by default), report count + critical/high items.
 - **Scoping rule**: Only use `--all-projects` when on the main simplex_mind branch (no active project). When a project is active, all ticket queries — including ad-hoc "what are the highest priority tickets" — scope to that project only.
-- **During work**: create tickets as issues surface — do not batch at the end.
-- **End**: summarise tickets created this session by ID and title.
+- **During work**: record findings on the ticket being worked and ticket entirely new bugs as they surface — do not batch at the end.
+- **End**: summarise tickets created and findings recorded this session by ID and title.
 
 ---
 
@@ -872,7 +955,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
 └── src/utils/agent_skills/
     ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py, memory_retire/restore/sweep.py)
-    ├── tickets/                       ← ticket tools (incl. pretooluse_gate.py ticket-gate hook; closure guard lives in ticket_db.py)
+    ├── tickets/                       ← ticket tools (incl. ticket_merge.py, pretooluse_gate.py ticket-gate hook; closure guard, findings and merge live in ticket_db.py)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, miss audit
     ├── git_commit.py                  ← git operations

@@ -6,7 +6,10 @@ Schema:
 - tickets: id (PREFIX-<MACHINE>-NNN, e.g. SIMP-L1-042; NNN is zero-padded to a
            3-digit minimum and keeps counting past 999), type, status, priority,
            title, description, project, how_discovered, created_at, updated_at,
-           resolved_at, notes
+           resolved_at, notes, origin, split_from, user_facing, checklist,
+           subject, epic, merged_into
+- ticket_findings: what was found while a ticket was being worked (F1, F2, ...
+           per ticket), each with a state — SIMP-D2-155
 - ticket_counter: auto-increment counter for ID generation
 
 The MACHINE segment (top-level `machine:` key in projects.yaml, e.g. L1/D1)
@@ -19,6 +22,7 @@ Prefix is resolved from projects.yaml via project_resolver.
 
 Usage (via CLI tools — not called directly):
     from ticket_db import create_ticket, update_ticket, get_ticket, list_tickets, append_note
+    from ticket_db import add_finding, resolve_finding, promote_finding, merge_ticket
 """
 
 import difflib
@@ -58,6 +62,21 @@ VALID_TYPES = ['bug', 'feature', 'task', 'improvement', 'documentation']
 VALID_STATUSES = ['open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix']
 VALID_PRIORITIES = ['low', 'medium', 'high', 'critical']
 VALID_ORIGINS = ['user_report', 'agent_found', 'checklist_review', 'automated']
+
+# SIMP-D2-155. 'merged' is a seventh stored status that only merge_ticket sets:
+# it is deliberately NOT in VALID_STATUSES (the statuses update_ticket accepts),
+# so no --status flag can fake or undo a merge. Listings filter on LIST_STATUSES.
+MERGED_STATUS = 'merged'
+LIST_STATUSES = VALID_STATUSES + [MERGED_STATUS]
+# A finding is something found while its ticket was being worked. 'moved' is
+# set only by promote_finding (the finding became its own ticket).
+FINDING_STATES = ['open', 'fixed', 'accepted_limit', 'wont_fix', 'moved']
+RESOLVE_STATES = ['fixed', 'accepted_limit', 'wont_fix', 'open']  # 'open' = reopen
+# Closure guard rule 3: these transitions are denied while a finding is open.
+FINDINGS_BLOCK_STATUSES = ('pending_user_verification', 'done', 'wont_fix')
+SUBJECT_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
+SUBJECT_MAX = 40
+_CLEAR_WORDS = ('', 'none')
 
 # Closure guard (SIMP-D2-063): terminal transitions on these tickets require a
 # verbatim user confirmation — the user is the only oracle for "the symptom is
@@ -241,10 +260,131 @@ def _migration_3_user_facing_checklist(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migration_4_findings_groups_merge(conn: sqlite3.Connection) -> None:
+    """v4 (SIMP-D2-155): ticket_findings table, tickets.subject / epic /
+    merged_into, and the 'merged' status.
+
+    'merged' changes the status CHECK, so the table is rebuilt the way
+    migration 2 does it (RENAME -> CREATE -> copy -> DROP, frozen literal DDL,
+    one BEGIN IMMEDIATE, row-presence assertion, rollback to the untouched v3
+    table on any failure). Unlike migration 2, every state check runs INSIDE
+    the transaction: two sessions that both read user_version 3 queue on the
+    write lock, and the second must see the first one's rebuilt table and
+    no-op instead of rebuilding it again.
+
+    Level-3 code keeps working on a level-4 file: run_migrations skips what it
+    does not know, `SELECT *` tolerates the extra columns, inserts name their
+    columns. It does not see findings and does not apply closure-guard rule 3.
+    """
+    cursor = conn.cursor()
+    conn.commit()  # close any implicit transaction so BEGIN is legal
+    cursor.execute('BEGIN IMMEDIATE')
+    try:
+        tables = {r[0] for r in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if 'tickets' in tables:
+            ddl = cursor.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='tickets'"
+            ).fetchone()[0] or ''
+            cols = {r[1] for r in cursor.execute('PRAGMA table_info(tickets)').fetchall()}
+            if not ("'merged'" in ddl and 'merged_into' in cols):
+                if 'tickets_v3' in tables:
+                    raise RuntimeError(
+                        "tickets and tickets_v3 both exist and tickets is still v3 — "
+                        "ambiguous migration state; inspect the DB by hand before retrying")
+                cursor.execute('ALTER TABLE tickets RENAME TO tickets_v3')
+                cursor.execute(_V4_TICKETS_DDL)
+                cursor.execute(_V4_COPY_SQL)
+                stranded = cursor.execute('''
+                    SELECT COUNT(*) FROM tickets_v3 o
+                    WHERE NOT EXISTS (SELECT 1 FROM tickets t WHERE t.id = o.id)
+                ''').fetchone()[0]
+                if stranded:
+                    raise RuntimeError(
+                        f"migration 4 copy left {stranded} row(s) behind — rolled back")
+                cursor.execute('DROP TABLE tickets_v3')
+                # The old table's indexes dropped with it — recreate on the rebuilt table.
+                for col, name in (('status', 'status'), ('ticket_type', 'type'),
+                                  ('project', 'project'), ('priority', 'priority'),
+                                  ('split_from', 'split_from'), ('subject', 'subject'),
+                                  ('epic', 'epic'), ('merged_into', 'merged_into')):
+                    cursor.execute(
+                        f'CREATE INDEX IF NOT EXISTS idx_tickets_{name} ON tickets({col})')
+        cursor.execute(_V4_FINDINGS_DDL)
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_findings_merged_ticket '
+                       'ON ticket_findings(merged_ticket)')
+        cursor.execute('COMMIT')
+    except Exception:
+        cursor.execute('ROLLBACK')
+        raise
+
+
+_V4_TICKETS_DDL = '''
+        CREATE TABLE tickets (
+            id TEXT PRIMARY KEY,
+            ticket_type TEXT NOT NULL CHECK(ticket_type IN ('bug', 'feature', 'task', 'improvement', 'documentation')),
+            status TEXT DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix', 'merged')),
+            priority TEXT DEFAULT 'medium' CHECK(priority IN ('low', 'medium', 'high', 'critical')),
+            title TEXT NOT NULL,
+            description TEXT,
+            project TEXT DEFAULT 'global',
+            how_discovered TEXT DEFAULT 'manually logged',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TEXT,
+            notes TEXT,
+            origin TEXT CHECK(origin IN ('user_report', 'agent_found', 'checklist_review', 'automated')),
+            split_from TEXT,
+            user_facing INTEGER NOT NULL DEFAULT 0,
+            checklist TEXT,
+            subject TEXT,
+            epic TEXT,
+            merged_into TEXT
+        )
+'''
+
+# ORDER BY rowid keeps the insertion order the listing tie-break relies on.
+_V4_COPY_SQL = '''
+        INSERT INTO tickets
+            (id, ticket_type, status, priority, title, description, project,
+             how_discovered, created_at, updated_at, resolved_at, notes,
+             origin, split_from, user_facing, checklist)
+        SELECT id, ticket_type, status, priority, title, description, project,
+               how_discovered, created_at, updated_at, resolved_at, notes,
+               origin, split_from, user_facing, checklist
+        FROM tickets_v3 ORDER BY rowid
+'''
+
+# seq is the per-ticket number shown as F<seq>. merged_ticket / merged_status
+# are set on the one finding that IS a merged child ticket (its id and the
+# status it had when merged); moved_from is "<child id> F<n>" on a finding a
+# merge carried over from the child (hops joined with " > ", newest last, so
+# unmerge_ticket can send each one home). No foreign keys, like split_from.
+_V4_FINDINGS_DDL = '''
+        CREATE TABLE IF NOT EXISTS ticket_findings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'fixed', 'accepted_limit', 'wont_fix', 'moved')),
+            found_by TEXT,
+            moved_to TEXT,
+            merged_ticket TEXT,
+            merged_status TEXT,
+            moved_from TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TEXT,
+            resolution_note TEXT,
+            UNIQUE(ticket_id, seq)
+        )
+'''
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_origin_split_status),
     (3, _migration_3_user_facing_checklist),
+    (4, _migration_4_findings_groups_merge),
 ]
 
 
@@ -271,6 +411,43 @@ def _resolve_target_for_id(ticket_id: str, target: str = None) -> str:
     return inferred  # May be None — will fall through to active project
 
 
+def _norm_subject(raw) -> tuple:
+    """(value, error). A subject is a short kebab-case group slug; '' or
+    'none' clears it (value None)."""
+    text = str(raw or '').strip().lower()
+    if text in _CLEAR_WORDS:
+        return None, None
+    if len(text) > SUBJECT_MAX or not SUBJECT_RE.match(text):
+        return None, (f"Invalid subject '{raw}' — a lowercase slug like 'mob-combat' "
+                      f"(a-z, 0-9, dashes; at most {SUBJECT_MAX} characters)")
+    return text, None
+
+
+def _check_epic(cursor: sqlite3.Cursor, epic_id: str, ticket_id: str = None) -> Optional[str]:
+    """Error text when epic_id cannot be the epic of ticket_id, else None.
+    An epic is another ticket in the SAME DB. Epics are one level deep (an
+    epic has no epic of its own), which is also what keeps the links acyclic."""
+    if ticket_id and epic_id == ticket_id:
+        return f"{ticket_id} cannot be its own epic"
+    row = cursor.execute('SELECT id, status, epic, merged_into FROM tickets WHERE id = ?',
+                         (epic_id,)).fetchone()
+    if not row:
+        return (f"Epic {epic_id} not found in this ticket DB — an epic is a ticket "
+                f"in the same DB as the tickets tied to it")
+    if row['status'] == MERGED_STATUS:
+        return f"Epic {epic_id} is merged into {row['merged_into']} — tie to that ticket instead"
+    if row['epic']:
+        return (f"{epic_id} is itself tied to epic {row['epic']} — epics are one level "
+                f"deep; tie to {row['epic']} instead")
+    if ticket_id:
+        n = cursor.execute("SELECT COUNT(*) FROM tickets WHERE epic = ? AND status != 'merged'",
+                           (ticket_id,)).fetchone()[0]
+        if n:
+            return (f"{ticket_id} is the epic of {n} ticket(s) — epics are one level deep, "
+                    f"so it cannot be tied to {epic_id}")
+    return None
+
+
 def create_ticket(
     ticket_type: str,
     title: str,
@@ -282,6 +459,8 @@ def create_ticket(
     origin: str = None,
     split_from: str = None,
     user_facing: bool = False,
+    subject: str = None,
+    epic: str = None,
 ) -> Dict[str, Any]:
     """
     Create a new ticket.
@@ -300,6 +479,10 @@ def create_ticket(
         user_facing: The change alters something the user runs, reads or sees
                 (SIMP-D2-080). Set-only: the closure guard then requires a
                 recorded checklist + the user's confirmation to close.
+        subject: Group slug (kebab-case, e.g. 'mob-combat') — SIMP-D2-155.
+        epic: Id of the ticket in the same DB that acts as this one's epic.
+                With split_from set and neither subject nor epic given, both
+                are inherited from the parent (reported under "inherited").
 
     Returns:
         {"success": True, "id": "PREFIX-NNN", "ticket": {...}}
@@ -310,6 +493,10 @@ def create_ticket(
         return {"success": False, "error": f"Invalid priority. Must be one of: {VALID_PRIORITIES}"}
     if origin is not None and origin not in VALID_ORIGINS:
         return {"success": False, "error": f"Invalid origin. Must be one of: {VALID_ORIGINS}"}
+    subject, subject_error = _norm_subject(subject)
+    if subject_error:
+        return {"success": False, "error": subject_error}
+    epic = (epic or '').strip().upper() or None
 
     try:
         prefix = get_ticket_prefix(target)
@@ -328,6 +515,21 @@ def create_ticket(
 
     cursor = conn.cursor()
 
+    # A ticket split off another starts in its parent's group unless told
+    # otherwise — related tickets stay together (SIMP-D2-155).
+    inherited = {}
+    if split_from and subject is None and epic is None:
+        parent = cursor.execute('SELECT subject, epic FROM tickets WHERE id = ?',
+                                (split_from,)).fetchone()
+        if parent:
+            inherited = {k: parent[k] for k in ('subject', 'epic') if parent[k]}
+            subject, epic = parent['subject'], parent['epic']
+    if epic and 'epic' not in inherited:
+        epic_error = _check_epic(cursor, epic)
+        if epic_error:
+            conn.close()
+            return {"success": False, "error": epic_error}
+
     try:
         ticket_id = _next_id(cursor, prefix)
     except RuntimeError as e:
@@ -339,10 +541,10 @@ def create_ticket(
 
     cursor.execute('''
         INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered,
-                             priority, origin, split_from, user_facing)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             priority, origin, split_from, user_facing, subject, epic)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (ticket_id, ticket_type, title, description, project, how_discovered, priority,
-          origin, split_from, 1 if user_facing else 0))
+          origin, split_from, 1 if user_facing else 0, subject, epic))
 
     conn.commit()
 
@@ -350,7 +552,10 @@ def create_ticket(
     ticket = row_to_dict(cursor.fetchone())
     conn.close()
 
-    return {"success": True, "id": ticket_id, "ticket": ticket}
+    result = {"success": True, "id": ticket_id, "ticket": ticket}
+    if inherited:
+        result["inherited"] = inherited
+    return result
 
 
 def _validate_checklist_path(raw: str, target: str = None) -> Optional[str]:
@@ -397,14 +602,50 @@ def _is_user_reported(existing: Dict[str, Any]) -> bool:
             or (existing.get('origin') is None and existing.get('ticket_type') == 'bug'))
 
 
+def _open_findings(cursor: sqlite3.Cursor, ticket_id: str) -> List[Dict[str, Any]]:
+    return [dict(r) for r in cursor.execute(
+        "SELECT seq, text, found_by FROM ticket_findings "
+        "WHERE ticket_id = ? AND state = 'open' ORDER BY seq", (ticket_id,)).fetchall()]
+
+
+def _carried_user_reports(cursor: sqlite3.Cursor, ticket_id: str) -> List[str]:
+    """Ids of user-reported bugs merged into this ticket before the user had
+    confirmed them (SIMP-D2-155). The parent inherits their rule-1 requirement:
+    a merge must not be a way to close a user's report without the user's
+    word. Keyed on the merge findings, which travel with a second merge, so a
+    report folded twice is still carried."""
+    return [r[0] for r in cursor.execute('''
+        SELECT c.id FROM ticket_findings f JOIN tickets c ON c.id = f.merged_ticket
+        WHERE f.ticket_id = ? AND f.state != 'moved'
+          AND COALESCE(f.merged_status, '') NOT IN ('done', 'wont_fix')
+          AND (c.origin = 'user_report' OR (c.origin IS NULL AND c.ticket_type = 'bug'))
+        ORDER BY f.seq
+    ''', (ticket_id,)).fetchall()]
+
+
+def _clip(text: str, width: int) -> str:
+    """One line, at most width characters."""
+    flat = ' '.join((text or '').split())
+    return flat if len(flat) <= width else flat[:width - 1] + '…'
+
+
 def _closure_guard(existing: Dict[str, Any], new_status: str,
-                   user_confirmed: str, checklist_recorded: str = None) -> Optional[Dict[str, Any]]:
+                   user_confirmed: str, checklist_recorded: str = None,
+                   cursor: sqlite3.Cursor = None) -> Optional[Dict[str, Any]]:
     """Deny the transitions that only the user may authorise. Returns an
     error dict to deny, else None to allow.
+
+    Rule 3 (SIMP-D2-155, checked first): pending_user_verification / done /
+    wont_fix are denied while any finding on the ticket is open. A finding is
+    part of the ticket's own work, so the ticket is not finished until each
+    one is fixed, accepted as a known limit, declined, or promoted to its own
+    ticket. Needs the cursor; without one the rule is skipped.
 
     Rule 1 (SIMP-D2-063): done/wont_fix on a user-reported bug (origin
     'user_report', or NULL-origin bugs fail-safe) needs --user-confirmed.
     Covers wont_fix too: "your component is innocent" must not be a bypass.
+    A ticket that had an unconfirmed user-reported bug merged into it is
+    guarded the same way (_carried_user_reports).
 
     Rule 2 (SIMP-D2-080): a user-facing ticket (user_facing = 1) ships with a
     checkbox checklist the user runs. pending_user_verification is denied
@@ -419,6 +660,24 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
     try:
         tid = existing.get('id', '?')
         confirmed = bool(user_confirmed and user_confirmed.strip())
+        if cursor is not None and new_status in FINDINGS_BLOCK_STATUSES:
+            open_f = _open_findings(cursor, tid)
+            if open_f:
+                _log_closure_guard(tid, 'denied', 'findings:open')
+                listing = '\n'.join(
+                    f"  F{f['seq']}{' [' + f['found_by'] + ']' if f.get('found_by') else ''} "
+                    f"{_clip(f['text'], 100)}" for f in open_f)
+                return {"success": False, "error": (
+                    f"[closure-guard] {tid} has {len(open_f)} open finding(s) — "
+                    f"'{new_status}' is denied until each one is resolved (SIMP-D2-155):\n"
+                    f"{listing}\n"
+                    f"Exits, per finding: --resolve-finding N --as fixed | "
+                    f"--resolve-finding N --as accepted_limit --finding-note \"<the limit, "
+                    f"as the user will be told>\" | --promote-finding N (an entirely new "
+                    f"bug: its own ticket, not worked right away)."
+                )}
+        carried = (_carried_user_reports(cursor, tid)
+                   if cursor is not None and new_status in TERMINAL_STATUSES else [])
         if existing.get('user_facing'):
             if new_status == 'pending_user_verification' and not checklist_recorded:
                 _log_closure_guard(tid, 'denied', 'user_facing:no-checklist')
@@ -449,14 +708,16 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
                 return None
         if new_status not in TERMINAL_STATUSES:
             return None
-        if not _is_user_reported(existing):
+        if not _is_user_reported(existing) and not carried:
             return None
         if confirmed:
             _log_closure_guard(tid, 'allowed', new_status)
             return None
         _log_closure_guard(tid, 'denied', new_status)
+        what = ("is a user-reported bug" if _is_user_reported(existing) else
+                f"carries user-reported bug(s) merged into it ({', '.join(carried)})")
         return {"success": False, "error": (
-            f"[closure-guard] {tid} is a user-reported bug — the user is "
+            f"[closure-guard] {tid} {what} — the user is "
             f"the only oracle for 'the symptom is gone'. Set --status "
             f"pending_user_verification and ask the user to test; '{new_status}' requires "
             f"--user-confirmed \"<the user's verbatim confirmation>\"."
@@ -469,12 +730,21 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
         return None
 
 
+def _carried_or_empty(cursor: sqlite3.Cursor, ticket_id: str) -> List[str]:
+    """_carried_user_reports for use outside the guard's own fail-open block."""
+    try:
+        return _carried_user_reports(cursor, ticket_id)
+    except Exception:
+        return []
+
+
 def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None,
                   **fields) -> Dict[str, Any]:
     """
     Update any subset of mutable fields on a ticket.
 
-    Mutable fields: status, priority, title, description, project, how_discovered, notes
+    Mutable fields: status, priority, title, description, project, how_discovered, notes,
+    subject, epic (None or '' / 'none' clears either).
     Sets updated_at automatically. Sets resolved_at when status becomes done/wont_fix.
 
     Args:
@@ -484,7 +754,7 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
                 bugs; appended to the ticket notes as an audit string.
     """
     mutable = {'status', 'priority', 'title', 'description', 'project', 'how_discovered', 'notes',
-               'user_facing', 'checklist'}
+               'user_facing', 'checklist', 'subject', 'epic'}
 
     resolved_target = _resolve_target_for_id(ticket_id, target)
     try:
@@ -519,8 +789,30 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
                 f"existing testing/<date>/NN-<date>_<slug>-manual-tests.md path")}
         fields['checklist'] = norm
 
+    # A merged ticket is a pointer (SIMP-D2-155): its work lives on the ticket
+    # it was merged into, so it takes no status of its own any more.
+    if 'status' in fields and existing.get('status') == MERGED_STATUS:
+        conn.close()
+        return {"success": False, "error": (
+            f"{ticket_id} is merged into {existing.get('merged_into')} — its status no longer "
+            f"changes; work {existing.get('merged_into')} instead")}
+    if 'subject' in fields:
+        fields['subject'], subject_error = _norm_subject(fields['subject'])
+        if subject_error:
+            conn.close()
+            return {"success": False, "error": subject_error}
+    if 'epic' in fields:
+        epic = str(fields['epic'] or '').strip().upper()
+        fields['epic'] = None if epic.lower() in _CLEAR_WORDS else epic
+        if fields['epic']:
+            epic_error = _check_epic(cursor, fields['epic'], ticket_id)
+            if epic_error:
+                conn.close()
+                return {"success": False, "error": epic_error}
+
     denied = _closure_guard(existing, fields.get('status'), user_confirmed,
-                            checklist_recorded=fields.get('checklist') or existing.get('checklist'))
+                            checklist_recorded=fields.get('checklist') or existing.get('checklist'),
+                            cursor=cursor)
     if denied is not None:
         conn.close()
         return denied
@@ -566,7 +858,8 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
     # past it on unconfirmed updates instead of raising here.
     if (user_confirmed and user_confirmed.strip()
             and new_status in ('done', 'wont_fix')
-            and (_is_user_reported(existing) or existing.get('user_facing'))):
+            and (_is_user_reported(existing) or existing.get('user_facing')
+                 or _carried_or_empty(cursor, ticket_id))):
         timestamp = utc_now_db()
         cursor.execute('SELECT notes FROM tickets WHERE id = ?', (ticket_id,))
         prior = cursor.fetchone()['notes'] or ''
@@ -597,11 +890,35 @@ def get_ticket(ticket_id: str, target: str = None) -> Dict[str, Any]:
     cursor = conn.cursor()
     cursor.execute('SELECT * FROM tickets WHERE id = ?', (ticket_id,))
     ticket = row_to_dict(cursor.fetchone())
-    conn.close()
-
     if not ticket:
+        conn.close()
         return {"success": False, "error": f"Ticket {ticket_id} not found"}
+    _attach_findings(cursor, ticket)
+    conn.close()
     return {"success": True, "ticket": ticket}
+
+
+def _attach_findings(cursor: sqlite3.Cursor, ticket: Dict[str, Any]) -> None:
+    """Add the SIMP-D2-155 read model to a ticket dict: its findings, where a
+    merged ticket's text now lives, the user reports it carries, and what it
+    is the epic of."""
+    tid = ticket['id']
+    ticket['findings'] = [dict(r) for r in cursor.execute(
+        'SELECT seq, state, text, found_by, moved_to, merged_ticket, merged_status, '
+        'moved_from, created_at, resolved_at, resolution_note '
+        'FROM ticket_findings WHERE ticket_id = ? ORDER BY seq', (tid,)).fetchall()]
+    if ticket.get('status') == MERGED_STATUS:
+        row = cursor.execute("SELECT ticket_id, seq FROM ticket_findings WHERE merged_ticket = ? "
+                             "AND state != 'moved' ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
+        ticket['merged_finding'] = dict(row) if row else None
+    carried = _carried_user_reports(cursor, tid)
+    if carried:
+        ticket['carries_user_reports'] = carried
+    linked = cursor.execute(
+        "SELECT status, COUNT(*) FROM tickets WHERE epic = ? AND status != 'merged' "
+        "GROUP BY status", (tid,)).fetchall()
+    if linked:
+        ticket['epic_of'] = {r[0]: r[1] for r in linked}
 
 
 def _escape_like(text: str) -> str:
@@ -618,6 +935,9 @@ def list_tickets(
     show_all: bool = False,
     query: Optional[str] = None,
     target: str = None,
+    subject: Optional[str] = None,
+    epic: Optional[str] = None,
+    include_merged: bool = False,
 ) -> Dict[str, Any]:
     """
     List tickets with optional filters.
@@ -625,10 +945,23 @@ def list_tickets(
     If show_all is False and status is None, defaults to open tickets only.
     limit <= 0 means unlimited.
 
+    Order (documented contract, SIMP-D2-155): priority critical -> high ->
+    medium -> low, oldest first within a priority, insertion order as the
+    final tie-break. Bug work is taken in this order.
+
     Args:
         query: Case-insensitive substring match on title or description
                (LIKE-escaped, so %/_ in the query match literally).
         target: Project name to list from. If None, uses active project.
+        subject: Group slug; 'none' = tickets without a subject.
+        epic: Epic ticket id; 'none' = tickets tied to no epic.
+        include_merged: With show_all, also return merged tickets. They are
+               hidden otherwise (a merged ticket is a pointer, its work is on
+               the ticket it was merged into); 'merged_hidden' counts them.
+
+    Each ticket row carries findings_total / findings_open. 'findings_summary' in the
+    result is the DB-wide open-findings summary, with the tickets whose status
+    looks closed but which still carry an open finding.
     """
     try:
         conn = get_connection(target=target)
@@ -639,22 +972,16 @@ def list_tickets(
     conditions = []
     params: List[Any] = []
 
-    if not show_all:
-        if status:
-            if status not in VALID_STATUSES:
-                conn.close()
-                return {"success": False, "error": f"Invalid status. Must be one of: {VALID_STATUSES}"}
-            conditions.append('status = ?')
-            params.append(status)
-        else:
-            conditions.append('status = ?')
-            params.append('open')
-    elif status:
-        if status not in VALID_STATUSES:
-            conn.close()
-            return {"success": False, "error": f"Invalid status. Must be one of: {VALID_STATUSES}"}
+    if status and status not in LIST_STATUSES:
+        conn.close()
+        return {"success": False, "error": f"Invalid status. Must be one of: {LIST_STATUSES}"}
+    hide_merged = show_all and not status and not include_merged
+    if status:
         conditions.append('status = ?')
         params.append(status)
+    elif not show_all:
+        conditions.append('status = ?')
+        params.append('open')
 
     if ticket_type:
         if ticket_type not in VALID_TYPES:
@@ -679,6 +1006,23 @@ def list_tickets(
         conditions.append("(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')")
         params.extend([pattern, pattern])
 
+    for column, value in (('subject', subject), ('epic', epic)):
+        if value is None:
+            continue
+        if str(value).strip().lower() == 'none':
+            conditions.append(f"({column} IS NULL OR {column} = '')")
+        else:
+            conditions.append(f'{column} = ?')
+            params.append(str(value).strip().lower() if column == 'subject'
+                          else str(value).strip().upper())
+
+    merged_hidden = 0
+    if hide_merged:
+        merged_where = ' AND '.join(conditions + ["status = 'merged'"])
+        merged_hidden = cursor.execute(
+            f'SELECT COUNT(*) FROM tickets WHERE {merged_where}', params).fetchone()[0]
+        conditions.append("status != 'merged'")
+
     where = ' AND '.join(conditions) if conditions else '1=1'
 
     # SQLite treats LIMIT 0 as "zero rows" and LIMIT -1 as "no limit", so a
@@ -686,9 +1030,14 @@ def list_tickets(
     effective_limit = limit if limit > 0 else -1
 
     cursor.execute(f'''
-        SELECT * FROM tickets
+        SELECT tickets.*,
+               (SELECT COUNT(*) FROM ticket_findings f
+                 WHERE f.ticket_id = tickets.id) AS findings_total,
+               (SELECT COUNT(*) FROM ticket_findings f
+                 WHERE f.ticket_id = tickets.id AND f.state = 'open') AS findings_open
+        FROM tickets
         WHERE {where}
-        ORDER BY {PRIORITY_SQL_CASE}, created_at ASC
+        ORDER BY {PRIORITY_SQL_CASE}, created_at ASC, tickets.rowid ASC
         LIMIT ?
     ''', params + [effective_limit])
 
@@ -696,10 +1045,35 @@ def list_tickets(
 
     cursor.execute(f'SELECT COUNT(*) AS count FROM tickets WHERE {where}', params)
     total = cursor.fetchone()['count']
+    findings = _findings_summary(cursor)
 
     conn.close()
     return {"success": True, "tickets": tickets, "total": total, "limit": limit,
-            "query": query}
+            "query": query, "merged_hidden": merged_hidden, "findings_summary": findings}
+
+
+# Statuses under which a ticket still reads as being worked; an open finding on
+# any other status sits behind a closed-looking row and is called out.
+_WORKING_STATUSES = ('open', 'in_progress', 'blocked')
+
+
+def _findings_summary(cursor: sqlite3.Cursor) -> Dict[str, Any]:
+    """Open findings across the whole DB: how many, on how many tickets, the
+    tickets carrying most (insertion order within a count), and every ticket
+    whose status looks closed while a finding on it is still open."""
+    rows = cursor.execute('''
+        SELECT t.id, t.status, COUNT(*) AS n
+        FROM ticket_findings f JOIN tickets t ON t.id = f.ticket_id
+        WHERE f.state = 'open'
+        GROUP BY t.id ORDER BY n DESC, t.rowid ASC
+    ''').fetchall()
+    per_ticket = [{"id": r['id'], "status": r['status'], "open": r['n']} for r in rows]
+    return {
+        "open": sum(r['open'] for r in per_ticket),
+        "tickets": len(per_ticket),
+        "top": per_ticket[:5],
+        "closed_looking": [r for r in per_ticket if r['status'] not in _WORKING_STATUSES],
+    }
 
 
 def list_tickets_all(
@@ -710,13 +1084,18 @@ def list_tickets_all(
     limit: int = 50,
     show_all: bool = False,
     query: Optional[str] = None,
+    subject: Optional[str] = None,
+    epic: Optional[str] = None,
+    include_merged: bool = False,
 ) -> Dict[str, Any]:
     """
     List tickets across ALL project databases, merged and sorted.
-    limit <= 0 means unlimited. query matches like list_tickets.
+    limit <= 0 means unlimited. query / subject / epic match like list_tickets.
     """
     all_tickets = []
     total = 0
+    merged_hidden = 0
+    findings = {"open": 0, "tickets": 0, "top": [], "closed_looking": []}
 
     for proj in get_all_projects():
         db_path = Path(proj["path"]) / "database" / "tickets.db"
@@ -731,10 +1110,20 @@ def list_tickets_all(
             show_all=show_all,
             query=query,
             target=proj["name"],
+            subject=subject,
+            epic=epic,
+            include_merged=include_merged,
         )
         if result.get("success"):
             all_tickets.extend(result.get("tickets", []))
             total += result.get("total", 0)
+            merged_hidden += result.get("merged_hidden", 0)
+            part = result.get("findings_summary") or {}
+            findings["open"] += part.get("open", 0)
+            findings["tickets"] += part.get("tickets", 0)
+            findings["top"] = sorted(findings["top"] + part.get("top", []),
+                                     key=lambda r: -r["open"])[:5]
+            findings["closed_looking"] += part.get("closed_looking", [])
 
     # Sort merged results by priority then date
     all_tickets.sort(key=lambda t: (
@@ -747,7 +1136,7 @@ def list_tickets_all(
         all_tickets = all_tickets[:limit]
 
     return {"success": True, "tickets": all_tickets, "total": total, "limit": limit,
-            "query": query}
+            "query": query, "merged_hidden": merged_hidden, "findings_summary": findings}
 
 
 def _title_norm(title: str) -> str:
@@ -827,3 +1216,552 @@ def append_note(ticket_id: str, note: str, target: str = None) -> Dict[str, Any]
     conn.close()
 
     return {"success": True, "id": ticket_id, "ticket": ticket}
+
+
+# ── Findings (SIMP-D2-155) ──────────────────────────────────────────────────
+# A finding made while resolving a ticket is recorded ON that ticket instead of
+# being minted as a new one (user decision 2026-10-07, after 35 of 56 new bug
+# tickets in three days turned out to be split off a ticket being fixed). The
+# ticket then closes the way its kind closes; closure guard rule 3 holds it
+# open until every finding has an outcome.
+
+def _open_ticket(ticket_id: str, target: str = None) -> tuple:
+    """(conn, cursor, ticket dict, routed target) for an existing ticket, or
+    (None, None, error dict, None).
+
+    Opens a write transaction first (BEGIN IMMEDIATE): every finding / merge
+    operation reads a number or a state and then writes by it, and two
+    sessions recording on one ticket must queue rather than both take F3.
+    The caller ends it with commit(); close() alone rolls back."""
+    resolved_target = _resolve_target_for_id(ticket_id, target)
+    try:
+        conn = get_connection(target=resolved_target)
+    except ValueError as e:
+        return None, None, {"success": False, "error": str(e)}, None
+    cursor = conn.cursor()
+    cursor.execute('BEGIN IMMEDIATE')
+    row = cursor.execute('SELECT * FROM tickets WHERE id = ?', (ticket_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None, None, {"success": False, "error": f"Ticket {ticket_id} not found"}, None
+    return conn, cursor, row_to_dict(row), resolved_target
+
+
+def _next_seq(cursor: sqlite3.Cursor, ticket_id: str) -> int:
+    return cursor.execute('SELECT COALESCE(MAX(seq), 0) + 1 FROM ticket_findings '
+                          'WHERE ticket_id = ?', (ticket_id,)).fetchone()[0]
+
+
+def _note_sql(cursor: sqlite3.Cursor, ticket_id: str, note: str, timestamp: str) -> None:
+    """append_note inside the caller's transaction."""
+    prior = cursor.execute('SELECT notes FROM tickets WHERE id = ?',
+                           (ticket_id,)).fetchone()['notes'] or ''
+    separator = '\n\n' if prior else ''
+    cursor.execute('UPDATE tickets SET notes = ?, updated_at = ? WHERE id = ?',
+                   (f'{prior}{separator}[{timestamp}] {note}', timestamp, ticket_id))
+
+
+def _finding_row(cursor: sqlite3.Cursor, ticket: Dict[str, Any], seq: int) -> tuple:
+    """(finding dict, None) or (None, error text)."""
+    row = cursor.execute('SELECT * FROM ticket_findings WHERE ticket_id = ? AND seq = ?',
+                         (ticket['id'], seq)).fetchone()
+    if row:
+        return dict(row), None
+    if ticket.get('status') == MERGED_STATUS:
+        return None, (f"{ticket['id']} is merged into {ticket.get('merged_into')} — "
+                      f"its findings moved there")
+    return None, f"{ticket['id']} has no finding F{seq}"
+
+
+def add_finding(ticket_id: str, text: str, found_by: str = None,
+                target: str = None) -> Dict[str, Any]:
+    """Record something found while this ticket was being worked. It starts
+    'open' and holds the ticket open (closure guard rule 3) until resolved.
+
+    Refused on a done / wont_fix / merged ticket: a finding belongs to a
+    ticket being worked, and an open finding must never sit behind a closed
+    status. Allowed on a parked (pending_user_verification) ticket — review
+    rounds find things — with a 'warning' in the result.
+    """
+    text = (text or '').strip()
+    if not text:
+        return {"success": False, "error": "A finding needs text"}
+    conn, cursor, ticket, _ = _open_ticket(ticket_id, target)
+    if conn is None:
+        return ticket
+    status = ticket.get('status')
+    if status == MERGED_STATUS or status in ('done', 'wont_fix'):
+        conn.close()
+        if status == MERGED_STATUS:
+            return {"success": False, "error": (
+                f"{ticket_id} is merged into {ticket.get('merged_into')} — record the "
+                f"finding there")}
+        return {"success": False, "error": (
+            f"{ticket_id} is {status} — a finding belongs to a ticket being worked. If this "
+            f"is part of that ticket's work, reopen it first (ticket_update --id {ticket_id} "
+            f"--status in_progress); if it is an entirely new bug, create a ticket "
+            f"(ticket_create --split-from {ticket_id}).")}
+    seq = _next_seq(cursor, ticket_id)
+    now = utc_now_db()
+    found_by = (found_by or '').strip().lower()[:30] or None
+    cursor.execute('INSERT INTO ticket_findings (ticket_id, seq, text, found_by, created_at) '
+                   'VALUES (?, ?, ?, ?, ?)', (ticket_id, seq, text, found_by, now))
+    cursor.execute('UPDATE tickets SET updated_at = ? WHERE id = ?', (now, ticket_id))
+    conn.commit()
+    conn.close()
+    result = {"success": True, "id": ticket_id, "seq": seq,
+              "finding": {"seq": seq, "state": "open", "text": text, "found_by": found_by}}
+    if status == 'pending_user_verification':
+        result["warning"] = (
+            f"{ticket_id} is parked at pending_user_verification with an open finding — it "
+            f"cannot close until F{seq} is resolved; move it back to in_progress if work resumes")
+    return result
+
+
+def resolve_finding(ticket_id: str, seq: int, state: str, note: str = None,
+                    target: str = None) -> Dict[str, Any]:
+    """Give a finding its outcome: fixed, accepted_limit (a known limit the
+    user is told about), wont_fix, or open (reopen). accepted_limit and
+    wont_fix need a note — the reason is the record. A 'moved' finding was
+    promoted to its own ticket and is resolved there."""
+    if state not in RESOLVE_STATES:
+        return {"success": False, "error": f"Invalid finding state. Must be one of: {RESOLVE_STATES}"}
+    note = (note or '').strip() or None
+    if state in ('accepted_limit', 'wont_fix') and not note:
+        return {"success": False, "error": (
+            f"--as {state} needs --finding-note: the reason is the record"
+            + (" (state the limit the way the user will be told it)"
+               if state == 'accepted_limit' else ""))}
+    conn, cursor, ticket, _ = _open_ticket(ticket_id, target)
+    if conn is None:
+        return ticket
+    finding, error = _finding_row(cursor, ticket, seq)
+    if not error and finding['state'] == 'moved':
+        error = (f"{ticket_id} F{seq} was promoted to {finding['moved_to']} — "
+                 f"it is resolved on that ticket")
+    if not error and state == 'open' and ticket.get('status') in ('done', 'wont_fix'):
+        error = (f"{ticket_id} is {ticket['status']} — reopen the ticket first "
+                 f"(ticket_update --id {ticket_id} --status in_progress); an open finding "
+                 f"must not sit behind a closed status")
+    if error:
+        conn.close()
+        return {"success": False, "error": error}
+    now = utc_now_db()
+    if state == 'open':
+        # Reopening keeps the earlier outcome in the note — nothing is lost.
+        was = f"reopened (was {finding['state']}"
+        was += f": {finding['resolution_note']})" if finding.get('resolution_note') else ")"
+        note = f"{was} — {note}" if note else was
+    cursor.execute('UPDATE ticket_findings SET state = ?, resolved_at = ?, resolution_note = ? '
+                   'WHERE ticket_id = ? AND seq = ?',
+                   (state, None if state == 'open' else now,
+                    note if note else finding.get('resolution_note'), ticket_id, seq))
+    cursor.execute('UPDATE tickets SET updated_at = ? WHERE id = ?', (now, ticket_id))
+    conn.commit()
+    conn.close()
+    return {"success": True, "id": ticket_id, "seq": seq, "state": state,
+            "was": finding['state']}
+
+
+def promote_finding(ticket_id: str, seq: int, target: str = None) -> Dict[str, Any]:
+    """Turn a finding into its own ticket: the finding turned out to be an
+    ENTIRELY NEW bug, not part of this ticket's work. Mints an open bug
+    (origin agent_found, split_from this ticket, same subject and epic,
+    priority medium), marks the finding 'moved' with moved_to, in one
+    transaction. The new ticket is a record — it is not worked right away.
+
+    A finding recorded --found-by user becomes a user_report bug instead:
+    what the user reported stays under closure-guard rule 1 when it leaves
+    the ticket, or promoting would be a way to close it without their word."""
+    conn, cursor, ticket, resolved_target = _open_ticket(ticket_id, target)
+    if conn is None:
+        return ticket
+    finding, error = _finding_row(cursor, ticket, seq)
+    if not error and finding['state'] == 'moved':
+        error = f"{ticket_id} F{seq} was already promoted to {finding['moved_to']}"
+    if not error and finding.get('merged_ticket'):
+        error = (f"{ticket_id} F{seq} is merged ticket {finding['merged_ticket']} — it "
+                 f"already is a ticket and cannot be promoted. To make it its own ticket "
+                 f"again: ticket_merge.py {finding['merged_ticket']} --undo")
+    if not error and finding['state'] == 'fixed':
+        error = (f"{ticket_id} F{seq} is fixed — nothing is left to promote; reopen it "
+                 f"first (--resolve-finding {seq} --as open) if the fix did not hold")
+    if error:
+        conn.close()
+        return {"success": False, "error": error}
+    try:
+        new_id = _next_id(cursor, get_ticket_prefix(resolved_target))
+    except (RuntimeError, ValueError) as e:
+        conn.rollback()
+        conn.close()
+        return {"success": False, "error": str(e)}
+    now = utc_now_db()
+    who = f", found by {finding['found_by']}" if finding.get('found_by') else ""
+    lines = finding['text'].strip().splitlines()
+    cursor.execute('''
+        INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered,
+                             priority, origin, split_from, subject, epic)
+        VALUES (?, 'bug', ?, ?, ?, ?, 'medium', ?, ?, ?, ?)
+    ''', (new_id, _clip(lines[0] if lines else finding['text'], 100),
+          f"{finding['text'].strip()}\n\nPromoted from {ticket_id} finding F{seq}{who}: an "
+          f"entirely new bug found while that ticket was being worked — recorded, not "
+          f"worked right away (SIMP-D2-155).",
+          ticket.get('project') or 'global', f"promoted from {ticket_id} F{seq}",
+          'user_report' if finding.get('found_by') == 'user' else 'agent_found',
+          ticket_id, ticket.get('subject'), ticket.get('epic')))
+    cursor.execute("UPDATE ticket_findings SET state = 'moved', moved_to = ?, resolved_at = ? "
+                   "WHERE ticket_id = ? AND seq = ?", (new_id, now, ticket_id, seq))
+    cursor.execute('UPDATE tickets SET updated_at = ? WHERE id = ?', (now, ticket_id))
+    conn.commit()
+    new_ticket = row_to_dict(cursor.execute('SELECT * FROM tickets WHERE id = ?',
+                                            (new_id,)).fetchone())
+    conn.close()
+    return {"success": True, "id": ticket_id, "seq": seq, "new_id": new_id,
+            "ticket": new_ticket}
+
+
+# ── Merge (SIMP-D2-155) ─────────────────────────────────────────────────────
+
+_MERGE_FINDING_STATE = {
+    'open': 'open', 'in_progress': 'open', 'blocked': 'open',
+    'pending_user_verification': 'fixed', 'done': 'fixed', 'wont_fix': 'wont_fix',
+}
+_NOTE_STAMP = re.compile(r'(?m)^\[(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}\] ')
+
+
+def _notes_digest(notes: str, child_id: str, keep: int = 10, width: int = 160) -> str:
+    """One clipped line per note, the newest `keep` — the notes themselves
+    stay whole on the merged ticket, so the digest may be lossy."""
+    parts = _NOTE_STAMP.split(notes or '')
+    entries = ([('', parts[0])] if parts[0].strip() else []) + list(zip(parts[1::2], parts[2::2]))
+    if not entries:
+        return ''
+    shown = f", newest {keep} shown" if len(entries) > keep else ""
+    lines = [f"- {date + ' ' if date else ''}{_clip(body, width)}" for date, body in entries[-keep:]]
+    return (f"Notes on {child_id} ({len(entries)}{shown}; full text stays on that ticket):\n"
+            + '\n'.join(lines))
+
+
+def merge_ticket(child_id: str, parent_id: str, reason: str = None, dry_run: bool = False,
+                 target: str = None) -> Dict[str, Any]:
+    """Fold child into parent without losing anything.
+
+    The child's title, description and a digest of its notes become ONE
+    finding on the parent (open if the child was open / in_progress / blocked,
+    fixed if pending_user_verification / done, wont_fix if wont_fix); the
+    child's own findings move to the parent and are renumbered; the child
+    becomes 'merged' with merged_into set and keeps every word it had. Both
+    tickets get a note. One transaction — dry_run runs it and rolls back, so
+    the preview is the merge.
+
+    Not a way round the closure guard: the parent INHERITS what the child
+    still owed the user. An unconfirmed user-reported child makes the parent
+    need --user-confirmed (rule 1, via _carried_user_reports); an unfinished
+    user-facing child makes the parent user-facing (rule 2). An unfinished
+    child cannot be folded into a done / wont_fix parent, and an open child
+    raises the parent's priority to its own, so its place in the bug order
+    survives.
+
+    Refused: self-merge, tickets in different DBs, a child already merged, a
+    parent that is itself merged, a loop, and a child that is someone's epic.
+    """
+    child_id = (child_id or '').strip().upper()
+    parent_id = (parent_id or '').strip().upper()
+    if not child_id or not parent_id:
+        return {"success": False, "error": "merge needs a child id and a parent id"}
+    if child_id == parent_id:
+        return {"success": False, "error": f"{child_id} cannot be merged into itself"}
+    child_target = _resolve_target_for_id(child_id, target)
+    if child_target != _resolve_target_for_id(parent_id, target):
+        return {"success": False, "error": (
+            f"{child_id} and {parent_id} live in different ticket DBs — a merge stays "
+            f"inside one DB")}
+    conn, cursor, child, _ = _open_ticket(child_id, child_target)
+    if conn is None:
+        return child
+
+    def refuse(message: str) -> Dict[str, Any]:
+        conn.rollback()
+        conn.close()
+        return {"success": False, "error": message}
+
+    parent = row_to_dict(cursor.execute('SELECT * FROM tickets WHERE id = ?',
+                                        (parent_id,)).fetchone())
+    if not parent:
+        return refuse(f"{parent_id} not found in the ticket DB that holds {child_id} — "
+                      f"a merge stays inside one DB")
+    if child['status'] == MERGED_STATUS:
+        return refuse(f"{child_id} is already merged into {child.get('merged_into')}")
+    hop, seen = parent, set()
+    while hop and hop.get('merged_into') and hop['id'] not in seen:
+        seen.add(hop['id'])
+        if hop['merged_into'] == child_id:
+            return refuse(f"{parent_id} is already merged into {child_id} — merging "
+                          f"{child_id} into it would loop")
+        hop = row_to_dict(cursor.execute('SELECT id, merged_into FROM tickets WHERE id = ?',
+                                         (hop['merged_into'],)).fetchone())
+    if parent['status'] == MERGED_STATUS:
+        return refuse(f"{parent_id} is itself merged into {parent.get('merged_into')} — "
+                      f"merge into that ticket instead")
+    n_epic = cursor.execute("SELECT COUNT(*) FROM tickets WHERE epic = ? AND status != 'merged'",
+                            (child_id,)).fetchone()[0]
+    if n_epic:
+        return refuse(f"{child_id} is the epic of {n_epic} ticket(s) — tie them to another "
+                      f"epic first (ticket_update --id <ID> --epic {parent_id}), then merge")
+    child_closed = child['status'] in ('done', 'wont_fix')
+    child_open_findings = _open_findings(cursor, child_id)
+    if parent['status'] in ('done', 'wont_fix') and (not child_closed or child_open_findings):
+        return refuse(
+            f"{parent_id} is {parent['status']} and {child_id} is not finished "
+            f"({child['status']}, {len(child_open_findings)} open finding(s)) — unfinished "
+            f"work cannot be folded into a closed ticket. Reopen {parent_id} first "
+            f"(ticket_update --id {parent_id} --status in_progress).")
+
+    now = utc_now_db()
+    state = _MERGE_FINDING_STATE.get(child['status'], 'open')
+    seq = _next_seq(cursor, parent_id)
+    text = f"[merged {child_id}] {child['title']}"
+    if (child.get('description') or '').strip():
+        text += f"\n\n{child['description'].strip()}"
+    digest = _notes_digest(child.get('notes'), child_id)
+    if digest:
+        text += f"\n\n{digest}"
+
+    # What the child still owed the user — read before its findings move.
+    inherits = []
+    owed = ([child_id] if _is_user_reported(child) and not child_closed else []) \
+        + _carried_user_reports(cursor, child_id)
+    if owed:
+        inherits.append(f"closing {parent_id} now needs --user-confirmed: it carries "
+                        f"user-reported {', '.join(owed)}, not yet confirmed by the user")
+    make_user_facing = bool(child.get('user_facing') and not child_closed
+                            and not parent.get('user_facing'))
+    if make_user_facing:
+        inherits.append(
+            f"{parent_id} is now user-facing (from {child_id}): it closes only on the "
+            f"user's checklist marks"
+            + (f"; {child_id}'s checklist was {child['checklist']}" if child.get('checklist') else ""))
+    raise_priority = (state == 'open' and PRIORITY_ORDER.get(child['priority'], 4)
+                      < PRIORITY_ORDER.get(parent['priority'], 4))
+    if raise_priority:
+        inherits.append(f"{parent_id} priority raised {parent['priority']} -> "
+                        f"{child['priority']} (from {child_id})")
+    if parent['status'] == 'pending_user_verification' and (state == 'open' or child_open_findings):
+        inherits.append(f"{parent_id} is parked at pending_user_verification and now carries "
+                        f"open finding(s) — it cannot close until they are resolved; move it "
+                        f"back to in_progress if work resumes")
+
+    cursor.execute('''
+        INSERT INTO ticket_findings (ticket_id, seq, text, state, merged_ticket, merged_status,
+                                     created_at, resolved_at, resolution_note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (parent_id, seq, text, state, child_id, child['status'], now,
+          None if state == 'open' else now,
+          None if state == 'open' else f"state taken from {child_id} ({child['status']}) at merge"))
+    moved = []
+    # 'moved' findings stay behind: they are the child's record of what left it.
+    for f in cursor.execute("SELECT id, seq FROM ticket_findings WHERE ticket_id = ? "
+                            "AND state != 'moved' ORDER BY seq", (child_id,)).fetchall():
+        new_seq = seq + 1 + len(moved)
+        cursor.execute("UPDATE ticket_findings SET ticket_id = ?, seq = ?, "
+                       "moved_from = COALESCE(moved_from || ' > ', '') || ? WHERE id = ?",
+                       (parent_id, new_seq, f"{child_id} F{f['seq']}", f['id']))
+        moved.append({"from": f['seq'], "to": new_seq})
+
+    why = f" Reason: {reason.strip()}" if (reason or '').strip() else ""
+    carried_over = ("" if not moved else " Findings moved: "
+                    + ", ".join(f"F{m['from']} -> F{m['to']}" for m in moved) + ".")
+    cursor.execute("UPDATE tickets SET status = 'merged', merged_into = ? WHERE id = ?",
+                   (parent_id, child_id))
+    _note_sql(cursor, child_id, f"MERGED into {parent_id} as finding F{seq} "
+                                f"(was {child['status']}).{why}{carried_over}", now)
+    if make_user_facing:
+        cursor.execute('UPDATE tickets SET user_facing = 1 WHERE id = ?', (parent_id,))
+    if raise_priority:
+        cursor.execute('UPDATE tickets SET priority = ? WHERE id = ?',
+                       (child['priority'], parent_id))
+    _note_sql(cursor, parent_id,
+              f"MERGED IN {child_id} as finding F{seq} [{state}] — \"{_clip(child['title'], 80)}\"."
+              f"{why}{carried_over}" + "".join(f" {line}." for line in inherits), now)
+
+    result = {"success": True, "dry_run": dry_run, "child": child_id, "parent": parent_id,
+              "child_was": child['status'], "finding": seq, "finding_state": state,
+              "moved_findings": moved, "inherits": inherits,
+              "ticket": row_to_dict(cursor.execute('SELECT * FROM tickets WHERE id = ?',
+                                                   (parent_id,)).fetchone())}
+    if dry_run:
+        conn.rollback()
+    else:
+        conn.commit()
+    conn.close()
+    return result
+
+
+def unmerge_ticket(child_id: str, reason: str = None, dry_run: bool = False,
+                   target: str = None) -> Dict[str, Any]:
+    """Reverse merge_ticket: the child is its own ticket again.
+
+    It gets back the status it had when merged and the findings the merge
+    carried over (under their old numbers); its merge finding on the holding
+    ticket is marked 'moved' back to it — kept, not deleted, like everything
+    else. What the holder inherited at merge time (a raised priority, the
+    user-facing flag) stays and is named in the result: both are set-only
+    here, and lowering them is a decision, not a reversal. The user
+    confirmation the holder carried for this child ends with the merge.
+    """
+    child_id = (child_id or '').strip().upper()
+    conn, cursor, child, _ = _open_ticket(child_id, target)
+    if conn is None:
+        return child
+    # Level-3 code (a branch without this change) can give a merged ticket a
+    # status again and leave merged_into behind. That half-undone merge is
+    # finished here, keeping the status it was given.
+    half_undone = child['status'] != MERGED_STATUS and bool(child.get('merged_into'))
+    if child['status'] != MERGED_STATUS and not half_undone:
+        conn.close()
+        return {"success": False, "error": f"{child_id} is not merged ({child['status']})"}
+    finding = row_to_dict(cursor.execute(
+        "SELECT * FROM ticket_findings WHERE merged_ticket = ? AND state != 'moved' "
+        "ORDER BY id DESC LIMIT 1", (child_id,)).fetchone())
+    if not finding:
+        conn.close()
+        return {"success": False, "error": (
+            f"{child_id} is merged into {child.get('merged_into')} but its merge finding is "
+            f"missing — inspect the DB by hand")}
+    holder_id = finding['ticket_id']
+    restored = child['status'] if half_undone else (finding.get('merged_status') or 'open')
+    now = utc_now_db()
+    why = f" Reason: {reason.strip()}" if (reason or '').strip() else ""
+
+    back = []
+    for f in cursor.execute("SELECT id, seq, moved_from FROM ticket_findings "
+                            "WHERE ticket_id = ? AND moved_from IS NOT NULL ORDER BY seq",
+                            (holder_id,)).fetchall():
+        hops = f['moved_from'].split(' > ')
+        owner, _, number = hops[-1].rpartition(' F')
+        if owner != child_id or not number.isdigit():
+            continue
+        cursor.execute('UPDATE ticket_findings SET ticket_id = ?, seq = ?, moved_from = ? '
+                       'WHERE id = ?', (child_id, int(number), ' > '.join(hops[:-1]) or None,
+                                        f['id']))
+        back.append({"from": f['seq'], "to": int(number)})
+    cursor.execute("UPDATE ticket_findings SET state = 'moved', moved_to = ?, resolved_at = ?, "
+                   "resolution_note = ? WHERE id = ?",
+                   (child_id, now, f"un-merged (was {finding['state']}): {child_id} is its own "
+                                   f"ticket again.{why}", finding['id']))
+    cursor.execute('UPDATE tickets SET status = ?, merged_into = NULL WHERE id = ?',
+                   (restored, child_id))
+    returned = ("" if not back else " Findings returned: "
+                + ", ".join(f"F{m['from']} -> F{m['to']}" for m in back) + ".")
+    _note_sql(cursor, child_id, f"UN-MERGED from {holder_id} (finding F{finding['seq']}); "
+                                f"status back to {restored}.{why}{returned}", now)
+    _note_sql(cursor, holder_id, f"UN-MERGED {child_id} (was finding F{finding['seq']}, now "
+                                 f"marked moved).{why}{returned}", now)
+    holder = row_to_dict(cursor.execute('SELECT * FROM tickets WHERE id = ?',
+                                        (holder_id,)).fetchone())
+    # The merge wrote what it changed on the holder into the holder's notes.
+    kept = []
+    holder_notes = holder.get('notes') or ''
+    if f"is now user-facing (from {child_id})" in holder_notes:
+        kept.append(f"{holder_id} stays user-facing (set by the merge; the flag is set-only)")
+    raised = re.search(rf"priority raised (\w+) -> (\w+) \(from {re.escape(child_id)}\)",
+                       holder_notes)
+    if raised:
+        kept.append(f"{holder_id} keeps priority {holder['priority']} (the merge raised it "
+                    f"from {raised.group(1)}) — lower it by hand if that no longer holds")
+    result = {"success": True, "dry_run": dry_run, "child": child_id, "holder": holder_id,
+              "restored_status": restored, "finding": finding['seq'],
+              "returned_findings": back, "kept": kept}
+    if dry_run:
+        conn.rollback()
+    else:
+        conn.commit()
+    conn.close()
+    return result
+
+
+# ── Groups and epics (SIMP-D2-155) ──────────────────────────────────────────
+
+def group_tickets(by: str, status: Optional[str] = None, show_all: bool = False,
+                  target: str = None, all_projects: bool = False,
+                  **filters) -> Dict[str, Any]:
+    """Tickets grouped by 'subject' or 'epic'.
+
+    Each group carries counts by status over ALL its tickets that match the
+    non-status filters (merged excluded) plus its open findings, and the rows
+    to show: the status filter's rows (default open; every status with
+    show_all). Groups with no row to show are left out. Order: most rows
+    first, then key; the ungrouped rows last. filters: ticket_type, project,
+    priority, query, subject, epic.
+    """
+    if by not in ('subject', 'epic'):
+        return {"success": False, "error": "group by 'subject' or 'epic'"}
+    if status and status not in LIST_STATUSES:
+        return {"success": False, "error": f"Invalid status. Must be one of: {LIST_STATUSES}"}
+    kwargs = dict(filters, show_all=True, limit=0, include_merged=(status == MERGED_STATUS))
+    if all_projects:
+        result = list_tickets_all(**kwargs)
+    else:
+        result = list_tickets(target=target, **kwargs)
+    if not result.get('success'):
+        return result
+    wanted = status or (None if show_all else 'open')
+    groups: Dict[str, Dict[str, Any]] = {}
+    for t in result['tickets']:
+        key = t.get(by) or ''
+        g = groups.setdefault(key, {"key": key or None, "counts": {}, "total": 0,
+                                    "findings_open": 0, "tickets": []})
+        if t.get('status') != MERGED_STATUS:
+            g['counts'][t['status']] = g['counts'].get(t['status'], 0) + 1
+            g['total'] += 1
+            g['findings_open'] += t.get('findings_open') or 0
+        if (wanted is None and t.get('status') != MERGED_STATUS) or t.get('status') == wanted:
+            g['tickets'].append(t)
+    ordered = sorted((g for g in groups.values() if g['tickets']),
+                     key=lambda g: (g['key'] is None, -len(g['tickets']), g['key'] or ''))
+    if by == 'epic':
+        for g in ordered:
+            got = get_ticket(g['key']) if g['key'] else {}
+            epic_row = got.get('ticket') or {}
+            g['title'] = epic_row.get('title') or ('' if not g['key'] else '(epic ticket not found)')
+            g['status'] = epic_row.get('status')
+    shown = sum(len(g['tickets']) for g in ordered)
+    return {"success": True, "by": by, "groups": ordered, "shown": shown, "total": shown,
+            "findings_summary": result.get('findings_summary'), "merged_hidden": result.get('merged_hidden', 0)}
+
+
+def epic_summary(target: str = None, all_projects: bool = False) -> Dict[str, Any]:
+    """One row per ticket that is someone's epic: counts of the tickets tied
+    to it by status (merged excluded) and their open findings. An epic id
+    that names no ticket still gets a row — nothing tied is hidden."""
+    if all_projects:
+        epics = []
+        for proj in get_all_projects():
+            if (Path(proj["path"]) / "database" / "tickets.db").exists():
+                part = epic_summary(target=proj["name"])
+                if part.get("success"):
+                    epics.extend(part["epics"])
+        return {"success": True, "epics": epics}
+    try:
+        conn = get_connection(target=target)
+    except ValueError as e:
+        return {"success": False, "error": str(e)}
+    counts = ", ".join(f"SUM(t.status = '{s}') AS n_{s}" for s in VALID_STATUSES)
+    rows = conn.execute(f'''
+        SELECT t.epic AS id, e.status AS status, e.priority AS priority, e.title AS title,
+               COUNT(*) AS linked, {counts},
+               (SELECT COUNT(*) FROM ticket_findings f JOIN tickets x ON x.id = f.ticket_id
+                 WHERE x.epic = t.epic AND x.status != 'merged' AND f.state = 'open')
+                   AS findings_open
+        FROM tickets t LEFT JOIN tickets e ON e.id = t.epic
+        WHERE t.epic IS NOT NULL AND t.epic != '' AND t.status != 'merged'
+        GROUP BY t.epic
+        ORDER BY e.created_at, e.rowid, t.epic
+    ''').fetchall()
+    conn.close()
+    epics = [{"id": r['id'], "status": r['status'], "priority": r['priority'],
+              "title": r['title'] if r['title'] is not None else '(epic ticket not found)',
+              "linked": r['linked'], "findings_open": r['findings_open'],
+              "counts": {s: r[f'n_{s}'] for s in VALID_STATUSES if r[f'n_{s}']}}
+             for r in rows]
+    return {"success": True, "epics": epics}

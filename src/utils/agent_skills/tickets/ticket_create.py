@@ -11,6 +11,10 @@ Usage:
         --description "Observed during gameplay: canvas redraws incorrectly after window resize." \
         --how-discovered "Spotted during debug session" \
         --target other-project
+    python src/utils/agent_skills/tickets/ticket_create.py --type bug --origin agent_found \
+        --title "..." --subject mob-combat --epic PROJ-L1-009     # group slug + epic ticket
+    python src/utils/agent_skills/tickets/ticket_create.py --type bug --origin agent_found \
+        --split-from PROJ-L1-001 --title "..."    # an ENTIRELY NEW bug found while working 001
 
 Output:
     OK PROJ-001 created
@@ -48,9 +52,16 @@ def main():
                              'user_report tickets get the closure guard — done/wont_fix '
                              'then require the user\'s confirmation.')
     parser.add_argument('--split-from', default=None, dest='split_from',
-                        help='Parent ticket ID this was split from during diagnosis '
-                             '(replaces "Split from X" prose; read by the protocol-gate '
-                             'reframe check).')
+                        help='Ticket that was being worked when this ENTIRELY NEW bug was '
+                             'found (SIMP-D2-155). Something that is part of that ticket\'s '
+                             'own work is not a new ticket: ticket_update --id X --finding. '
+                             'Inherits X\'s subject and epic unless --subject/--epic are '
+                             'given; read by the protocol-gate reframe check.')
+    parser.add_argument('--subject', default=None,
+                        help='Group slug for related tickets, e.g. mob-combat '
+                             '(a-z, 0-9, dashes).')
+    parser.add_argument('--epic', default=None,
+                        help='ID of the ticket in the same DB that acts as this one\'s epic.')
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'Defaults to active project in projects.yaml.')
@@ -80,6 +91,16 @@ def main():
         for s in similar:
             print(f"  {s['id']}  [{s['status']}]  {s['title']}  (similarity {s['score']:.2f})")
 
+    # The new-bug test (SIMP-D2-155, user decision 2026-10-07). Advisory only:
+    # creation proceeds and the agent decides — with the test in view.
+    parent = args.split_from.upper() if args.split_from else None
+    if parent:
+        print(f"NOTE --split-from {parent}: a new ticket is for an ENTIRELY NEW bug found "
+              f"while working {parent} — it is recorded and not worked right away. If this is "
+              f"part of {parent}'s own work (a side measurement, a neighbouring case, a limit "
+              f"of the fix), it is a finding on that ticket instead: "
+              f"ticket_update.py --id {parent} --finding \"...\"")
+
     result = create_ticket(
         ticket_type=args.ticket_type,
         title=args.title,
@@ -89,9 +110,15 @@ def main():
         priority=args.priority,
         target=args.target,
         origin=args.origin,
-        split_from=args.split_from.upper() if args.split_from else None,
+        split_from=parent,
         user_facing=args.user_facing,
+        subject=args.subject,
+        epic=args.epic,
     )
+    if result.get('inherited'):
+        print(f"NOTE inherited from {parent}: "
+              + ", ".join(f"{k} {v}" for k, v in result['inherited'].items())
+              + " — override with --subject / --epic")
 
     cli_finish(result, ok=f"{result.get('id')} created" if result.get('success') else "")
 

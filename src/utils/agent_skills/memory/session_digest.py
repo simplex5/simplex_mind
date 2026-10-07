@@ -115,7 +115,16 @@ def _get_open_tickets() -> Dict[str, Any]:
         critical = [t for t in tickets if t.get('priority') == 'critical']
         high = [t for t in tickets if t.get('priority') == 'high']
 
+        # Open bugs by subject group (SIMP-D2-155) — uncapped, so the counts are the queue.
+        bug_result = _ticket_list(status='open', ticket_type='bug', limit=0, target=active_target)
+        bug_subjects: Dict[str, int] = {}
+        for t in (bug_result.get('tickets', []) if bug_result.get('success') else []):
+            key = t.get('subject') or ''
+            bug_subjects[key] = bug_subjects.get(key, 0) + 1
+
         return {
+            "bug_subjects": bug_subjects,
+            "findings": result.get('findings_summary') or {},
             # 'total' is the uncapped COUNT(*); the row list is capped at the
             # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
             "count": result.get('total', len(tickets)),
@@ -129,6 +138,44 @@ def _get_open_tickets() -> Dict[str, Any]:
     except Exception as e:
         log.warning("digest: ticket section unavailable (%s)", e)
         return {**empty, "error": f"{type(e).__name__}: {e}"}
+
+
+BUG_SUBJECT_GROUPS = 5   # subject groups named on the digest line; the rest are summed
+FINDING_TICKETS = 5      # tickets named on the open-findings line
+
+
+def _bug_subject_line(bug_subjects: Dict[str, int]) -> str:
+    """`Open bugs by subject: mob-combat 12 · ui 4 · +2 more groups (5) · ungrouped 46`
+    — most bugs first, then slug, so the line is the same for the same queue."""
+    if not bug_subjects:
+        return ""
+    groups = sorted(((n, s) for s, n in bug_subjects.items() if s), key=lambda g: (-g[0], g[1]))
+    parts = [f"{s} {n}" for n, s in groups[:BUG_SUBJECT_GROUPS]]
+    rest = groups[BUG_SUBJECT_GROUPS:]
+    if rest:
+        parts.append(f"+{len(rest)} more groups ({sum(n for n, _ in rest)})")
+    if bug_subjects.get(''):
+        parts.append(f"ungrouped {bug_subjects['']}")
+    return "Open bugs by subject: " + " · ".join(parts)
+
+
+def _findings_lines(findings: Dict[str, Any]) -> List[str]:
+    """Open findings are unfinished work recorded on tickets rather than as
+    tickets (SIMP-D2-155) — the digest counts them so they are not out of
+    sight, and calls out any that sit behind a closed-looking status."""
+    if not findings or not findings.get('open'):
+        return []
+    named = ", ".join(f"{r['id']} ({r['open']})" for r in findings.get('top', [])[:FINDING_TICKETS])
+    more = findings.get('tickets', 0) - min(len(findings.get('top', [])), FINDING_TICKETS)
+    lines = [f"Open findings: {findings['open']} on {findings.get('tickets', 0)} ticket(s) — "
+             f"{named}{f', +{more} more' if more > 0 else ''}"]
+    stranded = findings.get('closed_looking') or []
+    if stranded:
+        lines.append("  !! behind a closed-looking status: "
+                     + ", ".join(f"{r['id']} ({r['status']})" for r in stranded[:FINDING_TICKETS])
+                     + (f", +{len(stranded) - FINDING_TICKETS} more"
+                        if len(stranded) > FINDING_TICKETS else ""))
+    return lines
 
 
 def _get_checklist_line() -> str:
@@ -523,6 +570,10 @@ def generate_digest() -> str:
     if tickets['high']:
         for t in tickets['high']:
             parts.append(f"  HIGH: {t.get('id')} — {t.get('title')}")
+    subject_line = _bug_subject_line(tickets.get('bug_subjects') or {})
+    if subject_line:
+        parts.append(subject_line)
+    parts.extend(_findings_lines(tickets.get('findings') or {}))
     if tickets['in_progress']:
         parts.append("In progress:")
         for t in tickets['in_progress']:

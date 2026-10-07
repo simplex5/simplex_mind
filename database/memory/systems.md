@@ -352,6 +352,22 @@ the protocol gate skip task notifications and harness prompts; `push_guard` also
 prompts typed mid-turn (`queued_command` attachments) are stored as user rows. Known gaps, ticketed: token
 usage stored once per content block (SIMP-D2-149), subagent transcripts not ingested (SIMP-D2-150).
 
+**Ticket findings, merge, subject groups and epics** (SIMP-D2-155, 2026-10-07 — user decision after agents
+created 56 bug tickets against 37 handled in three days, 35 of them split off a ticket being fixed): a
+finding made while resolving a ticket is recorded ON that ticket (`ticket_update --finding`, shown as
+F1, F2 …; states open / fixed / accepted_limit / wont_fix / moved) instead of minted as a new ticket.
+Closure guard rule 3 denies `pending_user_verification` / `done` / `wont_fix` while a finding is open;
+the exits are `--resolve-finding N --as …` (a note is required for a limit or a decline) and
+`--promote-finding N` (an entirely new bug: its own ticket, recorded and not worked right away).
+`ticket_merge.py CHILD --into PARENT` folds an existing ticket into another as one finding, leaves the
+child at status `merged` with a pointer, carries a user-reported child's confirmation requirement to the
+parent, and reverses with `--undo`. Tickets carry `subject` (kebab-case group) and `epic` (another
+ticket's id); `ticket_list` gains `--subject`, `--epic`, `--group-by subject|epic`, `--epics` and
+`--next N` (open bugs critical → low, oldest first — the order bug work is taken in). The session digest
+prints open bugs by subject and open findings. tickets.db migration 4; level-3 code keeps working on a
+migrated file but does not see findings or apply rule 3, so findings and merges are recorded in a
+project's DB only once that project's branch carries this code.
+
 ---
 
 ## Retired Systems

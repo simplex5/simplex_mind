@@ -89,7 +89,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Known limits
 
-- <what this checklist does not cover, so it is not mistaken for covered>
+{known_limits}- <what this checklist does not cover, so it is not mistaken for covered>
 
 ## Dev command appendix
 
@@ -155,8 +155,22 @@ def next_sequence(day_dir: Path) -> str:
     return f"{n:02d}"
 
 
+def accepted_limits(ticket: dict) -> list:
+    """The ticket's findings accepted as known limits (SIMP-D2-155) — things
+    the user is told about, so they open the scaffold's Known limits section."""
+    lines = []
+    for f in ticket.get('findings') or []:
+        if f.get('state') != 'accepted_limit':
+            continue
+        text = ' '.join((f.get('text') or '').split())
+        note = ' '.join((f.get('resolution_note') or '').split())
+        lines.append(f"- Accepted limit ({ticket.get('id')} F{f.get('seq')}): {text}"
+                     + (f" — {note}" if note else ""))
+    return lines
+
+
 def build(project: dict, feature: str, ticket_id: str, covers: list, title: str = None,
-          today: date = None, platform: str = None) -> tuple:
+          today: date = None, platform: str = None, limits: list = None) -> tuple:
     """(absolute path, relative path posix, content). Does not write."""
     if not SLUG_RE.match(feature):
         raise ValueError("--feature must be a lowercase slug like 'digest-count' (a-z, 0-9, dashes)")
@@ -184,6 +198,7 @@ def build(project: dict, feature: str, ticket_id: str, covers: list, title: str 
             repo_bash=re.sub(r'^([A-Za-z]):', lambda m: '/' + m.group(1).lower(), root.as_posix()),
         ),
         activate='source venv/Scripts/activate' if windows else 'source venv/bin/activate',
+        known_limits=''.join(f"{line}\n" for line in (limits or [])),
     )
     rel = path.relative_to(root).as_posix()
     return path, rel, content
@@ -219,7 +234,8 @@ def main(argv=None) -> int:
 
     try:
         project = resolve_project(args.target)
-        path, rel, content = build(project, args.feature, ticket_id, args.covers, args.title)
+        path, rel, content = build(project, args.feature, ticket_id, args.covers, args.title,
+                                   limits=accepted_limits(ticket))
     except ValueError as e:
         print(f"ERROR {e}")
         return 1

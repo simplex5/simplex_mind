@@ -417,3 +417,70 @@ def test_awaiting_list_that_fits_gets_no_more_line(monkeypatch):
     monkeypatch.setattr(session_digest, "_ticket_list", _pending(7, 7))
     out = session_digest.generate_digest()
     assert "AWAITING YOUR CONFIRMATION" in out and "more — run" not in out
+
+
+# ── SIMP-D2-155: open bugs by subject, open findings ────────────────────────
+
+def _bugs(subjects, findings_summary=None):
+    rows = [{"id": f"X-{i}", "title": f"t{i}", "priority": "low", "subject": s}
+            for i, s in enumerate(subjects)]
+
+    def fake(**kw):
+        if kw.get("status") != "open":
+            return {"success": True, "tickets": [], "total": 0}
+        return {"success": True, "tickets": rows, "total": len(rows),
+                "findings_summary": findings_summary or {}}
+    return fake
+
+
+def test_open_bugs_by_subject_line_names_top_groups_and_the_ungrouped(monkeypatch):
+    subjects = (["mob-combat"] * 4 + ["ui"] * 3 + ["build"] * 3 + ["audio"] * 2 + ["save"] * 2
+                + ["nav"] + ["zoning"] + [None] * 6)
+    monkeypatch.setattr(session_digest, "_ticket_list", _bugs(subjects))
+    out = session_digest.generate_digest()
+    # most bugs first, slug breaks ties, groups past the fifth are summed, ungrouped last
+    assert ("Open bugs by subject: mob-combat 4 · build 3 · ui 3 · audio 2 · save 2 · "
+            "+2 more groups (2) · ungrouped 6") in out.splitlines()
+
+
+def test_bug_subject_query_is_uncapped_open_bugs(monkeypatch):
+    seen = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    out = session_digest.generate_digest()
+    assert {"status": "open", "ticket_type": "bug", "limit": 0, "target": None} in seen
+    assert "Open bugs by subject" not in out and "Open findings" not in out  # nothing to say
+
+
+def test_open_findings_line_and_the_closed_looking_callout(monkeypatch):
+    summary = {"open": 6, "tickets": 3,
+               "top": [{"id": "X-9", "status": "in_progress", "open": 3},
+                       {"id": "X-4", "status": "pending_user_verification", "open": 2},
+                       {"id": "X-7", "status": "open", "open": 1}],
+               "closed_looking": [{"id": "X-4", "status": "pending_user_verification", "open": 2}]}
+    monkeypatch.setattr(session_digest, "_ticket_list", _bugs([], summary))
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open findings: 6 on 3 ticket(s) — X-9 (3), X-4 (2), X-7 (1)" in lines
+    assert "  !! behind a closed-looking status: X-4 (pending_user_verification)" in lines
+
+
+def test_digest_block_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """End to end against list_tickets itself, not a stub of its result."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    a = ticket_db.create_ticket("bug", "Chase stalls", target="alpha", origin="agent_found",
+                                subject="mob-combat")["id"]
+    ticket_db.create_ticket("bug", "No group", target="alpha", origin="agent_found")
+    ticket_db.create_ticket("feature", "Not a bug", target="alpha", subject="mob-combat")
+    folded = ticket_db.create_ticket("bug", "Folded", target="alpha", origin="agent_found",
+                                     subject="mob-combat")["id"]
+    ticket_db.add_finding(a, "also on slopes")
+    ticket_db.merge_ticket(folded, a)
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 3" in lines                                   # the merged ticket is not open
+    assert "Open bugs by subject: mob-combat 1 · ungrouped 1" in lines
+    assert f"Open findings: 2 on 1 ticket(s) — {a} (2)" in lines
