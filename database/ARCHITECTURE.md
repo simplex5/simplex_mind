@@ -15,7 +15,7 @@ deleted. `simplex bench` writes nothing under `database/`: its sandboxes and rep
 `<system temp>/simplex-bench/`.
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–4), `ticket_db.py` (1–3), `conversation_db.py` (1–4) — declare an ordered
+(migrations 1–4), `ticket_db.py` (1–4), `conversation_db.py` (1–4) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -99,7 +99,18 @@ Migration 2 (SIMP-D2-063) rebuilds the table to add `origin`/`split_from` and th
 `pending_user_verification` status; the rebuild runs inside one `BEGIN IMMEDIATE`
 transaction with a row-presence assertion (SIMP-D2-070), so an interrupted copy rolls back
 to the intact v1 table instead of stranding rows in `tickets_old`. Migration 3 (SIMP-D2-080)
-adds `user_facing` and `checklist` (plain `ALTER TABLE ... ADD COLUMN`).
+adds `user_facing` and `checklist` (plain `ALTER TABLE ... ADD COLUMN`). Migration 4
+(SIMP-D2-155) adds the `ticket_findings` table, `subject` / `epic` / `merged_into` and the
+`merged` status. The status CHECK changes, so the table is rebuilt again — same atomic
+pattern (`tickets` → `tickets_v3` → new `tickets` → copy by named column in rowid order →
+row-presence assertion → drop), with every state check INSIDE the `BEGIN IMMEDIATE` so two
+sessions that both read `user_version 3` cannot rebuild twice. Measured on a 991-ticket DB:
+about 33 ms. **Level-3 code on a level-4 file** (a branch that has not merged the change):
+it opens, lists, creates and updates without error — `run_migrations` skips what it does
+not know, `SELECT *` tolerates the new columns, inserts name theirs. It does not show
+findings, does not apply closure-guard rule 3, lists `merged` rows under `--all`, and its
+`--status` can re-status a merged ticket (`ticket_merge.py <ID> --undo` on new code repairs
+that). Nothing is damaged; the gaps close when the branch merges the change.
 
 **One database per project:** each project registered in `projects.yaml` has its own DB at
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
@@ -122,6 +133,7 @@ are historical records and are not rewritten.
 | Table | Purpose |
 |-------|---------|
 | `tickets` | Bug/feature/task/improvement/documentation tracking |
+| `ticket_findings` | What was found while a ticket was being worked (SIMP-D2-155) — one row per finding, numbered per ticket |
 | `ticket_counter` | Auto-increment counter for the numeric segment of ticket IDs |
 
 ### `tickets` columns
@@ -130,7 +142,7 @@ are historical records and are not rewritten.
 |--------|------|-------|
 | `id` | TEXT PK | Format: `<PREFIX>-<MACHINE>-NNN` (e.g. `SIMP-L1-042`; prefix + machine id from projects.yaml; `NNN` = 3-digit minimum, grows past 999) |
 | `ticket_type` | TEXT | `bug`, `feature`, `task`, `improvement`, `documentation` |
-| `status` | TEXT | `open`, `in_progress`, `blocked`, `pending_user_verification` (fix awaiting the user's test — non-terminal), `done`, `wont_fix` |
+| `status` | TEXT | `open`, `in_progress`, `blocked`, `pending_user_verification` (fix awaiting the user's test — non-terminal), `done`, `wont_fix`, `merged` (v4: set only by `merge_ticket`, never by `--status`; a pointer — hidden from open counts and from `--all`) |
 | `priority` | TEXT | `low`, `medium`, `high`, `critical` |
 | `title` | TEXT | Short description |
 | `description` | TEXT | Full details |
@@ -141,14 +153,36 @@ are historical records and are not rewritten.
 | `resolved_at` | TEXT | Set when status becomes `done` or `wont_fix`; cleared by any non-terminal status, including `pending_user_verification` |
 | `notes` | TEXT | Append-only notes field; a guarded closure appends the user's verbatim confirmation as an audit line |
 | `origin` | TEXT | `user_report`, `agent_found`, `checklist_review`, `automated`, or NULL (pre-v2 rows); the CLI requires it for bugs; not update-mutable. Drives the closure guard (SIMP-D2-063) |
-| `split_from` | TEXT | Parent ticket ID when split off during diagnosis; indexed; read by protocol_gate's reframe check |
+| `split_from` | TEXT | The ticket that was being worked when this entirely new bug was found (also set by `promote_finding`); indexed; read by protocol_gate's reframe check |
 | `user_facing` | INTEGER | 1 when the change alters what the user runs/reads/sees (migration v3, SIMP-D2-080); set-only. Drives closure-guard rule 2 |
 | `checklist` | TEXT | Path of the manual-test checklist (`testing/<date>/NN-<date>_<slug>-manual-tests.md`, validated to exist); required before a user-facing ticket can park at `pending_user_verification` |
+| `subject` | TEXT | Group slug for related tickets (kebab-case, ≤ 40 chars, e.g. `mob-combat`); indexed (v4, SIMP-D2-155) |
+| `epic` | TEXT | Id of the ticket in the SAME DB that acts as this one's epic; validated to exist, one level deep (an epic has no epic); indexed (v4) |
+| `merged_into` | TEXT | Set with status `merged`: the ticket this one was folded into; indexed (v4) |
+
+### `ticket_findings` columns (v4, SIMP-D2-155)
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | INTEGER PK | Autoincrement |
+| `ticket_id` | TEXT | The ticket the finding is on (no FK, like `split_from`); changes when a merge carries the finding to the parent |
+| `seq` | INTEGER | Per-ticket number, shown as `F<seq>`; `UNIQUE(ticket_id, seq)` |
+| `text` | TEXT | The finding. For a merge finding: `[merged <child>] <title>`, the child's description, and a one-line-per-note digest of its notes |
+| `state` | TEXT | `open`, `fixed`, `accepted_limit` (a known limit the user is told about), `wont_fix`, `moved` (promoted to its own ticket, or un-merged) |
+| `found_by` | TEXT | Free short text: implementer / reviewer / verifier / user / orchestrator |
+| `moved_to` | TEXT | Ticket id the finding became (`promote_finding`) or went back to (`unmerge_ticket`) |
+| `merged_ticket` | TEXT | Set on the one finding that IS a merged child ticket; indexed |
+| `merged_status` | TEXT | The status that child had when merged — what the closure guard reads to decide whether the parent carries its user-confirmation requirement |
+| `moved_from` | TEXT | `<child id> F<n>` on a finding a merge carried over (hops joined with ` > `, newest last) |
+| `created_at` / `resolved_at` | TEXT | Auto-set / set when the state leaves `open` |
+| `resolution_note` | TEXT | Why it got its outcome; required for `accepted_limit` and `wont_fix`; a reopen keeps the earlier outcome in it |
 
 ### Writers
 
 - `ticket_create.py` — manual ticket creation; warns on near-duplicate titles via `find_similar_tickets()` (SIMP-D2-071, advisory)
 - `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; rule 2 (SIMP-D2-080) denies `pending_user_verification` on `user_facing` rows without a recorded `checklist` and `done`/`wont_fix` without checklist + confirmation; outcomes logged to hooks.db event `closure_guard`
+- `ticket_update.py` → `add_finding()` / `resolve_finding()` / `promote_finding()` (SIMP-D2-155) — findings on the ticket being worked; closure-guard rule 3 denies `pending_user_verification`/`done`/`wont_fix` while one is `open` (hooks.db reason `findings:open`); `promote_finding` mints an open agent_found bug (user_report when the finding was found by the user) with `split_from` set
+- `ticket_merge.py` → `merge_ticket()` / `unmerge_ticket()` — child becomes one finding on the parent and status `merged`; one transaction (`--dry-run` rolls it back); the parent inherits the child's unmet closure requirements
 - `checklist_new.py` — records the scaffolded checklist path (`checklist` column) and, with `--mark-user-facing`, the flag
 - `memory_post_run.py` → `_check_anomalies()` — auto-creates bug tickets for high fix-cycle files (with dedup against open tickets)
 - `memory/memory_write.py --ticket <ID>` — appends a cross-reference note via `ticket_db.append_note`
@@ -156,10 +190,12 @@ are historical records and are not rewritten.
 
 ### Readers
 
-- `ticket_list.py` — list/filter tickets (`--all-projects` iterates every project's DB; `--query` LIKE-searches title+description across all statuses, uncapped)
-- `ticket_read.py` — read single ticket by ID
+- `ticket_list.py` — list/filter tickets (`--all-projects` iterates every project's DB; `--query` LIKE-searches title+description across all statuses, uncapped; `--next N`, `--subject`, `--epic`, `--group-by subject|epic`, `--epics` — SIMP-D2-155; order is priority, then `created_at`, then rowid)
+- `ticket_read.py` — read single ticket by ID, with its findings and merge pointer
 - `memory_post_run.py` — reads open tickets for dedup before creating new ones
-- `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`)
+- `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`); open bugs by subject and the open-findings summary (SIMP-D2-155)
+- `checklist_new.py` — reads the ticket's `accepted_limit` findings into the scaffold's Known limits section
+- `scripts/statusline.sh` — read-only counts by status; `merged` is not active
 - `tickets/pretooluse_gate.py` — read-only: any open/in_progress/pending_user_verification ticket created or touched since session start (SIMP-D2-071/099); session start = the SessionStart stamp in hooks.db (SIMP-D2-108)
 - `memory/memory_sweep.py` — read-only `get_ticket()` per cited ticket id for the `closed-ticket` rule (SIMP-D2-102)
 - `checklist_audit.py` / `checklist_complete.py` — read ticket status/titles for the checklist staleness report and the review summary
