@@ -364,6 +364,13 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
    their reason. Park at `pending_user_verification`; when the ticked copy comes back,
    `simplex checklist complete`, then close `--status wont_fix --user-confirmed "<their mark>"`.
 
+**Per-project opt-out (SIMP-L3-025, user decision 2026-10-07).** A `projects.yaml` entry with
+`checklists: false` turns this whole section off for that project's tickets: closure guard
+rule 2 is skipped, `simplex checklist new` refuses, and the digest drops the pending-checklist
+line. Its user-facing work closes on the user's word in chat. Rules 1 and 3 still apply
+(a user-reported bug still needs `--user-confirmed`). Only the user sets it; the brain
+(simplex_mind) cannot turn it off. Today: `cad` only.
+
 Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
 folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is
 committed on **develop only** — `git_commit.py merge-master` strips it from every master merge
@@ -582,7 +589,8 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 list output) cannot park at `pending_user_verification` without `--checklist <path>` recorded
 (an existing `*-manual-tests.md`), and cannot reach `done`/`wont_fix` without that checklist
 AND `--user-confirmed` quoting the user's marks. See "User-Facing Changes Ship With a
-Checklist" above. Runtime-agnostic: the denial lives in `ticket_db.update_ticket`.
+Checklist" above. Runtime-agnostic: the denial lives in `ticket_db.update_ticket`. Skipped for a
+project with `checklists: false` (SIMP-L3-025).
 
 **Closure guard rule 3 (SIMP-D2-155):** `pending_user_verification`, `done` and `wont_fix`
 are DENIED while any finding on the ticket is `open`; the denial lists them and names the
