@@ -266,7 +266,7 @@ def checklists_enabled(project: Optional[str]) -> bool:
     value = proj.get("checklists", True)
     if isinstance(value, bool):
         return value
-    return str(value).strip().lower() not in ("false", "no", "off", "0")
+    return str(value).split("#", 1)[0].strip().strip("'\"").lower() not in ("false", "no", "off", "0")
 
 
 def checklists_enabled_for_ticket(ticket_id: str) -> bool:

@@ -74,6 +74,17 @@ def test_fallback_parser_reads_false_string(two_projects, monkeypatch):
     assert project_resolver.checklists_enabled("alpha") is True
 
 
+def test_fallback_parser_ignores_an_inline_comment(two_projects, monkeypatch):
+    y = two_projects["yaml"]
+    text = y.read_text().replace("checklists: false\n  simplex_mind:",
+                                 "checklists: false   # no checklists here\n  simplex_mind:")
+    assert "false   # no checklists here" in text          # the comment really is in the file
+    y.write_text(text)
+    monkeypatch.setattr(project_resolver, "yaml", None)
+    monkeypatch.setattr(project_resolver, "_projects_cache", None)
+    assert project_resolver.checklists_enabled("beta") is False
+
+
 def test_off_project_user_facing_ticket_closes_without_checklist(two_projects):
     tid = ticket_db.create_ticket("feature", "Shape change", target="beta", user_facing=True)["id"]
     r = ticket_db.update_ticket(tid, target="beta", status="pending_user_verification")
