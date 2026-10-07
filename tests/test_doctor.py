@@ -247,7 +247,7 @@ def test_installed_version_probe_never_raises(monkeypatch):
 
 def test_verified_version_is_stamped_in_common():
     import _common
-    assert doctor._version_tuple(_common.CLAUDE_CODE_VERIFIED_VERSION) == (2, 1, 291)
+    assert doctor._version_tuple(_common.CLAUDE_CODE_VERIFIED_VERSION) == (2, 1, 293)
     assert doctor.check_claude_code_version in doctor.CHECKS
 
 
