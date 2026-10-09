@@ -146,7 +146,7 @@ python3 src/utils/agent_skills/tickets/ticket_create.py \
 # A consideration (SIMP-D2-157): seen on placeholder content, may still apply once real content
 # replaces it. --subject (the placeholder) is REQUIRED, --origin is not; recorded, not worked until then
 python3 src/utils/agent_skills/tickets/ticket_create.py \
-    --type consideration --subject placeholder-mobs --title "..."
+    --type consideration --origin agent_found --subject placeholder-mobs --title "..."
 
 # Read / list
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -211,9 +211,11 @@ Before anything an agent finds is recorded, it is sorted:
 - **Placeholder-only** — it exists only because of the placeholder itself, or of a rig built
   for the test → one line in the report. No ticket, no finding, no fix.
 - **A consideration** — seen on a placeholder, but may still apply once real content replaces
-  it → `ticket_create.py --type consideration --subject placeholder-<what>`. It is recorded
-  and NOT worked until that placeholder is replaced; `ticket_list.py --type consideration
-  --subject placeholder-<what>` is the list to revisit then.
+  it → `ticket_create.py --type consideration --origin agent_found --subject
+  placeholder-<what>`. It is recorded and NOT worked until that placeholder is replaced;
+  `ticket_list.py --type consideration --subject placeholder-<what>` is the list to revisit
+  then. The origin is given so that a consideration later re-typed to a bug is not taken
+  for one the user reported.
 
 "Found in the test scene" is not the test; whether the problem depends on the placeholder is.
 What the user reports is never sorted away: their symptom is a bug until they say otherwise.
