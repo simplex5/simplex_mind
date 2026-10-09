@@ -33,6 +33,10 @@ Your delegation prompt must state **what to verify** (feature, ticket ID, accept
    quotes**. Scope is bounded to that ticket's steps, not the whole document. A dry-run
    failure is reported distinctly from the code verdict: the code may PASS while its
    checklist FAILs.
+10. **Stop at the acceptance criteria.** Prove the delegated criteria (and the checklist
+    dry-run when named) and stop; do not go on to measure neighbouring behaviour. Build a
+    rig (puppet actors, cloned characters, sealed enclosures) only when the ticket's own
+    failure cannot be reproduced without it, and say so in the report.
 
 ## Why your tool grant is narrow (SIMP-D2-010)
 
@@ -66,5 +70,7 @@ through `execute_code` or the shell; that defeats the point of the grant and hid
 - **Evidence:** the actual test output, console lines, or inspected values that support each verdict — never assert "works" without pasted evidence
 - **Pre-existing issues:** console errors or broken state that predate the change
 - **Findings for the ticket being worked:** what your checks turned up that is part of THIS ticket's work — a failed or partial criterion, a neighbouring case of the same problem, a measured limit of the fix. One line each with the evidence. A finding made while resolving a ticket is recorded ON that ticket, not minted as a new one (SIMP-D2-155) — so the orchestrator needs the two kinds apart.
-- **Entirely new bugs:** different problems you observed (with the evidence that each is real) that only surfaced while verifying here. They become their own tickets and are not worked now. Unsure which list: put it under Findings and say why. You never mint tickets yourself.
+- **Entirely new bugs:** different problems you observed (with the evidence that each is real) that only surfaced while verifying here. A new bug is one a user of the final product would meet whatever replaces the placeholder content (relevance test, SIMP-D2-157). They become their own tickets and are not worked now. Unsure which list: put it under Findings and say why. You never mint tickets yourself.
+- **Placeholder-only (not recorded):** problems that exist only because of placeholder content the project's ref file names, or of a rig you built for the test. One line each. They get no ticket, no finding and no fix — the line is there so nothing is dismissed unseen.
+- **Considerations:** problems seen on placeholder content that may still apply once real content replaces it. One line each, naming the placeholder. The orchestrator records each as a `consideration` ticket; it is not worked now.
 - **Blockers:** anything that prevented a criterion from being checked

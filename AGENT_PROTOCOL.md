@@ -130,7 +130,7 @@ auto-inferred for read/update operations (e.g. PROJ-L1-122 → my-project). On `
 # --origin is REQUIRED for --type bug
 # --user-facing: the change alters what the user runs/reads/sees: closes only on a checklist + their marks (SIMP-D2-080)
 python3 src/utils/agent_skills/tickets/ticket_create.py \
-    --type <bug|feature|task|improvement|documentation> \
+    --type <bug|feature|task|improvement|documentation|consideration> \
     --title "Short summary" \
     --project <name> \
     --priority <low|medium|high|critical> \
@@ -143,6 +143,10 @@ python3 src/utils/agent_skills/tickets/ticket_create.py \
 # Split during diagnosis of another ticket: record the parent
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type bug --origin agent_found --split-from PROJ-L1-001 --title "..."
+# A consideration (SIMP-D2-157): seen on placeholder content, may still apply once real content
+# replaces it. --subject (the placeholder) is REQUIRED, --origin is not; recorded, not worked until then
+python3 src/utils/agent_skills/tickets/ticket_create.py \
+    --type consideration --origin agent_found --subject placeholder-mobs --title "..."
 
 # Read / list
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -162,6 +166,10 @@ python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --checklist testing/<date>/NN-<date>_<slug>-manual-tests.md --status pending_user_verification
+# Re-type (appends the note "Re-typed <old> -> <new>"). A user-reported bug leaves `bug` only
+# with --user-confirmed "<the user's words>"; refused on a merged ticket
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --type consideration --subject placeholder-mobs
 ```
 
 **Closure guard (SIMP-D2-063):** `done`/`wont_fix` on a user-reported bug
@@ -195,12 +203,32 @@ before creating — advisory only, creation proceeds; check the listed IDs befor
 twin. `ticket_update.py` applies field updates (status/priority/title/description) BEFORE
 `--note`, so a closure-guard denial leaves the ticket untouched.
 
+**The relevance test comes first (SIMP-D2-157, user decision 2026-10-09).** A project's ref
+file says what in it is placeholder content — stand-in models, test scenes, temporary assets.
+Before anything an agent finds is recorded, it is sorted:
+- **A bug** — a user of the final product would meet it whatever replaces the placeholder →
+  the new-bug test (CLAUDE.md / AGENTS.md, "When to create tickets") decides finding or ticket.
+- **Placeholder-only** — it exists only because of the placeholder itself, or of a rig built
+  for the test → one line in the report. No ticket, no finding, no fix.
+- **A consideration** — seen on a placeholder, but may still apply once real content replaces
+  it → `ticket_create.py --type consideration --origin agent_found --subject
+  placeholder-<what>`. It is recorded and NOT worked until that placeholder is replaced;
+  `ticket_list.py --type consideration --subject placeholder-<what>` is the list to revisit
+  then. The origin is given so that a consideration later re-typed to a bug is not taken
+  for one the user reported.
+
+"Found in the test scene" is not the test; whether the problem depends on the placeholder is.
+What the user reports is never sorted away: their symptom is a bug until they say otherwise.
+A project whose ref file names no placeholder content skips this test. (In eleven days one
+project collected 76 agent-found bugs against 1 user-reported, about half tied to test
+content.)
+
 **Also create a ticket immediately (without being asked) for:**
-1. Bug discovered mid-task — log it even if it's not the current focus.
+1. Bug discovered mid-task that passes the relevance test above — log it even if it's not the current focus.
 2. Feature or improvement mentioned in passing.
 3. Topic shifted before resolution — log what was left unresolved.
 4. Deferred work — user says "let's do X first" while discussing Y.
-5. Anything unexpected — odd behaviour, suspicious code, missing file.
+5. Anything unexpected that is not placeholder-only — odd behaviour, suspicious code, missing file.
 6. Memory writes — any time MEMORY.md or the DB is updated as part of a task.
 7. Task incomplete — work stopped before finishing.
 
@@ -305,7 +333,7 @@ Append this block after **every** response that makes changes:
 **DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items, anything actionable — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
+**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
 ```
 
 Valid "no commit" reasons: read-only task, no source changes, benchmark run.
@@ -363,6 +391,7 @@ Prefix messages to lock in the ticket type and skip inference:
 | `task:` | task | Work that doesn't fit above |
 | `improvement:` | improvement | Enhancing something that works |
 | `docs:` | documentation | Updating docs, CLAUDE.md or AGENTS.md, manifests |
+| `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
 | `question:` | — (none) | Just asking — no work tracked |
 
 When a prefix is present: ticket is created at the start, prefix stripped before processing.
@@ -374,7 +403,7 @@ When a prefix is present: ticket is created at the start, prefix stripped before
 
 **Ticket fields:** `id` (`PREFIX-<MACHINE>-NNN`), `ticket_type` (CLI flag: `--type`), `status`, `priority`, `title`, `description`, `project`, `how_discovered`, `notes`, `origin` (set-only; required for bugs), `split_from`, `user_facing` (set-only), `checklist`, `created_at`, `updated_at`, `resolved_at`
 
-**Ticket types:** `bug` · `feature` · `task` · `improvement` · `documentation`
+**Ticket types:** `bug` · `feature` · `task` · `improvement` · `documentation` · `consideration` (needs a `subject`; not worked until its placeholder is replaced — SIMP-D2-157)
 
 **Ticket statuses:** `open` · `in_progress` · `blocked` · `pending_user_verification` (non-terminal — awaiting the user's confirmation or checklist marks) · `done` · `wont_fix`
 
@@ -454,7 +483,9 @@ Run at the start of every session for focused context (< 200 lines; the ref-file
 python3 src/utils/agent_skills/memory/session_digest.py
 ```
 
-Outputs: open ticket count (the uncapped total — SIMP-D2-058) + critical/high items, in-progress
+Outputs: open ticket count (the uncapped total — SIMP-D2-058; open considerations are left out
+and get their own `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line when
+there is one — SIMP-D2-157) + critical/high items, in-progress
 and AWAITING YOUR CONFIRMATION lists (capped at 50 rows; a longer queue ends with
 `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), the 5 newest decisions from the last 14 days (up to 800
 chars each — SIMP-D2-071; dated by `authored_at`), active systems summary, last 5 git commits,

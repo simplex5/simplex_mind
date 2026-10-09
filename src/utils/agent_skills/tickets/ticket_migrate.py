@@ -31,6 +31,12 @@ sys.path.insert(0, str(_PROJECT_ROOT / "src" / "utils" / "agent_skills"))
 
 from project_resolver import get_all_projects  # noqa: E402 — needs sys.path insert above
 
+try:
+    from .ticket_db import init_db as _ticket_db_init
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from ticket_db import init_db as _ticket_db_init
+
 SHARED_DB = _PROJECT_ROOT / "database" / "tickets.db"
 
 
@@ -48,36 +54,15 @@ def build_targets() -> dict:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create ticket tables if they don't exist."""
-    cursor = conn.cursor()
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS tickets (
-            id TEXT PRIMARY KEY,
-            ticket_type TEXT NOT NULL CHECK(ticket_type IN ('bug', 'feature', 'task', 'improvement', 'documentation')),
-            status TEXT DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix')),
-            priority TEXT DEFAULT 'medium' CHECK(priority IN ('low', 'medium', 'high', 'critical')),
-            title TEXT NOT NULL,
-            description TEXT,
-            project TEXT DEFAULT 'global',
-            how_discovered TEXT DEFAULT 'manually logged',
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            resolved_at TEXT,
-            notes TEXT
-        )
-    ''')
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS ticket_counter (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            next_num INTEGER DEFAULT 1
-        )
-    ''')
-    cursor.execute('INSERT OR IGNORE INTO ticket_counter (id, next_num) VALUES (1, 1)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_type ON tickets(ticket_type)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_project ON tickets(project)')
-    cursor.execute('CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority)')
-    conn.commit()
+    """Create ticket tables if they don't exist — through ticket_db's own
+    versioned migrations, so there is one copy of the table DDL (SIMP-D2-157).
+
+    This tool used to carry a private pre-v2 CREATE TABLE. Adding a type to
+    that copy alone would have been a trap: the file it made had user_version
+    0, so ticket_db replayed migration 2 on it, and that step's frozen v2
+    CHECK refuses a row of the new type — the rebuild would roll back on
+    every connection."""
+    _ticket_db_init(conn)
 
 
 def get_ticket_num(ticket_id: str) -> int:

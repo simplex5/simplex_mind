@@ -15,7 +15,7 @@ Commands are written with `python3`. On macOS/Linux run them with `venv/bin/pyth
 
 Ticket create:
 ```
-python3 src/utils/agent_skills/tickets/ticket_create.py --type <bug|feature|task|improvement|documentation> --title "..." --priority <low|medium|high|critical> --description "..." [--origin <user_report|agent_found|checklist_review|automated>] [--split-from <PARENT-ID>] [--user-facing] [--subject <slug>] [--epic <EPIC-ID>]
+python3 src/utils/agent_skills/tickets/ticket_create.py --type <bug|feature|task|improvement|documentation|consideration> --title "..." --priority <low|medium|high|critical> --description "..." [--origin <user_report|agent_found|checklist_review|automated>] [--split-from <PARENT-ID>] [--user-facing] [--subject <slug>] [--epic <EPIC-ID>]
 ```
 `--origin` is REQUIRED for `--type bug` (the tool exits 1 without it); use the origin the orchestrator names.
 Add `--target <project>` only when the orchestrator names a target project explicitly.

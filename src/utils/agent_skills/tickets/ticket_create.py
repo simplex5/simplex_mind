@@ -15,6 +15,8 @@ Usage:
         --title "..." --subject mob-combat --epic PROJ-L1-009     # group slug + epic ticket
     python src/utils/agent_skills/tickets/ticket_create.py --type bug --origin agent_found \
         --split-from PROJ-L1-001 --title "..."    # an ENTIRELY NEW bug found while working 001
+    python src/utils/agent_skills/tickets/ticket_create.py --type consideration \
+        --subject placeholder-mobs --title "..."  # seen on placeholder content; not worked until it is replaced
 
 Output:
     OK PROJ-001 created
@@ -24,7 +26,8 @@ Output:
 import argparse
 import sys
 
-from ticket_db import create_ticket, find_similar_tickets, VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS
+from ticket_db import (create_ticket, find_similar_tickets, consideration_subject_error,
+                       VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS)
 try:
     from .._common import cli_finish
 except ImportError:
@@ -34,7 +37,9 @@ except ImportError:
 def main():
     parser = argparse.ArgumentParser(description='Create a new ticket')
     parser.add_argument('--type', required=True, choices=VALID_TYPES, dest='ticket_type',
-                        help='Ticket type')
+                        help='Ticket type. consideration (SIMP-D2-157) = a problem seen on '
+                             'placeholder content that may still apply once real content '
+                             'replaces it: needs --subject, and is not worked until then.')
     parser.add_argument('--title', required=True, help='Short summary')
     parser.add_argument('--description', default='', help='Full description')
     parser.add_argument('--project', default=None,
@@ -59,7 +64,8 @@ def main():
                              'given; read by the protocol-gate reframe check.')
     parser.add_argument('--subject', default=None,
                         help='Group slug for related tickets, e.g. mob-combat '
-                             '(a-z, 0-9, dashes).')
+                             '(a-z, 0-9, dashes). REQUIRED for --type consideration: the '
+                             'placeholder content it depends on, e.g. placeholder-mobs.')
     parser.add_argument('--epic', default=None,
                         help='ID of the ticket in the same DB that acts as this one\'s epic.')
     parser.add_argument('--target', default=None,
@@ -79,6 +85,11 @@ def main():
         print("ERROR --origin is required for bug tickets: who surfaced this? "
               f"One of: {VALID_ORIGINS}. user_report engages the closure guard "
               "(the ticket cannot be closed without the user's confirmation).")
+        sys.exit(1)
+    # A consideration waits on a placeholder being replaced; without the
+    # subject naming it, nothing would bring it back then (SIMP-D2-157).
+    if args.ticket_type == 'consideration' and not (args.subject or '').strip():
+        print(f"ERROR {consideration_subject_error()}")
         sys.exit(1)
 
     # Duplicate warning (SIMP-D2-071): near-identical titles already in the

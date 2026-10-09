@@ -83,7 +83,9 @@ At the start of every new session:
    `python3 src/utils/agent_skills/doctor.py` performs this classification plus full health checks.
 
 1. **Session digest** — injected automatically by the `SessionStart` hook (open tickets with
-   open bugs by subject and open findings, recent decisions, active systems, recent git commits). Verify it is present in context;
+   open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line —
+   open considerations are left out of `Open: N` (SIMP-D2-157) — and open findings, recent
+   decisions, active systems, recent git commits). Verify it is present in context;
    only if it is missing, run it manually:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
@@ -565,7 +567,7 @@ On `master` or `develop` (no active project), tickets fall through to simplex_mi
 # Create (targets active project by default)
 # --project is metadata only; --target picks the database
 python3 src/utils/agent_skills/tickets/ticket_create.py \
-    --type <bug|feature|task|improvement|documentation> \
+    --type <bug|feature|task|improvement|documentation|consideration> \
     --title "Short summary" \
     --project <name> \
     --priority <low|medium|high|critical> \
@@ -581,6 +583,10 @@ python3 src/utils/agent_skills/tickets/ticket_create.py \
 # Group related tickets: a subject slug, and the ticket that is their epic (same DB)
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type bug --origin agent_found --title "..." --subject mob-combat --epic PROJ-L1-009
+# A consideration (SIMP-D2-157): seen on placeholder content, may still apply once real content
+# replaces it. --subject (the placeholder) is REQUIRED, --origin is not; recorded, not worked until then
+python3 src/utils/agent_skills/tickets/ticket_create.py \
+    --type consideration --origin agent_found --subject placeholder-mobs --title "..."
 
 # Read / list
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -607,6 +613,10 @@ python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --subject mob-combat --epic PROJ-L1-009      # "" or none clears either
+# Re-type (appends the note "Re-typed <old> -> <new>"). A user-reported bug leaves `bug` only
+# with --user-confirmed "<the user's words>"; refused on a merged ticket
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --type consideration --subject placeholder-mobs
 
 # Findings: what was found while working PROJ-L1-001 goes ON PROJ-L1-001 (repeat --finding)
 python3 src/utils/agent_skills/tickets/ticket_update.py \
@@ -667,7 +677,7 @@ open child raises the parent's priority to its own. `merged` is set only by the 
 listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
 before creating — advisory only, creation proceeds; check the listed IDs before minting a
 twin. `ticket_update.py` runs finding steps first (each stays recorded), then field updates
-(status/priority/title/description), then `--note` — a closure-guard denial leaves the
+(status/priority/type/title/description), then `--note` — a closure-guard denial leaves the
 ticket's fields and notes untouched.
 
 ### Ambiguous ticket queries
@@ -695,6 +705,26 @@ its kind closes (closure guard rules 1–3). In three days 56 bug tickets were m
 handled, 35 of them split off a ticket that was being fixed; the queue grew while the work got
 done. A side measurement, a neighbouring case, a limit of the fix, something unexpected seen
 on the way: all findings.
+
+**The relevance test comes first (SIMP-D2-157, user decision 2026-10-09).** A project's ref
+file says what in it is placeholder content — stand-in models, test scenes, temporary assets.
+Before anything an agent finds is recorded, it is sorted:
+- **A bug** — a user of the final product would meet it whatever replaces the placeholder →
+  the new-bug test below decides finding or ticket.
+- **Placeholder-only** — it exists only because of the placeholder itself, or of a rig built
+  for the test → one line in the report. No ticket, no finding, no fix.
+- **A consideration** — seen on a placeholder, but may still apply once real content replaces
+  it → `ticket_create.py --type consideration --origin agent_found --subject
+  placeholder-<what>`. It is recorded and NOT worked until that placeholder is replaced;
+  `ticket_list.py --type consideration --subject placeholder-<what>` is the list to revisit
+  then. The origin is given so that a consideration later re-typed to a bug is not taken
+  for one the user reported.
+
+"Found in the test scene" is not the test; whether the problem depends on the placeholder is.
+What the user reports is never sorted away: their symptom is a bug until they say otherwise.
+A project whose ref file names no placeholder content skips this test. (In eleven days one
+project collected 76 agent-found bugs against 1 user-reported, about half tied to test
+content.)
 
 **The new-bug test.** A bug an agent finds is first shown to be real (play verification, a
 test, a reproduction), then checked against the ticket being worked:
@@ -805,6 +835,7 @@ Prefix your message to lock in the ticket type and skip inference:
 | `task:` | task | Work that doesn't fit the above |
 | `improvement:` | improvement | Enhancing something that already works |
 | `docs:` | documentation | Updating docs, manifests |
+| `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
 | `question:` | — (no ticket) | Just asking — no work to track |
 
 **Rules:**
@@ -826,7 +857,7 @@ After **every** response that makes changes, append:
 **DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
+**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
 ```
 
 Rules:

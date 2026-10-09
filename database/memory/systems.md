@@ -368,6 +368,21 @@ prints open bugs by subject and open findings. tickets.db migration 4; level-3 c
 migrated file but does not see findings or apply rule 3, so findings and merges are recorded in a
 project's DB only once that project's branch carries this code.
 
+**Consideration ticket type and the relevance test** (SIMP-D2-157, 2026-10-09 — user decision after one
+project collected 76 agent-found bugs against 1 user-reported in eleven days, about half tied to test
+content): a project's ref file says what in it is placeholder content, and what an agent finds is sorted
+before it is recorded — a bug (a user of the final product would meet it whatever replaces the
+placeholder), placeholder-only (one line in the report; no ticket, no finding, no fix), or a
+consideration (seen on a placeholder, may still apply once real content replaces it). `consideration`
+is a ticket type: `ticket_create --type consideration` needs `--subject placeholder-<what>`,
+`ticket_update --type` re-types an existing ticket (a user-reported bug leaves `bug` only with
+`--user-confirmed`; refused on a merged ticket), considerations never enter `--next`, and the session
+digest and the statusline count them apart from open work (`Considerations: N (…)`, `N considerations`).
+The implementer, verifier and reviewer reports carry Placeholder-only and Considerations lists; the
+verifier stops at the acceptance criteria and sibling sweeps stay inside the delegated scope.
+tickets.db migration 5 rebuilds the type CHECK; level-4 code reads, updates and closes consideration
+rows but cannot create or filter them and counts them as open.
+
 ---
 
 ## Retired Systems

@@ -392,8 +392,10 @@ def check_branch_mapping(root: Path) -> dict:
 
 def check_closure_guard(root: Path) -> dict:
     """Closure guard health (SIMP-D2-063): guard constants importable and the
-    ticket DBs carry the current schema — origin (v2), user_facing (v3) and
-    merged_into (v4, SIMP-D2-155: findings, groups, merge). A DB on an older
+    ticket DBs carry the current schema — origin (v2), user_facing (v3),
+    merged_into (v4, SIMP-D2-155: findings, groups, merge) and the
+    'consideration' type in the tickets CHECK (v5, SIMP-D2-157 — no new
+    column, so it is read from the table's DDL). A DB on an older
     level is not a failure — it migrates on its next ticket_db connection —
     but it is worth seeing, since the guard can't protect rows it can't see."""
     try:
@@ -417,11 +419,15 @@ def check_closure_guard(root: Path) -> dict:
             continue
         try:
             cols = {r[1] for r in _count_ro_all(db, "PRAGMA table_info(tickets)")}
-            (v2 if {"origin", "user_facing", "merged_into"} <= cols else v1).append(name)
+            ddl = _count_ro_all(db, "SELECT sql FROM sqlite_master "
+                                    "WHERE type='table' AND name='tickets'")
+            current = ({"origin", "user_facing", "merged_into"} <= cols
+                       and "'consideration'" in ((ddl[0][0] if ddl else '') or ''))
+            (v2 if current else v1).append(name)
         except sqlite3.Error:
             v1.append(f"{name} (unreadable)")
-    detail = (f"v4 schema (origin, user_facing/checklist, findings/groups/merged): "
-              f"{', '.join(v2) or 'none'}")
+    detail = (f"v5 schema (origin, user_facing/checklist, findings/groups/merged, "
+              f"consideration type): {', '.join(v2) or 'none'}")
     if v1:
         return _result("closure-guard", WARN,
                        f"{detail}; awaiting migration: {', '.join(v1)}",

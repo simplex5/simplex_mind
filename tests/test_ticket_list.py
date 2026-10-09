@@ -212,3 +212,46 @@ def test_title_newlines_collapsed(fake_projects, monkeypatch, capsys):
     ticket_db.create_ticket("task", "first line\nsecond line", target="alpha")
     out = run_cli(monkeypatch, capsys, "--target", "alpha")
     assert "first line second line" in out
+
+
+# --- SIMP-D2-157: considerations --------------------------------------------
+
+
+def test_next_never_lists_a_consideration(fake_projects, monkeypatch, capsys):
+    """A consideration waits on placeholder content; however old or urgent it
+    looks, it is not in the bug work order."""
+    cons = ticket_db.create_ticket("consideration", "Clips through the stand-in mob",
+                                   priority="critical", target="alpha",
+                                   subject="placeholder-mobs")["id"]
+    low = ticket_db.create_ticket("bug", "Low bug", priority="low", target="alpha",
+                                  origin="agent_found")["id"]
+    high = ticket_db.create_ticket("bug", "High bug", priority="high", target="alpha",
+                                   origin="agent_found", subject="placeholder-mobs")["id"]
+    for n in ("0", "1", "10"):
+        out = run_cli(monkeypatch, capsys, "--target", "alpha", "--next", n)
+        assert cons not in out and "consideration" not in out
+        assert out.splitlines()[0].startswith(f"NEXT {1 if n == '1' else 2} of 2 open bug ticket(s)")
+    assert out.index(high) < out.index(low)
+    # a bug re-typed to consideration leaves the order with it
+    assert ticket_db.update_ticket(high, ticket_type="consideration")["success"] is True
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--next", "0")
+    assert high not in out and low in out
+    assert out.splitlines()[0].startswith("NEXT 1 of 1 open bug ticket(s)")
+
+
+def test_type_consideration_is_the_list_to_revisit(fake_projects, monkeypatch, capsys):
+    mobs = ticket_db.create_ticket("consideration", "On the mob", target="alpha",
+                                   subject="placeholder-mobs")["id"]
+    scene = ticket_db.create_ticket("consideration", "In the scene", target="alpha",
+                                    subject="placeholder-scene")["id"]
+    bug = ticket_db.create_ticket("bug", "A bug", target="alpha", origin="agent_found",
+                                  subject="placeholder-mobs")["id"]
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--type", "consideration")
+    assert mobs in out and scene in out and bug not in out
+    assert "2 of 2 ticket(s) shown" in out
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--type", "consideration",
+                  "--subject", "placeholder-mobs", "--json")
+    assert [t["id"] for t in json_block(out)["tickets"]] == [mobs]
+    # the plain open listing still shows them, typed
+    out = run_cli(monkeypatch, capsys, "--target", "alpha")
+    assert "3 of 3 ticket(s) shown" in out and "consideration" in out
