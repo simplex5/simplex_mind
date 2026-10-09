@@ -1,4 +1,23 @@
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
 from tickets import ticket_db
+
+# The ticket CLIs use script-mode imports (`from ticket_db import ...`); recreate
+# that environment the way tests/test_ticket_list.py does. hook_state is the
+# top-level module ticket_db's guard logging falls back to — imported here so
+# conftest's isolation reaches it before any test logs a guard decision.
+SKILLS = Path(__file__).resolve().parents[1] / "src" / "utils" / "agent_skills"
+for d in (SKILLS / "tickets", SKILLS / "memory"):
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+
+import hook_state  # noqa: E402
+import ticket_create  # noqa: E402
+import ticket_update  # noqa: E402
 
 
 def test_create_ticket_id_format_and_counter(fake_projects):
@@ -136,3 +155,505 @@ def test_find_similar_tickets_never_raises(fake_projects, monkeypatch):
         raise RuntimeError("boom")
     monkeypatch.setattr(ticket_db, "get_connection", boom)
     assert ticket_db.find_similar_tickets("anything at all", target="alpha") == []
+
+
+# ── SIMP-D2-157: the 'consideration' type ───────────────────────────────────
+# A problem seen on placeholder content that may still apply once real content
+# replaces it. Schema v5 adds the type to the tickets CHECK (a table rebuild);
+# a consideration always carries the subject naming its placeholder; a
+# user-reported bug leaves 'bug' only on the user's word.
+
+# A frozen level-4 file, as migration 4 leaves it: every type, every status
+# (merged included), findings, every index.
+V4_SQL = """
+CREATE TABLE tickets (
+    id TEXT PRIMARY KEY,
+    ticket_type TEXT NOT NULL CHECK(ticket_type IN ('bug', 'feature', 'task', 'improvement', 'documentation')),
+    status TEXT DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix', 'merged')),
+    priority TEXT DEFAULT 'medium' CHECK(priority IN ('low', 'medium', 'high', 'critical')),
+    title TEXT NOT NULL,
+    description TEXT,
+    project TEXT DEFAULT 'global',
+    how_discovered TEXT DEFAULT 'manually logged',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    resolved_at TEXT,
+    notes TEXT,
+    origin TEXT CHECK(origin IN ('user_report', 'agent_found', 'checklist_review', 'automated')),
+    split_from TEXT,
+    user_facing INTEGER NOT NULL DEFAULT 0,
+    checklist TEXT,
+    subject TEXT,
+    epic TEXT,
+    merged_into TEXT
+);
+CREATE TABLE ticket_counter (id INTEGER PRIMARY KEY CHECK (id = 1), next_num INTEGER DEFAULT 1);
+INSERT INTO ticket_counter (id, next_num) VALUES (1, 11);
+CREATE TABLE ticket_findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'fixed', 'accepted_limit', 'wont_fix', 'moved')),
+    found_by TEXT,
+    moved_to TEXT,
+    merged_ticket TEXT,
+    merged_status TEXT,
+    moved_from TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    resolved_at TEXT,
+    resolution_note TEXT,
+    UNIQUE(ticket_id, seq)
+);
+CREATE INDEX idx_tickets_status ON tickets(status);
+CREATE INDEX idx_tickets_type ON tickets(ticket_type);
+CREATE INDEX idx_tickets_project ON tickets(project);
+CREATE INDEX idx_tickets_priority ON tickets(priority);
+CREATE INDEX idx_tickets_split_from ON tickets(split_from);
+CREATE INDEX idx_tickets_subject ON tickets(subject);
+CREATE INDEX idx_tickets_epic ON tickets(epic);
+CREATE INDEX idx_tickets_merged_into ON tickets(merged_into);
+CREATE INDEX idx_findings_merged_ticket ON ticket_findings(merged_ticket);
+INSERT INTO tickets (id, ticket_type, status, priority, title, description, project, notes, origin,
+                     split_from, user_facing, checklist, subject, epic, merged_into,
+                     created_at, updated_at, resolved_at) VALUES
+ ('ALPH-T9-001', 'bug', 'open', 'high', 'Open user bug', 'desc one', 'alpha', NULL, 'user_report',
+  NULL, 0, NULL, 'mob-combat', NULL, NULL, '2026-01-01 10:00:00', '2026-01-01 10:00:00', NULL),
+ ('ALPH-T9-002', 'bug', 'in_progress', 'critical', 'Split bug', 'desc two', 'alpha',
+  '[2026-01-02 09:00:00] a note', 'agent_found', 'ALPH-T9-001', 0, NULL, 'mob-combat', 'ALPH-T9-004',
+  NULL, '2026-01-02 10:00:00', '2026-01-02 11:00:00', NULL),
+ ('ALPH-T9-003', 'feature', 'blocked', 'low', 'Blocked feature', NULL, 'alpha', NULL, NULL,
+  NULL, 0, NULL, NULL, NULL, NULL, '2026-01-03 10:00:00', '2026-01-03 10:00:00', NULL),
+ ('ALPH-T9-004', 'task', 'pending_user_verification', 'medium', 'Parked task', 'd', 'alpha', NULL,
+  NULL, NULL, 1, 'testing/2026-01-04/01-2026-01-04_x-manual-tests.md', NULL, NULL, NULL,
+  '2026-01-04 10:00:00', '2026-01-04 10:00:00', NULL),
+ ('ALPH-T9-005', 'improvement', 'done', 'medium', 'Done improvement', 'd', 'alpha', NULL, NULL,
+  NULL, 0, NULL, NULL, NULL, NULL, '2026-01-05 10:00:00', '2026-01-06 10:00:00', '2026-01-06 10:00:00'),
+ ('ALPH-T9-006', 'documentation', 'wont_fix', 'low', 'Declined docs', 'd', 'alpha', NULL, NULL,
+  NULL, 0, NULL, NULL, NULL, NULL, '2026-01-06 10:00:00', '2026-01-07 10:00:00', '2026-01-07 10:00:00'),
+ ('ALPH-T9-007', 'task', 'merged', 'medium', 'Folded task', 'folded text', 'alpha',
+  '[2026-01-08 09:00:00] MERGED into ALPH-T9-002 as finding F1 (was open).', NULL,
+  NULL, 0, NULL, 'mob-combat', NULL, 'ALPH-T9-002', '2026-01-07 10:00:00', '2026-01-08 09:00:00', NULL),
+ ('ALPH-T9-008', 'bug', 'open', 'high', 'Legacy null-origin bug', 'd', 'alpha', NULL, NULL,
+  NULL, 0, NULL, NULL, NULL, NULL, '2026-01-08 10:00:00', '2026-01-08 10:00:00', NULL),
+ ('ALPH-T9-009', 'improvement', 'open', 'low', 'Open improvement', 'd', 'alpha', NULL, NULL,
+  NULL, 0, NULL, 'placeholder-mobs', NULL, NULL, '2026-01-09 10:00:00', '2026-01-09 10:00:00', NULL),
+ ('ALPH-T9-010', 'documentation', 'in_progress', 'medium', 'Docs under way', 'd', 'alpha', NULL, NULL,
+  NULL, 0, NULL, NULL, NULL, NULL, '2026-01-10 10:00:00', '2026-01-10 10:00:00', NULL);
+INSERT INTO ticket_findings (ticket_id, seq, text, state, found_by, merged_ticket, merged_status,
+                             created_at, resolved_at, resolution_note) VALUES
+ ('ALPH-T9-002', 1, '[merged ALPH-T9-007] Folded task', 'open', NULL, 'ALPH-T9-007', 'open',
+  '2026-01-08 09:00:00', NULL, NULL),
+ ('ALPH-T9-002', 2, 'Chase also stalls on slopes', 'open', 'reviewer', NULL, NULL,
+  '2026-01-08 09:30:00', NULL, NULL),
+ ('ALPH-T9-001', 1, 'Side measurement', 'fixed', 'verifier', NULL, NULL,
+  '2026-01-01 11:00:00', '2026-01-01 12:00:00', 'fixed in the same change');
+PRAGMA user_version = 4;
+"""
+V4_COLUMNS = ("id, ticket_type, status, priority, title, description, project, how_discovered, "
+              "created_at, updated_at, resolved_at, notes, origin, split_from, user_facing, "
+              "checklist, subject, epic, merged_into")
+TICKET_INDEXES = {"idx_tickets_status", "idx_tickets_type", "idx_tickets_project",
+                  "idx_tickets_priority", "idx_tickets_split_from", "idx_tickets_subject",
+                  "idx_tickets_epic", "idx_tickets_merged_into", "idx_findings_merged_ticket"}
+
+
+def _db_path(fake_projects) -> Path:
+    return fake_projects["proj_dir"] / "database" / "tickets.db"
+
+
+def _raw(path: Path, sql: str, params=()):
+    con = sqlite3.connect(path)
+    try:
+        return con.execute(sql, params).fetchall()
+    finally:
+        con.close()
+
+
+def _v4_db(path: Path) -> dict:
+    """Build the level-4 file; returns what must survive migration 5."""
+    con = sqlite3.connect(path)
+    con.executescript(V4_SQL)
+    con.commit()
+    con.close()
+    return _snapshot(path)
+
+
+def _snapshot(path: Path) -> dict:
+    return {
+        "tickets": _raw(path, f"SELECT {V4_COLUMNS} FROM tickets ORDER BY rowid"),
+        "findings": _raw(path, "SELECT * FROM ticket_findings ORDER BY id"),
+        "counter": _raw(path, "SELECT next_num FROM ticket_counter"),
+        "columns": [r[1] for r in _raw(path, "PRAGMA table_info(tickets)")],
+        "indexes": {r[0] for r in _raw(path, "SELECT name FROM sqlite_master WHERE type='index' "
+                                             "AND name NOT LIKE 'sqlite_%'")},
+    }
+
+
+def _tickets_ddl(path: Path) -> str:
+    return _raw(path, "SELECT sql FROM sqlite_master WHERE type='table' AND name='tickets'")[0][0]
+
+
+def test_migration_5_keeps_every_row_finding_and_index(fake_projects):
+    path = _db_path(fake_projects)
+    before = _v4_db(path)
+    assert len(before["tickets"]) == 10 and len(before["findings"]) == 3
+    assert {r[1] for r in before["tickets"]} == set(ticket_db.VALID_TYPES) - {"consideration"}
+    assert {r[2] for r in before["tickets"]} == set(ticket_db.LIST_STATUSES)
+    assert before["indexes"] == TICKET_INDEXES
+    assert "'consideration'" not in _tickets_ddl(path)
+
+    ticket_db.get_connection(target="alpha").close()  # runs migration 5
+
+    assert _raw(path, "PRAGMA user_version") == [(5,)]
+    assert _snapshot(path) == before          # rows in order, findings, counter, columns, indexes
+    assert "'consideration'" in _tickets_ddl(path)
+    assert "tickets_v4" not in {r[0] for r in _raw(path, "SELECT name FROM sqlite_master")}
+    assert _raw(path, "PRAGMA integrity_check") == [("ok",)]
+    # the read model still joins: the merged ticket points at its finding
+    merged = ticket_db.get_ticket("ALPH-T9-007")["ticket"]
+    assert merged["status"] == "merged" and merged["merged_finding"] == {
+        "ticket_id": "ALPH-T9-002", "seq": 1}
+    # the rebuilt CHECK takes the new type, and the counter carried on
+    r = ticket_db.create_ticket("consideration", "Seen on the stand-in mob", target="alpha",
+                                subject="placeholder-mobs")
+    assert r["success"] is True and r["id"] == "ALPH-T9-011"
+
+
+def test_migration_5_replay_is_a_no_op(fake_projects):
+    """A second session that also read user_version 4 runs migration 5 after
+    the first one committed: it must see the rebuilt table and not rebuild it."""
+    path = _db_path(fake_projects)
+    _v4_db(path)
+    ticket_db.get_connection(target="alpha").close()
+    ticket_db.create_ticket("consideration", "Kept across the replay", target="alpha",
+                            subject="placeholder-mobs")
+    after_first = _snapshot(path)
+    rootpage = _raw(path, "SELECT rootpage FROM sqlite_master WHERE name='tickets'")
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA user_version = 4")
+    con.commit()
+    ticket_db._migration_5_consideration_type(con)
+    con.close()
+    assert _snapshot(path) == after_first
+    assert len(after_first["tickets"]) == 11
+    # same table, not a second rebuild
+    assert _raw(path, "SELECT rootpage FROM sqlite_master WHERE name='tickets'") == rootpage
+    # and a whole second connection (version back at 4) lands on 5 without touching a row
+    ticket_db.get_connection(target="alpha").close()
+    assert _raw(path, "PRAGMA user_version") == [(5,)]
+    assert _snapshot(path) == after_first
+
+
+def test_migration_5_rolls_back_whole_rebuild_on_copy_failure(fake_projects, monkeypatch):
+    path = _db_path(fake_projects)
+    before = _v4_db(path)
+    good = ticket_db._V5_COPY_SQL
+    monkeypatch.setattr(ticket_db, "_V5_COPY_SQL", "INSERT INTO tickets SELECT * FROM no_such_table")
+    with pytest.raises(sqlite3.OperationalError):
+        ticket_db.get_connection(target="alpha")
+    assert _raw(path, "PRAGMA user_version") == [(4,)]
+    assert _snapshot(path) == before          # the v4 table, its rows and its indexes are back
+    assert "'consideration'" not in _tickets_ddl(path)
+    assert "tickets_v4" not in {r[0] for r in _raw(path, "SELECT name FROM sqlite_master")}
+    # and the untouched DB migrates cleanly once the fault is gone
+    monkeypatch.setattr(ticket_db, "_V5_COPY_SQL", good)
+    ticket_db.get_connection(target="alpha").close()
+    assert _raw(path, "PRAGMA user_version") == [(5,)]
+    assert _snapshot(path) == before
+
+
+def test_migration_5_refuses_ambiguous_remnant(fake_projects):
+    path = _db_path(fake_projects)
+    before = _v4_db(path)
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE tickets_v4 AS SELECT * FROM tickets WHERE 0")
+    con.commit()
+    con.close()
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        ticket_db.get_connection(target="alpha")
+    assert _raw(path, f"SELECT {V4_COLUMNS} FROM tickets ORDER BY rowid") == before["tickets"]
+    assert _raw(path, "PRAGMA user_version") == [(4,)]
+
+
+def test_fresh_db_lands_on_v5_and_accepts_the_type(fake_projects):
+    conn = ticket_db.get_connection(target="alpha")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.close()
+    path = _db_path(fake_projects)
+    assert version == 5
+    assert "'consideration'" in _tickets_ddl(path)
+    assert {r[0] for r in _raw(path, "SELECT name FROM sqlite_master WHERE type='index' "
+                                     "AND name NOT LIKE 'sqlite_%'")} == TICKET_INDEXES
+    r = ticket_db.create_ticket("consideration", "Clips through the stand-in", target="alpha",
+                                subject="placeholder-mobs")
+    assert r["success"] is True and r["ticket"]["ticket_type"] == "consideration"
+    assert r["ticket"]["origin"] is None and r["ticket"]["subject"] == "placeholder-mobs"
+    # the CHECK is still a CHECK
+    con = sqlite3.connect(path)
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute("INSERT INTO tickets (id, ticket_type, title) VALUES ('ALPH-T9-900', 'chore', 'x')")
+    con.close()
+
+
+def test_level_4_code_still_reads_and_writes_a_level_5_db(fake_projects):
+    """Rollout safety: a branch that has not merged this change runs level-4
+    code on a file a newer branch already migrated. run_migrations with the
+    first four steps, its column-naming INSERT, SELECT * and a status change
+    on a consideration row must all work."""
+    path = _db_path(fake_projects)
+    c = ticket_db.create_ticket("consideration", "Waits on the mob model", target="alpha",
+                                subject="placeholder-mobs")["id"]
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    from _common import run_migrations
+    assert run_migrations(con, ticket_db.MIGRATIONS[:4]) == 5  # nothing replayed
+    con.execute("INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered, "
+                "priority, origin, split_from, user_facing, subject, epic) VALUES "
+                "('ALPH-T9-900', 'task', 'old code wrote me', '', 'alpha', 'x', 'low', NULL, NULL, 0, "
+                "NULL, NULL)")
+    con.execute("UPDATE tickets SET status = 'in_progress' WHERE id = ?", (c,))
+    con.commit()
+    row = dict(con.execute("SELECT * FROM tickets WHERE id = ?", (c,)).fetchone())
+    con.close()
+    assert row["ticket_type"] == "consideration" and row["status"] == "in_progress"
+    assert ticket_db.get_ticket("ALPH-T9-900")["ticket"]["ticket_type"] == "task"
+
+
+def test_doctor_names_the_dbs_still_awaiting_migration_5(fake_projects, tmp_path):
+    """v5 adds no column, so doctor reads the type list out of the table's DDL."""
+    import doctor
+    _v4_db(_db_path(fake_projects))
+    r = doctor.check_closure_guard(tmp_path)
+    assert r["level"] == doctor.WARN and "awaiting migration: alpha" in r["detail"]
+    ticket_db.get_connection(target="alpha").close()
+    assert doctor.check_closure_guard(tmp_path)["level"] == doctor.OK
+
+
+def test_ticket_migrate_builds_its_tables_through_the_versioned_migrations(tmp_path):
+    """The historical migrate tool no longer carries its own CREATE TABLE."""
+    from tickets import ticket_migrate
+    path = tmp_path / "made-by-migrate.db"
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    ticket_migrate.init_db(con)
+    con.execute("INSERT INTO tickets (id, ticket_type, title, subject) VALUES "
+                "('X-T9-001', 'consideration', 't', 'placeholder-mobs')")
+    con.commit()
+    con.close()
+    assert _raw(path, "PRAGMA user_version") == [(5,)]
+    assert _raw(path, "SELECT next_num FROM ticket_counter") == [(1,)]
+
+
+# ── create rule ─────────────────────────────────────────────────────────────
+
+def test_consideration_needs_a_subject_and_no_origin(fake_projects):
+    refused = ticket_db.create_ticket("consideration", "No placeholder named", target="alpha")
+    assert refused["success"] is False
+    assert "--subject" in refused["error"] and "placeholder" in refused["error"]
+    assert ticket_db.list_tickets(target="alpha", show_all=True)["total"] == 0  # nothing minted
+    assert ticket_db.create_ticket("consideration", "Blank", target="alpha",
+                                   subject="none")["success"] is False
+    ok = ticket_db.create_ticket("consideration", "Named", target="alpha",
+                                 subject="placeholder-mobs")
+    assert ok["success"] is True and ok["id"] == "ALPH-T9-001"   # the refusals took no number
+
+
+def test_consideration_subject_is_given_not_inherited(fake_projects):
+    """A subject inherited from --split-from names the parent's group, not a placeholder."""
+    parent = ticket_db.create_ticket("bug", "Parent", target="alpha", origin="agent_found",
+                                     subject="mob-combat")["id"]
+    r = ticket_db.create_ticket("consideration", "Split off", target="alpha", split_from=parent)
+    assert r["success"] is False and "--subject" in r["error"]
+    r = ticket_db.create_ticket("consideration", "Split off", target="alpha", split_from=parent,
+                                subject="placeholder-mobs")
+    assert r["success"] is True and r["ticket"]["subject"] == "placeholder-mobs"
+    assert r["ticket"]["split_from"] == parent
+
+
+# ── CLI helpers ─────────────────────────────────────────────────────────────
+
+def _cli(module, monkeypatch, capsys, *argv, exit_code=None):
+    """Run a ticket CLI's main() with argv; returns stdout."""
+    monkeypatch.setattr(sys, "argv", [f"{module.__name__}.py", *argv])
+    if exit_code is None:
+        module.main()
+    else:
+        with pytest.raises(SystemExit) as exc:
+            module.main()
+        assert exc.value.code == exit_code
+    return capsys.readouterr().out
+
+
+def _get(tid):
+    return ticket_db.get_ticket(tid)["ticket"]
+
+
+def test_cli_create_consideration_refused_without_subject(fake_projects, monkeypatch, capsys):
+    out = _cli(ticket_create, monkeypatch, capsys, "--type", "consideration", "--title", "X",
+               "--target", "alpha", exit_code=1)
+    assert out.startswith("ERROR A consideration needs --subject")
+    assert "--subject placeholder-mobs" in out
+    assert ticket_db.list_tickets(target="alpha", show_all=True)["total"] == 0
+    # with the subject it is created, and --origin is not asked for
+    out = _cli(ticket_create, monkeypatch, capsys, "--type", "consideration", "--title", "X",
+               "--target", "alpha", "--subject", "placeholder-mobs")
+    assert "OK ALPH-T9-001 created" in out
+    assert _get("ALPH-T9-001")["ticket_type"] == "consideration"
+    # bugs keep their rule
+    out = _cli(ticket_create, monkeypatch, capsys, "--type", "bug", "--title", "Y",
+               "--target", "alpha", exit_code=1)
+    assert out.startswith("ERROR --origin is required for bug tickets")
+
+
+# ── re-type ─────────────────────────────────────────────────────────────────
+
+def test_retype_to_consideration_needs_a_subject(fake_projects):
+    tid = ticket_db.create_ticket("task", "Was a task", target="alpha")["id"]
+    before = _get(tid)
+    r = ticket_db.update_ticket(tid, ticket_type="consideration")
+    assert r["success"] is False and "--subject" in r["error"] and tid in r["error"]
+    assert _get(tid) == before                       # type, notes, updated_at untouched
+    # the subject given in the same call counts
+    r = ticket_db.update_ticket(tid, ticket_type="consideration", subject="placeholder-mobs")
+    assert r["success"] is True and r["retyped"] == {"from": "task", "to": "consideration"}
+    t = _get(tid)
+    assert (t["ticket_type"], t["subject"]) == ("consideration", "placeholder-mobs")
+    assert t["notes"].endswith("] Re-typed task -> consideration")
+    # so does one the ticket already has
+    other = ticket_db.create_ticket("improvement", "Grouped", target="alpha",
+                                    subject="placeholder-scene")["id"]
+    assert ticket_db.update_ticket(other, ticket_type="consideration")["success"] is True
+    assert _get(other)["notes"].endswith("] Re-typed improvement -> consideration")
+
+
+def test_retype_refused_on_a_merged_ticket(fake_projects):
+    parent = ticket_db.create_ticket("task", "Parent", target="alpha")["id"]
+    child = ticket_db.create_ticket("task", "Child", target="alpha", subject="placeholder-mobs")["id"]
+    assert ticket_db.merge_ticket(child, parent)["success"] is True
+    before = _get(child)
+    r = ticket_db.update_ticket(child, ticket_type="consideration")
+    assert r["success"] is False and f"merged into {parent}" in r["error"]
+    assert _get(child) == before
+
+
+@pytest.mark.parametrize("origin", ["user_report", None])
+def test_retype_of_a_user_reported_bug_needs_the_users_word(fake_projects, tmp_path,
+                                                            monkeypatch, origin):
+    """origin user_report, and the NULL-origin bug the closure guard treats the same."""
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    tid =ticket_db.create_ticket("bug", "User's symptom", target="alpha", origin=origin,
+                                  subject="placeholder-mobs")["id"]
+    before = _get(tid)
+    for new_type in ("consideration", "task"):
+        r = ticket_db.update_ticket(tid, ticket_type=new_type)
+        assert r["success"] is False
+        assert r["error"].startswith(f"[closure-guard] {tid} is a user-reported bug")
+        assert "--user-confirmed" in r["error"] and f"'{new_type}'" in r["error"]
+    assert ticket_db.update_ticket(tid, ticket_type="consideration",
+                                   user_confirmed="   ")["success"] is False
+    assert _get(tid) == before
+    r = ticket_db.update_ticket(tid, ticket_type="consideration",
+                                user_confirmed="that only happens with the test mob, park it")
+    assert r["success"] is True
+    notes = _get(tid)["notes"]
+    assert "] Re-typed bug -> consideration" in notes
+    assert ('RE-TYPE CONFIRMED BY USER (verbatim): "that only happens with the test mob, park it"'
+            in notes)
+    con = sqlite3.connect(tmp_path / "hooks.db")
+    events = con.execute("SELECT outcome, reason FROM hook_events WHERE hook = 'closure_guard' "
+                         "ORDER BY rowid").fetchall()
+    con.close()
+    assert events == [("denied", "retype:consideration"), ("denied", "retype:task"),
+                      ("denied", "retype:consideration"), ("allowed", "retype:consideration")]
+
+
+def test_retype_keeps_a_user_report_under_rule_1(fake_projects):
+    """The origin travels with the ticket: re-typed on the user's word, it still
+    closes only on the user's word."""
+    tid = ticket_db.create_ticket("bug", "User's symptom", target="alpha", origin="user_report",
+                                  subject="placeholder-mobs")["id"]
+    ticket_db.update_ticket(tid, ticket_type="consideration", user_confirmed="park it")
+    r = ticket_db.update_ticket(tid, status="wont_fix")
+    assert r["success"] is False and "[closure-guard]" in r["error"]
+
+
+def test_retype_of_an_agent_found_bug_needs_no_confirmation(fake_projects):
+    tid = ticket_db.create_ticket("bug", "Agent found", target="alpha", origin="agent_found",
+                                  subject="placeholder-mobs")["id"]
+    assert ticket_db.update_ticket(tid, ticket_type="consideration")["success"] is True
+    t = _get(tid)
+    assert t["ticket_type"] == "consideration" and "CONFIRMED BY USER" not in t["notes"]
+    # ...and back, once the placeholder is replaced and it still applies
+    r = ticket_db.update_ticket(tid, ticket_type="bug")
+    assert r["success"] is True and "warning" not in r
+    assert _get(tid)["notes"].endswith("] Re-typed consideration -> bug")
+
+
+def test_retype_to_bug_without_an_origin_warns(fake_projects):
+    tid = ticket_db.create_ticket("consideration", "No origin", target="alpha",
+                                  subject="placeholder-mobs")["id"]
+    r = ticket_db.update_ticket(tid, ticket_type="bug")
+    assert r["success"] is True and "no origin" in r["warning"]
+    assert ticket_db.update_ticket(tid, status="done")["success"] is False  # rule 1, fail-safe
+
+
+def test_retype_rejects_an_unknown_type_and_a_same_type_no_op(fake_projects):
+    tid = ticket_db.create_ticket("task", "T", target="alpha")["id"]
+    before = _get(tid)
+    assert "Invalid type" in ticket_db.update_ticket(tid, ticket_type="chore")["error"]
+    r = ticket_db.update_ticket(tid, ticket_type="task")
+    assert r["success"] is False and r["error"] == f"{tid} is already a task — nothing to update"
+    assert _get(tid) == before
+    # the same type beside a real change: the change lands, no re-type note
+    r = ticket_db.update_ticket(tid, ticket_type="task", priority="high")
+    assert r["success"] is True and "retyped" not in r
+    assert _get(tid)["priority"] == "high" and _get(tid)["notes"] is None
+
+
+def test_a_consideration_keeps_its_subject(fake_projects):
+    tid = ticket_db.create_ticket("consideration", "C", target="alpha",
+                                  subject="placeholder-mobs")["id"]
+    r = ticket_db.update_ticket(tid, subject="none")
+    assert r["success"] is False and "cannot be cleared" in r["error"]
+    assert _get(tid)["subject"] == "placeholder-mobs"
+    assert ticket_db.update_ticket(tid, subject="placeholder-scene")["success"] is True
+    # leaving the type may drop the placeholder in the same call
+    assert ticket_db.update_ticket(tid, ticket_type="task", subject="none")["success"] is True
+    t = _get(tid)
+    assert (t["ticket_type"], t["subject"]) == ("task", None)
+
+
+def test_cli_retype_prints_the_change_and_orders_the_note_after_it(fake_projects, monkeypatch,
+                                                                    capsys):
+    tid = ticket_db.create_ticket("bug", "Agent found", target="alpha", origin="agent_found")["id"]
+    out = _cli(ticket_update, monkeypatch, capsys, "--id", tid, "--type", "consideration",
+               "--subject", "placeholder-mobs", "--note", "seen in the test scene only so far")
+    assert f"OK {tid} re-typed bug -> consideration" in out and f"OK {tid} updated" in out
+    notes = _get(tid)["notes"]
+    assert notes.index("Re-typed bug -> consideration") < notes.index("seen in the test scene")
+
+
+def test_cli_retype_denial_keeps_the_finding_and_leaves_fields_and_notes(fake_projects,
+                                                                         monkeypatch, capsys):
+    """Ordering rule: finding steps, then field updates, then --note."""
+    tid = ticket_db.create_ticket("bug", "User's symptom", target="alpha",
+                                  origin="user_report")["id"]
+    out = _cli(ticket_update, monkeypatch, capsys, "--id", tid, "--finding", "also at night",
+               "--type", "consideration", "--subject", "placeholder-mobs", "--priority", "low",
+               "--note", "must not land", exit_code=1)
+    assert f"OK {tid} finding F1 added (open)" in out
+    assert f"ERROR [closure-guard] {tid} is a user-reported bug" in out
+    t = _get(tid)
+    assert (t["ticket_type"], t["subject"], t["priority"], t["notes"]) == ("bug", None, "medium", None)
+    assert [f["text"] for f in t["findings"]] == ["also at night"]
+    # the missing-subject refusal behaves the same way
+    out = _cli(ticket_update, monkeypatch, capsys, "--id", tid, "--type", "consideration",
+               "--user-confirmed", "park it", "--note", "must not land either", exit_code=1)
+    assert f"ERROR {tid} has no subject" in out
+    assert (_get(tid)["ticket_type"], _get(tid)["notes"]) == ("bug", None)
+    # with the user's words and the placeholder named, it goes through
+    out = _cli(ticket_update, monkeypatch, capsys, "--id", tid, "--type", "consideration",
+               "--subject", "placeholder-mobs", "--user-confirmed", "park it")
+    assert f"OK {tid} re-typed bug -> consideration" in out

@@ -484,3 +484,78 @@ def test_digest_block_from_a_real_ticket_db(monkeypatch, fake_projects):
     assert "Open: 3" in lines                                   # the merged ticket is not open
     assert "Open bugs by subject: mob-combat 1 · ungrouped 1" in lines
     assert f"Open findings: 2 on 1 ticket(s) — {a} (2)" in lines
+    assert not any(line.startswith("Considerations") for line in lines)   # none: no line
+
+
+# ── SIMP-D2-157: considerations are counted apart from the open queue ───────
+
+def _typed(rows):
+    """A list_tickets stand-in that honours status and ticket_type."""
+    def fake(**kw):
+        if kw.get("status") != "open":
+            return {"success": True, "tickets": [], "total": 0}
+        hit = [r for r in rows if kw.get("ticket_type") in (None, r["ticket_type"])]
+        return {"success": True, "tickets": hit, "total": len(hit)}
+    return fake
+
+
+def test_considerations_line_counts_per_subject_largest_first(monkeypatch):
+    rows = ([{"id": f"C-{i}", "title": f"c{i}", "priority": "low", "ticket_type": "consideration",
+              "subject": s}
+             for i, s in enumerate(["placeholder-scene"] * 2 + ["placeholder-mobs"] * 4
+                                   + ["placeholder-audio"] * 2)]
+            + [{"id": f"B-{i}", "title": f"b{i}", "priority": "low", "ticket_type": "bug",
+                "subject": None} for i in range(3)])
+    monkeypatch.setattr(session_digest, "_ticket_list", _typed(rows))
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 3" in lines                          # 11 open rows, 8 of them considerations
+    # largest first, slug breaks the tie
+    assert ("Considerations: 8 (placeholder-mobs 4 · placeholder-audio 2 · placeholder-scene 2)"
+            in lines)
+    assert lines.index("Open: 3") < lines.index("Open bugs by subject: ungrouped 3") < lines.index(
+        "Considerations: 8 (placeholder-mobs 4 · placeholder-audio 2 · placeholder-scene 2)")
+
+
+def test_consideration_query_is_uncapped_open_considerations(monkeypatch):
+    seen = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    out = session_digest.generate_digest()
+    assert {"status": "open", "ticket_type": "consideration", "limit": 0, "target": None} in seen
+    assert "Open: 0" in out.splitlines() and "Considerations" not in out   # nothing to say
+
+
+def test_considerations_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """End to end: left out of Open and of the HIGH rows, counted on their own line."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    bug = ticket_db.create_ticket("bug", "Real bug", target="alpha", origin="agent_found",
+                                  priority="high")["id"]
+    ticket_db.create_ticket("task", "A task", target="alpha")
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 2" in lines and not any(line.startswith("Considerations") for line in lines)
+
+    for i in range(4):
+        ticket_db.create_ticket("consideration", f"Mob thing {i}", target="alpha",
+                                subject="placeholder-mobs", priority="high" if i == 0 else "medium")
+    for i in range(2):
+        ticket_db.create_ticket("consideration", f"Scene thing {i}", target="alpha",
+                                subject="placeholder-scene")
+    closed = ticket_db.create_ticket("consideration", "Went away with the real model",
+                                     target="alpha", subject="placeholder-mobs")["id"]
+    assert ticket_db.update_ticket(closed, status="wont_fix")["success"] is True
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 2" in lines                                   # 8 open rows, 6 considerations
+    assert "Considerations: 6 (placeholder-mobs 4 · placeholder-scene 2)" in lines
+    assert [line for line in lines if line.startswith("  HIGH:")] == [f"  HIGH: {bug} — Real bug"]
+    # a consideration re-typed to bug joins the queue again
+    back = ticket_db.list_tickets(target="alpha", ticket_type="consideration",
+                                  subject="placeholder-scene")["tickets"][0]["id"]
+    assert ticket_db.update_ticket(back, ticket_type="bug")["success"] is True
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 3" in lines
+    assert "Considerations: 5 (placeholder-mobs 4 · placeholder-scene 1)" in lines
