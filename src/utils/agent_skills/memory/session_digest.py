@@ -112,8 +112,20 @@ def _get_open_tickets() -> Dict[str, Any]:
         pv_result = _ticket_list(status='pending_user_verification', target=active_target)
         pv_tickets = pv_result.get('tickets', []) if pv_result.get('success') else []
 
-        critical = [t for t in tickets if t.get('priority') == 'critical']
-        high = [t for t in tickets if t.get('priority') == 'high']
+        # Open considerations by subject (SIMP-D2-157) — uncapped. They wait on
+        # placeholder content being replaced, so they are not part of the open
+        # queue: left out of the count and of the CRITICAL / HIGH rows.
+        cons_result = _ticket_list(status='open', ticket_type=CONSIDERATION, limit=0,
+                                   target=active_target)
+        considerations: Dict[str, int] = {}
+        for t in (cons_result.get('tickets', []) if cons_result.get('success') else []):
+            if t.get('ticket_type') == CONSIDERATION:
+                key = t.get('subject') or ''
+                considerations[key] = considerations.get(key, 0) + 1
+        queue = [t for t in tickets if t.get('ticket_type') != CONSIDERATION]
+
+        critical = [t for t in queue if t.get('priority') == 'critical']
+        high = [t for t in queue if t.get('priority') == 'high']
 
         # Open bugs by subject group (SIMP-D2-155) — uncapped, so the counts are the queue.
         bug_result = _ticket_list(status='open', ticket_type='bug', limit=0, target=active_target)
@@ -124,10 +136,11 @@ def _get_open_tickets() -> Dict[str, Any]:
 
         return {
             "bug_subjects": bug_subjects,
+            "considerations": considerations,
             "findings": result.get('findings_summary') or {},
             # 'total' is the uncapped COUNT(*); the row list is capped at the
             # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
-            "count": result.get('total', len(tickets)),
+            "count": result.get('total', len(tickets)) - sum(considerations.values()),
             "critical": critical,
             "high": high,
             "in_progress": ip_tickets,
@@ -140,6 +153,7 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
+CONSIDERATION = 'consideration'   # ticket type (SIMP-D2-157): waits on placeholder content
 BUG_SUBJECT_GROUPS = 5   # subject groups named on the digest line; the rest are summed
 FINDING_TICKETS = 5      # tickets named on the open-findings line
 
@@ -157,6 +171,18 @@ def _bug_subject_line(bug_subjects: Dict[str, int]) -> str:
     if bug_subjects.get(''):
         parts.append(f"ungrouped {bug_subjects['']}")
     return "Open bugs by subject: " + " · ".join(parts)
+
+
+def _considerations_line(considerations: Dict[str, int]) -> str:
+    """`Considerations: 6 (placeholder-mobs 4 · placeholder-scene 2)` — open
+    considerations per subject, largest first, then slug (SIMP-D2-157). They
+    are left out of `Open: N`; '' when there is none."""
+    total = sum(considerations.values())
+    if not total:
+        return ""
+    groups = sorted(((n, s or 'ungrouped') for s, n in considerations.items()),
+                    key=lambda g: (-g[0], g[1]))
+    return f"Considerations: {total} (" + " · ".join(f"{s} {n}" for n, s in groups) + ")"
 
 
 def _findings_lines(findings: Dict[str, Any]) -> List[str]:
@@ -573,6 +599,9 @@ def generate_digest() -> str:
     subject_line = _bug_subject_line(tickets.get('bug_subjects') or {})
     if subject_line:
         parts.append(subject_line)
+    considerations_line = _considerations_line(tickets.get('considerations') or {})
+    if considerations_line:
+        parts.append(considerations_line)
     parts.extend(_findings_lines(tickets.get('findings') or {}))
     if tickets['in_progress']:
         parts.append("In progress:")
