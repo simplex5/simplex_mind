@@ -4,8 +4,8 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-09_consideration-ticket-type-manual-tests_reviewed.md`. SIMP-D2-157
 closes only on your marks; section H holds four questions only you can answer.
 
-**Verified against:** b9765cd561639bfb805a598f4b7a2cf85d9d6406
-**Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_migrate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/doctor.py, CLAUDE.md, AGENTS.md, AGENT_PROTOCOL.md, .claude/agents/gameplay-implementer.md, .claude/agents/playtest-verifier.md, .claude/agents/code-reviewer.md
+**Verified against:** 0ff69f2a219d78741a856e6b70eeaeb9c38457c4
+**Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_migrate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/doctor.py, scripts/statusline.sh, CLAUDE.md, AGENTS.md, AGENT_PROTOCOL.md, .claude/agents/gameplay-implementer.md, .claude/agents/playtest-verifier.md, .claude/agents/code-reviewer.md
 **Branch under test:** feature/SIMP-D2-157-consideration-type — this check is only valid on
 a checkout that carries the code (a different branch runs different code). That checkout is
 the side folder `H:/projects/simplex_mind_wt157`. Your main checkout `H:/projects/simplex_mind`
@@ -17,6 +17,10 @@ committed tool code in `%TEMP%\sx157` with its own empty ticket database and the
 prefix `DEMO`. Inside it the command is spelled `sx` instead of `simplex`: same program, new
 code, but it can only reach the sandbox. Section E upgrades *copies* of your two real ticket
 databases. Step G1 proves the real ones were not changed.
+
+One thing outside the sandbox was changed on 2026-10-09 at your request: your live statusline
+(`~/.claude/statusline.sh`) is already the new version. The old one is kept beside it as
+`statusline.sh.bak-2026-10-09`. Step F3 checks it.
 
 ## Prerequisites
 
@@ -38,8 +42,9 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
 - [ ] **P2.** Build the sandbox. Running this again at any time wipes it and starts clean
       (then begin again at A1).
       ```
-      rm -rf /tmp/sx157 && mkdir -p /tmp/sx157/copies
+      rm -rf /tmp/sx157 && mkdir -p /tmp/sx157/copies /tmp/sx157/home/Temp
       git -C /h/projects/simplex_mind_wt157 archive HEAD src | tar -x -C /tmp/sx157
+      git -C /h/projects/simplex_mind_wt157 show HEAD:scripts/statusline.sh > /tmp/sx157/statusline.sh
       git init -q -b demo /tmp/sx157 && git -C /tmp/sx157 config core.fsmonitor false
       printf '%s\n' 'machine: D2' 'projects:' '  demo:' "    path: $(cygpath -m /tmp/sx157)" '    ticket_prefix: DEMO' '    branch: demo' > /tmp/sx157/projects.yaml
       printf '%s\n' 'SB=/tmp/sx157' 'PY=/h/projects/simplex_mind/venv/Scripts/python.exe' 'export PATH="/h/projects/simplex_mind/venv/Scripts:$PATH"' 'sx() { "$PY" "$SB/src/simplex_cli/__main__.py" "$@"; }' 'newid() { sed -n "s/^OK \(DEMO-[A-Z0-9]*-[0-9]*\) created.*/\1/p"; }' 'touch "$SB/ids"; . "$SB/ids"' > /tmp/sx157/env.sh
@@ -202,7 +207,7 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       <!-- src: ticket_merge.py main; ticket_db.py update_ticket -->
       Fail: `OK DEMO-D2-006 re-typed`.
 
-## D. The session digest counts considerations apart from open work
+## D. The session digest and the statusline count considerations apart from open work
 
 - [ ] **D1. Considerations are left out of `Open:` and listed on their own line.** The
       sandbox now holds one open bug, one open task and three considerations.
@@ -219,7 +224,18 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       Fail: `Open: 5`, or no `Considerations:` line.
 
       **Expected, do not report:** the `Open findings` line. It comes from the merge in C6.
-- [ ] **D2. Re-typed back to a bug, the ticket returns to the open count.**
+- [ ] **D2. The statusline shows the same split.** The command runs the new statusline
+      script against the sandbox, with its scratch files pointed into the sandbox so your
+      real statusline's state is not touched.
+      ```
+      . /tmp/sx157/env.sh
+      rm -f "$SB/home/Temp/claude-tickets-cache-sx157.txt"
+      printf '{"workspace":{"current_dir":"%s"},"model":{"display_name":"Demo"}}' "$(cygpath -m "$SB")" | HOME="$SB/home" LOCALAPPDATA="$(cygpath -w "$SB/home")" bash "$SB/statusline.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "TICKETS|DONE|AWAITING"
+      ```
+      Pass: `TICKETS  sx157  2 active   C:0  H:0  M:2  L:0   ·  3 considerations`
+      <!-- src: statusline.sh ticket summary QUERY, L8_LINE -->
+      Fail: `5 active`, or no `considerations` on the line.
+- [ ] **D3. Re-typed back to a bug, the ticket returns to the open count.**
       ```
       . /tmp/sx157/env.sh
       sx ticket update --id "$R" --type bug | grep -E "^(OK|ERROR)"
@@ -229,6 +245,14 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       `Open: 3`
       `Considerations: 2 (placeholder-mobs 1 · placeholder-scene 1)`
       Fail: `Open: 2` again, or `Considerations: 3`.
+- [ ] **D4. The statusline follows.**
+      ```
+      . /tmp/sx157/env.sh
+      rm -f "$SB/home/Temp/claude-tickets-cache-sx157.txt"
+      printf '{"workspace":{"current_dir":"%s"},"model":{"display_name":"Demo"}}' "$(cygpath -m "$SB")" | HOME="$SB/home" LOCALAPPDATA="$(cygpath -w "$SB/home")" bash "$SB/statusline.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "TICKETS|DONE|AWAITING"
+      ```
+      Pass: `TICKETS  sx157  3 active   C:0  H:0  M:3  L:0   ·  2 considerations`
+      Fail: `2 active` or `3 considerations` again.
 
 ## E. Your real tickets survive the upgrade — proven on copies
 
@@ -266,6 +290,17 @@ databases inside the sandbox and upgrades the copies.
       ```
       Pass: the last line reads `183 passed in` followed by a time.
       Fail: any `failed` or `error` in the last line.
+- [ ] **F3. Your live statusline is the new version.**
+      ```
+      diff <(git -C /h/projects/simplex_mind_wt157 show HEAD:scripts/statusline.sh) ~/.claude/statusline.sh && echo "live statusline is the new version"
+      ls ~/.claude/statusline.sh.bak-2026-10-09
+      ```
+      Pass: `live statusline is the new version`, then the backup's path.
+      Fail: lines starting `<` or `>`, or `No such file` for the backup.
+
+      **Expected, do not report:** the statusline at the bottom of your Claude window looks
+      the same as before. No real ticket is a consideration yet, and the count appears only
+      when there is at least one.
 
 ## G. Nothing real was touched, and the sandbox goes away
 
@@ -301,10 +336,10 @@ databases inside the sandbox and upgrades the copies.
       `SETUP.md` (the prefix table and the command cheatsheet).
       - [ ] Update both to include `consideration` and `consider:`.
       - [ ] Leave them.
-- [ ] **H3. Two places still count considerations as open tickets:** the statusline and the
-      health check's `tickets:` line. Only the session digest leaves them out.
-      - [ ] Leave them counting everything.
-      - [ ] Make them match the digest.
+- [ ] **H3. One place still counts considerations as open tickets:** the health check's
+      `tickets:` line. The session digest and the statusline leave them out.
+      - [ ] Leave it counting everything.
+      - [ ] Make it match the digest and the statusline.
 - [ ] **H4. Merging.** On your marks this goes to `develop`, then `master`, then the project
       branches, in one sitting (the ticket databases upgrade the first time new code opens
       them, and a branch still on the old code would then count considerations as open).
@@ -330,6 +365,8 @@ database for writing.
 | `sx ticket merge <CHILD> --into <PARENT>` | Folds one sandbox ticket into another <!-- src: ticket_merge.py main --> |
 | `sx digest` | Prints the session digest for the sandbox <!-- src: session_digest.py generate_digest --> |
 | `sx doctor` | Health check of the sandbox <!-- src: doctor.py main --> |
+| `printf '{...}' \| HOME=... LOCALAPPDATA=... bash "$SB/statusline.sh"` | Renders the new statusline for the sandbox; its scratch files go to `$SB/home/Temp` |
+| `diff <(git ... show HEAD:scripts/statusline.sh) ~/.claude/statusline.sh` | Compares your live statusline with the committed one, read-only |
 | `"$PY" "$SB/proof.py" live` | Reads your two real ticket databases, read-only |
 | `"$PY" "$SB/proof.py" migrate "$SB"` | Copies them into the sandbox (read-only on the real files) and upgrades the copies |
 | `python -m pytest tests/...` | Runs the automated ticket tests against temporary databases |
@@ -339,8 +376,12 @@ database for writing.
 
 - **Your real databases are not upgraded here.** That happens after the merge, the first time
   the new code opens each one. E1 shows it on copies.
-- **The statusline and the health check's `tickets:` line** still count open considerations
-  (question H3).
+- **The health check's `tickets:` line** still counts open considerations (question H3).
+- **The statusline's reference copy in your main checkout** (`scripts/statusline.sh`) is the
+  old one until the merge; the live copy is ahead of it until then.
+- **The live statusline also picked up two older repo changes it had missed** (a macOS
+  credentials fix and leaving merged tickets out of the active count). They were in the repo
+  copy since early October and never copied to the live file.
 - **A branch still on the old code** counts considerations in `Open:` on a database the new
   code has already upgraded, and cannot create or filter them. It reads, updates and closes
   them normally.
