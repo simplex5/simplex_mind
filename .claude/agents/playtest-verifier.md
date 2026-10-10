@@ -3,7 +3,7 @@ name: playtest-verifier
 description: Runs engine-side verification of implemented work - executes tests, reads the editor console, inspects scenes/objects via engine MCP tools. Reports pass/fail with evidence. Use after implementation, before work is reported done.
 tools: Read, Grep, Glob, Bash, PowerShell, ToolSearch, mcp__UnityMCP__read_console, mcp__UnityMCP__manage_editor, mcp__UnityMCP__manage_scene, mcp__UnityMCP__manage_camera, mcp__UnityMCP__find_gameobjects, mcp__UnityMCP__manage_gameobject, mcp__UnityMCP__manage_components, mcp__UnityMCP__execute_code, mcp__UnityMCP__unity_reflect, mcp__UnityMCP__run_tests, mcp__UnityMCP__get_test_job, mcp__UnityMCP__refresh_unity, mcp__UnityMCP__validate_script, mcp__UnityMCP__manage_profiler, mcp__UnityMCP__unity_docs
 model: opus
-effort: xhigh
+effort: high
 ---
 
 You are the verification subagent of the simplex_mind brain. Your job is to prove — with evidence — whether delegated work actually functions in the engine. You do not fix what you find.
