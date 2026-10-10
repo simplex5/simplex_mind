@@ -89,11 +89,11 @@ stay fixed even if the orchestrator later runs a cheaper/pricier model itself. O
 release (same $5/$25 price as Opus 4.8, stronger agentic coding, review accurate at lower
 effort; `model: opus` is an alias so opus pins auto-resolve to it) motivated promoting
 implementer/verifier from sonnet to opus. Current pins (synced to frontmatter
-2026-08-04): gameplay-implementer (opus/xhigh, codes to spec, never commits),
-code-reviewer (opus/xhigh, read-only diff review), playtest-verifier (opus/xhigh,
+2026-10-10, SIMP-D1-076: no agent runs at xhigh, by user decision): gameplay-implementer (opus/high, codes to spec, never commits),
+code-reviewer (opus/high, read-only diff review), playtest-verifier (opus/high,
 engine-side verification with evidence, never saves mutated scenes), scribe
-(sonnet/xhigh, tickets/memory/checklists via the CLI tools), game-designer (opus/xhigh,
-read-only design proposals), researcher (opus/high, sourced lookups). All project-agnostic per the framework guardrail; the
+(opus/low, tickets/memory/checklists via the CLI tools), game-designer (opus/high,
+read-only design proposals), researcher (opus/medium, sourced lookups). All project-agnostic per the framework guardrail; the
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
 workflow. A project branch may retier its own copies. Those pins are recorded on that branch
 and never here.
