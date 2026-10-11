@@ -186,7 +186,9 @@ def test_branch_drift_fires_every_prompt_while_drifted(gate_env, on_branch):
     assert out is None  # first prompt stamps the starting branch
     on_branch("other-branch")
     rc, out = gate_env.run("bd1")
-    assert "[branch-drift: session started on alpha-branch, now on other-branch]" in out["systemMessage"]
+    # SIMP-D2-160: the marker carries the remedy and the risk, not only the condition
+    assert ("[branch-drift: session started on alpha-branch, now on other-branch — restart Claude Code,"
+            " or tickets and memory may be filed under the wrong project]") in out["systemMessage"]
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "BRANCH DRIFT" in ctx and "alpha-branch" in ctx and "other-branch" in ctx
     rc, out = gate_env.run("bd1")  # still drifted: fires again, no once-guard

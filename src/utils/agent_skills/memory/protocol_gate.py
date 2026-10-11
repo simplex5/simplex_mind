@@ -550,7 +550,11 @@ def main() -> int:
         out["systemMessage"] = "[protocol-gate: " + ", ".join(n for n, _ in demands) + "]"
         if any(n == "branch_drift" for n, _ in demands):
             a, b = state.get("branch_drift", ["?", "?"])
-            out["systemMessage"] += f" [branch-drift: session started on {a}, now on {b}]"
+            # The marker names the remedy and the risk (SIMP-D2-160): a user who
+            # did not build the guard cannot know a restart clears it.
+            out["systemMessage"] += (
+                f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
+                f" or tickets and memory may be filed under the wrong project]")
         out["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": (
