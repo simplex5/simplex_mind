@@ -32,6 +32,8 @@ FRAMEWORK_DIRS = [
     "tests/",
     ".github/",
     "scripts/",
+    # The agent office page: source, images and the committed bundle (SIMP-D2-161).
+    "office/",
     # Agent/skill definitions are framework content (SIMP-D2-050); the rest of
     # .claude/ (settings.local.json, scheduled_tasks.lock) stays unlisted.
     ".claude/agents/",

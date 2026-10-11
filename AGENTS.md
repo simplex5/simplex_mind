@@ -905,6 +905,7 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- .github/workflows/ci.yml           <- CI: pytest + ruff, ubuntu + windows
 |-- .claude/                           <- Claude Code only: settings.json hook registrations + subagent definitions (other agents: ignore)
 |-- tests/                             <- pytest suite (hermetic; "a new tool needs a test")
+|-- office/                            <- agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)
 |-- testing/                           <- manual-test checklists by day (develop only; never on master)
 |-- scripts/
 |   |-- bootstrap.sh                   <- macOS/Linux one-command initialize (SETUP.md "Initialize"), idempotent
@@ -929,6 +930,7 @@ simplex_mind/                          <- brain repo (agent launches here)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
     |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, miss audit
     |-- git_commit.py                  <- git operations
+    |-- agent_office/                  <- simplex office: shows Claude Code's running subagents on a local page (reads Claude Code's files; other agents: nothing to show)
     |-- agent_bench.py                 <- simplex bench: sandboxed subagent model/effort benchmark (spends money)
     |-- checklist_audit.py             <- pending manual-test checklist staleness (simplex checklist audit)
     |-- checklist_new.py               <- scaffold a checklist + record it on the ticket (simplex checklist new)

@@ -57,3 +57,7 @@ logs/
 # Manual-test checklists live in testing/ on develop only (stripped from master by
 # git_commit.py merge-master). Screenshot evidence never leaves the machine.
 testing/**/evidence/
+
+# Agent office page (SIMP-D2-161): office/dist IS committed (the office runs with no Node);
+# only the packages npm downloads to rebuild it stay local.
+office/node_modules/

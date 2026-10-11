@@ -383,6 +383,20 @@ verifier stops at the acceptance criteria and sibling sweeps stay inside the del
 tickets.db migration 5 rebuilds the type CHECK; level-4 code reads, updates and closes consideration
 rows but cannot create or filter them and counts them as open.
 
+**Agent office** (`src/utils/agent_skills/agent_office/`, `office/`, `simplex office up|down|status`,
+SIMP-D2-161, 2026-10-11): a page that shows what the running subagents are doing. Each subagent is a
+pixel-art character at a desk, labelled with its type and its current step (the task is in the activity
+log beside the room and in the label's tooltip), and it leaves when it really finishes, background
+agents included. Agents beyond the eight free desks wait and are seated as desks free up. The page
+prints only what real events say: upstream's random announcements and replies were removed. One Python process (standard library only) reads
+the per-agent files Claude Code writes under `~/.claude/projects/<folder>/<session>/subagents/`, serves
+the committed ready-built page from `office/dist` with the images in `office/public`, and streams
+events to it on 127.0.0.1 (default port 3333); no hook, no settings change, nothing stored, never
+started on its own. The page is a trimmed and patched copy of W17ant/Claude-Office (MIT, commit
+291e7608; origin and changes in `office/NOTICE.md`); Node is needed only to rebuild the page after
+changing `office/src`. It is a brain feature, not a project, because it has to watch while another
+project's branch is checked out.
+
 ---
 
 ## Retired Systems
