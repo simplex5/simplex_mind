@@ -203,6 +203,7 @@ simplex subconscious audit --report   # trigger recall/precision per moment; --r
 simplex memory sweep --review      # weekly retire proposal: review, then --approve/--reject <id|all>
 simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is ever deleted)
 simplex memory explain "<prompt>"   # replay the memory-recall decision read-only
+simplex office up --open           # agent office: a page showing what the running subagents are doing (down / status; nothing starts it on its own)
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 ```
 
@@ -970,6 +971,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   ├── setup_cron.sh                  ← macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30, audit opt-in
 │   ├── setup_windows_tasks.ps1        ← Task Scheduler: Ingest every 5 min, SubconsciousAudit Sun 04:00, MemorySweep Sun 04:30
 │   └── statusline.sh                  ← reference copy of the Claude Code statusline; install: cp to ~/.claude/statusline.sh
+├── office/                            ← agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)
 ├── testing/                           ← manual-test checklists by day (develop only; stripped from master by merge-master)
 ├── database/
 │   ├── memory/
@@ -990,6 +992,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, miss audit
     ├── git_commit.py                  ← git operations
+    ├── agent_office/                  ← simplex office: reader of Claude Code's per-agent files, page + event server on 127.0.0.1, up/down/status
     ├── agent_bench.py                 ← simplex bench: sandboxed subagent model/effort benchmark (spends money)
     ├── checklist_audit.py             ← pending manual-test checklist staleness (simplex checklist audit)
     ├── checklist_new.py               ← scaffold a checklist + record it on the ticket (simplex checklist new)

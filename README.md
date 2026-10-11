@@ -47,6 +47,7 @@ Cursor …) and the next one puts on the same backpack.
 │   ├── PRIVACY.md             ← what is stored, where, how to remove it
 │   ├── projects.yaml          ← maps project names → paths
 │   ├── subconscious/          ← reasoning-philosophy piece library (canonical)
+│   ├── office/                ← agent office page: source, images, committed bundle (simplex office up)
 │   ├── testing/               ← manual-test checklists by day (develop only — never on master)
 │   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job)
 │   ├── .claude/agents/        ← subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe; simplex bench tests them)
@@ -92,6 +93,7 @@ Cursor …) and the next one puts on the same backpack.
 - **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts, plus compact tool-call and tool-result rows so history can answer "what command ran" (SIMP-D2-073); every session carries a stored header (first prompt, tickets touched, files edited) and keyword list, and `get-session` shows an outline, `--query` context windows or `--around` one window instead of the whole transcript (SIMP-D2-043); Stop-hook + cron ingested; FTS5 search with `--kind` filter
 - **Git wrapper** — Structured git operations scoped to framework files; `merge-master` merges develop into master while stripping the develop-only `testing/` tree; `commit` stages `testing/` only on develop (elsewhere it prints a Skipping line; `--paths testing/...` forces it — SIMP-D2-123)
 - **Review-round workflow** — every user-facing change ships with a checkbox checklist the user runs (`simplex checklist new` scaffolds it, `simplex checklist complete` closes the round, `simplex checklist audit` reports staleness); the ticket tool refuses to close a user-facing ticket without the checklist and the user's marks (SIMP-D2-080)
+- **Agent office** — `simplex office up --open` opens a local page where every running Claude Code subagent is a pixel-art character at a desk, labelled with its type and its current step, with an activity log beside the room; it leaves when the agent really finishes. One Python process on 127.0.0.1 (default port 3333) reads the per-agent files Claude Code already writes, so there is no hook and nothing to configure; `simplex office down` stops it, `simplex office status` says whether it is running. The page is a patched copy of [W17ant/Claude-Office](https://github.com/W17ant/Claude-Office) (MIT) and is committed ready-built in `office/dist`; Node is needed only to rebuild it after changing `office/src`.
 - **Agent bench** — `simplex bench --config MODEL:EFFORT [--config …] [--reps N]` runs a subagent definition from `.claude/agents/` (today only `scribe`, a 5-task suite) headless in throwaway sandboxes under the temp folder, grades each run deterministically and writes `report.md`; a leak guard aborts if your real memory.db or any tickets.db changes. **It spends money** (per-run cap `--budget-usd`, default 2; matrix cap `--total-budget-usd`, default 25); `--dry-run`, `--self-test` and `--list-tasks` make no model calls (SIMP-D2-126).
 - **Memory distiller** — `simplex distill` (manual, never unattended) summarises quiet sessions with a headless model call and queues memory *candidates* for approval; nothing reaches memory.db without `--approve` (SIMP-D2-046)
 - **Session digest** — Focused context loader (< 200 lines): open tickets (with the checklist path next to anything awaiting your confirmation; a capped list ends with `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), decisions, systems, git, pending checklists and memory candidates; on a project branch the project's ref file is injected verbatim under a `[ref-file: …]` marker (SIMP-D2-062); broken subsystems render as `UNAVAILABLE`, never as healthy emptiness
@@ -207,6 +209,7 @@ src/utils/agent_skills/
 ├── verification_stop.py     # Stop hook: [verify-gate] nag when code edits outlive the last passing test run
 ├── project_resolver.py      # Branch → project resolution, ticket DB routing
 ├── track_tokens.py          # Token tracking (optional)
+├── agent_office/            # simplex office — reader of Claude Code's per-agent files + local page/event server (up, down, status)
 ├── agent_bench.py           # simplex bench — sandboxed subagent model/effort benchmark (spends money; --dry-run/--self-test free)
 ├── memory/
 │   ├── memory_db.py         # SQLite CRUD
