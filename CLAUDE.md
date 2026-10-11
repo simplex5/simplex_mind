@@ -844,6 +844,22 @@ Prefix your message to lock in the ticket type and skip inference:
 - When no prefix is present: existing inference rules apply.
 - `question:` suppresses ticket creation entirely.
 
+### Fixed phrases (SIMP-D2-161, user decision 2026-10-11)
+
+A message that is exactly one of these (any letter case) is a command to run, not a topic to
+discuss. No ticket: nothing is edited.
+
+| You type | The agent runs | The reply |
+|----------|----------------|-----------|
+| `office up` | `simplex office up --open` | the tool's line with the address; the page opens in the browser |
+| `office down` | `simplex office down` | the tool's line (`OK office stopped`) |
+| `office status` | `simplex office status` | the tool's line |
+
+Run it with the venv's `simplex` (`venv/Scripts/simplex.exe` on Windows, `venv/bin/simplex`
+elsewhere) and answer with what it printed, `ERROR` and `WARN` lines included. On a branch
+that does not carry the office (`simplex office` is an unknown command there), say so: it
+lives on `develop` and on branches that merged it.
+
 ---
 
 ## Response Summary
