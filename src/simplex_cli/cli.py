@@ -51,6 +51,9 @@ COMMANDS = {
     ("subconscious", "audit"): ("subconscious_audit", []),
     ("subconscious", "index"): ("subconscious_index", []),
     ("bench",): ("agent_bench", []),
+    ("office", "up"): ("agent_office.office_cmd", ["up"]),
+    ("office", "down"): ("agent_office.office_cmd", ["down"]),
+    ("office", "status"): ("agent_office.office_cmd", ["status"]),
 }
 
 
