@@ -3,8 +3,8 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-11_agent-office-manual-tests_reviewed.md`. Ticket SIMP-D2-161 closes only on your marks.
 
-**Verified against:** 750c041
-**Covers:** office, src/utils/agent_skills/agent_office, src/simplex_cli/cli.py, tests/test_agent_office_watch.py, tests/test_agent_office_server.py
+**Verified against:** fd972d8
+**Covers:** office, src/utils/agent_skills/agent_office, src/simplex_cli/cli.py, tests/test_agent_office_watch.py, tests/test_agent_office_server.py, CLAUDE.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
 
@@ -26,7 +26,7 @@ machine as it is. Section G is for the Ubuntu machine and needs the push first.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git log --oneline -1` prints a line starting `750c041`, or a later commit.
+- [ ] `git log --oneline -1` prints a line starting `fd972d8`, or a later commit.
 
 ---
 
@@ -196,7 +196,7 @@ where you can see it. This costs one short agent run.
 
 ---
 
-## F. Stop it (Git Bash)
+## F. Stop it (Git Bash), then start and stop it by asking
 
 - [ ] **F1. Stop it.**
       ```
@@ -217,6 +217,43 @@ where you can see it. This costs one short agent run.
       STOPPED nothing on port 3333 - start it with: simplex office up
       OK office is not running (nothing on port 3333)
       ```
+
+F3 and F4 run **inside a Claude Code session started after commit `fd972d8`**, in
+`H:/projects/simplex_mind` on `develop`. The phrases are written in CLAUDE.md, and a session
+reads that file once, when it starts. The first block of each step is a message you type to
+Claude, not a shell command.
+
+- [ ] **F3. Typing `office up` starts it.** In that Claude Code session, send this as the
+      whole message:
+      ```
+      office up
+      ```
+      Then, in Git Bash:
+      ```
+      simplex office status
+      ```
+      Pass: the session runs the command and answers with a line starting
+      `OK office running at http://127.0.0.1:3333 (pid `, a browser tab opens on the room,
+      and Git Bash prints a line starting `RUNNING http://127.0.0.1:3333`.
+      Fail: the session talks about the words and runs nothing, or Git Bash prints `STOPPED`.
+      <!-- src: CLAUDE.md "Fixed phrases"; src/utils/agent_skills/agent_office/office_cmd.py cmd_up -->
+
+      Expected — do not report: Claude Code may ask your permission to run the command;
+      allow it. A session that was opened before that commit treats the phrase as ordinary
+      words.
+
+- [ ] **F4. Typing `office down` stops it.** In the same Claude Code session, send:
+      ```
+      office down
+      ```
+      Then, in Git Bash:
+      ```
+      simplex office status
+      ```
+      Pass: the session answers `OK office stopped`, and Git Bash prints
+      `STOPPED nothing on port 3333 - start it with: simplex office up`.
+      Fail: Git Bash prints a line starting `RUNNING`.
+      <!-- src: CLAUDE.md "Fixed phrases"; src/utils/agent_skills/agent_office/office_cmd.py cmd_down, cmd_status -->
 
 ---
 
@@ -280,6 +317,9 @@ be on the wrong branch from that moment (the branch-drift marker would fire).
 - Not shown by the office at all: the main session's own steps (ticket SIMP-D2-163), and
   which session an agent belongs to when several sessions run agents at once.
 - The chat box does not answer (ticket SIMP-D2-162).
+- The phrases `office up`, `office down` and `office status` are an instruction to the
+  agent in CLAUDE.md, not a program: they work in a Claude Code session started on a
+  branch that carries them, and only when typed as the whole message.
 - Whether the office keeps running after you close the terminal that started it was not
   tested. It did keep running after the command that started it returned.
 - The room pictures have text painted into them (`SHIP IT`, a `CLAUDE` door plate, a board
@@ -294,6 +334,7 @@ be on the wrong branch from that moment (the branch-drift marker would fire).
 | `simplex office status` | Says whether the office is running; reads only |
 | `simplex office up --open` | Starts the office in the background on port 3333 and opens the page; writes `database/office_state.json` and `logs/office.log` (both local, gitignored); no spend |
 | `simplex office down` | Asks the office to stop and removes `database/office_state.json` |
+| `office up` / `office down` typed to Claude | The session runs `simplex office up --open` / `simplex office down` for you; no ticket, no file changed, no spend beyond the one reply |
 | The `question: start one Explore agent…` prompt | One short background agent in your Claude Code session: a small model spend, no ticket, no file changed |
 | `awk '/office listening on/{n=0} /agent_completed/{n++} END{print n+0}' logs/office.log` | Counts agents that finished since the office last started; reads only |
 | `netstat -an \| grep ":3333 " \| grep LISTENING` | Shows which address the office listens on; reads only |
