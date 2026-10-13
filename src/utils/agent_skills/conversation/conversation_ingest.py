@@ -12,6 +12,8 @@ on Windows the directories are discovered by matching the first 'cwd' field insi
 carry no findable cwd is reported in the --log line and on stderr (SIMP-L3-016).
 simplex_mind itself is always included. Falls back to empty list if projects.yaml is missing.
 ingest_health() is the read-only freshness measure doctor.py and session_digest.py share (SIMP-D2-147).
+Subagent transcripts (<session>/subagents/agent-<id>.jsonl) give token usage only, filed under the
+parent session with the agent's id, type and ticket; their messages are not stored (SIMP-D1-079).
 
 Usage:
     python3 conversation_ingest.py              # ingest new/changed files
@@ -42,7 +44,7 @@ import yaml
 
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
-from conversation_db import get_connection, upsert_session, insert_message, insert_usage, get_ingest_state, set_ingest_state, get_stats, build_session_header, is_harness_row  # noqa: E501
+from conversation_db import get_connection, upsert_session, insert_message, insert_usage, get_ingest_state, set_ingest_state, get_stats, build_session_header, is_harness_row, TICKET_RE  # noqa: E501
 
 # Root of the simplex_mind repo (four levels up from this file)
 try:
@@ -372,6 +374,65 @@ def _queued_human_prompt(obj: dict):
     return text if text and text.strip() else None
 
 
+def _complete_chunk(filepath: str, start_offset: int = 0, max_bytes: int = None) -> tuple:
+    """(text, end_offset) of the complete lines past `start_offset`; (None,
+    start_offset) when no line has been finished there yet."""
+    with open(filepath, 'rb') as f:
+        f.seek(start_offset)
+        data = f.read() if max_bytes is None else f.read(max_bytes)
+    last_nl = data.rfind(b'\n')
+    if last_nl == -1:
+        return None, start_offset
+    consumed = last_nl + 1
+    return data[:consumed].decode('utf-8', errors='replace'), start_offset + consumed
+
+
+def _records(chunk: str) -> list:
+    """The lines of a chunk from _complete_chunk, cut at the newline only.
+    str.splitlines() also cuts at U+2028 and U+2029, which Claude Code writes
+    unescaped inside a record's text; the record then failed to parse and was
+    dropped whole (19 records in 9 transcripts, measured 2026-10-13, SIMP-D1-079)."""
+    return chunk[:-1].split('\n')
+
+
+def _text_or_none(value):
+    return value if isinstance(value, str) and value else None
+
+
+def _count(value) -> int:
+    """A token count as stored: the number itself, 0 for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _usage_row(obj: dict):
+    """The token-usage row of an assistant record, or None when it carries none.
+    message_id is the API response the record belongs to: a response is written
+    as several records, and insert_usage counts one of them (SIMP-D1-079).
+    The format is undocumented, so every field is held to its type here: a
+    wrong-typed one is stored as absent (0 for a count), never passed to SQLite,
+    and a record without a uuid or a timestamp gives no row (it could be neither
+    told apart nor dated)."""
+    message = obj.get('message')
+    if obj.get('type') != 'assistant' or not isinstance(message, dict):
+        return None
+    usage = message.get('usage')
+    if not isinstance(usage, dict):
+        return None
+    uuid, timestamp = _text_or_none(obj.get('uuid')), _text_or_none(obj.get('timestamp'))
+    if not uuid or not timestamp:
+        return None
+    return {
+        'uuid': uuid,
+        'timestamp': timestamp,
+        'model': _text_or_none(message.get('model')),
+        'message_id': _text_or_none(message.get('id')),
+        'input_tokens': _count(usage.get('input_tokens')),
+        'output_tokens': _count(usage.get('output_tokens')),
+        'cache_creation_tokens': _count(usage.get('cache_creation_input_tokens')),
+        'cache_read_tokens': _count(usage.get('cache_read_input_tokens')),
+    }
+
+
 def parse_jsonl_file(filepath: str, start_offset: int = 0, max_bytes: int = None) -> tuple:
     """Parse a JSONL file (optionally from a byte offset) and group messages by session.
 
@@ -401,21 +462,13 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0, max_bytes: int = None
     })
 
     tool_names: dict = {}  # tool_use id -> name, for labelling results (SIMP-D2-073)
-    with open(filepath, 'rb') as f:
-        f.seek(start_offset)
-        data = f.read() if max_bytes is None else f.read(max_bytes)
-
-    last_nl = data.rfind(b'\n')
-    if last_nl == -1:
+    chunk, end_offset = _complete_chunk(filepath, start_offset, max_bytes)
+    if chunk is None:
         # No complete line beyond the offset yet
         return dict(sessions), 0, start_offset
 
-    consumed = last_nl + 1
-    chunk = data[:consumed].decode('utf-8', errors='replace')
-    end_offset = start_offset + consumed
-
     lines_read = 0
-    for line in chunk.splitlines():
+    for line in _records(chunk):
         lines_read += 1
         line = line.strip()
         if not line:
@@ -431,7 +484,8 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0, max_bytes: int = None
             continue
 
         # Skip sidechain messages
-        # Measured 2026-10-06: 0 sidechain records in top-level files — subagent records now live in <session>/subagents/*.jsonl, not ingested (policy: separate ticket).
+        # Measured 2026-10-06: 0 sidechain records in top-level files — subagent records live in
+        # <session>/subagents/*.jsonl; ingest_subagent_file takes their token usage (SIMP-D1-079).
         if obj.get('isSidechain'):
             continue
 
@@ -474,18 +528,9 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0, max_bytes: int = None
         # Token usage (SIMP-040) — captured BEFORE the no-text skip below:
         # tool-call-only assistant responses have no extractable text but still
         # carry usage, and they are the majority in agentic sessions.
-        if msg_type == 'assistant' and isinstance(message, dict):
-            usage = message.get('usage')
-            if isinstance(usage, dict):
-                sessions[session_id]['usage'].append({
-                    'uuid': uuid,
-                    'timestamp': obj.get('timestamp', ''),
-                    'model': message.get('model'),
-                    'input_tokens': usage.get('input_tokens', 0) or 0,
-                    'output_tokens': usage.get('output_tokens', 0) or 0,
-                    'cache_creation_tokens': usage.get('cache_creation_input_tokens', 0) or 0,
-                    'cache_read_tokens': usage.get('cache_read_input_tokens', 0) or 0,
-                })
+        urow = _usage_row(obj)
+        if urow is not None:
+            sessions[session_id]['usage'].append(urow)
 
         # Also check for planContent on user messages (plan mode)
         # Measured 2026-10-06: 0 planContent fields in 89 transcripts — plans arrive as an ExitPlanMode tool call.
@@ -546,27 +591,21 @@ def _tail_hash(filepath: str, offset: int):
         return hashlib.sha1(f.read(n)).hexdigest()
 
 
-def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False) -> dict:
-    """Ingest a single JSONL file.
-
-    Returns:
-        {'skipped': bool, 'sessions': int, 'messages_new': int, 'messages_total': int, 'lines': int}
-    """
-    fname = os.path.basename(filepath)
-    source_dir = _dir_key(filepath)
+def _resume_point(conn, filepath: str, force: bool) -> tuple:
+    """(unchanged, start_offset, prev_lines, file_size, file_mtime) for one
+    transcript: `unchanged` when ingest_state records it at its current size and
+    mtime; otherwise the stored byte offset when the file only grew (the common
+    Stop-hook case), or 0 for a full reparse."""
     stat = os.stat(filepath)
     file_size = stat.st_size
     file_mtime = stat.st_mtime
-
-    # Check ingest state; resume from the stored byte offset when the file
-    # only grew (the common Stop-hook case) instead of reparsing everything.
     start_offset = 0
     prev_lines = 0
     if not force:
-        state = get_ingest_state(conn, fname, source_dir)
+        state = get_ingest_state(conn, os.path.basename(filepath), _dir_key(filepath))
         if state:
             if state['file_size'] == file_size and abs(state['file_mtime'] - file_mtime) < 0.01:
-                return {'skipped': True, 'sessions': 0, 'messages_new': 0, 'messages_total': 0, 'usage_new': 0, 'lines': 0}
+                return True, 0, 0, file_size, file_mtime
             prev_offset = state['byte_offset'] if 'byte_offset' in state.keys() else 0
             stored_hash = state['tail_hash'] if 'tail_hash' in state.keys() else None
             if prev_offset and 0 < prev_offset <= file_size and file_size >= (state['file_size'] or 0) \
@@ -575,6 +614,20 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
                 prev_lines = state['lines_processed'] or 0
             # else: file shrank/rewritten (tail fingerprint mismatch) or no
             # offset — full reparse (INSERT OR IGNORE dedups stored messages)
+    return False, start_offset, prev_lines, file_size, file_mtime
+
+
+def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False) -> dict:
+    """Ingest a single JSONL file.
+
+    Returns:
+        {'skipped': bool, 'sessions': int, 'messages_new': int, 'messages_total': int, 'lines': int}
+    """
+    fname = os.path.basename(filepath)
+    source_dir = _dir_key(filepath)
+    unchanged, start_offset, prev_lines, file_size, file_mtime = _resume_point(conn, filepath, force)
+    if unchanged:
+        return {'skipped': True, 'sessions': 0, 'messages_new': 0, 'messages_total': 0, 'usage_new': 0, 'lines': 0}
 
     # Parse the file (from offset if incremental)
     sessions_data, lines_read, end_offset = parse_jsonl_file(filepath, start_offset=start_offset)
@@ -604,6 +657,7 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
                 output_tokens=urow['output_tokens'],
                 cache_creation_tokens=urow['cache_creation_tokens'],
                 cache_read_tokens=urow['cache_read_tokens'],
+                message_id=urow['message_id'],
             ):
                 usage_new += 1
 
@@ -673,6 +727,120 @@ def ingest_file(conn, filepath: str, force: bool = False, dry_run: bool = False)
 
     return {'skipped': False, 'sessions': len(sessions_data), 'messages_new': messages_new,
             'messages_total': messages_total, 'usage_new': usage_new, 'lines': lines_read}
+
+
+SUBAGENT_PROMPT_LINES = 20              # records read from a subagent file's head to find its first prompt
+
+
+def subagent_files(source_dir) -> list:
+    """Subagent transcripts under one source directory:
+    <session>/subagents/agent-<id>.jsonl (measured 2026-10-13: 176 files, none nested deeper)."""
+    return sorted(glob.glob(str(Path(source_dir) / "*" / "subagents" / "*.jsonl")))
+
+
+def subagent_identity(filepath: str) -> dict:
+    """Who a subagent transcript belongs to: {'session_id', 'agent_id',
+    'agent_type', 'ticket'}. The type comes from the sibling .meta.json
+    (`agentType`); the ticket is the first ticket id in the agent's first prompt,
+    else in the launch description. A missing piece is None, never a guess."""
+    path = Path(filepath)
+    stem = path.stem
+    who = {'session_id': path.parent.parent.name,
+           'agent_id': stem[len('agent-'):] if stem.startswith('agent-') else stem,
+           'agent_type': None, 'ticket': None}
+    description = ''
+    try:
+        meta = json.loads(path.with_suffix('.meta.json').read_text(encoding='utf-8', errors='replace'))
+        if isinstance(meta, dict):
+            who['agent_type'] = _text_or_none(meta.get('agentType'))
+            description = str(meta.get('description') or '')
+    except (OSError, ValueError):
+        pass
+    prompt = ''
+    try:
+        with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
+            for _ in range(SUBAGENT_PROMPT_LINES):
+                line = f.readline()
+                if not line:
+                    break
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                who['session_id'] = _text_or_none(obj.get('sessionId')) or who['session_id']
+                who['agent_id'] = _text_or_none(obj.get('agentId')) or who['agent_id']
+                message = obj.get('message')
+                if obj.get('type') == 'user' and isinstance(message, dict):
+                    prompt = extract_text(message.get('content')) or ''
+                    break
+    except OSError:
+        pass
+    found = TICKET_RE.search(prompt) or TICKET_RE.search(description)
+    who['ticket'] = found.group(0) if found else None
+    return who
+
+
+def parse_subagent_file(filepath: str, start_offset: int = 0) -> tuple:
+    """(usage_rows, lines_read, end_offset) of a subagent transcript past the
+    offset. Only complete lines are consumed, as in parse_jsonl_file."""
+    chunk, end_offset = _complete_chunk(filepath, start_offset)
+    if chunk is None:
+        return [], 0, start_offset
+    rows = []
+    lines_read = 0
+    for line in _records(chunk):
+        lines_read += 1
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        urow = _usage_row(obj) if isinstance(obj, dict) else None
+        if urow is not None:
+            urow['session_id'] = _text_or_none(obj.get('sessionId'))
+            rows.append(urow)
+    return rows, lines_read, end_offset
+
+
+def ingest_subagent_file(conn, filepath: str, force: bool = False, dry_run: bool = False) -> dict:
+    """Ingest one subagent transcript: token usage only, under the parent
+    session, marked with the agent's id, type and ticket (SIMP-D1-079).
+
+    Returns {'skipped': bool, 'usage_new': int, 'lines': int}."""
+    unchanged, start_offset, prev_lines, file_size, file_mtime = _resume_point(conn, filepath, force)
+    if unchanged:
+        return {'skipped': True, 'usage_new': 0, 'lines': 0}
+    rows, lines_read, end_offset = parse_subagent_file(filepath, start_offset)
+    if dry_run:
+        return {'skipped': False, 'usage_new': len(rows), 'lines': lines_read}
+    who = subagent_identity(filepath)
+    usage_new = 0
+    for urow in rows:
+        if insert_usage(
+            conn,
+            uuid=urow['uuid'],
+            session_id=urow['session_id'] or who['session_id'],
+            timestamp=urow['timestamp'],
+            model=urow['model'],
+            input_tokens=urow['input_tokens'],
+            output_tokens=urow['output_tokens'],
+            cache_creation_tokens=urow['cache_creation_tokens'],
+            cache_read_tokens=urow['cache_read_tokens'],
+            message_id=urow['message_id'],
+            agent_id=who['agent_id'],
+            agent_type=who['agent_type'],
+            ticket=who['ticket'],
+        ):
+            usage_new += 1
+    set_ingest_state(conn, os.path.basename(filepath), file_size, file_mtime,
+                     prev_lines + lines_read, byte_offset=end_offset,
+                     source_dir=_dir_key(filepath), tail_hash=_tail_hash(filepath, end_offset))
+    conn.commit()
+    return {'skipped': False, 'usage_new': usage_new, 'lines': lines_read}
 
 
 INGEST_STALE_SECONDS = 15 * 60          # three missed runs of the 5-minute scheduled ingest
@@ -800,8 +968,10 @@ def run_ingestion(force: bool = False, dry_run: bool = False,
 
     # Collect all JSONL files from all source dirs
     files = []
+    agent_files = []
     for d in source_dirs:
         files.extend(sorted(glob.glob(str(d / "*.jsonl"))))
+        agent_files.extend(subagent_files(d))
 
     if not files:
         dirs_str = ', '.join(str(d) for d in source_dirs)
@@ -820,6 +990,10 @@ def run_ingestion(force: bool = False, dry_run: bool = False,
         'messages_total': 0,
         'usage_new': 0,
         'lines_total': 0,
+        'subagent_files_total': len(agent_files),
+        'subagent_files_processed': 0,
+        'subagent_usage_new': 0,
+        'subagent_errors': [],
     }
 
     for filepath in files:
@@ -835,11 +1009,35 @@ def run_ingestion(force: bool = False, dry_run: bool = False,
             totals['usage_new'] += result.get('usage_new', 0)
             totals['lines_total'] += result['lines']
 
+    for filepath in agent_files:
+        try:
+            result = ingest_subagent_file(conn, filepath, force=force, dry_run=dry_run)
+        except Exception as exc:
+            # One odd subagent file (vanished mid-run, a shape no one has seen yet)
+            # must not stop the files after it; it is named in the result instead.
+            conn.rollback()
+            totals['subagent_errors'].append(
+                f"{os.path.basename(filepath)}: {type(exc).__name__}: {str(exc)[:120]}")
+            continue
+        if not result['skipped']:
+            totals['subagent_files_processed'] += 1
+            totals['subagent_usage_new'] += result['usage_new']
+            totals['usage_new'] += result['usage_new']
+
     if not dry_run:
         conn.commit()
     conn.close()
 
     return totals
+
+
+def subagent_warning(result: dict):
+    """One-line WARN for subagent transcripts that could not be ingested, or None."""
+    errors = result.get('subagent_errors') or []
+    if not errors:
+        return None
+    more = f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
+    return f"WARN: {len(errors)} subagent transcript(s) not ingested: {errors[0]}{more}"
 
 
 def unresolved_warning(result: dict):
@@ -862,7 +1060,8 @@ def show_stats():
     print(f"Messages (total):   {stats['total_messages']}")
     print(f"  User:             {stats['user_messages']}")
     print(f"  Assistant:        {stats['assistant_messages']}")
-    print(f"Files ingested:     {stats['files_ingested']}")
+    print(f"Files ingested:     {stats['files_ingested']} session transcripts, "
+          f"{stats.get('subagent_files_ingested', 0)} subagent transcripts")
     print(f"Earliest session:   {stats['earliest_session']}")
     print(f"Latest session:     {stats['latest_session']}")
     tu = stats.get('token_usage', {})
@@ -922,9 +1121,9 @@ def main():
             else:
                 line = (f"{stamp} ok: {result['files_processed']} files, "
                         f"{result['messages_new']} new messages, {result['usage_new']} usage rows")
-            warn = unresolved_warning(result)
-            if warn:
-                line += f" {warn}"
+            for warn in (unresolved_warning(result), subagent_warning(result)):
+                if warn:
+                    line += f" {warn}"
         except Exception:
             line = f"{stamp} EXCEPTION:\n{traceback.format_exc()}"
         try:
@@ -953,9 +1152,9 @@ def main():
     result = run_ingestion(force=args.force, dry_run=args.dry_run,
                            scan_all=args.scan_all, extra_dirs=args.source_dirs)
 
-    warn = unresolved_warning(result)
-    if warn:
-        print(warn, file=sys.stderr)
+    for warn in (unresolved_warning(result), subagent_warning(result)):
+        if warn:
+            print(warn, file=sys.stderr)
 
     if 'error' in result:
         print(f"ERROR: {result['error']}", file=sys.stderr)
@@ -967,7 +1166,8 @@ def main():
     print(f"\nFiles:    {result['files_processed']} processed, {result['files_skipped']} skipped (of {result['files_total']})")
     print(f"Sessions: {result['sessions_total']}")
     print(f"Messages: {result['messages_new']} new (of {result['messages_total']} seen)")
-    print(f"Usage:    {result['usage_new']} new token-usage rows")
+    print(f"Usage:    {result['usage_new']} new token-usage rows "
+          f"({result['subagent_usage_new']} from {result['subagent_files_processed']} subagent file(s))")
     print(f"Lines:    {result['lines_total']}")
 
     if not args.dry_run and result['files_processed'] > 0:

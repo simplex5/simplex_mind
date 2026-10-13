@@ -8,6 +8,9 @@ Schema:
       summary/summary_source (written by the distiller — SIMP-D2-046)
     - messages: verbatim user/assistant text (UUID-deduped)
     - messages_fts: FTS5 virtual table for full-text search
+    - message_usage: token usage, one row per transcript record; `counted` marks the
+      one row per API response that totals sum, and agent_id/agent_type/ticket mark
+      a subagent's rows (SIMP-D1-079)
     - ingest_state: per-file ingestion tracking keyed by (source_dir, file_name)
       with a tail_hash fingerprint guarding incremental resume (SIMP-D2-041)
 
@@ -227,11 +230,52 @@ def _migration_4_session_header_and_ingest_identity(conn):
     conn.commit()
 
 
+USAGE_COLUMNS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
+USAGE_TOTAL_SQL = " + ".join(USAGE_COLUMNS)
+
+
+def flag_legacy_usage_duplicates(conn) -> int:
+    """Rows stored before message_id was captured: within one session, rows with
+    the same model and the same four token counts are one API response written as
+    several transcript records, so one stays counted and the rest are flagged
+    `counted = 0`. Nothing is deleted. Measured 2026-10-13 over every main
+    transcript on disk: the rule gives the one-per-message.id total exactly
+    (682.2M of 1,323.1M stored). Re-runnable; returns the number of rows flagged."""
+    conn.execute("UPDATE message_usage SET counted = 1 WHERE message_id IS NULL")
+    cursor = conn.execute(f'''
+        UPDATE message_usage SET counted = 0
+        WHERE message_id IS NULL AND rowid NOT IN (
+            SELECT MIN(rowid) FROM message_usage WHERE message_id IS NULL
+            GROUP BY session_id, COALESCE(model, ''), {", ".join(USAGE_COLUMNS)})
+    ''')
+    return cursor.rowcount
+
+
+def _migration_5_usage_identity(conn):
+    """v5 (SIMP-D1-079): message_usage gains message_id (the API response a record
+    belongs to), agent_id / agent_type / ticket (a subagent's rows) and counted
+    (1 on the one row per response that totals sum). The table held one row per
+    transcript record, which counted most main-session responses about twice."""
+    for col, decl in (("message_id", "TEXT"), ("agent_id", "TEXT"), ("agent_type", "TEXT"),
+                      ("ticket", "TEXT"), ("counted", "INTEGER NOT NULL DEFAULT 1")):
+        try:
+            conn.execute(f"ALTER TABLE message_usage ADD COLUMN {col} {decl}")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_usage_message ON message_usage(session_id, message_id)')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_usage_ticket ON message_usage(ticket)')
+    flag_legacy_usage_duplicates(conn)
+    conn.commit()
+
+
+USAGE_IDENTITY_VERSION = 5   # the schema version from which message_usage.counted can be summed
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_byte_offset),
     (3, _migration_3_message_kind),
     (4, _migration_4_session_header_and_ingest_identity),
+    (USAGE_IDENTITY_VERSION, _migration_5_usage_identity),
 ]
 
 
@@ -455,18 +499,51 @@ def insert_usage(
     input_tokens: int = 0,
     output_tokens: int = 0,
     cache_creation_tokens: int = 0,
-    cache_read_tokens: int = 0
+    cache_read_tokens: int = 0,
+    message_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    agent_type: Optional[str] = None,
+    ticket: Optional[str] = None
 ) -> bool:
-    """Insert a token-usage row, ignoring duplicates. Returns True if inserted."""
+    """Insert a token-usage row, ignoring duplicates. Returns True if inserted.
+
+    One row per transcript record, one COUNTED row per API response: a response
+    is written as several records with the same message.id, and the last one
+    carries the full figure, so the row given last for a (session, message_id)
+    is the counted one. A row already stored without its message_id (ingested
+    before v5) gains it here, which is how a --force re-ingest makes the legacy
+    rows of a transcript still on disk exact. A new row also takes the count
+    from a row of the same response stored before v5 (same session, model and
+    figures, no message_id), so a response the migration fell in the middle of
+    is not counted twice."""
     try:
         cursor = conn.execute('''
             INSERT OR IGNORE INTO message_usage
             (uuid, session_id, timestamp, model, input_tokens, output_tokens,
-             cache_creation_tokens, cache_read_tokens)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             cache_creation_tokens, cache_read_tokens, message_id, agent_id, agent_type, ticket)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (uuid, session_id, timestamp, model, input_tokens, output_tokens,
-              cache_creation_tokens, cache_read_tokens))
-        return cursor.rowcount > 0
+              cache_creation_tokens, cache_read_tokens, message_id, agent_id, agent_type, ticket))
+        inserted = cursor.rowcount > 0
+        if not inserted:
+            conn.execute('''
+                UPDATE message_usage SET message_id = COALESCE(message_id, ?),
+                       agent_id = COALESCE(agent_id, ?), agent_type = COALESCE(agent_type, ?),
+                       ticket = COALESCE(ticket, ?)
+                WHERE uuid = ?
+            ''', (message_id, agent_id, agent_type, ticket, uuid))
+        if message_id:
+            conn.execute("UPDATE message_usage SET counted = (uuid = ?) "
+                         "WHERE session_id = ? AND message_id = ?", (uuid, session_id, message_id))
+            if inserted:
+                conn.execute('''
+                    UPDATE message_usage SET counted = 0
+                    WHERE session_id = ? AND message_id IS NULL AND counted = 1
+                      AND COALESCE(model, '') = ? AND input_tokens = ? AND output_tokens = ?
+                      AND cache_creation_tokens = ? AND cache_read_tokens = ?
+                ''', (session_id, model or '', input_tokens, output_tokens,
+                      cache_creation_tokens, cache_read_tokens))
+        return inserted
     except sqlite3.IntegrityError:
         return False
 
@@ -620,10 +697,15 @@ def get_stats(conn) -> Dict[str, Any]:
     stats['earliest_session'] = row['earliest']
     stats['latest_session'] = row['latest']
 
-    cursor = conn.execute('SELECT COUNT(*) as c FROM ingest_state')
-    stats['files_ingested'] = cursor.fetchone()['c']
+    # Subagent transcripts (agent-<id>.jsonl, SIMP-D1-079) are counted apart:
+    # 'files_ingested' stays the number of session transcripts.
+    row = conn.execute("SELECT COUNT(*) AS c, COALESCE(SUM(file_name LIKE 'agent-%'), 0) AS agents "
+                       "FROM ingest_state").fetchone()
+    stats['files_ingested'] = row['c'] - row['agents']
+    stats['subagent_files_ingested'] = row['agents']
 
-    # Token usage (SIMP-040) — zeros when the table is empty
+    # Token usage (SIMP-040) — zeros when the table is empty. Only counted rows
+    # are summed: one per API response (SIMP-D1-079).
     cursor = conn.execute('''
         SELECT COUNT(*) as responses,
                COALESCE(SUM(input_tokens), 0) as input_tokens,
@@ -632,7 +714,7 @@ def get_stats(conn) -> Dict[str, Any]:
                COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
                MIN(timestamp) as earliest,
                MAX(timestamp) as latest
-        FROM message_usage
+        FROM message_usage WHERE counted = 1
     ''')
     row = cursor.fetchone()
     stats['token_usage'] = {
@@ -646,13 +728,21 @@ def get_stats(conn) -> Dict[str, Any]:
         'earliest': row['earliest'],
         'latest': row['latest'],
     }
+    row = conn.execute(f'''
+        SELECT COUNT(*) as responses, COUNT(DISTINCT agent_id) as agents,
+               COALESCE(SUM({USAGE_TOTAL_SQL}), 0) as total_tokens, MIN(timestamp) as earliest
+        FROM message_usage WHERE counted = 1 AND agent_id IS NOT NULL
+    ''').fetchone()
+    stats['token_usage']['subagents'] = row_to_dict(row)
+    stats['token_usage']['uncounted_rows'] = conn.execute(
+        'SELECT COUNT(*) FROM message_usage WHERE counted = 0').fetchone()[0]
 
-    cursor = conn.execute('''
+    cursor = conn.execute(f'''
         SELECT strftime('%Y-%m', timestamp) as month,
                COUNT(*) as responses,
                SUM(output_tokens) as output_tokens,
-               SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) as total_tokens
-        FROM message_usage
+               SUM({USAGE_TOTAL_SQL}) as total_tokens
+        FROM message_usage WHERE counted = 1
         GROUP BY month
         ORDER BY month
     ''')

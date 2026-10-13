@@ -188,3 +188,22 @@ def test_user_rows_that_resemble_harness_rows_stay_prompts():
 
 def test_every_harness_prefix_fits_the_window_is_harness_row_reads():
     assert all(len(p) <= 40 for p in conversation_db.HARNESS_PREFIXES)
+
+
+def test_stats_show_the_subagent_share_and_the_rows_not_counted(conv, capsys):
+    """SIMP-D1-079: totals count one row per response and name the subagent share."""
+    conn = conversation_db.get_connection()
+    for uuid, mid, out, agent in (("a1", "msg_1", 10, None), ("a2", "msg_1", 10, None),
+                                  ("s1", "msg_2", 40, "agent-x")):
+        conversation_db.insert_usage(conn, uuid=uuid, session_id="S1", timestamp="2026-09-05T10:00:01Z",
+                                     output_tokens=out, cache_read_tokens=50, message_id=mid,
+                                     agent_id=agent, agent_type="scribe" if agent else None)
+    conn.commit()
+    conn.close()
+    conversation_read.action_stats(None)
+    out = capsys.readouterr().out
+    assert "Files ingested:     0 session transcripts, 0 subagent transcripts" in out
+    assert "Responses:          2" in out
+    assert "Total:              150" in out
+    assert "  Of it, subagents: 90 (60.0%) in 1 responses by 1 agent(s), captured from 2026-09-05" in out
+    assert "Not counted:        1 stored rows that repeat a response" in out
