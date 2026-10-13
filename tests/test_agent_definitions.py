@@ -58,3 +58,10 @@ def test_skill_names_no_model_or_effort():
         text = path.read_text(encoding="utf-8").lower()
         for word in ("opus", "sonnet", "haiku", "xhigh"):
             assert word not in text, f"{path.name} names {word}"
+
+
+def test_skill_sends_brain_code_to_the_implementer():
+    """SIMP-D1-085: the procedure names who builds the brain's own code, and that agent exists."""
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    assert "goes to `implementer`" in text
+    assert (REPO / ".claude" / "agents" / "implementer.md").is_file()

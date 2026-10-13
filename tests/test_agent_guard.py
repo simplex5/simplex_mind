@@ -211,6 +211,17 @@ def test_this_repos_reviewer_is_report_only_and_its_scribe_is_not():
     assert "Write" in scribe and "Edit" in scribe
 
 
+def test_this_repos_implementer_writes_code_and_cannot_launch(tmp_path):
+    """SIMP-D1-085: the brain's implementer edits the checkout, so the write rule leaves it
+    alone, and it holds no Agent tool, so it cannot hand its piece on."""
+    defs = agent_guard.load_definitions([REPO / ".claude" / "agents"])
+    tools = defs["implementer"]["tools"]
+    assert {"Edit", "Write", "Bash"} <= set(tools)
+    assert "Agent" not in tools
+    got = agent_guard.decide_write("implementer", str(REPO / "src" / "x.py"), defs, tmp_path)
+    assert (got["kind"], got["reason"]) == ("skip", "not-report-only")
+
+
 # ------------------------------------------------------------------ bad input never opens the gate
 
 def test_unreadable_definition_file_is_skipped_not_a_crash(env):

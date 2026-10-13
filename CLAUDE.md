@@ -799,9 +799,11 @@ is written at the moment it happens, never in a batch at the end:
   in tokens.
 - **The procedure** (one implementer per piece, a review with two verdicts, the capped fix
   loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`. Load it
-  before the first dispatch of a plan or a multi-piece ticket. Where no implementer
-  definition fits the code base (the brain's own code on `develop`), the orchestrator builds
-  the piece and its fixes itself and the reviews stay with a separate agent.
+  before the first dispatch of a plan or a multi-piece ticket. The brain's own code is built
+  by the `implementer` agent (SIMP-D1-085); the orchestrator builds only an edit of a few
+  lines that needs no new test. Where a code base's branch defines no implementer that
+  fits, the orchestrator builds the piece and its fixes itself. In every case the reviews
+  stay with a separate agent.
 
 (In phase 1 of one project a plugin's git-ignored progress file took 67 rulings and about
 25 deferred findings; one decision reached memory.db and the tickets were minted in a batch
@@ -1018,7 +1020,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── .github/workflows/ci.yml           ← CI: pytest + ruff, ubuntu + windows
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off)
-│   ├── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
+│   ├── agents/                        ← seven subagent definitions (the brain's implementer, the engine implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
 │   └── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
 ├── scripts/

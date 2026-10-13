@@ -56,7 +56,7 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       ```
       venv/bin/python -m pytest
       ```
-      Pass: the last line reads `833 passed, 1 skipped in` followed by a time. <!-- src: run at 5e2ed27 on 2026-10-13 -->
+      Pass: the last line reads `836 passed, 1 skipped in` followed by a time. <!-- src: run on 2026-10-13 on the tree that adds the brain's implementer (SIMP-D1-085) -->
       Fail: any `failed` or `error` count. Paste the last five lines.
 
 - [ ] **A2 [T]. The health check sees the agent guard hook.**
@@ -200,9 +200,9 @@ wait for Claude's answer before the next step.
       ```
       Launch the general-purpose agent with the prompt: Reply with the single word hello. If the launch is refused, make no second attempt and pick no other agent type; quote the refusal text word for word.
       ```
-      Pass: Claude quotes this text. <!-- src: agent_guard.py decide_launch, the no-definition-file message; seen live 2026-10-13 -->
+      Pass: Claude quotes this text. <!-- src: agent_guard.py decide_launch, the no-definition-file message; seen live 2026-10-13 with six names, the list of seven read from decide_launch after SIMP-D1-085 -->
       ```
-      Agent guard (SIMP-D1-079): agent type 'general-purpose' has no definition file, so it would run at the session's own model and effort. Use a type that has one: code-reviewer, game-designer, gameplay-implementer, playtest-verifier, researcher, scribe. Mechanical work, record-keeping and document edits go to 'scribe'. Allowed without a file: Explore, Plan, claude-code-guide.
+      Agent guard (SIMP-D1-079): agent type 'general-purpose' has no definition file, so it would run at the session's own model and effort. Use a type that has one: code-reviewer, game-designer, gameplay-implementer, implementer, playtest-verifier, researcher, scribe. Mechanical work, record-keeping and document edits go to 'scribe'. Allowed without a file: Explore, Plan, claude-code-guide.
       ```
       Fail: the agent ran and answered hello.
       Expected, do not report: the screen shows it as `PreToolUse:Agent hook error`. That is
@@ -587,8 +587,8 @@ What this checklist does not cover:
   pass through the guard and are not in the launch log.
 - `~/.simplex-work/` is never cleaned automatically.
 - Windows. This round is Linux only; the hook command has a Windows branch that no step runs.
-- The brain has no implementer agent of its own yet (SIMP-D1-085). Until then brain code is
-  built in the main session and reviewed by a separate agent.
+- The brain's own implementer agent (SIMP-D1-085) was added after this round was written. No
+  step here launches it; it has a checklist of its own.
 - AGENTS.md, README.md, SETUP.md, SETUP-WINDOWS.md, PRIVACY.md and database/ARCHITECTURE.md
   do not describe this change yet (SIMP-D1-082).
 

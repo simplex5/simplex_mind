@@ -49,10 +49,12 @@ model or an effort, and a hook refuses one that does.
    paste a plan, a transcript or an earlier report into a prompt. Never make an agent read a
    whole plan.
 3. **Dispatch** one implementer. Never two implementers on one checkout at once. Note the
-   dispatch on the ticket (agent id, scratch folder, base). When no implementer definition
-   fits the code base (the brain's own code on `develop` has none), the orchestrator builds
-   the piece itself, writes the report file itself and says so in the ticket note. The
-   review and every re-review still go to a separate agent.
+   dispatch on the ticket (agent id, scratch folder, base). Which one: the brain's own code
+   goes to `implementer`, a project's code to the implementer its branch defines. The
+   orchestrator builds a piece itself in two cases only: an edit of a few lines that needs
+   no new test, and a code base whose branch defines no implementer that fits. It then
+   writes the report file itself and says so in the ticket note. The review and every
+   re-review still go to a separate agent.
 4. **The status word** the implementer returns:
    - `DONE`: build the review package and dispatch the review.
    - `DONE_WITH_CONCERNS`: read the concerns. One about correctness or scope is settled
@@ -78,8 +80,8 @@ model or an effort, and a hook refuses one that does.
    report file for what was tried. The re-review (`re-review-brief.md`) is scoped: each
    finding ADDRESSED or NOT ADDRESSED, and new breakage in the fix diff only. Its diff runs
    from the head the previous review saw to the new head. The orchestrator never fixes a
-   finding in a piece an implementer built; in a piece it built itself (step 3) it makes the
-   fixes and the re-review stays with a separate agent.
+   finding in a piece an implementer built; in a piece it built itself (the two cases of
+   step 3) it makes the fixes and the re-review stays with a separate agent.
 9. **At the cap** every open finding gets one of three ends, on the ticket: fixed, accepted
    as a limit the user is told about, or promoted to its own ticket. The closure guard
    refuses to park or close a ticket with an open finding, so nothing is dropped.
