@@ -67,7 +67,14 @@ CLASSIFIERS = [
 # row of CLASSIFIERS (first match wins there). `git [options] commit` is looked
 # for with every quoted string emptied: a path with a space (`git -C "/a b" commit`)
 # still reads, and a quoted mention (`grep "git commit"`, a ticket note) does not.
+# `git_commit.py commit` is looked for in the same emptied text, with one quoted
+# string kept: the script's own path (`py "C:/my brain/.../git_commit.py" commit`).
+# A heredoc body is text handed to another program, never a command: it is cut
+# out first (its quotes need not pair up). The rest of the opening line stays:
+# `cat <<EOF | git commit -F -` is a commit.
 _QUOTED_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'', re.S)
+_HEREDOC_RE = re.compile(
+    r"<<-?[ \t]*\\?(['\"]?)([\w.-]+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
 _GIT_COMMIT_RE = re.compile(
     r"\bgit(?:\.exe)?(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+commit(?![-\w])", re.I)
 _SCRIPT_COMMIT_RE = re.compile(r"\bgit_commit\.py\S*\s+commit\b", re.I)
@@ -90,9 +97,16 @@ def classify(command: str):
 
 def is_commit(command: str) -> bool:
     """True when the command makes a git commit (git commit, git_commit.py commit)."""
-    command = command or ""
-    return bool(_GIT_COMMIT_RE.search(_QUOTED_RE.sub('""', command))
-                or _SCRIPT_COMMIT_RE.search(command))
+    bare = _QUOTED_RE.sub(_empty_quoted, _HEREDOC_RE.sub(r"\3", command or ""))
+    return bool(_GIT_COMMIT_RE.search(bare) or _SCRIPT_COMMIT_RE.search(bare))
+
+
+def _empty_quoted(match) -> str:
+    """A quoted string emptied, unless it is the path of git_commit.py itself."""
+    inner = match.group(0)[1:-1]
+    if "\n" not in inner and inner.rstrip().endswith("git_commit.py"):
+        return '"git_commit.py"'
+    return '""'
 
 
 def _response_text(resp) -> str:

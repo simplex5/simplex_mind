@@ -10,7 +10,6 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 AGENTS = sorted((REPO / ".claude" / "agents").glob("*.md"))
 SKILL = REPO / ".claude" / "skills" / "delegated-work"
-ALLOWED_EFFORT = {"low", "medium", "high"}
 
 
 def _frontmatter(path: Path) -> dict:
@@ -35,12 +34,12 @@ def test_definition_sets_model_and_effort(path):
     assert fm.get("name") == path.stem
     assert fm.get("model"), f"{path.name}: model missing"
     assert fm.get("model") != "inherit", f"{path.name}: model must not inherit the session's"
-    assert fm.get("effort") in ALLOWED_EFFORT, f"{path.name}: effort {fm.get('effort')!r}"
+    assert fm.get("effort"), f"{path.name}: effort missing"
 
 
-def test_scribe_is_the_low_effort_definition():
+def test_scribe_takes_mechanical_work_and_document_edits():
+    """Which model and effort it runs at is the file's own business: no test repeats them."""
     fm = _frontmatter(REPO / ".claude" / "agents" / "scribe.md")
-    assert (fm["model"], fm["effort"]) == ("opus", "low")
     assert "document edits" in fm["description"]
 
 

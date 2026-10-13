@@ -85,7 +85,8 @@ At the start of every new session:
 1. **Session digest** — injected automatically by the `SessionStart` hook (open tickets with
    open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line —
    open considerations are left out of `Open: N` (SIMP-D2-157) — and open findings, recent
-   decisions, active systems, recent git commits). Verify it is present in context;
+   decisions, active systems, recent git commits; under the Branch line, a `RESUME:` line when
+   a hand-over note is waiting, see Delegated Work). Verify it is present in context;
    only if it is missing, run it manually:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
@@ -204,6 +205,9 @@ simplex memory sweep --review      # weekly retire proposal: review, then --appr
 simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is ever deleted)
 simplex memory explain "<prompt>"   # replay the memory-recall decision read-only
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
+simplex review-package --ticket <ID> --init   # scratch folder ~/.simplex-work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
+simplex agents --days 7            # the agent launches the guard hook saw: type, ticket, model and effort from the definition file, launched or refused (--ticket, --session, --refused)
+simplex cost --ticket <ID>         # tokens counted once per API response: per session split main and subagents (no flag), one session by agent (--session), one ticket (--ticket)
 ```
 
 ---
@@ -341,8 +345,11 @@ queryable systems stayed empty for five hours. SIMP-D2-017.)
 The `protocol_gate.py` UserPromptSubmit hook enforces this deterministically: it detects
 auto-memory-instead-of-memory.db substitution, overdue ticket-cadence summaries, pending
 distiller / retire-sweep / subconscious-audit candidates, an unsurfaced diagnosis reframe
-(split-from on a user-reported bug), ref-file and branch drift, and a user preference or
-correction not yet written to memory.db (SIMP-D2-095), and injects a demand when a condition holds. Treat its demands as
+(split-from on a user-reported bug), ref-file and branch drift, a user preference or
+correction not yet written to memory.db (SIMP-D2-095), three or more agent launches with no
+ticket write since, and a piece of work completed in a large context (100,000 tokens, config
+`clear_context_tokens`; both SIMP-D1-079), and injects a demand when a condition holds.
+Treat its demands as
 non-optional. The cadence is scoped per project via the `project:<name>` tags memory_write
 auto-appends (global fallback until a project's first tagged write). A
 `[protocol-gate degraded: <check> failed]` marker means a gate check itself is broken — that
@@ -783,10 +790,18 @@ is written at the moment it happens, never in a batch at the end:
   replies in at most 15 lines; open the file only when something looks off.
 - **Clear between pieces.** When a piece is complete, write a note starting `HAND-OVER:` on
   its ticket (what is done, what is next, the last dispatch). When the context is large,
-  stop there and ask the user to `/clear`.
+  stop there and ask the user to `/clear`. The next session's digest shows the newest such
+  note under its Branch line as `RESUME: <ID> (<title>), noted <UTC time>: <note>`. The line
+  reads open, in-progress, blocked and parked tickets only, is cut at 300 characters and is
+  left out after 7 days, so the note goes on the ticket that still carries work, and the resumed
+  session reads that ticket's notes before anything else. `simplex agents` shows the agent
+  launches (the last 7 days by default) and `simplex cost` what a session or a ticket cost
+  in tokens.
 - **The procedure** (one implementer per piece, a review with two verdicts, the capped fix
   loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`. Load it
-  before the first dispatch of a plan or a multi-piece ticket.
+  before the first dispatch of a plan or a multi-piece ticket. Where no implementer
+  definition fits the code base (the brain's own code on `develop`), the orchestrator builds
+  the piece and its fixes itself and the reviews stay with a separate agent.
 
 (In phase 1 of one project a plugin's git-ignored progress file took 67 rulings and about
 25 deferred findings; one decision reached memory.db and the tickets were minted in a batch
@@ -846,7 +861,15 @@ python3 src/utils/agent_skills/conversation/conversation_read.py --action stats
 Ingestion also captures per-response API token usage into the `message_usage` table
 (input/output/cache counts — including tool-call-only responses), so token accounting
 survives Claude Code's ~30-day transcript cleanup. Lifetime totals + per-month breakdown
-are included in `--action stats`.
+are included in `--action stats`. Each API response is counted once: a response is written as
+several transcript records, and the repeats are stored flagged, never deleted (SIMP-D1-079).
+Subagent transcripts are ingested for their usage under the parent session, with the agent
+type and the ticket their brief names. `--action stats` shows
+`Files ingested: N session transcripts, M subagent transcripts`, the subagents' share
+(`Of it, subagents:`) and a `Not counted:` line for the repeats; `simplex cost` shows tokens
+per session, per agent and per ticket. On a machine updated from before this measure, run
+`simplex history ingest --force` once so the figures of its on-disk transcripts are exact;
+until its first ingest after the update `simplex cost` refuses and says so.
 
 **Delete stored transcripts** (retention — see `PRIVACY.md`):
 ```bash
@@ -994,9 +1017,10 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
 ├── .github/workflows/ci.yml           ← CI: pytest + ruff, ubuntu + windows
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, ingest)
-│   └── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe)
-├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
+│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off)
+│   ├── agents/                        ← six subagent definitions (implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
+│   └── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
+├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
 ├── scripts/
 │   ├── bootstrap.sh                   ← macOS/Linux one-command initialize (SETUP.md "Initialize"), idempotent
 │   ├── setup_cron.sh                  ← macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30, audit opt-in
@@ -1012,7 +1036,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   ├── config.json                    ← local onboarding/config state (never committed)
 │   ├── tickets.db                     ← brain (SIMP) tickets — each project has its own <project>/database/tickets.db
 │   ├── conversation_history.db        ← conversation transcripts + token usage
-│   ├── hooks.db                       ← hook session state + event log (runtime, gitignored)
+│   ├── hooks.db                       ← hook session state + event log + agent launch log (runtime, gitignored)
 │   ├── backups/                       ← `simplex backup` snapshots (gitignored)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
@@ -1029,6 +1053,9 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
+    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, logs launches, keeps report-only agents' Write-tool calls in ~/.simplex-work
+    ├── review_package.py              ← simplex review-package: the diff for a review as a file in ~/.simplex-work/<TICKET-ID>/
+    ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)
     ├── init.py                        ← project bootstrapper (--mark-onboarded)
     ├── doctor.py                      ← health checks, onboarding classification
     ├── backup_db.py                   ← SQLite online-backup of persistent DBs

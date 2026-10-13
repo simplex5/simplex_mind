@@ -49,7 +49,10 @@ model or an effort, and a hook refuses one that does.
    paste a plan, a transcript or an earlier report into a prompt. Never make an agent read a
    whole plan.
 3. **Dispatch** one implementer. Never two implementers on one checkout at once. Note the
-   dispatch on the ticket (agent id, scratch folder, base).
+   dispatch on the ticket (agent id, scratch folder, base). When no implementer definition
+   fits the code base (the brain's own code on `develop` has none), the orchestrator builds
+   the piece itself, writes the report file itself and says so in the ticket note. The
+   review and every re-review still go to a separate agent.
 4. **The status word** the implementer returns:
    - `DONE`: build the review package and dispatch the review.
    - `DONE_WITH_CONCERNS`: read the concerns. One about correctness or scope is settled
@@ -75,14 +78,17 @@ model or an effort, and a hook refuses one that does.
    report file for what was tried. The re-review (`re-review-brief.md`) is scoped: each
    finding ADDRESSED or NOT ADDRESSED, and new breakage in the fix diff only. Its diff runs
    from the head the previous review saw to the new head. The orchestrator never fixes a
-   finding itself.
+   finding in a piece an implementer built; in a piece it built itself (step 3) it makes the
+   fixes and the re-review stays with a separate agent.
 9. **At the cap** every open finding gets one of three ends, on the ticket: fixed, accepted
    as a limit the user is told about, or promoted to its own ticket. The closure guard
    refuses to park or close a ticket with an open finding, so nothing is dropped.
 10. **Complete.** Tests pass, the orchestrator commits, the ticket gets its status and a
     `HAND-OVER:` note (what is done, what is next, the last dispatch). When the context is
-    large, stop there and ask the user to `/clear`; the next session's digest shows the note
-    on a RESUME line.
+    large, stop there and ask the user to `/clear`; the next session's digest shows the
+    newest such note on a RESUME line. The line reads open, in-progress, blocked and parked tickets
+    only, so the note goes on the ticket that still carries work: a note on a ticket closed
+    `done` or `wont_fix` is not shown.
 
 ## After the last piece
 
@@ -98,7 +104,7 @@ order, each with what it costs if wrong. The list comes from memory.db, not from
 An agent writes its full report to the file its brief names and replies in at most 15 lines:
 the status word or verdicts, counts, what matters, the path. Read the reply; open the file
 only when something looks off. An agent whose definition has `Write` without `Edit` can write
-only inside the scratch folder (a hook refuses anything else), so "read-only" agents can and
+only inside the scratch folder (a hook refuses a Write-tool call anywhere else; it does not see the shell), so "read-only" agents can and
 must save their report. A brief with no report path gets the full report in the reply.
 
 ## Evidence before a claim

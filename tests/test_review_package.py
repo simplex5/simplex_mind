@@ -63,7 +63,21 @@ def test_working_tree_snapshot_includes_untracked_and_leaves_index_alone(repo, c
     written = out.split("wrote ")[1].split(":")[0]
     text = open(written, encoding="utf-8").read()
     assert "+three" in text and "+fresh" in text
-    assert "(none: the change is not committed)" in text
+    assert "(none)\n(the working tree holds changes on top of these that are not committed)" in text
+
+
+def test_a_snapshot_over_commits_lists_the_commits_under_it(repo, capsys):
+    """A whole-ticket review: base is the commit before the first piece, head the working tree."""
+    r = repo["path"]
+    (r / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    _git(r, "commit", "-q", "-am", "piece one")
+    (r / "new.txt").write_text("fresh\n", encoding="utf-8")
+    rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(r), "--base", repo["head"])
+    assert rc == 0 and "1 commit(s), 2 file(s)," in out
+    text = open(out.split("wrote ")[1].split(":")[0], encoding="utf-8").read()
+    commits = text.split("## Commits\n")[1].split("\n\n## Files changed")[0].splitlines()
+    assert commits[0].endswith(" piece one")
+    assert commits[1] == "(the working tree holds changes on top of these that are not committed)"
 
 
 def test_snapshot_head_is_the_next_rounds_base(repo, capsys):

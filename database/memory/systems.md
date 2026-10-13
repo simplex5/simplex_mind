@@ -383,6 +383,30 @@ verifier stops at the acceptance criteria and sibling sweeps stay inside the del
 tickets.db migration 5 rebuilds the type CHECK; level-4 code reads, updates and closes consideration
 rows but cannot create or filter them and counts them as open.
 
+**Delegated-work protocol, agent guard and the token measure** (SIMP-D1-079, 2026-10-13: user
+decision after phase 1 of one project ran under a plugin whose git-ignored progress file took 67
+rulings and about 25 deferred findings, of which one decision reached memory.db): when work is
+handed to subagents, tickets.db and memory.db are the only record (CLAUDE.md "Delegated Work"). The
+procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (one implementer per
+piece, a review with two verdicts, a fix loop capped at five rounds, three brief templates); parts
+of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off for this repo in
+`.claude/settings.json`. Papers (briefs, reports, diff packages) live in
+`~/.simplex-work/<TICKET-ID>/`, outside every checkout and never cleaned automatically;
+`simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
+`Agent|Write`) refuses a launch that sets its own model or effort and an agent type with no
+definition file (`Explore`, `Plan` and `claude-code-guide` excepted), logs every launch to hooks.db
+`agent_launches` (`simplex agents` shows the log), and keeps the Write-tool calls of report-only agents
+(`Write` without `Edit`) inside the scratch root; a file written through a shell is not seen. The
+protocol gate gained two checks: a demand for
+dispatch notes after 3 agent launches with no ticket write, and a demand for a `HAND-OVER:` note
+plus `/clear` when a piece is completed in a context of 100,000 tokens or more (config
+`clear_context_tokens`); the session digest shows the newest hand-over note on a `RESUME:` line.
+Token measure: `message_usage` counts one row per API response (conversation_history.db migration
+5: `message_id`, `agent_id`, `agent_type`, `ticket`, `counted`; repeats flagged, never deleted),
+subagent transcripts are ingested for their usage under the parent session, and `simplex cost`
+shows tokens per session, per agent and per ticket. A machine updated from before the measure runs
+`simplex history ingest --force` once so the figures of its on-disk transcripts are exact.
+
 ---
 
 ## Retired Systems

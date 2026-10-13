@@ -124,6 +124,16 @@ def test_malformed_stdin_fails_open(monkeypatch, env):
     ('git commit -m "$(cat <<\'EOF\'\nfix: it\'s done\nEOF\n)"', True),
     ('grep -rn "git commit" src', False),                           # a quoted mention is not a commit
     ("ticket_update.py --id X-1 --note 'next: git commit the fix'", False),
+    # the brain's own commit command, only mentioned
+    ('ticket_update.py --id X-1 --note "ran: git_commit.py commit -m x. Committed: [develop 5d16e82] feat"', False),
+    ('grep -rn "git_commit.py commit" src', False),
+    ("cat > probe.py <<'EOF'\nrun('git commit -m x')\nprint(\"git_commit.py commit\")\nEOF\npython probe.py", False),
+    ("cat <<EOF > notes.txt\nnext: git commit the fix, it's ready\nEOF", False),
+    ("cat > m.txt <<'END-MSG'\nthen git commit it\nEND-MSG", False),         # a delimiter with a hyphen
+    ("cat > m.txt <<\\EOF\nthen git commit it\nEOF", False),                # a backslash-quoted delimiter
+    ("cat <<EOF | git commit -F -\nfeat: x\nEOF", True),                     # a commit on the opening line
+    ("python - <<'EOF' && git commit -m x\nprint(1)\nEOF", True),
+    ('py "/c/my brain/src/utils/agent_skills/git_commit.py" commit -m "task: y"', True),  # the script's quoted path
     ("git log --grep commit", False),
     ("git commit-tree abc123", False),
     ("git status", False),
@@ -171,4 +181,11 @@ def test_a_quoted_mention_of_a_commit_leaves_no_commit_row(env):
             {"stdout": "[INFO 20261013] starting\nlogs/a.log:3: git commit", "stderr": "", "interrupted": False})
     env.run("Bash", {"command": 'ticket_update.py --id X-1 --note "next: git commit the fix"'},
             {"stdout": '{"success": true}', "stderr": "", "interrupted": False})
+    # a note that quotes the commit command and its output, echoed back by the ticket tool
+    env.run("Bash", {"command": 'ticket_update.py --id X-1 --note "ran git_commit.py commit -m x; '
+                                'output: [git_commit] Committed: [develop 5d16e82] feat"'},
+            {"stdout": '{"notes": "[git_commit] Committed: [develop 5d16e82] feat"}', "stderr": "",
+             "interrupted": False})
+    env.run("Bash", {"command": "cat > p.py <<'EOF'\nprint(\"run git_commit.py commit -m x\")\nEOF\ntail -1 run.log"},
+            {"stdout": "[INFO 20261013] starting", "stderr": "", "interrupted": False})
     assert env.rows() == []

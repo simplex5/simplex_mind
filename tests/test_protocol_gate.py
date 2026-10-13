@@ -553,6 +553,18 @@ def test_delegation_demand_repeats_only_after_three_more_prompts(gate_env):
     assert fired == [True, False, False, True, False]
 
 
+def test_launches_that_name_no_ticket_are_asked_about_once_with_a_way_out(gate_env):
+    """Three lookups in a question: session have no work ticket to write on."""
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(3, agent_type="researcher", ticket=None)
+    outs = [gate_env.run("dg1", prompt=NEUTRAL)[1] for _ in range(7)]
+    assert [o is not None for o in outs] == [True] + [False] * 6
+    assert "ignore this line" in _ctx(outs[0])
+    _launch(1, agent_type="researcher", ticket=None)        # a further launch raises it once more
+    fired = [gate_env.run("dg1", prompt=NEUTRAL)[1] is not None for _ in range(4)]
+    assert fired == [True, False, False, False]
+
+
 def test_delegation_is_silent_on_a_ticket_table_without_the_columns(gate_env):
     _launch(3)                                   # the fixture's table holds resolved_at only
     rc, out = gate_env.run("dg1", prompt=NEUTRAL)

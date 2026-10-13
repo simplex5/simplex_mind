@@ -150,6 +150,18 @@ def build(repo, base: str, head: str = None) -> dict:
             raise PackageError(
                 f"head is not a descendant of base: {base_sha[:7]}..{head_sha[:7]}", EXIT_NOTHING)
         commits = _git(repo, "log", "--oneline", f"{base_sha}..{head_sha}")
+    elif base_kind == "commit" and not head:
+        # A snapshot of the working tree: the commits under it are base..HEAD.
+        tip = _git(repo, "rev-parse", "HEAD").strip()
+        under = subprocess.run(
+            ["git", "-C", str(repo), "merge-base", "--is-ancestor", base_sha, tip],
+            capture_output=True)
+        if under.returncode == 0:
+            commits = _git(repo, "log", "--oneline", f"{base_sha}..{tip}")
+    listed = commits.rstrip("\n")
+    if head_label == "working tree snapshot":
+        listed = (listed + "\n" if listed else "(none)\n") + \
+            "(the working tree holds changes on top of these that are not committed)"
 
     stat = _git(repo, "diff", "--stat", base_sha, head_sha)
     if not stat.strip():
@@ -163,7 +175,7 @@ def build(repo, base: str, head: str = None) -> dict:
         f"Head is a {head_label}.",
         "",
         "## Commits",
-        commits.rstrip("\n") or "(none: the change is not committed)",
+        listed or "(none)",
         "",
         "## Files changed",
         stat.rstrip("\n"),

@@ -618,6 +618,17 @@ def test_resume_line_reads_a_parked_ticket_too(monkeypatch):
     assert sum(x.startswith("RESUME:") for x in lines) == 1
 
 
+def test_resume_line_reads_a_blocked_ticket_too(monkeypatch):
+    """A blocked ticket still carries work; its hand-over is not hidden behind an older one."""
+    blocked = _stamp(0.2)
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Other work", f"[{_stamp(2)}] HAND-OVER: older, elsewhere")],
+        "blocked": [("X-2", "The piece", f"[{blocked}] HAND-OVER: waits on a decision.")]}))
+    lines = session_digest.generate_digest().splitlines()
+    assert f"RESUME: X-2 (The piece), noted {blocked[:16]} UTC: waits on a decision." in lines
+    assert sum(x.startswith("RESUME:") for x in lines) == 1
+
+
 def test_resume_line_cuts_a_long_note_at_300_characters(monkeypatch):
     monkeypatch.setattr(session_digest, "_ticket_list", _noted({
         "in_progress": [("X-1", "T", f"[{_stamp(0)}] HAND-OVER: " + "word " * 200)]}))

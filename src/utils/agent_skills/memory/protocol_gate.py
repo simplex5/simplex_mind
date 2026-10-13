@@ -538,7 +538,11 @@ def check_delegation(session_id: str, state: dict, reasons: dict) -> str:
     Counts launches the agent guard let through, the allow-list types left out
     (a search or a plan is not a dispatch of work). "Ticket write" is the newest
     created_at/updated_at in the routed tickets.db and in the DB of any ticket a
-    launch names: notes, findings and status changes all move updated_at."""
+    launch names: notes, findings and status changes all move updated_at.
+
+    When no counted launch names a ticket (lookups in a `question:` session,
+    which has no ticket to write on) the demand is made once and again only
+    after a further launch; it always ends with the way out."""
     if state["prompts"] - state.get("delegation_last_nag", -DELEGATION_NAG_EVERY) < DELEGATION_NAG_EVERY:
         return ""
     allow = _allow_without_file()
@@ -546,7 +550,7 @@ def check_delegation(session_id: str, state: dict, reasons: dict) -> str:
     con = hook_state.get_connection()
     try:
         launches = con.execute(
-            "SELECT agent_type, ticket, created_at FROM agent_launches "
+            "SELECT id, agent_type, ticket, created_at FROM agent_launches "
             f"WHERE session_id = ? AND outcome = 'launched' AND agent_type NOT IN ({marks}) "
             "ORDER BY id", (session_id, *allow)).fetchall()
     finally:
@@ -559,6 +563,10 @@ def check_delegation(session_id: str, state: dict, reasons: dict) -> str:
     unrecorded = [r for r in launches if r["created_at"] > last_write]
     if len(unrecorded) < DELEGATION_THRESHOLD:
         return ""
+    newest = unrecorded[-1]["id"]
+    if not any(r["ticket"] for r in unrecorded) and newest <= state.get("delegation_nagged_id", 0):
+        return ""
+    state["delegation_nagged_id"] = newest
     state["delegation_last_nag"] = state["prompts"]
     reasons["delegation"] = f"{len(unrecorded)} launches since {last_write}"
     named = ", ".join(
@@ -571,7 +579,8 @@ def check_delegation(session_id: str, state: dict, reasons: dict) -> str:
         f"write to the ticket database ({named}). A dispatch is recorded when it happens: write "
         f"a note on each work ticket NOW (the agent's id, its scratch folder, the base commit) "
         f"via ticket_update.py --id <ID> --note \"...\", then continue. `simplex agents "
-        f"--session {session_id}` lists the launches."
+        f"--session {session_id}` lists the launches. If none of them was a dispatch of "
+        f"ticketed work (lookups in a question: session), ignore this line."
     )
 
 
@@ -711,7 +720,8 @@ def check_clear_due(session_id: str, transcript_path, state: dict, reasons: dict
         f"the last dispatch) is on the ticket that carries the work still to do, via "
         f"ticket_update.py --id <ID> --note \"HAND-OVER: ...\", then tell the user to type "
         f"/clear. The next session's digest shows the newest such note on its RESUME line; it "
-        f"reads open, in-progress and parked tickets, so a note on a closed ticket is not shown."
+        f"reads open, in-progress, blocked and parked tickets, so a note on a closed ticket is "
+        f"not shown."
     )
 
 
