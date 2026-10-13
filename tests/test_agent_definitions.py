@@ -35,6 +35,9 @@ def test_definition_sets_model_and_effort(path):
     assert fm.get("model"), f"{path.name}: model missing"
     assert fm.get("model") != "inherit", f"{path.name}: model must not inherit the session's"
     assert fm.get("effort"), f"{path.name}: effort missing"
+    # The one limit a test keeps (user, 2026-10-10: no extra-high effort, ever, on any model).
+    # It sets nothing: which of the other levels a file uses is the file's own business.
+    assert fm.get("effort") not in {"xhigh", "max"}, f"{path.name}: effort {fm.get('effort')!r} is ruled out"
 
 
 def test_scribe_takes_mechanical_work_and_document_edits():
