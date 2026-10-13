@@ -12,7 +12,7 @@ Four tables:
     hook_events — append-only observability: one row per check outcome plus one
         'invocation' row per hook run (with duration_ms).
     evidence — verification evidence per session (SIMP-D2-042): edits with
-        their file suffix, and test/lint/build runs with pass/fail, written by
+        their file suffix, test/lint/build runs with pass/fail, and commits, written by
         evidence_capture.py (PostToolUse) and read by verification_stop.py. This is the
         measurement substrate the reports batch called for: gate fire rates
         decide warn->deny, invocation latency decides the warm-daemon question,
@@ -206,8 +206,8 @@ def set_state(hook: str, session_id: str, state) -> bool:
 
 def log_evidence(session_id: str, kind: str, tool: str = None, passed=None,
                  scope: str = None) -> bool:
-    """Append one verification-evidence row (SIMP-D2-042): kind is 'edit' or
-    'test' | 'lint' | 'build'; passed is 1/0/None. Pruned with the same
+    """Append one verification-evidence row (SIMP-D2-042): kind is 'edit',
+    'test' | 'lint' | 'build', or 'commit'; passed is 1/0/None. Pruned with the same
     retention as hook_events. Fail-open: returns False, never raises."""
     try:
         conn = get_connection()

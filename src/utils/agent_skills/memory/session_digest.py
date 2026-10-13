@@ -12,6 +12,11 @@ Unlike memory_read.py which dumps everything, this produces focused output:
    (SIMP-D2-062): the ref-file load was the only session-start step with zero
    machine enforcement, and a task-shaped first prompt made a session skip it.
    Appended AFTER the 200-line cap (the animal-town ref alone is 214 lines).
+7. RESUME line — under the Branch line, the newest `HAND-OVER:` note on an
+   open, in-progress or parked ticket, with the time it was written
+   (SIMP-D1-079): SessionStart also fires after /clear, so the session that
+   follows a cleared one starts from the note the last one left. No such note
+   within RESUME_MAX_AGE_DAYS, no line.
 
 Usage:
     python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
@@ -29,6 +34,7 @@ Output:
 
 import argparse
 import os
+import re
 import sys
 import json
 import logging
@@ -81,6 +87,51 @@ except ImportError:
         from project_resolver import get_active_project as _get_active
     except ImportError:
         pass
+
+
+RESUME_MAX_AGE_DAYS = 7    # an older hand-over is history, not where the work stands
+RESUME_CHARS = 300         # the note is cut here; ticket_read has the rest
+# Where a hand-over can sit: the gate's clear-due demand also follows a ticket
+# being parked, and that ticket may be the one that carries the note.
+RESUME_STATUSES = ("in_progress", "open", "pending_user_verification")
+# One note in a ticket's notes text: "[<UTC stamp>] <text>", notes parted by a blank line.
+_STAMP = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
+_HANDOVER_RE = re.compile(
+    rf"^\[({_STAMP})\] HAND-OVER:(.*?)(?=\n\n\[{_STAMP}\] |\Z)", re.M | re.S)
+
+
+def _get_resume_line() -> str:
+    """`RESUME: <ID> (<title>), noted <UTC time>: <note>` for the newest ticket
+    note starting `HAND-OVER:` on an open, in-progress or parked ticket in the
+    routed DB (SIMP-D1-079), or '' when there is none within
+    RESUME_MAX_AGE_DAYS. The time is on the line so an old hand-over is not
+    read as where the work stands today. Fail-open: a broken ticket system is
+    reported by the Tickets section."""
+    if not _ticket_list:
+        return ""
+    try:
+        active = _get_active() if _get_active else None
+        target = active["name"] if active else None
+        newest = None  # (stamp, ticket, note text)
+        for status in RESUME_STATUSES:
+            result = _ticket_list(status=status, limit=0, target=target)
+            for t in (result.get("tickets", []) if result.get("success") else []):
+                for stamp, text in _HANDOVER_RE.findall(t.get("notes") or ""):
+                    if newest is None or stamp > newest[0]:
+                        newest = (stamp, t, text)
+        if not newest:
+            return ""
+        stamp, ticket, text = newest
+        written = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - written > timedelta(days=RESUME_MAX_AGE_DAYS):
+            return ""
+        note = " ".join(text.split())
+        if len(note) > RESUME_CHARS:
+            note = note[:RESUME_CHARS].rstrip() + "…"
+        return f"RESUME: {ticket.get('id')} ({ticket.get('title')}), noted {stamp[:16]} UTC: {note}"
+    except Exception as e:
+        log.warning("digest: resume line unavailable (%s)", e)
+        return ""
 
 
 def _get_open_tickets() -> Dict[str, Any]:
@@ -581,7 +632,11 @@ def generate_digest() -> str:
     """Generate the session digest."""
     parts = []
     parts.append(f"# Session Digest — {datetime.now().strftime('%Y-%m-%d %H:%M')}")
-    parts.append(f"Branch: `{_get_current_branch()}`\n")
+    parts.append(f"Branch: `{_get_current_branch()}`")
+    resume_line = _get_resume_line()
+    if resume_line:
+        parts.append(resume_line)
+    parts.append("")
 
     # 1. Open tickets
     tickets = _get_open_tickets()
