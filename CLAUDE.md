@@ -762,6 +762,38 @@ review `ticket_list.py --group-by subject` / `--epics` when the user asks how th
 
 ---
 
+## Delegated Work (always on, SIMP-D1-079)
+
+When work is handed to subagents, tickets.db and memory.db are the only record. Each line
+is written at the moment it happens, never in a batch at the end:
+
+| What happens | Recorded at that moment in |
+|---|---|
+| An agent is dispatched or resumed (its id, scratch folder, base commit) | a note on its work ticket |
+| A piece is complete | the ticket's status and a note; git has the commits |
+| A finding is deferred or parked | a finding on the work ticket, or its own ticket when entirely new (Ticket Protocol) |
+| A ruling is made for the user | memory.db (`--type decision --ticket <ID>`, with what it costs if wrong) and a ticket note |
+| A brief, a report, a diff package, evidence | a file in the scratch folder, named in the ticket note |
+
+- **No progress file, ledger or report is ever the record of what is owed or decided.**
+  The scratch folder, `~/.simplex-work/<TICKET-ID>/`, holds papers only.
+- **Model and effort are set only in `.claude/agents/*.md`.** A launch never passes its own.
+  Mechanical work, record-keeping and document edits go to the `scribe`.
+- **Reports are files.** An agent writes its full report to the path its brief names and
+  replies in at most 15 lines; open the file only when something looks off.
+- **Clear between pieces.** When a piece is complete, write a note starting `HAND-OVER:` on
+  its ticket (what is done, what is next, the last dispatch). When the context is large,
+  stop there and ask the user to `/clear`.
+- **The procedure** (one implementer per piece, a review with two verdicts, the capped fix
+  loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`. Load it
+  before the first dispatch of a plan or a multi-piece ticket.
+
+(In phase 1 of one project a plugin's git-ignored progress file took 67 rulings and about
+25 deferred findings; one decision reached memory.db and the tickets were minted in a batch
+at the end. User decision 2026-10-13.)
+
+---
+
 ## Conversation History Protocol
 
 **Hard rule: After `/clear`, if the user references anything from a past conversation, your FIRST action is to run `conversation_read.py --action list-sessions --limit 10`. Never say "I have no prior context." The Stop hook keeps the DB fresh after every response — trust it and query.**
@@ -931,8 +963,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 ## Guardrails — Learned Behaviors
 
 - Always check `src/utils/agent_skills/manifest.md` before writing a new script.
-- Create a ticket before any file edits — no exceptions. Branching is conditional (see Branching Workflow).
-- When branching, always branch from the current working branch.
+- Create a ticket before any file edits — no exceptions. Branching is conditional (see Branching Workflow); when branching, branch from the current working branch.
 - Plans: include a Maintenance section (ticket ID, branch decision stay-or-create, commit strategy); verification steps must not require running scripts — confirm by inspecting file contents and diffs only.
 - When a diagnosis concludes the user's named component is innocent and the real cause is elsewhere, present the reframe to the user before implementing — the reported symptom reproduced end-to-end is the only acceptance test for a user-reported bug.
 - Before updating any documentation file that is not the immediate subject of the current task, ask the user.
@@ -944,6 +975,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 - Protocol changes to CLAUDE.md land on develop and merge to master once verified; project branches then merge from master (ask the user which — see the post-pull guardrail below).
 - A user-facing change without a checklist is not done: `--user-facing` on the ticket, `simplex checklist new`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
 - `master` and `develop` are the only branches pushed online and both must stay project-free: never merge project branches into them, and never let project registrations (systems.md/MEMORY.md/config entries naming a project) land on them. Framework work reaches master by merging develop once verified. User-preference config lives outside the repo in `~/.claude/`; the statusline script is the one exception — the repo carries the reference copy at `scripts/statusline.sh`, the live copy Claude Code runs is `~/.claude/statusline.sh`, and an edit to either is copied to the other (SIMP-D2-143, user decision 2026-10-03).
+- Delegated work: every dispatch, deferred finding and ruling is written to tickets.db or memory.db when it happens; no ledger or progress file is ever the record, and agents take their model and effort from their definition files only (SIMP-D1-079).
 - **MANDATORY after every git pull that brings major changes into master:** immediately offer to update project branches, and ALWAYS ask the user which projects should receive the update (`git merge master` per selected branch). Never merge into project branches unprompted, and never skip the ask.
 
 *(Add new guardrails as mistakes happen. Keep this at 15 items or fewer.)*

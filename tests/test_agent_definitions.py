@@ -1,0 +1,58 @@
+"""Agent definition files carry their own model and effort (SIMP-D1-079).
+
+Model and effort are set only in `.claude/agents/*.md`: a definition that leaves either out
+runs at the session's own, which is what the launch rules exist to prevent.
+"""
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+AGENTS = sorted((REPO / ".claude" / "agents").glob("*.md"))
+SKILL = REPO / ".claude" / "skills" / "delegated-work"
+ALLOWED_EFFORT = {"low", "medium", "high"}
+
+
+def _frontmatter(path: Path) -> dict:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "---", f"{path.name}: no frontmatter"
+    out = {}
+    for line in lines[1:]:
+        if line == "---":
+            break
+        key, _, value = line.partition(":")
+        out[key.strip()] = value.strip()
+    return out
+
+
+def test_agent_definitions_exist():
+    assert AGENTS, "no agent definitions found"
+
+
+@pytest.mark.parametrize("path", AGENTS, ids=lambda p: p.stem)
+def test_definition_sets_model_and_effort(path):
+    fm = _frontmatter(path)
+    assert fm.get("name") == path.stem
+    assert fm.get("model"), f"{path.name}: model missing"
+    assert fm.get("model") != "inherit", f"{path.name}: model must not inherit the session's"
+    assert fm.get("effort") in ALLOWED_EFFORT, f"{path.name}: effort {fm.get('effort')!r}"
+
+
+def test_scribe_is_the_low_effort_definition():
+    fm = _frontmatter(REPO / ".claude" / "agents" / "scribe.md")
+    assert (fm["model"], fm["effort"]) == ("opus", "low")
+    assert "document edits" in fm["description"]
+
+
+@pytest.mark.parametrize("name", ["SKILL.md", "implementer-brief.md", "review-brief.md", "re-review-brief.md"])
+def test_delegated_work_skill_files(name):
+    text = (SKILL / name).read_text(encoding="utf-8")
+    assert "Jesse Vincent" in text, f"{name}: the Superpowers credit is missing"
+
+
+def test_skill_names_no_model_or_effort():
+    """The procedure never tells the orchestrator which model or effort to use."""
+    for path in SKILL.glob("*.md"):
+        text = path.read_text(encoding="utf-8").lower()
+        for word in ("opus", "sonnet", "haiku", "xhigh"):
+            assert word not in text, f"{path.name} names {word}"
