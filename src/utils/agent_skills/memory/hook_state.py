@@ -6,7 +6,7 @@ Purpose: Durable per-session state + append-only event log for the hook layer
          those leaked forever (never cleaned), died on temp wipes, and left no
          queryable trail of what the enforcement layer actually did.
 
-Three tables:
+Four tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
         throttle state the hooks already kept, now durable and inspectable.
     hook_events — append-only observability: one row per check outcome plus one
@@ -19,6 +19,10 @@ Three tables:
         piece injection counts decide whether subconscious pieces earn their
         keep. Rows older than RETENTION_DAYS are pruned opportunistically on
         write, so the log stays bounded (no new unbounded-growth store).
+    agent_launches — one row per subagent launch the agent guard saw
+        (SIMP-D1-079): the agent type, the ticket named in its prompt, the model
+        and effort its definition file sets, and whether it was launched or
+        refused. Read by `simplex agents` and the protocol gate's delegation check.
 
 Contract: every public function is fail-open and silent — hook state must
 never crash a hook or block a prompt. A broken hooks.db degrades to
@@ -72,6 +76,20 @@ CREATE TABLE IF NOT EXISTS evidence (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id, created_at);
+CREATE TABLE IF NOT EXISTS agent_launches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    tool_use_id TEXT,
+    agent_type TEXT NOT NULL,
+    ticket TEXT,
+    model TEXT,
+    effort TEXT,
+    outcome TEXT NOT NULL,
+    reason TEXT,
+    description TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_agent_launches_session ON agent_launches(session_id, created_at);
 """
 
 
@@ -198,6 +216,32 @@ def log_evidence(session_id: str, kind: str, tool: str = None, passed=None,
                 "INSERT INTO evidence (session_id, kind, tool, passed, scope) VALUES (?, ?, ?, ?, ?)",
                 (session_id, kind, tool, passed, scope))
             conn.execute("DELETE FROM evidence WHERE created_at < datetime('now', ?)",
+                         (f"-{RETENTION_DAYS} days",))
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def log_launch(session_id: str, agent_type: str, outcome: str, reason: str = "",
+               ticket: str = None, model: str = None, effort: str = None,
+               tool_use_id: str = None, description: str = None) -> bool:
+    """Append one agent-launch row (SIMP-D1-079): outcome is 'launched' or
+    'refused'; model and effort are what the agent's definition file sets, None
+    for a type that has no file. Read by `simplex agents` and by the protocol
+    gate's delegation check. Pruned with the same retention as hook_events.
+    Fail-open: returns False, never raises."""
+    try:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT INTO agent_launches (session_id, tool_use_id, agent_type, ticket, model, "
+                "effort, outcome, reason, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, tool_use_id, agent_type, ticket, model, effort, outcome,
+                 reason or None, (description or "")[:200] or None))
+            conn.execute("DELETE FROM agent_launches WHERE created_at < datetime('now', ?)",
                          (f"-{RETENTION_DAYS} days",))
             conn.commit()
         finally:

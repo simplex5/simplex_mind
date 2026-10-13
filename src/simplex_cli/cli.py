@@ -52,6 +52,7 @@ COMMANDS = {
     ("subconscious", "index"): ("subconscious_index", []),
     ("bench",): ("agent_bench", []),
     ("review-package",): ("review_package", []),
+    ("agents",): ("agent_usage", ["launches"]),
 }
 
 
