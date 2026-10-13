@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-13_delegated-work-manual-tests_reviewed.md`. Ticket SIMP-D1-079 closes only on your marks.
 
-**Verified against:** 6ff50024ab7ef8c2eb5170f172be7391f156a91a
+**Verified against:** 697bd74aaded1bdf93768fc7877c85cdb5576505
 **Covers:** src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/agent_usage.py, src/utils/agent_skills/review_package.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/conversation, .claude/settings.json, .claude/agents, .claude/skills/delegated-work
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
