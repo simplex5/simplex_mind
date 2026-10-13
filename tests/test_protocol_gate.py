@@ -596,7 +596,7 @@ def _transcript(path, *records):
     return path
 
 
-def _big(gate_env, tokens=150_000):
+def _big(gate_env, tokens=600_000):
     return _transcript(gate_env.tmp / "session.jsonl",
                        {"type": "user", "message": {"role": "user", "content": "go"}},
                        _assistant(tokens), {"type": "last-prompt"})
@@ -629,7 +629,7 @@ def test_a_commit_in_a_large_context_demands_the_hand_over_once(gate_env, clock)
     assert out["systemMessage"] == "[protocol-gate: clear_due]"
     ctx = _ctx(out)
     assert "CLEAR DUE: a piece of work was completed since the last check (1 commit)" in ctx
-    assert "about 150,000 tokens (large from 100,000)" in ctx
+    assert "about 600,000 tokens (large from 500,000)" in ctx
     assert 'HAND-OVER:' in ctx and "/clear" in ctx and "RESUME line" in ctx
     clock[0] = "2026-01-01 10:05:00"
     rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env))
@@ -647,7 +647,7 @@ def test_no_completed_piece_no_demand_however_large_the_context(gate_env, clock)
     _evidence(gate_env, "2026-01-01 09:32:00", passed=None)           # a commit nobody saw succeed
     _evidence(gate_env, "2026-01-01 09:33:00", session="another")     # someone else's commit
     _evidence(gate_env, "2026-01-01 08:00:00")                        # before this session started
-    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 400_000))
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 900_000))
     assert out is None
 
 
@@ -656,7 +656,7 @@ def test_a_piece_finished_in_a_small_context_does_not_raise_the_demand_later(gat
     rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 60_000))
     assert out is None                                    # below the threshold
     clock[0] = "2026-01-01 10:30:00"
-    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 150_000))
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 600_000))
     assert out is None                                    # large now, but mid-piece: nothing new completed
 
 
@@ -698,10 +698,10 @@ def test_a_parked_or_resolved_ticket_is_a_completed_piece_once_per_status(gate_e
 def test_the_large_context_threshold_comes_from_config_when_set(gate_env, clock):
     (gate_env.tmp / "database").mkdir(exist_ok=True)
     cfg = gate_env.tmp / "database" / "config.json"
-    cfg.write_text(json.dumps({"clear_context_tokens": 200_000}), encoding="utf-8")
-    assert protocol_gate.clear_threshold() == 200_000
+    cfg.write_text(json.dumps({"clear_context_tokens": 800_000}), encoding="utf-8")
+    assert protocol_gate.clear_threshold() == 800_000
     _evidence(gate_env, "2026-01-01 09:30:00")
-    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 150_000))
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 600_000))
     assert out is None
     for bad in ({"clear_context_tokens": "many"}, {"clear_context_tokens": 0}, {"clear_context_tokens": True}, {}):
         cfg.write_text(json.dumps(bad), encoding="utf-8")

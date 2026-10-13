@@ -347,7 +347,7 @@ auto-memory-instead-of-memory.db substitution, overdue ticket-cadence summaries,
 distiller / retire-sweep / subconscious-audit candidates, an unsurfaced diagnosis reframe
 (split-from on a user-reported bug), ref-file and branch drift, a user preference or
 correction not yet written to memory.db (SIMP-D2-095), three or more agent launches with no
-ticket write since, and a piece of work completed in a large context (100,000 tokens, config
+ticket write since, and a piece of work completed in a large context (500,000 tokens, config
 `clear_context_tokens`; both SIMP-D1-079), and injects a demand when a condition holds.
 Treat its demands as
 non-optional. The cadence is scoped per project via the `project:<name>` tags memory_write

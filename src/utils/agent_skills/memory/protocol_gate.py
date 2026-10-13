@@ -129,7 +129,7 @@ SUBSTITUTION_FRESH_HOURS = 24  # auto-memory write must be at most this old
 DELEGATION_THRESHOLD = 3     # launches since the last ticket write that trigger the demand
 DELEGATION_NAG_EVERY = 3     # min prompts between repeated delegation demands
 DELEGATION_NAMED = 5         # launches named in the demand; the rest are counted
-CLEAR_CONTEXT_TOKENS = 100_000   # a context this size is "large"; config.json clear_context_tokens overrides
+CLEAR_CONTEXT_TOKENS = 500_000   # a context this size is "large"; config.json clear_context_tokens overrides
 CLEAR_NAMED = 4              # completed things named in the demand; the rest are counted
 # How much of the transcript's end is read for the last response's usage: a
 # first look, then a wider one for a transcript that ends in large tool results.

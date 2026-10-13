@@ -399,7 +399,7 @@ definition file (`Explore`, `Plan` and `claude-code-guide` excepted), logs every
 (`Write` without `Edit`) inside the scratch root; a file written through a shell is not seen. The
 protocol gate gained two checks: a demand for
 dispatch notes after 3 agent launches with no ticket write, and a demand for a `HAND-OVER:` note
-plus `/clear` when a piece is completed in a context of 100,000 tokens or more (config
+plus `/clear` when a piece is completed in a context of 500,000 tokens or more (config
 `clear_context_tokens`); the session digest shows the newest hand-over note on a `RESUME:` line.
 Token measure: `message_usage` counts one row per API response (conversation_history.db migration
 5: `message_id`, `agent_id`, `agent_type`, `ticket`, `counted`; repeats flagged, never deleted),
