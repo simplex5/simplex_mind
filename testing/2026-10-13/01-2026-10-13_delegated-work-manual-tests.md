@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-13_delegated-work-manual-tests_reviewed.md`. Ticket SIMP-D1-079 closes only on your marks.
 
-**Verified against:** 5e2ed2773f0b6548b6035ad20d81b2cc89eeca1d
+**Verified against:** 6ff50024ab7ef8c2eb5170f172be7391f156a91a
 **Covers:** src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/agent_usage.py, src/utils/agent_skills/review_package.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/conversation, .claude/settings.json, .claude/agents, .claude/skills/delegated-work
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -401,7 +401,7 @@ The third one below reaches the limit of three launches with no ticket written s
 
 ## I. The gate demands the hand-over and the /clear
 
-The real limit is a context of 100,000 tokens. I1 lowers it to 1,000 for this section so
+The real limit is a context of 500,000 tokens. I1 lowers it to 1,000 for this section so
 that a fresh session is "large"; I4 puts it back. Do I1 only after the `/clear` of H3.
 
 - [ ] **I1 [T]. Lower the limit and complete a piece of work (close the throwaway ticket).**
@@ -568,11 +568,13 @@ Accepted limits of the change (you are told about them; they are not defects to 
 
 What this checklist does not cover:
 
-- The real limit of 100,000 tokens for the clear demand. Section I runs at 1,000. The real
-  one fired three times during the build on 2026-10-13 (hooks.db, `clear_due` rows with
-  `threshold=100000`).
+- The real limit of 500,000 tokens for the clear demand. Section I runs at 1,000. The limit
+  was 100,000 during the build on 2026-10-13 and fired four times at that figure, in contexts
+  of 215,304 to 298,588 tokens (hooks.db,
+  `clear_due` rows with `threshold=100000`); it was raised to 500,000 the same day on the
+  user's word and has not fired live at the new figure.
 - The clear demand after a commit. Section I uses a closed ticket; a commit made in the
-  session is the other trigger and is covered by the tests and by those three live rows.
+  session is the other trigger and is covered by the tests and by those four live rows.
 - The rule that launches naming no ticket are asked about once only
   (`tests/test_protocol_gate.py`, `test_launches_that_name_no_ticket_are_asked_about_once_with_a_way_out`).
 - The procedure itself: the `delegated-work` skill and its three brief templates are words.
