@@ -11,16 +11,16 @@ back as `03-2026-10-13_docs-up-to-date-manual-tests_reviewed.md`. Ticket SIMP-D1
 ## What changed
 
 Eleven documents were brought up to date with the brain's code (your word of 2026-10-13:
-"switch to develop for simplex_mind and work on 082"). Three read-only audits held every claim
+"switch to develop for <user>_mind and work on 082"). Three read-only audits held every claim
 of the eleven documents against the code at `13f981e`, a scribe applied their items, and a
 reviewer read the result. The review found one serious gap, which two fix rounds closed: the
-documents asked you to run `simplex history ingest --force` once, but only three of them said
-that it brings back sessions you removed with `simplex history purge`. Now all ten that ask
+documents asked you to run `<user> history ingest --force` once, but only three of them said
+that it brings back sessions you removed with `<user> history purge`. Now all ten that ask
 for it say so. Commit `d9aef96`: 11 files, 280 lines added, 115 removed.
 
 The new things the documents now describe: the delegated-work protocol and where it lives,
-the agent guard, the scratch folder `~/.simplex-work`, the agent launch log, the token measure
-(`simplex cost`, `simplex agents`), ticket findings and merge, the `consideration` type, the
+the agent guard, the scratch folder `~/.<user>-work`, the agent launch log, the token measure
+(`<user> cost`, `<user> agents`), ticket findings and merge, the `consideration` type, the
 statusline, doctor's 19 checks and its third warning. `PRIVACY.md` now names every place data
 is kept, including the launch log, the scratch folder and the statusline's call to
 api.anthropic.com with your OAuth token.
@@ -38,11 +38,11 @@ asks you to confirm six choices I made without asking you.
 
 - [ ] **P1. A terminal in the repo with the venv active** (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/<user>_mind
       source venv/bin/activate
       ```
-      Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
-      of `! simplex ...`, and `venv/bin/python` instead of `python`.
+      Inside a Claude session the venv is not active: use `! venv/bin/<user> ...` instead
+      of `! <user> ...`, and `venv/bin/python` instead of `python`.
 - [ ] **P2.** `git branch --show-current` prints `develop`.
 - [ ] **P3.** `git pull` prints `Already up to date.` or fast-forwards to `d9aef96` or later.
 
@@ -70,7 +70,7 @@ asks you to confirm six choices I made without asking you.
 
 - [ ] **B1. Doctor runs 19 checks, and the documents now say 19** (they said 16).
       ```
-      simplex doctor | grep -c '^\[\( OK \|WARN\|FAIL\)\]'
+      <user> doctor | grep -c '^\[\( OK \|WARN\|FAIL\)\]'
       grep -c '19 health checks' SETUP.md database/memory/systems.md
       ```
       <!-- src: doctor.py LABELS, CHECKS -->
@@ -79,7 +79,7 @@ asks you to confirm six choices I made without asking you.
 
 - [ ] **B2. Doctor's warning about a newer Claude Code is now explained where a new user meets it.**
       ```
-      simplex doctor | grep '^\[WARN\] claude code'
+      <user> doctor | grep '^\[WARN\] claude code'
       grep -c 'claude code: verified against <version>, installed <newer>' SETUP.md SETUP-WINDOWS.md HUMAN_INSTRUCTIONS.md
       ```
       <!-- src: doctor.py check_claude_code_version; _common.py CLAUDE_CODE_VERIFIED_VERSION -->
@@ -87,7 +87,7 @@ asks you to confirm six choices I made without asking you.
       `SETUP.md:1`, `SETUP-WINDOWS.md:1` and `HUMAN_INSTRUCTIONS.md:1`, in any order.
       Fail: a `:0`. Paste the output.
 
-      > **Expected, do not report:** `simplex doctor` on this machine ends
+      > **Expected, do not report:** `<user> doctor` on this machine ends
       > `RESULT: HEALTHY with 3 warning(s)`, and they are not the three the setup documents
       > list. This machine is not a fresh install: one warning is `closure-guard` (project
       > ticket databases not yet migrated), one is `subconscious audit: never run`, one is the
@@ -115,9 +115,9 @@ asks you to confirm six choices I made without asking you.
 - [ ] **B5. PRIVACY.md has a row for each of the three new places data is kept.**
       ```
       grep -c '^| \*\*Agent launch log\*\*\|^| \*\*Delegated-work papers\*\*\|^| \*\*Statusline state\*\*' PRIVACY.md
-      ls -d ~/.simplex-work
+      ls -d ~/.<user>-work
       ```
-      Pass: `3`, then `/home/simplex/.simplex-work` (the scratch folder the second row names
+      Pass: `3`, then `/home/<user>/.<user>-work` (the scratch folder the second row names
       exists on this machine; this ticket's own papers are in it).
       Fail: a number other than 3. Paste the output.
 
@@ -169,8 +169,8 @@ memory.db (#265, #266, #267).
       consideration type in ARCHITECTURE.md, the statusline in both setup documents, and a
       claim-by-claim read of HUMAN_INSTRUCTIONS.md. (#265)
 - [ ] **D2. AGENTS.md gets no delegated-work section.** That protocol is Claude Code's (other
-      agents have no subagents and none of Claude Code's hooks). AGENTS.md gets `simplex
-      agents`, `simplex cost` and `simplex review-package` in its command list, a paragraph on
+      agents have no subagents and none of Claude Code's hooks). AGENTS.md gets `<user>
+      agents`, `<user> cost` and `<user> review-package` in its command list, a paragraph on
       the two reports, and one sentence saying where the protocol lives; AGENT_PROTOCOL.md gets
       the same sentence. (#265, #266)
 - [ ] **D3. SETUP.md gets one new subsection** ("What the repo's settings change in Claude
@@ -191,7 +191,7 @@ memory.db (#265, #266, #267).
 ## Known limits
 
 - Accepted limit (SIMP-D1-082 F7): PRIVACY.md's opening says `memory_sync.py` keeps MEMORY.md
-  in step with memory.db. In fact it writes only when `simplex memory sync` is run, and only
+  in step with memory.db. In fact it writes only when `<user> memory sync` is run, and only
   one marked block of the file. What MEMORY.md may carry, and that develop is pushed online with
   it, is the subject of SIMP-D1-084, whose fix rewrites this sentence.
 - PRIVACY.md's opening still says "nothing is synced" without saying that develop and master
@@ -199,11 +199,11 @@ memory.db (#265, #266, #267).
 - The forced re-ingest still brings purged sessions back (F45 on SIMP-D1-079). Only the
   documents changed; it is shown by reading the code, not by a run.
 - Nothing was checked on Windows or macOS. SETUP-WINDOWS.md's new lines (the statusline
-  under Git Bash, `%LOCALAPPDATA%\Temp`, the scratch folder under `C:\Users\<you>`) are read
+  under Git Bash, `%LOCALAPPDATA%\Temp`, the scratch folder under `C:\Users\<user>>`) are read
   from the code only.
 - The audits held the claims the recent commits touched, and every claim they list under
   "Checked and right"; each report has a "Not checked" section. Those reports are in
-  `~/.simplex-work/SIMP-D1-082/` (audit-A-report.md, audit-B1-report.md, audit-B2-report.md).
+  `~/.<user>-work/SIMP-D1-082/` (audit-A-report.md, audit-B1-report.md, audit-B2-report.md).
 - This machine's live statusline (`~/.claude/statusline.sh`) is behind the repo's copy: that
   is ticket SIMP-D1-087, not this one.
 
@@ -211,10 +211,10 @@ memory.db (#265, #266, #267).
 
 | Command | What it does |
 |---|---|
-| `source venv/bin/activate` | Puts `simplex` and the venv's `python` on PATH for this terminal window |
+| `source venv/bin/activate` | Puts `<user>` and the venv's `python` on PATH for this terminal window |
 | `git diff --shortstat 13f981e d9aef96` | Counts what the commit changed |
 | `python -m pytest` | Runs the brain's test suite (about 100 seconds; no spend) |
-| `simplex doctor` | Read-only health check, 19 checks |
+| `<user> doctor` | Read-only health check, 19 checks |
 | `grep`, `sed`, `ls` | Read the documents and the code; change nothing |
 
 Nothing here writes anything.
