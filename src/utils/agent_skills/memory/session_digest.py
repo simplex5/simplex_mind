@@ -12,6 +12,11 @@ Unlike memory_read.py which dumps everything, this produces focused output:
    (SIMP-D2-062): the ref-file load was the only session-start step with zero
    machine enforcement, and a task-shaped first prompt made a session skip it.
    Appended AFTER the 200-line cap (the animal-town ref alone is 214 lines).
+7. RESUME line — under the Branch line, the newest `HAND-OVER:` note on an
+   open, in-progress, blocked or parked ticket, with the time it was written
+   (SIMP-D1-079): SessionStart also fires after /clear, so the session that
+   follows a cleared one starts from the note the last one left. No such note
+   within RESUME_MAX_AGE_DAYS, no line.
 
 Usage:
     python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
@@ -29,6 +34,7 @@ Output:
 
 import argparse
 import os
+import re
 import sys
 import json
 import logging
@@ -83,6 +89,52 @@ except ImportError:
         pass
 
 
+RESUME_MAX_AGE_DAYS = 7    # an older hand-over is history, not where the work stands
+RESUME_CHARS = 300         # the note is cut here; ticket_read has the rest
+# Where a hand-over can sit: the gate's clear-due demand also follows a ticket
+# being parked, and that ticket may be the one that carries the note.
+# A blocked ticket still carries work (it waits on a decision), so it is read too.
+RESUME_STATUSES = ("in_progress", "open", "blocked", "pending_user_verification")
+# One note in a ticket's notes text: "[<UTC stamp>] <text>", notes parted by a blank line.
+_STAMP = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
+_HANDOVER_RE = re.compile(
+    rf"^\[({_STAMP})\] HAND-OVER:(.*?)(?=\n\n\[{_STAMP}\] |\Z)", re.M | re.S)
+
+
+def _get_resume_line() -> str:
+    """`RESUME: <ID> (<title>), noted <UTC time>: <note>` for the newest ticket
+    note starting `HAND-OVER:` on an open, in-progress, blocked or parked ticket in the
+    routed DB (SIMP-D1-079), or '' when there is none within
+    RESUME_MAX_AGE_DAYS. The time is on the line so an old hand-over is not
+    read as where the work stands today. Fail-open: a broken ticket system is
+    reported by the Tickets section."""
+    if not _ticket_list:
+        return ""
+    try:
+        active = _get_active() if _get_active else None
+        target = active["name"] if active else None
+        newest = None  # (stamp, ticket, note text)
+        for status in RESUME_STATUSES:
+            result = _ticket_list(status=status, limit=0, target=target)
+            for t in (result.get("tickets", []) if result.get("success") else []):
+                for stamp, text in _HANDOVER_RE.findall(t.get("notes") or ""):
+                    if newest is None or stamp > newest[0]:
+                        newest = (stamp, t, text)
+        if not newest:
+            return ""
+        stamp, ticket, text = newest
+        written = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - written > timedelta(days=RESUME_MAX_AGE_DAYS):
+            return ""
+        note = " ".join(text.split())
+        if len(note) > RESUME_CHARS:
+            note = note[:RESUME_CHARS].rstrip() + "…"
+        return f"RESUME: {ticket.get('id')} ({ticket.get('title')}), noted {stamp[:16]} UTC: {note}"
+    except Exception as e:
+        log.warning("digest: resume line unavailable (%s)", e)
+        return ""
+
+
 def _get_open_tickets() -> Dict[str, Any]:
     """Get open ticket summary. A broken ticket system must never render as
     'Open: 0' — failures carry an 'error' key instead (SIMP-D2-022)."""
@@ -112,8 +164,20 @@ def _get_open_tickets() -> Dict[str, Any]:
         pv_result = _ticket_list(status='pending_user_verification', target=active_target)
         pv_tickets = pv_result.get('tickets', []) if pv_result.get('success') else []
 
-        critical = [t for t in tickets if t.get('priority') == 'critical']
-        high = [t for t in tickets if t.get('priority') == 'high']
+        # Open considerations by subject (SIMP-D2-157) — uncapped. They wait on
+        # placeholder content being replaced, so they are not part of the open
+        # queue: left out of the count and of the CRITICAL / HIGH rows.
+        cons_result = _ticket_list(status='open', ticket_type=CONSIDERATION, limit=0,
+                                   target=active_target)
+        considerations: Dict[str, int] = {}
+        for t in (cons_result.get('tickets', []) if cons_result.get('success') else []):
+            if t.get('ticket_type') == CONSIDERATION:
+                key = t.get('subject') or ''
+                considerations[key] = considerations.get(key, 0) + 1
+        queue = [t for t in tickets if t.get('ticket_type') != CONSIDERATION]
+
+        critical = [t for t in queue if t.get('priority') == 'critical']
+        high = [t for t in queue if t.get('priority') == 'high']
 
         # Open bugs by subject group (SIMP-D2-155) — uncapped, so the counts are the queue.
         bug_result = _ticket_list(status='open', ticket_type='bug', limit=0, target=active_target)
@@ -124,10 +188,11 @@ def _get_open_tickets() -> Dict[str, Any]:
 
         return {
             "bug_subjects": bug_subjects,
+            "considerations": considerations,
             "findings": result.get('findings_summary') or {},
             # 'total' is the uncapped COUNT(*); the row list is capped at the
             # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
-            "count": result.get('total', len(tickets)),
+            "count": result.get('total', len(tickets)) - sum(considerations.values()),
             "critical": critical,
             "high": high,
             "in_progress": ip_tickets,
@@ -140,6 +205,7 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
+CONSIDERATION = 'consideration'   # ticket type (SIMP-D2-157): waits on placeholder content
 BUG_SUBJECT_GROUPS = 5   # subject groups named on the digest line; the rest are summed
 FINDING_TICKETS = 5      # tickets named on the open-findings line
 
@@ -157,6 +223,18 @@ def _bug_subject_line(bug_subjects: Dict[str, int]) -> str:
     if bug_subjects.get(''):
         parts.append(f"ungrouped {bug_subjects['']}")
     return "Open bugs by subject: " + " · ".join(parts)
+
+
+def _considerations_line(considerations: Dict[str, int]) -> str:
+    """`Considerations: 6 (placeholder-mobs 4 · placeholder-scene 2)` — open
+    considerations per subject, largest first, then slug (SIMP-D2-157). They
+    are left out of `Open: N`; '' when there is none."""
+    total = sum(considerations.values())
+    if not total:
+        return ""
+    groups = sorted(((n, s or 'ungrouped') for s, n in considerations.items()),
+                    key=lambda g: (-g[0], g[1]))
+    return f"Considerations: {total} (" + " · ".join(f"{s} {n}" for n, s in groups) + ")"
 
 
 def _findings_lines(findings: Dict[str, Any]) -> List[str]:
@@ -561,7 +639,11 @@ def generate_digest() -> str:
     """Generate the session digest."""
     parts = []
     parts.append(f"# Session Digest — {datetime.now().strftime('%Y-%m-%d %H:%M')}")
-    parts.append(f"Branch: `{_get_current_branch()}`\n")
+    parts.append(f"Branch: `{_get_current_branch()}`")
+    resume_line = _get_resume_line()
+    if resume_line:
+        parts.append(resume_line)
+    parts.append("")
 
     # 1. Open tickets
     tickets = _get_open_tickets()
@@ -579,6 +661,9 @@ def generate_digest() -> str:
     subject_line = _bug_subject_line(tickets.get('bug_subjects') or {})
     if subject_line:
         parts.append(subject_line)
+    considerations_line = _considerations_line(tickets.get('considerations') or {})
+    if considerations_line:
+        parts.append(considerations_line)
     parts.extend(_findings_lines(tickets.get('findings') or {}))
     if tickets['in_progress']:
         parts.append("In progress:")

@@ -4,7 +4,8 @@ Purpose: SQLite CRUD operations for persistent ticket tracking (JIRA-like)
 
 Schema:
 - tickets: id (PREFIX-<MACHINE>-NNN, e.g. SIMP-L1-042; NNN is zero-padded to a
-           3-digit minimum and keeps counting past 999), type, status, priority,
+           3-digit minimum and keeps counting past 999), type (incl.
+           'consideration' — SIMP-D2-157), status, priority,
            title, description, project, how_discovered, created_at, updated_at,
            resolved_at, notes, origin, split_from, user_facing, checklist,
            subject, epic, merged_into
@@ -60,7 +61,7 @@ except ImportError:
     )
     from _common import row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations
 
-VALID_TYPES = ['bug', 'feature', 'task', 'improvement', 'documentation']
+VALID_TYPES = ['bug', 'feature', 'task', 'improvement', 'documentation', 'consideration']
 VALID_STATUSES = ['open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix']
 VALID_PRIORITIES = ['low', 'medium', 'high', 'critical']
 VALID_ORIGINS = ['user_report', 'agent_found', 'checklist_review', 'automated']
@@ -76,6 +77,11 @@ FINDING_STATES = ['open', 'fixed', 'accepted_limit', 'wont_fix', 'moved']
 RESOLVE_STATES = ['fixed', 'accepted_limit', 'wont_fix', 'open']  # 'open' = reopen
 # Closure guard rule 3: these transitions are denied while a finding is open.
 FINDINGS_BLOCK_STATUSES = ('pending_user_verification', 'done', 'wont_fix')
+# SIMP-D2-157 (user decision 2026-10-09). A consideration is a problem seen on
+# placeholder content (stand-in models, test scenes) that may still apply once
+# real content replaces it. It is recorded, not worked until then, and always
+# carries the subject naming the placeholder it waits on.
+CONSIDERATION_TYPE = 'consideration'
 SUBJECT_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 SUBJECT_MAX = 40
 _CLEAR_WORDS = ('', 'none')
@@ -382,11 +388,107 @@ _V4_FINDINGS_DDL = '''
 '''
 
 
+def _migration_5_consideration_type(conn: sqlite3.Connection) -> None:
+    """v5 (SIMP-D2-157): the 'consideration' ticket type.
+
+    The type list is a CHECK on tickets.ticket_type, so the table is rebuilt
+    the way migration 4 does it (RENAME -> CREATE -> copy -> DROP, frozen
+    literal DDL, one BEGIN IMMEDIATE, row-presence assertion, rollback to the
+    untouched v4 table on any failure). Every state check runs INSIDE the
+    transaction: two sessions that both read user_version 4 queue on the write
+    lock, and the second must see the first one's rebuilt table and no-op
+    instead of rebuilding it again. No column changes — ticket_findings and
+    ticket_counter are separate tables and are not touched.
+
+    Level-4 code keeps working on a level-5 file: run_migrations skips what it
+    does not know, and it reads, lists, updates, merges and closes a
+    consideration row like any other (it never checks a stored type). It
+    cannot create one or filter on the type (its --type choices lack it), its
+    digest counts open considerations in `Open: N`, and it does not apply the
+    subject rule. `--next` stays bugs-only on both levels.
+    """
+    cursor = conn.cursor()
+    conn.commit()  # close any implicit transaction so BEGIN is legal
+    cursor.execute('BEGIN IMMEDIATE')
+    try:
+        tables = {r[0] for r in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if 'tickets' in tables:
+            ddl = cursor.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='tickets'"
+            ).fetchone()[0] or ''
+            if "'consideration'" not in ddl:
+                if 'tickets_v4' in tables:
+                    raise RuntimeError(
+                        "tickets and tickets_v4 both exist and tickets is still v4 — "
+                        "ambiguous migration state; inspect the DB by hand before retrying")
+                cursor.execute('ALTER TABLE tickets RENAME TO tickets_v4')
+                cursor.execute(_V5_TICKETS_DDL)
+                cursor.execute(_V5_COPY_SQL)
+                stranded = cursor.execute('''
+                    SELECT COUNT(*) FROM tickets_v4 o
+                    WHERE NOT EXISTS (SELECT 1 FROM tickets t WHERE t.id = o.id)
+                ''').fetchone()[0]
+                if stranded:
+                    raise RuntimeError(
+                        f"migration 5 copy left {stranded} row(s) behind — rolled back")
+                cursor.execute('DROP TABLE tickets_v4')
+                # The old table's indexes dropped with it — recreate on the rebuilt table.
+                for col, name in (('status', 'status'), ('ticket_type', 'type'),
+                                  ('project', 'project'), ('priority', 'priority'),
+                                  ('split_from', 'split_from'), ('subject', 'subject'),
+                                  ('epic', 'epic'), ('merged_into', 'merged_into')):
+                    cursor.execute(
+                        f'CREATE INDEX IF NOT EXISTS idx_tickets_{name} ON tickets({col})')
+        cursor.execute('COMMIT')
+    except Exception:
+        cursor.execute('ROLLBACK')
+        raise
+
+
+_V5_TICKETS_DDL = '''
+        CREATE TABLE tickets (
+            id TEXT PRIMARY KEY,
+            ticket_type TEXT NOT NULL CHECK(ticket_type IN ('bug', 'feature', 'task', 'improvement', 'documentation', 'consideration')),
+            status TEXT DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix', 'merged')),
+            priority TEXT DEFAULT 'medium' CHECK(priority IN ('low', 'medium', 'high', 'critical')),
+            title TEXT NOT NULL,
+            description TEXT,
+            project TEXT DEFAULT 'global',
+            how_discovered TEXT DEFAULT 'manually logged',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TEXT,
+            notes TEXT,
+            origin TEXT CHECK(origin IN ('user_report', 'agent_found', 'checklist_review', 'automated')),
+            split_from TEXT,
+            user_facing INTEGER NOT NULL DEFAULT 0,
+            checklist TEXT,
+            subject TEXT,
+            epic TEXT,
+            merged_into TEXT
+        )
+'''
+
+# Every v4 column, ORDER BY rowid: the insertion order the listing tie-break relies on.
+_V5_COPY_SQL = '''
+        INSERT INTO tickets
+            (id, ticket_type, status, priority, title, description, project,
+             how_discovered, created_at, updated_at, resolved_at, notes,
+             origin, split_from, user_facing, checklist, subject, epic, merged_into)
+        SELECT id, ticket_type, status, priority, title, description, project,
+               how_discovered, created_at, updated_at, resolved_at, notes,
+               origin, split_from, user_facing, checklist, subject, epic, merged_into
+        FROM tickets_v4 ORDER BY rowid
+'''
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_origin_split_status),
     (3, _migration_3_user_facing_checklist),
     (4, _migration_4_findings_groups_merge),
+    (5, _migration_5_consideration_type),
 ]
 
 
@@ -423,6 +525,16 @@ def _norm_subject(raw) -> tuple:
         return None, (f"Invalid subject '{raw}' — a lowercase slug like 'mob-combat' "
                       f"(a-z, 0-9, dashes; at most {SUBJECT_MAX} characters)")
     return text, None
+
+
+def consideration_subject_error(ticket_id: str = None) -> str:
+    """Why a consideration without a subject is refused, with the flag to use
+    (SIMP-D2-157). ticket_id is given on a re-type, None on a create."""
+    what = f"{ticket_id} has no subject — a" if ticket_id else "A"
+    return (f"{what} consideration needs --subject naming the placeholder content it "
+            f"depends on, e.g. --subject placeholder-mobs. It is not worked until that "
+            f"placeholder is replaced, and the subject is how it is found again then "
+            f"(ticket_list --type consideration --subject placeholder-mobs).")
 
 
 def _check_epic(cursor: sqlite3.Cursor, epic_id: str, ticket_id: str = None) -> Optional[str]:
@@ -482,6 +594,9 @@ def create_ticket(
                 (SIMP-D2-080). Set-only: the closure guard then requires a
                 recorded checklist + the user's confirmation to close.
         subject: Group slug (kebab-case, e.g. 'mob-combat') — SIMP-D2-155.
+                REQUIRED for a consideration (SIMP-D2-157): the placeholder
+                content it depends on, e.g. 'placeholder-mobs'. It must be
+                given — one inherited from split_from does not count.
         epic: Id of the ticket in the same DB that acts as this one's epic.
                 With split_from set and neither subject nor epic given, both
                 are inherited from the parent (reported under "inherited").
@@ -498,6 +613,8 @@ def create_ticket(
     subject, subject_error = _norm_subject(subject)
     if subject_error:
         return {"success": False, "error": subject_error}
+    if ticket_type == CONSIDERATION_TYPE and subject is None:
+        return {"success": False, "error": consideration_subject_error()}
     epic = (epic or '').strip().upper() or None
 
     try:
@@ -734,6 +851,40 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
         return None
 
 
+def _retype_guard(existing: Dict[str, Any], new_type: str,
+                  user_confirmed: str) -> Optional[Dict[str, Any]]:
+    """Deny re-typing a user-reported bug away from 'bug' without the user's
+    word (SIMP-D2-157). Returns an error dict to deny, else None to allow.
+
+    Same population as closure-guard rule 1 (_is_user_reported: origin
+    'user_report', or a NULL-origin bug fail-safe). What the user reports is a
+    bug until they say otherwise — and a NULL-origin bug that stopped being a
+    'bug' would leave rule 1 altogether, so the re-type would be a way to
+    close a user's report without the user. Fail-open like the closure guard.
+    """
+    try:
+        if existing.get('ticket_type') != 'bug' or new_type == 'bug':
+            return None
+        if not _is_user_reported(existing):
+            return None
+        tid = existing.get('id', '?')
+        if user_confirmed and user_confirmed.strip():
+            _log_closure_guard(tid, 'allowed', f'retype:{new_type}')
+            return None
+        _log_closure_guard(tid, 'denied', f'retype:{new_type}')
+        return {"success": False, "error": (
+            f"[closure-guard] {tid} is a user-reported bug — the user's symptom is a bug "
+            f"until they say otherwise. Re-typing it to '{new_type}' requires "
+            f"--user-confirmed \"<the user's words>\" (SIMP-D2-157)."
+        )}
+    except Exception as e:
+        print(f"[closure-guard degraded: {type(e).__name__}: {e} — run doctor.py]",
+              file=sys.stderr)
+        _log_closure_guard(existing.get('id', '?') if isinstance(existing, dict) else '?',
+                           'degraded', type(e).__name__)
+        return None
+
+
 def _carried_or_empty(cursor: sqlite3.Cursor, ticket_id: str) -> List[str]:
     """_carried_user_reports for use outside the guard's own fail-open block."""
     try:
@@ -748,17 +899,25 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
     Update any subset of mutable fields on a ticket.
 
     Mutable fields: status, priority, title, description, project, how_discovered, notes,
-    subject, epic (None or '' / 'none' clears either).
+    subject, epic (None or '' / 'none' clears either), ticket_type.
     Sets updated_at automatically. Sets resolved_at when status becomes done/wont_fix.
+
+    Re-type (ticket_type, SIMP-D2-157): refused on a merged ticket; a
+    consideration must have a subject (its own, or one given in the same
+    call) and keeps it; a user-reported bug leaves 'bug' only with
+    user_confirmed (_retype_guard). A re-type appends the note
+    "Re-typed <old> -> <new>" in the same write as the field change; the
+    result carries a 'warning' when it produced a bug with no origin.
 
     Args:
         target: Project name. If None, inferred from ticket ID prefix.
         user_confirmed: Verbatim user statement confirming a guarded closure
                 (SIMP-D2-063). Required for done/wont_fix on user-reported
-                bugs; appended to the ticket notes as an audit string.
+                bugs and for re-typing one away from 'bug'; appended to the
+                ticket notes as an audit string.
     """
     mutable = {'status', 'priority', 'title', 'description', 'project', 'how_discovered', 'notes',
-               'user_facing', 'checklist', 'subject', 'epic'}
+               'user_facing', 'checklist', 'subject', 'epic', 'ticket_type'}
 
     resolved_target = _resolve_target_for_id(ticket_id, target)
     try:
@@ -814,6 +973,42 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
                 conn.close()
                 return {"success": False, "error": epic_error}
 
+    # Re-type (SIMP-D2-157). Every check runs before anything is written, so a
+    # refusal leaves the ticket's fields and notes untouched.
+    old_type = existing.get('ticket_type')
+    new_type = fields.get('ticket_type')
+    same_type = False
+    if new_type is not None:
+        if new_type not in VALID_TYPES:
+            conn.close()
+            return {"success": False, "error": f"Invalid type. Must be one of: {VALID_TYPES}"}
+        if existing.get('status') == MERGED_STATUS:
+            conn.close()
+            return {"success": False, "error": (
+                f"{ticket_id} is merged into {existing.get('merged_into')} — its type no longer "
+                f"changes; work {existing.get('merged_into')} instead")}
+        if new_type == old_type:
+            fields.pop('ticket_type')  # no-op, keep the update meaningful
+            new_type, same_type = None, True
+    # A consideration always names the placeholder it waits on: a subject is
+    # needed to become one, and cannot be cleared while it stays one.
+    subject_after = fields['subject'] if 'subject' in fields else existing.get('subject')
+    if new_type == CONSIDERATION_TYPE and not subject_after:
+        conn.close()
+        return {"success": False, "error": consideration_subject_error(ticket_id)}
+    if (new_type is None and old_type == CONSIDERATION_TYPE and 'subject' in fields
+            and not subject_after):
+        conn.close()
+        return {"success": False, "error": (
+            f"{ticket_id} is a consideration — its subject names the placeholder content it "
+            f"depends on and cannot be cleared; give another (--subject placeholder-mobs) "
+            f"or re-type the ticket in the same call (--type bug)")}
+    if new_type is not None:
+        denied = _retype_guard(existing, new_type, user_confirmed)
+        if denied is not None:
+            conn.close()
+            return denied
+
     denied = _closure_guard(existing, fields.get('status'), user_confirmed,
                             checklist_recorded=fields.get('checklist') or existing.get('checklist'),
                             cursor=cursor)
@@ -838,6 +1033,9 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
 
     if not updates:
         conn.close()
+        if same_type:
+            return {"success": False,
+                    "error": f"{ticket_id} is already a {old_type} — nothing to update"}
         return {"success": False, "error": "No valid fields to update"}
 
     updates.append('updated_at = ?')
@@ -854,6 +1052,19 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
 
     values.append(ticket_id)
     cursor.execute(f'UPDATE tickets SET {", ".join(updates)} WHERE id = ?', values)
+    warning = None
+    if new_type is not None:
+        # Same write as the field change. When the user's word was needed
+        # (_retype_guard), it is kept verbatim like a confirmed closure.
+        stamp = utc_now_db()
+        _note_sql(cursor, ticket_id, f'Re-typed {old_type} -> {new_type}', stamp)
+        if (old_type == 'bug' and _is_user_reported(existing)
+                and user_confirmed and user_confirmed.strip()):
+            _note_sql(cursor, ticket_id, 'RE-TYPE CONFIRMED BY USER (verbatim): '
+                                         f'"{user_confirmed.strip()}"', stamp)
+        if new_type == 'bug' and existing.get('origin') is None:
+            warning = (f"{ticket_id} is now a bug with no origin — closure-guard rule 1 "
+                       f"treats it as user-reported: done/wont_fix need --user-confirmed")
     conn.commit()
 
     # Guarded closure that passed: preserve the user's confirmation verbatim
@@ -877,7 +1088,12 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
     ticket = row_to_dict(cursor.fetchone())
     conn.close()
 
-    return {"success": True, "id": ticket_id, "ticket": ticket}
+    result = {"success": True, "id": ticket_id, "ticket": ticket}
+    if new_type is not None:
+        result["retyped"] = {"from": old_type, "to": new_type}
+    if warning:
+        result["warning"] = warning
+    return result
 
 
 def get_ticket(ticket_id: str, target: str = None) -> Dict[str, Any]:

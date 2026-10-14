@@ -5,6 +5,7 @@ copy can break: it parses as bash, starts with a bash shebang, and holds no CR b
 claude_session_state.json into the real temp dir and calls the usage endpoint."""
 import os
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -78,3 +79,70 @@ def test_statusline_parses_as_bash():
     proc = subprocess.run([bash, "-n", "scripts/statusline.sh"], cwd=ROOT,
                           capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+def _ticket_query():
+    """The ticket summary query, lifted from the script as written."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    start = text.index('QUERY="') + len('QUERY="')
+    return text[start:text.index('"\n', start)]
+
+
+def test_statusline_query_counts_considerations_apart_from_active(tmp_path):
+    """SIMP-D2-157: an open consideration waits on placeholder content, so it is left
+    out of the 'active' counts and reported on a 'consider' row of its own; a done or
+    awaiting one keeps its type on the per-type rows."""
+    db = sqlite3.connect(tmp_path / "tickets.db")
+    db.execute("CREATE TABLE tickets (id TEXT, ticket_type TEXT, status TEXT, priority TEXT)")
+    db.executemany("INSERT INTO tickets VALUES (?, ?, ?, ?)", [
+        ("T-1", "bug", "open", "high"),
+        ("T-2", "task", "in_progress", "low"),
+        ("T-3", "consideration", "open", "high"),
+        ("T-4", "consideration", "open", "low"),
+        ("T-5", "consideration", "done", "low"),
+        ("T-6", "consideration", "merged", "low"),
+        ("T-7", "feature", "pending_user_verification", "medium"),
+    ])
+    rows = set(db.execute(_ticket_query()).fetchall())
+    db.close()
+    assert rows == {
+        ("active", "high", 1), ("active", "low", 1), ("active", "medium", 1),
+        ("consider", "open", 2),
+        ("done", "consideration", 1),
+        ("awaiting", "feature", 1),
+    }
+
+
+def test_statusline_query_runs_on_a_db_with_no_considerations(tmp_path):
+    """The live copy is installed by hand and also reads ticket DBs that predate the
+    type: the 'consider' row is then a plain zero."""
+    db = sqlite3.connect(tmp_path / "tickets.db")
+    db.execute("CREATE TABLE tickets (id TEXT, ticket_type TEXT, status TEXT, priority TEXT)")
+    db.execute("INSERT INTO tickets VALUES ('T-1', 'bug', 'open', 'high')")
+    rows = set(db.execute(_ticket_query()).fetchall())
+    db.close()
+    assert rows == {("active", "high", 1), ("consider", "open", 0)}
+
+
+def test_statusline_parses_the_consideration_rows(tmp_path):
+    """The parse loop and the per-type breakdown, run on their own: 'consider' feeds
+    T_CONS and stays out of the active total, and 'cons' joins the DONE row only
+    because a consideration is done."""
+    bash = _bash()
+    if not bash:
+        pytest.skip("no bash available")
+    text = SCRIPT.read_text(encoding="utf-8")
+    block = text[text.index("# Parse counts by priority"):text.index("# ── Build bars")]
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        "set -euo pipefail\n"
+        "DIM=; RESET=; WHT=\n"
+        "TICKET_DATA=$'active|high|2\\nactive|low|3\\nconsider|open|4\\n"
+        "done|bug|5\\ndone|consideration|1\\nawaiting|feature|2\\n'\n"
+        + block +
+        "printf '%s|%s|%s' \"$T_TOTAL\" \"$T_CONS\" \"$(type_breakdown D)\"\n",
+        encoding="utf-8", newline="\n")
+    proc = subprocess.run([bash, "probe.sh"], cwd=tmp_path, capture_output=True,
+                          text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "5|4|feat 0 · bug 5 · impr 0 · task 0 · docs 0 · cons 1"

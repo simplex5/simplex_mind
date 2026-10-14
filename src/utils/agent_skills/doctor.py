@@ -288,12 +288,13 @@ def check_hooks(root: Path) -> dict:
         return _result("hooks", FAIL, f"settings.json unparseable ({e})", "restore it from git")
     required = ["session_digest.py", "subconscious_recall.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py",
-                "memory_recall.py", "evidence_capture.py", "verification_stop.py"]
+                "memory_recall.py", "evidence_capture.py", "verification_stop.py",
+                "agent_guard.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
     return _result("hooks", OK, "digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard, "
-                                "evidence-capture, verify-gate registered")
+                                "evidence-capture, verify-gate, agent-guard registered")
 
 
 def check_db_integrity(root: Path) -> dict:
@@ -392,8 +393,10 @@ def check_branch_mapping(root: Path) -> dict:
 
 def check_closure_guard(root: Path) -> dict:
     """Closure guard health (SIMP-D2-063): guard constants importable and the
-    ticket DBs carry the current schema — origin (v2), user_facing (v3) and
-    merged_into (v4, SIMP-D2-155: findings, groups, merge). A DB on an older
+    ticket DBs carry the current schema — origin (v2), user_facing (v3),
+    merged_into (v4, SIMP-D2-155: findings, groups, merge) and the
+    'consideration' type in the tickets CHECK (v5, SIMP-D2-157 — no new
+    column, so it is read from the table's DDL). A DB on an older
     level is not a failure — it migrates on its next ticket_db connection —
     but it is worth seeing, since the guard can't protect rows it can't see."""
     try:
@@ -417,11 +420,15 @@ def check_closure_guard(root: Path) -> dict:
             continue
         try:
             cols = {r[1] for r in _count_ro_all(db, "PRAGMA table_info(tickets)")}
-            (v2 if {"origin", "user_facing", "merged_into"} <= cols else v1).append(name)
+            ddl = _count_ro_all(db, "SELECT sql FROM sqlite_master "
+                                    "WHERE type='table' AND name='tickets'")
+            current = ({"origin", "user_facing", "merged_into"} <= cols
+                       and "'consideration'" in ((ddl[0][0] if ddl else '') or ''))
+            (v2 if current else v1).append(name)
         except sqlite3.Error:
             v1.append(f"{name} (unreadable)")
-    detail = (f"v4 schema (origin, user_facing/checklist, findings/groups/merged): "
-              f"{', '.join(v2) or 'none'}")
+    detail = (f"v5 schema (origin, user_facing/checklist, findings/groups/merged, "
+              f"consideration type): {', '.join(v2) or 'none'}")
     if v1:
         return _result("closure-guard", WARN,
                        f"{detail}; awaiting migration: {', '.join(v1)}",

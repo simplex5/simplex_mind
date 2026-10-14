@@ -1,7 +1,7 @@
 """
 Tool: ticket_update.py
 Purpose: CLI to update a ticket's status, priority, notes, title, description,
-         subject / epic, and its findings (SIMP-D2-155)
+         subject / epic, type (SIMP-D2-157), and its findings (SIMP-D2-155)
 
 Usage:
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --status done
@@ -9,6 +9,8 @@ Usage:
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-003 --title "New title"
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-005 --target other-project --status done
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --subject mob-combat --epic PROJ-009
+    python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --type consideration \
+        --subject placeholder-mobs     # re-type; a user-reported bug also needs --user-confirmed
 
     # A finding made while working PROJ-001 goes ON PROJ-001 (repeat --finding for several)
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 \
@@ -22,7 +24,8 @@ Order inside one call: findings are added, then resolved, then promoted, then
 the field updates run (so `--resolve-finding 1 --as fixed --status done` works
 in one call), then --note. Each finding step prints its own OK line and stays
 recorded even when a later step is denied — a finding is never lost. A
-closure-guard denial still leaves status / priority / title / note untouched.
+closure-guard denial still leaves status / priority / title / type / note
+untouched. A re-type appends the note `Re-typed <old> -> <new>` itself.
 
 Output:
     OK PROJ-001 updated
@@ -33,7 +36,8 @@ import argparse
 import sys
 
 from ticket_db import (update_ticket, append_note, get_ticket, add_finding, resolve_finding,
-                       promote_finding, VALID_STATUSES, VALID_PRIORITIES, RESOLVE_STATES)
+                       promote_finding, VALID_STATUSES, VALID_PRIORITIES, VALID_TYPES,
+                       RESOLVE_STATES)
 try:
     from .._common import cli_finish
 except ImportError:
@@ -55,14 +59,20 @@ def main():
     parser.add_argument('--id', required=True, help='Ticket ID (e.g. PROJ-001)')
     parser.add_argument('--status', choices=VALID_STATUSES, help='New status')
     parser.add_argument('--priority', choices=VALID_PRIORITIES, help='New priority')
+    parser.add_argument('--type', choices=VALID_TYPES, default=None, dest='ticket_type',
+                        help='Re-type the ticket (SIMP-D2-157). To consideration: it needs a '
+                             'subject (its own or --subject in this call). A user-reported bug '
+                             'leaves bug only with --user-confirmed. Refused on a merged '
+                             'ticket. Appends the note "Re-typed <old> -> <new>".')
     parser.add_argument('--note', help='Text to append to notes (timestamped)')
     parser.add_argument('--title', help='New title')
     parser.add_argument('--description', help='New description')
     parser.add_argument('--user-confirmed', default=None, dest='user_confirmed',
                         help='Verbatim user statement confirming a guarded closure '
                              '(SIMP-D2-063). Required for --status done/wont_fix on '
-                             'user-reported bugs; stored on the ticket as an audit '
-                             'string. Only pass words the user actually said.')
+                             'user-reported bugs, and for re-typing one away from bug '
+                             '(--type); stored on the ticket as an audit string. Only '
+                             'pass words the user actually said.')
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'When omitted, inferred from ticket ID prefix.')
@@ -73,7 +83,8 @@ def main():
                              '(testing/<date>/NN-<date>_<slug>-manual-tests.md); required before '
                              'a user-facing ticket can park at pending_user_verification.')
     parser.add_argument('--subject', default=None,
-                        help='Group slug for related tickets, e.g. mob-combat; "" or none clears.')
+                        help='Group slug for related tickets, e.g. mob-combat; "" or none '
+                             'clears (not on a consideration — it keeps its placeholder).')
     parser.add_argument('--epic', default=None,
                         help='ID of the ticket in the same DB that acts as this one\'s epic; '
                              '"" or none clears.')
@@ -111,6 +122,8 @@ def main():
         fields['status'] = args.status
     if args.priority:
         fields['priority'] = args.priority
+    if args.ticket_type:
+        fields['ticket_type'] = args.ticket_type
     if args.title:
         fields['title'] = args.title
     if args.description:
@@ -137,9 +150,9 @@ def main():
 
     finding_ops = bool(args.finding or args.resolve_finding or args.promote_finding)
     if not fields and not args.note and not finding_ops:
-        print("ERROR No fields to update. Provide --status, --priority, --note, --title, "
-              "--description, --user-facing, --checklist, --subject, --epic, --finding, "
-              "--resolve-finding or --promote-finding.")
+        print("ERROR No fields to update. Provide --status, --priority, --type, --note, "
+              "--title, --description, --user-facing, --checklist, --subject, --epic, "
+              "--finding, --resolve-finding or --promote-finding.")
         sys.exit(1)
 
     # Findings run FIRST and each stands on its own: what was found stays
@@ -174,6 +187,11 @@ def main():
         if not result.get('success'):
             cli_finish(result, ok="")
             return
+        if result.get('retyped'):
+            print(f"OK {ticket_id} re-typed {result['retyped']['from']} -> "
+                  f"{result['retyped']['to']}")
+        if result.get('warning'):
+            print(f"WARN {result['warning']}")
 
     if args.note:
         note_result = append_note(ticket_id, args.note, target=args.target)

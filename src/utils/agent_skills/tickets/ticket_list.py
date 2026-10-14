@@ -15,6 +15,7 @@ Usage:
     python src/utils/agent_skills/tickets/ticket_list.py --query "campfire" # LIKE search, title+description;
                                                                            # all statuses + unlimited by default
     python src/utils/agent_skills/tickets/ticket_list.py --next 10         # the 10 bugs to work next
+    python src/utils/agent_skills/tickets/ticket_list.py --type consideration --subject placeholder-mobs
     python src/utils/agent_skills/tickets/ticket_list.py --subject mob-combat   # one group ("none" = ungrouped)
     python src/utils/agent_skills/tickets/ticket_list.py --epic PROJ-009        # tied to one epic ("none" = untied)
     python src/utils/agent_skills/tickets/ticket_list.py --group-by subject     # or: --group-by epic
@@ -23,7 +24,10 @@ Usage:
 Order (every listing, SIMP-D2-155): priority critical -> high -> medium -> low,
 oldest first within a priority. Bug work is taken in this order; `--next N` is
 the explicit form — the first N OPEN bugs under it (N = 0: all of them), so
-merged tickets and anything not open are skipped.
+merged tickets and anything not open are skipped. A consideration
+(SIMP-D2-157) is its own type, not a bug: it never enters the bug work order,
+and `--type consideration --subject placeholder-<what>` is the list to revisit
+when that placeholder is replaced.
 
 Output:
     Formatted table to stdout; full JSON block only with --json.

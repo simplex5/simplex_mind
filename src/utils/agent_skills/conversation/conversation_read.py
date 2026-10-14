@@ -306,7 +306,8 @@ def action_stats(args):
     by_kind = stats.get('messages_by_kind') or {}
     if by_kind:
         print("  By kind:          " + ", ".join(f"{k}={v}" for k, v in sorted(by_kind.items())))
-    print(f"Files ingested:     {stats['files_ingested']}")
+    print(f"Files ingested:     {stats['files_ingested']} session transcripts, "
+          f"{stats.get('subagent_files_ingested', 0)} subagent transcripts")
     print(f"Earliest session:   {stats['earliest_session']}")
     print(f"Latest session:     {stats['latest_session']}")
     print(f"DB size:            {stats.get('db_size_mb', '?')} MB")
@@ -323,6 +324,14 @@ def action_stats(args):
         print(f"Cache write:        {tu['cache_creation_tokens']:,}")
         print(f"Cache read:         {tu['cache_read_tokens']:,}")
         print(f"Total:              {tu['total_tokens']:,}")
+        sub = tu.get('subagents') or {}
+        if sub.get('responses'):
+            share = 100 * sub['total_tokens'] / tu['total_tokens'] if tu['total_tokens'] else 0
+            print(f"  Of it, subagents: {sub['total_tokens']:,} ({share:.1f}%) in {sub['responses']:,} responses "
+                  f"by {sub['agents']:,} agent(s), captured from {(sub['earliest'] or '')[:10]}")
+        if tu.get('uncounted_rows'):
+            print(f"Not counted:        {tu['uncounted_rows']:,} stored rows that repeat a response "
+                  f"(a response is written as several transcript records)")
         print(f"Coverage:           {tu['earliest']} -> {tu['latest']}")
         by_month = stats.get('token_usage_by_month', [])
         if by_month:
