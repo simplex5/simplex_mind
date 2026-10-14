@@ -15,7 +15,10 @@ per-file byte offsets; dedup by message uuid. **Token accounting (SIMP-040):** `
 table captures per-response API token counts (input/output/cache write/cache read, model) for
 every assistant response — including tool-call-only responses that carry usage but no text and
 never reach `messages`. Backfilled 2026-07-15 (6,893 responses, 1.37B tokens, coverage from
-2026-06-03; older usage unrecoverable — source files already cleaned). Totals + per-month
+2026-06-03; older usage unrecoverable — source files already cleaned).
+Since 2026-10-13 (SIMP-D1-079) totals count each API response once; the figures above were taken
+when every transcript record was counted, which counted most main-session responses about twice.
+Totals + per-month
 breakdown in `conversation_read.py --action stats`. Caveat: default source dirs derive from
 `projects.yaml` paths; sessions launched from unregistered subdirs (e.g. ~/projects/comfy/ComfyUI)
 need `--scan-all` — the ComfyUI transcripts were rescued this way. **Windows (SIMP-D1-052,
@@ -93,7 +96,7 @@ implementer/verifier from sonnet to opus. Current pins (synced to frontmatter
 2026-10-10, SIMP-D1-076: no agent runs at xhigh, by user decision): implementer (opus/high, since 2026-10-13, SIMP-D1-085: builds one piece of the brain's own code from a brief file, runs pytest and ruff, never commits), gameplay-implementer (opus/high, codes to spec, never commits),
 code-reviewer (opus/high, read-only diff review), playtest-verifier (opus/high,
 engine-side verification with evidence, never saves mutated scenes), scribe
-(opus/low, tickets/memory/checklists via the CLI tools), game-designer (opus/high,
+(opus/low, record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), game-designer (opus/high,
 read-only design proposals), researcher (opus/medium, sourced lookups). All project-agnostic per the framework guardrail; the
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
 workflow. A project branch may retier its own copies. Those pins are recorded on that branch
@@ -285,7 +288,7 @@ an entry the new one can see (same scope or global) REFUSES with the exits super
 (`--supersedes`, `--supersedes --scope global`, `--allow-duplicate`), 0.6–0.85 or another
 project's pool WARNS; the DB write runs before the daily-log line so a refusal leaves no
 trace; verdicts in hooks.db `memory_write/dup`. **Preference detector** (the only adopted
-item with a runtime token cost, ~80 tokens per matching prompt): protocol_gate check 8
+item with a runtime token cost, ~80 tokens per matching prompt): protocol_gate check 9
 matches directive shapes in the user's own words, demands the write, and re-demands once on
 the next prompt if `MAX(created_at)` did not move; pasted/harness prompts and slash commands
 excluded; replay over 635 user-authored prompts measured 2.8%. `cadence_followup` rows
@@ -309,9 +312,9 @@ digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, 
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
 branch), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `bench`
-(SIMP-D2-126), `project list`. Since 2026-09-06 (SIMP-D2-104) the CLI forces
+(SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
-reporting `Binary file matches`). `doctor.py` runs 16 health checks with per-check remediation, exit 1 when degraded;
+reporting `Binary file matches`). `doctor.py` runs 19 health checks with per-check remediation, exit 1 when degraded;
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established
@@ -334,7 +337,7 @@ weekly audit only with `--with-audit`), mark onboarded, doctor. Idempotent: re-r
 half-finished setup. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
 (CLAUDE.md/AGENTS.md macOS/Linux note) to run tools as `venv/bin/python`. Checklist scaffolds pick
 venv/bin vs venv/Scripts by platform. Linux is verified by CI only (no local Linux on L3). Since 2026-09 the suite is hermetic by fixture: autouse conftest
-isolation points memory_db/hook_state at tmp DBs and a session guard fails the run on any new
+isolation points memory_db/hook_state/conversation_db at tmp DBs and a session guard fails the run on any new
 `database/*.db` (a test had leaked a live memory.db onto the bare CI checkout and doctor called
 it lost-config — SIMP-D2-113). Every test git runs with `core.fsmonitor=false`, after 1,406
 orphaned fsmonitor daemons (~5.3 GB) piled up on D2 (SIMP-D2-129). Deferred: full bootstrap state machine (SIMP-D2-028, do not start
@@ -350,8 +353,9 @@ CLI is newer than the verified one, when the brain's own transcript folder resol
 `conversation_history.db` is more than 15 minutes behind the transcripts (`conversation_ingest.ingest_health`,
 shared with the session digest's `INGEST STALE` / `INGEST NOT FINDING THIS REPO` lines). The recall hooks and
 the protocol gate skip task notifications and harness prompts; `push_guard` also gates the `Monitor` tool;
-prompts typed mid-turn (`queued_command` attachments) are stored as user rows. Known gaps, ticketed: token
-usage stored once per content block (SIMP-D2-149), subagent transcripts not ingested (SIMP-D2-150).
+prompts typed mid-turn (`queued_command` attachments) are stored as user rows. The two gaps named here on 2026-10-06 (token usage stored once per content block, SIMP-D2-149;
+subagent transcripts not ingested, SIMP-D2-150) were closed on 2026-10-13 by the token measure of
+SIMP-D1-079.
 
 **Ticket findings, merge, subject groups and epics** (SIMP-D2-155, 2026-10-07 — user decision after agents
 created 56 bug tickets against 37 handled in three days, 35 of them split off a ticket being fixed): a
@@ -392,7 +396,7 @@ procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (one
 piece, a review with two verdicts, a fix loop capped at five rounds, three brief templates); parts
 of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off for this repo in
 `.claude/settings.json`. Papers (briefs, reports, diff packages) live in
-`~/.simplex-work/<TICKET-ID>/`, outside every checkout and never cleaned automatically;
+`~/.simplex-work/<TICKET-ID>/` (config key `work_dir` moves the root), outside every checkout and never cleaned automatically;
 `simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
 `Agent|Write`) refuses a launch that sets its own model or effort and an agent type with no
 definition file (`Explore`, `Plan` and `claude-code-guide` excepted), logs every launch to hooks.db
@@ -401,12 +405,15 @@ definition file (`Explore`, `Plan` and `claude-code-guide` excepted), logs every
 protocol gate gained two checks: a demand for
 dispatch notes after 3 agent launches with no ticket write, and a demand for a `HAND-OVER:` note
 plus `/clear` when a piece is completed in a context of 500,000 tokens or more (config
-`clear_context_tokens`); the session digest shows the newest hand-over note on a `RESUME:` line.
+`clear_context_tokens`), a completed piece being a commit that `evidence_capture.py` recorded in hooks.db `evidence`
+(a new `commit` kind), a ticket resolved, or a ticket newly parked; the session digest shows the newest hand-over note on a `RESUME:` line.
 Token measure: `message_usage` counts one row per API response (conversation_history.db migration
 5: `message_id`, `agent_id`, `agent_type`, `ticket`, `counted`; repeats flagged, never deleted),
 subagent transcripts are ingested for their usage under the parent session, and `simplex cost`
 shows tokens per session, per agent and per ticket. A machine updated from before the measure runs
 `simplex history ingest --force` once so the figures of its on-disk transcripts are exact.
+A forced ingest re-reads every transcript still on disk, so a session removed with
+`simplex history purge` comes back unless its JSONL file was deleted first (PRIVACY.md).
 
 ---
 

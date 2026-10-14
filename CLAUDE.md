@@ -776,15 +776,18 @@ is written at the moment it happens, never in a batch at the end:
 
 | What happens | Recorded at that moment in |
 |---|---|
-| An agent is dispatched or resumed (its id, scratch folder, base commit) | a note on its work ticket |
+| An agent is dispatched or resumed (its id, scratch folder, base) | a note on its work ticket |
 | A piece is complete | the ticket's status and a note; git has the commits |
 | A finding is deferred or parked | a finding on the work ticket, or its own ticket when entirely new (Ticket Protocol) |
 | A ruling is made for the user | memory.db (`--type decision --ticket <ID>`, with what it costs if wrong) and a ticket note |
 | A brief, a report, a diff package, evidence | a file in the scratch folder, named in the ticket note |
 
 - **No progress file, ledger or report is ever the record of what is owed or decided.**
-  The scratch folder, `~/.simplex-work/<TICKET-ID>/`, holds papers only.
+  The scratch folder, `~/.simplex-work/<TICKET-ID>/` (config `work_dir` moves the root), holds papers only.
 - **Model and effort are set only in `.claude/agents/*.md`.** A launch never passes its own.
+  A hook refuses a launch that does, and a launch of an agent type that has no definition file
+  (`Explore`, `Plan` and `claude-code-guide` excepted); a launch that names no type counts as
+  `general-purpose`.
   Mechanical work, record-keeping and document edits go to the `scribe`.
 - **Reports are files.** An agent writes its full report to the path its brief names and
   replies in at most 15 lines; open the file only when something looks off.
@@ -792,7 +795,7 @@ is written at the moment it happens, never in a batch at the end:
   its ticket (what is done, what is next, the last dispatch). When the context is large,
   stop there and ask the user to `/clear`. The next session's digest shows the newest such
   note under its Branch line as `RESUME: <ID> (<title>), noted <UTC time>: <note>`. The line
-  reads open, in-progress, blocked and parked tickets only, is cut at 300 characters and is
+  reads open, in-progress, blocked and parked tickets only, shows the first 300 characters of the note and is
   left out after 7 days, so the note goes on the ticket that still carries work, and the resumed
   session reads that ticket's notes before anything else. `simplex agents` shows the agent
   launches (the last 7 days by default) and `simplex cost` what a session or a ticket cost
@@ -866,12 +869,14 @@ survives Claude Code's ~30-day transcript cleanup. Lifetime totals + per-month b
 are included in `--action stats`. Each API response is counted once: a response is written as
 several transcript records, and the repeats are stored flagged, never deleted (SIMP-D1-079).
 Subagent transcripts are ingested for their usage under the parent session, with the agent
-type and the ticket their brief names. `--action stats` shows
+type and the ticket their brief names; their messages are not stored. `--action stats` shows
 `Files ingested: N session transcripts, M subagent transcripts`, the subagents' share
 (`Of it, subagents:`) and a `Not counted:` line for the repeats; `simplex cost` shows tokens
 per session, per agent and per ticket. On a machine updated from before this measure, run
 `simplex history ingest --force` once so the figures of its on-disk transcripts are exact;
 until its first ingest after the update `simplex cost` refuses and says so.
+A forced ingest re-reads every transcript still on disk, so a session removed with
+`simplex history purge` comes back unless its JSONL file was deleted first (PRIVACY.md).
 
 **Delete stored transcripts** (retention — see `PRIVACY.md`):
 ```bash
@@ -1017,9 +1022,9 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── projects.yaml                      ← maps project names → paths (local, gitignored)
 ├── subconscious/                      ← reasoning-philosophy piece library (canonical, committed)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
-├── .github/workflows/ci.yml           ← CI: pytest + ruff, ubuntu + windows
+├── .github/workflows/ci.yml           ← CI: pytest + ruff on ubuntu, macos and windows; a bootstrap job on ubuntu and macos
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off)
+│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off; reads and edits under ~/.simplex-work allowed)
 │   ├── agents/                        ← seven subagent definitions (the brain's implementer, the engine implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
 │   └── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
@@ -1038,7 +1043,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   ├── config.json                    ← local onboarding/config state (never committed)
 │   ├── tickets.db                     ← brain (SIMP) tickets — each project has its own <project>/database/tickets.db
 │   ├── conversation_history.db        ← conversation transcripts + token usage
-│   ├── hooks.db                       ← hook session state + event log + agent launch log (runtime, gitignored)
+│   ├── hooks.db                       ← hook session state + event log + verification evidence + agent launch log (runtime, gitignored)
 │   ├── backups/                       ← `simplex backup` snapshots (gitignored)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
@@ -1052,7 +1057,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── checklist_audit.py             ← pending manual-test checklist staleness (simplex checklist audit)
     ├── checklist_new.py               ← scaffold a checklist + record it on the ticket (simplex checklist new)
     ├── checklist_complete.py          ← review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)
-    ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs -> hooks.db evidence
+    ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs + commits -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
     ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, logs launches, keeps report-only agents' Write-tool calls in ~/.simplex-work
