@@ -231,7 +231,8 @@ def _row_from_history(conn, session_id: str, at: datetime):
     """(recall_log row, error) for --at: the session's user text message within
     AT_MESSAGE_SECONDS of `at`, with injected from the memory_recall event of the
     session within AT_EVENT_SECONDS of it and scope from the message's git_branch
-    (scope_for_branch). Reuses a recall_log row already built for that message."""
+    (scope_for_branch; NULL when the message recorded none, so --eval derives it
+    or says so). Reuses a recall_log row already built for that message."""
     cdb = _conversation_db()
     if not Path(cdb.DB_PATH).exists():
         return None, "no conversation history database to read --at from"
@@ -270,7 +271,7 @@ def _row_from_history(conn, session_id: str, at: datetime):
     cur = conn.execute(
         "INSERT INTO recall_log (session_id, prompt_excerpt, transcript_path, situation_terms, "
         "injected, scope, created_at) VALUES (?, ?, NULL, NULL, ?, ?, ?)",
-        (session_id, prompt, json.dumps(injected), scope_for_branch(branch), created_at))
+        (session_id, prompt, json.dumps(injected), scope_for_branch(branch) if branch else None, created_at))
     conn.commit()
     return _log_row(conn, cur.lastrowid), None
 

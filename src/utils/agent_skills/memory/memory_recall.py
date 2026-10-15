@@ -366,23 +366,32 @@ def _one_line(text: str, width: int) -> str:
     return " ".join((text or "").split())[:width]
 
 
+class HooksDbError(Exception):
+    """A hooks.db read failed (locked, unreadable, not a database): kept apart
+    from memory.db errors so --eval names the file that failed."""
+
+
 def _hooks_db_rows(sql: str, params=()) -> list:
     """Rows from hooks.db opened read-only; [] when the file or the table is
     missing (a checkout whose hooks predate recall_log). Any other sqlite error
-    (locked, unreadable, not a database) is raised: it is not "no cases"."""
+    (locked, unreadable, not a database) is raised as HooksDbError: it is not
+    "no cases"."""
     db = Path(hook_state.DB_PATH)
     if not db.exists():
         return []
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
     try:
-        con.row_factory = sqlite3.Row
-        return [dict(r) for r in con.execute(sql, params).fetchall()]
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            con.row_factory = sqlite3.Row
+            return [dict(r) for r in con.execute(sql, params).fetchall()]
+        finally:
+            con.close()
     except sqlite3.OperationalError as e:
         if str(e).startswith("no such table"):
             return []
-        raise
-    finally:
-        con.close()
+        raise HooksDbError(f"{type(e).__name__}: {e}") from e
+    except sqlite3.Error as e:
+        raise HooksDbError(f"{type(e).__name__}: {e}") from e
 
 
 def _not_candidate_reason(entry_id: int, scope: str = 'auto', created_at: str = None) -> str:
@@ -449,8 +458,11 @@ def evaluate() -> int:
     no access bookkeeping."""
     try:
         return _evaluate()
-    except sqlite3.Error as e:
-        print(f"ERROR hooks.db could not be read: {type(e).__name__}: {e}")
+    except HooksDbError as e:
+        print(f"ERROR hooks.db could not be read: {e}")
+        return 1
+    except sqlite3.Error as e:   # every other read here is memory.db's (the pool, the entry rows)
+        print(f"ERROR memory.db could not be read: {type(e).__name__}: {e}")
         return 1
 
 

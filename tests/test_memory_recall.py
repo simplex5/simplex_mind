@@ -659,3 +659,13 @@ def test_eval_on_a_hooks_db_without_the_recall_tables_is_zero_cases(recall_env, 
     con.commit()
     con.close()
     assert _eval(monkeypatch, capsys).splitlines() == ["MISSES: 0 case(s)", "NOISE: 0 recent prompt(s) replayed"]
+
+
+def test_eval_names_memory_db_when_memory_db_fails(recall_env, monkeypatch, capsys):
+    """Fix round 2 (F6): a memory.db failure is not reported as hooks.db's."""
+    eid = recall_env.add(NAV)
+    _seed_miss(recall_env, eid, NAV_PROMPT)
+    recall_env.mem_db.DB_PATH.unlink()
+    monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain", "--eval"])
+    assert memory_recall.main() == 1
+    assert capsys.readouterr().out.startswith("ERROR memory.db could not be read: OperationalError")

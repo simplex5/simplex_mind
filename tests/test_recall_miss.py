@@ -229,3 +229,13 @@ def test_tables_and_indexes_exist(miss_env):
     con.close()
     assert {"recall_log", "recall_misses", "idx_recall_log_session",
             "idx_recall_misses_session_entry"} <= names
+
+
+def test_at_on_a_message_without_a_branch_stores_no_scope(miss_env, capsys):
+    """Fix round 2 (F7): no recorded git_branch -> scope NULL, not 'global', so
+    --eval derives it or says it replayed against the current pool."""
+    eid = miss_env.add()
+    _history(miss_env, "sess-nobranch", [("user", "the navmesh question", "2026-10-15T18:30:00Z")],
+             branch=None)
+    rc, out = _run(capsys, str(eid), "--session", "sess-nobranch", "--at", "2026-10-15 18:30:00", "--json")
+    assert rc == 0 and json.loads(out)["recall_log"]["scope"] is None
