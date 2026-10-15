@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-15_recall-measure-manual-tests_reviewed.md`. Ticket SIMP-L3-030 closes only on your marks.
 
-**Verified against:** 77cbfb74c031a678cf0908e91752cda92e4dda4b
+**Verified against:** 1431f68 (checklist edit; code unchanged since 77cbfb7)
 **Covers:** src/utils/agent_skills/memory/recall_miss.py, src/utils/agent_skills/memory/memory_recall.py, src/utils/agent_skills/memory/memory_write.py, src/utils/agent_skills/memory/hook_state.py, src/simplex_cli/cli.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -129,27 +129,29 @@ write, so **nothing is added to memory.db**. D2 does add one row to the miss log
       <!-- src: memory_write.py check_duplicate (refuse band), detect_recall_misses (shown set = hook state injected + recall_log injected) -->
       Fail: a `NOTE recall miss logged: memory #181` line.
 
-- [ ] **D2. Repeating a memory this session never showed is a miss.** Memory #86 (the
-      2026-10-05 statusline decision) has not been shown in this session.
+- [ ] **D2. Repeating a memory this session never showed is a miss.** Memory #115 (the
+      2026-10-06 Windows ingest fix) has not been shown in this session. Run section D before
+      anything else: the moment recall shows #115 in this session, D2 can no longer pass (that is what
+      happened to the first choice, #86, while this checklist was being handed over).
       ```
-      ! venv/bin/simplex memory write --type decision --importance 6 --content "$(sqlite3 database/memory/memory.db 'select content from memory_entries where id=86')" 2>&1 | grep -E "Refused|NOTE recall miss"
+      ! venv/bin/simplex memory write --type decision --importance 6 --content "$(sqlite3 database/memory/memory.db 'select content from memory_entries where id=115')" 2>&1 | grep -E "Refused|NOTE recall miss"
       ```
-      Pass: `ERROR Refused: near-duplicate of #86 ...` and
-      `NOTE recall miss logged: memory #86 was already on file but not shown this session (simplex memory miss --list)`.
+      Pass: `ERROR Refused: near-duplicate of #115 ...` and
+      `NOTE recall miss logged: memory #115 was already on file but not shown this session (simplex memory miss --list)`.
       <!-- src: memory_write.py detect_recall_misses -->
       Fail: no NOTE line (check that `! echo $CLAUDE_CODE_SESSION_ID` prints `ed4991cc-...`; empty means detection had no session).
       Then confirm it was recorded:
       ```
-      ! venv/bin/simplex memory miss --list | grep "memory #86"
+      ! venv/bin/simplex memory miss --list | grep "memory #115"
       ```
-      Pass: one line `#<n>  memory #86  overlap-write  session ed4991cc  prompt <id>  <time>`.
+      Pass: one line `#<n>  memory #115  overlap-write  session ed4991cc  prompt <id>  <time>`.
 
 ---
 
 ## Known limits
 
 - Accepted limit (SIMP-L3-030 F8): `simplex memory explain --eval` judges each memory's retired/expired/event-age status as of today, not as of the replayed prompt; the noise figure can undercount entries retired since then.
-- D2 leaves one test miss (memory #86, session ed4991cc) in the miss log. From piece 6 (SIMP-L3-035) a miss refiles its memory; that one will appear in the tree review, where you reject it.
+- D2 leaves one test miss (memory #115, session ed4991cc) in the miss log. From piece 6 (SIMP-L3-035) a miss refiles its memory; that one will appear in the tree review, where you reject it.
 - Until piece 4 the replay reads the message alone, so misses that depend on earlier conversation (like #163) stay MISS.
 - Not covered here: retention pruning of recall_log after 90 days (covered by tests only), `--prompt-id`, and `--json` output.
 
