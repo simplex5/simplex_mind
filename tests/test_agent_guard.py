@@ -35,12 +35,12 @@ def env(tmp_path, monkeypatch):
             encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir()
-    work = tmp_path / "work"
+    work = tmp_path / "proj" / ".work"
     monkeypatch.setattr(agent_guard, "_REPO_ROOT", brain)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
-    monkeypatch.setattr(review_package, "DEFAULT_ROOT", work)
+    monkeypatch.setattr(review_package, "_repos", lambda: [("ALPH", tmp_path / "proj")])
     monkeypatch.setattr(review_package, "CONFIG_PATH", tmp_path / "no-config.json")
 
     def run(tool_name="Agent", tool_input=None, agent_type=None, session_id="s1", raw=None, cwd=None):
@@ -182,6 +182,19 @@ def test_report_only_agent_may_write_inside_the_scratch_folder(env):
     rc, out = env.run("Write", {"file_path": str(target), "content": "x"}, agent_type="code-reviewer")
     assert rc == 0 and out is None
     assert env.events()[-1] == ("skipped", "write:code-reviewer:report-file")
+
+
+def test_report_only_agent_may_write_in_the_brains_own_scratch_folder(env):
+    """SIMP-D1-088: every registered checkout's .work is a scratch root, the brain's too."""
+    target = review_package.ROOT / ".work" / "SIMP-D1-001" / "review.md"
+    _, out = env.run("Write", {"file_path": str(target), "content": "x"}, agent_type="code-reviewer")
+    assert out is None
+    assert env.events()[-1] == ("skipped", "write:code-reviewer:report-file")
+
+
+def test_the_brain_and_this_checkout_ignore_the_scratch_folder():
+    lines = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".work/" in lines
 
 
 @pytest.mark.parametrize("path", ["{brain}/src/x.py", "relative/x.py", "{work}/../escape.md", ""])

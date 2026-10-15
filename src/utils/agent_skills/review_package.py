@@ -3,8 +3,11 @@
 
 A reviewer reads one file instead of running git, and the diff never enters the
 orchestrator's context. The file is written to the ticket's scratch folder,
-`~/.simplex-work/<TICKET-ID>/` (config key `work_dir` moves the root), outside every
-checkout: it is a paper, never the record.
+`<repo>/.work/<TICKET-ID>/`, inside the checkout the ticket's prefix names (the brain's own
+for SIMP and any unknown prefix) and ignored by git there (SIMP-D1-088, user decision
+2026-10-15). Config key `work_dir` puts every ticket's folder under one root instead. A
+write inside a checkout that git would track is refused. The file is a paper, never the
+record.
 
     simplex review-package --ticket SIMP-D1-079 --init
         creates the scratch folder and prints it with the base to put in the dispatch note
@@ -34,9 +37,16 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from . import project_resolver
+except ImportError:
+    import project_resolver
+
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "database" / "config.json"
-DEFAULT_ROOT = Path.home() / ".simplex-work"
+WORK_DIRNAME = ".work"
 TICKET_ID_RE = re.compile(r"^[A-Z]{2,}-[A-Z0-9]+-[0-9]+$")
 CONTEXT_LINES = 10
 
@@ -50,19 +60,46 @@ class PackageError(Exception):
         self.code = code
 
 
-def work_root() -> Path:
-    """The root of every ticket's scratch folder: config `work_dir`, else ~/.simplex-work."""
+def _configured_root():
+    """Config `work_dir`: one root for every ticket's folder, or None."""
     try:
         configured = json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("work_dir")
     except (OSError, ValueError, AttributeError):
         configured = None
-    return Path(configured).expanduser() if configured else DEFAULT_ROOT
+    return Path(configured).expanduser() if configured else None
+
+
+def _repos() -> list:
+    """(ticket prefix, checkout path) for the brain and every registered project."""
+    out = []
+    for proj in project_resolver.get_all_projects():
+        if proj.get("path") and proj.get("ticket_prefix"):
+            out.append((proj["ticket_prefix"].upper(), Path(proj["path"]).expanduser()))
+    return out
+
+
+def work_roots() -> list:
+    """Every folder a ticket's papers can live under: `work_dir` alone when it is set,
+    else `<checkout>/.work` of the brain and of each registered project."""
+    configured = _configured_root()
+    if configured:
+        return [configured]
+    roots = [ROOT / WORK_DIRNAME]
+    for _, path in _repos():
+        if path / WORK_DIRNAME not in roots:
+            roots.append(path / WORK_DIRNAME)
+    return roots
 
 
 def ticket_dir(ticket: str) -> Path:
     if not TICKET_ID_RE.match(ticket or ""):
         raise PackageError(f"not a ticket id: {ticket!r} (expected e.g. SIMP-D1-079)")
-    return work_root() / ticket
+    configured = _configured_root()
+    if configured:
+        return configured / ticket
+    prefix = ticket.split("-", 1)[0]
+    repo = next((path for p, path in _repos() if p == prefix), ROOT)
+    return repo / WORK_DIRNAME / ticket
 
 
 def _git(repo, *args, env=None) -> str:
@@ -75,14 +112,29 @@ def _git(repo, *args, env=None) -> str:
     return proc.stdout.decode("utf-8", "replace")
 
 
-def _inside_checkout(path: Path) -> bool:
-    """True when `path` (or its nearest existing parent) lies in a git working tree."""
+def _tracked_in_checkout(path: Path):
+    """The checkout's top folder when `path` lies in a git working tree and git would track
+    it there (no ignore rule covers it); None when it is outside every checkout or ignored."""
     probe = path
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     proc = subprocess.run(
-        ["git", "-C", str(probe), "rev-parse", "--is-inside-work-tree"], capture_output=True)
-    return proc.returncode == 0 and proc.stdout.strip() == b"true"
+        ["git", "-C", str(probe), "rev-parse", "--show-toplevel"], capture_output=True)
+    if proc.returncode != 0:
+        return None
+    top = Path(proc.stdout.decode("utf-8", "replace").strip())
+    ignored = subprocess.run(
+        ["git", "-C", str(top), "check-ignore", "-q", "--no-index", str(path)],
+        capture_output=True)
+    return None if ignored.returncode == 0 else top
+
+
+def _refuse_tracked(path: Path) -> None:
+    top = _tracked_in_checkout(path)
+    if top is not None:
+        raise PackageError(
+            f"refusing to write where git would track it: {path} (papers are never "
+            f"committed; add `{WORK_DIRNAME}/` to {top / '.gitignore'})")
 
 
 def repo_root(start) -> Path:
@@ -190,10 +242,7 @@ def build(repo, base: str, head: str = None) -> dict:
 
 
 def _write(out: Path, text: str) -> int:
-    if _inside_checkout(out.parent):
-        raise PackageError(
-            f"refusing to write inside a git checkout: {out} (review packages are papers, "
-            "kept outside every repository)")
+    _refuse_tracked(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     data = text.encode("utf-8")
     out.write_bytes(data)
@@ -210,15 +259,14 @@ def main(argv=None) -> int:
     parser.add_argument("--base", help="commit or tree recorded before the dispatch")
     parser.add_argument("--head", help="commit to review (default: the working tree as it is now)")
     parser.add_argument("--repo", default=".", help="the checkout under review (default: here)")
-    parser.add_argument("--out", help="write here instead (never inside a git checkout)")
+    parser.add_argument("--out", help="write here instead (never where git would track it)")
     args = parser.parse_args(argv)
 
     try:
         folder = ticket_dir(args.ticket)
         repo = repo_root(args.repo)
         if args.init:
-            if _inside_checkout(folder):
-                raise PackageError(f"the scratch folder would be inside a git checkout: {folder}")
+            _refuse_tracked(folder)
             folder.mkdir(parents=True, exist_ok=True)
             sha, label = snapshot(repo)
             print(f"scratch: {folder}")

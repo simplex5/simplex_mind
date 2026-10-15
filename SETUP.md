@@ -142,10 +142,11 @@ in this repo, on every platform:
   the brain has its own delegated-work procedure, so that plugin's skills are missing in
   sessions started here. Expected; nothing to fix.
 - **Scratch folder.** Delegated work keeps its papers (briefs, reports, review diffs) in
-  `~/.simplex-work/<TICKET-ID>/`, outside the repo. The folder is created on first use, the
-  settings allow reads and edits there, and nothing cleans it. To move it, set
-  `"work_dir": "<path>"` in `database/config.json`; the settings entry names
-  `~/.simplex-work` only.
+  `<repo>/.work/<TICKET-ID>/`, inside the repository the ticket belongs to; `.work/` is in
+  `.gitignore`, and a project needs the same line before its first folder is made (the tool
+  refuses otherwise and says so). The folder is created on first use, the settings allow
+  reads and edits under `~/projects/**/.work/`, and nothing cleans it. To put every folder
+  under one root instead, set `"work_dir": "<path>"` in `database/config.json`.
 
 ### Troubleshooting (macOS / Linux)
 

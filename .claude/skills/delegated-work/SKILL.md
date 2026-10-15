@@ -22,7 +22,7 @@ review and verify. This file is the procedure; the always-on rules are in `CLAUD
 No progress file, ledger or report is ever the record of what is owed or decided. Files in
 the scratch folder are papers: losing them loses no decision and no debt.
 
-The scratch folder is `~/.simplex-work/<TICKET-ID>/` (config key `work_dir` moves the root).
+The scratch folder is `<repo>/.work/<TICKET-ID>/` in the checkout the ticket belongs to (the project's for its prefix, the brain's for SIMP), a folder git ignores; `simplex review-package --ticket <ID> --init` prints it. Config key `work_dir` moves every folder under one root.
 `simplex review-package --ticket <ID> --init` creates it and prints the folder and the base.
 
 Agents take their model and effort from their definition file. A dispatch never passes a

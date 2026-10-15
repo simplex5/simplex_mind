@@ -104,7 +104,7 @@ these changes:
   `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh setup may warn
   `subconscious audit: never run`, `memory sweep: never run` (both clear after the first
   weekly run), `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against) and `git identity` (see the Git identity note above).
-- **Agent guard, plugin switch, scratch folder:** the same as on macOS/Linux (SETUP.md, "What the repo's settings change in Claude Code"). In Git Bash `~` is `C:\Users\<you>`, so the scratch folder is `C:\Users\<you>\.simplex-work`.
+- **Agent guard, plugin switch, scratch folder:** the same as on macOS/Linux (SETUP.md, "What the repo's settings change in Claude Code"). The scratch folder is `.work\<TICKET-ID>\` inside the repository the ticket belongs to.
 
 ## Verify the installation
 

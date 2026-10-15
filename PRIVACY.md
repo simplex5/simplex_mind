@@ -1,7 +1,7 @@
 # PRIVACY.md — What simplex_mind Stores, Where, and How to Remove It
 
 simplex_mind is a local-first system: almost everything it collects lives under
-`database/` in this repo (SQLite files and a few JSON queues), which is gitignored runtime state; the table names the exceptions (`logs/`, `testing/`, the bench folder, the scratch folder `~/.simplex-work`, the statusline's files if you install it) — **nothing is synced, and of what it collects only the `testing/` checklists (on develop) and
+`database/` in this repo (SQLite files and a few JSON queues), which is gitignored runtime state; the table names the exceptions (`logs/`, `testing/`, the bench folder, the scratch folders `<repo>/.work/`, the statusline's files if you install it) — **nothing is synced, and of what it collects only the `testing/` checklists (on develop) and
 `database/memory/MEMORY.md`, which `memory_sync.py` keeps in step with memory.db, are committed**. One scheduled job sends data out: the weekly subconscious miss audit sends your
 recent prompts to the model provider to label them. On Windows it is registered by default; on
 macOS/Linux only if you opted in (`bootstrap.sh --with-audit` / `setup_cron.sh --with-audit`).
@@ -27,7 +27,7 @@ See "Where it does NOT go" for the limits and how to stop it. This file is the h
 | **Manual-test checklists** (steps, your `[x]` marks and pasted terminal output; screenshots you add) | `testing/<date>/` in the repo (committed on develop only, never on master); `testing/**/evidence/` is gitignored | Written by `simplex checklist new` and by you; `simplex checklist complete` moves finished rounds into `completed/`. Remember that pasted output is committed on develop — keep secrets out of it. `simplex checklist complete` replaces your username, hostname, shell prompts and home paths with `<user>`/`<host>` before the files move (`--no-scrub` skips this) |
 | `logs/*.log` (gitignored) | one-line job journals (ingest, distiller, subconscious audit, memory sweep); `subconscious_audit.log` quotes proposed trigger phrases from your prompts | delete freely. |
 | **Agent bench runs** (sandbox copies of the brain's code and instruction files, fixture data only, each run's stream-json transcript, `report.md`) | `%TEMP%\simplex-bench\<UTC>\` on Windows, `$TMPDIR/simplex-bench/…` on macOS (a `/var/folders/…` path), `/tmp/simplex-bench/…` on Linux, or `--out` | Written only by `simplex bench`. Each run sends the fixture task and the copied instruction files to the model provider and spends money; `--dry-run`, `--self-test` and `--list-tasks` make no calls. Never cleaned automatically, so delete the folder when done. |
-| **Delegated-work papers** (briefs, agent reports, and review packages: the commit list, the files changed and the full diff with ten lines of context, including the content of new files that are not gitignored) | `~/.simplex-work/<TICKET-ID>/`, outside the repo (`"work_dir"` in `database/config.json` moves the root) | Written by `simplex review-package` and by the agents. Stays on this machine. Never cleaned automatically, not touched by `simplex history purge`, not in `simplex backup`: delete a ticket's folder when its work is done |
+| **Delegated-work papers** (briefs, agent reports, and review packages: the commit list, the files changed and the full diff with ten lines of context, including the content of new files that are not gitignored) | `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, ignored by git there (`"work_dir"` in `database/config.json` moves every folder under one root) | Written by `simplex review-package` and by the agents. Stays on this machine. Never cleaned automatically, not touched by `simplex history purge`, not in `simplex backup`: delete a ticket's folder when its work is done |
 | **Statusline state** (only if you install `scripts/statusline.sh`: the status JSON Claude Code passes to it, overwritten on each refresh; a 60-second cache of your usage figures; a 30-second cache of ticket counts; when Claude Code's status JSON gives no elapsed time, one start-time file per session, named with the session id) | `/tmp/claude_session_state.json` and `~/.cache/claude-statusline/` on Linux/macOS, `%LOCALAPPDATA%\Temp` on Windows | Written by the statusline on each refresh. To show the usage bars it reads your Claude Code OAuth token (`~/.claude/.credentials.json`, or the Keychain on macOS) and sends it to `https://api.anthropic.com/api/oauth/usage`; the token is not stored. Delete the files freely; remove the `statusLine` entry from `~/.claude/settings.json` to stop it |
 
 ## Where it does NOT go
@@ -52,7 +52,7 @@ See "Where it does NOT go" for the limits and how to stop it. This file is the h
 - **Transcripts:** `simplex history purge --older-than 90 --dry-run` to preview, then re-run
   with `--yes`. Selectors: `--project`, `--older-than <days>`, `--session <id>`, `--all`.
   Token-usage rows are preserved by default (cost accounting); add `--with-usage` to remove
-  them too, and `--vacuum` to reclaim disk space. The preserved rows keep the agent type and ticket id of subagent usage; `--with-usage` removes a session's subagent rows with it. The purge does not touch `database/hooks.db` (the agent launch log) or `~/.simplex-work`.
+  them too, and `--vacuum` to reclaim disk space. The preserved rows keep the agent type and ticket id of subagent usage; `--with-usage` removes a session's subagent rows with it. The purge does not touch `database/hooks.db` (the agent launch log) or the `.work/` folders.
 - **Upstream copies:** Claude Code's own transcripts under `~/.claude/projects/` are the
   source the ingester reads. Purging the database does not touch them — delete those JSONL
   files separately if you want the content gone everywhere. (Claude Code also cleans them up
@@ -66,7 +66,7 @@ See "Where it does NOT go" for the limits and how to stop it. This file is the h
 - **Old autotune leftovers:** Machines that ran the pre-SIMP-D2-130 autotune may still hold
   `database/memory/subconscious_autotune_state.json` and `logs/subconscious_autotune.log`;
   nothing reads them any more, so delete them.
-- **Everything:** deleting the `database/` directory removes the databases and queues on this machine; `init.py` recreates empty scaffolding. `logs/`, `testing/`, the scratch folder `~/.simplex-work`, any bench folder and the statusline's files are separate: see their rows above.
+- **Everything:** deleting the `database/` directory removes the databases and queues on this machine; `init.py` recreates empty scaffolding. `logs/`, `testing/`, the scratch folders `.work/`, any bench folder and the statusline's files are separate: see their rows above.
 
 ## Multi-machine note
 

@@ -205,7 +205,7 @@ simplex memory sweep --review      # weekly retire proposal: review, then --appr
 simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is ever deleted)
 simplex memory explain "<prompt>"   # replay the memory-recall decision read-only
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
-simplex review-package --ticket <ID> --init   # scratch folder ~/.simplex-work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
+simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
 simplex agents --days 7            # the agent launches the guard hook saw: type, ticket, model and effort from the definition file, launched or refused (--ticket, --session, --refused)
 simplex cost --ticket <ID>         # tokens counted once per API response: per session split main and subagents (no flag), one session by agent (--session), one ticket (--ticket)
 ```
@@ -783,7 +783,7 @@ is written at the moment it happens, never in a batch at the end:
 | A brief, a report, a diff package, evidence | a file in the scratch folder, named in the ticket note |
 
 - **No progress file, ledger or report is ever the record of what is owed or decided.**
-  The scratch folder, `~/.simplex-work/<TICKET-ID>/` (config `work_dir` moves the root), holds papers only.
+  The scratch folder, `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to and ignored by git there (config `work_dir` moves every folder under one root; SIMP-D1-088, user decision 2026-10-15), holds papers only. A project whose tools scan the whole tree (tests, type checks, lint, a bundler) excludes `.work/` from them, since review papers hold copies of source and test files.
 - **Model and effort are set only in `.claude/agents/*.md`.** A launch never passes its own.
   A hook refuses a launch that does, and a launch of an agent type that has no definition file
   (`Explore`, `Plan` and `claude-code-guide` excepted); a launch that names no type counts as
@@ -1024,7 +1024,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
 ├── .github/workflows/ci.yml           ← CI: pytest + ruff on ubuntu, macos and windows; a bootstrap job on ubuntu and macos
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off; reads and edits under ~/.simplex-work allowed)
+│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
 │   ├── agents/                        ← seven subagent definitions (the brain's implementer, the engine implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
 │   └── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
@@ -1060,8 +1060,8 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs + commits -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
-    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, logs launches, keeps report-only agents' Write-tool calls in ~/.simplex-work
-    ├── review_package.py              ← simplex review-package: the diff for a review as a file in ~/.simplex-work/<TICKET-ID>/
+    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
+    ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
     ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)
     ├── init.py                        ← project bootstrapper (--mark-onboarded)
     ├── doctor.py                      ← health checks, onboarding classification

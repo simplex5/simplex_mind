@@ -13,21 +13,22 @@ def _git(repo, *args):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """A two-commit repo, with the scratch root pointed at a temp folder outside it."""
+    """A two-commit repo registered under prefix ALPH, ignoring .work/ (SIMP-D1-088)."""
     r = tmp_path / "repo"
     r.mkdir()
     _git(r, "init", "-q", "-b", "main")
     _git(r, "config", "user.email", "t@example.com")
     _git(r, "config", "user.name", "t")
     (r / "a.txt").write_text("one\n", encoding="utf-8")
-    _git(r, "add", "a.txt")
+    (r / ".gitignore").write_text(".work/\n", encoding="utf-8")
+    _git(r, "add", "a.txt", ".gitignore")
     _git(r, "commit", "-q", "-m", "first")
     base = _git(r, "rev-parse", "HEAD")
     (r / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
     _git(r, "commit", "-q", "-am", "second")
     head = _git(r, "rev-parse", "HEAD")
-    work = tmp_path / "work"
-    monkeypatch.setattr(review_package, "DEFAULT_ROOT", work)
+    work = r / ".work"
+    monkeypatch.setattr(review_package, "_repos", lambda: [("ALPH", r)])
     monkeypatch.setattr(review_package, "CONFIG_PATH", tmp_path / "no-config.json")
     return {"path": r, "base": base, "head": head, "work": work}
 
@@ -122,12 +123,36 @@ def test_bad_input_exits_2(repo, capsys, argv, needle):
     assert rc == 2 and needle in err
 
 
-def test_refuses_to_write_inside_a_checkout(repo, capsys):
+def test_refuses_to_write_where_git_would_track_it(repo, capsys):
     inside = repo["path"] / "out" / "review.diff"
     rc, _, err = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(repo["path"]),
                       "--base", repo["base"], "--head", repo["head"], "--out", str(inside))
-    assert rc == 2 and "inside a git checkout" in err
+    assert rc == 2 and "where git would track it" in err
     assert not inside.exists()
+
+
+def test_the_papers_live_in_the_tickets_own_checkout_and_stay_out_of_git(repo, capsys):
+    """SIMP-D1-088: the folder is <checkout>/.work/<ticket>, and git never sees it."""
+    rc, _, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(repo["path"]),
+                    "--base", repo["base"], "--head", repo["head"])
+    assert rc == 0
+    assert list((repo["path"] / ".work" / "ALPH-D1-001").glob("review-*.diff"))
+    assert _git(repo["path"], "status", "--porcelain") == ""
+
+
+def test_a_checkout_that_does_not_ignore_the_folder_is_refused(repo, capsys):
+    (repo["path"] / ".gitignore").write_text("", encoding="utf-8")
+    rc, _, err = _run(capsys, "--ticket", "ALPH-D1-002", "--repo", str(repo["path"]), "--init")
+    assert rc == 2 and "add `.work/` to" in err and ".gitignore" in err
+    assert not (repo["path"] / ".work").exists()
+
+
+def test_an_unknown_prefix_goes_to_the_brains_folder(repo):
+    assert review_package.ticket_dir("ZZZZ-D1-001") == review_package.ROOT / ".work" / "ZZZZ-D1-001"
+
+
+def test_work_roots_hold_the_brain_and_every_project(repo):
+    assert review_package.work_roots() == [review_package.ROOT / ".work", repo["work"]]
 
 
 def test_work_dir_config_moves_the_root(repo, tmp_path, monkeypatch):
@@ -135,3 +160,4 @@ def test_work_dir_config_moves_the_root(repo, tmp_path, monkeypatch):
     cfg.write_text('{"work_dir": "%s"}' % (tmp_path / "elsewhere").as_posix(), encoding="utf-8")
     monkeypatch.setattr(review_package, "CONFIG_PATH", cfg)
     assert review_package.ticket_dir("ALPH-D1-001") == tmp_path / "elsewhere" / "ALPH-D1-001"
+    assert review_package.work_roots() == [tmp_path / "elsewhere"]

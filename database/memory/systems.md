@@ -396,7 +396,7 @@ procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (one
 piece, a review with two verdicts, a fix loop capped at five rounds, three brief templates); parts
 of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off for this repo in
 `.claude/settings.json`. Papers (briefs, reports, diff packages) live in
-`~/.simplex-work/<TICKET-ID>/` (config key `work_dir` moves the root), outside every checkout and never cleaned automatically;
+`<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, ignored by git (SIMP-D1-088, 2026-10-15; config key `work_dir` moves every folder under one root), never cleaned automatically;
 `simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
 `Agent|Write`) refuses a launch that sets its own model or effort and an agent type with no
 definition file (`Explore`, `Plan` and `claude-code-guide` excepted), logs every launch to hooks.db
