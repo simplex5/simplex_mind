@@ -13,21 +13,22 @@ def _git(repo, *args):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """A two-commit repo, with the scratch root pointed at a temp folder outside it."""
+    """A two-commit repo registered under prefix ALPH, ignoring .work/ (SIMP-D1-088)."""
     r = tmp_path / "repo"
     r.mkdir()
     _git(r, "init", "-q", "-b", "main")
     _git(r, "config", "user.email", "t@example.com")
     _git(r, "config", "user.name", "t")
     (r / "a.txt").write_text("one\n", encoding="utf-8")
-    _git(r, "add", "a.txt")
+    (r / ".gitignore").write_text(".work/\n", encoding="utf-8")
+    _git(r, "add", "a.txt", ".gitignore")
     _git(r, "commit", "-q", "-m", "first")
     base = _git(r, "rev-parse", "HEAD")
     (r / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
     _git(r, "commit", "-q", "-am", "second")
     head = _git(r, "rev-parse", "HEAD")
-    work = tmp_path / "work"
-    monkeypatch.setattr(review_package, "DEFAULT_ROOT", work)
+    work = r / ".work"
+    monkeypatch.setattr(review_package, "_repos", lambda: [("ALPH", r)])
     monkeypatch.setattr(review_package, "CONFIG_PATH", tmp_path / "no-config.json")
     return {"path": r, "base": base, "head": head, "work": work}
 
@@ -122,12 +123,52 @@ def test_bad_input_exits_2(repo, capsys, argv, needle):
     assert rc == 2 and needle in err
 
 
-def test_refuses_to_write_inside_a_checkout(repo, capsys):
+def test_refuses_to_write_where_git_would_track_it(repo, capsys):
     inside = repo["path"] / "out" / "review.diff"
     rc, _, err = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(repo["path"]),
                       "--base", repo["base"], "--head", repo["head"], "--out", str(inside))
-    assert rc == 2 and "inside a git checkout" in err
+    assert rc == 2 and "where git would track it" in err
     assert not inside.exists()
+
+
+def test_the_papers_live_in_the_tickets_own_checkout_and_stay_out_of_git(repo, capsys):
+    """SIMP-D1-088: the folder is <checkout>/.work/<ticket>, and git never sees it."""
+    rc, _, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(repo["path"]),
+                    "--base", repo["base"], "--head", repo["head"])
+    assert rc == 0
+    assert list((repo["path"] / ".work" / "ALPH-D1-001").glob("review-*.diff"))
+    assert _git(repo["path"], "status", "--porcelain") == ""
+
+
+def test_a_checkout_that_does_not_ignore_the_folder_is_refused(repo, capsys):
+    (repo["path"] / ".gitignore").write_text("", encoding="utf-8")
+    rc, _, err = _run(capsys, "--ticket", "ALPH-D1-002", "--repo", str(repo["path"]), "--init")
+    assert rc == 2 and "add `.work/` to" in err and ".gitignore" in err
+    assert not (repo["path"] / ".work").exists()
+
+
+def test_an_unknown_prefix_goes_to_the_brains_folder(repo):
+    assert review_package.ticket_dir("ZZZZ-D1-001") == review_package.ROOT / ".work" / "ZZZZ-D1-001"
+
+
+def test_work_roots_hold_the_brain_and_every_project(repo):
+    roots = review_package.work_roots()
+    assert roots[0] == review_package.ROOT / ".work"
+    assert repo["work"] in roots
+
+
+def test_work_roots_hold_every_worktree_of_a_project(repo, tmp_path):
+    """SIMP-D1-088 F2: a report-only agent briefed into a worktree's .work may write there."""
+    wt = tmp_path / "wt"
+    _git(repo["path"], "worktree", "add", "-q", "-b", "side", str(wt), repo["base"])
+    assert wt.resolve() / ".work" in [r.resolve() for r in review_package.work_roots()]
+
+
+def test_init_names_the_checkout_it_read(repo, elsewhere, capsys):
+    """SIMP-D1-088 F3: the checkout the base came from is printed beside it."""
+    rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--init")
+    assert rc == 0
+    assert f"checkout: {repo['path']}" in out
 
 
 def test_work_dir_config_moves_the_root(repo, tmp_path, monkeypatch):
@@ -135,3 +176,60 @@ def test_work_dir_config_moves_the_root(repo, tmp_path, monkeypatch):
     cfg.write_text('{"work_dir": "%s"}' % (tmp_path / "elsewhere").as_posix(), encoding="utf-8")
     monkeypatch.setattr(review_package, "CONFIG_PATH", cfg)
     assert review_package.ticket_dir("ALPH-D1-001") == tmp_path / "elsewhere" / "ALPH-D1-001"
+    assert review_package.work_roots() == [tmp_path / "elsewhere"]
+
+
+@pytest.fixture
+def elsewhere(tmp_path, monkeypatch):
+    """The command run from inside an unrelated checkout, with one commit of its own."""
+    o = tmp_path / "other"
+    o.mkdir()
+    _git(o, "init", "-q", "-b", "main")
+    _git(o, "config", "user.email", "t@example.com")
+    _git(o, "config", "user.name", "t")
+    (o / "b.txt").write_text("other\n", encoding="utf-8")
+    _git(o, "add", "b.txt")
+    _git(o, "commit", "-q", "-m", "other")
+    monkeypatch.chdir(o)
+    return {"path": o, "head": _git(o, "rev-parse", "HEAD")}
+
+
+def test_init_from_another_checkout_prints_the_tickets_own_base(repo, elsewhere, capsys):
+    """SIMP-D1-088 F1: the folder and the base come from the same repository."""
+    rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--init")
+    assert rc == 0
+    assert f"scratch: {repo['work'] / 'ALPH-D1-001'}" in out
+    assert f"base: {repo['head']} (commit)" in out
+    assert elsewhere["head"] not in out
+
+
+def test_a_package_from_another_checkout_diffs_the_tickets_own_checkout(repo, elsewhere, capsys):
+    rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--base", repo["base"],
+                      "--head", repo["head"])
+    assert rc == 0
+    text = (repo["work"] / "ALPH-D1-001"
+            / f"review-{repo['base'][:7]}..{repo['head'][:7]}.diff").read_text(encoding="utf-8")
+    assert "+two" in text
+
+
+def test_a_worktree_of_the_tickets_repository_is_the_checkout_under_review(
+        repo, tmp_path, monkeypatch, capsys):
+    """An implementer's worktree of the project: run from there, its own HEAD is the base."""
+    wt = tmp_path / "wt"
+    _git(repo["path"], "worktree", "add", "-q", "-b", "side", str(wt), repo["base"])
+    monkeypatch.chdir(wt)
+    rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--init")
+    assert rc == 0
+    assert f"base: {repo['base']} (commit)" in out
+
+
+def test_repo_given_wins_over_the_tickets_checkout(repo, elsewhere, capsys):
+    rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(elsewhere["path"]),
+                      "--init")
+    assert rc == 0
+    assert f"base: {elsewhere['head']} (commit)" in out
+
+
+def test_an_unknown_prefix_reviews_the_brains_checkout(repo, elsewhere):
+    assert review_package.checkout_for("ZZZZ-D1-001") == \
+        review_package.repo_root(review_package.ROOT)

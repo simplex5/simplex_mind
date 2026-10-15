@@ -177,7 +177,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   output. Run it, mark the boxes, paste what you saw, and send it back as
   `<name>_reviewed.md`. The ticket cannot close until you do; the session digest lists what
   is waiting under AWAITING YOUR CONFIRMATION with the file path.
-- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (the built-in `Explore`, `Plan` and `claude-code-guide` are allowed), and briefs, reports and review diffs go to `~/.simplex-work/<TICKET-ID>/`, outside the repo; delete a ticket's folder when its work is done. The Superpowers plugin, if you have it, is switched off for sessions in this repo by `.claude/settings.json`.
+- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (the built-in `Explore`, `Plan` and `claude-code-guide` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done. The Superpowers plugin, if you have it, is switched off for sessions in this repo by `.claude/settings.json`.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
   with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or

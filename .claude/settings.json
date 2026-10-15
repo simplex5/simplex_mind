@@ -116,8 +116,8 @@
   },
   "permissions": {
     "allow": [
-      "Read(~/.simplex-work/**)",
-      "Edit(~/.simplex-work/**)"
+      "Read(~/projects/**/.work/**)",
+      "Edit(~/projects/**/.work/**)"
     ]
   }
 }

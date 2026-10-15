@@ -1,6 +1,6 @@
 # Implementer brief (template)
 
-Fill the brackets, save as `~/.simplex-work/<TICKET-ID>/piece-<N>-brief.md`, and dispatch
+Fill the brackets, save as `<repo>/.work/<TICKET-ID>/piece-<N>-brief.md`, and dispatch
 with the short prompt at the foot. Adapted from Superpowers 6.4.1 (MIT, Copyright (c) 2025
 Jesse Vincent); see `SKILL.md`.
 

@@ -25,8 +25,8 @@ Agent (a launch):
 Write (inside a subagent):
 - An agent whose definition lists `Write` without `Edit` is a report-only
   writer: its Write exists so it can save its report as a file. A write of its
-  outside the scratch root (`review_package.work_root()`, ~/.simplex-work) is
-  DENIED. The main session and agents that have `Edit` are never touched.
+  outside every scratch root (`review_package.work_roots()`: `<checkout>/.work`
+  of the brain and of each registered project, SIMP-D1-088) is DENIED. The main session and agents that have `Edit` are never touched.
 - The convention is the brain's own, so it binds only definitions in a
   `.claude/agents/` folder of the project or the brain. A plugin's agent or one
   in `~/.claude/agents/` may list `Write` without `Edit` and still be meant to
@@ -216,8 +216,16 @@ def _under(path: Path, root: Path) -> bool:
         return False
 
 
-def decide_write(agent_type, file_path, definitions: dict, root: Path, cwd=".") -> dict:
-    """Pure decision for one Write call. {kind: 'skip'|'allow'|'deny', reason, message}."""
+def _roots_text(roots) -> str:
+    if len(roots) <= 3:
+        return " or ".join(str(r) for r in roots)
+    return f"the .work folder of the brain or of a registered project ({len(roots)} folders)"
+
+
+def decide_write(agent_type, file_path, definitions: dict, roots, cwd=".") -> dict:
+    """Pure decision for one Write call. {kind: 'skip'|'allow'|'deny', reason, message}.
+    `roots` is the list of scratch roots (one Path is taken as a list of one)."""
+    roots = [roots] if isinstance(roots, (str, Path)) else list(roots)
     if not agent_type:
         return {"kind": "skip", "reason": "main-session", "message": ""}
     definition = definitions.get(agent_type)
@@ -232,13 +240,14 @@ def decide_write(agent_type, file_path, definitions: dict, root: Path, cwd=".") 
         target = Path(str(file_path or "")).expanduser()
         if not target.is_absolute():
             target = Path(cwd or ".") / target
-        inside = bool(file_path) and _under(target, root)
+        inside = bool(file_path) and any(_under(target, Path(r)) for r in roots)
     except (RuntimeError, OSError, ValueError):
         inside = False       # a path that cannot be resolved is not inside the scratch root
     if inside:
         return {"kind": "allow", "reason": "report-file", "message": ""}
     return {"kind": "deny", "reason": "outside-scratch", "message": (
-        f"agent '{agent_type}' may write only its report, under {root}. "
+        f"agent '{agent_type}' may write only its report, under "
+        f"{_roots_text(roots)}. "
         f"'{file_path}' is outside it. Write the report to the path your brief names, "
         f"or put it in your reply.")}
 
@@ -307,7 +316,7 @@ def main() -> int:
 
         agent_type = str(data.get("agent_type"))
         d = decide_write(agent_type, tool_input.get("file_path"), definitions,
-                         review_package.work_root(), data.get("cwd") or ".")
+                         review_package.work_roots(), data.get("cwd") or ".")
         if d["kind"] == "deny":
             _deny(f"[agent-guard: refused a write by '{agent_type}' outside the scratch folder]",
                   d["message"])

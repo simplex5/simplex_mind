@@ -43,7 +43,7 @@ pip install -e .
 # simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
 # simplex agents (the subagent launches the Claude Code agent guard logged: type, ticket, model/effort, launched or refused)
 # simplex cost (tokens counted once per API response: per session, per agent with --session, per ticket with --ticket)
-# simplex review-package (the diff for a review as a file in ~/.simplex-work/<TICKET-ID>/)
+# simplex review-package (the diff for a review as a file in <repo>/.work/<TICKET-ID>/)
 # Output is forced to UTF-8, so piping it in Git Bash is safe (SIMP-D2-104).
 # The script paths in this document remain canonical and always work without the
 # install — hooks and cron call them directly.

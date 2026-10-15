@@ -57,3 +57,6 @@ logs/
 # Manual-test checklists live in testing/ on develop only (stripped from master by
 # git_commit.py merge-master). Screenshot evidence never leaves the machine.
 testing/**/evidence/
+
+# Delegated-work papers: briefs, reports and review diffs, per ticket (SIMP-D1-088)
+.work/

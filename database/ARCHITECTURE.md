@@ -12,7 +12,7 @@ personal keyword overlay `database/memory/subconscious_keywords.json` (§5), and
 `memory_sweep.log`). `subconscious_autotune_state.json` and `logs/subconscious_autotune.log`
 are leftovers of the retired autotune (SIMP-D2-130); nothing reads them and they can be
 deleted. `simplex bench` writes nothing under `database/`: its sandboxes and report live in
-`<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `~/.simplex-work/<TICKET-ID>/` (config key `work_dir`, §8), outside every checkout.
+`<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, which git ignores (config key `work_dir`, §8).
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
 (migrations 1–5), `ticket_db.py` (1–5), `conversation_db.py` (1–5) — declare an ordered
@@ -375,7 +375,7 @@ re-onboard). Also holds user-supplied project metadata (name, description, tech 
 ticket prefix) — see PRIVACY.md.
 Two optional keys are set by hand and read by tools; `init.py` merges into the file and leaves
 them alone: `work_dir` (root of the per-ticket scratch folders `simplex review-package` writes
-and the agent guard keeps report-only agents' writes in; default `~/.simplex-work`) and
+and the agent guard keeps report-only agents' writes in; default `<repo>/.work/` of the ticket's own checkout) and
 `clear_context_tokens` (the context size from which the protocol gate's clear demand counts a
 context as large; a positive whole number, default 500,000).
 
