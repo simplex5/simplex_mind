@@ -1,7 +1,7 @@
 # Manual tests: agent papers live inside the repository (SIMP-D1-088, SHOP-D1-363)
 
-**Verified against:** brain `718535c` on `app_test2` (the same change is `4b68b7a` on `develop`); project `49aaf41` on `feature/SHOP-D1-274-pantry-rebuild`
-**Covers:** `src/utils/agent_skills/review_package.py`, `src/utils/agent_skills/agent_guard.py`, `.gitignore`, `.claude/settings.json`; in app_test2: `.gitignore`, `.eslintignore`, `jest.config.js`, `tsconfig.json`, `metro.config.js`, `CLAUDE.md.ref`
+**Verified against:** brain `718535c` on `app_test2` (the same change is `4b68b7a` on `develop`) for A and B; brain `334ebbc` on `develop` for C; project `49aaf41` on `feature/SHOP-D1-274-pantry-rebuild`
+**Covers:** `src/utils/agent_skills/review_package.py`, `.claude/skills/delegated-work/SKILL.md`, `src/utils/agent_skills/agent_guard.py`, `.gitignore`, `.claude/settings.json`; in app_test2: `.gitignore`, `.eslintignore`, `jest.config.js`, `tsconfig.json`, `metro.config.js`, `CLAUDE.md.ref`
 **Branch under test:** brain `app_test2` (the hooks of a Shop Smart session run from it) and app_test2 `feature/SHOP-D1-274-pantry-rebuild`. These checks are valid only on checkouts carrying those commits; `master` was left as it is, at your word.
 
 What changed, in one line: briefs, reports and review diffs for a ticket now go to `.work/<TICKET-ID>/` inside the repository the ticket belongs to (git ignores the folder) instead of `~/.simplex-work/`.
@@ -15,7 +15,7 @@ cd ~/projects/simplex_mind && source venv/bin/activate && git branch --show-curr
 ```
 **Pass:** prints `app_test2`. **Fail:** any other branch: run `git checkout app_test2` first.
 
-Nothing was pushed, so there is no `git pull` step.
+Sections A and B need no pull: `app_test2` is local. Section C has its own pull step on `develop`.
 
 ## A. The change
 
@@ -67,17 +67,63 @@ Nothing was pushed, so there is no `git pull` step.
   ```
   **Pass:** two lines: one starting `The scratch folder, ` (under Delegated Work) and the `review_package.py` line of the file tree. Read the first: it says the folder is ignored by git and that a project's tools leave `.work/` out. **Fail:** no line, or a line that still names `~/.simplex-work`.
 
+## C. The fix of 2026-10-15 evening (findings F1 to F5): run on develop
+
+These steps check code that is on `develop` only (pushed to origin the same evening). Run them on a checkout of `develop`, for example the other computer after a pull. The steps in A and B above stay valid on `app_test2`.
+
+```bash
+cd ~/projects/simplex_mind && git checkout develop && git pull && source venv/bin/activate && git log --oneline -1 --grep "SIMP-D1-088 F1"
+```
+**Pass:** one line starting with the commit that names `SIMP-D1-088 F1`. **Fail:** no line: the pull did not bring the fix.
+
+- [ ] C1. The tests of the two tools pass with the fix.
+  ```bash
+  cd ~/projects/simplex_mind && python -m pytest tests/test_review_package.py tests/test_agent_guard.py
+  ```
+  **Pass:** the last line starts `73 passed in`. **Fail:** any `failed` or `error` count, or `65 passed` (the code before the fix).
+
+- [ ] C2. Run from another git folder, the tool takes the base from the ticket's own checkout (F1).
+  ```bash
+  mkdir -p /tmp/rp-check && cd /tmp/rp-check && git init -q && git commit -q --allow-empty -m check; OUT=$(simplex review-package --ticket SIMP-L1-999 --init); echo "$OUT"; B=$(echo "$OUT" | sed -n 's/^base: \([0-9a-f]*\).*/\1/p'); git -C ~/projects/simplex_mind cat-file -e "$B" && echo "BASE FROM BRAIN" || echo "FAIL base not in brain"
+  ```
+  **Pass:** three lines `scratch: /home/<you>/projects/simplex_mind/.work/SIMP-L1-999`, `checkout: /home/<you>/projects/simplex_mind`, `base: …`, then `BASE FROM BRAIN`. **Fail:** `checkout: /tmp/rp-check`, no `checkout:` line, or `FAIL base not in brain` (the old code took the base from the folder you ran it in).
+  <!-- src: review_package.py main, checkout_for -->
+  Expected, do not report: SIMP-L1-999 is a made-up ticket id; C5 removes its folder.
+
+- [ ] C3. A worktree's `.work` folder counts as a scratch folder (F2).
+  ```bash
+  cd ~/projects/simplex_mind && git worktree add -q --detach ../rp-wt HEAD && python -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); import review_package as r; print([str(p) for p in r.work_roots()])" | grep -c "rp-wt/.work"; git worktree remove ../rp-wt
+  ```
+  **Pass:** `1`. **Fail:** `0` (the old code listed only the main checkout's `.work`).
+  <!-- src: review_package.py work_roots, _worktrees -->
+
+- [ ] C4. The skill tells the orchestrator to check the `checkout:` line (F3).
+  ```bash
+  cd ~/projects/simplex_mind && grep -c "checkout:" .claude/skills/delegated-work/SKILL.md
+  ```
+  **Pass:** `2` (step 1, Base, and step 5, Review). **Fail:** `0` or `1`.
+
+- [ ] C5. Clean up what C2 made.
+  ```bash
+  rm -rf ~/projects/simplex_mind/.work/SIMP-L1-999 /tmp/rp-check && ls ~/projects/simplex_mind/.work | grep -c SIMP-L1-999
+  ```
+  **Pass:** `0`.
+
 ## Dev-command appendix
 
 - `python -m pytest <files>`: runs tests; free.
 - `simplex review-package --ticket <ID> --init --repo <dir>`: makes the ticket's paper folder and prints the base commit; free, writes only inside `.work/`.
 - `simplex review-package ... --base ... --head ... --out <file>`: writes a review diff; free.
+- `git worktree add/remove`: makes and removes a second working folder of the repo; free, local only.
+- `git pull`: fetches develop from GitHub; free.
 - `npx jest --listTests`, `npx tsc --listFilesOnly`: list what the tools would read; free, run nothing.
 - `git check-ignore -v <path>`: shows which ignore line covers a path; free.
 - Nothing in this checklist pushes or calls a model.
 
 ## Known limits
 
+- The fix in section C is on `develop` only; `app_test2` gets it only when develop is merged into it (you decide).
+- A guarded write lists the worktrees of every registered project (one git call each, at most 5 s); with many projects that adds a little time to each subagent write.
 - `master` of simplex_mind still names `~/.simplex-work` (your instruction: master left as it is).
 - The settings allow reading and editing without a prompt under `~/projects/**/.work/` only; a project kept elsewhere is asked about once per path.
 - The running bundler picks up the Metro change at its next start.
