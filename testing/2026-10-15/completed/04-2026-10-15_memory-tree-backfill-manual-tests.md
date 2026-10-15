@@ -87,7 +87,7 @@ command is self-contained (the ones for the copy start with `cd` inside parenthe
       ```
       ! (cd ~/projects/simplex_mind-backfill-check && ~/projects/simplex_mind/venv/bin/python src/utils/agent_skills/memory/memory_tree_cli.py draft --out ~/projects/simplex_mind-backfill-check/draft.yaml)
       ```
-      Pass: `OK draft written to /Users/blackstar/projects/simplex_mind-backfill-check/draft.yaml: 39 node(s), 185 of 185 active memories placed`,
+      Pass: `OK draft written to /Users/<user>/projects/simplex_mind-backfill-check/draft.yaml: 39 node(s), 185 of 185 active memories placed`,
       then a `Next: name and describe every node, ...` line.
       <!-- src: memory_tree_cli.py draft; memory_tree_backfill.py draft, DRAFT_JOIN = 0.75 -->
 
@@ -123,7 +123,7 @@ command is self-contained (the ones for the copy start with `cd` inside parenthe
       ! (cd ~/projects/simplex_mind-backfill-check && ~/projects/simplex_mind/venv/bin/python src/utils/agent_skills/memory/memory_tree_cli.py apply tree-L3.yaml | sed -n '1,2p;$p')
       ```
       Pass: three lines:
-      `OK backup /Users/blackstar/projects/simplex_mind-backfill-check/database/backups/` followed by
+      `OK backup /Users/<user>/projects/simplex_mind-backfill-check/database/backups/` followed by
       the current UTC time, then
       `OK node avionics-software/unsorted added ("unsorted", 24 keywords, embedding BAAI/bge-small-en-v1.5)`,
       then `placed 185 of 185 active memories`.

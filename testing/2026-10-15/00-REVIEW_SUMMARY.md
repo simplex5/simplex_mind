@@ -16,3 +16,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-L3-031 — Memory tree piece 2: tree store (migration v6, simplex memory tree commands, memory_write --path)
 
+## 04-2026-10-15_memory-tree-backfill-manual-tests.md — 2026-10-15 18:45
+
+**Result:** Memory tree backfill: all 16 boxes passed - live load lost nothing (entries identical to the pre-load backup, every active memory linked, 185 backfill links, #163 under cad/main-panels, integrity clean); in a throwaway copy draft placed 185 of 185, raw draft and a broken file refused with every problem listed, dry run wrote nothing, apply backed up first, re-run added nothing, draft refused on a loaded tree, a later memory listed as unplaced
+
+**Tickets:**
+- SIMP-L3-032 — Memory tree piece 3: backfill (simplex memory tree draft / apply)
+
