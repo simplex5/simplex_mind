@@ -11,9 +11,12 @@ Usage:
     simplex memory tree link <entry_id> <path>
     simplex memory tree unlink <entry_id> <path>
     simplex memory tree keywords <path>
+    simplex memory tree draft [--out PATH] [--join 0.75]
+    simplex memory tree apply <file> [--dry-run]
 
 Every subcommand takes --json (the result dict). Errors print ERROR <message>
-and exit 1; nothing is deleted (a merged node is deactivated).
+and exit 1; nothing is deleted (a merged node is deactivated). draft and apply
+file a machine's existing memories once (memory_tree_backfill.py, SIMP-L3-032).
 
 Exit codes: 0 done, 1 refused, 2 usage.
 """
@@ -24,10 +27,11 @@ import sys
 from pathlib import Path
 
 try:
-    from . import memory_tree
+    from . import memory_tree, memory_tree_backfill
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import memory_tree
+    import memory_tree_backfill
 
 MEMBER_CHARS = 70   # --members: the head of each memory shown
 
@@ -77,6 +81,58 @@ def _keywords(args) -> int:
     return 0
 
 
+def _unplaced_lines(result: dict) -> list:
+    return [f"unplaced #{u['id']}: {u['reason']}" for u in result["unplaced"]]
+
+
+def _draft(args) -> int:
+    result = memory_tree_backfill.draft(args.out, join=args.join)
+    if not result["success"]:
+        return _fail(result["error"], args.json)
+    if args.json:
+        print(json.dumps(result, default=str))
+        return 0
+    print(f"OK draft written to {result['path']}: {result['nodes']} node(s), "
+          f"{result['placed']} of {result['active']} active memories placed")
+    for line in _unplaced_lines(result):
+        print(line)
+    print(f"Next: name and describe every node, then simplex memory tree apply {result['path']} --dry-run")
+    return 0
+
+
+def _apply(args) -> int:
+    result = memory_tree_backfill.apply(args.file, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(result, default=str))
+        return 0 if result["success"] else 1
+    if not result["success"]:
+        if result.get("errors"):
+            print(f"ERROR {result['error']}:")
+            for error in result["errors"]:
+                print(f"  {error}")
+            return 1
+        return _fail(result["error"], False)
+    if args.dry_run:
+        for node in result["nodes"]:
+            print(f"would {node['status']} {node['path']}  \"{node['name']}\"  {node['memories']} memories")
+        print(f"would place {result['placed']} of {result['active']} active memories")
+    else:
+        print(f"OK backup {result['backup']}")
+        for node in result["nodes"]:
+            if node["status"] == "kept":
+                print(f"OK node {node['path']} kept (already in the tree)")
+            else:
+                print(f"OK node {node['path']} added (\"{node['name']}\", {node['keywords']} keywords, "
+                      f"embedding {node['embedding']})")
+        links = result["links"]
+        print(f"OK {links['added']} link(s) added, {links['existing']} already present, "
+              f"under {len(links['nodes'])} node(s)")
+        print(f"placed {result['placed']} of {result['active']} active memories")
+    for line in _unplaced_lines(result):
+        print(line)
+    return 0
+
+
 def _finish(result: dict, as_json: bool) -> int:
     if not result["success"]:
         return _fail(result["error"], as_json)
@@ -110,12 +166,24 @@ def main(argv=None) -> int:
         p.add_argument("path")
     p = sub.add_parser("keywords", parents=[common], help="a node's terms, highest weight first")
     p.add_argument("path")
+    p = sub.add_parser("draft", parents=[common], help="write a draft tree placing every active memory (reads the databases only)")
+    p.add_argument("--out", type=Path, help="the draft file (default: database/memory/memory_tree_draft-<UTC>.yaml)")
+    p.add_argument("--join", type=float, default=memory_tree_backfill.DRAFT_JOIN,
+                   help=f"cosine at which two groups merge (default {memory_tree_backfill.DRAFT_JOIN})")
+    p = sub.add_parser("apply", parents=[common], help="check a draft file, back up, then add its nodes and links")
+    p.add_argument("file", type=Path)
+    p.add_argument("--dry-run", action="store_true", help="check and print the plan; write nothing")
     args = ap.parse_args(argv)
 
     if args.command is None:
         ap.print_usage(sys.stderr)
-        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords)", file=sys.stderr)
+        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords, draft, apply)",
+              file=sys.stderr)
         return 2
+    if args.command == "draft":
+        return _draft(args)
+    if args.command == "apply":
+        return _apply(args)
     if args.command == "show":
         return _show(args)
     if args.command == "keywords":

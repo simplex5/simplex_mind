@@ -1,0 +1,699 @@
+"""Memory tree backfill (SIMP-L3-032, epic SIMP-L3-028): `simplex memory tree
+draft` proposes a tree placing every active memory, `apply` checks the edited
+file, backs up and loads it, memory_tree.link_many links in bulk. Every test
+runs on a temp memory.db with a fake projects.yaml (scopes 'global', 'alpha'),
+fixture ticket DBs routed by monkeypatching project_resolver, hand-made
+embedding vectors and a stubbed embedding backend — no model is loaded."""
+import hashlib
+import json
+import sqlite3
+from collections import Counter
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+@pytest.fixture
+def bf(mem_db, fake_projects, monkeypatch, tmp_path):
+    """The backfill module on a temp memory.db; tickets.db fixtures for the
+    'alpha' project (prefix ALPH) and the brain (SIMP); backup stubbed."""
+    import backup_db
+    import project_resolver
+    from memory import embed_memory, memory_tree, memory_tree_backfill
+    monkeypatch.setattr(embed_memory, "generate_embedding",
+                        lambda text, client=None: {"success": False, "error": "stubbed"})
+    dbs = {"alpha": tmp_path / "alpha-tickets.db", "simplex_mind": tmp_path / "brain-tickets.db"}
+    for path in dbs.values():
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE tickets (id TEXT PRIMARY KEY, subject TEXT, epic TEXT)")
+        conn.commit()
+        conn.close()
+    monkeypatch.setattr(project_resolver, "get_ticket_db_path", lambda target=None: dbs[target])
+    backups = []
+
+    def fake_backup(dest=None, echo=False):
+        backups.append("backup")
+        return tmp_path / "backups" / "stamp"
+    monkeypatch.setattr(backup_db, "backup_all", fake_backup)
+    memory_tree_backfill.db = mem_db
+    memory_tree_backfill.tree = memory_tree
+    memory_tree_backfill.ticket_dbs = dbs
+    memory_tree_backfill.backups = backups
+    memory_tree_backfill.tmp = tmp_path
+    return memory_tree_backfill
+
+
+def _ticket(bf, project, ticket_id, subject=None, epic=None):
+    conn = sqlite3.connect(bf.ticket_dbs[project])
+    conn.execute("INSERT INTO tickets (id, subject, epic) VALUES (?, ?, ?)", (ticket_id, subject, epic))
+    conn.commit()
+    conn.close()
+
+
+def _mem(bf, content, vec=None, scope="alpha", tags=None, entry_type="fact", importance=5):
+    eid = bf.db.add_entry(content, entry_type=entry_type, importance=importance, scope=scope,
+                          tags=tags)["entry"]["id"]
+    if vec is not None:
+        from memory import embed_memory
+        conn = bf.db.get_connection()
+        conn.execute("UPDATE memory_entries SET embedding = ?, embedding_model = 'hand' WHERE id = ?",
+                     (embed_memory.embedding_to_bytes(vec), eid))
+        conn.commit()
+        conn.close()
+    return eid
+
+
+def _rows(db, sql, params=()):
+    conn = db.get_connection()
+    try:
+        return [dict(r) for r in conn.execute(sql, params)]
+    finally:
+        conn.close()
+
+
+def _draft(bf, name="draft.yaml", **kw):
+    out = bf.tmp / name
+    result = bf.draft(out, **kw)
+    assert result["success"], result
+    return result, yaml.safe_load(out.read_text(encoding="utf-8"))
+
+
+def _members(data):
+    return {n["path"]: n["memories"] for n in data["nodes"]}
+
+
+def _placed(data):
+    return {m for n in data["nodes"] for m in n["memories"]}
+
+
+# --- draft: level 1 ---------------------------------------------------------
+
+def test_subjects_seed_level_one(bf):
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="Mob Combat")
+    _ticket(bf, "alpha", "ALPH-T9-003", subject="fabrication")
+    _ticket(bf, "alpha", "ALPH-T9-002", epic="ALPH-T9-003")       # no subject: its epic's
+    _ticket(bf, "simplex_mind", "SIMP-T9-010", subject="memory-tree")
+    a = _mem(bf, "chase stalls when the mob turns", tags=["ALPH-T9-001"])
+    b = _mem(bf, "baffle bends in the press brake", tags=["ALPH-T9-002"])
+    # most common subject wins: fabrication twice, mob combat once
+    c = _mem(bf, "sheet order for the shop", tags=["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003", "x"])
+    d = _mem(bf, "tie goes to the alphabetically first", tags=["ALPH-T9-001", "ALPH-T9-003"])
+    # a missing ticket, an unknown prefix and a non-ticket tag are skipped silently
+    e = _mem(bf, "nothing resolves for this one", tags=["ALPH-T9-099", "ZZZ-T9-001", "project:alpha"])
+    g = _mem(bf, "the brain's tree design", scope="global", tags=["SIMP-T9-010"])
+    _, data = _draft(bf)
+    members = _members(data)
+    assert members["alpha/mob-combat"] == [a]
+    assert members["alpha/fabrication"] == [b, c, d]
+    assert members["alpha/unsorted"] == [e]
+    assert members["global/memory-tree"] == [g]
+    seeds = {n["path"]: n["seed"] for n in data["nodes"]}
+    assert seeds["alpha/mob-combat"] == "subject mob-combat"
+    assert seeds["alpha/unsorted"] == "unsorted"
+    names = {n["path"]: n["name"] for n in data["nodes"]}
+    assert names["alpha/mob-combat"] == "mob combat"
+    assert all(n["description"] == "" for n in data["nodes"])
+
+
+def test_pool_memory_attaches_to_a_subject_by_centroid(bf):
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
+    s1 = _mem(bf, "primer coat before paint", vec=[1, 0, 0, 0], tags=["ALPH-T9-001"])
+    s2 = _mem(bf, "paint booth airflow", vec=[0.98, 0.2, 0, 0], tags=["ALPH-T9-001"])
+    near = _mem(bf, "drying time of the topcoat", vec=[0.9, 0.1, 0, 0])
+    far = _mem(bf, "cable harness routing", vec=[0, 0, 1, 0])
+    _, data = _draft(bf)
+    members = _members(data)
+    assert members["alpha/paint"] == [s1, s2, near]
+    assert members["alpha/unsorted"] == [far]
+
+
+def test_clustering_joins_similar_and_keeps_dissimilar_apart(bf):
+    w1 = _mem(bf, "weld bracket fillet size", vec=[0, 1, 0, 0])
+    w2 = _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])
+    h1 = _mem(bf, "harness connector pinout", vec=[0, 0, 0, 1])
+    h2 = _mem(bf, "harness connector crimp", vec=[0.1, 0, 0, 0.99])
+    lone = _mem(bf, "office wifi password rotation", vec=[1, 0, 0, 0])
+    _, data = _draft(bf)
+    clusters = [set(n["memories"]) for n in data["nodes"] if n["seed"] == "cluster"]
+    assert sorted(clusters, key=min) == [{w1, w2}, {h1, h2}]
+    assert _members(data)["alpha/unsorted"] == [lone]
+    weld = next(n for n in data["nodes"] if set(n["memories"]) == {w1, w2})
+    assert weld["path"] == "alpha/bracket-weld"          # the two most distinctive terms, ties alphabetical
+    assert weld["name"] == "bracket weld"
+    assert weld["terms"].startswith("bracket, weld")
+
+
+def test_singleton_joins_the_nearest_group_or_unsorted(bf):
+    a = _mem(bf, "alpha memory one", vec=[1, 0, 0, 0])
+    b = _mem(bf, "alpha memory two", vec=[0.96, 0.28, 0, 0])
+    # average linkage to {a, b} is 0.87 (< join 0.95), the centroid cosine 0.88 (>= DRAFT_ATTACH)
+    c = _mem(bf, "alpha memory three", vec=[0.8, 0.6, 0, 0])
+    d = _mem(bf, "alpha memory four", vec=[0, 0, 1, 0])
+    _, data = _draft(bf, join=0.95)
+    groups = [n["memories"] for n in data["nodes"] if n["seed"] == "cluster"]
+    assert groups == [[a, b, c]]
+    assert _members(data)["alpha/unsorted"] == [d]
+
+
+def test_a_large_group_is_split_into_children(bf, monkeypatch):
+    monkeypatch.setattr(bf, "DRAFT_SPLIT", 4)
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="shop")
+    t = ["ALPH-T9-001"]
+    p = [_mem(bf, f"paint primer step {w}", vec=v, tags=t)
+         for w, v in (("one", [1, 0, 0, 0]), ("two", [0.99, 0.1, 0, 0]), ("three", [0.98, 0, 0.1, 0]))]
+    w = [_mem(bf, f"weld bracket step {x}", vec=v, tags=t)
+         for x, v in (("one", [0, 1, 0, 0]), ("two", [0.1, 0.99, 0, 0]), ("three", [0, 0.98, 0.1, 0]))]
+    odd = _mem(bf, "label printer ribbon", vec=[0, 0, 0, 1], tags=t)
+    bare = _mem(bf, "no embedding but the shop subject", tags=t)
+    _, data = _draft(bf)
+    members = _members(data)
+    assert members["alpha/shop"] == [odd, bare]           # the rest stays on the level-1 node
+    assert members["alpha/shop/paint-primer"] == p
+    assert members["alpha/shop/bracket-weld"] == w
+    paths = [n["path"] for n in data["nodes"]]
+    assert paths.index("alpha/shop") < paths.index("alpha/shop/bracket-weld")
+    assert all(path.count("/") <= 2 for path in paths)
+
+
+def test_a_subgroup_below_min_child_stays_on_the_parent(bf, monkeypatch):
+    monkeypatch.setattr(bf, "DRAFT_SPLIT", 3)
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="shop")
+    ids = [_mem(bf, f"paint memory {n}", vec=v, tags=["ALPH-T9-001"])
+           for n, v in (("a", [1, 0, 0, 0]), ("b", [0.99, 0.1, 0, 0]), ("c", [0, 1, 0, 0]), ("d", [0, 0, 1, 0]))]
+    _, data = _draft(bf)
+    assert _members(data) == {"alpha/shop": ids}
+
+
+def test_auto_slug_takes_the_next_terms_on_a_collision(bf):
+    siblings = bf._Siblings()
+    terms = ["paint", "primer", "coat", "booth"]
+    assert bf._auto_slug(terms, siblings, "alpha") == "paint-primer"
+    # taken: the next pair of terms that clears memory_tree's sibling rule, not 'paint-primer-2'
+    assert bf._auto_slug(terms, siblings, "alpha") == "paint-coat"
+    assert bf._auto_slug(terms, siblings, "alpha") == "paint-booth"
+    # no pair clears: the suffix, still checked; refused by the rule too, so the first free one
+    assert bf._auto_slug(["paint", "primer"], siblings, "alpha") == "paint-primer-2"
+    # another parent's names are not siblings
+    assert bf._auto_slug(["paint", "primer"], siblings, "alpha/shop") == "paint-primer"
+    assert bf._auto_slug(["Größe", "x_y"], siblings, "alpha") == "gr-e-x-y"
+    assert bf._auto_slug([], siblings, "alpha") == "cluster"
+    slugs = [r[0].rsplit("/", 1)[-1] for r in siblings.conn.execute("SELECT path FROM memory_nodes")]
+    assert all(bf.tree.SEGMENT.match(slug) for slug in slugs)
+    siblings.close()
+
+
+def test_clusters_sharing_their_top_terms_get_siblings_apply_accepts(bf):
+    """Two clusters whose two most distinctive terms are the same: the second
+    is named from its next terms, and apply --dry-run (descriptions filled)
+    refuses nothing — the '-2' suffix would have been a near-duplicate."""
+    from memory import memory_tree_cli
+    rep = "paint primer paint primer paint primer"
+    coat = [_mem(bf, f"{rep} coat sanding", vec=[1, 0, 0, 0]), _mem(bf, f"{rep} coat drying", vec=[0.99, 0.1, 0, 0])]
+    booth = [_mem(bf, f"{rep} booth airflow", vec=[0, 1, 0, 0]), _mem(bf, f"{rep} booth filter", vec=[0.1, 0.99, 0, 0])]
+    _, data = _draft(bf)
+    members = _members(data)
+    assert members["alpha/paint-primer"] == coat
+    second = next(p for p, ids in members.items() if ids == booth)
+    assert second == "alpha/paint-booth"
+    for node in data["nodes"]:
+        node["description"] = f"what {node['name']} holds"
+    path = _write(bf, data)
+    r = bf.apply(path, dry_run=True)
+    assert r["success"], r
+    assert memory_tree_cli.main(["apply", str(path), "--dry-run"]) == 0
+
+
+def test_unknown_scope_goes_to_unplaced_with_its_reason(bf):
+    kept = _mem(bf, "an alpha memory")
+    stray = _mem(bf, "a memory of an unregistered scope", scope="project")
+    result, data = _draft(bf)
+    assert data["unplaced"] == [{"id": stray, "reason": "scope 'project' is not a registered scope"}]
+    assert result["unplaced"] == data["unplaced"]
+    assert _placed(data) == {kept}
+    assert (result["placed"], result["active"]) == (1, 2)
+
+
+def test_every_active_memory_is_placed_or_unplaced_and_inactive_ones_never_appear(bf):
+    ids = [_mem(bf, f"memory number {n}", vec=[1, n / 10, 0, 0] if n % 2 else None) for n in range(6)]
+    ids.append(_mem(bf, "a global fact", scope="global"))
+    ids.append(_mem(bf, "an unregistered one", scope="beta"))
+    retired = _mem(bf, "retired later", vec=[1, 0, 0, 0])
+    assert bf.db.retire_entry(retired, "gone")["success"]
+    old = _mem(bf, "superseded later", vec=[1, 0, 0, 0])
+    new = bf.db.supersede_entry(old, content="the replacement", scope="alpha")["entry"]["id"]
+    ids.append(new)
+    result, data = _draft(bf)
+    placed, unplaced = _placed(data), {u["id"] for u in data["unplaced"]}
+    assert placed | unplaced == set(ids) and not placed & unplaced
+    assert retired not in placed | unplaced and old not in placed | unplaced
+    assert data["active_memories"] == len(ids) == result["active"]
+    assert data["max_entry_id"] == new
+
+
+def test_draft_is_deterministic(bf):
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
+    for n in range(8):
+        _mem(bf, f"memory {n} about topic {n % 3}", vec=[1, n % 3, (n * 7) % 5, 1],
+             tags=["ALPH-T9-001"] if n == 0 else None)
+    _, first = _draft(bf, "one.yaml")
+    _, second = _draft(bf, "two.yaml")
+    one = [line for line in (bf.tmp / "one.yaml").read_text(encoding="utf-8").splitlines()
+           if not line.startswith("drafted_at:")]
+    two = [line for line in (bf.tmp / "two.yaml").read_text(encoding="utf-8").splitlines()
+           if not line.startswith("drafted_at:")]
+    assert one == two and len(one) > 10
+
+
+def test_draft_refuses_a_tree_with_nodes(bf):
+    _mem(bf, "an alpha memory")
+    assert bf.tree.add_node("alpha")["success"]                 # a scope root alone is still empty
+    assert bf.draft(bf.tmp / "a.yaml")["success"]
+    assert bf.tree.add_node("alpha/paint")["success"]
+    r = bf.draft(bf.tmp / "b.yaml")
+    assert r["success"] is False
+    assert r["error"] == ("the tree already has 1 node(s); draft is for an empty tree — "
+                          "use simplex memory tree show")
+    assert not (bf.tmp / "b.yaml").exists()
+
+
+def _digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_draft_writes_no_database(bf):
+    """memory.db and both ticket DBs byte-identical after a draft (the check
+    this piece chose over row counts: it also catches a schema or pragma write)."""
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
+    _ticket(bf, "simplex_mind", "SIMP-T9-001", subject="brain")
+    _mem(bf, "alpha memory", vec=[1, 0, 0, 0], tags=["ALPH-T9-001"])
+    _mem(bf, "global memory", scope="global", tags=["SIMP-T9-001"])
+    files = [bf.db.DB_PATH, *bf.ticket_dbs.values()]
+    before = [_digest(p) for p in files]
+    _draft(bf)
+    assert [_digest(p) for p in files] == before
+
+
+def test_draft_file_round_trips_awkward_content(bf):
+    content = 'He said "no": #3 isn\'t done\nsecond line: with a colon   and \x07 bell'
+    eid = _mem(bf, content, entry_type="decision", importance=8)
+    odd = _mem(bf, "unregistered scope with quotes", scope='be"ta: #x')
+    _, data = _draft(bf)
+    assert _members(data)["alpha/unsorted"] == [eid]
+    assert data["unplaced"] == [{"id": odd, "reason": "scope 'be\"ta: #x' is not a registered scope"}]
+    text = (bf.tmp / "draft.yaml").read_text(encoding="utf-8")
+    line = next(t for t in text.splitlines() if t.strip().startswith(f"- {eid} "))
+    assert line.startswith(f"      - {eid}   # [decision 8] He said \"no\": #3 isn't done second line")
+
+
+def test_draft_default_path_is_under_the_memory_dir(bf, monkeypatch):
+    monkeypatch.setattr(bf, "MEMORY_DIR", bf.tmp / "memdir")
+    _mem(bf, "an alpha memory")
+    r = bf.draft()
+    assert r["success"]
+    path = Path(r["path"])
+    assert path.parent == bf.tmp / "memdir" and path.name.startswith("memory_tree_draft-")
+    assert path.suffix == ".yaml"
+
+
+# --- apply ------------------------------------------------------------------
+
+def _write(bf, data, name="edited.yaml"):
+    path = bf.tmp / name
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+def _described(bf, name="edited.yaml"):
+    """A real draft with every node described."""
+    _, data = _draft(bf)
+    for node in data["nodes"]:
+        node["description"] = f"what {node['name']} holds"
+    return _write(bf, data, name), data
+
+
+def _tree_state(bf):
+    return (_rows(bf.db, "SELECT * FROM memory_nodes ORDER BY id"),
+            _rows(bf.db, "SELECT * FROM memory_node_links ORDER BY entry_id, node_id"),
+            _rows(bf.db, "SELECT * FROM node_keywords ORDER BY node_id, term, source"))
+
+
+def _entries(bf):
+    return _rows(bf.db, "SELECT * FROM memory_entries ORDER BY id")
+
+
+def test_apply_refuses_listing_every_problem_and_writes_nothing(bf):
+    a = _mem(bf, "alpha memory")
+    g = _mem(bf, "global memory", scope="global")
+    gone = _mem(bf, "retired memory")
+    bf.db.retire_entry(gone, "gone")
+    assert bf.tree.add_node("alpha/paint", description="paint")["success"]
+    node = {"name": "", "description": "fine", "memories": []}
+    data = {"version": 1, "max_entry_id": gone, "nodes": [
+        dict(node, path="alpha/no-desc", description="  "),
+        dict(node, path="alpha/Bad_Path"),
+        dict(node, path="alpha/a/b/c/d"),
+        dict(node, path="alpha/dup"),
+        dict(node, path="alpha/dup"),
+        dict(node, path="alpha/paints"),                     # near-duplicate of the tree's alpha/paint
+        dict(node, path="alpha/fabrication"),
+        dict(node, path="alpha/fabrications"),               # near-duplicate of a file sibling
+        dict(node, path="alpha/ids", memories=[999, gone, a]),
+        dict(node, path="global/shared", memories=[a, g]),   # an alpha memory under a global node
+    ]}
+    path = _write(bf, data)
+    before = _tree_state(bf)
+    r = bf.apply(path)
+    assert r["success"] is False
+    errors = r["errors"]
+    expected = [
+        "node 2 (alpha/Bad_Path): invalid path segment 'Bad_Path'",
+        "node 3 (alpha/a/b/c/d): 'alpha/a/b/c/d' is 4 levels below its root 'alpha': at most 3",
+        "node 5 (alpha/dup): path listed twice (also node 4)",
+        "node 6 (alpha/paints): \"paints\" is too similar to sibling alpha/paint",
+        "node 8 (alpha/fabrications): \"fabrications\" is too similar to sibling alpha/fabrication",
+        "node 9 (alpha/ids): memory #999 does not exist",
+        f"node 9 (alpha/ids): memory #{gone} is inactive (retired or superseded)",
+        f"node 10 (global/shared): memory #{a}: refused: the memory's scope is alpha, global/shared is in scope global",
+        "1 node(s) have no description: alpha/no-desc",
+    ]
+    for want in expected:
+        assert any(e.startswith(want) for e in errors), (want, errors)
+    assert len(errors) == len(expected)
+    assert r["error"] == f"{len(expected)} problem(s) in {path}"
+    assert bf.backups == []
+    assert _tree_state(bf) == before
+
+
+def test_a_broken_node_still_has_its_ids_checked(bf):
+    """A node refused for its structure (bad path, scope root, duplicate path,
+    missing keys) has its memory ids checked in the same pass: unknown,
+    inactive, and the scope rule when the path's scope can be read."""
+    a = _mem(bf, "alpha memory")
+    g = _mem(bf, "global memory", scope="global")
+    gone = _mem(bf, "retired memory")
+    bf.db.retire_entry(gone, "gone")
+    node = {"name": "", "description": "fine"}
+    path = _write(bf, {"version": 1, "nodes": [
+        dict(node, path="alpha/Bad_Path", memories=[999, gone, a]),
+        dict(node, path="global", memories=[a, g]),
+        dict(node, path="alpha/ok", memories=[a]),
+        dict(node, path="global/ok", memories=[g]),
+        dict(node, path="global/ok", memories=[a]),
+        {"path": "alpha/no-keys", "memories": [998]},
+        dict(node, path="Nope/x", memories=[997, a]),          # no scope readable: no scope check
+    ]})
+    before = _tree_state(bf)
+    errors = bf.apply(path)["errors"]
+    expected = [
+        "node 1 (alpha/Bad_Path): invalid path segment 'Bad_Path'",
+        "node 1 (alpha/Bad_Path): memory #999 does not exist",
+        f"node 1 (alpha/Bad_Path): memory #{gone} is inactive (retired or superseded)",
+        "node 2 (global): a scope root is created implicitly",
+        f"node 2 (global): memory #{a}: refused: the memory's scope is alpha, global is in scope global",
+        "node 5 (global/ok): path listed twice (also node 4)",
+        f"node 5 (global/ok): memory #{a}: refused: the memory's scope is alpha, global/ok is in scope global",
+        "node 6 (alpha/no-keys) lacks name, description",
+        "node 6 (alpha/no-keys): memory #998 does not exist",
+        "node 7 (Nope/x): unknown scope 'Nope'",
+        "node 7 (Nope/x): memory #997 does not exist",
+    ]
+    for want in expected:
+        assert any(e.startswith(want) for e in errors), (want, errors)
+    assert len(errors) == len(expected), errors
+    assert bf.backups == [] and _tree_state(bf) == before
+
+
+def test_dry_run_on_a_database_below_v6_writes_nothing(bf, capsys):
+    """A dry run never migrates: on a v5 memory.db it says the database must be
+    at migration v6 and exits 1, the file byte-identical, no tree table made."""
+    from _common import run_migrations
+    from memory import memory_tree_cli
+    db_path = bf.db.DB_PATH
+    conn = sqlite3.connect(db_path)
+    assert run_migrations(conn, bf.db.MIGRATIONS[:5]) == 5
+    conn.execute("INSERT INTO memory_entries (type, content, content_hash, source, importance, scope) "
+                 "VALUES ('fact', 'an alpha memory', 'h1', 'user', 5, 'alpha')")
+    conn.commit()
+    conn.close()
+    path = _write(bf, {"version": 1, "nodes": [
+        {"path": "alpha/paint", "name": "", "description": "d", "memories": [1]}]})
+    before = _digest(db_path)
+    r = bf.apply(path, dry_run=True)
+    assert r["success"] is False
+    assert "must be at migration v6" in r["error"] and "run any simplex memory command once" in r["error"]
+    assert memory_tree_cli.main(["apply", str(path), "--dry-run"]) == 1
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("ERROR ") and "migration v6" in out
+    assert _digest(db_path) == before
+    conn = sqlite3.connect(db_path)
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    finally:
+        conn.close()
+    assert not tables & set(bf.TREE_TABLES)
+    assert bf.backups == []
+
+
+def test_dry_run_without_a_database_creates_none(bf):
+    path = _write(bf, {"version": 1, "nodes": []})
+    r = bf.apply(path, dry_run=True)
+    assert r == {"success": False, "path": str(path), "error": f"no memory database at {bf.db.DB_PATH}"}
+    assert not Path(bf.db.DB_PATH).exists()
+
+
+def test_apply_refuses_a_parent_listed_after_its_child(bf):
+    _mem(bf, "alpha memory")
+    node = {"name": "", "description": "d", "memories": []}
+    path = _write(bf, {"version": 1, "nodes": [dict(node, path="alpha/a/b"), dict(node, path="alpha/a"),
+                                                dict(node, path="alpha/x/y")]})
+    r = bf.apply(path)
+    assert r["errors"] == ["node 1 (alpha/a/b): parent alpha/a is listed after it",
+                           "node 3 (alpha/x/y): parent alpha/x is neither in the file nor an active node in the tree"]
+
+
+def test_apply_refuses_a_bad_file(bf):
+    bad = bf.tmp / "bad.yaml"
+    bad.write_text("version: 2\nnodes: {}\n", encoding="utf-8")
+    r = bf.apply(bad)
+    assert r["errors"] == ["version is 2, expected 1", "'nodes' is not a list"]
+    bad.write_text("nodes: [unclosed\n", encoding="utf-8")
+    assert "not valid YAML" in bf.apply(bad)["errors"][0]
+    assert "cannot read" in bf.apply(bf.tmp / "missing.yaml")["errors"][0]
+
+
+def test_dry_run_writes_nothing_and_prints_the_plan(bf, capsys):
+    from memory import memory_tree_cli
+    _mem(bf, "weld bracket fillet", vec=[0, 1, 0, 0])
+    _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])
+    _mem(bf, "lonely memory", vec=[1, 0, 0, 0])
+    path, data = _described(bf)
+    before = _tree_state(bf)
+    assert memory_tree_cli.main(["apply", str(path), "--dry-run"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == ['would add alpha/bracket-weld  "bracket weld"  2 memories',
+                   'would add alpha/unsorted  "unsorted"  1 memories',
+                   "would place 3 of 3 active memories"]
+    assert bf.backups == [] and _tree_state(bf) == before
+
+
+def test_apply_backs_up_first_then_adds_nodes_and_links(bf, monkeypatch, capsys):
+    from memory import memory_tree_cli
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
+    paint = [_mem(bf, f"paint primer coat {n}", vec=[1, n / 10, 0, 0], tags=["ALPH-T9-001"]) for n in range(3)]
+    weld = [_mem(bf, "weld bracket fillet", vec=[0, 1, 0, 0]), _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])]
+    g = _mem(bf, "global tooling fact", scope="global")
+    path, data = _described(bf)
+    entries_before = _entries(bf)
+
+    events, phase, rebuilt = [], {"link": False}, Counter()
+    real_add, real_rebuild, real_many = bf.tree.add_node, bf.tree.rebuild_keywords, bf.tree.link_many
+    real_backup = __import__("backup_db").backup_all
+
+    def add_node(*a, **kw):
+        events.append("add_node")
+        return real_add(*a, **kw)
+
+    def rebuild(node_id, conn=None):
+        if phase["link"]:
+            rebuilt[node_id] += 1
+        return real_rebuild(node_id, conn=conn)
+
+    def link_many(pairs, source="backfill"):
+        phase["link"] = True
+        try:
+            return real_many(pairs, source=source)
+        finally:
+            phase["link"] = False
+
+    def backup(dest=None, echo=False):
+        events.append("backup")
+        return real_backup(dest, echo)
+    monkeypatch.setattr(bf.tree, "add_node", add_node)
+    monkeypatch.setattr(bf.tree, "rebuild_keywords", rebuild)
+    monkeypatch.setattr(bf.tree, "link_many", link_many)
+    monkeypatch.setattr(__import__("backup_db"), "backup_all", backup)
+
+    assert memory_tree_cli.main(["apply", str(path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert events[0] == "backup" and events.count("add_node") == 3
+    assert out[0] == f"OK backup {bf.tmp / 'backups' / 'stamp'}"
+    assert out[1].startswith('OK node alpha/bracket-weld added ("bracket weld", ')
+    assert out[1].endswith(" keywords, embedding unavailable)")
+    assert out[-2] == "OK 6 link(s) added, 0 already present, under 3 node(s)"
+    assert out[-1] == "placed 6 of 6 active memories"
+
+    links = _rows(bf.db, "SELECT l.entry_id, n.path, l.source FROM memory_node_links l "
+                         "JOIN memory_nodes n ON n.id = l.node_id ORDER BY l.entry_id")
+    assert {(r["entry_id"], r["path"]) for r in links} == (
+        {(m, "alpha/paint") for m in paint} | {(m, "alpha/bracket-weld") for m in weld} | {(g, "global/unsorted")})
+    assert {r["source"] for r in links} == {"backfill"}
+    nodes = {r["path"]: r for r in _rows(bf.db, "SELECT * FROM memory_nodes")}
+    assert nodes["alpha/paint"]["description"] == "what paint holds"
+    assert set(nodes) == {"alpha", "global", "alpha/paint", "alpha/bracket-weld", "global/unsorted"}
+    # one rebuild per node that gained links, in link_many
+    touched = {nodes[p]["id"] for p in ("alpha/paint", "alpha/bracket-weld", "global/unsorted")}
+    assert dict(rebuilt) == {n: 1 for n in touched}
+    member_terms = _rows(bf.db, "SELECT term FROM node_keywords WHERE node_id = ? AND source = 'member'",
+                         (nodes["alpha/paint"]["id"],))
+    assert {"paint", "primer"} <= {r["term"] for r in member_terms}
+    assert _entries(bf) == entries_before
+
+
+def test_apply_lists_every_unplaced_memory_with_its_reason(bf, capsys):
+    from memory import memory_tree_cli
+    a = _mem(bf, "alpha memory one", vec=[1, 0, 0, 0])
+    b = _mem(bf, "alpha memory two", vec=[0.99, 0.1, 0, 0])
+    stray = _mem(bf, "unregistered scope", scope="beta")
+    path, data = _described(bf)
+    dropped = data["nodes"][0]["memories"].pop()           # taken out by hand
+    _write(bf, data)
+    late = _mem(bf, "written after the draft")
+    assert memory_tree_cli.main(["apply", str(path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert dropped == b and a in data["nodes"][0]["memories"]
+    assert out[-4:] == ["placed 1 of 4 active memories",
+                        f"unplaced #{b}: not listed under any node",
+                        f"unplaced #{stray}: scope 'beta' is not a registered scope",
+                        f"unplaced #{late}: not in the draft file (written after the draft)"]
+
+
+def test_rerun_adds_nothing_and_keeps_the_nodes(bf, capsys):
+    from memory import memory_tree_cli
+    _mem(bf, "weld bracket fillet", vec=[0, 1, 0, 0])
+    _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])
+    path, _ = _described(bf)
+    assert memory_tree_cli.main(["apply", str(path)]) == 0
+    state = _tree_state(bf)
+    capsys.readouterr()
+    assert memory_tree_cli.main(["apply", str(path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:] == ["OK node alpha/bracket-weld kept (already in the tree)",
+                       "OK 0 link(s) added, 2 already present, under 1 node(s)",
+                       "placed 2 of 2 active memories"]
+    assert _tree_state(bf) == state
+    # a node in the tree no longer refuses the dry run either
+    assert memory_tree_cli.main(["apply", str(path), "--dry-run"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == 'would keep alpha/bracket-weld  "bracket weld"  2 memories'
+
+
+def test_failed_backup_refuses_and_writes_nothing(bf, monkeypatch, capsys):
+    import backup_db
+    from memory import memory_tree_cli
+    _mem(bf, "an alpha memory")
+    path, _ = _described(bf)
+    before = _tree_state(bf)
+
+    def broken(dest=None, echo=False):
+        raise backup_db.BackupError(bf.tmp, ["memory.db"])
+    monkeypatch.setattr(backup_db, "backup_all", broken)
+    assert memory_tree_cli.main(["apply", str(path)]) == 1
+    assert capsys.readouterr().out.strip() == ("ERROR backup failed, nothing written: "
+                                               "1 backup(s) failed: memory.db")
+    assert _tree_state(bf) == before
+
+
+def test_apply_check_failure_prints_each_problem(bf, capsys):
+    from memory import memory_tree_cli
+    _mem(bf, "an alpha memory")
+    _, data = _draft(bf)
+    path = _write(bf, data)                                 # descriptions still empty
+    assert memory_tree_cli.main(["apply", str(path)]) == 1
+    assert capsys.readouterr().out.splitlines() == [f"ERROR 1 problem(s) in {path}:",
+                                                    "  1 node(s) have no description: alpha/unsorted"]
+
+
+def test_draft_cli_output(bf, capsys):
+    from memory import memory_tree_cli
+    _mem(bf, "an alpha memory")
+    stray = _mem(bf, "unregistered", scope="beta")
+    out_path = bf.tmp / "cli.yaml"
+    assert memory_tree_cli.main(["draft", "--out", str(out_path), "--join", "0.9"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"OK draft written to {out_path}: 1 node(s), 1 of 2 active memories placed",
+        f"unplaced #{stray}: scope 'beta' is not a registered scope",
+        f"Next: name and describe every node, then simplex memory tree apply {out_path} --dry-run"]
+    assert memory_tree_cli.main(["draft", "--out", str(out_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["active"] == 2
+
+
+# --- link_many --------------------------------------------------------------
+
+def test_link_many_refuses_per_pair_and_rebuilds_each_node_once(bf, monkeypatch):
+    a1, a2 = _mem(bf, "paint primer"), _mem(bf, "paint booth")
+    g = _mem(bf, "global fact", scope="global")
+    gone = _mem(bf, "retired")
+    bf.db.retire_entry(gone, "gone")
+    for p in ("alpha/paint", "global/tools"):
+        assert bf.tree.add_node(p)["success"]
+    assert bf.tree.link(a1, "alpha/paint")["success"]
+    calls = Counter()
+    real = bf.tree.rebuild_keywords
+
+    def rebuild(node_id, conn=None):
+        calls[node_id] += 1
+        return real(node_id, conn=conn)
+    monkeypatch.setattr(bf.tree, "rebuild_keywords", rebuild)
+    r = bf.tree.link_many([(a1, "alpha/paint"), (a2, "alpha/paint"), (g, "alpha/paint"),
+                           (a2, "global/tools"), (999, "alpha/paint"), (gone, "alpha/paint"),
+                           (g, "global/tools")])
+    assert r["success"]
+    assert (r["added"], r["existing"], r["refused"]) == (3, 1, 3)
+    assert [x["entry_id"] for x in r["refusals"]] == [a2, 999, gone]
+    assert "the memory's scope is alpha" in r["refusals"][0]["error"]
+    assert r["nodes"] == ["alpha/paint", "global/tools"]
+    ids = {row["path"]: row["id"] for row in _rows(bf.db, "SELECT id, path FROM memory_nodes")}
+    assert dict(calls) == {ids["alpha/paint"]: 1, ids["global/tools"]: 1}
+    links = {(row["entry_id"], row["source"]) for row in _rows(
+        bf.db, "SELECT entry_id, source FROM memory_node_links WHERE node_id = ?", (ids["alpha/paint"],))}
+    assert links == {(a1, "manual"), (a2, "backfill"), (g, "backfill")}
+    assert bf.tree.link_many([(a1, "alpha/paint")], source="bogus")["success"] is False
+
+
+def test_an_interrupted_apply_completes_on_rerun(bf, monkeypatch, capsys):
+    from memory import memory_tree_cli
+    _mem(bf, "weld bracket fillet", vec=[0, 1, 0, 0])
+    _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])
+    _mem(bf, "lonely memory", vec=[1, 0, 0, 0])
+    path, _ = _described(bf)
+    real = bf.tree.add_node
+    calls = []
+
+    def flaky(p, *a, **kw):
+        calls.append(p)
+        if len(calls) == 2:
+            return {"success": False, "error": "disk hiccup"}
+        return real(p, *a, **kw)
+    monkeypatch.setattr(bf.tree, "add_node", flaky)
+    assert memory_tree_cli.main(["apply", str(path)]) == 1
+    assert capsys.readouterr().out.strip() == (
+        f"ERROR node alpha/unsorted: disk hiccup — stopped after 1 node(s) (backup {bf.tmp / 'backups' / 'stamp'}); "
+        f"re-run apply to complete")
+    assert _rows(bf.db, "SELECT COUNT(*) AS n FROM memory_node_links")[0]["n"] == 0
+    assert memory_tree_cli.main(["apply", str(path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "OK node alpha/bracket-weld kept (already in the tree)"
+    assert out[2].startswith('OK node alpha/unsorted added ("unsorted", ')
+    assert out[3] == "OK 3 link(s) added, 0 already present, under 2 node(s)"
+    assert out[-1] == "placed 3 of 3 active memories"

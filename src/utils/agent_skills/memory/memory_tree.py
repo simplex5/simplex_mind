@@ -592,6 +592,53 @@ def link(entry_id: int, path: str, source: str = "manual") -> Dict[str, Any]:
         conn.close()
 
 
+def link_many(pairs: List[Tuple[int, str]], source: str = "backfill") -> Dict[str, Any]:
+    """Hang many (entry_id, path) pairs in one transaction (the backfill,
+    SIMP-L3-032). Each pair is checked as link() checks it; a refused pair is
+    reported and does not block the others; a duplicate is counted as
+    existing. Each node that gained a link has its keywords rebuilt once, after
+    every insert (link() rebuilds per link, which re-reads the whole scope)."""
+    if source not in LINK_SOURCES:
+        return {"success": False, "error": f"invalid link source '{source}': one of {', '.join(LINK_SOURCES)}"}
+    conn = memory_db.get_connection()
+    try:
+        added, existing, refusals = 0, 0, []
+        nodes: Dict[int, str] = {}
+        touched = set()
+        for entry_id, path in pairs:
+            entry = conn.execute("SELECT id, scope, is_active FROM memory_entries WHERE id = ?",
+                                 (entry_id,)).fetchone()
+            if entry is None:
+                error = f"memory entry {entry_id} not found"
+            elif not entry["is_active"]:
+                error = f"memory entry {entry_id} is inactive (retired or superseded)"
+            else:
+                error = check_link(entry["scope"], path, conn=conn)
+            if error:
+                refusals.append({"entry_id": entry_id, "path": path, "error": error})
+                continue
+            node = _get_node(conn, path.strip().strip("/"))
+            nodes[node["id"]] = node["path"]
+            cur = conn.execute("INSERT OR IGNORE INTO memory_node_links (entry_id, node_id, source) VALUES (?, ?, ?)",
+                               (entry_id, node["id"], source))
+            if cur.rowcount == 0:
+                existing += 1
+            else:
+                added += 1
+                touched.add(node["id"])
+        for node_id in sorted(touched):
+            rebuild_keywords(node_id, conn=conn)
+        conn.commit()
+        return {"success": True, "added": added, "existing": existing, "refused": len(refusals),
+                "refusals": refusals, "nodes": sorted(nodes.values()),
+                "rebuilt": sorted(nodes[n] for n in touched)}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def unlink(entry_id: int, path: str) -> Dict[str, Any]:
     """Take memory `entry_id` out from under the node at `path`. Unlinking the
     last link is allowed: an unfiled memory still reaches recall through the

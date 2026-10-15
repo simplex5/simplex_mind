@@ -418,7 +418,9 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 abstraction keywords. `memory_write.py --path <node>` files a new entry (repeatable, checked
 before the write); without it the write prints the nearest nodes as `SUGGEST` lines. A memory
 links only under its own scope's nodes, or anywhere when global. `simplex memory tree` manages
-nodes; nothing is deleted (a merged node is deactivated).
+nodes; nothing is deleted (a merged node is deactivated). A machine's existing memories are filed
+once with `simplex memory tree draft` (a reviewable draft file, every active memory placed), then
+`simplex memory tree apply <file>` (backs up first, ends with `placed N of N active memories`).
 
 **Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
 entry is written with `--supersedes <ID>` — the old row is closed in the same transaction
