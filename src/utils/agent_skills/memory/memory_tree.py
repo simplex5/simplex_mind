@@ -49,6 +49,7 @@ KW_DESC = 0.7              # ...of its description
 KW_MEMBER_MAX = 0.6        # ...of the most distinctive term of its linked memories
 MEMBER_TERMS = 12          # member terms kept per node
 MIN_TERM_CHARS = 3         # shorter terms are dropped by terms_of()
+SUGGEST_MIN_SCORE = 0.6    # nearest_nodes() drops nodes scoring below this
 LINK_SOURCES = ('write', 'backfill', 'miss', 'manual')
 DERIVED_SOURCES = ('name', 'description', 'member')   # rebuilt; 'miss'/'manual' survive
 
@@ -371,8 +372,9 @@ def add_node(path: str, description: Optional[str] = None, name: Optional[str] =
                 sib, ratio = similar
                 conn.rollback()
                 return {"success": False,
-                        "error": (f"node {sib['path']} (\"{sib['name']}\") is too similar to {path} "
-                                  f"(\"{name}\", similarity {ratio:.2f}); pass --allow-similar to add it anyway"),
+                        "error": (f"cannot add {path} (\"{name}\"): too similar to existing sibling "
+                                  f"{sib['path']} (\"{sib['name']}\", similarity {ratio:.2f}); "
+                                  f"pass --allow-similar to add it anyway"),
                         "similar": sib["path"]}
         conn.execute("INSERT INTO memory_nodes (path, scope, parent_path, name, description) VALUES (?, ?, ?, ?, ?)",
                      (path, segments[0], parent, name, description))
@@ -685,16 +687,29 @@ def get_tree(path: Optional[str] = None, members: bool = False) -> Dict[str, Any
         conn.close()
 
 
+def _linkable_scopes(scope: str) -> List[str]:
+    """The node scopes a memory of `scope` may link under (R8): its own
+    project's; for a global memory, global's plus the active project's (none
+    on the brain branches)."""
+    scope = scope or 'global'
+    if scope != 'global':
+        return [scope]
+    active = memory_db.resolve_scope(None) or 'global'
+    return ['global'] + ([] if active == 'global' else [active])
+
+
 def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, float]]:
-    """Active nodes of `scope` and global ranked against `text`: the cosine of
-    the text's embedding and the node's when both exist, else the share of
-    the text's terms_of found in the node's keywords. [(path, score)], best
-    first, zero scores left out; [] when the scope has no nodes (the text is
-    then never embedded)."""
+    """Active nodes a memory of `scope` may link under (_linkable_scopes)
+    ranked against `text`: the cosine of the text's embedding and the node's
+    when both exist, else the share of the text's terms_of found in the
+    node's keywords. [(path, score)], best first, scores below
+    SUGGEST_MIN_SCORE left out; [] when those scopes have no nodes (the text
+    is then never embedded)."""
+    scopes = _linkable_scopes(scope)
     conn = memory_db.get_connection()
     try:
         rows = conn.execute("SELECT id, path, embedding FROM memory_nodes WHERE is_active = 1 "
-                            "AND scope IN (?, 'global')", (scope or 'global',)).fetchall()
+                            f"AND scope IN ({','.join('?' * len(scopes))})", scopes).fetchall()
         if not rows:
             return []
         node_terms: Dict[int, set] = {}
@@ -717,7 +732,7 @@ def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, floa
                 score = len(terms & node_terms.get(r["id"], set())) / len(terms)
         elif terms:
             score = len(terms & node_terms.get(r["id"], set())) / len(terms)
-        if score > 0:
+        if score >= SUGGEST_MIN_SCORE:
             scored.append((r["path"], round(score, 3)))
     scored.sort(key=lambda s: (-s[1], s[0]))
     return scored[:limit]

@@ -351,8 +351,43 @@ def test_path_outside_the_write_scope_is_refused(tree_env):
     before = _count(tree_env)
     r = memory_write.write_to_memory("an alpha fact about clamps", scope="alpha", log_to_file=False,
                                      paths=["global/tools"])
-    assert r["success"] is False and "scope is alpha" in r["error"]
+    assert r["success"] is False
+    assert r["error"] == ("Refused: --path global/tools: the memory's scope is alpha, global/tools is in "
+                          "scope global; a memory links under its own scope's nodes, or anywhere when "
+                          "global. Nearest nodes: none")
     assert _count(tree_env) == before
+
+
+def test_project_write_suggests_and_lists_only_its_own_scope_nodes(tree_env, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")
+    tree_env.tree.add_node("alpha/fab", description="bench clamp jaws")
+    r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="alpha", log_to_file=False)
+    assert r["success"] and r["tree"]["suggest"] == [("alpha/fab", 0.75)]
+    err = capsys.readouterr().err
+    assert "SUGGEST --path alpha/fab (0.75)" in err and "global/tools" not in err
+    refused = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="alpha",
+                                           log_to_file=False, paths=["global/tools"])
+    assert refused["error"].endswith(". Nearest nodes: alpha/fab (0.75)")
+
+
+def test_global_write_suggests_global_and_the_active_project_nodes(tree_env, on_branch, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")
+    tree_env.tree.add_node("alpha/fab", description="bench clamp jaws")
+    on_branch("alpha-branch")
+    r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global", log_to_file=False)
+    assert r["tree"]["suggest"] == [("alpha/fab", 0.75), ("global/tools", 0.75)]
+    err = capsys.readouterr().err
+    assert "SUGGEST --path alpha/fab (0.75)" in err and "SUGGEST --path global/tools (0.75)" in err
+
+
+def test_nodes_below_the_floor_are_not_suggested(tree_env, capsys):
+    tree_env.tree.add_node("global/tools", description="bench vise")
+    r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global", log_to_file=False)
+    assert r["success"] and "tree" not in r      # 1 of 4 terms: 0.25, below the floor; nothing to file
+    assert "SUGGEST" not in capsys.readouterr().err
+    refused = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global",
+                                           log_to_file=False, paths=["global/nope"])
+    assert refused["error"] == "Refused: --path global/nope: no active node 'global/nope'. Nearest nodes: none"
 
 
 def test_no_path_with_nodes_suggests_and_links_nothing(tree_env, capsys):

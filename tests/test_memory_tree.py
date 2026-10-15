@@ -126,7 +126,8 @@ def test_similar_sibling_is_refused_until_allow_similar(tree):
     assert tree.add_node("alpha/fabrication")["success"]
     r = tree.add_node("alpha/fabrications")
     assert r["success"] is False
-    assert "alpha/fabrication" in r["error"] and "--allow-similar" in r["error"]
+    assert r["error"] == ('cannot add alpha/fabrications ("fabrications"): too similar to existing sibling '
+                          'alpha/fabrication ("fabrication", similarity 0.96); pass --allow-similar to add it anyway')
     assert _node(tree.db, "alpha/fabrications") is None
     assert tree.add_node("alpha/fabrications", allow_similar=True)["success"]
 
@@ -352,12 +353,37 @@ def test_nearest_nodes_empty_without_nodes(tree, monkeypatch):
 
 def test_nearest_nodes_by_keyword_share(tree):
     tree.add_node("alpha/fab", description="bracket tolerances and welding jigs")
+    tree.add_node("alpha/jig", description="bracket tolerances for the jig")
     tree.add_node("alpha/paint", description="paint booth humidity")
-    tree.add_node("global/tools", description="bracket clamps")
-    near = tree.nearest_nodes("bracket tolerances for the frame", "alpha")
-    assert [p for p, _ in near] == ["alpha/fab", "global/tools"]
-    assert near[0][1] > near[1][1]
-    assert tree.nearest_nodes("bracket tolerances", "global") == [("global/tools", 0.5)]
+    near = tree.nearest_nodes("bracket tolerances for the frame jig", "alpha")
+    assert near == [("alpha/fab", 0.75), ("alpha/jig", 0.75)]
+    assert tree.nearest_nodes("bracket tolerances for the frame", "alpha") == [
+        ("alpha/fab", 0.667), ("alpha/jig", 0.667)]
+
+
+def test_nearest_nodes_of_a_project_memory_leave_out_global_nodes(tree):
+    # a project memory may not link under a global node (R8), so none is suggested
+    tree.add_node("alpha/fab", description="bracket tolerances")
+    tree.add_node("global/tools", description="bracket tolerances")
+    assert tree.nearest_nodes("bracket tolerances", "alpha") == [("alpha/fab", 1.0)]
+
+
+def test_nearest_nodes_of_a_global_memory_add_the_active_project(tree, on_branch):
+    tree.add_node("alpha/fab", description="bracket tolerances")
+    tree.add_node("global/tools", description="bracket tolerances")
+    on_branch("alpha-branch")
+    assert tree.nearest_nodes("bracket tolerances", "global") == [("alpha/fab", 1.0), ("global/tools", 1.0)]
+    on_branch("develop")
+    assert tree.nearest_nodes("bracket tolerances", "global") == [("global/tools", 1.0)]
+
+
+def test_nearest_nodes_below_the_floor_are_left_out(tree):
+    tree.add_node("alpha/fab", description="bracket clamps")
+    tree.add_node("alpha/weld", description="bracket tolerances frame")
+    # alpha/fab shares 1 of 3 terms (0.33), below SUGGEST_MIN_SCORE; alpha/weld 2 of 3 (0.67)
+    assert tree.SUGGEST_MIN_SCORE == 0.6
+    assert tree.nearest_nodes("bracket tolerances jig", "alpha") == [("alpha/weld", 0.667)]
+    assert tree.nearest_nodes("bracket humidity booth", "alpha") == []
 
 
 def test_nearest_nodes_by_cosine_when_embeddings_exist(tree, monkeypatch):

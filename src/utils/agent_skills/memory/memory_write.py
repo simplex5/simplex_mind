@@ -149,16 +149,18 @@ def check_paths(paths: List[str], content: str, scope: Optional[str]) -> Optiona
     """The refusal for the first --path the write cannot be filed under
     (SIMP-L3-031, R10): no active node at it, or the scope rule refuses it for
     the write's scope. None when every path is good. The message lists up to
-    3 nearest nodes."""
+    3 nearest nodes the write may link under, or 'none'; check_link's own
+    leading 'refused: ' is dropped, the message already starts with it."""
     write_scope = resolve_scope(scope) or 'global'
     for path in paths:
         if _memory_tree is None:
             return f"Refused: --path {path}: the memory tree is unavailable"
         error = _memory_tree.check_link(write_scope, path)
         if error:
+            if error.startswith("refused: "):
+                error = error[len("refused: "):]
             near = _nearest(content, write_scope)
-            listed = (", ".join(f"{p} ({s:.2f})" for p, s in near) if near
-                      else f"none in scope {write_scope}")
+            listed = ", ".join(f"{p} ({s:.2f})" for p, s in near) if near else "none"
             return f"Refused: --path {path}: {error}. Nearest nodes: {listed}"
     return None
 
@@ -167,8 +169,9 @@ def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[st
                inherit_from: Optional[int] = None) -> Dict[str, Any]:
     """After a successful write: link the new entry under every --path (source
     'write') and under every node the superseded entry hung under; without
-    either, print up to 3 SUGGEST lines to stderr when the write's scope (or
-    global) has nodes, and link nothing. Never raises."""
+    either, print up to 3 SUGGEST lines to stderr for the nodes the write may
+    link under that clear memory_tree.SUGGEST_MIN_SCORE, and link nothing.
+    Never raises."""
     out = {"linked": [], "inherited": [], "suggest": []}
     if _memory_tree is None:
         return out
