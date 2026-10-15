@@ -43,6 +43,9 @@ model or an effort, and a hook refuses one that does.
 
 1. **Base.** `simplex review-package --ticket <ID> --init` prints the base. Put it in the
    dispatch note.
+   The base comes from the ticket's own checkout; when the implementer works in a worktree,
+   run the command from that worktree or pass `--repo <worktree>`. The `checkout:` line
+   names the checkout it read; check it before the dispatch note.
 2. **Brief.** Write the brief to a file from `implementer-brief.md`. The dispatch prompt
    holds five things only: one line on where the piece fits, the brief's path, interfaces and
    rulings from earlier pieces, your answer to any open question, the report path. Never
@@ -63,9 +66,11 @@ model or an effort, and a hook refuses one that does.
    - `BLOCKED`: change something before trying again. More context, a smaller piece, or a
      ruling when the plan itself is wrong. Never the same dispatch twice.
 5. **Review.** `simplex review-package --ticket <ID> --base <base>` writes the diff file and
-   prints the head. Dispatch one reviewer from `review-brief.md` with three paths (brief,
-   report, diff file) and the binding constraints copied word for word. The reviewer returns
-   two verdicts: built as asked, and built well. A reply missing either is not a review.
+   prints the head; run it from the same checkout as step 1 and check that its `checkout:`
+   line names the checkout the implementer worked in. Dispatch one reviewer from
+   `review-brief.md` with three paths (brief, report, diff file) and the binding constraints
+   copied word for word. The reviewer returns two verdicts: built as asked, and built well. A
+   reply missing either is not a review.
 6. **Grades.** Critical: wrong or harmful as built. Important: the piece cannot be trusted
    until it is fixed. Minor: polish. Critical and Important findings, a "not as asked"
    verdict, or a confirmed "could not verify" item start a fix round. Minor findings never

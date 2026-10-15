@@ -7,7 +7,9 @@ orchestrator's context. The file is written to the ticket's scratch folder,
 for SIMP and any unknown prefix) and ignored by git there (SIMP-D1-088, user decision
 2026-10-15). Config key `work_dir` puts every ticket's folder under one root instead. A
 write inside a checkout that git would track is refused. The file is a paper, never the
-record.
+record. The base and the diff come from the same repository as the folder: the ticket's own
+checkout, or the current folder when it is a worktree of that repository; `--repo` names
+another (SIMP-D1-088 F1).
 
     simplex review-package --ticket SIMP-D1-079 --init
         creates the scratch folder and prints it with the base to put in the dispatch note
@@ -78,16 +80,37 @@ def _repos() -> list:
     return out
 
 
+def _worktrees(checkout: Path) -> list:
+    """Every working tree of the repository `checkout` belongs to, itself first; just
+    `checkout` when git cannot list them (not a checkout, git missing)."""
+    found = [checkout]
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "worktree", "list", "--porcelain"],
+            capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return found
+    if proc.returncode == 0:
+        for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            if line.startswith("worktree "):
+                path = Path(line[len("worktree "):])
+                if path not in found and path.resolve() != checkout.resolve():
+                    found.append(path)
+    return found
+
+
 def work_roots() -> list:
     """Every folder a ticket's papers can live under: `work_dir` alone when it is set,
-    else `<checkout>/.work` of the brain and of each registered project."""
+    else `<checkout>/.work` of the brain and of each registered project, and of every
+    worktree of those repositories, where an implementer may be working (SIMP-D1-088 F2)."""
     configured = _configured_root()
     if configured:
         return [configured]
-    roots = [ROOT / WORK_DIRNAME]
-    for _, path in _repos():
-        if path / WORK_DIRNAME not in roots:
-            roots.append(path / WORK_DIRNAME)
+    roots = []
+    for checkout in [ROOT] + [path for _, path in _repos()]:
+        for tree in _worktrees(checkout):
+            if tree / WORK_DIRNAME not in roots:
+                roots.append(tree / WORK_DIRNAME)
     return roots
 
 
@@ -97,9 +120,13 @@ def ticket_dir(ticket: str) -> Path:
     configured = _configured_root()
     if configured:
         return configured / ticket
-    prefix = ticket.split("-", 1)[0]
-    repo = next((path for p, path in _repos() if p == prefix), ROOT)
-    return repo / WORK_DIRNAME / ticket
+    return ticket_repo(ticket) / WORK_DIRNAME / ticket
+
+
+def ticket_repo(ticket: str) -> Path:
+    """The checkout a ticket's prefix names: the registered project's, else the brain's."""
+    prefix = ticket.split("-", 1)[0].upper()
+    return next((path for p, path in _repos() if p == prefix), ROOT)
 
 
 def _git(repo, *args, env=None) -> str:
@@ -142,6 +169,30 @@ def repo_root(start) -> Path:
         return Path(_git(start, "rev-parse", "--show-toplevel").strip())
     except (PackageError, OSError):
         raise PackageError(f"not a git checkout: {start}") from None
+
+
+def _common_dir(start):
+    """The repository a folder belongs to (shared by all its worktrees), or None."""
+    proc = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--git-common-dir"], capture_output=True)
+    if proc.returncode != 0:
+        return None
+    found = Path(proc.stdout.decode("utf-8", "replace").strip())
+    return (found if found.is_absolute() else Path(start) / found).resolve()
+
+
+def checkout_for(ticket: str, given=None) -> Path:
+    """The checkout under review: `--repo` when given; otherwise the current folder when it
+    is a checkout of the ticket's own repository (a worktree of it counts), else the checkout
+    the ticket's prefix names. So the base and the diff come from the same repository as the
+    scratch folder, wherever the command is run from (SIMP-D1-088 F1)."""
+    if given is not None:
+        return repo_root(given)
+    own = ticket_repo(ticket)
+    here = _common_dir(".")
+    if here is not None and here == _common_dir(own):
+        return repo_root(".")
+    return repo_root(own)
 
 
 def snapshot(repo) -> tuple:
@@ -258,18 +309,20 @@ def main(argv=None) -> int:
                         help="create the scratch folder and print it with the current base")
     parser.add_argument("--base", help="commit or tree recorded before the dispatch")
     parser.add_argument("--head", help="commit to review (default: the working tree as it is now)")
-    parser.add_argument("--repo", default=".", help="the checkout under review (default: here)")
+    parser.add_argument("--repo", help="the checkout under review (default: the ticket's own "
+                        "checkout, or the current folder when it is a worktree of it)")
     parser.add_argument("--out", help="write here instead (never where git would track it)")
     args = parser.parse_args(argv)
 
     try:
         folder = ticket_dir(args.ticket)
-        repo = repo_root(args.repo)
+        repo = checkout_for(args.ticket, args.repo)
         if args.init:
             _refuse_tracked(folder)
             folder.mkdir(parents=True, exist_ok=True)
             sha, label = snapshot(repo)
             print(f"scratch: {folder}")
+            print(f"checkout: {repo}")
             print(f"base: {sha} ({label})")
             return 0
         if not args.base:
@@ -283,6 +336,7 @@ def main(argv=None) -> int:
         return e.code
 
     print(f"wrote {out}: {pkg['commits']} commit(s), {pkg['files']} file(s), {size} bytes")
+    print(f"checkout: {repo}")
     print(f"base: {pkg['base']}")
     print(f"head: {pkg['head']} ({pkg['head_label']})")
     return 0
