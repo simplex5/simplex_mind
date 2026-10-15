@@ -206,6 +206,7 @@ simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is e
 simplex memory explain "<prompt>"   # replay the memory-recall decision read-only
 simplex memory explain --eval      # replay every logged recall miss: would recall show it now (HIT/MISS), plus a noise sample
 simplex memory miss 163            # log that memory #163 should have been shown (--prompt-id N / --at "<UTC>"; --list)
+simplex memory tree show cad --members   # the memory tree: context nodes, their keywords, the memories under them (add/move/merge/link/unlink/keywords)
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
 simplex agents --days 7            # the agent launches the guard hook saw: type, ticket, model and effort from the definition file, launched or refused (--ticket, --session, --refused)
@@ -411,6 +412,13 @@ on master/develop. Recall widens with `--all-projects` on `hybrid_search.py` and
 python3 src/utils/agent_skills/memory/memory_write.py \
     --content "..." --type decision --ticket PROJ-L1-042
 ```
+
+**Memory tree (SIMP-L3-028):** memories also hang under context nodes
+(`project/context/sub-context`, at most three levels below the project root), each node with
+abstraction keywords. `memory_write.py --path <node>` files a new entry (repeatable, checked
+before the write); without it the write prints the nearest nodes as `SUGGEST` lines. A memory
+links only under its own scope's nodes, or anywhere when global. `simplex memory tree` manages
+nodes; nothing is deleted (a merged node is deactivated).
 
 **Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
 entry is written with `--supersedes <ID>` — the old row is closed in the same transaction

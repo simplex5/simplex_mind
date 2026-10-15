@@ -70,6 +70,22 @@ def test_memory_miss_and_explain_eval_reach_their_modules(monkeypatch):
                     "memory.memory_recall": ["--explain", "--eval"]}
 
 
+def test_memory_tree_reaches_its_module(monkeypatch):
+    """SIMP-L3-031: `simplex memory tree <sub>` -> memory_tree_cli, the
+    subcommand passed through as the first argument."""
+    assert cli.COMMANDS[("memory", "tree")] == ("memory.memory_tree_cli", [])
+    seen = {}
+    fake = types.ModuleType("memory.memory_tree_cli")
+
+    def fake_main():
+        seen["argv"] = sys.argv[1:]
+        return 0
+    fake.main = fake_main
+    monkeypatch.setitem(sys.modules, "memory.memory_tree_cli", fake)
+    assert cli.main(["memory", "tree", "show", "global", "--members"]) == 0
+    assert seen["argv"] == ["show", "global", "--members"]
+
+
 def test_project_use_checks_out_mapped_branch(fake_projects, monkeypatch, capsys):
     calls = {}
 

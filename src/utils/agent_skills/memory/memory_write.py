@@ -78,6 +78,14 @@ except ImportError:
     except ImportError:
         _recall_miss = None
 
+try:
+    from . import memory_tree as _memory_tree
+except ImportError:
+    try:
+        import memory_tree as _memory_tree
+    except ImportError:
+        _memory_tree = None
+
 # Near-duplicate guard (SIMP-D2-094; MemPalace check_duplicate adopted).
 # Coverage = share of the new entry's content tokens already present in one
 # existing active entry (absolute, SIMP-D2-083). Bands:
@@ -127,6 +135,113 @@ def check_duplicate(content: str, scope: Optional[str], allow_duplicate: bool = 
                f"— consider --supersedes {hit['id']} or `simplex memory retire {hit['id']} --reason ...`")
     _log_dup("warned", reason + (" allow_duplicate" if allow_duplicate and strong and visible else ""))
     return {"refuse": False, "error": None, "warning": warning, "hit": hit}
+
+
+def _nearest(content: str, scope: str) -> list:
+    """memory_tree.nearest_nodes for the write's scope; [] on any failure."""
+    try:
+        return _memory_tree.nearest_nodes(content, scope) if _memory_tree is not None else []
+    except Exception:
+        return []
+
+
+def check_paths(paths: List[str], content: str, scope: Optional[str]) -> Optional[str]:
+    """The refusal for the first --path the write cannot be filed under
+    (SIMP-L3-031, R10): no active node at it, or the scope rule refuses it for
+    the write's scope. None when every path is good. The message lists up to
+    3 nearest nodes."""
+    write_scope = resolve_scope(scope) or 'global'
+    for path in paths:
+        if _memory_tree is None:
+            return f"Refused: --path {path}: the memory tree is unavailable"
+        error = _memory_tree.check_link(write_scope, path)
+        if error:
+            near = _nearest(content, write_scope)
+            listed = (", ".join(f"{p} ({s:.2f})" for p, s in near) if near
+                      else f"none in scope {write_scope}")
+            return f"Refused: --path {path}: {error}. Nearest nodes: {listed}"
+    return None
+
+
+def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[str],
+               inherit_from: Optional[int] = None) -> Dict[str, Any]:
+    """After a successful write: link the new entry under every --path (source
+    'write') and under every node the superseded entry hung under; without
+    either, print up to 3 SUGGEST lines to stderr when the write's scope (or
+    global) has nodes, and link nothing. Never raises."""
+    out = {"linked": [], "inherited": [], "suggest": []}
+    if _memory_tree is None:
+        return out
+    try:
+        for path in paths:
+            res = _memory_tree.link(entry_id, path, source="write")
+            if res.get("success"):
+                out["linked"].append(res["path"])
+            else:
+                print(f"WARN link under {path} failed: {res.get('error')}", file=sys.stderr)
+        if inherit_from is not None:
+            for path in _memory_tree.links_of(inherit_from):
+                if path in out["linked"]:
+                    continue
+                res = _memory_tree.link(entry_id, path, source="write")
+                if res.get("success"):
+                    out["inherited"].append(path)
+                else:
+                    print(f"WARN link under {path} (from #{inherit_from}) failed: {res.get('error')}",
+                          file=sys.stderr)
+        if not out["linked"] and not out["inherited"]:
+            out["suggest"] = _nearest(content, resolve_scope(scope) or 'global')
+            for path, score in out["suggest"]:
+                print(f"SUGGEST --path {path} ({score:.2f})", file=sys.stderr)
+    except Exception as e:
+        print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
+    return out
+
+def _entry_state(entry_id: int):
+    """(is_active, scope) of an entry, or None when it is not there."""
+    try:
+        from .memory_db import get_connection
+    except ImportError:
+        from memory_db import get_connection
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT is_active, scope FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+    finally:
+        conn.close()
+    return (bool(row["is_active"]), row["scope"] or 'global') if row else None
+
+
+def link_existing(entry_id: int, paths: List[str], scope: Optional[str] = None) -> Dict[str, Any]:
+    """--path on a write that resolved to an identical entry already on file:
+    link that entry under each path (source 'write'). An identical entry that
+    is retired, or outside the write's scope (neither the same scope nor
+    global), is linked nowhere: each path is reported under 'not_linked' with
+    the reason (SIMP-L3-031 F9). A link refusal is a WARN on stderr. Never
+    raises."""
+    out = {"linked": [], "not_linked": []}
+    try:
+        state = _entry_state(entry_id)
+        write_scope = resolve_scope(scope) or 'global'
+        reason = None
+        if state is not None and not state[0]:
+            reason = "retired"
+        elif state is not None and state[1] not in (write_scope, 'global'):
+            reason = f"in scope {state[1]}"
+        if reason:
+            out["not_linked"] = [{"path": p, "reason": reason} for p in paths]
+            return out
+        linked = out["linked"]
+        for path in paths:
+            res = _memory_tree.link(entry_id, path, source="write")
+            if res.get("success"):
+                linked.append(res["path"])
+            else:
+                print(f"WARN link of existing #{entry_id} under {path} failed: {res.get('error')}",
+                      file=sys.stderr)
+    except Exception as e:
+        print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
+    return out
+
 
 def _created_since(ids: List[int], since: str) -> set:
     """The ids among `ids` whose created_at is at or after `since`."""
@@ -309,7 +424,8 @@ def write_to_memory(
     scope: Optional[str] = None,
     supersedes: Optional[int] = None,
     authored_at: Optional[str] = None,
-    allow_duplicate: bool = False
+    allow_duplicate: bool = False,
+    paths: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
     Write to both daily log and SQLite database.
@@ -330,6 +446,8 @@ def write_to_memory(
                row is closed in the same transaction; scope rules in
                memory_db.supersede_entry(); a refusal writes nothing
         authored_at: when the fact was decided, if not now (SIMP-D2-093)
+        paths: memory-tree nodes to file the entry under (SIMP-L3-031) — every
+               one checked before the write, a bad one refuses it
 
     Returns:
         dict with results from both operations
@@ -340,7 +458,19 @@ def write_to_memory(
         "db_result": None
     }
 
+    paths = list(paths or [])
+    if paths and not add_to_db:
+        results.update(success=False, error="--path files a memory.db entry; it cannot go with --log-only")
+        return results
+
     def _db_write():
+        if paths:
+            refusal = check_paths(paths, content, scope)
+            if refusal:
+                results["db_result"] = {"success": False, "error": refusal}
+                results["success"] = False
+                results["error"] = refusal
+                return
         # Auto-tagged with the active project; the daily log keeps the
         # caller's tags so its category line doesn't become 'project:...'
         fields = dict(content=content, entry_type=entry_type, source=source,
@@ -367,6 +497,15 @@ def write_to_memory(
         results["db_result"] = db_result
         if db_result.get('success') and db_result.get('message'):
             results["message"] = db_result['message']
+        if db_result.get('success') and db_result.get('entry'):
+            tree = file_entry(db_result["entry"]["id"], content, scope, paths,
+                              inherit_from=int(supersedes) if supersedes is not None else None)
+            if any(tree.values()):   # no nodes: the result stays exactly as before the tree
+                results["tree"] = tree
+        elif paths and db_result.get('existing_id'):
+            # An exact duplicate resolves to the entry already on file: file THAT one (F2).
+            filed = link_existing(db_result['existing_id'], paths, scope)
+            results["tree"] = {"linked_existing": filed["linked"], "not_linked": filed["not_linked"]}
         # Don't fail if it's a duplicate - that's expected
         if not db_result.get('success') and 'Duplicate' not in db_result.get('error', ''):
             results["success"] = False
@@ -556,6 +695,11 @@ def main():
                              '(SIMP-D2-094 near-duplicate guard); the default refuses and names the '
                              'entry, --supersedes replaces it instead.')
 
+    parser.add_argument('--path', action='append', metavar='NODE',
+                        help='File the entry under this memory-tree node (repeatable; SIMP-L3-031). Every '
+                             'path is checked before the write: an unknown node, or one outside the '
+                             "write's scope, refuses it. Without --path the write suggests the nearest nodes.")
+
     parser.add_argument('--log-only', action='store_true', help='Only write to daily log file')
     parser.add_argument('--db-only', action='store_true', help='Only write to SQLite database')
     parser.add_argument('--update-memory', action='store_true',
@@ -569,8 +713,13 @@ def main():
 
     result = None
 
+    # --path files a memory.db entry; the other operations write none (F3)
+    if args.path and (args.sync or args.update_memory):
+        flag = '--sync' if args.sync else '--update-memory'
+        result = {"success": False, "error": f"--path files a memory.db entry; it cannot go with {flag}"}
+
     # Handle sync operation
-    if args.sync:
+    elif args.sync:
         result = sync_log_to_db(args.sync)
 
     # Handle MEMORY.md update
@@ -593,7 +742,9 @@ def main():
         add_to_db = not args.log_only
 
         # Handle 'note' type specially - only goes to log
-        if args.type == 'note':
+        if args.type == 'note' and args.path:
+            result = {"success": False, "error": "--path files a memory.db entry; --type note is daily-log-only"}
+        elif args.type == 'note':
             result = append_to_daily_log(
                 content=args.content,
                 entry_type='note',
@@ -613,7 +764,8 @@ def main():
                 scope=args.scope,
                 supersedes=args.supersedes,
                 authored_at=args.authored,
-                allow_duplicate=args.allow_duplicate
+                allow_duplicate=args.allow_duplicate,
+                paths=args.path
             )
 
         # Cross-reference: append note to ticket if --ticket provided
@@ -631,6 +783,19 @@ def main():
                 print(f"WARNING ticket cross-reference to {args.ticket} failed: {e}", file=sys.stderr)
 
     if result:
+        if result.get('success'):
+            tree = result.get('tree') or {}
+            for path in tree.get('linked', []):
+                print(f"OK linked under {path}")
+            for path in tree.get('inherited', []):
+                print(f"OK linked under {path} (from #{args.supersedes})")
+            existing = ((result.get('db_result') or {}).get('existing_id'))
+            for path in tree.get('linked_existing', []):
+                print(f"OK linked existing #{existing} under {path}")
+            for miss in tree.get('not_linked', []):
+                print(f"NOT linked under {miss['path']}: identical memory #{existing} is {miss['reason']}")
+                if miss['reason'] == 'retired':
+                    print(f'restore it with: simplex memory restore {existing} --reason "..."')
         cli_finish(result, ok=result.get('message') or 'Memory written successfully')
 
 

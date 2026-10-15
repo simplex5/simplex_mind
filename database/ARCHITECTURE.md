@@ -15,7 +15,7 @@ deleted. `simplex bench` writes nothing under `database/`: its sandboxes and rep
 `<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, which git ignores (config key `work_dir`, §8).
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–5), `ticket_db.py` (1–5), `conversation_db.py` (1–5) — declare an ordered
+(migrations 1–6), `ticket_db.py` (1–5), `conversation_db.py` (1–5) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -36,6 +36,9 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `memory_entries` | Long-term facts, insights, preferences, events, tasks, relationships |
 | `daily_logs` | Per-day summaries and raw logs (date-keyed) |
 | `memory_access_log` | Analytics trail — which entries were read/searched/updated, or injected by the memory-recall hook (`access_type = 'reference'`, SIMP-D2-072) |
+| `memory_nodes` | Context nodes of the memory tree (migration v6, SIMP-L3-028) |
+| `node_keywords` | Abstraction terms per node, one row per (node, term, source) (v6) |
+| `memory_node_links` | Which memory hangs under which node; a memory can sit under several (v6) |
 
 `memory_access_log` columns: `id`, `memory_id` (FK), `access_type` (`read`/`search`/`update`/`reference`), `query`, `accessed_at`, `session_id`. Migration v5 (SIMP-D1-064) rebuilds this table on databases where migration 2's rename had left its foreign key pointing at `memory_entries_old`; rows are kept, and it is a no-op on a healthy DB.
 
@@ -67,6 +70,16 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 
 Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way without a successor and carry `retired <date>: <reason>` in `context`. Nothing is deleted; `memory_read --id` shows the chain.
 
+### Memory tree (migration v6, SIMP-L3-028)
+
+Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, parent_path)`, `node_keywords(term)`, `memory_node_links(node_id)`); `memory_entries` keeps every row, column and value. Managed by `memory_tree.py`; nothing reads the tree for recall yet.
+
+`memory_nodes` columns: `id`, `path` (UNIQUE, `<scope>/<context>/<sub-context>`: segments below the scope `[a-z0-9]+(-[a-z0-9]+)*`, at most 3 levels below the root), `scope` (the first segment: `'global'` or a project name as registered in `projects.yaml`), `parent_path` (NULL for a scope root, whose path is the scope itself and which is created on first use), `name` (display name; default the last segment with `-` as spaces), `description`, `embedding` / `embedding_model` (the vector of `"<name>. <description>"`; NULL when no backend is available), `is_active` (0 once merged into another node — nodes are never deleted), `created_at`, `updated_at`.
+
+`node_keywords` columns: `node_id`, `term` (`memory_tree.normalize_term` form), `weight`, `source` (`name` 1.0, `description` 0.7, `member` up to 0.6 — the 12 most distinctive tf × idf terms of the node's active linked memories against the active memories of its scope plus global; `miss` and `manual`), `created_at`. Primary key (`node_id`, `term`, `source`): a rebuild replaces the `name`/`description`/`member` rows and keeps `miss`/`manual`; readers take `MAX(weight)` per (node, term). A link, unlink or merge rebuilds the node; `retire_entry`, `restore_entry`, `supersede_entry` (the old entry), `delete_entry` and an `update_entry` of content, `is_active` or scope rebuild every node the entry hangs under, fail-open; a hard `delete_entry` removes the entry's links in its own transaction, and `update_entry` refuses a scope change that would leave the entry under a node of another scope.
+
+`memory_node_links` columns: `entry_id`, `node_id`, `source` (`write`, `backfill`, `miss`, `manual`), `created_at`. Primary key (`entry_id`, `node_id`). A memory links under a node of its own scope, or anywhere when global; moves and merges stay within one scope.
+
 ### Writers
 
 - `memory_write.py` — manual writes via CLI (`--supersedes`, `--authored` — SIMP-D2-093); near-duplicate guard before every plain write (SIMP-D2-094: coverage ≥ 0.85 on a visible entry refuses and names `--supersedes`/`--allow-duplicate`, ≥ 0.6 warns; outcomes in hooks.db `memory_write`/`dup`)
@@ -81,6 +94,7 @@ Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way
 - `embed_memory.py` — `store_embedding()` fills `embedding`/`embedding_model` (local fastembed `BAAI/bge-small-en-v1.5`, 384-dim; OpenAI fallback); `memory_write.py` auto-embeds each new entry
 - `memory_write.py --sync <date>` — `sync_log_to_db()` upserts `daily_logs`
 - `tickets/ticket_renumber.py` — rewrites legacy ticket ids in tags/content
+- `memory_tree.py` — `memory_nodes`, `node_keywords`, `memory_node_links` (`simplex memory tree add/move/merge/link/unlink`); `memory_write.py --path <node>` links a new entry (source `write`), and a `--supersedes` write inherits the old entry's links
 
 ### Readers
 
@@ -89,6 +103,7 @@ Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way
 - `semantic_search.py`
 - `memory_recall.py` (hook), `session_digest.py` (Recent Decisions by `authored_at`), `protocol_gate.py` (cadence via `MAX(created_at)`), `memory_sweep.py` (candidate scan), `memory_sync.py` (AUTO-SYNC block)
 - `agent_bench.py` (leak-guard fingerprint)
+- `memory_tree_cli.py` (`simplex memory tree show/keywords`), `memory_write.py` (`SUGGEST --path` lines from `memory_tree.nearest_nodes`)
 
 ---
 

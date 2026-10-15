@@ -1,0 +1,138 @@
+"""
+Tool: Memory Tree CLI (SIMP-L3-031)
+Purpose: `simplex memory tree <sub>` — show and manage the memory tree's
+         context nodes (memory_tree.py holds the store).
+
+Usage:
+    simplex memory tree show [path] [--members] [--json]
+    simplex memory tree add <path> [--desc "..."] [--name "..."] [--allow-similar]
+    simplex memory tree move <path> <new-parent>
+    simplex memory tree merge <src> <dst>
+    simplex memory tree link <entry_id> <path>
+    simplex memory tree unlink <entry_id> <path>
+    simplex memory tree keywords <path>
+
+Every subcommand takes --json (the result dict). Errors print ERROR <message>
+and exit 1; nothing is deleted (a merged node is deactivated).
+
+Exit codes: 0 done, 1 refused, 2 usage.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+try:
+    from . import memory_tree
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import memory_tree
+
+MEMBER_CHARS = 70   # --members: the head of each memory shown
+
+
+def _fail(message: str, as_json: bool) -> int:
+    print(json.dumps({"success": False, "error": message}) if as_json else f"ERROR {message}")
+    return 1
+
+
+def _show_lines(node: dict, members: bool) -> list:
+    indent = "  " * node["depth"]
+    lines = [f"{indent}{node['path']}  \"{node['name']}\"  {node['memories']} memories  "
+             f"{len(node['keywords'])} keywords"]
+    if members:
+        for m in node.get("members", []):
+            head = " ".join((m["content"] or "").split())[:MEMBER_CHARS]
+            lines.append(f"{indent}    #{m['id']} [{m['type']}, importance {m['importance']}] {head}")
+    for child in node["children"]:
+        lines.extend(_show_lines(child, members))
+    return lines
+
+
+def _show(args) -> int:
+    result = memory_tree.get_tree(args.path, members=args.members)
+    if not result["success"]:
+        return _fail(result["error"], args.json)
+    if args.json:
+        print(json.dumps(result, default=str))
+        return 0
+    lines = []
+    for root in result["roots"]:
+        lines.extend(_show_lines(root, args.members))
+    print("\n".join(lines) if lines else "(no nodes yet)")
+    print(f"{result['nodes']} node(s), {result['links']} memory link(s)")
+    return 0
+
+
+def _keywords(args) -> int:
+    result = memory_tree.keywords(args.path)
+    if not result["success"]:
+        return _fail(result["error"], args.json)
+    if args.json:
+        print(json.dumps(result, default=str))
+        return 0
+    for kw in result["keywords"]:
+        print(f"{kw['term']}  {kw['weight']:.2f}  {','.join(kw['sources'])}")
+    return 0
+
+
+def _finish(result: dict, as_json: bool) -> int:
+    if not result["success"]:
+        return _fail(result["error"], as_json)
+    print(json.dumps(result, default=str) if as_json else f"OK {result['message']}")
+    return 0
+
+
+def main(argv=None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="print the result as JSON")
+    ap = argparse.ArgumentParser(description="The memory tree: context nodes, their keywords and the "
+                                             "memories under them (SIMP-L3-028)")
+    sub = ap.add_subparsers(dest="command")
+    p = sub.add_parser("show", parents=[common], help="the nodes, indented by level")
+    p.add_argument("path", nargs="?", help="a node or scope root (default: the current scope and global)")
+    p.add_argument("--members", action="store_true", help="list the memories under each node")
+    p = sub.add_parser("add", parents=[common], help="add a context node")
+    p.add_argument("path")
+    p.add_argument("--desc", help="what the context holds (keywords and embedding are built from it)")
+    p.add_argument("--name", help="display name (default: the last segment, hyphens as spaces)")
+    p.add_argument("--allow-similar", action="store_true", help="add even though a sibling is near-identical")
+    p = sub.add_parser("move", parents=[common], help="re-parent a node and its subtree")
+    p.add_argument("path")
+    p.add_argument("new_parent")
+    p = sub.add_parser("merge", parents=[common], help="fold a node into another; the source is deactivated")
+    p.add_argument("src")
+    p.add_argument("dst")
+    for name, verb in (("link", "hang a memory under a node"), ("unlink", "take a memory from under a node")):
+        p = sub.add_parser(name, parents=[common], help=verb)
+        p.add_argument("entry_id", type=int)
+        p.add_argument("path")
+    p = sub.add_parser("keywords", parents=[common], help="a node's terms, highest weight first")
+    p.add_argument("path")
+    args = ap.parse_args(argv)
+
+    if args.command is None:
+        ap.print_usage(sys.stderr)
+        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords)", file=sys.stderr)
+        return 2
+    if args.command == "show":
+        return _show(args)
+    if args.command == "keywords":
+        return _keywords(args)
+    if args.command == "add":
+        result = memory_tree.add_node(args.path, description=args.desc, name=args.name,
+                                      allow_similar=args.allow_similar)
+    elif args.command == "move":
+        result = memory_tree.move_node(args.path, args.new_parent)
+    elif args.command == "merge":
+        result = memory_tree.merge_node(args.src, args.dst)
+    elif args.command == "link":
+        result = memory_tree.link(args.entry_id, args.path, source="manual")
+    else:
+        result = memory_tree.unlink(args.entry_id, args.path)
+    return _finish(result, args.json)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

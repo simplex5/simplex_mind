@@ -1,4 +1,5 @@
 """memory_write auto-tags DB entries with the active project (SIMP-D2-022)."""
+import json
 from memory import memory_write
 
 
@@ -298,3 +299,154 @@ def test_session_env_is_cleared_for_every_test():
     a Claude session takes the same memory_write path as CI."""
     import os
     assert "CLAUDE_CODE_SESSION_ID" not in os.environ
+
+
+# --- --path: filing under the memory tree (SIMP-L3-031) ---
+
+@pytest.fixture
+def tree_env(write_env, fake_projects, monkeypatch):
+    """write_env plus a fake projects.yaml (scopes global, alpha) and a stubbed
+    node-embedding backend (nodes get none, so nothing embeds a write's text)."""
+    from memory import embed_memory, memory_tree
+    monkeypatch.setattr(embed_memory, "generate_embedding",
+                        lambda text, client=None: {"success": False, "error": "stubbed"})
+    write_env.tree = memory_tree
+    return write_env
+
+
+def _main(monkeypatch, *argv):
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", *argv])
+    memory_write.main()
+
+
+def _count(env):
+    return env.list_entries(project_scope="*", active_only=False)["total"]
+
+
+def test_path_links_the_new_entry_and_prints_ok(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("global/tools", description="clamps and jigs")
+    tree_env.tree.add_node("global/rules")
+    _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw",
+          "--path", "global/tools", "--path", "global/rules")
+    out = capsys.readouterr().out
+    assert "OK linked under global/tools\nOK linked under global/rules\n" in out
+    new_id = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    assert tree_env.tree.links_of(new_id) == ["global/rules", "global/tools"]
+
+
+def test_bad_path_refuses_and_writes_nothing(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")
+    before = _count(tree_env)
+    with pytest.raises(SystemExit) as exc:
+        _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw",
+              "--path", "global/tools", "--path", "global/nope")
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "ERROR Refused: --path global/nope: no active node 'global/nope'. Nearest nodes: global/tools (" in out
+    assert _count(tree_env) == before
+
+
+def test_path_outside_the_write_scope_is_refused(tree_env):
+    tree_env.tree.add_node("global/tools")
+    before = _count(tree_env)
+    r = memory_write.write_to_memory("an alpha fact about clamps", scope="alpha", log_to_file=False,
+                                     paths=["global/tools"])
+    assert r["success"] is False and "scope is alpha" in r["error"]
+    assert _count(tree_env) == before
+
+
+def test_no_path_with_nodes_suggests_and_links_nothing(tree_env, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")
+    r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global", log_to_file=False)
+    assert r["success"] and r["tree"]["suggest"] == [("global/tools", 0.75)]
+    assert "SUGGEST --path global/tools (0.75)" in capsys.readouterr().err
+    assert tree_env.tree.links_of(r["db_result"]["entry"]["id"]) == []
+
+
+def test_no_nodes_leaves_the_output_as_before(tree_env, monkeypatch, capsys):
+    _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw")
+    out, err = capsys.readouterr()
+    assert err == ""
+    assert out.splitlines()[0].startswith("OK Memory entry created with ID ")
+    assert set(json.loads(out[out.index("{"):])) == {"success", "log_result", "db_result", "message",
+                                                    "embed_result"}
+
+
+def test_supersede_inherits_the_old_entry_links(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("global/tools")
+    tree_env.tree.add_node("global/rules")
+    old = tree_env.add_entry("the bench clamp jaw is steel", scope="global")["entry"]["id"]
+    tree_env.tree.link(old, "global/tools")
+    _main(monkeypatch, "--scope", "global", "--content", "the bench clamp jaw is now soft aluminium",
+          "--supersedes", str(old), "--path", "global/rules")
+    out = capsys.readouterr().out
+    assert "OK linked under global/rules\n" in out
+    assert f"OK linked under global/tools (from #{old})" in out
+    new_id = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    assert tree_env.tree.links_of(new_id) == ["global/rules", "global/tools"]
+
+
+def test_path_with_log_only_or_note_is_refused(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("global/tools")
+    r = memory_write.write_to_memory("x", scope="global", add_to_db=False, log_to_file=False, paths=["global/tools"])
+    assert r["success"] is False and "--log-only" in r["error"]
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--type", "note", "--content", "x", "--path", "global/tools"])
+    with pytest.raises(SystemExit):
+        memory_write.main()
+    assert "--type note is daily-log-only" in capsys.readouterr().out
+
+
+def test_path_on_an_exact_duplicate_files_the_existing_entry(tree_env, monkeypatch, capsys):
+    """F2: a write that resolves to the identical entry on file links that entry."""
+    tree_env.tree.add_node("global/tools")
+    old = tree_env.add_entry("bench clamp soft jaw", scope="global")["entry"]["id"]   # < 6 tokens: no dup guard
+    _main(monkeypatch, "--scope", "global", "--content", "bench clamp soft jaw", "--path", "global/tools")
+    out = capsys.readouterr().out
+    assert f"OK linked existing #{old} under global/tools" in out
+    assert tree_env.tree.links_of(old) == ["global/tools"]
+
+
+@pytest.mark.parametrize("flag", [["--sync", "2026-10-15"], ["--update-memory"]])
+def test_path_with_sync_or_update_memory_is_refused(tree_env, monkeypatch, capsys, flag):
+    """F3: --sync and --update-memory write no memory.db entry to file."""
+    tree_env.tree.add_node("global/tools")
+    monkeypatch.setattr(memory_write, "append_to_memory_file", lambda *a, **k: pytest.fail("must not run"))
+    monkeypatch.setattr(memory_write, "sync_log_to_db", lambda *a, **k: pytest.fail("must not run"))
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--content", "x", *flag, "--path", "global/tools"])
+    with pytest.raises(SystemExit) as exc:
+        memory_write.main()
+    assert exc.value.code == 1
+    assert f"--path files a memory.db entry; it cannot go with {flag[0]}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("case", ["retired", "other-project"])
+def test_path_on_a_retired_or_foreign_identical_entry_links_nothing(tree_env, monkeypatch, capsys, case):
+    """F9: the identical entry found is retired, or in another project: nothing is
+    filed, each path says why, and the exit code is as before (0)."""
+    tree_env.tree.add_node("global/tools")
+    tree_env.tree.add_node("alpha/fab")
+    if case == "retired":
+        old = tree_env.add_entry("bench clamp soft jaw", scope="global")["entry"]["id"]
+        tree_env.retire_entry(old, "stale")
+        paths, expect = ["global/tools"], "is retired"
+    else:
+        old = tree_env.add_entry("bench clamp soft jaw", scope="beta")["entry"]["id"]
+        paths, expect = ["alpha/fab"], "is in scope beta"
+    argv = ["--scope", "global" if case == "retired" else "alpha", "--content", "bench clamp soft jaw"]
+    for p in paths:
+        argv += ["--path", p]
+    _main(monkeypatch, *argv)   # no SystemExit: exit code unchanged
+    out, err = capsys.readouterr()
+    assert f"NOT linked under {paths[0]}: identical memory #{old} {expect}" in out
+    restore = f'restore it with: simplex memory restore {old} --reason "..."'
+    assert (restore in out) == (case == "retired")
+    assert "WARN link of existing" not in err
+    assert _rows_links(tree_env) == []
+
+
+def _rows_links(env):
+    conn = env.get_connection()
+    try:
+        return conn.execute("SELECT * FROM memory_node_links").fetchall()
+    finally:
+        conn.close()
