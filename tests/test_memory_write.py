@@ -176,3 +176,107 @@ def test_cli_refusal_prints_exits(dup_env, monkeypatch, capsys):
     assert exc.value.code == 1
     out = capsys.readouterr().out
     assert f"--supersedes {old}" in out and "--allow-duplicate" in out
+
+
+# --- recall misses from overlapping writes (SIMP-L3-030) ---
+
+OVERLAP = "the push guard hook denies publishing feature branches to origin"
+
+
+@pytest.fixture
+def miss_write_env(dup_env, monkeypatch):
+    from memory import recall_miss
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-write-1")
+
+    def misses():
+        from memory import hook_state
+        con = hook_state.get_connection()
+        rows = [dict(r) for r in con.execute("SELECT * FROM recall_misses ORDER BY id")]
+        con.close()
+        return rows
+    dup_env.misses = misses
+    dup_env.recall_miss = recall_miss
+    return dup_env
+
+
+def test_overlapping_write_not_shown_this_session_logs_one_miss(miss_write_env, capsys):
+    from memory import hook_state
+    old = miss_write_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    log_id = hook_state.log_recall("sess-write-1", "an unrelated prompt", None, [], [])
+    r = _write(OVERLAP)
+    assert r["success"] is True and r["db_result"]["success"]
+    misses = miss_write_env.misses()
+    assert [(m["entry_id"], m["session_id"], m["detected_by"], m["recall_log_id"]) for m in misses] == \
+        [(old, "sess-write-1", "overlap-write", log_id)]
+    err = capsys.readouterr().err
+    assert (f"NOTE recall miss logged: memory #{old} was already on file but not shown this session "
+            "(simplex memory miss --list)") in err
+    _write(OVERLAP + " today")   # the same miss again is not a new row, and no second NOTE for it
+    assert [m["entry_id"] for m in miss_write_env.misses()].count(old) == 1
+    assert f"memory #{old} was" not in capsys.readouterr().err
+
+
+def test_refused_write_still_logs_the_miss(miss_write_env):
+    old = miss_write_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    r = _write(PUSH + " again")
+    assert r["success"] is False
+    assert [m["entry_id"] for m in miss_write_env.misses()] == [old]
+    assert miss_write_env.misses()[0]["recall_log_id"] is None   # the session has no recall_log row
+
+
+@pytest.mark.parametrize("shown_by", ["hook-state", "recall-log"])
+def test_overlapping_write_of_an_entry_shown_this_session_logs_none(miss_write_env, shown_by):
+    from memory import hook_state
+    old = miss_write_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    if shown_by == "hook-state":
+        hook_state.set_state("memory_recall", "sess-write-1", {"injected": [old]})
+    else:
+        hook_state.log_recall("sess-write-1", "the push guard prompt", None, [], [old])
+    assert _write(OVERLAP)["success"] is True
+    assert miss_write_env.misses() == []
+
+
+def test_supersedes_write_and_no_session_env_log_none(miss_write_env, monkeypatch):
+    old = miss_write_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    assert _write(OVERLAP, supersedes=old)["success"] is True
+    assert miss_write_env.misses() == []
+    other = miss_write_env.add_entry("user prefers big modal windows over skinny narrow ones",
+                                     scope="global")["entry"]["id"]
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    r = _write("user prefers big modal windows on wide screens")
+    assert r["success"] is True and f"#{other}" in r["dup_warning"]   # it overlaps, and still no miss
+    assert miss_write_env.misses() == []
+
+
+def test_other_project_overlap_is_not_a_miss(miss_write_env):
+    miss_write_env.add_entry(PUSH, scope="beta")
+    assert _write(OVERLAP, scope="alpha")["success"] is True
+    assert miss_write_env.misses() == []
+
+
+def test_detection_error_does_not_change_the_write(miss_write_env, monkeypatch, capsys):
+    miss_write_env.add_entry(PUSH, scope="global")
+
+    def boom(*a, **kw):
+        raise RuntimeError("recall_misses is broken")
+    monkeypatch.setattr(miss_write_env.recall_miss, "record_miss", boom)
+    r = _write(OVERLAP)
+    assert r["success"] is True and r["db_result"]["success"]
+    assert "near-duplicate" in r["dup_warning"]
+    assert "NOTE recall miss" not in capsys.readouterr().err
+
+
+def test_entry_filed_this_session_is_not_a_miss(miss_write_env):
+    """Ruling 1: an entry created at or after the session's start stamp had no
+    prompt to be shown at; the same entry created before the stamp is a miss."""
+    from memory import hook_state
+    old = miss_write_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    hook_state.stamp_session_start("sess-write-1", when="2000-01-01 00:00:00")
+    assert _write(OVERLAP)["success"] is True
+    assert miss_write_env.misses() == []
+    con = miss_write_env.get_connection()
+    con.execute("UPDATE memory_entries SET created_at = '1999-12-31 23:00:00' WHERE id = ?", (old,))
+    con.commit()
+    con.close()
+    _write(OVERLAP + " today")   # refused as a twin of the first write; detection still runs
+    assert [m["entry_id"] for m in miss_write_env.misses()] == [old]   # the first write's entry is this session's

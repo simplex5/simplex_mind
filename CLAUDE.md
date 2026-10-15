@@ -204,6 +204,8 @@ simplex subconscious audit --report   # trigger recall/precision per moment; --r
 simplex memory sweep --review      # weekly retire proposal: review, then --approve/--reject <id|all>
 simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is ever deleted)
 simplex memory explain "<prompt>"   # replay the memory-recall decision read-only
+simplex memory explain --eval      # replay every logged recall miss: would recall show it now (HIT/MISS), plus a noise sample
+simplex memory miss 163            # log that memory #163 should have been shown (--prompt-id N / --at "<UTC>"; --list)
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
 simplex agents --days 7            # the agent launches the guard hook saw: type, ticket, model and effort from the definition file, launched or refused (--ticket, --session, --refused)
@@ -382,6 +384,10 @@ gate skips both kinds too, so they count toward none of its prompt windows and a
 was due waits for the next real prompt. The memory hook also skips prompts under 5 words and
 slash commands, and never injects an `event` entry older than 14 days (`EVENT_MAX_AGE_DAYS`).
 `simplex memory explain "<prompt>"` replays its decision read-only.
+Every recall decision is logged to hooks.db `recall_log`; a memory that should have been shown
+and was not is a miss in `recall_misses`, logged by `simplex memory miss` or automatically when a
+memory write overlaps (>= 0.6) an entry not shown that session, and `simplex memory explain --eval`
+replays every miss (SIMP-L3-030).
 
 **Write a memory entry:**
 ```bash

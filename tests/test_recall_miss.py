@@ -1,0 +1,217 @@
+"""recall misses (SIMP-L3-030): record_miss is idempotent per (session, memory),
+`simplex memory miss` picks the prompt that should have shown the memory (the
+latest row that did not, --prompt-id, or --at from conversation history), and
+--list shows every miss. Every database is a temp file."""
+import json
+import sqlite3
+
+import pytest
+
+from memory import hook_state, recall_miss
+
+
+@pytest.fixture
+def miss_env(tmp_path, monkeypatch, mem_db):
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    monkeypatch.delenv(recall_miss.SESSION_ENV, raising=False)
+    cdb = recall_miss._conversation_db()
+    monkeypatch.setattr(cdb, "DB_PATH", tmp_path / "conversation_history.db")
+
+    def add(content="The navmesh bake uses the walkable layer only.", importance=7):
+        return mem_db.add_entry(content, importance=importance, scope="global")["entry"]["id"]
+
+    def log(session, prompt, injected=(), created_at=None):
+        log_id = hook_state.log_recall(session, prompt, None, [], list(injected))
+        if created_at:
+            con = hook_state.get_connection()
+            con.execute("UPDATE recall_log SET created_at = ? WHERE id = ?", (created_at, log_id))
+            con.commit()
+            con.close()
+        return log_id
+
+    def misses():
+        con = hook_state.get_connection()
+        rows = [dict(r) for r in con.execute("SELECT * FROM recall_misses ORDER BY id")]
+        con.close()
+        return rows
+
+    return type("Env", (), {"add": staticmethod(add), "log": staticmethod(log),
+                            "misses": staticmethod(misses), "cdb": cdb, "tmp": tmp_path})
+
+
+def _run(capsys, *argv):
+    rc = recall_miss.main(list(argv))
+    out = capsys.readouterr().out
+    return rc, out
+
+
+def test_record_miss_is_idempotent_per_session_and_entry(miss_env):
+    first = recall_miss.record_miss(7, "s1", None, "manual")
+    again = recall_miss.record_miss(7, "s1", 3, "overlap-write")
+    other = recall_miss.record_miss(7, "s2", None, "manual")
+    assert first["existing"] is False and again["existing"] is True
+    assert again["id"] == first["id"] and again["detected_by"] == "manual"
+    assert other["id"] != first["id"]
+    assert first["refile_state"] == "none"
+    assert len(miss_env.misses()) == 2
+
+
+def test_default_row_skips_the_latest_row_that_showed_the_entry(miss_env, capsys):
+    eid = miss_env.add()
+    before = miss_env.log("sess-default-1", "how does the navmesh bake treat walkable layers",
+                          created_at="2026-10-15 18:42:12")
+    miss_env.log("sess-default-1", "no, the navmesh rule we wrote down", injected=[eid],
+                 created_at="2026-10-15 18:45:00")
+    rc, out = _run(capsys, str(eid), "--session", "sess-default-1")
+    assert rc == 0
+    assert out == (f"OK miss #1 recorded: memory #{eid} should have been shown at prompt {before} "
+                   f"(session sess-def, 2026-10-15 18:42:12): \"how does the navmesh bake treat walkable layers\"\n")
+    assert miss_env.misses()[0]["recall_log_id"] == before
+    rc, out = _run(capsys, str(eid), "--session", "sess-default-1")
+    assert rc == 0 and out == f"OK miss #1 already recorded for memory #{eid} in session sess-def\n"
+
+
+def test_session_defaults_to_the_env_and_accepts_a_unique_prefix(miss_env, capsys, monkeypatch):
+    eid = miss_env.add()
+    log_id = miss_env.log("5a2dd641-aaaa", "where is the navmesh rule")
+    miss_env.log("77777777-bbbb", "something else entirely")
+    monkeypatch.setenv(recall_miss.SESSION_ENV, "5a2dd641-aaaa")
+    rc, out = _run(capsys, str(eid))
+    assert rc == 0 and f"prompt {log_id} (session 5a2dd641," in out
+    monkeypatch.delenv(recall_miss.SESSION_ENV)
+    other = miss_env.add("A second fact about blender plugin installs and wrong packages.")
+    rc, out = _run(capsys, str(other), "--session", "5a2d")
+    assert rc == 0 and miss_env.misses()[-1]["session_id"] == "5a2dd641-aaaa"
+
+
+def test_ambiguous_and_unknown_prefixes_are_errors(miss_env, capsys):
+    eid = miss_env.add()
+    miss_env.log("abc-one", "first prompt about the navmesh")
+    miss_env.log("abc-two", "second prompt about the navmesh")
+    rc, out = _run(capsys, str(eid), "--session", "abc")
+    assert rc == 1 and "ambiguous" in out and "abc-one" in out and "abc-two" in out
+    rc, out = _run(capsys, str(eid), "--session", "zzz")
+    assert rc == 1 and "unknown session 'zzz'" in out
+    rc, out = _run(capsys, str(eid))
+    assert rc == 1 and "no session" in out
+    assert miss_env.misses() == []
+
+
+def test_prompt_id_from_another_session_is_refused(miss_env, capsys):
+    eid = miss_env.add()
+    miss_env.log("sess-mine", "my prompt about the navmesh")
+    theirs = miss_env.log("sess-theirs", "their prompt about the navmesh")
+    rc, out = _run(capsys, str(eid), "--session", "sess-mine", "--prompt-id", str(theirs))
+    assert rc == 1 and "belongs to session sess-the" in out
+    assert miss_env.misses() == []
+    mine = miss_env.log("sess-mine", "another prompt of mine")
+    rc, out = _run(capsys, str(eid), "--session", "sess-mine", "--prompt-id", str(mine))
+    assert rc == 0 and miss_env.misses()[0]["recall_log_id"] == mine
+
+
+def test_unknown_entry_and_no_row_are_refused(miss_env, capsys):
+    eid = miss_env.add()
+    miss_env.log("sess-x", "a prompt that showed it", injected=[eid])
+    rc, out = _run(capsys, "9999", "--session", "sess-x")
+    assert rc == 1 and "memory entry 9999 not found" in out
+    rc, out = _run(capsys, str(eid), "--session", "sess-x")
+    assert rc == 1 and "--prompt-id" in out and "--at" in out
+    assert miss_env.misses() == []
+
+
+def test_parse_injected_reads_the_leading_ids_of_each_verdict():
+    reason = "#149 emb b=0.00 cov=0.06 c=0.75; #147 emb b=0.00 cov=0.06 c=0.74"
+    assert recall_miss.parse_injected(reason) == [149, 147]
+    assert recall_miss.parse_injected("#12 kw b=1.00 cov=0.80 c=0.00 | signal=3 emb=skipped(signal=3)") == [12]
+    assert recall_miss.parse_injected("no-match best=#5 kw b=0.10 cov=0.10 c=0.00 signal=4 emb=ran") == []
+    assert recall_miss.parse_injected("short-or-command-prompt") == []
+    assert recall_miss.parse_injected(None) == []
+
+
+def _history(miss_env, session, messages):
+    con = miss_env.cdb.get_connection()
+    miss_env.cdb.upsert_session(con, session, slug=None, source_file=None, git_branch="develop",
+                                first_message_at=messages[0][2], last_message_at=messages[-1][2],
+                                message_count=len(messages))
+    for i, (role, content, ts) in enumerate(messages):
+        miss_env.cdb.insert_message(con, f"u{i}", session, role, content, ts, sequence_num=i)
+    con.commit()
+    con.close()
+
+
+def test_at_builds_a_row_from_conversation_history_and_the_hook_event(miss_env, capsys):
+    eid = miss_env.add()
+    session = "5a2dd641-1111-2222-3333-444455556666"
+    _history(miss_env, session, [
+        ("user", "earlier prompt", "2026-10-15T18:30:00.000Z"),
+        ("user", "how does the navmesh bake treat walkable layers", "2026-10-15T18:42:12.481Z"),
+        ("assistant", "an answer", "2026-10-15T18:42:13.000Z"),
+    ])
+    con = hook_state.get_connection()
+    con.execute("INSERT INTO hook_events (session_id, hook, check_name, outcome, reason, created_at) "
+                "VALUES (?, 'memory_recall', 'invocation', 'fired', ?, '2026-10-15 18:42:14')",
+                (session, "#149 emb b=0.00 cov=0.06 c=0.75; #147 emb b=0.00 cov=0.06 c=0.74"))
+    con.commit()
+    con.close()
+    rc, out = _run(capsys, str(eid), "--session", "5a2dd641", "--at", "2026-10-15 18:42:11", "--json")
+    assert rc == 0, out
+    result = json.loads(out)
+    assert result["success"] and result["existing"] is False and result["detected_by"] == "manual"
+    row = result["recall_log"]
+    assert row["session_id"] == session and row["created_at"] == "2026-10-15 18:42:12"
+    assert row["prompt_excerpt"] == "how does the navmesh bake treat walkable layers"
+    assert json.loads(row["injected"]) == [149, 147]
+    assert result["recall_log_id"] == row["id"]
+
+
+def test_at_with_no_message_near_that_time_is_an_error(miss_env, capsys):
+    eid = miss_env.add()
+    _history(miss_env, "sess-at", [("user", "a prompt", "2026-10-15T18:30:00Z")])
+    rc, out = _run(capsys, str(eid), "--session", "sess-at", "--at", "2026-10-15 18:30:05")
+    assert rc == 1 and "no user message" in out
+    rc, out = _run(capsys, str(eid), "--session", "sess-at", "--at", "yesterday")
+    assert rc == 1 and "YYYY-MM-DD HH:MM:SS" in out
+    assert miss_env.misses() == []
+
+
+def test_at_without_a_hook_event_logs_an_empty_injected(miss_env, capsys):
+    eid = miss_env.add()
+    _history(miss_env, "sess-quiet", [("user", "the navmesh question", "2026-10-15T18:30:00Z")])
+    rc, out = _run(capsys, str(eid), "--session", "sess-quiet", "--at", "2026-10-15 18:30:00", "--json")
+    assert rc == 0 and json.loads(json.loads(out)["recall_log"]["injected"]) == []
+
+
+def test_list_prints_newest_first_with_a_count(miss_env, capsys):
+    a = recall_miss.record_miss(5, "aaaaaaaa-1", 12, "manual")
+    b = recall_miss.record_miss(6, "bbbbbbbb-2", None, "overlap-write")
+    con = hook_state.get_connection()
+    con.execute("UPDATE recall_misses SET created_at = '2026-10-15 10:00:00' WHERE id = ?", (a["id"],))
+    con.execute("UPDATE recall_misses SET created_at = '2026-10-15 11:00:00' WHERE id = ?", (b["id"],))
+    con.commit()
+    con.close()
+    rc, out = _run(capsys, "--list")
+    assert rc == 0
+    assert out.splitlines() == [
+        f"#{b['id']}  memory #6  overlap-write  session bbbbbbbb  prompt -  2026-10-15 11:00:00",
+        f"#{a['id']}  memory #5  manual  session aaaaaaaa  prompt 12  2026-10-15 10:00:00",
+        "2 miss(es)",
+    ]
+    rc, out = _run(capsys, "--list", "--json")
+    assert [m["id"] for m in json.loads(out)["misses"]] == [b["id"], a["id"]]
+
+
+def test_list_with_no_misses(miss_env, capsys):
+    assert _run(capsys, "--list") == (0, "0 miss(es)\n")
+
+
+def test_no_entry_id_is_a_usage_error(miss_env, capsys):
+    assert recall_miss.main([]) == 2
+
+
+def test_tables_and_indexes_exist(miss_env):
+    hook_state.get_connection().close()
+    con = sqlite3.connect(miss_env.tmp / "hooks.db")
+    names = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+    con.close()
+    assert {"recall_log", "recall_misses", "idx_recall_log_session",
+            "idx_recall_misses_session_entry"} <= names

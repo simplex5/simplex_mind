@@ -26,8 +26,8 @@ def recall_env(tmp_path, monkeypatch, mem_db, fake_projects, on_branch):
         assert r["success"], r
         return r["entry"]["id"] if "entry" in r else r["id"]
 
-    def run(prompt, session_id="s1"):
-        payload = json.dumps({"session_id": session_id, "prompt": prompt}).encode()
+    def run(prompt, session_id="s1", **extra):
+        payload = json.dumps({"session_id": session_id, "prompt": prompt, **extra}).encode()
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload)))
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -41,7 +41,18 @@ def recall_env(tmp_path, monkeypatch, mem_db, fake_projects, on_branch):
         con.close()
         return rows
 
-    return SimpleNamespace(add=add, run=run, events=events, mem_db=mem_db)
+    def recall_log():
+        con = sqlite3.connect(tmp_path / "hooks.db")
+        con.row_factory = sqlite3.Row
+        try:
+            return [dict(r) for r in con.execute("SELECT * FROM recall_log ORDER BY id")]
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            con.close()
+
+    return SimpleNamespace(add=add, run=run, events=events, recall_log=recall_log, mem_db=mem_db,
+                           hooks_db=tmp_path / "hooks.db")
 
 
 PROMPT = "how does the unity navmesh agent snap behave after enabling it during validate"
@@ -392,3 +403,145 @@ def test_the_other_auto_continuation_wordings_are_skipped_too(recall_env, openin
               "do not repeat work that is already complete. unity navmesh agent snap validate")
     assert recall_env.run(notice)[1] is None
     assert ("skipped", "harness-prompt") in recall_env.events()
+
+
+# --- recall measurement (SIMP-L3-030) ---
+
+def test_fired_and_no_match_prompts_each_write_one_recall_log_row(recall_env):
+    eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
+    fired = "why do agents re-snap after enable when the navmesh bake changes the walkable layer"
+    rc, out = recall_env.run(fired, "log", transcript_path="/tmp/t/log.jsonl")
+    assert out is not None
+    rc, out = recall_env.run("please summarize the quarterly budget spreadsheet totals for finance", "log")
+    assert out is None
+    rows = recall_env.recall_log()
+    assert len(rows) == 2
+    assert rows[0]["session_id"] == "log" and rows[0]["prompt_excerpt"] == fired
+    assert rows[0]["transcript_path"] == "/tmp/t/log.jsonl"
+    assert json.loads(rows[0]["injected"]) == [eid]
+    assert {"navmesh", "bake", "walkable"} <= set(json.loads(rows[0]["situation_terms"]))
+    assert rows[0]["lit_nodes"] is None
+    assert json.loads(rows[1]["injected"]) == [] and rows[1]["transcript_path"] is None
+    assert {"quarterly", "budget", "spreadsheet"} <= set(json.loads(rows[1]["situation_terms"]))
+
+
+def test_recall_log_prompt_is_cut_to_2000_characters(recall_env):
+    recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
+    recall_env.run("why do agents re-snap after the navmesh bake " + "x" * 3000, "long")
+    assert len(recall_env.recall_log()[0]["prompt_excerpt"]) == 2000
+
+
+def test_skipped_exits_write_no_recall_log_row(recall_env, monkeypatch):
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    recall_env.run("unity navmesh snap")
+    recall_env.run("<task-notification>\n<task-id>abc</task-id>\n<summary>unity navmesh agent snap "
+                   "validate</summary>\n</task-notification>")
+    recall_env.run("You can continue now. Continue the task you were working on, unity navmesh agent snap")
+    monkeypatch.setattr(memory_recall, "candidates", lambda injected: (_ for _ in ()).throw(RuntimeError("x")))
+    recall_env.run(PROMPT, "degraded")
+    outcomes = [o for o, _ in recall_env.events()]
+    assert outcomes.count("skipped") == 3 and "degraded" in outcomes
+    assert recall_env.recall_log() == []
+
+
+def test_failing_recall_log_write_leaves_the_hook_output_identical(recall_env, monkeypatch):
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    rc_ok, out_ok = recall_env.run(PROMPT, "first")
+
+    def boom(*a, **kw):
+        raise RuntimeError("recall_log is broken")
+    monkeypatch.setattr(hook_state, "log_recall", boom)
+    rc_bad, out_bad = recall_env.run(PROMPT, "second")
+    assert rc_bad == rc_ok == 0
+    assert out_bad == out_ok and out_ok is not None
+    assert len(recall_env.recall_log()) == 1   # only the first run's row
+
+
+NAV = "The navmesh bake uses the walkable layer only; agents re-snap after enable."
+NAV_PROMPT = "why do agents re-snap after enable when the navmesh bake changes the walkable layer"
+
+
+def _seed_miss(recall_env, entry_id, prompt, session="sess-eval", injected=(), log=True):
+    from memory import recall_miss
+    log_id = hook_state.log_recall(session, prompt, None, [], list(injected)) if log else None
+    return recall_miss.record_miss(entry_id, session, log_id, "manual"), log_id
+
+
+def _eval(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain", "--eval"])
+    assert memory_recall.main() == 0
+    return capsys.readouterr().out
+
+
+def test_eval_with_no_log_prints_zero_cases(recall_env, monkeypatch, capsys):
+    out = _eval(monkeypatch, capsys)
+    assert out.splitlines() == ["MISSES: 0 case(s)", "NOISE: 0 recent prompt(s) replayed"]
+
+
+def test_eval_hit_miss_not_a_candidate_and_skip(recall_env, monkeypatch, capsys):
+    hit = recall_env.add(NAV)
+    other = recall_env.add("Blender MCP PyPI name collision installs the wrong project.")
+    low = recall_env.add("The navmesh bake low importance note about agents and walkable layers.", importance=4)
+    _seed_miss(recall_env, hit, NAV_PROMPT, "sess-aaaa1111")
+    _, miss_log = _seed_miss(recall_env, other, NAV_PROMPT, "sess-bbbb2222")
+    _seed_miss(recall_env, low, NAV_PROMPT, "sess-cccc3333")
+    _seed_miss(recall_env, hit, NAV_PROMPT, "sess-dddd4444", log=False)
+    out = _eval(monkeypatch, capsys)
+    lines = out.splitlines()
+    assert lines[0] == "MISSES: 4 case(s) — 1 hit, 2 miss, 1 skipped"
+    assert lines[1].startswith(f"  HIT   memory #{hit}  prompt ") and "session sess-aaa" in lines[1]
+    assert lines[1].endswith(f'"{NAV_PROMPT[:60]}"')
+    assert lines[2].startswith(f"  MISS  memory #{other}  prompt {miss_log}  session sess-bbb")
+    assert "(rank 2, #%d none b=0.00" % other in lines[2]
+    assert lines[3].startswith(f"  MISS  memory #{low}  ")
+    assert lines[3].endswith("(not a candidate: importance 4 below MIN_IMPORTANCE 6)")
+    assert lines[4] == f"  SKIP  memory #{hit}  (no prompt recorded)"
+    assert lines[5] == "NOISE: 0 recent prompt(s) replayed"
+
+
+def test_eval_noise_sample_counts_new_admits(recall_env, monkeypatch, capsys):
+    eid = recall_env.add(NAV)
+    hook_state.log_recall("n1", NAV_PROMPT, None, [], [eid])          # admitted then and now
+    later = hook_state.log_recall("n2", NAV_PROMPT, None, [], [])     # once-per-session excluded then
+    hook_state.log_recall("n3", "please summarize the quarterly budget spreadsheet totals", None, [], [])
+    out = _eval(monkeypatch, capsys)
+    lines = out.splitlines()
+    assert lines[0] == "MISSES: 0 case(s)"
+    assert lines[1] == "NOISE: 3 recent prompt(s) replayed — 2 admitted now, 1 logged then, 1 new admit(s)"
+    assert lines[2] == f'  +#{eid} at prompt {later}: "{NAV_PROMPT[:60]}"'
+    assert len(lines) == 3
+
+
+def test_eval_writes_nothing(recall_env, monkeypatch, capsys):
+    eid = recall_env.add(NAV)
+    _seed_miss(recall_env, eid, NAV_PROMPT)
+    before = (len(recall_env.recall_log()), recall_env.events())
+    _eval(monkeypatch, capsys)
+    assert (len(recall_env.recall_log()), recall_env.events()) == before
+    con = recall_env.mem_db.get_connection()
+    assert con.execute("SELECT access_count FROM memory_entries WHERE id = ?", (eid,)).fetchone()[0] == 0
+    con.close()
+
+
+def test_explain_decides_through_replay(recall_env, monkeypatch, capsys):
+    recall_env.add(NAV)
+    seen = []
+    real = memory_recall.replay
+    monkeypatch.setattr(memory_recall, "replay", lambda p, *a, **kw: seen.append(p) or real(p, *a, **kw))
+    monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain", NAV_PROMPT])
+    assert memory_recall.main() == 0
+    assert seen == [NAV_PROMPT]
+    assert "--eval" in memory_recall.USAGE
+
+
+def test_eval_noise_does_not_count_an_id_the_session_injected_earlier(recall_env, monkeypatch, capsys):
+    """The once-per-session throttle kept #eid out of the second row; admitting it
+    on replay is not a new admit (SIMP-L3-030 ruling 3)."""
+    eid = recall_env.add(NAV)
+    hook_state.log_recall("same", NAV_PROMPT, None, [], [eid])
+    hook_state.log_recall("same", NAV_PROMPT, None, [], [])
+    out = _eval(monkeypatch, capsys)
+    assert out.splitlines() == [
+        "MISSES: 0 case(s)",
+        "NOISE: 2 recent prompt(s) replayed — 2 admitted now, 1 logged then, 0 new admit(s)",
+    ]

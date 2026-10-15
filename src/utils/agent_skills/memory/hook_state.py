@@ -6,7 +6,7 @@ Purpose: Durable per-session state + append-only event log for the hook layer
          those leaked forever (never cleaned), died on temp wipes, and left no
          queryable trail of what the enforcement layer actually did.
 
-Four tables:
+Six tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
         throttle state the hooks already kept, now durable and inspectable.
     hook_events — append-only observability: one row per check outcome plus one
@@ -23,6 +23,13 @@ Four tables:
         (SIMP-D1-079): the agent type, the ticket named in its prompt, the model
         and effort its definition file sets, and whether it was launched or
         refused. Read by `simplex agents` and the protocol gate's delegation check.
+    recall_log — one row per memory_recall decision (SIMP-L3-030): the prompt,
+        its signal terms and the entry ids injected ([] on no-match), so a recall
+        miss can be pinned to the prompt that should have shown the memory.
+    recall_misses — one row per memory that should have been shown in a session
+        and was not (`simplex memory miss`, or a memory write that re-records a
+        fact recall never showed). Never pruned; the recall_log rows they point
+        at survive retention.
 
 Contract: every public function is fail-open and silent — hook state must
 never crash a hook or block a prompt. A broken hooks.db degrades to
@@ -90,7 +97,30 @@ CREATE TABLE IF NOT EXISTS agent_launches (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_agent_launches_session ON agent_launches(session_id, created_at);
+CREATE TABLE IF NOT EXISTS recall_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    prompt_excerpt TEXT,
+    transcript_path TEXT,
+    situation_terms TEXT,
+    lit_nodes TEXT,
+    injected TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_recall_log_session ON recall_log(session_id, created_at);
+CREATE TABLE IF NOT EXISTS recall_misses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    recall_log_id INTEGER,
+    entry_id INTEGER NOT NULL,
+    detected_by TEXT NOT NULL,
+    refile_state TEXT NOT NULL DEFAULT 'none',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recall_misses_session_entry ON recall_misses(session_id, entry_id);
 """
+
+RECALL_PROMPT_CHARS = 2000   # recall_log.prompt_excerpt cap
 
 
 TASK_NOTIFICATION_TAG = "<task-notification>"
@@ -249,6 +279,33 @@ def log_launch(session_id: str, agent_type: str, outcome: str, reason: str = "",
         return True
     except Exception:
         return False
+
+
+def log_recall(session_id: str, prompt: str, transcript_path: str = None,
+               situation_terms=None, injected=None):
+    """Append one recall_log row (SIMP-L3-030): one per memory_recall decision.
+    situation_terms and injected are stored as JSON lists; lit_nodes stays NULL.
+    Rows past RETENTION_DAYS are pruned on the way, except the ones a
+    recall_misses row points at. Fail-open: returns the new row id, or None."""
+    try:
+        conn = get_connection()
+        try:
+            cur = conn.execute(
+                "INSERT INTO recall_log (session_id, prompt_excerpt, transcript_path, situation_terms, "
+                "injected) VALUES (?, ?, ?, ?, ?)",
+                (session_id, (prompt or "")[:RECALL_PROMPT_CHARS], transcript_path,
+                 json.dumps(list(situation_terms or [])), json.dumps(list(injected or []))))
+            row_id = cur.lastrowid
+            conn.execute(
+                "DELETE FROM recall_log WHERE created_at < datetime('now', ?) AND id NOT IN "
+                "(SELECT recall_log_id FROM recall_misses WHERE recall_log_id IS NOT NULL)",
+                (f"-{RETENTION_DAYS} days",))
+            conn.commit()
+        finally:
+            conn.close()
+        return row_id
+    except Exception:
+        return None
 
 
 def log_event(hook: str, session_id: str = None, check_name: str = None,

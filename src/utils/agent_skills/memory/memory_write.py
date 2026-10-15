@@ -24,6 +24,7 @@ Output:
     JSON result with success status
 """
 
+import os
 import sys
 import argparse
 from datetime import datetime
@@ -68,6 +69,14 @@ except ImportError:
         import hook_state as _hook_state
     except ImportError:
         _hook_state = None
+
+try:
+    from . import recall_miss as _recall_miss
+except ImportError:
+    try:
+        import recall_miss as _recall_miss
+    except ImportError:
+        _recall_miss = None
 
 # Near-duplicate guard (SIMP-D2-094; MemPalace check_duplicate adopted).
 # Coverage = share of the new entry's content tokens already present in one
@@ -118,6 +127,66 @@ def check_duplicate(content: str, scope: Optional[str], allow_duplicate: bool = 
                f"— consider --supersedes {hit['id']} or `simplex memory retire {hit['id']} --reason ...`")
     _log_dup("warned", reason + (" allow_duplicate" if allow_duplicate and strong and visible else ""))
     return {"refuse": False, "error": None, "warning": warning, "hit": hit}
+
+def _created_since(ids: List[int], since: str) -> set:
+    """The ids among `ids` whose created_at is at or after `since`."""
+    try:
+        from .memory_db import get_connection
+    except ImportError:
+        from memory_db import get_connection
+    conn = get_connection()
+    try:
+        marks = ",".join("?" * len(ids))
+        return {r[0] for r in conn.execute(
+            f"SELECT id FROM memory_entries WHERE id IN ({marks}) AND created_at >= ?", [*ids, since])}
+    finally:
+        conn.close()
+
+
+def detect_recall_misses(content: str, scope: Optional[str], written_id: Optional[int] = None) -> List[int]:
+    """Automatic recall-miss detection (SIMP-L3-030, ruling R1): a write that
+    re-records a fact already on file, which recall did not show this session,
+    is a miss. Overlap = find_similar_entries at >= DUP_WARN_COVERAGE, visible to
+    the write (same scope or global, as check_duplicate rules), the entry just
+    written excluded, and so is any entry created at or after the session's
+    start stamp. Shown = the memory_recall hook state plus every recall_log
+    row of the session. Needs CLAUDE_CODE_SESSION_ID. Fully fail-open: returns
+    the entry ids of the new misses, [] on any error."""
+    try:
+        raw = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if not raw or _recall_miss is None:
+            return []
+        session_id = _recall_miss.sanitize_session_id(raw)
+        new_scope = resolve_scope(scope) or 'global'
+        hits = find_similar_entries(content, min_coverage=DUP_WARN_COVERAGE,
+                                    limit=3 + (1 if written_id is not None else 0))
+        hits = [h for h in hits if h["id"] != written_id
+                and (h["scope"] == new_scope or h["scope"] == "global")][:3]
+        if not hits:
+            return []
+        # An entry filed during this session is not a miss: recall never had a
+        # prompt to show it at. No session-start stamp -> nothing is skipped.
+        start = _hook_state.get_session_start(session_id) if _hook_state is not None else None
+        if start:
+            fresh = _created_since([h["id"] for h in hits], start)
+            hits = [h for h in hits if h["id"] not in fresh]
+            if not hits:
+                return []
+        shown = _recall_miss.shown_ids(session_id)
+        log_id = _recall_miss.latest_log_id(session_id)
+        logged = []
+        for h in hits:
+            if h["id"] in shown:
+                continue
+            miss = _recall_miss.record_miss(h["id"], session_id, log_id, "overlap-write")
+            if not miss.get("existing"):
+                logged.append(h["id"])
+                print(f"NOTE recall miss logged: memory #{h['id']} was already on file but not shown "
+                      f"this session (simplex memory miss --list)", file=sys.stderr)
+        return logged
+    except Exception:
+        return []
+
 
 # Import ticket_db for --ticket cross-reference
 _append_note = None
@@ -288,8 +357,11 @@ def write_to_memory(
                                         "duplicate_of": verdict["hit"]["id"]}
                 results["success"] = False
                 results["error"] = verdict["error"]
+                detect_recall_misses(content, scope)
                 return
             db_result = add_entry(**fields)
+            written = (db_result.get("entry") or {}).get("id") if db_result.get("success") else None
+            detect_recall_misses(content, scope, written)
         results["db_result"] = db_result
         if db_result.get('success') and db_result.get('message'):
             results["message"] = db_result['message']

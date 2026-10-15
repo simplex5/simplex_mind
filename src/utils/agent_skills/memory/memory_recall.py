@@ -21,7 +21,8 @@ Guarantees:
 - Reads memory.db read-only for matching; its only memory.db write is the
   access bookkeeping (last_accessed / access_count / memory_access_log) for
   entries it injected — the data that decides which memories earn their keep.
-  Session throttle state + observability rows go to database/hooks.db.
+  Session throttle state + observability rows go to database/hooks.db, with
+  one recall_log row per decision (SIMP-L3-030) for `--explain --eval`.
 - At most MAX_ENTRIES per prompt, each capped at ENTRY_CHARS, each injected
   at most once per session; trivial prompts and slash commands skipped.
 - Visible `[memory-recall: #id, #id]` marker line (systemMessage) when it
@@ -314,12 +315,20 @@ def _reason(result: dict) -> str:
     return f"no-match {tail}"
 
 
+def replay(prompt: str, session_id: str = None, created_at: str = None) -> dict:
+    """The recall decision for one prompt against the hook's pool with nothing
+    excluded: analyse()'s result. Read-only. session_id and created_at are not
+    used yet; they are where the conversation situation will be rebuilt from
+    (SIMP-L3-030 piece 4). explain and --eval both decide through here."""
+    return analyse(prompt, candidates(set()))
+
+
 def explain(prompt: str) -> int:
     """`--explain "<prompt>"`: replay the hook's decision for a prompt against the
     current pool and print every verdict. Read-only — no hooks.db row, no
     access bookkeeping, no session throttle."""
     pool = candidates(set())
-    result = analyse(prompt, pool)
+    result = replay(prompt)
     rows = result["rows"]
     embedded = sum(1 for e in pool if e.get("embedding"))
     noise = sorted(result["noise"])
@@ -343,6 +352,138 @@ def explain(prompt: str) -> int:
         print(f"  {_verdict(r)}  shared: {', '.join(r['shared']) or '-'}")
     if not rejected:
         print("  (none)")
+    return 0
+
+
+def _one_line(text: str, width: int) -> str:
+    return " ".join((text or "").split())[:width]
+
+
+def _hooks_db_rows(sql: str, params=()) -> list:
+    """Rows from hooks.db opened read-only; [] when the file or the table is
+    missing (a checkout whose hooks predate recall_log)."""
+    db = Path(hook_state.DB_PATH)
+    if not db.exists():
+        return []
+    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        con.row_factory = sqlite3.Row
+        return [dict(r) for r in con.execute(sql, params).fetchall()]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        con.close()
+
+
+def _not_candidate_reason(entry_id: int) -> str:
+    """Why an entry is not in candidates(set()), in the terms of its filters."""
+    pred_sql, pred_params = memory_db.scope_predicate('auto')
+    con = _read_only()
+    try:
+        con.row_factory = sqlite3.Row
+        row = con.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+        if row is None:
+            return "not in memory.db"
+        row = dict(row)
+        visible = con.execute(f"SELECT 1 FROM memory_entries WHERE {pred_sql} AND id = ?",
+                              [*pred_params, entry_id]).fetchone()
+        expired = con.execute("SELECT 1 FROM memory_entries WHERE id = ? AND expires_at IS NOT NULL "
+                              "AND expires_at <= datetime('now')", (entry_id,)).fetchone()
+    finally:
+        con.close()
+    if not row.get("is_active"):
+        return "inactive"
+    if expired:
+        return "expired"
+    if not visible:
+        return f"scope {row.get('scope')} not visible here"
+    if (row.get("importance") or 0) < MIN_IMPORTANCE:
+        return f"importance {row.get('importance')} below MIN_IMPORTANCE {MIN_IMPORTANCE}"
+    if row.get("type") == "event":
+        return f"event older than EVENT_MAX_AGE_DAYS ({EVENT_MAX_AGE_DAYS} days)"
+    return "excluded from the pool"
+
+
+EVAL_NOISE_ROWS = 50   # newest recall_log rows no miss points at, replayed as a noise sample
+EVAL_NOISE_SHOWN = 5   # new-admit lines printed
+
+
+def evaluate() -> int:
+    """`--explain --eval`: replay every logged recall miss (SIMP-L3-030) and say
+    whether recall would show the memory now, then replay a sample of recent
+    prompts to count what recall would admit that it did not then. Read-only:
+    hooks.db is opened read-only, no access bookkeeping."""
+    misses = _hooks_db_rows(
+        "SELECT m.id, m.entry_id, m.session_id, m.recall_log_id, l.prompt_excerpt, l.created_at "
+        "FROM recall_misses m LEFT JOIN recall_log l ON l.id = m.recall_log_id ORDER BY m.id")
+    noise_rows = _hooks_db_rows(
+        "SELECT id, session_id, prompt_excerpt, injected, created_at FROM recall_log WHERE id NOT IN "
+        "(SELECT recall_log_id FROM recall_misses WHERE recall_log_id IS NOT NULL) "
+        "ORDER BY created_at DESC, id DESC LIMIT ?", (EVAL_NOISE_ROWS,))
+    lines, hit, miss, skipped = [], 0, 0, 0
+    pool_ids = {e["id"] for e in candidates(set())} if (misses or noise_rows) else set()
+    for m in misses:
+        if m["created_at"] is None:   # no recall_log row behind the miss
+            skipped += 1
+            lines.append(f"  SKIP  memory #{m['entry_id']}  (no prompt recorded)")
+            continue
+        result = replay(m["prompt_excerpt"] or "", m["session_id"], m["created_at"])
+        where = (f"memory #{m['entry_id']}  prompt {m['recall_log_id']}  session {(m['session_id'] or '')[:8]}  "
+                 f"{m['created_at']}  \"{_one_line(m['prompt_excerpt'], 60)}\"")
+        rows = result["rows"]
+        pos = next((i for i, r in enumerate(rows) if r["entry"]["id"] == m["entry_id"]), None)
+        if pos is not None and rows[pos]["admitted"]:
+            hit += 1
+            lines.append(f"  HIT   {where}")
+            continue
+        miss += 1
+        if m["entry_id"] not in pool_ids or pos is None:
+            why = f"not a candidate: {_not_candidate_reason(m['entry_id'])}"
+        else:
+            why = f"rank {pos + 1}, {_verdict(rows[pos])}"
+        lines.append(f"  MISS  {where}  ({why})")
+    if misses:
+        print(f"MISSES: {len(misses)} case(s) — {hit} hit, {miss} miss, {skipped} skipped")
+    else:
+        print("MISSES: 0 case(s)")
+    for line in lines:
+        print(line)
+
+    # What each sampled row's session had already injected before it: the
+    # once-per-session throttle held those back, so admitting them now is not new.
+    sessions = sorted({r["session_id"] for r in noise_rows if r["session_id"] is not None})
+    history = _hooks_db_rows(
+        f"SELECT id, session_id, injected, created_at FROM recall_log WHERE session_id IN "
+        f"({','.join('?' * len(sessions))})", sessions) if sessions else []
+
+    def _ids(text):
+        try:
+            value = json.loads(text or "[]")
+        except ValueError:
+            return set()
+        return set(value) if isinstance(value, list) else set()
+
+    admitted_now = logged_then = 0
+    new_admits = []
+    for row in noise_rows:
+        logged = _ids(row["injected"])
+        shown_before = set()
+        for h in history:
+            if h["session_id"] == row["session_id"] and \
+                    (h["created_at"], h["id"]) < (row["created_at"], row["id"]):
+                shown_before |= _ids(h["injected"])
+        now = [r["entry"]["id"] for r in replay(row["prompt_excerpt"] or "", row["session_id"],
+                                                 row["created_at"])["rows"] if r["admitted"]]
+        admitted_now += len(now)
+        logged_then += len(logged)
+        new_admits += [(eid, row) for eid in now if eid not in logged and eid not in shown_before]
+    if noise_rows:
+        print(f"NOISE: {len(noise_rows)} recent prompt(s) replayed — {admitted_now} admitted now, "
+              f"{logged_then} logged then, {len(new_admits)} new admit(s)")
+    else:
+        print("NOISE: 0 recent prompt(s) replayed")
+    for eid, row in new_admits[:EVAL_NOISE_SHOWN]:
+        print(f"  +#{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"")
     return 0
 
 
@@ -390,8 +531,26 @@ USAGE = (
     'usage: memory_recall.py --explain "<prompt>"   (simplex memory explain "<prompt>")\n'
     "       replays the recall decision for a prompt read-only: signal tokens, then every\n"
     "       candidate ADMITTED/REJECTED with its scores. Without --explain the script is\n"
-    "       the UserPromptSubmit hook and reads the hook payload from stdin."
+    "       the UserPromptSubmit hook and reads the hook payload from stdin.\n"
+    "       memory_recall.py --explain --eval   (simplex memory explain --eval)\n"
+    "       replays every logged recall miss read-only: HIT when recall would show the\n"
+    "       memory now, MISS with its rank or why it is not a candidate, then a noise\n"
+    "       sample of recent prompts with what recall would admit now that it did not then."
 )
+
+
+def sanitize_session_id(raw) -> str:
+    """The hook's session key: hooks.db rows are keyed by this form."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(raw))[:64]
+
+
+def _log_decision(session_id: str, prompt: str, transcript_path, result: dict, ids: list) -> None:
+    """One recall_log row per decision (SIMP-L3-030). Fail-open: a failing
+    write never changes the hook's output."""
+    try:
+        hook_state.log_recall(session_id, prompt, transcript_path, result["signal"], ids)
+    except Exception:
+        pass
 
 
 def main() -> int:
@@ -407,11 +566,13 @@ def main() -> int:
         if not words:
             print(USAGE, file=sys.stderr)
             return 2
+        if words == ["--eval"]:
+            return evaluate()
         return explain(" ".join(words))
     t0 = time.time()
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     prompt = (data.get("user_input") or data.get("prompt") or "").strip()
-    session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    session_id = sanitize_session_id(data.get("session_id", "unknown"))
 
     def _done(outcome: str, reason: str = "") -> int:
         hook_state.log_event("memory_recall", session_id, "invocation", outcome,
@@ -441,10 +602,11 @@ def main() -> int:
                               f"[memory-recall degraded: {type(e).__name__}: {e} — run doctor.py]"}))
         return _done("degraded", type(e).__name__)
 
+    ids = [e["id"] for e, _ in chosen]
+    _log_decision(session_id, prompt, data.get("transcript_path"), result, ids)
     if not chosen:
         return _done("skipped", _reason(result))
 
-    ids = [e["id"] for e, _ in chosen]
     context = PREAMBLE + "\n\n---\n\n".join(_render(e) for e, _ in chosen) + "\n</memory-recall>"
     print(json.dumps({
         "systemMessage": "[memory-recall: " + ", ".join(f"#{i}" for i in ids) + "]",

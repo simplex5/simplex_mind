@@ -40,6 +40,29 @@ def test_log_event_and_retention_prune(hooks_db):
     assert "s1" in ids
 
 
+def test_recall_log_retention_keeps_rows_a_miss_points_at(hooks_db):
+    """SIMP-L3-030: recall_log is pruned like hook_events, except the rows a
+    recall_misses row points at; recall_misses itself is never pruned."""
+    conn = hooks_db.get_connection()
+    for prompt in ("old-kept", "old-dropped"):
+        conn.execute("INSERT INTO recall_log (session_id, prompt_excerpt, injected, created_at) "
+                     "VALUES ('s0', ?, '[]', datetime('now', '-365 days'))", (prompt,))
+    kept = conn.execute("SELECT id FROM recall_log WHERE prompt_excerpt = 'old-kept'").fetchone()[0]
+    conn.execute("INSERT INTO recall_misses (session_id, recall_log_id, entry_id, detected_by, created_at) "
+                 "VALUES ('s0', ?, 5, 'manual', datetime('now', '-365 days'))", (kept,))
+    conn.commit()
+    conn.close()
+    new_id = hooks_db.log_recall("s1", "fresh prompt", None, ["navmesh"], [3])   # prunes on write
+    conn = hooks_db.get_connection()
+    prompts = {r["prompt_excerpt"] for r in conn.execute("SELECT prompt_excerpt FROM recall_log")}
+    misses = conn.execute("SELECT COUNT(*) FROM recall_misses").fetchone()[0]
+    row = conn.execute("SELECT * FROM recall_log WHERE id = ?", (new_id,)).fetchone()
+    conn.close()
+    assert prompts == {"old-kept", "fresh prompt"}
+    assert misses == 1
+    assert row["situation_terms"] == '["navmesh"]' and row["injected"] == "[3]" and row["lit_nodes"] is None
+
+
 def test_fail_open_when_db_path_is_a_directory(tmp_path, monkeypatch):
     bad = tmp_path / "not-a-db"
     bad.mkdir()
@@ -47,6 +70,7 @@ def test_fail_open_when_db_path_is_a_directory(tmp_path, monkeypatch):
     assert hook_state.get_state("g", "s", default="fallback") == "fallback"
     assert hook_state.set_state("g", "s", {"x": 1}) is False
     assert hook_state.log_event("g", "s") is False
+    assert hook_state.log_recall("s", "a prompt", None, [], []) is None
 
 
 # ── SIMP-D2-148: notification envelope and harness-sent prompts ──────────────
