@@ -19,7 +19,7 @@ A reads what its own recall logged, D depends on which memories that session has
 
 ## Prerequisites
 
-- [ ] The session is in `/Users/blackstar/projects/simplex_mind`. Inside a Claude session the venv
+- [ ] The session is in `/Users/<user>/projects/simplex_mind`. Inside a Claude session the venv
       is not active, so commands use `venv/bin/simplex`:
       ```
       ! venv/bin/simplex --help | head -3
@@ -41,7 +41,7 @@ A reads what its own recall logged, D depends on which memories that session has
 
 ## A. Every recall decision is logged
 
-- [ ] **A1. A message you send is logged.** Send this exact message to me in the session
+- [ x] **A1. A message you send is logged.** Send this exact message to me in the session
       (it has 7 words, so recall runs on it; I will just answer "logged"):
       ```
       checklist probe lantern 4417 for recall logging
@@ -55,7 +55,7 @@ A reads what its own recall logged, D depends on which memories that session has
       Fail: the line shows an older message, or nothing. Write the id here: ____
       Before you send the message, no row can contain "lantern 4417", so this cannot pass early.
 
-- [ ] **A2. A short message is not logged.** Send `ok thanks` to me, then run the same query:
+- [x ] **A2. A short message is not logged.** Send `ok thanks` to me, then run the same query:
       ```
       ! sqlite3 database/hooks.db "select id, scope, prompt_excerpt from recall_log order by id desc limit 1"
       ```
@@ -65,7 +65,7 @@ A reads what its own recall logged, D depends on which memories that session has
 
 ## B. The baffle miss and the replay
 
-- [ ] **B1. The 2026-10-15 baffle miss is on file.**
+- [x ] **B1. The 2026-10-15 baffle miss is on file.**
       ```
       ! venv/bin/simplex memory miss --list
       ```
@@ -74,7 +74,7 @@ A reads what its own recall logged, D depends on which memories that session has
       <!-- src: recall_miss.py _list -->
       Fail: `0 miss(es)` or no #163 line.
 
-- [ ] **B2. The replay judges the miss in the cad memories, from develop.**
+- [x ] **B2. The replay judges the miss in the cad memories, from develop.**
       ```
       ! venv/bin/simplex memory explain --eval
       ```
@@ -92,14 +92,14 @@ A reads what its own recall logged, D depends on which memories that session has
 
 ## C. Logging a miss by hand (these write nothing)
 
-- [ ] **C1. An unknown memory is refused.**
+- [x ] **C1. An unknown memory is refused.**
       ```
       ! venv/bin/simplex memory miss 999999 --session 5a2dd641
       ```
       Pass: `ERROR memory entry 999999 not found in memory.db`.
       <!-- src: recall_miss.py main, _fail -->
 
-- [ ] **C2. Logging the same miss twice makes no second record.**
+- [ x] **C2. Logging the same miss twice makes no second record.**
       ```
       ! venv/bin/simplex memory miss 163 --session 5a2dd641 --at "2026-10-15 18:42:12"
       ```
@@ -107,7 +107,7 @@ A reads what its own recall logged, D depends on which memories that session has
       <!-- src: recall_miss.py main, the miss["existing"] branch -->
       Fail: `OK miss #2 recorded: ...` (a duplicate was made).
 
-- [ ] **C3. With no session it refuses rather than guess.**
+- [ x] **C3. With no session it refuses rather than guess.**
       ```
       ! env -u CLAUDE_CODE_SESSION_ID venv/bin/simplex memory miss 163
       ```
@@ -119,7 +119,7 @@ A reads what its own recall logged, D depends on which memories that session has
 Both steps try to write the exact text of an existing memory. The duplicate guard refuses the
 write, so **nothing is added to memory.db**. D2 does add one row to the miss log (see Known limits).
 
-- [ ] **D1. Repeating a memory this session already showed is not a miss.** Memory #181 (the
+- [x ] **D1. Repeating a memory this session already showed is not a miss.** Memory #181 (the
       2026-10-14 develop-sync decisions) was shown in this session.
       ```
       ! venv/bin/simplex memory write --type decision --importance 6 --content "$(sqlite3 database/memory/memory.db 'select content from memory_entries where id=181')" 2>&1 | grep -E "Refused|NOTE recall miss"
@@ -129,7 +129,7 @@ write, so **nothing is added to memory.db**. D2 does add one row to the miss log
       <!-- src: memory_write.py check_duplicate (refuse band), detect_recall_misses (shown set = hook state injected + recall_log injected) -->
       Fail: a `NOTE recall miss logged: memory #181` line.
 
-- [ ] **D2. Repeating a memory this session never showed is a miss.** Memory #115 (the
+- [ x] **D2. Repeating a memory this session never showed is a miss.** Memory #115 (the
       2026-10-06 Windows ingest fix) has not been shown in this session. Run section D before
       anything else: the moment recall shows #115 in this session, D2 can no longer pass (that is what
       happened to the first choice, #86, while this checklist was being handed over).
