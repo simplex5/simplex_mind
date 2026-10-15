@@ -128,13 +128,14 @@ def test_parse_injected_reads_the_leading_ids_of_each_verdict():
     assert recall_miss.parse_injected(None) == []
 
 
-def _history(miss_env, session, messages):
+def _history(miss_env, session, messages, branch="develop"):
     con = miss_env.cdb.get_connection()
-    miss_env.cdb.upsert_session(con, session, slug=None, source_file=None, git_branch="develop",
+    miss_env.cdb.upsert_session(con, session, slug=None, source_file=None, git_branch=branch,
                                 first_message_at=messages[0][2], last_message_at=messages[-1][2],
                                 message_count=len(messages))
     for i, (role, content, ts) in enumerate(messages):
-        miss_env.cdb.insert_message(con, f"u{i}", session, role, content, ts, sequence_num=i)
+        miss_env.cdb.insert_message(con, f"{session}-u{i}", session, role, content, ts,
+                                    git_branch=branch, sequence_num=i)
     con.commit()
     con.close()
 
@@ -162,6 +163,19 @@ def test_at_builds_a_row_from_conversation_history_and_the_hook_event(miss_env, 
     assert row["prompt_excerpt"] == "how does the navmesh bake treat walkable layers"
     assert json.loads(row["injected"]) == [149, 147]
     assert result["recall_log_id"] == row["id"]
+    assert row["scope"] == "global"   # develop maps to no project
+
+
+def test_at_takes_the_scope_from_the_messages_branch(miss_env, capsys, fake_projects):
+    """Fix round 1 (F4): a project branch maps to that project through projects.yaml."""
+    eid = miss_env.add()
+    _history(miss_env, "sess-alpha", [("user", "the navmesh question", "2026-10-15T18:30:00Z")],
+             branch="alpha-branch")
+    rc, out = _run(capsys, str(eid), "--session", "sess-alpha", "--at", "2026-10-15 18:30:00", "--json")
+    assert rc == 0 and json.loads(out)["recall_log"]["scope"] == "alpha"
+    assert recall_miss.scope_for_branch("alpha-branch") == "alpha"
+    assert recall_miss.scope_for_branch("master") == "global"
+    assert recall_miss.scope_for_branch(None) == "global"
 
 
 def test_at_with_no_message_near_that_time_is_an_error(miss_env, capsys):

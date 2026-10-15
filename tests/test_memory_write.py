@@ -280,3 +280,21 @@ def test_entry_filed_this_session_is_not_a_miss(miss_write_env):
     con.close()
     _write(OVERLAP + " today")   # refused as a twin of the first write; detection still runs
     assert [m["entry_id"] for m in miss_write_env.misses()] == [old]   # the first write's entry is this session's
+
+
+def test_other_project_matches_do_not_push_a_real_miss_out(miss_write_env):
+    """Fix round 1 (F1): visibility is filtered before the cap of 3. Three
+    other-project entries with the same coverage and lower ids used to fill
+    all three places."""
+    for i in range(3):
+        miss_write_env.add_entry(f"{PUSH} beta copy {i}", scope="beta")
+    real = miss_write_env.add_entry(PUSH, scope="global")["entry"]["id"]
+    assert _write(OVERLAP, scope="alpha")["success"] is True
+    assert [m["entry_id"] for m in miss_write_env.misses()] == [real]
+
+
+def test_session_env_is_cleared_for_every_test():
+    """Fix round 1 (F3): conftest clears CLAUDE_CODE_SESSION_ID, so a run inside
+    a Claude session takes the same memory_write path as CI."""
+    import os
+    assert "CLAUDE_CODE_SESSION_ID" not in os.environ

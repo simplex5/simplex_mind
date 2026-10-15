@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,6 +56,50 @@ def _conversation_db():
         sys.path.insert(0, conv_dir)
     import conversation_db
     return conversation_db
+
+
+def scope_for_branch(branch):
+    """The recall scope a simplex_mind branch stood for: the projects.yaml
+    project whose branch it is, else 'global' (master, develop, unmapped)."""
+    try:
+        from .. import project_resolver
+    except ImportError:
+        import project_resolver
+    for cfg in project_resolver.load_projects().values():
+        if branch and cfg.get("branch") == branch:
+            return cfg.get("name") or "global"
+    return "global"
+
+
+def _branch_near(rows, at: datetime):
+    """git_branch of the (timestamp, git_branch) row nearest `at`, or None."""
+    best = None
+    for ts_text, branch in rows:
+        ts = _parse_ts(ts_text)
+        if ts is not None and branch:
+            gap = abs((ts - at).total_seconds())
+            if best is None or gap < best[0]:
+                best = (gap, branch)
+    return best[1] if best else None
+
+
+def session_scope_at(session_id: str, created_at: str):
+    """The scope a session was in at `created_at` (a hooks.db time), from the
+    git_branch of its conversation_history.db message nearest that time;
+    None when the history has no such message. Read-only."""
+    at = _parse_ts(created_at)
+    cdb = _conversation_db()
+    db = Path(cdb.DB_PATH)
+    if at is None or not session_id or not db.exists():
+        return None
+    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        rows = con.execute("SELECT timestamp, git_branch FROM messages WHERE session_id = ? "
+                           "AND git_branch IS NOT NULL AND git_branch != ''", (session_id,)).fetchall()
+    finally:
+        con.close()
+    branch = _branch_near(rows, at)
+    return scope_for_branch(branch) if branch else None
 
 
 def record_miss(entry_id: int, session_id: str, recall_log_id, detected_by: str) -> dict:
@@ -185,15 +230,15 @@ def _parse_ts(text: str):
 def _row_from_history(conn, session_id: str, at: datetime):
     """(recall_log row, error) for --at: the session's user text message within
     AT_MESSAGE_SECONDS of `at`, with injected from the memory_recall event of the
-    session within AT_EVENT_SECONDS of it. Reuses a recall_log row already built
-    for that message."""
+    session within AT_EVENT_SECONDS of it and scope from the message's git_branch
+    (scope_for_branch). Reuses a recall_log row already built for that message."""
     cdb = _conversation_db()
     if not Path(cdb.DB_PATH).exists():
         return None, "no conversation history database to read --at from"
     con = cdb.get_connection()
     try:
         msgs = [dict(r) for r in con.execute(
-            "SELECT content, timestamp FROM messages WHERE session_id = ? AND role = 'user' "
+            "SELECT content, timestamp, git_branch FROM messages WHERE session_id = ? AND role = 'user' "
             "AND kind = 'text'", (session_id,))]
     finally:
         con.close()
@@ -202,11 +247,11 @@ def _row_from_history(conn, session_id: str, at: datetime):
         ts = _parse_ts(m["timestamp"])
         if ts is not None and not cdb.is_harness_row(m["content"]) \
                 and abs((ts - at).total_seconds()) <= AT_MESSAGE_SECONDS:
-            near.append((abs((ts - at).total_seconds()), ts, m["content"]))
+            near.append((abs((ts - at).total_seconds()), ts, m["content"], m["git_branch"]))
     if not near:
         return None, (f"no user message of session {session_id[:8]} within {AT_MESSAGE_SECONDS} s of "
                       f"{at.strftime(_HOOKS_TS)} in conversation history")
-    _, ts, content = min(near, key=lambda n: n[0])
+    _, ts, content, branch = min(near, key=lambda n: n[0])
     created_at = ts.astimezone(timezone.utc).strftime(_HOOKS_TS)
     prompt = (content or "").strip()[:hook_state.RECALL_PROMPT_CHARS]
     existing = conn.execute("SELECT * FROM recall_log WHERE session_id = ? AND created_at = ? "
@@ -224,8 +269,8 @@ def _row_from_history(conn, session_id: str, at: datetime):
         injected = parse_injected(best["reason"])
     cur = conn.execute(
         "INSERT INTO recall_log (session_id, prompt_excerpt, transcript_path, situation_terms, "
-        "injected, created_at) VALUES (?, ?, NULL, NULL, ?, ?)",
-        (session_id, prompt, json.dumps(injected), created_at))
+        "injected, scope, created_at) VALUES (?, ?, NULL, NULL, ?, ?, ?)",
+        (session_id, prompt, json.dumps(injected), scope_for_branch(branch), created_at))
     conn.commit()
     return _log_row(conn, cur.lastrowid), None
 

@@ -133,7 +133,7 @@ def test_semantic_rescue_when_keywords_miss(recall_env, monkeypatch):
 
 
 def test_broken_memory_db_degrades_visibly_once(recall_env, monkeypatch):
-    monkeypatch.setattr(memory_recall, "candidates", lambda injected: (_ for _ in ()).throw(RuntimeError("db gone")))
+    monkeypatch.setattr(memory_recall, "candidates", lambda injected, scope="auto": (_ for _ in ()).throw(RuntimeError("db gone")))
     rc, out = recall_env.run(PROMPT, "d")
     assert rc == 0 and "[memory-recall degraded" in out["systemMessage"]
     rc, out = recall_env.run(PROMPT, "d")
@@ -437,7 +437,7 @@ def test_skipped_exits_write_no_recall_log_row(recall_env, monkeypatch):
     recall_env.run("<task-notification>\n<task-id>abc</task-id>\n<summary>unity navmesh agent snap "
                    "validate</summary>\n</task-notification>")
     recall_env.run("You can continue now. Continue the task you were working on, unity navmesh agent snap")
-    monkeypatch.setattr(memory_recall, "candidates", lambda injected: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr(memory_recall, "candidates", lambda injected, scope="auto": (_ for _ in ()).throw(RuntimeError("x")))
     recall_env.run(PROMPT, "degraded")
     outcomes = [o for o, _ in recall_env.events()]
     assert outcomes.count("skipped") == 3 and "degraded" in outcomes
@@ -463,7 +463,7 @@ NAV_PROMPT = "why do agents re-snap after enable when the navmesh bake changes t
 
 def _seed_miss(recall_env, entry_id, prompt, session="sess-eval", injected=(), log=True):
     from memory import recall_miss
-    log_id = hook_state.log_recall(session, prompt, None, [], list(injected)) if log else None
+    log_id = hook_state.log_recall(session, prompt, None, [], list(injected), "alpha") if log else None
     return recall_miss.record_miss(entry_id, session, log_id, "manual"), log_id
 
 
@@ -501,9 +501,9 @@ def test_eval_hit_miss_not_a_candidate_and_skip(recall_env, monkeypatch, capsys)
 
 def test_eval_noise_sample_counts_new_admits(recall_env, monkeypatch, capsys):
     eid = recall_env.add(NAV)
-    hook_state.log_recall("n1", NAV_PROMPT, None, [], [eid])          # admitted then and now
-    later = hook_state.log_recall("n2", NAV_PROMPT, None, [], [])     # once-per-session excluded then
-    hook_state.log_recall("n3", "please summarize the quarterly budget spreadsheet totals", None, [], [])
+    hook_state.log_recall("n1", NAV_PROMPT, None, [], [eid], "alpha")          # admitted then and now
+    later = hook_state.log_recall("n2", NAV_PROMPT, None, [], [], "alpha")     # once-per-session excluded then
+    hook_state.log_recall("n3", "please summarize the quarterly budget spreadsheet totals", None, [], [], "alpha")
     out = _eval(monkeypatch, capsys)
     lines = out.splitlines()
     assert lines[0] == "MISSES: 0 case(s)"
@@ -538,10 +538,124 @@ def test_eval_noise_does_not_count_an_id_the_session_injected_earlier(recall_env
     """The once-per-session throttle kept #eid out of the second row; admitting it
     on replay is not a new admit (SIMP-L3-030 ruling 3)."""
     eid = recall_env.add(NAV)
-    hook_state.log_recall("same", NAV_PROMPT, None, [], [eid])
-    hook_state.log_recall("same", NAV_PROMPT, None, [], [])
+    hook_state.log_recall("same", NAV_PROMPT, None, [], [eid], "alpha")
+    hook_state.log_recall("same", NAV_PROMPT, None, [], [], "alpha")
     out = _eval(monkeypatch, capsys)
     assert out.splitlines() == [
         "MISSES: 0 case(s)",
         "NOISE: 2 recent prompt(s) replayed — 2 admitted now, 1 logged then, 0 new admit(s)",
     ]
+
+
+# --- fix round 1: replay in the scope and at the time of the prompt (F4, F5, F2) ---
+
+def test_hook_records_the_scope_it_decided_in(recall_env, on_branch):
+    recall_env.add(NAV)
+    recall_env.run(NAV_PROMPT, "on-alpha")
+    on_branch("master")
+    recall_env.run(NAV_PROMPT, "on-master")
+    assert [(r["session_id"], r["scope"]) for r in recall_env.recall_log()] == \
+        [("on-alpha", "alpha"), ("on-master", "global")]
+
+
+def test_eval_replays_a_project_miss_in_its_scope_from_another_branch(recall_env, on_branch,
+                                                                       monkeypatch, capsys):
+    eid = recall_env.add(NAV)                       # scope alpha
+    _seed_miss(recall_env, eid, NAV_PROMPT, "sess-proj")
+    on_branch("master")                             # the current pool is global only
+    lines = _eval(monkeypatch, capsys).splitlines()
+    assert lines[0] == "MISSES: 1 case(s) — 1 hit, 0 miss, 0 skipped"
+    assert lines[1].startswith(f"  HIT   memory #{eid}  ") and "[scope" not in lines[1]
+
+
+def _conversation(session, branch, ts="2026-10-15T18:42:12.000Z"):
+    from memory import recall_miss
+    cdb = recall_miss._conversation_db()
+    con = cdb.get_connection()
+    cdb.upsert_session(con, session, git_branch=branch, first_message_at=ts, last_message_at=ts,
+                       message_count=1)
+    cdb.insert_message(con, f"m-{session}", session, "user", NAV_PROMPT, ts, git_branch=branch, sequence_num=0)
+    con.commit()
+    con.close()
+
+
+def _unscoped_miss(entry_id, session, created_at="2026-10-15 18:42:13"):
+    from memory import recall_miss
+    con = hook_state.get_connection()
+    cur = con.execute("INSERT INTO recall_log (session_id, prompt_excerpt, injected, created_at) "
+                      "VALUES (?, ?, '[]', ?)", (session, NAV_PROMPT, created_at))
+    con.commit()
+    con.close()
+    recall_miss.record_miss(entry_id, session, cur.lastrowid, "manual")
+
+
+def test_eval_derives_a_missing_scope_from_the_sessions_branch(recall_env, on_branch, monkeypatch, capsys):
+    eid = recall_env.add(NAV)   # backdated below: the unscoped row is stamped 2026-10-15 18:42:13
+    con = recall_env.mem_db.get_connection()
+    con.execute("UPDATE memory_entries SET created_at = '2026-01-01 00:00:00' WHERE id = ?", (eid,))
+    con.commit()
+    con.close()
+    _conversation("sess-old", "alpha-branch")
+    _unscoped_miss(eid, "sess-old")
+    on_branch("master")
+    lines = _eval(monkeypatch, capsys).splitlines()
+    assert lines[1].startswith(f"  HIT   memory #{eid}  ") and "[scope" not in lines[1]
+
+
+def test_eval_falls_back_to_the_current_pool_and_says_so(recall_env, on_branch, monkeypatch, capsys):
+    eid = recall_env.add(NAV)
+    con = recall_env.mem_db.get_connection()
+    con.execute("UPDATE memory_entries SET created_at = '2026-01-01 00:00:00' WHERE id = ?", (eid,))
+    con.commit()
+    con.close()
+    _unscoped_miss(eid, "sess-nohistory")
+    on_branch("master")
+    lines = _eval(monkeypatch, capsys).splitlines()
+    assert lines[1].startswith(f"  MISS  memory #{eid}  ")
+    assert lines[1].endswith("(not a candidate: scope alpha not visible in scope global)"
+                             "  [scope not recorded: replayed against the current pool]")
+
+
+def test_eval_leaves_out_entries_created_after_the_prompt(recall_env, monkeypatch, capsys):
+    eid = recall_env.add(NAV)                     # created now
+    log_id = hook_state.log_recall("past", NAV_PROMPT, None, [], [], "alpha")
+    con = hook_state.get_connection()
+    con.execute("UPDATE recall_log SET created_at = '2020-01-01 00:00:00' WHERE id = ?", (log_id,))
+    con.commit()
+    con.close()
+    lines = _eval(monkeypatch, capsys).splitlines()
+    assert lines[1] == "NOISE: 1 recent prompt(s) replayed — 0 admitted now, 0 logged then, 0 new admit(s)"
+    from memory import recall_miss
+    recall_miss.record_miss(eid, "past", log_id, "manual")
+    lines = _eval(monkeypatch, capsys).splitlines()
+    assert lines[1].startswith(f"  MISS  memory #{eid}  prompt {log_id}  ")
+    assert "(not a candidate: created " in lines[1] and ", after the prompt)" in lines[1]
+
+
+def test_eval_on_an_unreadable_hooks_db_is_an_error(recall_env, monkeypatch, capsys):
+    recall_env.hooks_db.write_bytes(b"this is not a sqlite database at all, just bytes" * 40)
+    monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain", "--eval"])
+    assert memory_recall.main() == 1
+    assert capsys.readouterr().out.startswith("ERROR hooks.db could not be read: DatabaseError")
+
+
+def test_eval_on_a_locked_hooks_db_is_an_error(recall_env, monkeypatch, capsys):
+    hook_state.get_connection().close()
+    real = sqlite3.connect
+
+    def connect(target, *a, **kw):
+        if "hooks.db" in str(target):
+            raise sqlite3.OperationalError("database is locked")
+        return real(target, *a, **kw)
+    monkeypatch.setattr(memory_recall.sqlite3, "connect", connect)
+    monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain", "--eval"])
+    assert memory_recall.main() == 1
+    assert "ERROR hooks.db could not be read: OperationalError: database is locked" in capsys.readouterr().out
+
+
+def test_eval_on_a_hooks_db_without_the_recall_tables_is_zero_cases(recall_env, monkeypatch, capsys):
+    con = sqlite3.connect(recall_env.hooks_db)
+    con.execute("CREATE TABLE hook_events (id INTEGER PRIMARY KEY)")
+    con.commit()
+    con.close()
+    assert _eval(monkeypatch, capsys).splitlines() == ["MISSES: 0 case(s)", "NOISE: 0 recent prompt(s) replayed"]

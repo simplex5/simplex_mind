@@ -63,6 +63,26 @@ def test_recall_log_retention_keeps_rows_a_miss_points_at(hooks_db):
     assert row["situation_terms"] == '["navmesh"]' and row["injected"] == "[3]" and row["lit_nodes"] is None
 
 
+def test_recall_log_from_before_the_scope_column_gains_it(hooks_db, tmp_path):
+    """Fix round 1 (F4): the live hooks.db had recall_log without `scope`;
+    CREATE IF NOT EXISTS leaves it alone, so the column is added on open."""
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "hooks.db")
+    con.execute("CREATE TABLE recall_log (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, "
+                "prompt_excerpt TEXT, transcript_path TEXT, situation_terms TEXT, lit_nodes TEXT, "
+                "injected TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
+    con.execute("INSERT INTO recall_log (session_id, prompt_excerpt, injected) VALUES ('old', 'p', '[]')")
+    con.commit()
+    con.close()
+    new_id = hooks_db.log_recall("s1", "a prompt", None, [], [], "alpha")
+    assert new_id is not None
+    hooks_db.get_connection().close()   # a second open adds nothing twice
+    conn = hooks_db.get_connection()
+    rows = [(r["session_id"], r["scope"]) for r in conn.execute("SELECT session_id, scope FROM recall_log ORDER BY id")]
+    conn.close()
+    assert rows == [("old", None), ("s1", "alpha")]
+
+
 def test_fail_open_when_db_path_is_a_directory(tmp_path, monkeypatch):
     bad = tmp_path / "not-a-db"
     bad.mkdir()

@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS recall_log (
     situation_terms TEXT,
     lit_nodes TEXT,
     injected TEXT,
+    scope TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_recall_log_session ON recall_log(session_id, created_at);
@@ -175,7 +176,27 @@ def get_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
+    _add_missing_columns(conn)
     return conn
+
+
+# Columns added after a table first shipped: CREATE TABLE IF NOT EXISTS leaves
+# an existing table as it is, so each is added here when PRAGMA table_info
+# lacks it. (table, column, declaration)
+_ADDED_COLUMNS = (
+    ("recall_log", "scope", "TEXT"),   # SIMP-L3-030 fix round 1: the scope the hook resolved
+)
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    for table, column, decl in _ADDED_COLUMNS:
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in have:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass   # a concurrent hook added it first
 
 
 SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
@@ -282,9 +303,11 @@ def log_launch(session_id: str, agent_type: str, outcome: str, reason: str = "",
 
 
 def log_recall(session_id: str, prompt: str, transcript_path: str = None,
-               situation_terms=None, injected=None):
+               situation_terms=None, injected=None, scope: str = None):
     """Append one recall_log row (SIMP-L3-030): one per memory_recall decision.
-    situation_terms and injected are stored as JSON lists; lit_nodes stays NULL.
+    situation_terms and injected are stored as JSON lists; lit_nodes stays NULL;
+    scope is the pool the hook decided against (a project name or 'global'),
+    which --eval replays the row under.
     Rows past RETENTION_DAYS are pruned on the way, except the ones a
     recall_misses row points at. Fail-open: returns the new row id, or None."""
     try:
@@ -292,9 +315,9 @@ def log_recall(session_id: str, prompt: str, transcript_path: str = None,
         try:
             cur = conn.execute(
                 "INSERT INTO recall_log (session_id, prompt_excerpt, transcript_path, situation_terms, "
-                "injected) VALUES (?, ?, ?, ?, ?)",
+                "injected, scope) VALUES (?, ?, ?, ?, ?, ?)",
                 (session_id, (prompt or "")[:RECALL_PROMPT_CHARS], transcript_path,
-                 json.dumps(list(situation_terms or [])), json.dumps(list(injected or []))))
+                 json.dumps(list(situation_terms or [])), json.dumps(list(injected or [])), scope))
             row_id = cur.lastrowid
             conn.execute(
                 "DELETE FROM recall_log WHERE created_at < datetime('now', ?) AND id NOT IN "

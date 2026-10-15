@@ -112,9 +112,11 @@ def _read_only():
     return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
 
 
-def candidates(injected: set) -> list:
-    """Scoped, active, important-enough entries not yet injected this session."""
-    pred_sql, pred_params = memory_db.scope_predicate('auto')
+def candidates(injected: set, scope: str = 'auto') -> list:
+    """Scoped, active, important-enough entries not yet injected this session.
+    scope is memory_db.scope_predicate's: 'auto' (the current branch), a project
+    name, 'global' or '*'."""
+    pred_sql, pred_params = memory_db.scope_predicate(scope)
     con = _read_only()
     try:
         con.row_factory = sqlite3.Row
@@ -315,12 +317,17 @@ def _reason(result: dict) -> str:
     return f"no-match {tail}"
 
 
-def replay(prompt: str, session_id: str = None, created_at: str = None) -> dict:
-    """The recall decision for one prompt against the hook's pool with nothing
-    excluded: analyse()'s result. Read-only. session_id and created_at are not
-    used yet; they are where the conversation situation will be rebuilt from
-    (SIMP-L3-030 piece 4). explain and --eval both decide through here."""
-    return analyse(prompt, candidates(set()))
+def replay(prompt: str, session_id: str = None, created_at: str = None, scope: str = 'auto') -> dict:
+    """The recall decision for one prompt against the hook's pool for `scope`
+    with nothing excluded, minus every entry created after `created_at` (it did
+    not exist when the prompt was made): analyse()'s result. Read-only.
+    session_id is not used yet; it and created_at are where the conversation
+    situation will be rebuilt from (SIMP-L3-030 piece 4). explain (current
+    branch, no time) and --eval both decide through here."""
+    pool = candidates(set(), scope)
+    if created_at:
+        pool = [e for e in pool if str(e.get("created_at") or "") <= created_at]
+    return analyse(prompt, pool)
 
 
 def explain(prompt: str) -> int:
@@ -361,7 +368,8 @@ def _one_line(text: str, width: int) -> str:
 
 def _hooks_db_rows(sql: str, params=()) -> list:
     """Rows from hooks.db opened read-only; [] when the file or the table is
-    missing (a checkout whose hooks predate recall_log)."""
+    missing (a checkout whose hooks predate recall_log). Any other sqlite error
+    (locked, unreadable, not a database) is raised: it is not "no cases"."""
     db = Path(hook_state.DB_PATH)
     if not db.exists():
         return []
@@ -369,15 +377,18 @@ def _hooks_db_rows(sql: str, params=()) -> list:
     try:
         con.row_factory = sqlite3.Row
         return [dict(r) for r in con.execute(sql, params).fetchall()]
-    except sqlite3.OperationalError:
-        return []
+    except sqlite3.OperationalError as e:
+        if str(e).startswith("no such table"):
+            return []
+        raise
     finally:
         con.close()
 
 
-def _not_candidate_reason(entry_id: int) -> str:
-    """Why an entry is not in candidates(set()), in the terms of its filters."""
-    pred_sql, pred_params = memory_db.scope_predicate('auto')
+def _not_candidate_reason(entry_id: int, scope: str = 'auto', created_at: str = None) -> str:
+    """Why an entry is not in candidates(set(), scope) as replay() filtered it,
+    in the terms of its filters."""
+    pred_sql, pred_params = memory_db.scope_predicate(scope)
     con = _read_only()
     try:
         con.row_factory = sqlite3.Row
@@ -396,9 +407,12 @@ def _not_candidate_reason(entry_id: int) -> str:
     if expired:
         return "expired"
     if not visible:
-        return f"scope {row.get('scope')} not visible here"
+        shown = memory_db._default_scope() if scope == 'auto' else scope
+        return f"scope {row.get('scope')} not visible in scope {shown}"
     if (row.get("importance") or 0) < MIN_IMPORTANCE:
         return f"importance {row.get('importance')} below MIN_IMPORTANCE {MIN_IMPORTANCE}"
+    if created_at and str(row.get("created_at") or "") > created_at:
+        return f"created {row.get('created_at')}, after the prompt"
     if row.get("type") == "event":
         return f"event older than EVENT_MAX_AGE_DAYS ({EVENT_MAX_AGE_DAYS} days)"
     return "excluded from the pool"
@@ -406,42 +420,75 @@ def _not_candidate_reason(entry_id: int) -> str:
 
 EVAL_NOISE_ROWS = 50   # newest recall_log rows no miss points at, replayed as a noise sample
 EVAL_NOISE_SHOWN = 5   # new-admit lines printed
+UNSCOPED_NOTE = "  [scope not recorded: replayed against the current pool]"
+
+
+def _row_scope(session_id: str, created_at: str, recorded: str):
+    """(scope, note) a recall_log row is replayed under: the scope it recorded;
+    else the project its session's branch maps to, from the conversation
+    message nearest the row; else the current pool, with a note saying so."""
+    if recorded:
+        return recorded, ""
+    try:
+        try:
+            from . import recall_miss
+        except ImportError:
+            import recall_miss
+        derived = recall_miss.session_scope_at(session_id, created_at)
+    except Exception:
+        derived = None
+    return (derived, "") if derived else ('auto', UNSCOPED_NOTE)
 
 
 def evaluate() -> int:
     """`--explain --eval`: replay every logged recall miss (SIMP-L3-030) and say
     whether recall would show the memory now, then replay a sample of recent
-    prompts to count what recall would admit that it did not then. Read-only:
-    hooks.db is opened read-only, no access bookkeeping."""
+    prompts to count what recall would admit that it did not then. Each row is
+    replayed under the scope it was decided in, against the entries that existed
+    then. Read-only: hooks.db and conversation_history.db are opened read-only,
+    no access bookkeeping."""
+    try:
+        return _evaluate()
+    except sqlite3.Error as e:
+        print(f"ERROR hooks.db could not be read: {type(e).__name__}: {e}")
+        return 1
+
+
+def _evaluate() -> int:
+    # Read-only never migrates: a hooks.db no hook has opened since the scope
+    # column shipped lacks it, and its rows read as unscoped.
+    has_scope = "scope" in {r["name"] for r in _hooks_db_rows("PRAGMA table_info(recall_log)")}
+    scope_col = "scope" if has_scope else "NULL AS scope"
     misses = _hooks_db_rows(
-        "SELECT m.id, m.entry_id, m.session_id, m.recall_log_id, l.prompt_excerpt, l.created_at "
+        "SELECT m.id, m.entry_id, m.session_id, m.recall_log_id, l.prompt_excerpt, l.created_at, "
+        f"{'l.scope' if has_scope else 'NULL AS scope'} "
         "FROM recall_misses m LEFT JOIN recall_log l ON l.id = m.recall_log_id ORDER BY m.id")
     noise_rows = _hooks_db_rows(
-        "SELECT id, session_id, prompt_excerpt, injected, created_at FROM recall_log WHERE id NOT IN "
-        "(SELECT recall_log_id FROM recall_misses WHERE recall_log_id IS NOT NULL) "
+        f"SELECT id, session_id, prompt_excerpt, injected, created_at, {scope_col} FROM recall_log "
+        "WHERE id NOT IN (SELECT recall_log_id FROM recall_misses WHERE recall_log_id IS NOT NULL) "
         "ORDER BY created_at DESC, id DESC LIMIT ?", (EVAL_NOISE_ROWS,))
     lines, hit, miss, skipped = [], 0, 0, 0
-    pool_ids = {e["id"] for e in candidates(set())} if (misses or noise_rows) else set()
     for m in misses:
         if m["created_at"] is None:   # no recall_log row behind the miss
             skipped += 1
             lines.append(f"  SKIP  memory #{m['entry_id']}  (no prompt recorded)")
             continue
-        result = replay(m["prompt_excerpt"] or "", m["session_id"], m["created_at"])
+        scope, note = _row_scope(m["session_id"], m["created_at"], m["scope"])
+        result = replay(m["prompt_excerpt"] or "", m["session_id"], m["created_at"], scope=scope)
         where = (f"memory #{m['entry_id']}  prompt {m['recall_log_id']}  session {(m['session_id'] or '')[:8]}  "
                  f"{m['created_at']}  \"{_one_line(m['prompt_excerpt'], 60)}\"")
         rows = result["rows"]
         pos = next((i for i, r in enumerate(rows) if r["entry"]["id"] == m["entry_id"]), None)
         if pos is not None and rows[pos]["admitted"]:
             hit += 1
-            lines.append(f"  HIT   {where}")
+            lines.append(f"  HIT   {where}{note}")
             continue
         miss += 1
-        if m["entry_id"] not in pool_ids or pos is None:
-            why = f"not a candidate: {_not_candidate_reason(m['entry_id'])}"
+        if pos is None:
+            why = f"not a candidate: {_not_candidate_reason(m['entry_id'], scope, m['created_at'])}"
         else:
             why = f"rank {pos + 1}, {_verdict(rows[pos])}"
-        lines.append(f"  MISS  {where}  ({why})")
+        lines.append(f"  MISS  {where}  ({why}){note}")
     if misses:
         print(f"MISSES: {len(misses)} case(s) — {hit} hit, {miss} miss, {skipped} skipped")
     else:
@@ -472,18 +519,19 @@ def evaluate() -> int:
             if h["session_id"] == row["session_id"] and \
                     (h["created_at"], h["id"]) < (row["created_at"], row["id"]):
                 shown_before |= _ids(h["injected"])
+        scope, note = _row_scope(row["session_id"], row["created_at"], row["scope"])
         now = [r["entry"]["id"] for r in replay(row["prompt_excerpt"] or "", row["session_id"],
-                                                 row["created_at"])["rows"] if r["admitted"]]
+                                                 row["created_at"], scope=scope)["rows"] if r["admitted"]]
         admitted_now += len(now)
         logged_then += len(logged)
-        new_admits += [(eid, row) for eid in now if eid not in logged and eid not in shown_before]
+        new_admits += [(eid, row, note) for eid in now if eid not in logged and eid not in shown_before]
     if noise_rows:
         print(f"NOISE: {len(noise_rows)} recent prompt(s) replayed — {admitted_now} admitted now, "
               f"{logged_then} logged then, {len(new_admits)} new admit(s)")
     else:
         print("NOISE: 0 recent prompt(s) replayed")
-    for eid, row in new_admits[:EVAL_NOISE_SHOWN]:
-        print(f"  +#{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"")
+    for eid, row, note in new_admits[:EVAL_NOISE_SHOWN]:
+        print(f"  +#{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"{note}")
     return 0
 
 
@@ -544,11 +592,12 @@ def sanitize_session_id(raw) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", str(raw))[:64]
 
 
-def _log_decision(session_id: str, prompt: str, transcript_path, result: dict, ids: list) -> None:
+def _log_decision(session_id: str, prompt: str, transcript_path, result: dict, ids: list,
+                  scope: str = None) -> None:
     """One recall_log row per decision (SIMP-L3-030). Fail-open: a failing
     write never changes the hook's output."""
     try:
-        hook_state.log_recall(session_id, prompt, transcript_path, result["signal"], ids)
+        hook_state.log_recall(session_id, prompt, transcript_path, result["signal"], ids, scope)
     except Exception:
         pass
 
@@ -591,7 +640,8 @@ def main() -> int:
     injected = set(state.get("injected", []))
 
     try:
-        pool = candidates(injected)
+        scope = memory_db._default_scope()   # what 'auto' resolves to, recorded with the decision
+        pool = candidates(injected, scope)
         result = analyse(prompt, pool)
         chosen = [(r["entry"], r["score"]) for r in result["rows"] if r["admitted"]]
     except Exception as e:
@@ -603,7 +653,7 @@ def main() -> int:
         return _done("degraded", type(e).__name__)
 
     ids = [e["id"] for e, _ in chosen]
-    _log_decision(session_id, prompt, data.get("transcript_path"), result, ids)
+    _log_decision(session_id, prompt, data.get("transcript_path"), result, ids, scope)
     if not chosen:
         return _done("skipped", _reason(result))
 

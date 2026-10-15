@@ -158,10 +158,11 @@ def detect_recall_misses(content: str, scope: Optional[str], written_id: Optiona
             return []
         session_id = _recall_miss.sanitize_session_id(raw)
         new_scope = resolve_scope(scope) or 'global'
-        hits = find_similar_entries(content, min_coverage=DUP_WARN_COVERAGE,
-                                    limit=3 + (1 if written_id is not None else 0))
+        # Every hit, filtered, THEN capped: cutting first let close matches in
+        # another project's scope push a real miss out unlogged.
+        hits = find_similar_entries(content, min_coverage=DUP_WARN_COVERAGE, limit=None)
         hits = [h for h in hits if h["id"] != written_id
-                and (h["scope"] == new_scope or h["scope"] == "global")][:3]
+                and (h["scope"] == new_scope or h["scope"] == "global")]
         if not hits:
             return []
         # An entry filed during this session is not a miss: recall never had a
@@ -170,8 +171,9 @@ def detect_recall_misses(content: str, scope: Optional[str], written_id: Optiona
         if start:
             fresh = _created_since([h["id"] for h in hits], start)
             hits = [h for h in hits if h["id"] not in fresh]
-            if not hits:
-                return []
+        hits = hits[:3]
+        if not hits:
+            return []
         shown = _recall_miss.shown_ids(session_id)
         log_id = _recall_miss.latest_log_id(session_id)
         logged = []
