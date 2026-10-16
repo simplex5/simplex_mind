@@ -108,14 +108,25 @@ def test_low_importance_and_other_project_entries_are_excluded(recall_env):
     assert out["systemMessage"] == f"[memory-recall: #{gid}]"
 
 
-def test_at_most_two_entries_and_long_content_capped(recall_env):
+def test_long_entries_are_capped_and_stop_at_max_chars(recall_env):
+    """SIMP-L3-033: up to MAX_ENTRIES entries and about MAX_CHARS characters in all;
+    adding stops at the first entry that would pass MAX_CHARS."""
     ids = [recall_env.add(f"Unity NavMeshAgent enable-snap async validate variant {i} " + "x" * 2000)
            for i in range(4)]
     rc, out = recall_env.run(PROMPT)
     ctx = out["hookSpecificOutput"]["additionalContext"]
     shown = [i for i in ids if f"#{i} [" in ctx]
-    assert len(shown) == memory_recall.MAX_ENTRIES
-    assert "..." in ctx and len(ctx) < 2 * memory_recall.ENTRY_CHARS + 800
+    assert len(shown) == 2          # each entry is ~1,550 characters: a third would pass 4,000
+    assert "..." in ctx and len(ctx) - len(memory_recall.PREAMBLE) < memory_recall.MAX_CHARS + 50
+    assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"#{i}" for i in shown) + "]"
+
+
+def test_at_most_max_entries_short_entries(recall_env):
+    ids = [recall_env.add(f"Unity NavMeshAgent enable-snap async validate variant {i}") for i in range(6)]
+    rc, out = recall_env.run(PROMPT)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert memory_recall.MAX_ENTRIES == 4
+    assert len([i for i in ids if f"#{i} [" in ctx]) == memory_recall.MAX_ENTRIES
 
 
 def test_semantic_rescue_when_keywords_miss(recall_env, monkeypatch):
@@ -419,10 +430,12 @@ def test_fired_and_no_match_prompts_each_write_one_recall_log_row(recall_env):
     assert rows[0]["session_id"] == "log" and rows[0]["prompt_excerpt"] == fired
     assert rows[0]["transcript_path"] == "/tmp/t/log.jsonl"
     assert json.loads(rows[0]["injected"]) == [eid]
-    assert {"navmesh", "bake", "walkable"} <= set(json.loads(rows[0]["situation_terms"]))
-    assert rows[0]["lit_nodes"] is None
+    terms = json.loads(rows[0]["situation_terms"])     # weighted form since SIMP-L3-033
+    assert {"navmesh", "bake", "walkable"} <= {t[0] for t in terms}
+    assert all(w == 1.0 and src == "prompt" for _, w, src in terms)
+    assert json.loads(rows[0]["lit_nodes"]) == []      # no memory tree in this DB
     assert json.loads(rows[1]["injected"]) == [] and rows[1]["transcript_path"] is None
-    assert {"quarterly", "budget", "spreadsheet"} <= set(json.loads(rows[1]["situation_terms"]))
+    assert {"quarterly", "budget", "spreadsheet"} <= {t[0] for t in json.loads(rows[1]["situation_terms"])}
 
 
 def test_recall_log_prompt_is_cut_to_2000_characters(recall_env):
@@ -490,11 +503,11 @@ def test_eval_hit_miss_not_a_candidate_and_skip(recall_env, monkeypatch, capsys)
     lines = out.splitlines()
     assert lines[0] == "MISSES: 4 case(s) — 1 hit, 2 miss, 1 skipped"
     assert lines[1].startswith(f"  HIT   memory #{hit}  prompt ") and "session sess-aaa" in lines[1]
-    assert lines[1].endswith(f'"{NAV_PROMPT[:60]}"')
+    assert lines[1].endswith(f'"{NAV_PROMPT[:60]}"  (unsorted, unfiled)  [situation: prompt only]')
     assert lines[2].startswith(f"  MISS  memory #{other}  prompt {miss_log}  session sess-bbb")
-    assert "(rank 2, #%d none b=0.00" % other in lines[2]
+    assert "(unsorted, unfiled; rank 2, #%d none b=0.00" % other in lines[2]
     assert lines[3].startswith(f"  MISS  memory #{low}  ")
-    assert lines[3].endswith("(not a candidate: importance 4 below MIN_IMPORTANCE 6)")
+    assert lines[3].endswith("(not a candidate: importance 4 below MIN_IMPORTANCE 6)  [situation: prompt only]")
     assert lines[4] == f"  SKIP  memory #{hit}  (no prompt recorded)"
     assert lines[5] == "NOISE: 0 recent prompt(s) replayed"
 
@@ -507,8 +520,9 @@ def test_eval_noise_sample_counts_new_admits(recall_env, monkeypatch, capsys):
     out = _eval(monkeypatch, capsys)
     lines = out.splitlines()
     assert lines[0] == "MISSES: 0 case(s)"
-    assert lines[1] == "NOISE: 3 recent prompt(s) replayed — 2 admitted now, 1 logged then, 1 new admit(s)"
-    assert lines[2] == f'  +#{eid} at prompt {later}: "{NAV_PROMPT[:60]}"'
+    assert lines[1] == ("NOISE: 3 recent prompt(s) replayed — 2 admitted now, 1 logged then, 1 new admit(s), "
+                        "0 lost admit(s)")
+    assert lines[2] == f'  +#{eid} at prompt {later}: "{NAV_PROMPT[:60]}"  [situation: prompt only]'
     assert len(lines) == 3
 
 
@@ -543,7 +557,7 @@ def test_eval_noise_does_not_count_an_id_the_session_injected_earlier(recall_env
     out = _eval(monkeypatch, capsys)
     assert out.splitlines() == [
         "MISSES: 0 case(s)",
-        "NOISE: 2 recent prompt(s) replayed — 2 admitted now, 1 logged then, 0 new admit(s)",
+        "NOISE: 2 recent prompt(s) replayed — 2 admitted now, 1 logged then, 0 new admit(s), 0 lost admit(s)",
     ]
 
 
@@ -613,7 +627,7 @@ def test_eval_falls_back_to_the_current_pool_and_says_so(recall_env, on_branch, 
     lines = _eval(monkeypatch, capsys).splitlines()
     assert lines[1].startswith(f"  MISS  memory #{eid}  ")
     assert lines[1].endswith("(not a candidate: scope alpha not visible in scope global)"
-                             "  [scope not recorded: replayed against the current pool]")
+                             "  [situation: prompt only]  [scope not recorded: replayed against the current pool]")
 
 
 def test_eval_leaves_out_entries_created_after_the_prompt(recall_env, monkeypatch, capsys):
@@ -624,7 +638,8 @@ def test_eval_leaves_out_entries_created_after_the_prompt(recall_env, monkeypatc
     con.commit()
     con.close()
     lines = _eval(monkeypatch, capsys).splitlines()
-    assert lines[1] == "NOISE: 1 recent prompt(s) replayed — 0 admitted now, 0 logged then, 0 new admit(s)"
+    assert lines[1] == ("NOISE: 1 recent prompt(s) replayed — 0 admitted now, 0 logged then, 0 new admit(s), "
+                        "0 lost admit(s)")
     from memory import recall_miss
     recall_miss.record_miss(eid, "past", log_id, "manual")
     lines = _eval(monkeypatch, capsys).splitlines()

@@ -7,9 +7,10 @@ Purpose: A tree of context nodes in memory.db that memories hang under. Each
 
 Library only — the CLI is memory_tree_cli.py (`simplex memory tree`), the
 memory_write --path filing goes through link(). Every function returns a dict
-{"success": ..., ...} like memory_db's, except the term helpers and
-nearest_nodes(). Nothing is deleted: a merged node is deactivated, its links
-and keywords moved (R11).
+{"success": ..., ...} like memory_db's, except the term helpers,
+nearest_nodes(), and the situation and walk functions recall uses
+(SIMP-L3-033: situation(), walk()). Nothing is deleted: a merged node is
+deactivated, its links and keywords moved (R11).
 
 Rules (memory #215, R6-R11):
 - Paths: segments match SEGMENT, joined by '/'. The first segment is the
@@ -25,20 +26,24 @@ Rules (memory #215, R6-R11):
 """
 
 import difflib
+import json
 import math
 import re
+import sqlite3
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from . import memory_db
-    from .memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
+    from . import hook_state, memory_db
+    from .memory_recall import BRAIN_NOISE, NOISE_DF_MIN_POOL, NOISE_DF_SHARE, STOPWORDS, _cosine, content_tokens
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import hook_state
     import memory_db
-    from memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
+    from memory_recall import BRAIN_NOISE, NOISE_DF_MIN_POOL, NOISE_DF_SHARE, STOPWORDS, _cosine, content_tokens
 
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")              # every segment below the scope
 SCOPE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")     # the scope: 'global' or a project name as registered
@@ -750,8 +755,8 @@ def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, floa
     ranked against `text`: the cosine of the text's embedding and the node's
     when both exist, else the share of the text's terms_of found in the
     node's keywords. [(path, score)], best first, scores below
-    SUGGEST_MIN_SCORE left out; [] when those scopes have no nodes (the text
-    is then never embedded)."""
+    SUGGEST_MIN_SCORE and every unsorted node left out; [] when those scopes
+    have no nodes (the text is then never embedded)."""
     scopes = _linkable_scopes(scope)
     conn = memory_db.get_connection()
     try:
@@ -770,6 +775,8 @@ def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, floa
         vector, _ = _embed(text)
     scored = []
     for r in rows:
+        if is_unsorted(r["path"]):
+            continue   # the backfill's holding node is never a filing suggestion (SIMP-L3-033)
         score = 0.0
         if vector is not None and r["embedding"]:
             node_vector = _embedding_module().bytes_to_embedding(r["embedding"])
@@ -783,3 +790,548 @@ def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, floa
             scored.append((r["path"], round(score, 3)))
     scored.sort(key=lambda s: (-s[1], s[0]))
     return scored[:limit]
+
+
+# --- the situation (SIMP-L3-033) --------------------------------------------
+#
+# Recall walks the tree with the keywords of the situation, not the prompt
+# alone: on 2026-10-15 memory #163 (the baffles are fabricated) was not shown
+# for a prompt that shared no word with it while the turns around it were
+# about the baffles.
+
+TICKET_ID = re.compile(r"^[A-Z][A-Z0-9]*-[A-Z0-9]+-\d+$")
+_WORD_TOKEN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+W_PROMPT = 1.0                 # situation weight of the prompt's terms
+W_TURNS = (0.6, 0.4, 0.25)     # ...of the 1st, 2nd, 3rd most recent turn before it
+W_TICKET = 0.5                 # ...of the title and subject of each ticket in play
+SESSION_TICKETS = 5            # tickets touched this session taken as in play (live only)
+TERMS_PER_SOURCE = 8           # a turn or a ticket gives only its most specific terms (R22); the prompt gives all
+PROMPT_MATCH_CHARS = 200       # a turn this alike to the prompt is the prompt itself
+
+
+def ticket_ids_in(text: str) -> List[str]:
+    """The ticket ids among the word tokens of `text`, in order, each once."""
+    out = []
+    for token in _WORD_TOKEN.findall(text or ""):
+        if TICKET_ID.match(token) and token not in out:
+            out.append(token)
+    return out
+
+
+def _conversation_modules():
+    """(conversation_ingest, conversation_db) by the import route recall_miss
+    uses: the bare modules from the conversation folder."""
+    conv_dir = str(Path(__file__).resolve().parents[1] / "conversation")
+    if conv_dir not in sys.path:
+        sys.path.insert(0, conv_dir)
+    import conversation_db
+    import conversation_ingest
+    return conversation_ingest, conversation_db
+
+
+def _turn(role: str, text: str, timestamp) -> Optional[Dict[str, str]]:
+    """A turn, or None: empty text, a harness row (conversation_db.is_harness_row)
+    and a task notification (hook_state.is_task_notification) are not turns."""
+    if not text or not text.strip():
+        return None
+    if role == "user":
+        _, cdb = _conversation_modules()
+        if cdb.is_harness_row(text) or hook_state.is_task_notification(text):
+            return None
+    return {"role": role, "text": text, "timestamp": str(timestamp or "")}
+
+
+def record_turn(rec) -> Optional[Dict[str, str]]:
+    """The turn a transcript record is, or None. A turn is one user prompt
+    text or the joined text blocks of one assistant record, the same rows
+    conversation_ingest stores as kind 'text' (queued prompts included): tool
+    calls and tool results carry no text block, subagent records are skipped."""
+    if not isinstance(rec, dict) or rec.get("isSidechain"):
+        return None
+    ingest, _ = _conversation_modules()
+    kind = rec.get("type")
+    if kind == "attachment":
+        return _turn("user", ingest._queued_human_prompt(rec), rec.get("timestamp"))
+    if kind not in ("user", "assistant"):
+        return None
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return _turn(kind, ingest.extract_text(content), rec.get("timestamp"))
+
+
+def _utc(value):
+    """A transcript/history ISO time ('...Z') or a hooks.db time
+    ('YYYY-MM-DD HH:MM:SS', UTC) as an aware datetime; None when unreadable."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T", 1))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _same_text(a: str, b: str) -> bool:
+    a, b = " ".join((a or "").split()), " ".join((b or "").split())
+    n = min(PROMPT_MATCH_CHARS, len(a), len(b))
+    return n > 0 and a[:n] == b[:n]
+
+
+def _last_turns(turns: List[Dict[str, str]], prompt: str, limit: int) -> List[str]:
+    """The texts of the newest `limit` turns (`turns` newest first), the
+    prompt's own record left out when it is already among them."""
+    if turns and turns[0]["role"] == "user" and _same_text(turns[0]["text"], prompt):
+        turns = turns[1:]
+    return [t["text"] for t in turns[:limit]]
+
+
+def live_turns(transcript_path, prompt: str = "", limit: int = len(W_TURNS)) -> List[str]:
+    """The texts of the last `limit` turns before the prompt, newest first,
+    read from the tail of the session transcript (hook_state.transcript_tail_records)."""
+    turns = []
+    for rec in hook_state.transcript_tail_records(transcript_path):
+        turn = record_turn(rec)
+        if turn is not None:
+            turns.append(turn)
+            if len(turns) > limit:
+                break
+    return _last_turns(turns, prompt, limit)
+
+
+TRANSCRIPT_CACHE_FILES = 4    # transcripts the replay keeps parsed at once
+_TRANSCRIPT_CACHE: Dict[Tuple[str, int, float], List[Dict[str, str]]] = {}
+
+
+def _transcript_turns(path: Path) -> List[Dict[str, str]]:
+    """Every turn of a transcript file in file order; cached per file state
+    (the replay reads one session's transcript for many rows)."""
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime)
+    if key not in _TRANSCRIPT_CACHE:
+        turns = []
+        with open(path, "rb") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                turn = record_turn(rec)
+                if turn is not None:
+                    turns.append(turn)
+        if len(_TRANSCRIPT_CACHE) >= TRANSCRIPT_CACHE_FILES:
+            _TRANSCRIPT_CACHE.pop(next(iter(_TRANSCRIPT_CACHE)))
+        _TRANSCRIPT_CACHE[key] = turns
+    return _TRANSCRIPT_CACHE[key]
+
+
+def _before(turns, before, prompt: str, limit: int) -> List[str]:
+    """_last_turns over the turns stamped before `before`, newest first."""
+    at = _utc(before)
+    if at is None:
+        return []
+    kept = [t for t in turns if (_utc(t["timestamp"]) or at) < at][::-1]
+    kept.sort(key=lambda t: _utc(t["timestamp"]), reverse=True)   # stable: equal times stay newest first
+    return _last_turns(kept, prompt, limit)
+
+
+def transcript_turns_before(transcript_path, before, prompt: str = "", limit: int = len(W_TURNS)) -> List[str]:
+    """The texts of the last `limit` turns stamped before `before` in a
+    transcript file, newest first; [] when the file is gone or unreadable."""
+    if not transcript_path:
+        return []
+    path = Path(str(transcript_path)).expanduser()
+    try:
+        turns = _transcript_turns(path)
+    except OSError:
+        return []
+    return _before(turns, before, prompt, limit)
+
+
+def history_turns_before(session_id: str, before, prompt: str = "", limit: int = len(W_TURNS)) -> List[str]:
+    """The same turns from conversation_history.db: the session's stored text
+    rows before `before`, opened read-only; [] when the DB or the session is
+    missing."""
+    if not session_id:
+        return []
+    _, cdb = _conversation_modules()
+    db = Path(cdb.DB_PATH)
+    if not db.exists():
+        return []
+    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        con.row_factory = sqlite3.Row
+        rows = cdb.get_session_messages(con, session_id)
+    finally:
+        con.close()
+    turns = []
+    for r in rows:
+        if (r.get("kind") or "text") != "text" or r.get("role") not in ("user", "assistant"):
+            continue
+        turn = _turn(r["role"], r.get("content"), r.get("timestamp"))
+        if turn is not None:
+            turns.append(turn)
+    return _before(turns, before, prompt, limit)
+
+
+def ticket_facts(ids: List[str]) -> List[Dict[str, Any]]:
+    """{id, title, subject} of each ticket id, read-only from its own
+    tickets.db (prefix -> project, else the routed DB); a missing DB or ticket
+    is skipped and no DB is ever created."""
+    try:
+        from .. import project_resolver
+    except ImportError:
+        import project_resolver
+    out, conns = [], {}
+    try:
+        for ticket_id in ids:
+            try:
+                project = project_resolver.infer_project_from_prefix(ticket_id)
+                path = Path(project_resolver.get_ticket_db_path(project))
+            except Exception:
+                continue
+            key = str(path)
+            if key not in conns:
+                conns[key] = None
+                if path.is_file():
+                    try:
+                        conns[key] = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+                    except sqlite3.Error:
+                        pass
+            con = conns[key]
+            if con is None:
+                continue
+            try:
+                have = {r[1] for r in con.execute("PRAGMA table_info(tickets)")}
+                subject = "subject" if "subject" in have else "NULL"
+                row = con.execute(f"SELECT id, title, {subject} FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+            except sqlite3.Error:
+                continue
+            if row is not None:
+                out.append({"id": row[0], "title": row[1] or "", "subject": row[2] or ""})
+    finally:
+        for con in conns.values():
+            if con is not None:
+                con.close()
+    return out
+
+
+def situation(prompt: str, turns=(), tickets=(), specificity: Optional[Dict[str, float]] = None
+              ) -> List[List[Any]]:
+    """The weighted terms of a situation, [[term, weight, source], ...],
+    heaviest first: the prompt's at W_PROMPT ('prompt'), the turns' at
+    W_TURNS ('turn1' newest), each ticket's title and subject at W_TICKET
+    ('ticket:<id>'). Terms come from terms_of (the one normaliser, R9); a term
+    in several sources keeps its highest weight, never a sum.
+    R22: the prompt gives all its terms, each turn and each ticket only its
+    TERMS_PER_SOURCE most specific ones, ranked by occurrences in the source x
+    `specificity` (term -> idf over node keywords, term_specificity()), so a
+    word the turn keeps returning to beats a rare word it mentions once; a
+    term no node carries ranks last, ties go to the more frequent, then the
+    earlier term. One long reply can no longer outweigh the prompt."""
+    best: Dict[str, Tuple[float, str]] = {}
+    spec = specificity or {}
+
+    def add(text, weight, source, cap=None):
+        found = terms_of(text)
+        counts = Counter(found)
+        order = {t: i for i, t in reversed(list(enumerate(found)))}
+        chosen = sorted(counts, key=lambda t: (-counts[t] * spec.get(t, 0.0), -counts[t], order[t]))
+        for term in (chosen if cap is None else chosen[:cap]):
+            if term not in best or weight > best[term][0]:
+                best[term] = (weight, source)
+
+    add(prompt, W_PROMPT, "prompt")
+    for i, text in enumerate(list(turns)[:len(W_TURNS)]):
+        add(text, W_TURNS[i], f"turn{i + 1}", TERMS_PER_SOURCE)
+    for t in tickets:
+        add(f"{t.get('title') or ''} {(t.get('subject') or '').replace('-', ' ')}", W_TICKET,
+            f"ticket:{t['id']}", TERMS_PER_SOURCE)
+    return sorted(([term, weight, source] for term, (weight, source) in best.items()),
+                  key=lambda r: (-r[1], r[0]))
+
+
+def term_specificity(scope: Optional[str] = None, roots: Optional[List[Tuple[str, float]]] = None
+                     ) -> Dict[str, float]:
+    """{term: ln(1 + N / df)} over the active nodes of the walked scopes (the
+    walk's idf, R6: every source counts); {} without a tree. Read-only."""
+    roots = roots if roots is not None else walk_roots(scope)
+    nodes, keywords, _ = _tree_rows(roots, links=False)
+    df = Counter()
+    for node_terms in keywords.values():
+        df.update(node_terms)
+    return {t: math.log(1 + len(nodes) / c) for t, c in df.items()}
+
+
+def situation_from_terms(stored) -> Optional[List[List[Any]]]:
+    """Weighted terms stored in a recall_log row, or None when the row holds
+    the old plain-string list (or nothing usable)."""
+    if not isinstance(stored, list) or not stored:
+        return None
+    out = []
+    for item in stored:
+        if not (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+                and isinstance(item[1], (int, float))):
+            return None
+        out.append([item[0], float(item[1]), str(item[2])])
+    return out
+
+
+# --- the activation walk (SIMP-L3-033) ---------------------------------------
+#
+# Strength flows from the scope roots down the tree: a child keeps INHERIT of
+# its parent's strength for free and earns the rest by its own match against
+# the situation, relative to max(its best sibling's match, OWN_FULL) (R17), so
+# a situation that matches nothing lights level 1 at INHERIT and no deeper.
+# A node's own match saturates in [0, 1] (R23); a memory under a lit node is
+# scored mainly by the strength of the path that reaches it, its own words
+# against the situation only adjusting it (memory #226, replacing R24).
+# Constants are tuned only through `simplex memory explain --eval` (rework 2,
+# path-led, memory #226, 25 logged prompts): with three turns some node lights
+# at full strength on nearly every prompt, so a memory there scores
+# TEXT_BASE x imp before its words; SHOW_FLOOR 0.9 is the lowest floor at which
+# short task prompts admit nothing (0.85: 13 new admits, 0.75: 22).
+
+ROOT_PROJECT = 1.0     # strength of the current scope's root
+ROOT_GLOBAL = 0.7      # ...of the global root on a project branch
+INHERIT = 0.3          # share of the parent's strength a child keeps without matching
+TRICKLE = 0.05         # children below this strength are not followed
+OWN_FULL = 0.8         # an own match (0-1, R23) at or above this earns the full share
+TERM_MAX = 0.5         # one matched term gives at most this much own match (R27): full light needs 2+ terms or meaning
+W_MEANING = 0.5        # weight of the situation embedding's meaning match
+COS_BASE = 0.60        # cosine at which meaning starts counting
+TEXT_BASE = 0.7        # share of a memory's score its path gives; its own words adjust the rest (memory #226)
+IMP_STEP = 0.05        # memory score per importance point above or below 6: a near-tie breaker
+SHOW_FLOOR = 0.9       # a sorted memory is admitted at this score (> ROOT_PROJECT x INHERIT x 1.0 x imp(10) = 0.36)
+UNSORTED_GATE = 0.9    # the unsorted tier opens when the best sorted score is below this: no sorted memory admitted
+ARCHIVE_GATE = 0.5     # the archive tier opens below this (piece 4b; unused until then)
+UNSORTED = "unsorted"  # last segment of each scope's level-1 holding node (memory #221)
+
+
+def is_unsorted(path: str) -> bool:
+    """True for a scope's level-1 unsorted node ('<scope>/unsorted')."""
+    return _depth(path) == 1 and path.rsplit("/", 1)[-1] == UNSORTED
+
+
+def walk_roots(scope: Optional[str]) -> List[Tuple[str, float]]:
+    """(root path, strength): the current scope's root at ROOT_PROJECT and, on
+    a project branch, global's at ROOT_GLOBAL. Piece 4b adds linked projects."""
+    scope = scope if scope and scope not in ('*', 'auto') else 'global'
+    return [(scope, ROOT_PROJECT)] + ([] if scope == 'global' else [('global', ROOT_GLOBAL)])
+
+
+def importance_factor(importance) -> float:
+    return 1 + IMP_STEP * ((importance or 0) - 6)
+
+
+def meaning(vector, blob) -> float:
+    """max(0, (cos - COS_BASE) / (1 - COS_BASE)) of the situation embedding
+    against a node's stored one; 0 when either is missing or the sizes differ."""
+    if vector is None or not blob:
+        return 0.0
+    try:
+        node_vector = _embedding_module().bytes_to_embedding(blob)
+    except Exception:
+        return 0.0
+    if len(node_vector) != len(vector):
+        return 0.0
+    return max(0.0, (_cosine(vector, node_vector) - COS_BASE) / (1 - COS_BASE))
+
+
+def path_label(path: Optional[str], names: Dict[str, str]) -> str:
+    """'cad > internal baffles': the node names from the scope root down;
+    'unfiled' for no path."""
+    if not path:
+        return "unfiled"
+    segments = path.split("/")
+    out = []
+    for i in range(1, len(segments) + 1):
+        prefix = "/".join(segments[:i])
+        out.append(names.get(prefix) or (segments[0] if i == 1 else _default_name(prefix)))
+    return " > ".join(out)
+
+
+def _read_only():
+    return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+
+
+def _tree_rows(roots: List[Tuple[str, float]], links: bool = True):
+    """(nodes, keywords, links) of the walked scopes' active nodes, read-only:
+    nodes {path: row}, keywords {node_id: {term: MAX(weight)}} over every
+    source (R6), links [(entry_id, path)] ([] when links=False). Empty when
+    memory.db or the tree tables do not exist."""
+    scopes = sorted({root.split("/")[0] for root, _ in roots})
+    marks = ",".join("?" * len(scopes))
+    if not Path(memory_db.DB_PATH).exists():
+        return {}, {}, []
+    con = _read_only()
+    try:
+        con.row_factory = sqlite3.Row
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'"
+                       ).fetchone() is None:
+            return {}, {}, []
+        nodes = {r["path"]: dict(r) for r in con.execute(
+            "SELECT id, path, parent_path, scope, name, embedding FROM memory_nodes "
+            f"WHERE is_active = 1 AND scope IN ({marks})", scopes)}
+        keywords: Dict[int, Dict[str, float]] = {}
+        for r in con.execute(
+                "SELECT k.node_id, k.term, MAX(k.weight) AS weight FROM node_keywords k "
+                "JOIN memory_nodes n ON n.id = k.node_id "
+                f"WHERE n.is_active = 1 AND n.scope IN ({marks}) GROUP BY k.node_id, k.term", scopes):
+            keywords.setdefault(r["node_id"], {})[r["term"]] = r["weight"]
+        rows = [] if not links else [(r["entry_id"], r["path"]) for r in con.execute(
+            "SELECT l.entry_id, n.path FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+            f"WHERE n.is_active = 1 AND n.scope IN ({marks}) ORDER BY n.path", scopes)]
+    finally:
+        con.close()
+    return nodes, keywords, rows
+
+
+def _saturate(parts) -> float:
+    """1 - prod(1 - min(1, p)): bounded in [0, 1], many weak parts never add up
+    to a strong one the way a sum does (R23)."""
+    rest = 1.0
+    for part in parts:
+        rest *= 1.0 - min(1.0, max(0.0, part))
+    return 1.0 - rest
+
+
+def text_match(situation_weight: Dict[str, float], entries) -> Dict[int, Tuple[float, List[str]]]:
+    """{entry_id: (text, matched terms)} (R24): the specificity-weighted share
+    of the situation's terms found in each memory's content (terms_of), each
+    term weighted by its situation weight x ln(1 + N / df) over `entries` (the
+    candidate pool). Left out of the share: terms no memory of the pool
+    carries (they cannot tell one memory from another, and a prompt's filler
+    words would otherwise sink every memory reached through the turns), and,
+    in a pool of NOISE_DF_MIN_POOL or more, terms in NOISE_DF_SHARE of it or
+    more (memory_recall's pool noise: 'fix' and 'first' in a pool full of them
+    say nothing)."""
+    contents = {e["id"]: set(terms_of(e.get("content") or "")) for e in entries}
+    df = Counter()
+    for found in contents.values():
+        df.update(t for t in found if t in situation_weight)
+    n = len(contents)
+    noisy = n >= NOISE_DF_MIN_POOL
+    weight = {t: situation_weight[t] * math.log(1 + n / c) for t, c in df.items()
+              if not (noisy and c / n >= NOISE_DF_SHARE)}
+    total = sum(weight.values())
+    out = {}
+    for entry_id, found in contents.items():
+        hits = sorted((t for t in found if t in weight), key=lambda t: (-weight[t], t))
+        out[entry_id] = (sum(weight[t] for t in hits) / total if total else 0.0, hits)
+    return out
+
+
+def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
+         roots: Optional[List[Tuple[str, float]]] = None) -> Dict[str, Any]:
+    """The activation walk: a plain function of the situation terms
+    ([[term, weight, source], ...]), an optional situation embedding and the
+    scope (walk_roots; `roots` overrides). Read-only on memory.db.
+
+    Returns {lit, memories, placed, names, matched}:
+    - lit: [{path, name, own, strength}] for every node the flow reached at
+      TRICKLE or more, brightest first (scope roots and unsorted nodes are
+      never lit). own = _saturate(min(TERM_MAX, weight x specificity x
+      keyword weight) per matched term (R27), then with W_MEANING x meaning)
+      lies in [0, 1] (R23);
+    - memories: {entry_id: {score, node, strength, text, words}} for each
+      memory of `entries` (a pool of memory dicts with id, importance,
+      content; None = every active memory linked in the walked scopes) linked
+      under a lit node: best strength among its lit nodes x (TEXT_BASE +
+      (1 - TEXT_BASE) x text) x importance_factor, text and words from
+      text_match over the pool; the path gives TEXT_BASE of the score
+      (memory #226);
+    - placed: {entry_id: {tier, nodes}} for every memory linked in the walked
+      scopes: tier 'sorted' when one link is under a node that is neither a
+      root nor an unsorted node, else 'unsorted';
+    - names: {path: name} of the walked nodes, for path_label;
+    - matched: {term: specificity} of the situation terms some node carries."""
+    roots = roots if roots is not None else walk_roots(scope)
+    nodes, keywords, links = _tree_rows(roots)
+    situation_weight: Dict[str, float] = {}
+    for item in terms or []:
+        term, weight = (item, W_PROMPT) if isinstance(item, str) else (item[0], float(item[1]))
+        if weight > situation_weight.get(term, 0.0):
+            situation_weight[term] = weight
+
+    # Specificity: idf over the walked scopes' active nodes, scaled by the
+    # largest among the matched terms so it lies in (0, 1].
+    df = Counter()
+    for node_terms in keywords.values():
+        df.update(t for t in node_terms if t in situation_weight)
+    n_nodes = len(nodes)
+    idf = {t: math.log(1 + n_nodes / df[t]) for t in df}
+    top = max(idf.values()) if idf else 0.0
+    matched = {t: (v / top if top else 0.0) for t, v in idf.items()}
+
+    own: Dict[str, float] = {}
+    for path, node in nodes.items():
+        node_terms = keywords.get(node["id"], {})
+        by_terms = _saturate(min(TERM_MAX, situation_weight[t] * matched[t] * w)
+                             for t, w in node_terms.items() if t in matched)
+        own[path] = _saturate([by_terms, W_MEANING * meaning(embedding, node["embedding"])])
+
+    children: Dict[str, List[str]] = {}
+    for path, node in nodes.items():
+        if node["parent_path"] is not None and not is_unsorted(path):
+            children.setdefault(node["parent_path"], []).append(path)
+
+    strength: Dict[str, float] = {}
+
+    def flow(parent: str, parent_strength: float) -> None:
+        kids = children.get(parent, [])
+        if not kids:
+            return
+        share_of = max(max(own[k] for k in kids), OWN_FULL)
+        for kid in kids:
+            s = parent_strength * (INHERIT + (1 - INHERIT) * own[kid] / share_of)
+            if s < TRICKLE or s <= strength.get(kid, 0.0):
+                continue
+            strength[kid] = s
+            if _depth(kid) < MAX_DEPTH:
+                flow(kid, s)
+
+    for root, root_strength in roots:
+        flow(root, root_strength)
+
+    lit = sorted(({"path": p, "name": nodes[p]["name"], "own": round(own[p], 4), "strength": round(s, 4)}
+                  for p, s in strength.items()), key=lambda n: (-n["strength"], n["path"]))
+
+    by_entry: Dict[int, List[str]] = {}
+    for entry_id, path in links:
+        by_entry.setdefault(entry_id, []).append(path)
+    placed = {}
+    for entry_id, paths in by_entry.items():
+        sorted_paths = [p for p in paths if nodes[p]["parent_path"] is not None and not is_unsorted(p)]
+        placed[entry_id] = {"tier": "sorted" if sorted_paths else "unsorted",
+                            "nodes": sorted_paths or paths}
+
+    if entries is None:
+        entries = _linked_entries(sorted(by_entry))
+    texts = text_match(situation_weight, entries)
+    memories = {}
+    for e in entries:
+        reached = [(strength[p], p) for p in by_entry.get(e["id"], []) if p in strength]
+        if not reached:
+            continue
+        best, node = max(reached, key=lambda r: (r[0], r[1]))
+        text, words = texts.get(e["id"], (0.0, []))
+        memories[e["id"]] = {"score": best * (TEXT_BASE + (1 - TEXT_BASE) * text)
+                             * importance_factor(e.get("importance")),
+                             "node": node, "strength": best, "text": text, "words": words}
+    return {"lit": lit, "memories": memories, "placed": placed,
+            "names": {p: n["name"] for p, n in nodes.items()}, "matched": matched}
+
+
+def _linked_entries(ids: List[int]) -> List[Dict[str, Any]]:
+    """Active memories among `ids` (id, importance, content), read-only."""
+    if not ids:
+        return []
+    con = _read_only()
+    try:
+        con.row_factory = sqlite3.Row
+        return [dict(r) for r in con.execute(
+            f"SELECT id, importance, content FROM memory_entries WHERE is_active = 1 "
+            f"AND id IN ({','.join('?' * len(ids))})", ids)]
+    finally:
+        con.close()

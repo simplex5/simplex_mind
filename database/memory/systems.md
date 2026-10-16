@@ -200,6 +200,10 @@ consecutive noise injections (~1,100 tokens) on 2026-09-06.
 Tuned 2026-09-27 (SIMP-D2-133): `event` entries older than 14 days (by `authored_at`) leave the
 recall pool — old progress notes were 29% of injections and mostly noise — and fixed
 harness-sent prompts (the usage-limit-reset notice) are skipped (reason `harness-prompt`).
+Rebuilt 2026-10-15 (SIMP-L3-033): it injects up to four entries (about 4,000 characters) chosen
+by walking the memory tree with the keywords of the prompt, the last three turns and the tickets
+in play, each with its tree path and ticket ids, and memories not yet sorted into the tree are
+matched by words and meaning only when no sorted memory matches well.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review

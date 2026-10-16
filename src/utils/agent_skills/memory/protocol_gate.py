@@ -132,8 +132,9 @@ DELEGATION_NAMED = 5         # launches named in the demand; the rest are counte
 CLEAR_CONTEXT_TOKENS = 500_000   # a context this size is "large"; config.json clear_context_tokens overrides
 CLEAR_NAMED = 4              # completed things named in the demand; the rest are counted
 # How much of the transcript's end is read for the last response's usage: a
-# first look, then a wider one for a transcript that ends in large tool results.
-TRANSCRIPT_TAIL_BYTES = (512 * 1024, 8 * 1024 * 1024)
+# first look, then a wider one for a transcript that ends in large tool results
+# (the reader and its windows live in hook_state since SIMP-L3-033).
+TRANSCRIPT_TAIL_BYTES = hook_state.TRANSCRIPT_TAIL_BYTES
 EPOCH = "1970-01-01 00:00:00"
 
 PREAMBLE = (
@@ -594,42 +595,21 @@ def context_tokens(transcript_path):
     figure the context as the previous turn ended, which is the one wanted.
     Subagent records (isSidechain) and zero-usage records (synthetic error
     messages) are passed over."""
-    if not transcript_path:
-        return None
-    path = Path(str(transcript_path)).expanduser()
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return None
-    for window in TRANSCRIPT_TAIL_BYTES:
-        try:
-            with open(path, "rb") as f:
-                f.seek(max(0, size - window))
-                tail = f.read()
-        except OSError:
-            return None
-        for line in reversed(tail.splitlines()):
-            if b'"usage"' not in line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue  # the window's first line is usually cut mid-record
-            if not isinstance(rec, dict) or rec.get("type") != "assistant" or rec.get("isSidechain"):
-                continue
-            message = rec.get("message")
-            usage = message.get("usage") if isinstance(message, dict) else None
-            if not isinstance(usage, dict):
-                continue
-            total = 0
-            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
-                val = usage.get(key)
-                if isinstance(val, int) and not isinstance(val, bool):
-                    total += val
-            if total > 0:
-                return total
-        if window >= size:
-            break
+    for rec in hook_state.transcript_tail_records(transcript_path, want=b'"usage"',
+                                                  windows=TRANSCRIPT_TAIL_BYTES):
+        if rec.get("type") != "assistant":
+            continue
+        message = rec.get("message")
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        total = 0
+        for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+            val = usage.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                total += val
+        if total > 0:
+            return total
     return None
 
 

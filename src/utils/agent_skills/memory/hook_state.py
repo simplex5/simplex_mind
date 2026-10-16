@@ -24,8 +24,9 @@ Six tables:
         and effort its definition file sets, and whether it was launched or
         refused. Read by `simplex agents` and the protocol gate's delegation check.
     recall_log — one row per memory_recall decision (SIMP-L3-030): the prompt,
-        its signal terms and the entry ids injected ([] on no-match), so a recall
-        miss can be pinned to the prompt that should have shown the memory.
+        its situation terms, the memory-tree nodes it lit (SIMP-L3-033) and the
+        entry ids injected ([] on no-match), so a recall miss can be pinned to
+        the prompt that should have shown the memory.
     recall_misses — one row per memory that should have been shown in a session
         and was not (`simplex memory miss`, or a memory write that re-records a
         fact recall never showed). Never pruned; the recall_log rows they point
@@ -122,6 +123,63 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_recall_misses_session_entry ON recall_miss
 """
 
 RECALL_PROMPT_CHARS = 2000   # recall_log.prompt_excerpt cap
+RECALL_LIT_NODES = 10        # recall_log.lit_nodes keeps the brightest this many
+
+# How much of a session transcript's end is read: a first look, then a wider
+# one for a transcript that ends in large tool results. Shared by
+# protocol_gate.context_tokens and memory_recall's situation (SIMP-L3-033).
+TRANSCRIPT_TAIL_BYTES = (512 * 1024, 8 * 1024 * 1024)
+
+
+def transcript_tail_records(transcript_path, want: bytes = None, windows=None):
+    """Parsed records of a session transcript (JSONL), newest first, read from
+    its tail: the last windows[0] bytes, then, if the caller keeps reading, the
+    bytes before those up to windows[1], and so on (TRANSCRIPT_TAIL_BYTES when
+    windows is None). A window's first line is usually cut mid-record and is
+    left for the next, wider window; no record is yielded twice. Lines without
+    the bytes `want` are passed over unparsed; records that are not JSON
+    objects and subagent records (isSidechain) are skipped. Yields nothing
+    when there is no path or the file cannot be read."""
+    if not transcript_path:
+        return
+    path = Path(str(transcript_path)).expanduser()
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    end = size   # every complete record from here on has been yielded
+    for window in (windows or TRANSCRIPT_TAIL_BYTES):
+        start = max(0, size - window)
+        if start >= end:
+            continue
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, start - 1))
+                chunk = f.read(end - start + (1 if start else 0))
+        except OSError:
+            return
+        if start:
+            if chunk[:1] == b"\n":          # the window starts on a line boundary
+                chunk, next_end = chunk[1:], start
+            else:
+                cut = chunk.find(b"\n")
+                if cut < 0:
+                    continue                  # one line longer than this window
+                chunk, next_end = chunk[cut + 1:], start - 1 + cut + 1
+        else:
+            next_end = 0
+        for line in reversed(chunk.splitlines()):
+            if want is not None and want not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and not rec.get("isSidechain"):
+                yield rec
+        end = next_end
+        if start == 0:
+            return
 
 
 TASK_NOTIFICATION_TAG = "<task-notification>"
@@ -303,21 +361,25 @@ def log_launch(session_id: str, agent_type: str, outcome: str, reason: str = "",
 
 
 def log_recall(session_id: str, prompt: str, transcript_path: str = None,
-               situation_terms=None, injected=None, scope: str = None):
+               situation_terms=None, injected=None, scope: str = None, lit_nodes=None):
     """Append one recall_log row (SIMP-L3-030): one per memory_recall decision.
-    situation_terms and injected are stored as JSON lists; lit_nodes stays NULL;
-    scope is the pool the hook decided against (a project name or 'global'),
-    which --eval replays the row under.
+    situation_terms, injected and lit_nodes are stored as JSON lists:
+    situation_terms in the weighted form [[term, weight, source], ...] since
+    SIMP-L3-033 (older rows hold plain strings; readers accept both), lit_nodes
+    as [[path, strength], ...], the brightest RECALL_LIT_NODES (NULL when not
+    given); scope is the pool the hook decided against (a project name or
+    'global'), which --eval replays the row under.
     Rows past RETENTION_DAYS are pruned on the way, except the ones a
     recall_misses row points at. Fail-open: returns the new row id, or None."""
     try:
         conn = get_connection()
         try:
+            lit = None if lit_nodes is None else json.dumps(list(lit_nodes)[:RECALL_LIT_NODES])
             cur = conn.execute(
                 "INSERT INTO recall_log (session_id, prompt_excerpt, transcript_path, situation_terms, "
-                "injected, scope) VALUES (?, ?, ?, ?, ?, ?)",
+                "lit_nodes, injected, scope) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (session_id, (prompt or "")[:RECALL_PROMPT_CHARS], transcript_path,
-                 json.dumps(list(situation_terms or [])), json.dumps(list(injected or [])), scope))
+                 json.dumps(list(situation_terms or [])), lit, json.dumps(list(injected or [])), scope))
             row_id = cur.lastrowid
             conn.execute(
                 "DELETE FROM recall_log WHERE created_at < datetime('now', ?) AND id NOT IN "

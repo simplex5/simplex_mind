@@ -371,8 +371,11 @@ python3 src/utils/agent_skills/memory/memory_read.py --format markdown
 ```
 
 **Automatic recall (SIMP-D2-072):** the `memory_recall.py` UserPromptSubmit hook injects up
-to two memory.db entries that match each prompt (active project + global, importance ≥ 6,
-once per session each) with a `[memory-recall: #id]` marker. Treat injected entries as
+to four memory.db entries (about 4,000 characters) chosen by walking the memory tree with the
+keywords of the prompt, the last three turns and the tickets in play (active project + global,
+importance ≥ 6, once per session each); each names its tree path and ticket ids, and memories
+not yet sorted into the tree are matched by words and meaning only when no sorted memory
+matches well (SIMP-L3-033) with a `[memory-recall: #id]` marker. Treat injected entries as
 recorded background, verify anything time-sensitive, and still search explicitly when a
 prompt depends on past decisions the hook did not surface. Both recall hooks (memory and
 subconscious) skip background-task completion notices - a finished subagent's report wrapped
