@@ -204,6 +204,10 @@ Rebuilt 2026-10-15 (SIMP-L3-033): it injects up to four entries (about 4,000 cha
 by walking the memory tree with the keywords of the prompt, the last three turns and the tickets
 in play, each with its tree path and ticket ids, and memories not yet sorted into the tree are
 matched by words and meaning only when no sorted memory matches well.
+Extended 2026-10-16 (SIMP-D1-098): every scoring choice is one `RecallConfig` (live values
+unchanged), the tree tools take `--db <copy>`, and `simplex memory battery` replays frozen
+labelled cases under named scoring variants on a memory.db snapshot, so the setting is picked
+from a controlled comparison rather than one example.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review

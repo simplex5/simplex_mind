@@ -207,6 +207,7 @@ simplex memory explain "<prompt>"   # replay the memory-recall decision read-onl
 simplex memory explain --eval      # replay every logged recall miss: would recall show it now (HIT/MISS), plus a noise sample
 simplex memory miss 163            # log that memory #163 should have been shown (--prompt-id N / --at "<UTC>"; --list)
 simplex memory tree show cad --members   # the memory tree: context nodes, their keywords, the memories under them (add/move/merge/link/unlink/keywords)
+simplex memory battery run --file <yaml> --db <snapshot> --sweep   # recall scoring battery: labelled cases under scoring variants V0-V5 on a memory.db copy (snapshot | check | run); read-only on the live databases, no spend
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
 simplex agents --days 7            # the agent launches the guard hook saw: type, ticket, model and effort from the definition file, launched or refused (--ticket, --session, --refused)
@@ -424,6 +425,9 @@ links only under its own scope's nodes, or anywhere when global. `simplex memory
 nodes; nothing is deleted (a merged node is deactivated). A machine's existing memories are filed
 once with `simplex memory tree draft` (a reviewable draft file, every active memory placed), then
 `simplex memory tree apply <file>` (backs up first, ends with `placed N of N active memories`).
+`show`, `keywords`, `draft` and `apply` take `--db <copy>` to work on a copy of memory.db and refuse
+the live one; `simplex memory battery` replays frozen labelled cases under named scoring settings
+(`RecallConfig`) on such a copy, so a setting is chosen from a controlled comparison (SIMP-D1-098).
 
 **Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
 entry is written with `--supersedes <ID>` — the old row is closed in the same transaction
