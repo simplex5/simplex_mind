@@ -163,6 +163,12 @@ def _case(n: int, raw, seen: dict, problems: list):
             if problem:
                 problems.append(problem)
                 checkable = False
+            else:   # a repeated id would count twice in the recall totals
+                for mid in sorted({m for m in raw[key] if raw[key].count(m) > 1}):
+                    problems.append(f"{where}: {key} lists memory #{mid} twice")
+    if checkable:
+        for mid in sorted(set(raw["must_show"]) & set(raw["ok_to_show"])):
+            problems.append(f"{where}: memory #{mid} is in both must_show and ok_to_show")
     if raw.get("kind") in QUIET_KINDS and raw.get("must_show"):
         problems.append(f"{where}: a {raw['kind']} case must have an empty must_show")
     return {"where": where, "checkable": checkable, "id": case_id, "kind": raw.get("kind"),
@@ -600,6 +606,13 @@ def main(argv=None) -> int:
         return 2
     if args.command == "snapshot":
         return cmd_snapshot(args.out)
+    if args.command == "run" and args.out is not None:
+        # The report never overwrites its own inputs or the live database.
+        taken = {Path(args.db).resolve(): "the --db snapshot", Path(memory_db.DB_PATH).resolve(): "the live memory.db",
+                 Path(args.file).resolve(): "the battery file"}
+        if args.out.resolve() in taken:
+            print(f"ERROR --out {args.out} is {taken[args.out.resolve()]}; the report goes to another file")
+            return 2
     if args.command == "run":
         try:
             chosen = _list_arg(args.variants, tuple(VARIANTS), "variant")

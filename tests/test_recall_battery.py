@@ -193,6 +193,30 @@ def test_check_passes_a_good_file_and_run_stops_on_a_problem(bat, capsys):
     assert "does not exist in the snapshot" in capsys.readouterr().out and not out.exists()
 
 
+def test_check_reports_repeated_and_overlapping_ids(bat, capsys):
+    """A repeated must_show id would count twice in the recall totals (F12)."""
+    b, n = bat.ids.baffle, bat.ids.navs[0]
+    path = bat.write([bat.case("R2", "miss", PROMPT, [b, b], [n, n, b])])
+    assert _main("check", "--file", path, "--db", bat.snap) == 1
+    out = capsys.readouterr().out
+    assert out.startswith(f"ERROR 3 problem(s) in {path}:")
+    for expected in (f"case 1 (R2): must_show lists memory #{b} twice",
+                     f"case 1 (R2): ok_to_show lists memory #{n} twice",
+                     f"case 1 (R2): memory #{b} is in both must_show and ok_to_show"):
+        assert expected in out, (expected, out)
+
+
+def test_run_refuses_an_out_that_is_one_of_its_inputs_or_the_live_database(bat, capsys):
+    """F10: --out never overwrites the snapshot, the live memory.db or the battery file."""
+    path = bat.good()
+    for out, what in ((bat.snap, "the --db snapshot"), (bat.live, "the live memory.db"),
+                      (path, "the battery file")):
+        before = _sha(out)
+        assert _main("run", "--file", path, "--db", bat.snap, "--out", out) == 2
+        assert capsys.readouterr().out.startswith(f"ERROR --out {out} is {what};")
+        assert _sha(out) == before
+
+
 def test_check_and_run_refuse_the_live_database(bat, capsys):
     assert _main("check", "--file", bat.good(), "--db", bat.live) == 2
     assert "is the live memory database" in capsys.readouterr().out

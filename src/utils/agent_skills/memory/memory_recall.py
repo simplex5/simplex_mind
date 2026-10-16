@@ -410,9 +410,7 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
 
     flat_admitted = []
     flat_over = unsorted_pool if c.unsorted_pool == "subpool" else pool
-    # cfg goes on only when given: the default call keeps analyse()'s old signature
-    flat = analyse(prompt, flat_over, embed=vector, **({} if cfg is None else {"cfg": c})) \
-        if unsorted_open and unsorted_pool else None
+    flat = analyse(prompt, flat_over, embed=vector, cfg=c) if unsorted_open and unsorted_pool else None
     for e in ([] if flat else unsorted_pool):
         place = walked["placed"].get(e["id"])
         rows.append(row(e, "unsorted", place["nodes"][0] if place else None, match="gated"))

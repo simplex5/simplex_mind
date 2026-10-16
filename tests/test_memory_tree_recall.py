@@ -248,13 +248,14 @@ def test_sorted_memories_are_not_in_the_flat_match(env, monkeypatch):
     sorted_id = env.add("Primer dries in two hours in the paint booth.", path="alpha/paint-shop")
     unsorted_id = env.add(NAV, path="alpha/unsorted")
     unfiled_id = env.add("The walkable layer is baked nightly.")
-    seen = []
+    seen, cfgs = [], []
     real = memory_recall.analyse
     monkeypatch.setattr(memory_recall, "analyse",
-                        lambda prompt, entries, embed=None: seen.append([e["id"] for e in entries])
-                        or real(prompt, entries, embed))
+                        lambda prompt, entries, embed=None, **kw: seen.append([e["id"] for e in entries])
+                        or cfgs.append(kw.get("cfg")) or real(prompt, entries, embed, **kw))
     result = memory_recall.replay(NAV_PROMPT, scope="alpha")
     assert seen == [[sorted_id, unsorted_id, unfiled_id]]
+    assert cfgs == [memory_tree.LIVE]   # decide hands its resolved config to the flat match, also by default
     row = next(r for r in result["rows"] if r["entry"]["id"] == sorted_id)
     assert row["tier"] == "sorted" and row["bm25"] == 0.0
 
@@ -706,7 +707,9 @@ def test_admit_needs_prompt_keeps_a_turn_only_match_whose_meaning_the_prompt_sha
     terms = memory_tree.situation(PROMPT, [BAFFLE_TURN])
     cfg = memory_tree.RecallConfig(admit_needs_prompt=True)
     monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda prompt: [0.0, 1.0, 0.0])
-    assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=cfg)) == []
+    refused = memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=cfg)
+    assert _admitted(refused) == []
+    assert next(r for r in refused["rows"] if r["entry"]["id"] == turn_only)["capped"] == "prompt"
     monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda prompt: [1.0, 0.05, 0.0])
     assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=cfg)) == [turn_only]
 
