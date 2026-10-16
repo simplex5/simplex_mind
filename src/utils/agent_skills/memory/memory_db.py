@@ -30,6 +30,7 @@ import json
 import sqlite3
 import argparse
 import hashlib
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -122,6 +123,60 @@ def get_connection():
     run_migrations(conn, MIGRATIONS)
     _schema_ready = True
     return conn
+
+
+# The copy use_db() has swapped in, None on the live database (SIMP-D1-098).
+_copy_path = None
+
+
+def _loaded_modules() -> list:
+    """Every loaded module object that is this file: the package module and the
+    bare `memory_db` are two objects, each with its own DB_PATH."""
+    me = Path(__file__).resolve()
+    mods = []
+    for name, mod in list(sys.modules.items()):
+        if mod is None or not (name == "memory_db" or name.endswith(".memory_db")):
+            continue
+        source = getattr(mod, "__file__", None)
+        if source and Path(source).resolve() == me and mod not in mods:
+            mods.append(mod)
+    return mods
+
+
+def copy_in_use() -> Optional[Path]:
+    """The copy use_db() points this process at, or None on the live database."""
+    return _copy_path
+
+
+@contextmanager
+def use_db(path):
+    """While open, every reader and writer of memory.db in the process uses
+    `path`, a copy of it (SIMP-D1-098). DB_PATH is swapped on every loaded
+    memory_db module object and _schema_ready reset so the copy gets its
+    migrations; both are restored on exit, also on an exception. Refuses, with
+    a ValueError, the live database and a path that does not exist: a copy is
+    made first, never created empty."""
+    path = Path(path)
+    mods = _loaded_modules()
+    for mod in mods:
+        live = Path(mod.DB_PATH)
+        if path.resolve() == live.resolve():
+            raise ValueError(f"{path} is the live memory database ({live}); use_db needs a copy")
+    if not path.is_file():
+        raise ValueError(f"no database file at {path}; make the copy first, use_db never creates one "
+                         f"(the live database is {Path(DB_PATH)})")
+    saved = [(mod, mod.DB_PATH, mod._schema_ready, mod._copy_path) for mod in mods]
+    try:
+        for mod in mods:
+            mod.DB_PATH = path
+            mod._schema_ready = False
+            mod._copy_path = path
+        yield path
+    finally:
+        for mod, db_path, ready, copy in saved:
+            mod.DB_PATH = db_path
+            mod._schema_ready = ready
+            mod._copy_path = copy
 
 
 def _migration_1_base_schema(conn):

@@ -494,7 +494,8 @@ def draft(out_path: Optional[Path] = None, join: float = DRAFT_JOIN) -> Dict[str
     drafted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if out_path is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-        out_path = MEMORY_DIR / f"memory_tree_draft-{stamp}.yaml"
+        copy = memory_db.copy_in_use()     # on a copy (--db) the draft goes beside it (SIMP-D1-098)
+        out_path = (copy.parent if copy is not None else MEMORY_DIR) / f"memory_tree_draft-{stamp}.yaml"
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     text = _render(nodes, unplaced, {r["id"]: r for r in rows}, len(rows), max_id, drafted_at)
@@ -675,9 +676,10 @@ def _linked(conn) -> set:
 
 def apply(path, dry_run: bool = False) -> Dict[str, Any]:
     """Check the draft file whole (phase 1, nothing written; every problem is
-    listed), then — unless dry_run — back up every database, add the nodes in
-    file order (an active node already at a path is kept) and link the
-    memories in bulk with source 'backfill'. memory_entries is never written."""
+    listed), then — unless dry_run — back up every database (under
+    memory_db.use_db only the copy), add the nodes in file order (an active
+    node already at a path is kept) and link the memories in bulk with source
+    'backfill'. memory_entries is never written."""
     path = Path(path)
     data, errors = _load(path)
     if data is None or errors:
@@ -715,7 +717,15 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
         return result
 
     try:
-        backup = backup_db.backup_all()
+        copy = memory_db.copy_in_use()
+        if copy is None:
+            backup = backup_db.backup_all()
+        else:
+            # On a copy (--db) only that file is backed up, to a sibling; the
+            # live databases are not this run's to copy (SIMP-D1-098).
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+            backup = copy.with_name(f"{copy.stem}.pre-apply-{stamp}.db")
+            backup_db.backup_one(copy, backup)
     except Exception as e:
         return {"success": False, "path": str(path), "error": f"backup failed, nothing written: {e}"}
     result["backup"] = str(backup)

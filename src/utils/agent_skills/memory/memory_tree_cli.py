@@ -4,32 +4,36 @@ Purpose: `simplex memory tree <sub>` — show and manage the memory tree's
          context nodes (memory_tree.py holds the store).
 
 Usage:
-    simplex memory tree show [path] [--members] [--json]
+    simplex memory tree show [path] [--members] [--json] [--db COPY]
     simplex memory tree add <path> [--desc "..."] [--name "..."] [--allow-similar]
     simplex memory tree move <path> <new-parent>
     simplex memory tree merge <src> <dst>
     simplex memory tree link <entry_id> <path>
     simplex memory tree unlink <entry_id> <path>
-    simplex memory tree keywords <path>
-    simplex memory tree draft [--out PATH] [--join 0.75]
-    simplex memory tree apply <file> [--dry-run]
+    simplex memory tree keywords <path> [--db COPY]
+    simplex memory tree draft [--out PATH] [--join 0.75] [--db COPY]
+    simplex memory tree apply <file> [--dry-run] [--db COPY]
 
 Every subcommand takes --json (the result dict). Errors print ERROR <message>
 and exit 1; nothing is deleted (a merged node is deactivated). draft and apply
 file a machine's existing memories once (memory_tree_backfill.py, SIMP-L3-032).
+--db runs show, keywords, draft and apply on a copy of memory.db instead of the
+live one (memory_db.use_db, SIMP-D1-098); a refused --db exits 2.
 
 Exit codes: 0 done, 1 refused, 2 usage.
 """
 
 import argparse
+import contextlib
 import json
 import sys
 from pathlib import Path
 
 try:
-    from . import memory_tree, memory_tree_backfill
+    from . import memory_db, memory_tree, memory_tree_backfill
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import memory_db
     import memory_tree
     import memory_tree_backfill
 
@@ -140,46 +144,7 @@ def _finish(result: dict, as_json: bool) -> int:
     return 0
 
 
-def main(argv=None) -> int:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--json", action="store_true", help="print the result as JSON")
-    ap = argparse.ArgumentParser(description="The memory tree: context nodes, their keywords and the "
-                                             "memories under them (SIMP-L3-028)")
-    sub = ap.add_subparsers(dest="command")
-    p = sub.add_parser("show", parents=[common], help="the nodes, indented by level")
-    p.add_argument("path", nargs="?", help="a node or scope root (default: the current scope and global)")
-    p.add_argument("--members", action="store_true", help="list the memories under each node")
-    p = sub.add_parser("add", parents=[common], help="add a context node")
-    p.add_argument("path")
-    p.add_argument("--desc", help="what the context holds (keywords and embedding are built from it)")
-    p.add_argument("--name", help="display name (default: the last segment, hyphens as spaces)")
-    p.add_argument("--allow-similar", action="store_true", help="add even though a sibling is near-identical")
-    p = sub.add_parser("move", parents=[common], help="re-parent a node and its subtree")
-    p.add_argument("path")
-    p.add_argument("new_parent")
-    p = sub.add_parser("merge", parents=[common], help="fold a node into another; the source is deactivated")
-    p.add_argument("src")
-    p.add_argument("dst")
-    for name, verb in (("link", "hang a memory under a node"), ("unlink", "take a memory from under a node")):
-        p = sub.add_parser(name, parents=[common], help=verb)
-        p.add_argument("entry_id", type=int)
-        p.add_argument("path")
-    p = sub.add_parser("keywords", parents=[common], help="a node's terms, highest weight first")
-    p.add_argument("path")
-    p = sub.add_parser("draft", parents=[common], help="write a draft tree placing every active memory (reads the databases only)")
-    p.add_argument("--out", type=Path, help="the draft file (default: database/memory/memory_tree_draft-<UTC>.yaml)")
-    p.add_argument("--join", type=float, default=memory_tree_backfill.DRAFT_JOIN,
-                   help=f"cosine at which two groups merge (default {memory_tree_backfill.DRAFT_JOIN})")
-    p = sub.add_parser("apply", parents=[common], help="check a draft file, back up, then add its nodes and links")
-    p.add_argument("file", type=Path)
-    p.add_argument("--dry-run", action="store_true", help="check and print the plan; write nothing")
-    args = ap.parse_args(argv)
-
-    if args.command is None:
-        ap.print_usage(sys.stderr)
-        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords, draft, apply)",
-              file=sys.stderr)
-        return 2
+def _run(args) -> int:
     if args.command == "draft":
         return _draft(args)
     if args.command == "apply":
@@ -200,6 +165,60 @@ def main(argv=None) -> int:
     else:
         result = memory_tree.unlink(args.entry_id, args.path)
     return _finish(result, args.json)
+
+
+def main(argv=None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="print the result as JSON")
+    on_copy = argparse.ArgumentParser(add_help=False)
+    on_copy.add_argument("--db", type=Path, metavar="COPY",
+                         help="work on this copy of memory.db instead of the live one (it must exist)")
+    ap = argparse.ArgumentParser(description="The memory tree: context nodes, their keywords and the "
+                                             "memories under them (SIMP-L3-028)")
+    sub = ap.add_subparsers(dest="command")
+    p = sub.add_parser("show", parents=[common, on_copy], help="the nodes, indented by level")
+    p.add_argument("path", nargs="?", help="a node or scope root (default: the current scope and global)")
+    p.add_argument("--members", action="store_true", help="list the memories under each node")
+    p = sub.add_parser("add", parents=[common], help="add a context node")
+    p.add_argument("path")
+    p.add_argument("--desc", help="what the context holds (keywords and embedding are built from it)")
+    p.add_argument("--name", help="display name (default: the last segment, hyphens as spaces)")
+    p.add_argument("--allow-similar", action="store_true", help="add even though a sibling is near-identical")
+    p = sub.add_parser("move", parents=[common], help="re-parent a node and its subtree")
+    p.add_argument("path")
+    p.add_argument("new_parent")
+    p = sub.add_parser("merge", parents=[common], help="fold a node into another; the source is deactivated")
+    p.add_argument("src")
+    p.add_argument("dst")
+    for name, verb in (("link", "hang a memory under a node"), ("unlink", "take a memory from under a node")):
+        p = sub.add_parser(name, parents=[common], help=verb)
+        p.add_argument("entry_id", type=int)
+        p.add_argument("path")
+    p = sub.add_parser("keywords", parents=[common, on_copy], help="a node's terms, highest weight first")
+    p.add_argument("path")
+    p = sub.add_parser("draft", parents=[common, on_copy], help="write a draft tree placing every active memory (reads the databases only)")
+    p.add_argument("--out", type=Path, help="the draft file (default: database/memory/memory_tree_draft-<UTC>.yaml; "
+                                         "with --db, beside the copy)")
+    p.add_argument("--join", type=float, default=memory_tree_backfill.DRAFT_JOIN,
+                   help=f"cosine at which two groups merge (default {memory_tree_backfill.DRAFT_JOIN})")
+    p = sub.add_parser("apply", parents=[common, on_copy], help="check a draft file, back up, then add its nodes and links")
+    p.add_argument("file", type=Path)
+    p.add_argument("--dry-run", action="store_true", help="check and print the plan; write nothing")
+    args = ap.parse_args(argv)
+
+    if args.command is None:
+        ap.print_usage(sys.stderr)
+        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords, draft, apply)",
+              file=sys.stderr)
+        return 2
+    with contextlib.ExitStack() as stack:
+        if getattr(args, "db", None) is not None:
+            try:
+                stack.enter_context(memory_db.use_db(args.db))
+            except ValueError as e:
+                _fail(str(e), args.json)
+                return 2
+        return _run(args)
 
 
 if __name__ == "__main__":
