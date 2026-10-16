@@ -152,17 +152,18 @@ def content_tokens(text: str) -> list:
     return [t for t in tokenize(text) if t not in STOPWORDS]
 
 
-def pool_noise(entries: list) -> frozenset:
+def pool_noise(entries: list, cfg=None) -> frozenset:
     """Tokens present in >= NOISE_DF_SHARE of the pool — no topical signal for
     THIS pool. Empty below NOISE_DF_MIN_POOL entries (document frequency over a
-    handful of entries says nothing)."""
+    handful of entries says nothing). Thresholds from `cfg` (None = LIVE)."""
+    cfg = _tree().resolve_config(cfg)
     n = len(entries)
-    if n < NOISE_DF_MIN_POOL:
+    if n < cfg.noise_df_min_pool:
         return frozenset()
     df = Counter()
     for e in entries:
         df.update(set(content_tokens(e.get("content") or "")))
-    return frozenset(t for t, c in df.items() if c / n >= NOISE_DF_SHARE)
+    return frozenset(t for t, c in df.items() if c / n >= cfg.noise_df_share)
 
 
 def signal_tokens(text: str, noise: frozenset = frozenset()) -> list:
@@ -172,13 +173,14 @@ def signal_tokens(text: str, noise: frozenset = frozenset()) -> list:
             if len(t) > 2 and not t.isdigit() and t not in BRAIN_NOISE and t not in noise]
 
 
-def bm25_scores(prompt: str, entries: list, noise: frozenset = frozenset()) -> dict:
+def bm25_scores(prompt: str, entries: list, noise: frozenset = frozenset(), cfg=None) -> dict:
     """{entry_id: normalized score in [0,1]} — the prompt's signal tokens
     against each entry, normalized by the best score in the pool (stable
     ranking across DB sizes) but ONLY for entries that clear the absolute
     overlap floor: >= MIN_HITS distinct signal tokens present and coverage
     >= MIN_COVERAGE (SIMP-D2-077, tightened by SIMP-D2-092). Entries below the
-    floor get no score."""
+    floor get no score. Floors from `cfg` (None = LIVE)."""
+    cfg = _tree().resolve_config(cfg)
     q = signal_tokens(prompt, noise)
     if not q or not entries:
         return {}
@@ -192,7 +194,7 @@ def bm25_scores(prompt: str, entries: list, noise: frozenset = frozenset()) -> d
     raw = {}
     for eid, d in docs.items():
         hits = qset & set(d)
-        if len(hits) < MIN_HITS or len(hits) / len(qset) < MIN_COVERAGE:
+        if len(hits) < cfg.min_hits or len(hits) / len(qset) < cfg.min_coverage:
             continue
         raw[eid] = simple_bm25_score(q, d, avg_len, n, freqs)
     best = max(raw.values()) if raw else 0.0
@@ -243,19 +245,21 @@ def _entry_cosine(vec: list, entry: dict) -> float:
         return 0.0
 
 
-def analyse(prompt: str, entries: list, embed=None) -> dict:
+def analyse(prompt: str, entries: list, embed=None, cfg=None) -> dict:
     """Score every candidate and say why. Returns
     {rows, signal, dropped, noise, embed} where rows is a list of
     {entry, bm25, cov, cos, score, path, shared, admitted} — path is 'kw'
     (keyword floor + strong), 'combined' (keyword floor + blended score), 'emb'
     (cosine rescue) or 'none'; admitted marks the final MAX_ENTRIES. embed is
     'ran', 'unavailable', 'skipped(strong-keywords)' or 'skipped(signal=N)'.
-    Pure function of its inputs: no state, no DB writes."""
-    noise = pool_noise(entries)
+    Pure function of its inputs: no state, no DB writes. Floors and caps
+    from `cfg` (None = LIVE)."""
+    cfg = _tree().resolve_config(cfg)
+    noise = pool_noise(entries, cfg)
     q = signal_tokens(prompt, noise)
     qset = set(q)
     dropped = sorted(set(content_tokens(prompt)) - qset)
-    bm = bm25_scores(prompt, entries, noise)
+    bm = bm25_scores(prompt, entries, noise, cfg)
     rows = []
     for e in entries:
         shared = sorted(qset & set(tokenize(e.get("content") or "")))
@@ -264,12 +268,12 @@ def analyse(prompt: str, entries: list, embed=None) -> dict:
                      "cos": 0.0, "score": 0.0, "path": "none", "shared": shared, "admitted": False})
 
     def kw_strong(r):
-        return r["bm25"] >= STRONG_BM25 and r["cov"] >= STRONG_COVERAGE
+        return r["bm25"] >= cfg.strong_bm25 and r["cov"] >= cfg.strong_coverage
 
     strong = [r for r in rows if kw_strong(r)]
-    if len(strong) >= MAX_ENTRIES:
+    if len(strong) >= cfg.max_entries:
         vec, embed_state = None, "skipped(strong-keywords)"
-    elif len(q) < MIN_EMBED_TOKENS:
+    elif len(q) < cfg.min_embed_tokens:
         vec, embed_state = None, f"skipped(signal={len(q)})"
     else:
         vec = (embed or _prompt_embedding)(prompt)  # resolved at call time (monkeypatchable)
@@ -280,22 +284,22 @@ def analyse(prompt: str, entries: list, embed=None) -> dict:
         r["cos"] = c = _entry_cosine(vec, r["entry"])
         if vec is None:
             r["score"] = b
-            if kw_strong(r) or b >= MIN_BM25:
+            if kw_strong(r) or b >= cfg.min_bm25:
                 r["path"] = "kw"
         else:
             r["score"] = 0.6 * b + 0.4 * c
             if kw_strong(r):
                 r["path"] = "kw"
-            elif b >= MIN_BM25 and r["score"] >= MIN_COMBINED:
+            elif b >= cfg.min_bm25 and r["score"] >= cfg.min_combined:
                 r["path"] = "combined"
-            elif c >= MIN_COSINE:
+            elif c >= cfg.min_cosine:
                 r["path"] = "emb"
     # Exact ties break toward the more recently decided entry (SIMP-D2-093;
     # MemPalace's authored_at tie-break): fresher fact wins on equal evidence.
     rows.sort(key=lambda r: (r["path"] != "none", r["score"], r["entry"].get("importance", 0), r["cov"],
                              _decided_at(r["entry"])),
               reverse=True)
-    for r in [r for r in rows if r["path"] != "none"][:MAX_ENTRIES]:
+    for r in [r for r in rows if r["path"] != "none"][:cfg.max_entries]:
         r["admitted"] = True
     return {"rows": rows, "signal": q, "dropped": dropped, "noise": noise, "embed": embed_state}
 
@@ -331,7 +335,7 @@ def _tickets_in_tags(tags) -> list:
     return [v.strip() for v in values if isinstance(v, str) and pattern.match(v.strip())]
 
 
-def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None) -> dict:
+def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, cfg=None) -> dict:
     """The recall decision over `pool` (SIMP-L3-033, memory #221, R18): the
     hook, explain and --eval all decide here.
 
@@ -356,11 +360,17 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None) -
     (words: the situation terms a sorted memory's content carries). match is
     'tree', 'unreached' (sorted, no lit node holds it), or analyse()'s path
     ('kw', 'combined', 'emb', 'none'), or 'gated' (the unsorted tier was
-    closed). No state, no DB writes."""
+    closed). No state, no DB writes.
+
+    Every constant above is read from `cfg` (memory_tree.RecallConfig, None =
+    LIVE); its switches unsorted_pool and admit_needs_prompt change steps 2
+    and 3: a sorted row admit_needs_prompt refuses stays unadmitted with
+    capped 'prompt', as the per-node cap marks 'node'."""
     tree = _tree()
-    terms = tree.situation(prompt) if terms is None else terms
+    c = tree.resolve_config(cfg)
+    terms = tree.situation(prompt, cfg=c) if terms is None else terms
     scope = _resolve(scope)
-    noise = pool_noise(pool)
+    noise = pool_noise(pool, c)
     q = signal_tokens(prompt, noise)
     cache = {}
 
@@ -369,8 +379,8 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None) -
             cache["v"] = (embed or _prompt_embedding)(text)   # resolved at call time (monkeypatchable)
         return cache["v"]
 
-    walk_vec = vector(prompt) if len(q) >= MIN_EMBED_TOKENS else None
-    walked = tree.walk(terms, walk_vec, scope, entries=pool)
+    walk_vec = vector(prompt) if len(q) >= c.min_embed_tokens else None
+    walked = tree.walk(terms, walk_vec, scope, entries=pool, cfg=c)
     names = walked["names"]
 
     def row(e, tier, node, **values):
@@ -393,10 +403,13 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None) -
             rows.append(row(e, "sorted", m["node"], match="tree", score=m["score"],
                             strength=m["strength"], text=m["text"], words=m["words"]))
     best_sorted = max((r["score"] for r in rows), default=0.0)
-    unsorted_open = best_sorted < tree.UNSORTED_GATE
+    unsorted_open = best_sorted < c.unsorted_gate
 
     flat_admitted = []
-    flat = analyse(prompt, pool, embed=vector) if unsorted_open and unsorted_pool else None
+    flat_over = unsorted_pool if c.unsorted_pool == "subpool" else pool
+    # cfg goes on only when given: the default call keeps analyse()'s old signature
+    flat = analyse(prompt, flat_over, embed=vector, **({} if cfg is None else {"cfg": c})) \
+        if unsorted_open and unsorted_pool else None
     for e in ([] if flat else unsorted_pool):
         place = walked["placed"].get(e["id"])
         rows.append(row(e, "unsorted", place["nodes"][0] if place else None, match="gated"))
@@ -414,15 +427,25 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None) -
     def order(r):
         return (r["score"], r["entry"].get("importance", 0), _decided_at(r["entry"]))
 
-    queue = sorted((r for r in rows if r["tier"] == "sorted" and r["score"] >= tree.SHOW_FLOOR),
+    from_prompt = tree.prompt_terms(terms) if c.admit_needs_prompt else set()
+
+    def has_prompt(r):
+        if from_prompt & set(r["words"]):
+            return True
+        return walk_vec is not None and _entry_cosine(walk_vec, r["entry"]) >= c.min_cosine
+
+    queue = sorted((r for r in rows if r["tier"] == "sorted" and r["score"] >= c.show_floor),
                    key=order, reverse=True) + flat_admitted
     chosen, chars, per_node = [], 0, Counter()
     for r in queue:
-        if r["tier"] == "sorted" and per_node[r["node"]] >= MAX_PER_NODE:
+        if r["tier"] == "sorted" and c.admit_needs_prompt and not has_prompt(r):
+            r["capped"] = "prompt"   # variant V5: reached through the turns or tickets alone
+            continue
+        if r["tier"] == "sorted" and c.max_per_node is not None and per_node[r["node"]] >= c.max_per_node:
             r["capped"] = "node"   # a large lit node cannot flood a prompt (memory #226)
             continue
         size = len(_render(r["entry"], r["label"])) + (len(ENTRY_SEPARATOR) if chosen else 0)
-        if len(chosen) >= MAX_ENTRIES or (chosen and chars + size > MAX_CHARS):
+        if len(chosen) >= c.max_entries or (chosen and chars + size > c.max_chars):
             break
         r["admitted"] = True
         chosen.append(r)
@@ -433,7 +456,7 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None) -
 
     if "v" in cache:
         embed_state = "ran" if cache["v"] is not None else "unavailable"
-    elif len(q) < MIN_EMBED_TOKENS:
+    elif len(q) < c.min_embed_tokens:
         embed_state = f"skipped(signal={len(q)})"
     else:
         embed_state = flat["embed"] if flat else "skipped"
@@ -476,22 +499,24 @@ SITUATION_PROMPT_ONLY = "prompt only"
 
 
 def replay_situation(prompt: str, session_id: str = None, created_at: str = None,
-                     transcript_path: str = None, stored_terms=None, scope: str = 'auto'):
+                     transcript_path: str = None, stored_terms=None, scope: str = 'auto', cfg=None):
     """(terms, source) of a logged prompt's situation, rebuilt in the order of
     ruling R19: the turns before `created_at` from the transcript file when it
     still exists ('transcript'), else from conversation_history.db ('history');
     else the weighted terms the row stored ('stored'); else the prompt alone
     (SITUATION_PROMPT_ONLY). Tickets in play are the ones named in the prompt
     and the turns (the session's touched tickets are live only); each turn and
-    ticket gives its most specific terms in `scope`'s tree (R22). Read-only."""
+    ticket gives its most specific terms in `scope`'s tree (R22). Read-only.
+    The turn count and the weights come from `cfg` (None = LIVE)."""
     tree = _tree()
     turns, source = [], SITUATION_PROMPT_ONLY
     if created_at:
         try:
             if transcript_path and Path(str(transcript_path)).expanduser().is_file():
-                turns, source = tree.transcript_turns_before(transcript_path, created_at, prompt), "transcript"
+                turns, source = tree.transcript_turns_before(transcript_path, created_at, prompt,
+                                                             cfg=cfg), "transcript"
             if not turns:
-                turns, source = tree.history_turns_before(session_id, created_at, prompt), "history"
+                turns, source = tree.history_turns_before(session_id, created_at, prompt, cfg=cfg), "history"
         except (OSError, sqlite3.Error):
             turns = []
     if not turns:
@@ -501,20 +526,21 @@ def replay_situation(prompt: str, session_id: str = None, created_at: str = None
         source = SITUATION_PROMPT_ONLY
     named = tree.ticket_ids_in(" ".join([prompt, *turns]))
     specificity = tree.term_specificity(_resolve(scope))
-    return tree.situation(prompt, turns, tree.ticket_facts(named), specificity), source
+    return tree.situation(prompt, turns, tree.ticket_facts(named), specificity, cfg), source
 
 
 def _resolve(scope: str) -> str:
     return memory_db._default_scope() if scope in (None, 'auto') else scope
 
 
-def live_situation(prompt: str, transcript_path, session_id: str, scope: str = 'auto') -> list:
+def live_situation(prompt: str, transcript_path, session_id: str, scope: str = 'auto', cfg=None) -> list:
     """The hook's situation: the last turns from the transcript's tail, the
     tickets named in the prompt and those turns, plus up to SESSION_TICKETS
-    tickets touched this session. Each part fails open to nothing."""
+    tickets touched this session. Each part fails open to nothing. The hook
+    passes no `cfg`: it runs LIVE."""
     tree = _tree()
     try:
-        turns = tree.live_turns(transcript_path, prompt)
+        turns = tree.live_turns(transcript_path, prompt, cfg=cfg)
     except Exception:
         turns = []
     ids = tree.ticket_ids_in(" ".join([prompt, *turns]))
@@ -527,7 +553,7 @@ def live_situation(prompt: str, transcript_path, session_id: str, scope: str = '
         specificity = tree.term_specificity(_resolve(scope))
     except Exception:
         specificity = {}
-    return tree.situation(prompt, turns, tickets, specificity)
+    return tree.situation(prompt, turns, tickets, specificity, cfg)
 
 
 def _session_tickets(session_id: str) -> list:
@@ -545,18 +571,19 @@ def _session_tickets(session_id: str) -> list:
 
 
 def replay(prompt: str, session_id: str = None, created_at: str = None, scope: str = 'auto',
-           transcript_path: str = None, stored_terms=None) -> dict:
+           transcript_path: str = None, stored_terms=None, cfg=None) -> dict:
     """The recall decision for one prompt against the hook's pool for `scope`
     with nothing excluded, minus every entry created after `created_at` (it did
     not exist when the prompt was made): decide()'s result plus
     situation_source. The situation is rebuilt by replay_situation; with no
     session or time it is the prompt alone. Read-only. explain (current
-    branch, no time) and --eval both decide through here."""
+    branch, no time) and --eval both decide through here, under `cfg` (None =
+    LIVE)."""
     pool = candidates(set(), scope)
     if created_at:
         pool = [e for e in pool if str(e.get("created_at") or "") <= created_at]
-    terms, source = replay_situation(prompt, session_id, created_at, transcript_path, stored_terms, scope)
-    result = decide(prompt, pool, terms, scope)
+    terms, source = replay_situation(prompt, session_id, created_at, transcript_path, stored_terms, scope, cfg)
+    result = decide(prompt, pool, terms, scope, cfg=cfg)
     result["situation_source"] = source
     return result
 
@@ -565,16 +592,16 @@ def _lit_line(lit: list, limit: int = 10) -> str:
     return ", ".join(f"{n['path']} {n['strength']:.2f} (own {n['own']:.2f})" for n in lit[:limit]) or "(none)"
 
 
-def explain(prompt: str) -> int:
+def explain(prompt: str, cfg=None) -> int:
     """`--explain "<prompt>"`: replay the hook's decision for a prompt against the
     current pool and print every verdict. Read-only — no hooks.db row, no
-    access bookkeeping, no session throttle."""
+    access bookkeeping, no session throttle. The CLI passes no `cfg` (LIVE)."""
     pool = candidates(set())
-    result = replay(prompt)
+    result = replay(prompt, cfg=cfg)
     rows = result["rows"]
     embedded = sum(1 for e in pool if e.get("embedding"))
     noise = sorted(result["noise"])
-    tree = _tree()
+    c = _tree().resolve_config(cfg)
     print(f"pool: {len(pool)} candidates ({embedded} with embeddings); "
           f"pool-noise tokens: {len(noise)}" + (f" ({', '.join(noise[:12])}{', ...' if len(noise) > 12 else ''})" if noise else ""))
     print(f"prompt: {prompt}")
@@ -583,12 +610,12 @@ def explain(prompt: str) -> int:
           + (", ".join(f"{t[0]} {t[1]:g}" for t in terms[:12]) + (", ..." if len(terms) > 12 else "") or "-"))
     print(f"signal tokens: {', '.join(result['signal']) or '(none)'}")
     print(f"dropped (noise/digits/short): {', '.join(result['dropped']) or '-'}")
-    print(f"emb={result['embed']}  floors: hits>={MIN_HITS} cov>={MIN_COVERAGE} cos>={MIN_COSINE} "
-          f"bm25>={MIN_BM25} combined>={MIN_COMBINED} show>={tree.SHOW_FLOOR}")
+    print(f"emb={result['embed']}  floors: hits>={c.min_hits} cov>={c.min_coverage} cos>={c.min_cosine} "
+          f"bm25>={c.min_bm25} combined>={c.min_combined} show>={c.show_floor}")
     print(f"lit nodes: {_lit_line(result['lit'])}")
     state = "open" if result["unsorted_open"] else "closed"
     print(f"unsorted tier: {state} (best sorted {result['best_sorted']:.2f}, "
-          f"UNSORTED_GATE {tree.UNSORTED_GATE})")
+          f"UNSORTED_GATE {c.unsorted_gate})")
     admitted = [r for r in rows if r["admitted"]]
     print("ADMITTED:")
     for r in admitted:
@@ -691,16 +718,16 @@ def _row_scope(session_id: str, created_at: str, recorded: str):
     return (derived, "") if derived else ('auto', UNSCOPED_NOTE)
 
 
-def evaluate() -> int:
+def evaluate(cfg=None) -> int:
     """`--explain --eval`: replay every logged recall miss (SIMP-L3-030) and say
     whether recall would show the memory now, then replay a sample of recent
     prompts to count what recall would admit that it did not then (new
     admits) and what it injected then that it would not now (lost admits). Each row is
     replayed under the scope it was decided in, against the entries that existed
     then. Read-only: hooks.db and conversation_history.db are opened read-only,
-    no access bookkeeping."""
+    no access bookkeeping. The CLI passes no `cfg` (LIVE)."""
     try:
-        return _evaluate()
+        return _evaluate(cfg)
     except HooksDbError as e:
         print(f"ERROR hooks.db could not be read: {e}")
         return 1
@@ -716,36 +743,38 @@ def _json_value(text):
         return None
 
 
-def _replay_row(row: dict, scope: str) -> dict:
+def _replay_row(row: dict, scope: str, cfg=None) -> dict:
     """replay() for a recall_log row (or a miss joined to one)."""
     return replay(row["prompt_excerpt"] or "", row["session_id"], row["created_at"], scope=scope,
                   transcript_path=row.get("transcript_path"),
-                  stored_terms=_json_value(row.get("situation_terms")))
+                  stored_terms=_json_value(row.get("situation_terms")), cfg=cfg)
 
 
 def _situation_note(result: dict) -> str:
     return f"  [situation: {SITUATION_PROMPT_ONLY}]" if result["situation_source"] == SITUATION_PROMPT_ONLY else ""
 
 
-def _miss_why(result: dict, pos: int) -> str:
+def _miss_why(result: dict, pos: int, cfg=None) -> str:
     """Why the replay did not admit rows[pos], in the terms of the tiers."""
-    tree = _tree()
+    c = _tree().resolve_config(cfg)
     r = result["rows"][pos]
     why = f"{r['tier']}, {r['label']}; rank {pos + 1}, {_verdict(r)}"
     if r["match"] == "unreached":
         why += "; no lit node holds it"
     elif r["match"] == "gated":
-        why += f"; unsorted tier closed: best sorted {result['best_sorted']:.2f} >= UNSORTED_GATE {tree.UNSORTED_GATE}"
-    elif r["tier"] == "sorted" and r["score"] < tree.SHOW_FLOOR:
-        why += f"; below SHOW_FLOOR {tree.SHOW_FLOOR}"
+        why += f"; unsorted tier closed: best sorted {result['best_sorted']:.2f} >= UNSORTED_GATE {c.unsorted_gate}"
+    elif r["tier"] == "sorted" and r["score"] < c.show_floor:
+        why += f"; below SHOW_FLOOR {c.show_floor}"
+    elif r.get("capped") == "prompt":
+        why += "; no prompt word or meaning in its match (admit_needs_prompt)"
     elif r.get("capped") == "node":
-        why += f"; cut by MAX_PER_NODE {MAX_PER_NODE} at {r['node']}"
+        why += f"; cut by MAX_PER_NODE {c.max_per_node} at {r['node']}"
     elif r["tier"] == "sorted" or r["match"] != "none":
-        why += f"; cut by MAX_ENTRIES {MAX_ENTRIES} / MAX_CHARS {MAX_CHARS}"
+        why += f"; cut by MAX_ENTRIES {c.max_entries} / MAX_CHARS {c.max_chars}"
     return why
 
 
-def _evaluate() -> int:
+def _evaluate(cfg=None) -> int:
     # Read-only never migrates: a hooks.db no hook has opened since the scope
     # column shipped lacks it, and its rows read as unscoped.
     has_scope = "scope" in {r["name"] for r in _hooks_db_rows("PRAGMA table_info(recall_log)")}
@@ -766,7 +795,7 @@ def _evaluate() -> int:
             lines.append(f"  SKIP  memory #{m['entry_id']}  (no prompt recorded)")
             continue
         scope, note = _row_scope(m["session_id"], m["created_at"], m["scope"])
-        result = _replay_row(m, scope)
+        result = _replay_row(m, scope, cfg)
         note = _situation_note(result) + note
         where = (f"memory #{m['entry_id']}  prompt {m['recall_log_id']}  session {(m['session_id'] or '')[:8]}  "
                  f"{m['created_at']}  \"{_one_line(m['prompt_excerpt'], 60)}\"")
@@ -780,7 +809,7 @@ def _evaluate() -> int:
         if pos is None:
             why = f"not a candidate: {_not_candidate_reason(m['entry_id'], scope, m['created_at'])}"
         else:
-            why = _miss_why(result, pos)
+            why = _miss_why(result, pos, cfg)
         lines.append(f"  MISS  {where}  ({why}){note}")
     if misses:
         print(f"MISSES: {len(misses)} case(s) — {hit} hit, {miss} miss, {skipped} skipped")
@@ -814,7 +843,7 @@ def _evaluate() -> int:
                 shown_before |= _ids(h["injected"])
         earlier = replayed_before.setdefault(row["session_id"], set())
         scope, note = _row_scope(row["session_id"], row["created_at"], row["scope"])
-        result = _replay_row(row, scope)
+        result = _replay_row(row, scope, cfg)
         note = _situation_note(result) + note
         now = [r["entry"]["id"] for r in result["rows"] if r["admitted"]]
         admitted_now += len(now)

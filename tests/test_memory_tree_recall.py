@@ -5,6 +5,7 @@ terms and lit nodes, and the replay. Every test runs on temp memory.db / hooks.d
 conversation_history.db with a fake projects.yaml (scopes 'global', 'alpha') and a
 stubbed embedding backend — no model is loaded."""
 import contextlib
+import dataclasses
 import io
 import json
 import sqlite3
@@ -570,3 +571,181 @@ def test_one_name_word_lights_a_node_below_a_two_term_match(env):
     assert lit["alpha/review"]["own"] == pytest.approx(memory_tree.TERM_MAX)
     assert lit["alpha/archive-gate"]["own"] == pytest.approx(1 - (1 - memory_tree.TERM_MAX) ** 2)
     assert lit["alpha/review"]["strength"] < lit["alpha/archive-gate"]["strength"]
+
+
+# --- RecallConfig: every scoring choice as one value (SIMP-D1-098) ------------------
+
+def _admitted(result):
+    return [r["entry"]["id"] for r in result["rows"] if r["admitted"]]
+
+
+def _mixed_pool(env):
+    """A sorted node reached through the turns, an unsorted node and an unfiled memory."""
+    eid = _baffle_tree(env)
+    env.node("alpha/unsorted", description="Memories not yet sorted into a context.")
+    env.add("Primer dries in two hours in the paint booth.", path="alpha/paint-shop")
+    env.add(NAV, path="alpha/unsorted")
+    env.add("The walkable layer is baked nightly.")
+    return eid
+
+
+def test_live_is_todays_constants_and_none_decides_as_live(env):
+    for name in memory_tree._TREE_FIELDS:
+        assert getattr(memory_tree.LIVE, name) == getattr(memory_tree, name.upper())
+    for name in memory_tree._RECALL_FIELDS:
+        assert getattr(memory_tree.LIVE, name) == getattr(memory_recall, name.upper())
+    assert (memory_tree.LIVE.own_match, memory_tree.LIVE.text_mode, memory_tree.LIVE.unsorted_pool,
+            memory_tree.LIVE.admit_needs_prompt) == ("capped", "situation", "whole", False)
+    assert memory_tree.resolve_config() is memory_tree.LIVE
+    eid = _mixed_pool(env)
+    pool = memory_recall.candidates(set(), "alpha")
+    for prompt, turns in ((PROMPT, [BAFFLE_TURN]), (NAV_PROMPT, []), (PROMPT, [])):
+        terms = memory_tree.situation(prompt, turns)
+        assert memory_tree.situation(prompt, turns, cfg=memory_tree.LIVE) == terms
+        live = memory_recall.decide(prompt, pool, terms, "alpha", cfg=memory_tree.LIVE)
+        assert memory_recall.decide(prompt, pool, terms, "alpha") == live
+        assert memory_recall.decide(prompt, pool, terms, "alpha", cfg=None) == live
+    assert _admitted(memory_recall.decide(PROMPT, pool, memory_tree.situation(PROMPT, [BAFFLE_TURN]),
+                                          "alpha")) == [eid]
+
+
+def test_the_default_path_honours_a_patched_constant(env, monkeypatch):
+    eid = _baffle_tree(env)
+    pool = memory_recall.candidates(set(), "alpha")
+    terms = memory_tree.situation(PROMPT, [BAFFLE_TURN])
+    assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha")) == [eid]
+    monkeypatch.setattr(memory_tree, "SHOW_FLOOR", 5.0)
+    monkeypatch.setattr(memory_recall, "MAX_ENTRIES", 1)
+    assert memory_tree.resolve_config().show_floor == 5.0 and memory_tree.resolve_config().max_entries == 1
+    assert memory_tree.LIVE.show_floor == 0.9                     # LIVE itself is never changed
+    assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha")) == []
+    assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=memory_tree.LIVE)) == [eid]
+
+
+def test_an_unknown_switch_value_is_refused():
+    with pytest.raises(ValueError, match="own_match"):
+        memory_tree.RecallConfig(own_match="summed")
+    with pytest.raises(ValueError, match="unsorted_pool"):
+        dataclasses.replace(memory_tree.LIVE, unsorted_pool="sub")
+
+
+def test_own_match_sum_lets_three_weak_terms_light_a_node_beyond_term_max(env):
+    """Round 1's formula: three turn-3 terms at 0.25 x 1.0 x KW_DESC each; capped and saturated
+    they stay under TERM_MAX, summed they pass it."""
+    env.node("alpha/narrow", description="rudder servo linkage")
+    env.node("alpha/other", description="paint booth humidity")
+    terms = memory_tree.situation("ok then", ["", "", "rudder servo linkage"])
+    part = memory_tree.W_TURNS[2] * 1.0 * memory_tree.KW_DESC
+    capped = {n["path"]: n["own"] for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    summed = {n["path"]: n["own"] for n in memory_tree.walk(
+        terms, None, "alpha", cfg=memory_tree.RecallConfig(own_match="sum"))["lit"]}
+    assert capped["alpha/narrow"] == pytest.approx(1 - (1 - part) ** 3, abs=1e-4)
+    assert capped["alpha/narrow"] < memory_tree.TERM_MAX
+    assert summed["alpha/narrow"] == pytest.approx(3 * part, abs=1e-4)
+    assert summed["alpha/narrow"] > memory_tree.TERM_MAX
+    assert summed["alpha/other"] == capped["alpha/other"] == 0
+
+
+def test_text_mode_prompt_ignores_a_turn_only_term(env):
+    eid = _baffle_tree(env)
+    terms = memory_tree.situation(PROMPT, [BAFFLE_TURN])
+    live = memory_tree.walk(terms, None, "alpha")["memories"][eid]
+    prompt_only = memory_tree.walk(terms, None, "alpha",
+                                   cfg=memory_tree.RecallConfig(text_mode="prompt"))["memories"][eid]
+    assert "plate" in live["words"] and live["text"] > 0          # 'plate' comes from the turn only
+    assert prompt_only["words"] == [] and prompt_only["text"] == 0.0
+    assert prompt_only["strength"] == live["strength"] and prompt_only["score"] < live["score"]
+
+
+def test_unsorted_pool_subpool_scores_the_flat_match_over_the_sub_pool(env, monkeypatch):
+    """Round 1: analyse() over the unsorted and unfiled memories alone; R25's live case comes back."""
+    env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
+    for i in range(24):
+        env.add(f"Paint note {i}: fix the primer first, then the coat {i}.", path="alpha/paint-shop")
+    unfiled = env.add("Windows ingest: fix the path first before the scan runs.")
+    prompt = "ok fix the scoring first then review"
+    pool = memory_recall.candidates(set(), "alpha")
+    seen = []
+    real = memory_recall.analyse
+    monkeypatch.setattr(memory_recall, "analyse",
+                        lambda prompt, entries, embed=None, **kw: seen.append([e["id"] for e in entries])
+                        or real(prompt, entries, embed, **kw))
+    whole = memory_recall.decide(prompt, pool, None, "alpha", cfg=memory_tree.LIVE)
+    sub = memory_recall.decide(prompt, pool, None, "alpha", cfg=memory_tree.RecallConfig(unsorted_pool="subpool"))
+    assert len(seen[0]) == 25 and seen[1] == [unfiled]
+    assert unfiled not in _admitted(whole) and _admitted(sub) == [unfiled]
+
+
+def test_admit_needs_prompt_refuses_a_turn_only_sorted_match_and_keeps_a_prompt_word_one(env):
+    _baffle_tree(env)
+    turn_only = env.add("The hole positions and corner plates are fixed.", importance=9,
+                        path="alpha/internal-baffles")
+    assert not set(memory_tree.terms_of(PROMPT)) & set(memory_tree.terms_of("The hole positions and corner plates"))
+    with_prompt = env.add("The baffle review found the plates fabricated and the corner angle mounts fixed.",
+                          importance=9, path="alpha/internal-baffles")
+    pool = memory_recall.candidates(set(), "alpha")
+    terms = memory_tree.situation(PROMPT, [BAFFLE_TURN])
+    assert sorted(_admitted(memory_recall.decide(PROMPT, pool, terms, "alpha"))) == [turn_only, with_prompt]
+    result = memory_recall.decide(PROMPT, pool, terms, "alpha",
+                                  cfg=memory_tree.RecallConfig(admit_needs_prompt=True))
+    assert _admitted(result) == [with_prompt]
+    row = next(r for r in result["rows"] if r["entry"]["id"] == turn_only)
+    assert row["capped"] == "prompt" and not row["admitted"] and row["score"] >= memory_tree.SHOW_FLOOR
+    assert "review" in next(r for r in result["rows"] if r["entry"]["id"] == with_prompt)["words"]
+
+
+def test_admit_needs_prompt_keeps_a_turn_only_match_whose_meaning_the_prompt_shares(env, monkeypatch):
+    from memory import embed_memory
+    turn_only = _baffle_tree(env)
+    con = env.mem_db.get_connection()
+    con.execute("UPDATE memory_entries SET embedding = ? WHERE id = ?",
+                (embed_memory.embedding_to_bytes([1.0, 0.0, 0.0]), turn_only))
+    con.commit()
+    con.close()
+    pool = memory_recall.candidates(set(), "alpha")
+    terms = memory_tree.situation(PROMPT, [BAFFLE_TURN])
+    cfg = memory_tree.RecallConfig(admit_needs_prompt=True)
+    monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda prompt: [0.0, 1.0, 0.0])
+    assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=cfg)) == []
+    monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda prompt: [1.0, 0.05, 0.0])
+    assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=cfg)) == [turn_only]
+
+
+def test_max_per_node_none_lifts_the_per_node_cap(env):
+    _baffle_tree(env)
+    for i in range(6):
+        env.add(f"Baffle note {i}: {BAFFLE_TURN}", importance=10, path="alpha/internal-baffles")
+    pool = memory_recall.candidates(set(), "alpha")
+    terms = memory_tree.situation(PROMPT, [BAFFLE_TURN])
+    assert len(_admitted(memory_recall.decide(PROMPT, pool, terms, "alpha"))) == memory_recall.MAX_PER_NODE
+    lifted = memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=memory_tree.RecallConfig(max_per_node=None))
+    assert len(_admitted(lifted)) == memory_recall.MAX_ENTRIES
+    assert not any(r.get("capped") for r in lifted["rows"])
+
+
+def test_terms_per_source_none_lets_a_turn_give_all_its_terms(env):
+    found = set(memory_tree.terms_of(BAFFLE_TURN))
+    assert len(found) > memory_tree.TERMS_PER_SOURCE
+    capped = memory_tree.situation(PROMPT, [BAFFLE_TURN])
+    every = memory_tree.situation(PROMPT, [BAFFLE_TURN], cfg=memory_tree.RecallConfig(terms_per_source=None))
+    assert len([t for t in capped if t[2] == "turn1"]) == memory_tree.TERMS_PER_SOURCE
+    assert {t[0] for t in every if t[2] == "turn1"} == found - set(memory_tree.terms_of(PROMPT))
+
+
+def test_two_configs_in_one_process_do_not_leak_into_each_other(env):
+    _mixed_pool(env)
+    for i in range(4):
+        env.add(f"Baffle note {i}: {BAFFLE_TURN}", importance=10, path="alpha/internal-baffles")
+    pool = memory_recall.candidates(set(), "alpha")
+    a = memory_tree.LIVE
+    b = memory_tree.RecallConfig(own_match="sum", own_full=3.0, text_base=0.2, show_floor=0.1, max_per_node=None,
+                                 text_mode="prompt", unsorted_pool="subpool", terms_per_source=None)
+
+    def run(cfg):
+        terms = memory_tree.situation(PROMPT, [BAFFLE_TURN], cfg=cfg)
+        return terms, memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=cfg)
+
+    first, second, third = run(a), run(b), run(a)
+    assert first == third
+    assert second[0] != first[0] and _admitted(second[1]) != _admitted(first[1])
+    assert memory_tree.resolve_config() is memory_tree.LIVE

@@ -32,18 +32,21 @@ import re
 import sqlite3
 import sys
 from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from . import hook_state, memory_db
-    from .memory_recall import BRAIN_NOISE, NOISE_DF_MIN_POOL, NOISE_DF_SHARE, STOPWORDS, _cosine, content_tokens
+    from . import memory_recall as _recall
+    from .memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import hook_state
     import memory_db
-    from memory_recall import BRAIN_NOISE, NOISE_DF_MIN_POOL, NOISE_DF_SHARE, STOPWORDS, _cosine, content_tokens
+    import memory_recall as _recall
+    from memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
 
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")              # every segment below the scope
 SCOPE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")     # the scope: 'global' or a project name as registered
@@ -886,9 +889,16 @@ def _last_turns(turns: List[Dict[str, str]], prompt: str, limit: int) -> List[st
     return [t["text"] for t in turns[:limit]]
 
 
-def live_turns(transcript_path, prompt: str = "", limit: int = len(W_TURNS)) -> List[str]:
+def _turn_limit(limit: Optional[int], cfg) -> int:
+    """`limit`, or one turn per weight of the config's w_turns when None."""
+    return len(resolve_config(cfg).w_turns) if limit is None else limit
+
+
+def live_turns(transcript_path, prompt: str = "", limit: Optional[int] = None, cfg=None) -> List[str]:
     """The texts of the last `limit` turns before the prompt, newest first,
-    read from the tail of the session transcript (hook_state.transcript_tail_records)."""
+    read from the tail of the session transcript (hook_state.transcript_tail_records);
+    limit None = len(cfg.w_turns)."""
+    limit = _turn_limit(limit, cfg)
     turns = []
     for rec in hook_state.transcript_tail_records(transcript_path):
         turn = record_turn(rec)
@@ -935,9 +945,12 @@ def _before(turns, before, prompt: str, limit: int) -> List[str]:
     return _last_turns(kept, prompt, limit)
 
 
-def transcript_turns_before(transcript_path, before, prompt: str = "", limit: int = len(W_TURNS)) -> List[str]:
+def transcript_turns_before(transcript_path, before, prompt: str = "", limit: Optional[int] = None,
+                            cfg=None) -> List[str]:
     """The texts of the last `limit` turns stamped before `before` in a
-    transcript file, newest first; [] when the file is gone or unreadable."""
+    transcript file, newest first; [] when the file is gone or unreadable;
+    limit None = len(cfg.w_turns)."""
+    limit = _turn_limit(limit, cfg)
     if not transcript_path:
         return []
     path = Path(str(transcript_path)).expanduser()
@@ -948,10 +961,12 @@ def transcript_turns_before(transcript_path, before, prompt: str = "", limit: in
     return _before(turns, before, prompt, limit)
 
 
-def history_turns_before(session_id: str, before, prompt: str = "", limit: int = len(W_TURNS)) -> List[str]:
+def history_turns_before(session_id: str, before, prompt: str = "", limit: Optional[int] = None,
+                         cfg=None) -> List[str]:
     """The same turns from conversation_history.db: the session's stored text
     rows before `before`, opened read-only; [] when the DB or the session is
-    missing."""
+    missing; limit None = len(cfg.w_turns)."""
+    limit = _turn_limit(limit, cfg)
     if not session_id:
         return []
     _, cdb = _conversation_modules()
@@ -1016,8 +1031,8 @@ def ticket_facts(ids: List[str]) -> List[Dict[str, Any]]:
     return out
 
 
-def situation(prompt: str, turns=(), tickets=(), specificity: Optional[Dict[str, float]] = None
-              ) -> List[List[Any]]:
+def situation(prompt: str, turns=(), tickets=(), specificity: Optional[Dict[str, float]] = None,
+              cfg=None) -> List[List[Any]]:
     """The weighted terms of a situation, [[term, weight, source], ...],
     heaviest first: the prompt's at W_PROMPT ('prompt'), the turns' at
     W_TURNS ('turn1' newest), each ticket's title and subject at W_TICKET
@@ -1028,7 +1043,10 @@ def situation(prompt: str, turns=(), tickets=(), specificity: Optional[Dict[str,
     `specificity` (term -> idf over node keywords, term_specificity()), so a
     word the turn keeps returning to beats a rare word it mentions once; a
     term no node carries ranks last, ties go to the more frequent, then the
-    earlier term. One long reply can no longer outweigh the prompt."""
+    earlier term. One long reply can no longer outweigh the prompt. The
+    weights and the cap come from `cfg` (None = LIVE; terms_per_source None:
+    no cap)."""
+    cfg = resolve_config(cfg)
     best: Dict[str, Tuple[float, str]] = {}
     spec = specificity or {}
 
@@ -1041,12 +1059,12 @@ def situation(prompt: str, turns=(), tickets=(), specificity: Optional[Dict[str,
             if term not in best or weight > best[term][0]:
                 best[term] = (weight, source)
 
-    add(prompt, W_PROMPT, "prompt")
-    for i, text in enumerate(list(turns)[:len(W_TURNS)]):
-        add(text, W_TURNS[i], f"turn{i + 1}", TERMS_PER_SOURCE)
+    add(prompt, cfg.w_prompt, "prompt")
+    for i, text in enumerate(list(turns)[:len(cfg.w_turns)]):
+        add(text, cfg.w_turns[i], f"turn{i + 1}", cfg.terms_per_source)
     for t in tickets:
-        add(f"{t.get('title') or ''} {(t.get('subject') or '').replace('-', ' ')}", W_TICKET,
-            f"ticket:{t['id']}", TERMS_PER_SOURCE)
+        add(f"{t.get('title') or ''} {(t.get('subject') or '').replace('-', ' ')}", cfg.w_ticket,
+            f"ticket:{t['id']}", cfg.terms_per_source)
     return sorted(([term, weight, source] for term, (weight, source) in best.items()),
                   key=lambda r: (-r[1], r[0]))
 
@@ -1107,26 +1125,132 @@ UNSORTED_GATE = 0.9    # the unsorted tier opens when the best sorted score is b
 ARCHIVE_GATE = 0.5     # the archive tier opens below this (piece 4b; unused until then)
 UNSORTED = "unsorted"  # last segment of each scope's level-1 holding node (memory #221)
 
+OWN_MATCHES = ("capped", "sum")
+TEXT_MODES = ("situation", "prompt")
+UNSORTED_POOLS = ("whole", "subpool")
+
+
+@dataclass(frozen=True)
+class RecallConfig:
+    """Every recall scoring choice in one value (SIMP-D1-098), so the same
+    recall can run under several settings side by side in one process. Each
+    default is today's module constant here or in memory_recall, and each
+    switch defaults to today's formula; LIVE = RecallConfig().
+
+    Switches:
+    - own_match: 'capped' (a node's own match is _saturate of per-term parts,
+      each at most term_max, with w_meaning x meaning) or 'sum' (round 1: the
+      plain sum of weight x specificity x keyword weight plus w_meaning x
+      meaning, uncapped);
+    - text_mode: 'situation' (text_match over every situation term) or
+      'prompt' (only the terms whose source is the prompt);
+    - unsorted_pool: 'whole' (analyse() over the whole pool, the unsorted
+      tier's rows taken, R25) or 'subpool' (round 1: analyse() over the
+      unsorted and unfiled memories only);
+    - admit_needs_prompt: when True a sorted memory is admitted only when its
+      words include a prompt term or the prompt embedding's cosine against its
+      own reaches min_cosine.
+    terms_per_source None gives every term of a turn or ticket; max_per_node
+    None lifts the per-node cap."""
+    # the situation
+    w_prompt: float = W_PROMPT
+    w_turns: Tuple[float, ...] = W_TURNS
+    w_ticket: float = W_TICKET
+    terms_per_source: Optional[int] = TERMS_PER_SOURCE
+    # the walk
+    root_project: float = ROOT_PROJECT
+    root_global: float = ROOT_GLOBAL
+    inherit: float = INHERIT
+    trickle: float = TRICKLE
+    own_full: float = OWN_FULL
+    term_max: float = TERM_MAX
+    w_meaning: float = W_MEANING
+    cos_base: float = COS_BASE
+    text_base: float = TEXT_BASE
+    imp_step: float = IMP_STEP
+    show_floor: float = SHOW_FLOOR
+    unsorted_gate: float = UNSORTED_GATE
+    # the selection and the flat match (memory_recall)
+    max_entries: int = _recall.MAX_ENTRIES
+    max_chars: int = _recall.MAX_CHARS
+    max_per_node: Optional[int] = _recall.MAX_PER_NODE
+    min_bm25: float = _recall.MIN_BM25
+    strong_bm25: float = _recall.STRONG_BM25
+    min_hits: int = _recall.MIN_HITS
+    min_coverage: float = _recall.MIN_COVERAGE
+    strong_coverage: float = _recall.STRONG_COVERAGE
+    min_embed_tokens: int = _recall.MIN_EMBED_TOKENS
+    noise_df_share: float = _recall.NOISE_DF_SHARE
+    noise_df_min_pool: int = _recall.NOISE_DF_MIN_POOL
+    min_cosine: float = _recall.MIN_COSINE
+    min_combined: float = _recall.MIN_COMBINED
+    # formula switches
+    own_match: str = "capped"
+    text_mode: str = "situation"
+    unsorted_pool: str = "whole"
+    admit_needs_prompt: bool = False
+
+    def __post_init__(self):
+        for name, allowed in (("own_match", OWN_MATCHES), ("text_mode", TEXT_MODES),
+                              ("unsorted_pool", UNSORTED_POOLS)):
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"RecallConfig.{name} {getattr(self, name)!r}: one of {', '.join(allowed)}")
+
+
+LIVE = RecallConfig()
+
+# The numeric fields read back by resolve_config(): field name = constant name, lowercased.
+_TREE_FIELDS = ("w_prompt", "w_turns", "w_ticket", "terms_per_source", "root_project", "root_global",
+                "inherit", "trickle", "own_full", "term_max", "w_meaning", "cos_base", "text_base",
+                "imp_step", "show_floor", "unsorted_gate")
+_RECALL_FIELDS = ("max_entries", "max_chars", "max_per_node", "min_bm25", "strong_bm25", "min_hits",
+                  "min_coverage", "strong_coverage", "min_embed_tokens", "noise_df_share",
+                  "noise_df_min_pool", "min_cosine", "min_combined")
+
+
+def resolve_config(cfg: Optional[RecallConfig] = None) -> RecallConfig:
+    """`cfg`, or LIVE when None. The default path reads the module constants
+    again, so a constant patched since import (a test's monkeypatch of
+    SHOW_FLOOR, or of memory_recall's MAX_ENTRIES) still takes effect."""
+    if cfg is not None:
+        return cfg
+    changed = {}
+    for module, names in ((sys.modules[__name__], _TREE_FIELDS), (_recall, _RECALL_FIELDS)):
+        for name in names:
+            value = getattr(module, name.upper())
+            if value != getattr(LIVE, name):
+                changed[name] = value
+    return replace(LIVE, **changed) if changed else LIVE
+
+
+def prompt_terms(terms) -> set:
+    """The situation terms whose source is the prompt; a plain string term
+    counts as the prompt's (walk weighs it at w_prompt)."""
+    return {item if isinstance(item, str) else item[0] for item in terms or []
+            if isinstance(item, str) or (len(item) > 2 and item[2] == "prompt")}
+
 
 def is_unsorted(path: str) -> bool:
     """True for a scope's level-1 unsorted node ('<scope>/unsorted')."""
     return _depth(path) == 1 and path.rsplit("/", 1)[-1] == UNSORTED
 
 
-def walk_roots(scope: Optional[str]) -> List[Tuple[str, float]]:
+def walk_roots(scope: Optional[str], cfg=None) -> List[Tuple[str, float]]:
     """(root path, strength): the current scope's root at ROOT_PROJECT and, on
     a project branch, global's at ROOT_GLOBAL. Piece 4b adds linked projects."""
+    cfg = resolve_config(cfg)
     scope = scope if scope and scope not in ('*', 'auto') else 'global'
-    return [(scope, ROOT_PROJECT)] + ([] if scope == 'global' else [('global', ROOT_GLOBAL)])
+    return [(scope, cfg.root_project)] + ([] if scope == 'global' else [('global', cfg.root_global)])
 
 
-def importance_factor(importance) -> float:
-    return 1 + IMP_STEP * ((importance or 0) - 6)
+def importance_factor(importance, cfg=None) -> float:
+    return 1 + resolve_config(cfg).imp_step * ((importance or 0) - 6)
 
 
-def meaning(vector, blob) -> float:
+def meaning(vector, blob, cfg=None) -> float:
     """max(0, (cos - COS_BASE) / (1 - COS_BASE)) of the situation embedding
     against a node's stored one; 0 when either is missing or the sizes differ."""
+    cos_base = resolve_config(cfg).cos_base
     if vector is None or not blob:
         return 0.0
     try:
@@ -1135,7 +1259,7 @@ def meaning(vector, blob) -> float:
         return 0.0
     if len(node_vector) != len(vector):
         return 0.0
-    return max(0.0, (_cosine(vector, node_vector) - COS_BASE) / (1 - COS_BASE))
+    return max(0.0, (_cosine(vector, node_vector) - cos_base) / (1 - cos_base))
 
 
 def path_label(path: Optional[str], names: Dict[str, str]) -> str:
@@ -1196,7 +1320,7 @@ def _saturate(parts) -> float:
     return 1.0 - rest
 
 
-def text_match(situation_weight: Dict[str, float], entries) -> Dict[int, Tuple[float, List[str]]]:
+def text_match(situation_weight: Dict[str, float], entries, cfg=None) -> Dict[int, Tuple[float, List[str]]]:
     """{entry_id: (text, matched terms)} (R24): the specificity-weighted share
     of the situation's terms found in each memory's content (terms_of), each
     term weighted by its situation weight x ln(1 + N / df) over `entries` (the
@@ -1205,15 +1329,16 @@ def text_match(situation_weight: Dict[str, float], entries) -> Dict[int, Tuple[f
     words would otherwise sink every memory reached through the turns), and,
     in a pool of NOISE_DF_MIN_POOL or more, terms in NOISE_DF_SHARE of it or
     more (memory_recall's pool noise: 'fix' and 'first' in a pool full of them
-    say nothing)."""
+    say nothing). The noise thresholds come from `cfg` (None = LIVE)."""
+    cfg = resolve_config(cfg)
     contents = {e["id"]: set(terms_of(e.get("content") or "")) for e in entries}
     df = Counter()
     for found in contents.values():
         df.update(t for t in found if t in situation_weight)
     n = len(contents)
-    noisy = n >= NOISE_DF_MIN_POOL
+    noisy = n >= cfg.noise_df_min_pool
     weight = {t: situation_weight[t] * math.log(1 + n / c) for t, c in df.items()
-              if not (noisy and c / n >= NOISE_DF_SHARE)}
+              if not (noisy and c / n >= cfg.noise_df_share)}
     total = sum(weight.values())
     out = {}
     for entry_id, found in contents.items():
@@ -1223,7 +1348,7 @@ def text_match(situation_weight: Dict[str, float], entries) -> Dict[int, Tuple[f
 
 
 def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
-         roots: Optional[List[Tuple[str, float]]] = None) -> Dict[str, Any]:
+         roots: Optional[List[Tuple[str, float]]] = None, cfg=None) -> Dict[str, Any]:
     """The activation walk: a plain function of the situation terms
     ([[term, weight, source], ...]), an optional situation embedding and the
     scope (walk_roots; `roots` overrides). Read-only on memory.db.
@@ -1245,12 +1370,15 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
       scopes: tier 'sorted' when one link is under a node that is neither a
       root nor an unsorted node, else 'unsorted';
     - names: {path: name} of the walked nodes, for path_label;
-    - matched: {term: specificity} of the situation terms some node carries."""
-    roots = roots if roots is not None else walk_roots(scope)
+    - matched: {term: specificity} of the situation terms some node carries.
+    Every constant above is read from `cfg` (None = LIVE), and its switches
+    own_match and text_mode pick the formula (RecallConfig)."""
+    cfg = resolve_config(cfg)
+    roots = roots if roots is not None else walk_roots(scope, cfg)
     nodes, keywords, links = _tree_rows(roots)
     situation_weight: Dict[str, float] = {}
     for item in terms or []:
-        term, weight = (item, W_PROMPT) if isinstance(item, str) else (item[0], float(item[1]))
+        term, weight = (item, cfg.w_prompt) if isinstance(item, str) else (item[0], float(item[1]))
         if weight > situation_weight.get(term, 0.0):
             situation_weight[term] = weight
 
@@ -1267,9 +1395,12 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
     own: Dict[str, float] = {}
     for path, node in nodes.items():
         node_terms = keywords.get(node["id"], {})
-        by_terms = _saturate(min(TERM_MAX, situation_weight[t] * matched[t] * w)
-                             for t, w in node_terms.items() if t in matched)
-        own[path] = _saturate([by_terms, W_MEANING * meaning(embedding, node["embedding"])])
+        parts = [situation_weight[t] * matched[t] * w for t, w in node_terms.items() if t in matched]
+        by_meaning = cfg.w_meaning * meaning(embedding, node["embedding"], cfg)
+        if cfg.own_match == "sum":   # round 1: uncapped, unsaturated
+            own[path] = sum(parts) + by_meaning
+        else:
+            own[path] = _saturate([_saturate(min(cfg.term_max, p) for p in parts), by_meaning])
 
     children: Dict[str, List[str]] = {}
     for path, node in nodes.items():
@@ -1282,10 +1413,10 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
         kids = children.get(parent, [])
         if not kids:
             return
-        share_of = max(max(own[k] for k in kids), OWN_FULL)
+        share_of = max(max(own[k] for k in kids), cfg.own_full)
         for kid in kids:
-            s = parent_strength * (INHERIT + (1 - INHERIT) * own[kid] / share_of)
-            if s < TRICKLE or s <= strength.get(kid, 0.0):
+            s = parent_strength * (cfg.inherit + (1 - cfg.inherit) * own[kid] / share_of)
+            if s < cfg.trickle or s <= strength.get(kid, 0.0):
                 continue
             strength[kid] = s
             if _depth(kid) < MAX_DEPTH:
@@ -1308,7 +1439,12 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
 
     if entries is None:
         entries = _linked_entries(sorted(by_entry))
-    texts = text_match(situation_weight, entries)
+    if cfg.text_mode == "prompt":
+        from_prompt = prompt_terms(terms)
+        text_weight = {t: w for t, w in situation_weight.items() if t in from_prompt}
+    else:
+        text_weight = situation_weight
+    texts = text_match(text_weight, entries, cfg)
     memories = {}
     for e in entries:
         reached = [(strength[p], p) for p in by_entry.get(e["id"], []) if p in strength]
@@ -1316,8 +1452,8 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
             continue
         best, node = max(reached, key=lambda r: (r[0], r[1]))
         text, words = texts.get(e["id"], (0.0, []))
-        memories[e["id"]] = {"score": best * (TEXT_BASE + (1 - TEXT_BASE) * text)
-                             * importance_factor(e.get("importance")),
+        memories[e["id"]] = {"score": best * (cfg.text_base + (1 - cfg.text_base) * text)
+                             * importance_factor(e.get("importance"), cfg),
                              "node": node, "strength": best, "text": text, "words": words}
     return {"lit": lit, "memories": memories, "placed": placed,
             "names": {p: n["name"] for p, n in nodes.items()}, "matched": matched}
