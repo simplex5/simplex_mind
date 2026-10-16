@@ -1,0 +1,638 @@
+"""
+Tool: Recall Scoring Battery (SIMP-D1-098)
+Purpose: Compare recall scorings on frozen, labelled cases. Each case is a
+         prompt with its last turns, its tickets in play, its scope and its
+         time, and the memories recall must show (must_show) or may show
+         (ok_to_show). Every case runs under every chosen variant (named
+         memory_tree.RecallConfig values V1-V5, and V0: the old flat recall)
+         on a snapshot of memory.db, and a markdown report compares them.
+
+Usage:
+    simplex memory battery snapshot [--out PATH]
+    simplex memory battery check --file CASES.yaml --db SNAPSHOT
+    simplex memory battery run --file CASES.yaml --db SNAPSHOT [--variants V0,V1,...]
+                               [--sweep] [--tree as-built,refiled] [--out REPORT.md]
+
+snapshot copies the live memory.db with SQLite's online backup (default
+database/memory/battery/memory-<UTC>.db, gitignored). check validates the
+battery file against a snapshot and lists every problem in one pass. run checks
+first, then decides every case inside memory_db.use_db(snapshot): read-only on
+every live database, no model call beyond the local prompt embedding recall
+already uses, and byte-identical output for the same inputs. --tree refiled
+runs on a temporary copy where each case's must_show memories are also linked
+(source 'miss') under the brightest node V4 lit for that case on the snapshot.
+
+Exit codes: 0 done, 1 refused or problems, 2 usage.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import sqlite3
+import sys
+import tempfile
+from dataclasses import fields, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+# Every module recall reaches is imported here, before any use_db block:
+# use_db swaps DB_PATH only on the memory_db module objects already loaded
+# when it opens, so a copy first imported inside the block would read the live
+# database (piece 2's review; the fallback imports in memory_recall and
+# embed_memory).
+try:
+    from . import embed_memory, memory_db, memory_recall, memory_tree  # noqa: F401 (embed_memory: loaded first)
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import embed_memory  # noqa: F401
+    import memory_db
+    import memory_recall
+    import memory_tree
+
+try:
+    from .. import backup_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import backup_db
+
+KINDS = ("miss", "should_show", "short_task", "needs_nothing")
+QUIET_KINDS = ("short_task", "needs_nothing")   # quiet when nothing outside must_show/ok_to_show is admitted
+REQUIRED = ("id", "kind", "prompt", "turns", "tickets", "scope", "created_at", "must_show", "ok_to_show")
+MAX_TURNS = 3
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"   # memory_entries.created_at, UTC
+TREES = ("as-built", "refiled")
+V0_TAKE = 2   # ruling R3: the old hook showed at most 2
+SWEEP_FLOORS = tuple(round(0.50 + 0.05 * i, 2) for i in range(10))   # 0.50 ... 0.95
+
+_LIVE = memory_tree.LIVE
+VARIANTS = {
+    "V0": None,   # memory_recall.analyse() over the pool on the prompt alone, the first V0_TAKE admitted
+    "V1": replace(_LIVE, own_match="sum", own_full=3.0, imp_step=0.15, show_floor=0.92, unsorted_gate=0.92,
+                  text_mode="prompt", text_base=0.7, terms_per_source=None, max_per_node=None,
+                  unsorted_pool="subpool"),
+    "V2": replace(_LIVE, term_max=1.0, text_base=0.4, show_floor=0.65, unsorted_gate=0.65, max_per_node=None),
+    "V3": replace(_LIVE, term_max=1.0),
+    "V4": _LIVE,
+    "V5": replace(_LIVE, admit_needs_prompt=True),
+}
+WHAT = {
+    "V0": "old flat recall",
+    "V1": "round 1, 4a build",
+    "V2": "round 2, rework 1",
+    "V3": "round 3, rework 2",
+    "V4": "round 4, rework 3 (= LIVE)",
+    "V5": "turns pick the branch, admission needs the message",
+}
+REFILE_WITH = "V4"
+
+
+# --- the battery file -------------------------------------------------------
+
+def _is_time(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.strptime(value, TIME_FORMAT)
+    except ValueError:
+        return False
+    return True
+
+
+def _ids_problem(where: str, key: str, value) -> str:
+    if not isinstance(value, list) or any(isinstance(v, bool) or not isinstance(v, int) for v in value):
+        return f"{where}: {key} is not a list of memory ids"
+    return ""
+
+
+def _case(n: int, raw, seen: dict, problems: list):
+    """Case n normalised, every problem of it appended; None when it is not a
+    mapping. 'checkable' marks a case whose scope, created_at and id lists are
+    valid, so its ids are checked against the snapshot even when another of
+    its fields has a problem (every problem in one pass)."""
+    where = f"case {n}"
+    if not isinstance(raw, dict):
+        problems.append(f"{where} is not a mapping")
+        return None
+    if "id" in raw:
+        where = f"case {n} ({raw['id']})"
+    missing = [k for k in REQUIRED if k not in raw]
+    if missing:
+        problems.append(f"{where} lacks {', '.join(missing)}")
+    case_id = str(raw.get("id")) if raw.get("id") is not None else None
+    if case_id is not None:
+        if case_id in seen:
+            problems.append(f"{where}: id {case_id} listed twice (also case {seen[case_id]})")
+        else:
+            seen[case_id] = n
+    if "kind" in raw and raw["kind"] not in KINDS:
+        problems.append(f"{where}: kind {raw['kind']!r} is not one of {' | '.join(KINDS)}")
+    if "prompt" in raw and (not isinstance(raw["prompt"], str) or not raw["prompt"].strip()):
+        problems.append(f"{where}: prompt is not a text")
+    turns = raw.get("turns")
+    if "turns" in raw and (not isinstance(turns, list) or any(not isinstance(t, str) for t in turns)):
+        problems.append(f"{where}: turns is not a list of texts")
+    elif "turns" in raw and len(turns) > MAX_TURNS:
+        problems.append(f"{where}: turns has {len(turns)} entries; at most {MAX_TURNS}, newest first")
+    tickets = raw.get("tickets")
+    if "tickets" in raw and (not isinstance(tickets, list) or any(
+            not isinstance(t, dict) or not isinstance(t.get("id"), str) for t in tickets)):
+        problems.append(f"{where}: tickets is not a list of {{id, title, subject}}")
+    checkable = all(k in raw for k in ("scope", "created_at", "must_show", "ok_to_show"))
+    scope = raw.get("scope")
+    if "scope" in raw and (not isinstance(scope, str) or not scope.strip()):
+        problems.append(f"{where}: scope is not a text")
+        checkable = False
+    elif scope == "auto":
+        problems.append(f"{where}: scope 'auto' depends on the checkout's branch; name the scope")
+        checkable = False
+    elif "scope" in raw and scope not in memory_tree.known_scopes():
+        # An unknown scope reads as a global-only pool and tree: a quiet case would pass for free.
+        problems.append(f"{where}: scope {scope!r} is not a registered scope: one of "
+                        f"{', '.join(memory_tree.known_scopes())}")
+    created = raw.get("created_at")
+    if isinstance(created, datetime):   # an unquoted time: YAML reads it as a datetime
+        created = created.strftime(TIME_FORMAT)
+    if "created_at" in raw and not _is_time(created):
+        problems.append(f"{where}: created_at {raw['created_at']!r} is not 'YYYY-MM-DD HH:MM:SS' (UTC)")
+        checkable = False
+    for key in ("must_show", "ok_to_show"):
+        if key in raw:
+            problem = _ids_problem(where, key, raw[key])
+            if problem:
+                problems.append(problem)
+                checkable = False
+    if raw.get("kind") in QUIET_KINDS and raw.get("must_show"):
+        problems.append(f"{where}: a {raw['kind']} case must have an empty must_show")
+    return {"where": where, "checkable": checkable, "id": case_id, "kind": raw.get("kind"),
+            "prompt": raw.get("prompt"), "turns": list(turns) if isinstance(turns, list) else [],
+            "tickets": [{"id": t["id"], "title": str(t.get("title") or ""), "subject": str(t.get("subject") or "")}
+                        for t in tickets if isinstance(t, dict)] if isinstance(tickets, list) else [],
+            "scope": scope, "created_at": created, "must_show": list(raw.get("must_show") or []),
+            "ok_to_show": list(raw.get("ok_to_show") or [])}
+
+
+def load(path: Path):
+    """(battery name, [case], [problem]) of a battery file; the file alone."""
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        return None, [], [f"cannot read {path}: {e}"]
+    except yaml.YAMLError as e:
+        return None, [], [f"not valid YAML: {e}"]
+    if not isinstance(data, dict):
+        return None, [], ["the file is not a mapping with battery and cases"]
+    problems = []
+    name = data.get("battery")
+    if not isinstance(name, str) or not name.strip():
+        problems.append("lacks battery (the battery's name)")
+    raw_cases = data.get("cases")
+    if not isinstance(raw_cases, list) or not raw_cases:
+        problems.append("lacks cases (a non-empty list)")
+        raw_cases = []
+    seen, cases = {}, []
+    for n, raw in enumerate(raw_cases, 1):
+        case = _case(n, raw, seen, problems)
+        if case is not None:
+            cases.append(case)
+    return name, cases, problems
+
+
+def check_against_db(cases: list, problems: list) -> None:
+    """The memory ids of every case against the database memory_db points at
+    (the snapshot under use_db), problems appended: the id exists, it was
+    created at or before the case, it is visible from the case's scope
+    (memory_db.scope_predicate), its importance reaches MIN_IMPORTANCE, and a
+    must_show event is not older than EVENT_MAX_AGE_DAYS at the case's time
+    (candidates() leaves it out of the pool: a MISS under every variant)."""
+    con = sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+    try:
+        con.row_factory = sqlite3.Row
+        have = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)")}
+        authored = "authored_at" if "authored_at" in have else "NULL AS authored_at"
+        entries = {r["id"]: dict(r) for r in con.execute(
+            f"SELECT id, type, created_at, {authored}, importance, scope FROM memory_entries")}
+        for case in cases:
+            if not case["checkable"]:
+                continue
+            when = datetime.strptime(case["created_at"], TIME_FORMAT)
+            stale_before = (when - timedelta(days=memory_recall.EVENT_MAX_AGE_DAYS)).strftime(TIME_FORMAT)
+            pred_sql, pred_params = memory_db.scope_predicate(case["scope"])
+            visible = {r[0] for r in con.execute(f"SELECT id FROM memory_entries WHERE {pred_sql}", pred_params)}
+            for key in ("must_show", "ok_to_show"):
+                for mid in case[key]:
+                    entry = entries.get(mid)
+                    if entry is None:
+                        problems.append(f"{case['where']}: {key} memory #{mid} does not exist in the snapshot")
+                        continue
+                    if str(entry["created_at"] or "") > case["created_at"]:
+                        problems.append(f"{case['where']}: {key} memory #{mid} was created {entry['created_at']}, "
+                                        f"after the case ({case['created_at']})")
+                    if mid not in visible:
+                        problems.append(f"{case['where']}: {key} memory #{mid} (scope {entry['scope']}) is not "
+                                        f"visible from scope {case['scope']} (inactive, expired or another scope)")
+                    if (entry["importance"] or 0) < memory_recall.MIN_IMPORTANCE:
+                        problems.append(f"{case['where']}: {key} memory #{mid} has importance {entry['importance']}, "
+                                        f"below MIN_IMPORTANCE {memory_recall.MIN_IMPORTANCE}")
+                    decided = memory_recall._decided_at(entry)
+                    if key == "must_show" and entry["type"] == "event" and decided < stale_before:
+                        problems.append(f"{case['where']}: must_show memory #{mid} is an event from {decided}, more "
+                                        f"than EVENT_MAX_AGE_DAYS ({memory_recall.EVENT_MAX_AGE_DAYS}) before the "
+                                        f"case: never in the pool")
+    finally:
+        con.close()
+
+
+def check(path: Path):
+    """(battery name, cases, problems): the file, then its ids against the
+    database memory_db points at."""
+    name, cases, problems = load(path)
+    if cases:
+        check_against_db(cases, problems)
+    return name, cases, problems
+
+
+# --- one case under one variant ---------------------------------------------
+
+def _embedder():
+    """The prompt embedding, once per prompt for the whole run;
+    memory_recall._prompt_embedding resolved at call time (monkeypatchable)."""
+    cache = {}
+
+    def embed(text):
+        if text not in cache:
+            cache[text] = memory_recall._prompt_embedding(text)
+        return cache[text]
+    return embed
+
+
+def case_pool(case: dict) -> list:
+    """The hook's pool for the case's scope as it stood at the case's time:
+    candidates() aged from created_at, minus every entry created after it."""
+    when = datetime.strptime(case["created_at"], TIME_FORMAT).replace(tzinfo=timezone.utc)
+    pool = memory_recall.candidates(set(), case["scope"], now=when)
+    return [e for e in pool if str(e.get("created_at") or "") <= case["created_at"]]
+
+
+def case_specificity(case: dict) -> dict:
+    """The situation's term specificity for the case's scope, as replay_situation computes it."""
+    return memory_tree.term_specificity(case["scope"])
+
+
+def decide(case: dict, cfg, pool: list, specificity: dict, embed=None) -> dict:
+    """memory_recall.decide() for the case under `cfg` (a RecallConfig)."""
+    terms = memory_tree.situation(case["prompt"], case["turns"], case["tickets"], specificity, cfg=cfg)
+    return memory_recall.decide(case["prompt"], pool, terms, case["scope"], embed=embed, cfg=cfg)
+
+
+class EmbeddingUnavailable(RuntimeError):
+    """A decision ran without the prompt embedding (the local model failed to
+    load): every variant would score on keywords alone, so the run stops."""
+
+
+def decision(case: dict, cfg, pool: list, specificity: dict, embed=None):
+    """(admitted memory ids in order, embed state): under a RecallConfig
+    through decide(); under None (V0) analyse() on the prompt alone, its rows
+    with a path in its own order, the first V0_TAKE. The embed state is
+    decide()'s or analyse()'s: 'ran', 'unavailable' or 'skipped...'."""
+    if cfg is None:
+        result = memory_recall.analyse(case["prompt"], pool, embed=embed)
+        return [r["entry"]["id"] for r in result["rows"] if r["path"] != "none"][:V0_TAKE], result["embed"]
+    result = decide(case, cfg, pool, specificity, embed)
+    return [r["entry"]["id"] for r in result["rows"] if r["admitted"]], result["embed"]
+
+
+def admitted(case: dict, cfg, pool: list, specificity: dict, embed=None) -> list:
+    """decision()'s admitted ids."""
+    return decision(case, cfg, pool, specificity, embed)[0]
+
+
+def _embedded(case: dict, variant: str, state: str) -> None:
+    """Raise EmbeddingUnavailable when a decision had no prompt embedding; a
+    skipped embedding (a short prompt) is the hook's normal path."""
+    if state == "unavailable":
+        raise EmbeddingUnavailable(f"case {case['id']} under {variant}: the prompt embedding is unavailable "
+                                   f"(the local model {embed_memory.LOCAL_EMBEDDING_MODEL} did not load); "
+                                   f"every variant would score on keywords alone. Nothing written")
+
+
+def _points(name: str, sweep: bool) -> list:
+    """(floor, cfg) a variant runs at: its own floor first; with sweep also
+    every SWEEP_FLOORS floor (unsorted_gate set to the floor). V0: one point."""
+    cfg = VARIANTS[name]
+    if cfg is None:
+        return [(None, None)]
+    points = [(cfg.show_floor, cfg)]
+    if sweep:
+        points += [(f, replace(cfg, show_floor=f, unsorted_gate=f)) for f in SWEEP_FLOORS
+                   if round(f, 2) != round(cfg.show_floor, 2)]
+    return points
+
+
+def run_tree(cases: list, variants: list, sweep: bool, embed) -> dict:
+    """{variant: [(floor, [admitted ids per case])]} on the database memory_db
+    points at, the variant's own floor first."""
+    prepared = [(case, case_pool(case), case_specificity(case)) for case in cases]
+    out = {}
+    for name in variants:
+        out[name] = []
+        for floor, cfg in _points(name, sweep):
+            per_case = []
+            for case, pool, spec in prepared:
+                ids, state = decision(case, cfg, pool, spec, embed)
+                _embedded(case, name, state)
+                per_case.append(ids)
+            out[name].append((floor, per_case))
+    return out
+
+
+def lit_nodes(cases: list, embed) -> dict:
+    """{case id: [(lit node path, own match), brightest first]} under REFILE_WITH."""
+    cfg = VARIANTS[REFILE_WITH]
+    out = {}
+    for case in cases:
+        result = decide(case, cfg, case_pool(case), case_specificity(case), embed)
+        _embedded(case, REFILE_WITH, result["embed"])
+        out[case["id"]] = [(n["path"], n["own"]) for n in result["lit"]]
+    return out
+
+
+def _entry_scope(entry_id: int):
+    con = sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+    try:
+        row = con.execute("SELECT scope FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+    finally:
+        con.close()
+    return row[0] if row else None
+
+
+def refile(cases: list, lit: dict) -> list:
+    """Link each case's must_show memories (source 'miss') under the
+    brightest of its lit nodes that matched the situation (own match > 0)
+    and that the memory may link under (memory_tree's scope rule,
+    check_link), through memory_tree.link. A node lit by inheritance alone is
+    skipped (rulings R9, R9b): an unmatched level-1 node at INHERIT is
+    brighter than a matched child under it, or than a matched global node
+    behind the project's root. No such node: the memory is not refiled.
+    [(case id, memory id, path or None, already linked)]."""
+    out = []
+    for case in cases:
+        for mid in case["must_show"]:
+            placed, existing = None, False
+            scope = _entry_scope(mid)
+            target = next((path for path, own in lit.get(case["id"], [])
+                           if own > 0 and memory_tree.check_link(scope, path) is None), None)
+            if target is not None:
+                result = memory_tree.link(mid, target, source="miss")
+                if result["success"]:
+                    placed, existing = target, bool(result.get("existing"))
+            out.append((case["id"], mid, placed, existing))
+    return out
+
+
+def run(name: str, cases: list, db: Path, variants: list, trees: list, sweep: bool, file_sha: str) -> str:
+    """Every case under every variant on every tree; the markdown report."""
+    embed = _embedder()
+    results, refiled = {}, None
+    with memory_db.use_db(db):
+        if "as-built" in trees:
+            results["as-built"] = run_tree(cases, variants, sweep, embed)
+        lit = lit_nodes(cases, embed) if "refiled" in trees else {}
+    if "refiled" in trees:
+        # The refiled tree lives in a temporary copy, never beside the snapshot.
+        with tempfile.TemporaryDirectory(prefix="simplex-battery-") as tmp:
+            copy = Path(tmp) / "refiled.db"
+            backup_db.backup_one(Path(db), copy)
+            with memory_db.use_db(copy):
+                refiled = refile(cases, lit)
+                results["refiled"] = run_tree(cases, variants, sweep, embed)
+    return report(name, cases, db, file_sha, variants, trees, sweep, results, refiled)
+
+
+# --- the report -------------------------------------------------------------
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _cell(text) -> str:
+    return str(text).replace("|", "\\|")
+
+
+def _ids(ids) -> str:
+    return ", ".join(f"#{i}" for i in ids) or "-"
+
+
+def _floor(floor) -> str:
+    return "-" if floor is None else f"{floor:.2f}"
+
+
+def _table(head: list, rows: list) -> list:
+    lines = ["| " + " | ".join(head) + " |", "|" + "|".join("---" for _ in head) + "|"]
+    lines += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
+    return lines
+
+
+def _noise(case: dict, ids: list) -> list:
+    wanted = set(case["must_show"]) | set(case["ok_to_show"])
+    return [i for i in ids if i not in wanted]
+
+
+def _scores(cases: list, per_case: list) -> dict:
+    """recall hits/total, noise per message, quiet kept quiet n/N, short tasks admitting."""
+    hits = sum(1 for case, ids in zip(cases, per_case) for m in case["must_show"] if m in ids)
+    total = sum(len(case["must_show"]) for case in cases)
+    noise = sum(len(_noise(case, ids)) for case, ids in zip(cases, per_case))
+    quiet = [(case, ids) for case, ids in zip(cases, per_case) if case["kind"] in QUIET_KINDS]
+    kept = sum(1 for case, ids in quiet if not _noise(case, ids))
+    short = [case["id"] for case, ids in zip(cases, per_case) if case["kind"] == "short_task" and ids]
+    return {"recall": f"{hits} / {total}", "noise": f"{noise / len(cases):.2f}" if cases else "0.00",
+            "quiet": f"{kept} / {len(quiet)}", "short": ", ".join(short) or "-"}
+
+
+def report(name: str, cases: list, db: Path, file_sha: str, variants: list, trees: list, sweep: bool,
+           results: dict, refiled) -> str:
+    kinds = ", ".join(f"{k} {sum(1 for c in cases if c['kind'] == k)}" for k in KINDS)
+    lines = [f"# Recall battery: {_cell(name)}", ""]
+    lines += _table(["field", "value"], [
+        ["battery", name],
+        ["snapshot", Path(db).resolve().as_posix()],
+        ["snapshot SHA-256", _sha256(Path(db))],
+        ["battery file SHA-256", file_sha],
+        ["cases", f"{len(cases)} ({kinds})"],
+        ["variants", ", ".join(variants)],
+        ["trees", ", ".join(trees)],
+        ["prompt embedding", f"{embed_memory.LOCAL_EMBEDDING_MODEL} (local fastembed); a run where it does not "
+                             f"load is refused"],
+        ["sweep", (f"floors {SWEEP_FLOORS[0]:.2f} to {SWEEP_FLOORS[-1]:.2f} step 0.05, unsorted_gate = floor, "
+                   f"plus each variant's own floor") if sweep else "off"],
+    ])
+    for tree in trees:
+        lines += ["", f"## Tree {tree}"]
+        if tree == "refiled":
+            lines += ["", f"### Refiling: must_show memories linked (source miss) under the brightest node "
+                          f"{REFILE_WITH} lit on the as-built tree", ""]
+            rows = [[cid, f"#{mid}", "not refiled" if path is None else
+                     (f"{path} (already linked)" if existing else path)] for cid, mid, path, existing in refiled]
+            lines += _table(["case", "memory", "linked under"], rows) if rows else ["No must_show memories."]
+        for variant in variants:
+            floor, per_case = results[tree][variant][0]
+            lines += ["", f"### {tree}, {variant} (floor {_floor(floor)})", ""]
+            rows = []
+            for case, ids in zip(cases, per_case):
+                verdicts = ", ".join(f"#{m} {'HIT' if m in ids else 'MISS'}" for m in case["must_show"]) or "-"
+                rows.append([case["id"], case["kind"], _ids(case["must_show"]), verdicts, _ids(ids),
+                             _ids(_noise(case, ids))])
+            lines += _table(["id", "kind", "must_show", "HIT/MISS per id", "admitted (ids)", "noise (ids)"], rows)
+        lines += ["", f"### {tree}, summary", ""]
+        rows = []
+        for variant in variants:
+            floor, per_case = results[tree][variant][0]
+            s = _scores(cases, per_case)
+            rows.append([variant, _floor(floor), s["recall"], s["noise"], s["quiet"], s["short"]])
+        lines += _table(["variant", "floor", "must-show recall (hits / total)", "noise per message",
+                         "quiet cases kept quiet (n / N)", "short task admitting (case ids)"], rows)
+        if sweep:
+            for variant in variants:
+                lines += ["", f"### {tree}, {variant}, floor sweep", ""]
+                rows = []
+                for floor, per_case in sorted(results[tree][variant], key=lambda p: -1 if p[0] is None else p[0]):
+                    s = _scores(cases, per_case)
+                    rows.append([_floor(floor), s["recall"], s["noise"], s["quiet"]])
+                lines += _table(["floor", "recall", "noise per message", "quiet kept quiet"], rows)
+    lines += ["", "## Appendix: the variants", "",
+              f"V0 ({WHAT['V0']}) has no RecallConfig: memory_recall.analyse(prompt, pool) on the prompt alone, "
+              f"the first {V0_TAKE} rows whose path is not none (ruling R3), at LIVE's flat-match fields "
+              f"(column V4). In a floor sweep a variant runs with show_floor and unsorted_gate both set to the "
+              f"floor and every other field as below.", "",
+              "Known limit: memory_db.scope_predicate compares expires_at with the run date, not the case's "
+              "time, so a memory that expires after a case drops out of its pool once that date has passed.", ""]
+    names = [n for n in VARIANTS if VARIANTS[n] is not None]
+    rows = [["what it is"] + [WHAT[n] for n in names]]
+    rows += [[f.name] + [repr(getattr(VARIANTS[n], f.name)) for n in names] for f in fields(memory_tree.RecallConfig)]
+    lines += _table(["field"] + names, rows)
+    return "\n".join(lines) + "\n"
+
+
+# --- the commands -----------------------------------------------------------
+
+def _problems(path: Path, problems: list) -> int:
+    print(f"ERROR {len(problems)} problem(s) in {path}:")
+    for problem in problems:
+        print(f"  {problem}")
+    return 1
+
+
+def cmd_snapshot(out) -> int:
+    live = Path(memory_db.DB_PATH)
+    if out is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out = live.parent / "battery" / f"memory-{stamp}.db"
+    out = Path(out)
+    if out.resolve() == live.resolve():
+        print(f"ERROR {out} is the live memory database; a snapshot is a copy")
+        return 1
+    if out.exists():
+        print(f"ERROR {out} already exists; a snapshot never overwrites")
+        return 1
+    if not live.is_file():
+        print(f"ERROR no memory database at {live}")
+        return 1
+    try:
+        backup_db.backup_one(live, out)
+        # A frozen file: out of WAL mode, a read-only open leaves no -wal/-shm beside it.
+        con = sqlite3.connect(str(out))
+        try:
+            con.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        print(f"ERROR snapshot failed: {type(e).__name__}: {e}")
+        return 1
+    print(f"snapshot: {out}")
+    return 0
+
+
+def _list_arg(text: str, allowed, what: str):
+    """The comma-separated names in `text`, each once, or raises ValueError."""
+    names = []
+    for item in (text or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if item not in allowed:
+            raise ValueError(f"unknown {what} '{item}': one of {', '.join(allowed)}")
+        if item not in names:
+            names.append(item)
+    if not names:
+        raise ValueError(f"no {what} given")
+    return names
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="The recall scoring battery: frozen labelled cases under named "
+                                             "recall settings, on a snapshot of memory.db (SIMP-D1-098)")
+    sub = ap.add_subparsers(dest="command")
+    p = sub.add_parser("snapshot", help="copy the live memory.db with SQLite's online backup")
+    p.add_argument("--out", type=Path, help="the copy (default: database/memory/battery/memory-<UTC>.db); "
+                                            "never an existing file or the live database")
+    on_snapshot = argparse.ArgumentParser(add_help=False)
+    on_snapshot.add_argument("--file", type=Path, required=True, help="the battery file (YAML)")
+    on_snapshot.add_argument("--db", type=Path, required=True, help="the snapshot of memory.db")
+    sub.add_parser("check", parents=[on_snapshot], help="validate a battery file against a snapshot")
+    p = sub.add_parser("run", parents=[on_snapshot], help="run every case under every variant, write the report")
+    p.add_argument("--variants", default=",".join(VARIANTS),
+                   help=f"comma-separated, of {', '.join(VARIANTS)} (default: all)")
+    p.add_argument("--sweep", action="store_true",
+                   help="also run V1-V5 at floors 0.50 to 0.95 step 0.05, unsorted_gate = floor")
+    p.add_argument("--tree", default="as-built", help=f"comma-separated, of {', '.join(TREES)} (default: as-built)")
+    p.add_argument("--out", type=Path, help="the report file (default: stdout)")
+    args = ap.parse_args(argv)
+
+    if args.command is None:
+        ap.print_usage(sys.stderr)
+        print("error: a subcommand is required (snapshot, check, run)", file=sys.stderr)
+        return 2
+    if args.command == "snapshot":
+        return cmd_snapshot(args.out)
+    if args.command == "run":
+        try:
+            chosen = _list_arg(args.variants, tuple(VARIANTS), "variant")
+            chosen_trees = _list_arg(args.tree, TREES, "tree")
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        variants = [v for v in VARIANTS if v in chosen]   # name order
+        trees = [t for t in TREES if t in chosen_trees]
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(memory_db.use_db(args.db))
+        except ValueError as e:
+            print(f"ERROR {e}")
+            return 2
+        name, cases, problems = check(args.file)
+    if problems:
+        return _problems(args.file, problems)
+    if args.command == "check":
+        print(f"ok: {len(cases)} cases")
+        return 0
+    try:
+        text = run(name, cases, args.db, variants, trees, args.sweep, _sha256(args.file))
+    except EmbeddingUnavailable as e:
+        print(f"ERROR {e}")
+        return 1
+    if args.out is None:
+        sys.stdout.write(text)
+    else:
+        args.out.write_text(text, encoding="utf-8", newline="\n")
+        print(f"report: {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

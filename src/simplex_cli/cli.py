@@ -41,6 +41,7 @@ COMMANDS = {
     ("memory", "sweep"): ("memory.memory_sweep", []),
     ("memory", "miss"): ("memory.recall_miss", []),
     ("memory", "tree"): ("memory.memory_tree_cli", []),
+    ("memory", "battery"): ("memory.recall_battery", []),
     ("history", "ingest"): ("conversation.conversation_ingest", []),
     ("history", "search"): ("conversation.conversation_read", ["--action", "search"]),
     ("history", "stats"): ("conversation.conversation_read", ["--action", "stats"]),

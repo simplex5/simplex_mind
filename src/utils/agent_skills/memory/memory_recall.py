@@ -122,10 +122,12 @@ def _read_only():
     return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
 
 
-def candidates(injected: set, scope: str = 'auto') -> list:
+def candidates(injected: set, scope: str = 'auto', now: datetime = None) -> list:
     """Scoped, active, important-enough entries not yet injected this session.
     scope is memory_db.scope_predicate's: 'auto' (the current branch), a project
-    name, 'global' or '*'."""
+    name, 'global' or '*'. Events older than EVENT_MAX_AGE_DAYS before `now`
+    (None = the current UTC time; the battery passes a case's time, SIMP-D1-098)
+    are left out."""
     pred_sql, pred_params = memory_db.scope_predicate(scope)
     con = _read_only()
     try:
@@ -142,7 +144,8 @@ def candidates(injected: set, scope: str = 'auto') -> list:
         ).fetchall()
     finally:
         con.close()
-    stale_before = (datetime.now(timezone.utc) - timedelta(days=EVENT_MAX_AGE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(timezone.utc) if now is None else now
+    stale_before = (now - timedelta(days=EVENT_MAX_AGE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     return [dict(r) for r in rows if r["id"] not in injected
             and not (r["type"] == "event" and _decided_at(dict(r)) < stale_before)]
 
