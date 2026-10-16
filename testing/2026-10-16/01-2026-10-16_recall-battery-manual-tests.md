@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-16_recall-battery-manual-tests_reviewed.md`. Ticket SIMP-D1-098 closes only on your marks.
 
-**Verified against:** 3d5dc5a
+**Verified against:** 1ebdf0d
 **Covers:** src/utils/agent_skills/memory/recall_battery.py, src/utils/agent_skills/memory/memory_tree_cli.py, src/utils/agent_skills/memory/memory_db.py, src/utils/agent_skills/memory/memory_tree.py, src/utils/agent_skills/memory/memory_recall.py, src/simplex_cli/cli.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -28,7 +28,7 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
       of `! simplex ...`, and `venv/bin/python` instead of `python`. A `!` command does not keep
       `$SNAP` between steps, so run this checklist in a terminal, not through `!`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git log -1 --format=%h` prints `3d5dc5a` or a later commit.
+- [ ] `git log -1 --format=%h` prints `1ebdf0d` or a later commit.
 - [ ] Make the scratch folder:
       ```
       mkdir -p /tmp/sm-battery-check && rm -f /tmp/sm-battery-check/*
@@ -193,7 +193,7 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
 - Accepted limit (SIMP-D1-098 F14): on macOS and Windows, a `--out` path that differs from the snapshot's only in upper/lower case is not recognised as the snapshot, so it would be overwritten. Type the path as the snapshot command printed it.
 - Accepted limit (SIMP-D1-098 F15): the duplicate-id problem line in `simplex memory battery check` says "twice" even when an id is listed three times.
 - The snapshot holds today's active memories: a memory retired after a case's time is missing from that case's pool. A memory's expiry date is compared with the day of the run.
-- Not covered here: the quality of the scoring (that is the battery's result), Windows and macOS (only Linux D1 was run), and the documents (manifest.md, CLAUDE.md, systems.md, PRIVACY.md), which wait for your answer on F11.
+- Not covered here: the quality of the scoring (that is the battery's result), and Windows and macOS (only Linux D1 was run). The document lines (CLAUDE.md, manifest.md, systems.md, PRIVACY.md) were checked against the code by a reviewer, not by a step here.
 
 ## Dev command appendix
 
