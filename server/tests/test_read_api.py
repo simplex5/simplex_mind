@@ -322,7 +322,8 @@ def test_checklists_pending_and_completed(world, live):
     assert rows["alpha", "01-2026-10-15_foo-manual-tests.md"] == {
         "project": "alpha", "name": "01-2026-10-15_foo-manual-tests.md", "date": "2026-10-15",
         "path_rel": "testing/2026-10-15/01-2026-10-15_foo-manual-tests.md", "pending": True,
-        "ticket_ids": ["ALPH-T9-002", "ALPH-T9-001"], "verified_against": world.sha1, "commits_since": 1,
+        "ticket_ids": ["ALPH-T9-002", "ALPH-T9-001"], "round_ticket_ids": [],
+        "verified_against": world.sha1, "commits_since": 1,
         "cites_closed": True, "reviewed_exists": True}
     bar = rows["alpha", "02-2026-10-15_bar-manual-tests.md"]
     assert (bar["pending"], bar["verified_against"], bar["commits_since"], bar["cites_closed"],
@@ -331,7 +332,7 @@ def test_checklists_pending_and_completed(world, live):
     assert old == {
         "project": "alpha", "name": "01-2026-10-14_old-manual-tests.md", "date": "2026-10-14",
         "path_rel": "testing/2026-10-14/completed/01-2026-10-14_old-manual-tests.md", "pending": False,
-        "ticket_ids": ["ALPH-T9-004"], "verified_against": world.sha1, "commits_since": None,
+        "ticket_ids": ["ALPH-T9-004"], "round_ticket_ids": [], "verified_against": world.sha1, "commits_since": None,
         "cites_closed": None, "reviewed_exists": True}
     assert SECRET not in json.dumps(body)
 

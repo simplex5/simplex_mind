@@ -110,7 +110,10 @@ export interface ChecklistSummary {
   path_rel: string;
   /** Not yet under a completed/ folder. */
   pending: boolean;
+  /** Every ticket id the file cites. */
   ticket_ids: string[];
+  /** The ticket ids its header block names (title and text before the first `##`): the tickets it is a round of (DASH-D1-031). */
+  round_ticket_ids: string[];
   verified_against: string | null;
   /** Commits under its Covers paths since verification; null when unknown or not audited (completed). */
   commits_since: number | null;
@@ -512,4 +515,43 @@ export interface FailedStep {
   seen: string;
   /** The issue logged from the step, or null. */
   issue: string | null;
+}
+
+/** A step's result in a round: pass, fail, or null when the step was not marked. */
+export type RoundResult = "pass" | "fail" | null;
+
+/** GET /api/rounds: one manual-test checklist of a ticket (or a slug), oldest first (DASH-D1-031). */
+export interface Round {
+  /** The round's place among the ticket's rounds, oldest first, from "01" (not the file's own NN- prefix). */
+  n: string;
+  /** The day folder, else the file name's date; null when neither gives one. */
+  date: string | null;
+  /** number: the file name's own `NN-` (the day's sequence number, as the Checklists list labels it), or null. */
+  file: { project: string; path_rel: string; name: string; number: string | null };
+  /** From the file name: `NN-YYYY-MM-DD_<slug>-manual-tests.md`. */
+  slug: string;
+  /** The checklist's `# Title`. */
+  note: string;
+  /** Not yet under a completed/ folder. */
+  pending: boolean;
+  /** The newest pending round: its results are the runner's current marks. */
+  live: boolean;
+  /** Every step of the checklist, by the runner's step id. */
+  results: Record<string, RoundResult>;
+  /** The checklist's steps in file order, with the runner's titles. */
+  steps: { id: string; title: string }[];
+}
+
+/** A ticket that has rounds, for the Rounds page's picker. */
+export interface RoundsTicket {
+  id: string;
+  /** The project its prefix names, else the project holding its newest round. */
+  project: string;
+  rounds: number;
+  newest: string | null;
+}
+
+export interface RoundsAnswer {
+  rounds: Round[];
+  tickets: RoundsTicket[];
 }

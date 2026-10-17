@@ -1,7 +1,7 @@
 import * as React from "react";
-import { ListChecks, ListFilter, X } from "lucide-react";
+import { History, ListChecks, ListFilter, X } from "lucide-react";
 import { usePoll } from "../api";
-import type { Finding, FindingState, Project, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus, TicketType } from "../api/types";
+import type { Finding, FindingState, Project, RoundsAnswer, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus, TicketType } from "../api/types";
 import { checklistRoute } from "../checklist/route";
 import { Badge, type BadgeProps } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
@@ -10,6 +10,7 @@ import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
 import { closeItem, navigate, openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
+import { roundsPath } from "../rounds/model";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { applyFilters, chosenCount, chosenValues, FilterRow, prefixed, valueCounts, type FilterVariable } from "./filters";
@@ -210,6 +211,8 @@ function Section({ label, right, children }: { label: string; right?: React.Reac
 
 function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; query: URLSearchParams }) {
   const { data, error } = useGet<TicketDetail>("/api/tickets/" + encodeURIComponent(id));
+  // its manual-test rounds (DASH-D1-031): the checklists whose header names it
+  const rounds = useGet<RoundsAnswer>("/api/rounds?ticket=" + encodeURIComponent(id)).data?.rounds.length ?? 0;
   const oldest = query.get(NOTES_KEY) === "oldest";
   const newestFirst = data ? splitNotes(data.notes) : [];
   const notes = oldest ? [...newestFirst].reverse() : newestFirst;
@@ -237,6 +240,11 @@ function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; 
             <Section label="Checklist">
               <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--text-muted)", wordBreak: "break-all" }}>{data.checklist}</span>
               {ticketChecklistRoute(data) && <div><OpenChecklist to={ticketChecklistRoute(data)} path={data.checklist} /></div>}
+            </Section>
+          )}
+          {rounds > 0 && (
+            <Section label="Rounds">
+              <div><Button size="sm" variant="secondary" icon={<Icon icon={History} />} onClick={() => navigate(roundsPath(id))}>{"Rounds (" + rounds + ")"}</Button></div>
             </Section>
           )}
           <Section label={"Findings · " + (findings.length === allFindings.length ? allFindings.length : findings.length + " of " + allFindings.length)}>

@@ -408,7 +408,7 @@ describe("Archived memories sort (DASH-D1-027)", () => {
 
 const checklist = (name: string, over: Partial<ChecklistSummary> = {}): ChecklistSummary => ({
   project: "alpha", name, date: "2026-10-15", path_rel: "testing/2026-10-15/" + name, pending: true,
-  ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, ...over,
+  ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, ...over,
 });
 const CHECKLISTS = [
   checklist("01-2026-10-15_one-manual-tests.md", { commits_since: 2, cites_closed: false, reviewed_exists: true, ticket_ids: ["ALPH-T9-001"] }),

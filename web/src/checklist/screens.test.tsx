@@ -518,7 +518,7 @@ describe("checklist runner", () => {
 describe("checklist list", () => {
   const row = (over: Partial<ChecklistSummary>): ChecklistSummary => ({
     project: "alpha", name: NAME, date: "2026-10-16", path_rel: `testing/2026-10-16/${NAME}`, pending: true,
-    ticket_ids: ["ALPH-T9-001"], verified_against: "abc", commits_since: 0, cites_closed: false, reviewed_exists: false, ...over,
+    ticket_ids: ["ALPH-T9-001"], round_ticket_ids: [], verified_against: "abc", commits_since: 0, cites_closed: false, reviewed_exists: false, ...over,
   });
   const rows = [
     row({ project: "simplex_mind", name: "01-2026-10-15_old-manual-tests.md", date: "2026-10-15", path_rel: "a", pending: false, commits_since: null, cites_closed: null }),
@@ -548,7 +548,7 @@ describe("checklist list", () => {
 describe("checklist list: the view in the URL (DASH-D1-005 F13) and the sorts (DASH-D1-017)", () => {
   const row = (name: string, date: string | null, over: Partial<ChecklistSummary> = {}): ChecklistSummary => ({
     project: "alpha", name, date, path_rel: "testing/" + (date ?? "x") + "/" + name, pending: true,
-    ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, ...over,
+    ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, ...over,
   });
   const ROWS = [
     row("01-2026-10-15_a-manual-tests.md", "2026-10-15"),
