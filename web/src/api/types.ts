@@ -555,3 +555,139 @@ export interface RoundsAnswer {
   rounds: Round[];
   tickets: RoundsTicket[];
 }
+
+/** A session's state: running while its last stored message is under 2 minutes old (DASH-D1-030). */
+export type SessionStatus = "running" | "done";
+
+/** GET /api/sessions: one session of the brain's conversation history (server/routes/sessions.py, DASH-D1-030). */
+export interface Session {
+  id: string;
+  /** The project it worked on (its launch folder, else in the brain its branch); null when neither says. */
+  project: string | null;
+  /** The first prompt, cut; `(no user prompt)` when it has none. */
+  title: string;
+  /** False for a session ingested before the brain stored headers: no title, tickets or files until `simplex history ingest --rebuild-headers` runs. */
+  header_built: boolean;
+  /** It has no user prompt: an automated run. Hidden from the list unless `automated=show`. */
+  automated: boolean;
+  /** UTC ISO 8601: the first and the last stored message. */
+  started: string | null;
+  ended: string | null;
+  status: SessionStatus;
+  messages: number;
+  tool_calls: number;
+  /** Fresh tokens: input + cache write + output of every API response counted once, subagents included (the Issues screen's measure). */
+  tokens: number;
+  subagent_tokens: number;
+  /** The same with cache reads (`simplex cost`'s total). */
+  total_tokens: number;
+  subagent_total_tokens: number;
+  /** How many subagents it ran. */
+  subagents: number;
+  /** Ticket ids its messages mention (the stored header's, at most 12). */
+  tickets: string[];
+  /** Base names of the files its edit calls name (the stored header's, at most 15). */
+  files: string[];
+  /** The largest main-session response's input + cache tokens. */
+  context: number;
+  /** The context window it is measured against: 200k, or 1M once a response was larger. */
+  window: number;
+}
+
+export interface SessionList {
+  sessions: Session[];
+  /** Sessions matching the filters (before paging). */
+  total: number;
+  /** Automated sessions the filters would have shown, left out (0 when `automated=show`). */
+  hidden: number;
+  /** Of those, how many fall among the rows up to the end of this page in the list's order. */
+  hidden_here: number;
+  /** How many of the sessions the filters keep have no stored header. */
+  without_header: number;
+  /** Every session counted by project (null: no project), whatever the filters, most first. */
+  projects: { name: string | null; sessions: number }[];
+  /** Every session by status, whatever the filters. */
+  statuses: Record<SessionStatus, number>;
+  /** Every session that mentions a ticket id, whatever the filters. */
+  with_tickets: number;
+  /** Every session that ran a subagent, whatever the filters. */
+  with_subagents: number;
+  /** Every session by Started band (in the `tz` asked for), whatever the filters. */
+  started: Record<"today" | "7d" | "30d" | "older", number>;
+  /** Every automated session. (The other counts leave them out unless they are shown.) */
+  automated: number;
+  /** Set when there is no conversation history to read. */
+  notice: string | null;
+}
+
+export type SessionEventKind = "user" | "agent" | "tool" | "ok" | "warn" | "error";
+
+/** GET /api/sessions/:id/events: one stored transcript row. */
+export interface SessionEvent {
+  /** Its place in the whole session, from 0. */
+  n: number;
+  /** UTC ISO 8601. */
+  at: string;
+  kind: SessionEventKind;
+  text: string;
+  /** The stored row's uuid. */
+  id: string;
+  /** The tool call's block id, for a tool use and its result; null otherwise. */
+  call: string | null;
+  /** The tool's name, on a tool use or result row; null otherwise. */
+  tool: string | null;
+  /** On a tool use row: its call's result (`none` when no result row is stored); null otherwise. */
+  result: "ok" | "error" | "none" | null;
+  /** The stored row's columns; only in an answer for one call (`?call=`). */
+  raw?: Record<string, unknown>;
+}
+
+export interface SessionEvents {
+  events: SessionEvent[];
+  total: number;
+  /** Rows per kind over the whole session. */
+  counts: Record<SessionEventKind, number>;
+  /** Tool calls by tool name over the whole session, most first. */
+  tools: Record<string, number>;
+  /** Tool calls by result over the whole session. */
+  results: Record<"ok" | "error" | "none", number>;
+  offset: number;
+}
+
+export interface SessionMemory {
+  id: number;
+  /** null when the entry is not in memory.db (so are importance and first_line). */
+  type: MemoryType | null;
+  importance: number | null;
+  first_line: string | null;
+}
+
+/** GET /api/sessions/:id */
+export interface SessionDetail {
+  session: Session;
+  details: {
+    /** The first prompt as the stored header keeps it (200 characters). */
+    prompt: string;
+    slug: string | null;
+    branch: string | null;
+    keywords: string[];
+    /** The distiller's summary, when the session has been distilled. */
+    summary: string | null;
+    summary_source: string | null;
+    models: { model: string; responses: number }[];
+    /** tokens fresh, total_tokens with cache reads. */
+    subagents: { type: string; agents: number; tokens: number; total_tokens: number }[];
+    files_changed: { path: string; edits: number }[];
+    context: number;
+    window: number;
+    /** Where the window number comes from. */
+    window_source: string;
+    memory_in_context: SessionMemory[];
+    /** The oldest recall_log row (UTC `YYYY-MM-DD HH:MM:SS`); null when there is none. */
+    recall_logged_since: string | null;
+    /** Nothing records what recall injected into this session: it ended before recall_log begins. */
+    predates_recall_log: boolean;
+    /** What the history does not hold, and why. */
+    not_recorded: { field: string; why: string }[];
+  };
+}

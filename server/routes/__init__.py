@@ -20,6 +20,8 @@
                 GET /api/issues/:id/spend, /api/issues/:id/after, POST /api/issues/:id/verify (DASH-D1-010)
     verify      GET /api/verify/failed-steps (fail marks of pending checklists, read from data/marks/)
     rounds      GET /api/rounds (a ticket's manual-test rounds: checklists, twins and data/marks/, read only; DASH-D1-031)
+    sessions    GET /api/sessions, /api/sessions/:id, /api/sessions/:id/events (the brain's conversation
+                history, read only through server/sessions.py; DASH-D1-030)
 
 Every read goes through the brain's own functions (server/brain.py, routes/common.py) and writes
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
@@ -30,9 +32,11 @@ an issue's pinned image and the file naming what it was drawn for under data/iss
 memory_db.retire_entry() and restore_entry(), and an issue's bug ticket, only through
 ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
 spend is read from conversation_history.db only through agent_usage's read-only functions
-(server/spend.py).
+(server/spend.py), and so are the sessions (server/sessions.py), whose memory in context is read
+from hooks.db on a read-only connection.
 """
 
 from server.routes import (  # noqa: F401
-    captures, checklist_write, checklists, health, issues, memory, overview, projects, rounds, settings, tickets, verify,
+    captures, checklist_write, checklists, health, issues, memory, overview, projects, rounds, sessions,
+    settings, tickets, verify,
 )

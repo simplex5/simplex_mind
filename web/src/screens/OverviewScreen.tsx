@@ -16,6 +16,7 @@ import { useCopy } from "../shell/copy";
 import { applyFilters, FilterRow, type FilterVariable } from "./filters";
 import { compareBy, sortItems, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
+import { RecentSessions } from "../sessions/RecentSessions";
 
 /** The review queues the digest names, with the command that reviews each. Nothing runs from the browser. */
 export const QUEUES = [
@@ -160,11 +161,15 @@ function OverviewBody({ data, projects }: { data: Overview; projects: PollState<
           {registered.map((p) => <ProjectCard key={p.name} project={p} counts={counts.get(p.name)} />)}
         </div>
       </div>
+      <RecentSessions />
     </>
   );
 }
 
-/** Overview: today's counts, the RESUME line, the review queues and one card per registered project. */
+/**
+ * Overview: today's counts, the RESUME line, the review queues, one card per registered project, and
+ * the recent sessions with their context-budget meters (DASH-D1-033).
+ */
 export function OverviewScreen() {
   const { data, error } = useOverview();
   const projects = usePoll<Project[]>("/api/projects");

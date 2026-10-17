@@ -8,10 +8,10 @@ import { historyDepth, matchPath, navigate, queryString, useHistoryDepth, usePat
  * subsection: a ticket panel (`/board?ticket=`) goes to the Board with the same query less the
  * ticket, a memory entry (`/memory?id=`) to Memory with the same filters, an issue
  * (`/review/issues?id=`) to the issue list with the same filters, a ticket's or a slug's rounds
- * (`/rounds?ticket=`, `/rounds?project=&slug=`) to the Rounds picker with its sort and chips, and the
- * checklist runner to the checklist list of its project. Verify is no subsection: every Verify URL
- * carries `?id=` (the open issue is picked from the queue), so its queues without the id would only
- * pick the first issue again.
+ * (`/rounds?ticket=`, `/rounds?project=&slug=`) to the Rounds picker with its sort and chips, a session
+ * (`/sessions?id=`) to the session list with the same filters, and the checklist runner to the
+ * checklist list of its project. Verify is no subsection: every Verify URL carries `?id=` (the open
+ * issue is picked from the queue), so its queues without the id would only pick the first issue again.
  */
 export function parentOf(pathname: string, search: string): string | null {
   const query = new URLSearchParams(search);
@@ -25,6 +25,10 @@ export function parentOf(pathname: string, search: string): string | null {
   if (pathname === "/rounds" && (query.get("ticket") || query.get("slug"))) {
     for (const key of ["ticket", "project", "slug", "round"]) query.delete(key);
     return pathname + queryString(query);
+  }
+  if (pathname === "/sessions" && query.get("id")) {
+    query.delete("call");   // a tool call belongs to the session
+    return without("id");
   }
   const runner = matchPath("/checklists/:project/:date/:name", pathname);
   if (runner) return "/checklists" + queryString(new URLSearchParams({ project: runner.project ?? "" }));
