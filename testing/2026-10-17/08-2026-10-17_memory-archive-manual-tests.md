@@ -1,0 +1,312 @@
+# Memory Archive and Restore, manual tests (DASH-D1-012)
+
+This covers archiving and restoring a memory from the dashboard's Memory screen (DASH-D1-012):
+- the Archive button on a selected memory, and its dialog with an optional reason and the default
+  one;
+- the toast's Undo, which now stays about 8 seconds and waits while the pointer is on it;
+- the Archived view, with each entry's reason and date and its Restore;
+- a superseded memory's `Replaced by` line, which says restore or archive by the state of the entry
+  that replaced it;
+- the `1 entry` count;
+- the archived list's sorts (Date archived by default, Date created, Last updated, Importance;
+  DASH-D1-027) and its filters;
+- recall no longer showing an archived memory.
+
+Run it in the dashboard's checklist runner and press Send back, or mark this file by hand and send it
+back as `08-2026-10-17_memory-archive-manual-tests_reviewed.md`. This ticket closes only on your
+marks.
+
+**What this changes.**
+- You write two throwaway memories: A1 writes one, and E1 writes a second that replaces it. Only
+  these two are archived or restored. None of your own memories is changed; the Archived view only
+  shows them.
+- At the end the second one is archived with the reason `checklist cleanup`. The first one is
+  closed as replaced by the second.
+- Nothing is ever deleted. Both rows stay in memory.db, inactive, and `simplex memory read --id`
+  still shows them (F3).
+
+**Verified against:** e9036c81ac1ac5f334ce168c8c90857e6f68f379
+**Covers:** web/src/screens/MemoryScreen.tsx, server/routes/memory.py, web/src/shell/toast.tsx
+**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+checkout that carries that code; another branch runs different code.
+
+**One terminal, two tabs.**
+- **One terminal:** run every command in the same terminal window. A1 and E1 keep the new
+  memories' ids in the shell variables `$N` and `$M`, and later commands use them. If you close
+  the terminal, open a new one, type `N=` followed by the number you wrote in A1, and press Enter.
+  Do the same for `M=` and the number from E1.
+- **Tab 1:** keep this checklist open in the runner and mark it there.
+- **Tab 2:** do the Memory steps in a second tab (B1).
+- **The simplex command:** it is `~/projects/simplex_mind/venv/bin/simplex`, the brain's venv. No
+  venv has to be activated. Inside a Claude session, type `!` before the command.
+
+## Prerequisites
+
+- [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
+      ```
+      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      ```
+      Pass: the first line is `develop`, the second `e9036c8` or a later commit.
+      Fail: another branch name, or an older commit. Paste both lines.
+- [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
+      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      ```
+      simplex-dashboard
+      ```
+      Pass: possibly `simplex-dashboard: building the web app` first, then
+      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      browser opens the dashboard.
+      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
+- [ ] **P3. The brain checkout's branch, which decides the memories' scope.** In the terminal you
+      keep for this checklist (not the one running the dashboard):
+      ```
+      git -C ~/projects/simplex_mind branch --show-current
+      ```
+      Pass: one branch name; write it here: ____. On `simplex_dashboard` the new memories get the
+      scope `simplex_dashboard`. On `master` or `develop` they are `global`.
+      <!-- src: simplex_mind memory_write.py --scope help "Default: the active project (else global)" -->
+      Fail: an error. Paste it.
+      > Do not switch the brain's branch until E is done: recall (A2, E1, F1) only looks at the
+      > memories of the branch's project and global ones.
+
+---
+
+## A. A throwaway memory, and recall finding it
+
+- [ ] **A1. Write the throwaway memory and keep its id.**
+      ```
+      N=$(~/projects/simplex_mind/venv/bin/simplex memory write --content "Checklist probe for the dashboard archive test: the quokka lantern seven entry is a throwaway memory." --type fact --importance 6 | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
+      ```
+      Pass: `N=` followed by a number. Write it here: ____
+      <!-- src: simplex_mind memory_db.add_entry "Memory entry created with ID {entry_id}"; _common.cli_finish "OK " + message -->
+      Fail: `N=` with nothing after it. Run the command again without the `N=$(` and `| sed …)`
+      parts and paste what it prints.
+      > Expected, do not report: lines starting `SUGGEST --path` may print above `N=`. The memory
+      > is not filed under the memory tree, which is fine for a throwaway.
+- [ ] **A2. Recall shows it.** Same terminal:
+      ```
+      ~/projects/simplex_mind/venv/bin/simplex memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c "#$N "
+      ```
+      Pass: `1`. The memory is among those recall would put into a Claude session for this prompt.
+      This command only replays the decision; it writes nothing.
+      <!-- src: simplex_mind memory_recall.py explain() "ADMITTED:" lines, _verdict "#<id> …" -->
+      Fail: `0`. Run it again without the `| sed … | grep …` part and paste the `ADMITTED:` block.
+
+## B. The Memory screen (tab 2)
+
+- [ ] **B1. One entry, counted as one.** Open a new browser tab, paste this into its address bar and
+      press Enter, then type `quokka` in the `Search` box:
+      ```
+      http://127.0.0.1:4317/memory
+      ```
+      Pass:
+      - Before you type, the line above the list reads `<many> ENTRIES`.
+      - After you type, it reads `1 ENTRY`, and the list shows one row:
+        `#<your N>  FACT  imp 6  <the scope from P3>`, with the probe's text.
+      - The address now holds `q=quokka`.
+      <!-- src: web/src/screens/MemoryScreen.tsx count line (pages.total === 1 ? "entry" : "entries"), MemoryRow -->
+      Fail: `1 ENTRIES`, or no row. Paste the line and the row.
+- [ ] **B2. Open it.** Click the row.
+      Pass:
+      - The top bar reads `READY. LOAD "MEMORY/#<your N>",8,1`.
+      - The right side shows a card `#<your N> · FACT` with a green `ACTIVE` badge.
+      - Under the text there is a red-outlined `ARCHIVE` button.
+      - The address now also holds `id=` and your N.
+      <!-- src: web/src/screens/MemoryScreen.tsx MemoryDetailCard label, state Badge "Active", EntryActions Archive button -->
+      Fail: no `ARCHIVE` button. Paste what the card shows under the text.
+
+## C. Archive, Undo, and the toast's time
+
+- [ ] **C1. The dialog, and Cancel.** Click `ARCHIVE`, then `Cancel`.
+      Pass:
+      - The dialog is titled `ARCHIVE MEMORY #<your N>?`. It reads `It stops being recalled into
+        Claude's sessions. Nothing is deleted; you can restore it from Archived.`
+      - It has a `Reason` field with the grey hint `optional`, and the buttons `Cancel` and a red
+        `Archive`.
+      - After `Cancel` the card still shows `ACTIVE`.
+      <!-- src: web/src/screens/MemoryScreen.tsx ReasonDialog, ARCHIVE_LINE, EntryActions title "Archive memory #" -->
+      Fail: no dialog, or the card changed after Cancel. Say which.
+- [ ] **C2. Archive with no reason: the default reason is recorded.** Click `ARCHIVE` again, leave
+      `Reason` empty, and press the red `Archive`. Keep the mouse pointer still on the toast that
+      appears at the bottom left, and keep it there.
+      Pass:
+      - A toast `#<your N> archived` with an underlined `UNDO`.
+      - The card now shows a grey `ARCHIVED` badge, the line
+        `Archived <today's date> · archived by the user in the dashboard`, and a `RESTORE` button
+        instead of `ARCHIVE`.
+      - The list on the left reads `0 ENTRIES` and `NO MEMORIES MATCH`.
+      <!-- src: web/src/screens/MemoryScreen.tsx archive() toast("#" + entry + " archived", "ok", { label: "Undo" }), retiredLine; server/routes/memory.py RETIRE_REASON "archived by the user in the dashboard" -->
+      Fail: a red toast, or the card still `ACTIVE`. Paste the toast.
+      > Expected, do not report: the date is today's date in UTC. Late in the evening it can be
+      > tomorrow's date.
+- [ ] **C3. The toast waits while the pointer is on it, then Undo restores.** Keep the pointer on
+      the toast for a slow count of 15, then click `UNDO`.
+      Pass:
+      - The toast is still there after the count of 15. A toast with an action stays about 8
+        seconds and stands still while the pointer is on it.
+      - After `UNDO` a toast `#<your N> restored` shows, and the card shows `ACTIVE` and the
+        `ARCHIVE` button again.
+      <!-- src: web/src/shell/toast.tsx ACTION_TOAST_MS = 8000, StackedToast onMouseEnter pause / onMouseLeave run; MemoryScreen.tsx restore() toast("#" + entry + " restored") -->
+      Fail: the toast vanished while the pointer was on it, or `UNDO` left the card `ARCHIVED`.
+      Say which.
+- [ ] **C4. Archive with a reason; the toast goes by itself after about 8 seconds.** Click
+      `ARCHIVE`, type `checklist test reason` in `Reason`, and press `Archive`. Then move the pointer
+      away from the toast and do not touch it. Count slowly.
+      Pass:
+      - The card's line reads `Archived <today's date> · checklist test reason`.
+      - The `#<your N> archived` toast with `UNDO` is still there at a count of 5, and gone by a
+        count of about 10.
+      <!-- src: web/src/shell/toast.tsx ACTION_TOAST_MS = 8000 (TOAST_MS = 3200 for toasts without an action); server/routes/memory.py retirement() last "retired <date>: <reason>" note -->
+      Fail: the toast is gone after about 3 seconds, or the line shows the default reason. Say which.
+
+## D. The Archived view (tab 2)
+
+- [ ] **D1. It is listed there, with its reason and date.** Click the `ARCHIVED` tab at the right of
+      the filter bar. The search still holds `quokka`.
+      Pass:
+      - The address holds `view=archived`.
+      - The line above the list reads `1 ARCHIVED ENTRY`.
+      - The row for your N has an extra grey line `Archived <today's date> · checklist test reason`.
+      <!-- src: web/src/screens/MemoryScreen.tsx count line ("archived " + "entry"), MemoryRow retiredLine; server/routes/memory.py archived_row -->
+      Fail: `0 ARCHIVED ENTRIES`, or the row has no `Archived` line. Paste the list.
+- [ ] **D2. The archived sorts.** Clear the `Search` box. Your own archived memories are now listed
+      too; this only reads them.
+      Pass:
+      - The `Sort` select reads `Date archived` and the button beside it `NEWEST FIRST`. The
+        select's list holds `Date archived`, `Date created`, `Last updated` and `Importance`.
+      - Your N is the first row, as the newest archive.
+      - **NEWEST FIRST:** pressing it shows `OLDEST FIRST`, adds `dir=asc` to the address, and your
+        N moves away from the top. (That holds when you have other archived memories.) Press it
+        again for `NEWEST FIRST`.
+      - **Date created:** adds `sort=created`. The dates on the rows' bottom lines run newest
+        first.
+      - **Importance:** the `imp` numbers on the rows run from high to low.
+      - Then choose `Date archived` again.
+      <!-- src: web/src/screens/MemoryScreen.tsx ARCHIVED_SORTS (Date archived first), MEMORY_SORTS; web/src/screens/sort.tsx SortControls, DirButton; server/routes/memory.py ARCHIVED_SORTS, _sort_key -->
+      Fail: `Date archived` is missing, or a sort leaves the order unchanged. Paste the first three
+      rows.
+- [ ] **D3. The filters work on archived entries.** Type `quokka` in `Search` again.
+      1. Click `+ DECISION` in the `TYPE` chips.
+      2. Click `+ FACT`.
+      3. Remove both chips with their `×`.
+      4. Click `+ 7-8` in `IMPORTANCE`.
+      5. Remove it, and click `+ 4-6`.
+
+      Pass:
+      - After `+ DECISION` the list reads `0 ARCHIVED ENTRIES` and `NO ARCHIVED MEMORIES MATCH`.
+      - After `+ FACT`, your N is back (`1 ARCHIVED ENTRY`).
+      - After `+ 7-8` the list is empty; after `+ 4-6`, your N is back.
+      - Remove the `4-6` chip at the end.
+      <!-- src: web/src/screens/MemoryScreen.tsx MEMORY_FILTERS (TYPE_FILTER, IMPORTANCE_FILTER, IMPORTANCE_BANDS), ListState empty "No archived memories" + " match" -->
+      Fail: a chip that does not change the list. Name the chip.
+- [ ] **D4. Restore from the Archived view.** Click your N's row, then `RESTORE`. The dialog is titled
+      `RESTORE MEMORY #<your N>?` and reads `It is recalled into Claude's sessions again.` Leave
+      `Reason` empty and press `Restore`.
+      Pass:
+      - A toast `#<your N> restored`, with no `UNDO`.
+      - The card shows `ACTIVE` and the `ARCHIVE` button.
+      - The archived list reads `0 ARCHIVED ENTRIES`.
+      <!-- src: web/src/screens/MemoryScreen.tsx RESTORE_LINE, restore() toast without action; server/routes/memory.py RESTORE_REASON -->
+      Fail: a red toast. Paste it.
+
+## E. A replaced memory: Replaced by
+
+- [ ] **E1. Write a second wording that replaces the first, and see recall move to it.** Same
+      terminal:
+      ```
+      M=$(~/projects/simplex_mind/venv/bin/simplex memory write --content "Checklist probe, second wording: the quokka lantern seven entry replaced its first wording." --type fact --importance 6 --supersedes "$N" | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "M=$M"; ~/projects/simplex_mind/venv/bin/simplex memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c -e "#$M " -e "#$N "
+      ```
+      Pass: `M=` followed by a new number, which you write here: ____. Then `1`: recall now shows
+      the replacement, and not the first wording any more.
+      <!-- src: simplex_mind memory_db.supersede_entry "Memory entry created with ID {new_id}, superseding #{old_id}"; memory_recall candidates (active only) -->
+      Fail: `M=` with nothing after it, or a count of `2` or `0`. Paste the output. (The first
+      wording must be active, as D4 left it; run the write without `M=$(` and `| sed …` to see a
+      refusal.)
+- [ ] **E2. The first one says to archive its replacement.** In tab 2 click the `ACTIVE` tab and
+      search `quokka`. Click the row of your M. In its card under `SUPERSEDES`, click the row of
+      your N.
+      Pass:
+      - N's card shows a yellow `SUPERSEDED` badge, and no `ARCHIVE` or `RESTORE` button.
+      - It shows the line `Replaced by #<your M>: archive that one instead`.
+      - `SUPERSEDED BY` lists your M.
+      <!-- src: web/src/screens/MemoryScreen.tsx EntryActions (superseded_by: offer "archive" when the newest successor is active), state Badge "Superseded", ChainRows -->
+      Fail: an `ARCHIVE` or `RESTORE` button on N, or the line says `restore`. Paste the line.
+- [ ] **E3. Archive the replacement: this is the cleanup.** Click your M in `SUPERSEDED BY`, press
+      `ARCHIVE`, type `checklist cleanup` in `Reason`, and press `Archive`.
+      Pass: a toast `#<your M> archived`, and M's card reads
+      `Archived <today's date> · checklist cleanup`. Do not press `UNDO`.
+      <!-- src: web/src/screens/MemoryScreen.tsx archive(), retiredLine -->
+      Fail: a red toast. Paste it.
+- [ ] **E4. Now the first one says to restore its replacement.** Press the browser's Back button
+      once.
+      Pass: N's card is back, and its line now reads
+      `Replaced by #<your M>: restore that one instead`.
+      <!-- src: web/src/screens/MemoryScreen.tsx EntryActions (offer "restore" when the newest successor is not active, DASH-D1-012 F2) -->
+      Fail: it still says `archive that one instead` after a reload (F5). Paste the line.
+
+## F. Recall no longer shows them, and nothing was deleted
+
+- [ ] **F1. Recall shows neither.** Same terminal:
+      ```
+      ~/projects/simplex_mind/venv/bin/simplex memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c -e "#$M " -e "#$N "
+      ```
+      Pass: `0`. In E1 the same command printed `1`. Archived and replaced memories are not
+      candidates for recall.
+      <!-- src: simplex_mind memory_recall candidates() (active entries only) -->
+      Fail: `1`. Run it without the `| sed … | grep …` part and paste the `ADMITTED:` block.
+- [ ] **F2. Nothing is left in the Archived view to clean up but the cleanup itself.** In tab 2
+      click `ARCHIVED` and search `quokka`.
+      Pass: `1 ARCHIVED ENTRY`: your M with `Archived <today's date> · checklist cleanup`. Your N is
+      not listed: a replaced memory is not an archived one, since its replacement is the current
+      truth.
+      <!-- src: server/routes/memory.py is_archived (inactive with no successor) -->
+      Fail: two rows, or none. Paste the list.
+- [ ] **F3. Both rows are still in memory.db, inactive.** Same terminal:
+      ```
+      ~/projects/simplex_mind/venv/bin/simplex memory read --id "$M" | grep -e '^#' -e '^  context:'; ~/projects/simplex_mind/venv/bin/simplex memory read --id "$N" | head -1
+      ```
+      Pass, three lines:
+      - `#<your M> [fact, importance 6, scope <the scope>, authored <date>, retired]`;
+      - a `  context:` line ending in `retired <date>: checklist cleanup`;
+      - `#<your N> [fact, importance 6, scope <the scope>, authored <date>, retired]`.
+      <!-- src: simplex_mind memory_read.py _entry_line ("active" if is_active else "retired"), describe_entry context line -->
+      Fail: `ERROR …` (the row is gone), or `active` on either. Paste the output.
+      > Expected, do not report: nothing is ever deleted. Both throwaway memories stay in memory.db
+      > as inactive rows, which recall and the Active view skip.
+
+When everything is marked, press `SEND BACK` in tab 1, and close tab 2.
+
+---
+
+## Known limits
+
+- The reviewer's three findings on this ticket (the 3.2 s toast, the `Replaced by` wording when the
+  successor is archived, and `1 entries`) were fixed in the slice 2 branch review. C3, C4, E4 and B1
+  walk those fixes.
+- An archived memory that was closed without a `retired <date>:` note (from an older tool) is
+  listed with `Archived — · no reason recorded`. This is not walked; tests cover it.
+- A refused archive or restore (409: the memory changed meanwhile, from the CLI or another tab)
+  shows a red toast and reloads the list and card. This is not walked; tests cover it.
+- Recall is checked with `simplex memory explain`, which replays recall's decision for a prompt.
+  This checklist does not start a Claude session to watch the hook inject the memory.
+- The Undo toast's 8 seconds are counted by hand here; tests check the timer.
+- The two throwaway memories stay in memory.db as inactive rows (F3). The brain never deletes a
+  memory. `simplex memory restore` could bring the second one back, but nothing here asks you to.
+
+## Dev command appendix
+
+| Command | What it does |
+|---|---|
+| `git branch --show-current`, `git log -1 --format=%h` | P1: shows the dashboard's branch and commit; writes nothing |
+| `simplex-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| Ctrl-C in the `simplex-dashboard` terminal | P2: stops the running server |
+| `git -C ~/projects/simplex_mind branch --show-current` | P3: shows the brain's branch, which sets the new memories' scope; writes nothing |
+| `N=$(…/simplex memory write --content "…" --type fact --importance 6 \| sed …)` | A1: writes the throwaway memory to memory.db (and the brain's daily log) and keeps its id in `$N` |
+| `…/simplex memory explain "…" \| sed … \| grep -c …` | A2, E1, F1: replays recall for one prompt and counts the throwaway ids among ADMITTED; read only, no model call |
+| `M=$(…/simplex memory write … --supersedes "$N" \| sed …)` | E1: writes the second wording, which closes `$N` as replaced, and keeps its id in `$M` |
+| `…/simplex memory read --id "$M"` / `"$N"` | F3: shows one memory with its state and context; read only |
+
+No step spends money and nothing is pushed. The writes are the two throwaway memories (A1, E1) and
+their archive and restore through the Memory screen (C, D, E). Nothing else in memory.db changes.
