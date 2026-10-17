@@ -53,7 +53,7 @@ function errorMessage(text: string, res: Response): string {
   return text.trim() || `${res.status} ${res.statusText}`.trim();
 }
 
-type Method = "GET" | "POST" | "PUT" | "PATCH";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /** fetch with the token header; a network failure or a non-2xx answer is an ApiError. */
 async function send(method: Method, path: string, headers: Record<string, string>, body?: BodyInit): Promise<Response> {
@@ -101,6 +101,10 @@ export function apiPut<T>(path: string, body: unknown): Promise<T> {
 
 export function apiPatch<T>(path: string, body: unknown): Promise<T> {
   return request<T>("PATCH", path, body);
+}
+
+export function apiDelete<T>(path: string): Promise<T> {
+  return request<T>("DELETE", path);
 }
 
 /**

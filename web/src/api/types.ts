@@ -254,6 +254,20 @@ export interface Capture {
   time: string;
   /** The issue it is attached to, or null while it is in the inbox. */
   issue: string | null;
+  /** The original's absolute path for a watched import; null for a paste, a drop and a duplicate. */
+  source: string | null;
+}
+
+/** DELETE /api/captures/:id (and its ?dry_run=1): what goes to the system trash and what is unlinked. */
+export interface CaptureDeletion {
+  /** Moved (dry run: to be moved) to the system trash: the original when it belongs, else the stored copy. */
+  trash: string[];
+  /** Unlinked: the stored copy, when its original went to the trash with the same bytes. */
+  remove: string[];
+  original: string | null;
+  /** Why an original was found and kept, or null. */
+  original_kept: string | null;
+  issue: string | null;
 }
 
 /** GET, PUT /api/settings: the folder the screenshot watcher polls. */

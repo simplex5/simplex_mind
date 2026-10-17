@@ -13,6 +13,8 @@ export interface CapturesState {
   refresh: () => void;
   /** Upload each file's own bytes to POST /api/captures; the server decides by its bytes whether it is an image. */
   upload: (files: readonly File[]) => Promise<void>;
+  /** Count a capture this page made itself (a duplicate) as known, so the poll does not toast it as captured. */
+  remember: (id: string) => void;
 }
 
 const CapturesContext = React.createContext<CapturesState | null>(null);
@@ -47,8 +49,10 @@ function carriesFiles(dt: DataTransfer | null): boolean {
  * The capture inbox for the Review screens. While `active` (the Captures screen and the checklist
  * runner), it polls /api/captures every 5 s and toasts `<name> captured` for each capture that
  * arrives (once per capture), and one window listener takes a pasted image or dropped files anywhere
- * on the page and uploads them; a paste with text inside a text field is left to the field.
- * Elsewhere it polls nothing and listens to nothing.
+ * on the page and uploads them; a paste with text inside a text field is left to the field. A drag
+ * that started in this page (a capture's thumbnail, which the browser hands over as a File) is
+ * never an upload: dragstart marks it, dragend or its drop clears the mark, and while it is set
+ * dragover and drop are left alone. Elsewhere it polls nothing and listens to nothing.
  */
 export function CapturesProvider({ active, children }: { active: boolean; children?: React.ReactNode }) {
   const toast = useToast();
@@ -90,6 +94,11 @@ export function CapturesProvider({ active, children }: { active: boolean; childr
     refresh();
   }, [toast, announce, refresh]);
 
+  const remember = React.useCallback((id: string) => { known.current?.add(id); }, []);
+
+  // Set while a drag that started in this page is under way: its files are this page's own images.
+  const dragInPage = React.useRef(false);
+
   React.useEffect(() => {
     if (!active) return undefined;
     const onPaste = (e: ClipboardEvent) => {
@@ -101,24 +110,35 @@ export function CapturesProvider({ active, children }: { active: boolean; childr
       e.preventDefault();
       void upload(files);
     };
+    const onStart = () => { dragInPage.current = true; };
+    const onEnd = () => { dragInPage.current = false; };
     const onOver = (e: DragEvent) => {
-      if (carriesFiles(e.dataTransfer)) e.preventDefault();
+      if (!dragInPage.current && carriesFiles(e.dataTransfer)) e.preventDefault();
     };
     const onDrop = (e: DragEvent) => {
+      if (dragInPage.current) {
+        dragInPage.current = false;
+        return;
+      }
       if (!carriesFiles(e.dataTransfer)) return;
       e.preventDefault();
       void upload(Array.from(e.dataTransfer?.files ?? []));
     };
     window.addEventListener("paste", onPaste);
+    window.addEventListener("dragstart", onStart);
+    window.addEventListener("dragend", onEnd);
     window.addEventListener("dragover", onOver);
     window.addEventListener("drop", onDrop);
     return () => {
       window.removeEventListener("paste", onPaste);
+      window.removeEventListener("dragstart", onStart);
+      window.removeEventListener("dragend", onEnd);
       window.removeEventListener("dragover", onOver);
       window.removeEventListener("drop", onDrop);
+      dragInPage.current = false;
     };
   }, [active, upload]);
 
-  const value = React.useMemo<CapturesState>(() => ({ captures: data, error, refresh, upload }), [data, error, refresh, upload]);
+  const value = React.useMemo<CapturesState>(() => ({ captures: data, error, refresh, upload, remember }), [data, error, refresh, upload, remember]);
   return <CapturesContext.Provider value={value}>{children}</CapturesContext.Provider>;
 }

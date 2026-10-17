@@ -13,12 +13,23 @@ import pytest
 from server import captures, settings
 
 ORIGIN_EVIL = "http://evil.example"
+REAL_MOUNT_POINT = captures._mount_point   # before the autouse fixture points it into tmp
 
 
 @pytest.fixture(autouse=True)
 def no_watchers_left(monkeypatch):
     """Each test starts with no registered watcher and leaves none behind."""
     monkeypatch.setattr(captures, "_watchers", {})
+
+
+@pytest.fixture(autouse=True)
+def tmp_trash(tmp_path, monkeypatch) -> Path:
+    """The system trash is tmp/Trash in every test: none ever writes the real ~/.local/share/Trash."""
+    trash = tmp_path / "Trash"
+    monkeypatch.setattr(captures, "TRASH_HOME", trash)
+    monkeypatch.setattr(captures, "TRASH_SUPPORTED", True)
+    monkeypatch.setattr(captures, "_mount_point", lambda path: tmp_path / "no-topdir-in-this-test")
+    return trash
 
 
 def png(w: int, h: int, extra: int = 0) -> bytes:
@@ -85,6 +96,7 @@ def test_the_poller_imports_a_new_png_and_jpeg_with_their_size_and_leaves_the_or
         assert path.name == c["id"] + (".png" if c["w"] == 64 else ".jpg")
         assert json.loads((data_dir / "captures" / (c["id"] + ".json")).read_text()) == c
         assert c["issue"] is None and c["time"].endswith("Z")
+        assert c["source"] == str(folder / c["name"])
     assert Path(got[0]["path"]).read_bytes() == a and Path(got[1]["path"]).read_bytes() == b
     # the originals are where they were, unchanged
     assert sorted(p.name for p in folder.iterdir()) == ["Screenshot from 2026-10-17 14-21-07.png", "photo.jpeg"]
@@ -182,8 +194,8 @@ def test_post_stores_a_png_body_under_the_tmp_data_folder(live):
                      headers={"Origin": f"http://127.0.0.1:{live.port}"})
     assert res.status == 200, res.text
     c = json.loads(res.body)
-    assert set(c) == {"id", "name", "path", "w", "h", "time", "issue"}
-    assert (c["name"], c["w"], c["h"], c["issue"]) == ("Screenshot from 2026-10-17 14-21-07.png", 120, 80, None)
+    assert set(c) == {"id", "name", "path", "w", "h", "time", "issue", "source"}
+    assert (c["name"], c["w"], c["h"], c["issue"], c["source"]) == ("Screenshot from 2026-10-17 14-21-07.png", 120, 80, None, None)
     assert Path(c["path"]) == (live.data_dir / "captures" / (c["id"] + ".png")).resolve()
     assert Path(c["path"]).read_bytes() == data
     assert json.loads((live.data_dir / "captures" / (c["id"] + ".json")).read_text()) == c
@@ -438,3 +450,529 @@ def test_the_poller_resolves_only_new_files_and_each_store_file_once(watched, mo
     # the store root once per poll, the link once in all (then it is handled), the old files never
     assert resolved.count("into-store.png") == 1
     assert not any(n.startswith("old-") for n in resolved)
+
+
+# -- Delete: one copy to the system trash, the original only when it is the same screenshot (F10)
+
+DATE_RE = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d"
+
+
+@pytest.fixture
+def shots(live, no_real_default, tmp_path) -> Path:
+    """tmp/shots, saved as the watched folder through the settings route."""
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    assert put_settings(live, {"watch_folder": str(folder)}).status == 200
+    return folder
+
+
+def watched_import(live, folder: Path, name: str = "Screenshot from 2026-10-17 14-21-07.png", data: bytes | None = None) -> dict:
+    """A screenshot saved into `folder` and imported by a watcher over it."""
+    w = captures.Watcher(captures.CaptureStore(live.data_dir), folder, clock=lambda: time.time() - 10)
+    (folder / name).write_bytes(data or png(12, 9))
+    w.poll_once()
+    (c,) = w.poll_once()
+    return c
+
+
+def delete(live, cid: str, dry_run: bool = False, headers: dict | None = None):
+    return live.request("DELETE", f"/api/captures/{cid}" + ("?dry_run=1" if dry_run else ""), headers=headers)
+
+
+def trashed(trash: Path) -> list[str]:
+    return sorted(p.name for p in (trash / "files").iterdir()) if (trash / "files").is_dir() else []
+
+
+def info_of(trash: Path, name: str) -> dict[str, str]:
+    lines = (trash / "info" / (name + ".trashinfo")).read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "[Trash Info]"
+    return dict(line.split("=", 1) for line in lines[1:])
+
+
+def test_a_watched_import_is_deleted_with_its_original_moved_to_the_trash(live, shots, tmp_trash):
+    data = png(12, 9)
+    c = watched_import(live, shots, data=data)
+    original, copy = shots / c["name"], Path(c["path"])
+    want = {"trash": [str(original)], "remove": [str(copy)], "original": str(original), "original_kept": None, "issue": None}
+    res = delete(live, c["id"], dry_run=True)
+    assert res.status == 200, res.text
+    assert json.loads(res.body) == want
+    # the dry run moved and deleted nothing
+    assert original.read_bytes() == data and copy.is_file() and trashed(tmp_trash) == []
+    assert [x["id"] for x in capture_list(live)] == [c["id"]]
+    res = delete(live, c["id"])
+    assert res.status == 200, res.text
+    assert json.loads(res.body) == want
+    assert not original.exists() and not copy.exists()
+    assert not (live.data_dir / "captures" / (c["id"] + ".json")).exists()
+    assert trashed(tmp_trash) == [c["name"]]                          # exactly one copy, under its own name
+    assert (tmp_trash / "files" / c["name"]).read_bytes() == data
+    info = info_of(tmp_trash, c["name"])
+    assert info["Path"] == str(original).replace(" ", "%20")
+    assert capture_list(live) == []
+    assert delete(live, c["id"]).status == 404
+
+
+def test_an_original_changed_since_import_is_kept_and_the_stored_copy_goes_to_the_trash(live, shots, tmp_trash):
+    data = png(12, 9)
+    c = watched_import(live, shots, data=data)
+    original = shots / c["name"]
+    edited = bytearray(data)
+    edited[-20] ^= 0xFF                                                # one byte edited, the size the same
+    original.write_bytes(bytes(edited))
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"]) == (None, f"{original} changed since it was captured")
+    original.write_bytes(png(30, 30))                                  # a new file renamed over it
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert got == {"trash": [c["path"]], "remove": [], "original": None,
+                   "original_kept": f"{original} changed since it was captured", "issue": None}
+    assert json.loads(delete(live, c["id"]).body) == got
+    assert original.read_bytes() == png(30, 30)                        # untouched
+    assert trashed(tmp_trash) == [c["name"]]
+    assert (tmp_trash / "files" / c["name"]).read_bytes() == data     # the stored copy, under the capture's name
+    assert info_of(tmp_trash, c["name"])["Path"] == str((live.data_dir / "captures").resolve() / c["name"]).replace(" ", "%20")
+    assert not Path(c["path"]).exists()
+
+
+def test_a_recorded_original_that_is_gone_says_so(live, shots, tmp_trash):
+    c = watched_import(live, shots)
+    (shots / c["name"]).unlink()
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert got["original"] is None and got["original_kept"] == f"{shots / c['name']} not found"
+    assert got["trash"] == [c["path"]]
+
+
+def old_json(live, data: bytes, name: str) -> dict:
+    """A capture stored before sources were recorded: its json has no `source` key."""
+    c = captures.CaptureStore(live.data_dir).add(data, name, time.time())
+    file = live.data_dir / "captures" / (c["id"] + ".json")
+    raw = json.loads(file.read_text())
+    del raw["source"]
+    file.write_text(json.dumps(raw))
+    return c
+
+
+def test_an_old_capture_without_source_matches_its_name_in_the_watched_folder_only_on_identical_bytes(live, shots, tmp_path, tmp_trash):
+    data = png(7, 7)
+    same = old_json(live, data, "same.png")
+    (shots / "same.png").write_bytes(data)
+    differs = old_json(live, data, "differs.png")
+    (shots / "differs.png").write_bytes(png(8, 8))
+    elsewhere = old_json(live, data, "elsewhere.png")
+    (tmp_path / "elsewhere.png").write_bytes(data)                     # same bytes, but not in the watched folder
+    assert capture_list(live)[0]["source"] is None                     # an old json reads as null
+    got = json.loads(delete(live, same["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"], got["trash"]) == (str(shots / "same.png"), None, [str(shots / "same.png")])
+    got = json.loads(delete(live, differs["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"]) == (None, f"{shots / 'differs.png'} changed since it was captured")
+    got = json.loads(delete(live, elsewhere["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"], got["trash"]) == (None, f"{shots / 'elsewhere.png'} not found", [elsewhere["path"]])
+    for c in (same, differs, elsewhere):
+        assert delete(live, c["id"]).status == 200
+    assert not (shots / "same.png").exists()
+    assert (shots / "differs.png").read_bytes() == png(8, 8)
+    assert (tmp_path / "elsewhere.png").read_bytes() == data
+    assert trashed(tmp_trash) == ["differs.png", "elsewhere.png", "same.png"]
+
+
+def test_a_paste_moves_only_its_stored_copy_to_the_trash(live, shots, tmp_trash):
+    data = png(5, 5)
+    c = json.loads(post_image(live, data, name="Pasted%2012%3A00%3A00.png").body)
+    assert c["source"] is None
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert got == {"trash": [c["path"]], "remove": [], "original": None, "original_kept": None, "issue": None}
+    assert delete(live, c["id"]).status == 200
+    assert trashed(tmp_trash) == ["Pasted 12:00:00.png"]
+    assert (tmp_trash / "files" / "Pasted 12:00:00.png").read_bytes() == data
+    assert sorted(p.name for p in shots.iterdir()) == []
+
+
+def test_a_symlink_original_is_refused_and_left_alone(live, shots, tmp_path, tmp_trash):
+    data = png(6, 4)
+    c = watched_import(live, shots, data=data)
+    original = shots / c["name"]
+    target = tmp_path / "elsewhere.png"
+    target.write_bytes(data)
+    original.unlink()
+    original.symlink_to(target)                                        # same bytes behind a link
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"]) == (None, f"{original} is a symbolic link, not the file itself")
+    assert delete(live, c["id"]).status == 200
+    assert original.is_symlink() and target.read_bytes() == data
+    assert trashed(tmp_trash) == [c["name"]]
+
+
+def test_a_capture_with_an_issue_can_be_deleted_and_the_dry_run_names_the_issue(live, shots, tmp_trash):
+    c = json.loads(post_image(live, png(2, 2), name="a.png").body)
+    assert patch(live, c["id"], b'{"issue": "DASH-D1-042"}').status == 200
+    assert json.loads(delete(live, c["id"], dry_run=True).body)["issue"] == "DASH-D1-042"
+    assert delete(live, c["id"]).status == 200
+    assert capture_list(live) == []
+
+
+def test_delete_of_an_unknown_id_is_404_and_a_foreign_origin_is_403(live, shots, tmp_trash):
+    c = watched_import(live, shots)
+    assert delete(live, "c000000000000").status == 404
+    assert delete(live, "c000000000000", dry_run=True).status == 404
+    assert delete(live, "..%2F..%2Ftoken").status == 404
+    assert delete(live, c["id"], headers={"Origin": ORIGIN_EVIL}).status == 403
+    assert delete(live, c["id"], dry_run=True, headers={"Origin": ORIGIN_EVIL}).status == 403
+    assert delete(live, c["id"], headers={"Origin": f"http://127.0.0.1:{live.port}"}).status == 200
+    assert trashed(tmp_trash) == [c["name"]]
+
+
+def test_a_failed_move_answers_500_and_leaves_the_store_and_the_original_untouched(live, shots, tmp_trash, monkeypatch):
+    data = png(9, 9)
+    c = watched_import(live, shots, data=data)
+    pasted = json.loads(post_image(live, png(3, 3), name="p.png").body)
+
+    real_rename = os.rename
+
+    def refuse_the_trash(src, dst):
+        if Path(dst).is_relative_to(tmp_trash):
+            raise PermissionError(13, "Permission denied")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", refuse_the_trash)
+    for cap in (c, pasted):
+        res = delete(live, cap["id"])
+        assert res.status == 500, res.text
+        assert "to the trash: Permission denied" in json.loads(res.body)["error"]
+    assert sorted(p.name for p in (live.data_dir / "captures").iterdir() if p.name.startswith(".")) == []   # put back
+
+    def refuse_all(src, dst):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(os, "rename", refuse_all)                     # the store itself cannot be written
+    res = delete(live, c["id"])
+    assert res.status == 500
+    assert json.loads(res.body)["error"] == f"cannot delete the stored copy {c['path']}: Permission denied"
+    assert (shots / c["name"]).read_bytes() == data
+    assert sorted(x["id"] for x in capture_list(live)) == sorted([c["id"], pasted["id"]])
+    assert Path(c["path"]).is_file() and Path(pasted["path"]).is_file()
+    assert trashed(tmp_trash) == [] and list((tmp_trash / "info").iterdir()) == []   # no info file left behind
+
+
+def test_where_there_is_no_system_trash_delete_is_501_and_moves_nothing(live, shots, tmp_trash, monkeypatch):
+    c = watched_import(live, shots)
+    monkeypatch.setattr(captures, "TRASH_SUPPORTED", False)
+    assert delete(live, c["id"], dry_run=True).status == 200
+    res = delete(live, c["id"])
+    assert res.status == 501
+    assert json.loads(res.body) == {"error": "the system trash is not supported here"}
+    assert (shots / c["name"]).is_file() and Path(c["path"]).is_file()
+    assert [x["id"] for x in capture_list(live)] == [c["id"]]
+    assert not tmp_trash.exists()
+
+
+# -- the trash itself (freedesktop.org Trash specification 1.0)
+
+def test_the_trashinfo_holds_the_percent_encoded_path_and_the_local_deletion_date(tmp_path, tmp_trash):
+    import re
+    folder = tmp_path / "Bilder mit 100% Ä"
+    folder.mkdir()
+    f = folder / "Shot #1 ü.png"
+    f.write_bytes(b"x")
+    got = captures.move_to_trash(f, f.name, str(f))
+    assert got == tmp_trash / "files" / "Shot #1 ü.png" and got.read_bytes() == b"x" and not f.exists()
+    raw = (tmp_trash / "info" / "Shot #1 ü.png.trashinfo").read_text(encoding="utf-8")
+    lines = raw.splitlines()
+    assert lines[0] == "[Trash Info]" and len(lines) == 3 and raw.endswith("\n")
+    assert lines[1] == "Path=" + str(tmp_path).replace(" ", "%20") + "/Bilder%20mit%20100%25%20%C3%84/Shot%20%231%20%C3%BC.png"
+    assert re.fullmatch("DeletionDate=" + DATE_RE, lines[2])
+    assert (os.stat(tmp_trash / "info" / "Shot #1 ü.png.trashinfo").st_mode & 0o777) == 0o600
+
+
+def test_a_name_clash_in_the_trash_takes_the_next_number(tmp_path, tmp_trash):
+    names = []
+    for i in range(3):
+        f = tmp_path / "shot.png"
+        f.write_bytes(bytes([i]))
+        names.append(captures.move_to_trash(f, "shot.png", str(f)).name)
+    assert names == ["shot.png", "shot.2.png", "shot.3.png"]
+    assert [(tmp_trash / "files" / n).read_bytes() for n in names] == [b"\x00", b"\x01", b"\x02"]
+    assert sorted(p.name for p in (tmp_trash / "info").iterdir()) == [n + ".trashinfo" for n in sorted(names)]
+    # a file left in files/ without its info file is not overwritten
+    (tmp_trash / "files" / "lone.png").write_bytes(b"old")
+    f = tmp_path / "lone.png"
+    f.write_bytes(b"new")
+    assert captures.move_to_trash(f, "lone.png", str(f)).name == "lone.2.png"
+    assert (tmp_trash / "files" / "lone.png").read_bytes() == b"old"
+    assert not (tmp_trash / "info" / "lone.png.trashinfo").exists()
+
+
+def test_a_file_on_another_filesystem_goes_to_the_trash_of_its_own_disk(tmp_path, tmp_trash, monkeypatch):
+    import errno
+    topdir = tmp_path / "usb"
+    topdir.mkdir()
+    f = topdir / "shots" / "s.png"
+    f.parent.mkdir()
+    f.write_bytes(b"img")
+    real_rename = os.rename
+
+    def cross_device(src, dst):
+        if Path(dst).is_relative_to(tmp_trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", cross_device)
+    monkeypatch.setattr(captures, "_mount_point", lambda path: topdir)
+    got = captures.move_to_trash(f, "s.png", str(f))
+    own = topdir / f".Trash-{os.getuid()}"
+    assert got == own / "files" / "s.png" and got.read_bytes() == b"img" and not f.exists()
+    assert (os.stat(own).st_mode & 0o777) == 0o700
+    assert info_of(own, "s.png")["Path"] == str(f)
+    assert list((tmp_trash / "info").iterdir()) == []                 # the home trash kept no info file
+    # when the disk's own trash cannot be made either, nothing moves
+    g = topdir / "shots" / "t.png"
+    g.write_bytes(b"img2")
+    monkeypatch.setattr(captures, "_mount_point", lambda path: tmp_path / "not-a-dir.txt")
+    (tmp_path / "not-a-dir.txt").write_text("a file, so no trash can be made under it")
+    with pytest.raises(captures.TrashFailed, match="on its own disk"):
+        captures.move_to_trash(g, "t.png", str(g))
+    assert g.read_bytes() == b"img2"
+
+
+def test_the_mount_point_is_the_top_of_the_files_own_filesystem(tmp_path):
+    f = tmp_path / "x.png"
+    f.write_bytes(b"x")
+    top = REAL_MOUNT_POINT(f)
+    assert os.path.ismount(top) and f.is_relative_to(top)
+    assert all(not os.path.ismount(p) for p in f.parents if p != top and p.is_relative_to(top))
+
+
+# -- Duplicate (DASH-D1-038)
+
+def duplicate(live, cid: str, headers: dict | None = None):
+    return live.request("POST", f"/api/captures/{cid}/duplicate", headers=headers)
+
+
+def test_duplicate_makes_a_new_capture_of_the_stored_bytes_beside_the_original(live, shots, tmp_trash):
+    data = png(14, 10)
+    c = watched_import(live, shots, name="shot.png", data=data)
+    assert patch(live, c["id"], b'{"issue": "I-07"}').status == 200
+    res = duplicate(live, c["id"])
+    assert res.status == 200, res.text
+    d = json.loads(res.body)
+    assert d["id"] != c["id"] and captures.ID_RE.fullmatch(d["id"])
+    assert (d["name"], d["time"], d["issue"], d["source"], d["w"], d["h"]) == ("shot (copy).png", c["time"], None, None, 14, 10)
+    assert Path(d["path"]).read_bytes() == data and d["path"] != c["path"]
+    assert json.loads((live.data_dir / "captures" / (d["id"] + ".json")).read_text()) == d
+    assert {x["id"] for x in capture_list(live)} == {c["id"], d["id"]}
+    assert json.loads(duplicate(live, d["id"]).body)["name"] == "shot (copy) (copy).png"
+    assert duplicate(live, "c000000000000").status == 404
+    assert duplicate(live, c["id"], headers={"Origin": ORIGIN_EVIL}).status == 403
+
+
+def test_deleting_a_duplicate_leaves_the_original_capture_and_its_file_alone(live, shots, tmp_trash):
+    data = png(14, 10)
+    c = watched_import(live, shots, name="shot.png", data=data)
+    d = json.loads(duplicate(live, c["id"]).body)
+    got = json.loads(delete(live, d["id"], dry_run=True).body)
+    assert got == {"trash": [d["path"]], "remove": [], "original": None, "original_kept": None, "issue": None}
+    assert delete(live, d["id"]).status == 200
+    assert trashed(tmp_trash) == ["shot (copy).png"]
+    assert (shots / "shot.png").read_bytes() == data
+    assert Path(c["path"]).read_bytes() == data
+    assert [x["id"] for x in capture_list(live)] == [c["id"]]
+
+
+def test_a_capture_with_a_null_source_is_never_matched_by_name(live, shots, tmp_trash):
+    # a drop of a file from the watched folder: same name, same bytes, but its json says source null
+    data = png(7, 7)
+    (shots / "dropped.png").write_bytes(data)
+    c = json.loads(post_image(live, data, name="dropped.png").body)
+    assert json.loads((live.data_dir / "captures" / (c["id"] + ".json")).read_text())["source"] is None
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"], got["trash"]) == (None, None, [c["path"]])
+    assert delete(live, c["id"]).status == 200
+    assert (shots / "dropped.png").read_bytes() == data
+
+
+# -- review round 1 (DASH-D1-008 F11-F14)
+
+def test_the_mount_point_of_a_file_behind_a_symlinked_folder_is_its_real_disks_top(tmp_path, monkeypatch):
+    # ~/Pictures is a link onto a second disk; os.stat follows links, so the device check is faked the same way
+    disk, home = tmp_path / "disk", tmp_path / "home"
+    (disk / "data" / "Pictures" / "Screenshots").mkdir(parents=True)
+    home.mkdir()
+    (home / "Pictures").symlink_to(disk / "data" / "Pictures")
+    f = home / "Pictures" / "Screenshots" / "s.png"
+    f.write_bytes(b"x")
+    monkeypatch.setattr(captures, "_dev", lambda p: 2 if Path(os.path.realpath(p)).is_relative_to(disk) else 1)
+    assert REAL_MOUNT_POINT(f) == disk                                 # not home/Pictures, where no trash is ever read
+
+
+def test_a_name_too_long_for_the_trash_is_shortened_keeping_its_extension(live, shots, tmp_trash):
+    long = "画" * 200 + ".png"                                          # 600 bytes; the upload cap is 200 characters
+    assert len(long.encode()) > 255
+    got = []
+    for _ in range(2):
+        (shots / "a").write_bytes(b"x")
+        got.append(captures.move_to_trash(shots / "a", long, str(shots / long)))
+    for g in got:
+        assert g.suffix == ".png" and len((g.name + ".trashinfo").encode()) <= 255
+        assert g.name.encode().decode("utf-8") == g.name and g.name.startswith("画" * 70)
+    assert got[1].name.endswith(".2.png") and got[0].name != got[1].name
+    assert info_of(tmp_trash, got[0].name)["Path"].endswith("%E7%94%BB.png")   # the Path keeps the full name
+    # and a capture with such a name can be deleted
+    c = captures.CaptureStore(live.data_dir).add(png(3, 3), long, time.time())
+    assert delete(live, c["id"]).status == 200
+    assert capture_list(live) == []
+
+
+def test_a_retry_after_the_stored_copy_could_not_be_removed_trashes_nothing_again(live, shots, tmp_trash, monkeypatch):
+    data = png(9, 9)
+    c = watched_import(live, shots, data=data)
+    real_unlink = os.unlink
+
+    def stuck(path, *args, **kwargs):
+        if str(path).endswith(".deleting"):
+            raise PermissionError(13, "Permission denied")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", stuck)
+    res = delete(live, c["id"])
+    assert res.status == 500
+    assert json.loads(res.body)["error"].startswith(f"{shots / c['name']} is in the trash, but the stored copy ")
+    assert trashed(tmp_trash) == [c["name"]] and not (shots / c["name"]).exists()
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    aside = (live.data_dir / "captures" / f".{c['id']}.png.deleting").resolve()
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert (got["trash"], got["remove"], got["original"]) == ([], [str(aside)], None)
+    assert got["original_kept"] == f"{shots / c['name']} not found"
+    assert delete(live, c["id"]).status == 200
+    assert trashed(tmp_trash) == [c["name"]]                           # still exactly one copy
+    assert (tmp_trash / "files" / c["name"]).read_bytes() == data
+    assert sorted(p.name for p in (live.data_dir / "captures").iterdir()) == []
+    assert capture_list(live) == []
+
+
+@pytest.fixture
+def other_disk(tmp_path, tmp_trash, monkeypatch):
+    """(topdir, file): a file on 'another disk' (the home trash answers EXDEV) whose top folder is topdir."""
+    import errno
+    topdir = tmp_path / "usb"
+    (topdir / "shots").mkdir(parents=True)
+    f = topdir / "shots" / "s.png"
+    f.write_bytes(b"img")
+    real_rename = os.rename
+
+    def cross_device(src, dst):
+        if Path(dst).is_relative_to(tmp_trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", cross_device)
+    monkeypatch.setattr(captures, "_mount_point", lambda path: topdir)
+    return topdir, f
+
+
+def test_the_shared_sticky_trash_of_the_disk_is_tried_first(other_disk):
+    topdir, f = other_disk
+    (topdir / ".Trash").mkdir()
+    os.chmod(topdir / ".Trash", 0o1777)
+    got = captures.move_to_trash(f, "s.png", str(f))
+    assert got == topdir / ".Trash" / str(os.getuid()) / "files" / "s.png"
+    assert info_of(topdir / ".Trash" / str(os.getuid()), "s.png")["Path"] == str(f)
+    assert not (topdir / f".Trash-{os.getuid()}").exists()
+
+
+@pytest.mark.parametrize("shape", ["no sticky bit", "a symlink", "a file"])
+def test_a_shared_trash_that_is_not_a_sticky_directory_is_passed_over(other_disk, tmp_path, shape):
+    topdir, f = other_disk
+    if shape == "no sticky bit":
+        (topdir / ".Trash").mkdir()
+        os.chmod(topdir / ".Trash", 0o777)
+    elif shape == "a symlink":
+        (tmp_path / "sticky").mkdir()
+        os.chmod(tmp_path / "sticky", 0o1777)
+        (topdir / ".Trash").symlink_to(tmp_path / "sticky")
+    else:
+        (topdir / ".Trash").write_text("x")
+    got = captures.move_to_trash(f, "s.png", str(f))
+    assert got == topdir / f".Trash-{os.getuid()}" / "files" / "s.png"
+    assert not (topdir / ".Trash" / str(os.getuid())).exists()
+
+
+# -- review round 2 (DASH-D1-008 F15-F17)
+
+def test_setting_an_issue_keeps_an_old_capture_stored_before_sources(live, shots, tmp_trash):
+    data = png(7, 7)
+    found = old_json(live, data, "found.png")
+    (shots / "found.png").write_bytes(data)
+    missing = old_json(live, data, "missing.png")
+    for c in (found, missing):
+        assert patch(live, c["id"], b'{"issue": "I-03"}').status == 200
+        assert patch(live, c["id"], b'{"issue": null}').status == 200
+        raw = json.loads((live.data_dir / "captures" / (c["id"] + ".json")).read_text())
+        assert "source" not in raw and raw["issue"] is None            # the record as it was, issue aside
+    assert json.loads(patch(live, found["id"], b'{"issue": "I-04"}').body)["source"] is None   # the answer still carries the key
+    got = json.loads(delete(live, found["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"], got["issue"]) == (str(shots / "found.png"), None, "I-04")
+    got = json.loads(delete(live, missing["id"], dry_run=True).body)
+    assert (got["original"], got["original_kept"]) == (None, f"{shots / 'missing.png'} not found")
+
+
+@pytest.mark.parametrize("shape", ["a symlink", "not this user's", "a file"])
+def test_an_existing_shared_trash_folder_must_be_this_users_own_directory(other_disk, tmp_path, monkeypatch, shape):
+    topdir, f = other_disk
+    (topdir / ".Trash").mkdir()
+    os.chmod(topdir / ".Trash", 0o1777)
+    uid = os.getuid()
+    if shape == "a symlink":
+        (tmp_path / "elsewhere").mkdir()
+        (topdir / ".Trash" / str(uid)).symlink_to(tmp_path / "elsewhere")
+    elif shape == "not this user's":
+        uid += 1                                                       # the folder is made by this user, under another uid's name
+        monkeypatch.setattr(os, "getuid", lambda: uid)
+        (topdir / ".Trash" / str(uid)).mkdir()
+    else:
+        (topdir / ".Trash" / str(uid)).write_text("x")
+    got = captures.move_to_trash(f, "s.png", str(f))
+    assert got == topdir / f".Trash-{uid}" / "files" / "s.png"
+    assert not (tmp_path / "elsewhere" / "files").exists()
+
+
+def test_the_shared_trash_folder_of_this_user_is_used_when_it_exists(other_disk):
+    topdir, f = other_disk
+    (topdir / ".Trash" / str(os.getuid())).mkdir(parents=True)
+    os.chmod(topdir / ".Trash", 0o1777)
+    assert captures.move_to_trash(f, "s.png", str(f)) == topdir / ".Trash" / str(os.getuid()) / "files" / "s.png"
+
+
+def test_a_disks_own_trash_folder_that_is_a_link_is_not_used(other_disk, tmp_path):
+    topdir, f = other_disk
+    (tmp_path / "elsewhere").mkdir()
+    (topdir / f".Trash-{os.getuid()}").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(captures.TrashFailed, match="is not a folder this user owns"):
+        captures.move_to_trash(f, "s.png", str(f))
+    assert f.read_bytes() == b"img" and not (tmp_path / "elsewhere" / "files").exists()
+
+
+def test_when_the_stored_copy_cannot_be_put_back_the_trash_error_is_still_the_answer(live, shots, tmp_trash, monkeypatch, capsys):
+    data = png(9, 9)
+    c = watched_import(live, shots, data=data)
+    real_rename = os.rename
+
+    def refuse(src, dst):
+        if Path(dst).is_relative_to(tmp_trash):
+            raise PermissionError(13, "Permission denied")
+        if str(src).endswith(".deleting"):
+            raise PermissionError(13, "Permission denied (the put-back)")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", refuse)
+    res = delete(live, c["id"])
+    assert res.status == 500
+    assert json.loads(res.body)["error"] == f"cannot move {shots / c['name']} to the trash: Permission denied"
+    aside = live.data_dir / "captures" / f".{c['id']}.png.deleting"
+    assert f"captures: cannot put the stored copy back at {c['path']} (it is {aside}): " in capsys.readouterr().err
+    assert (shots / c["name"]).read_bytes() == data                    # the original is where it was
+    # called directly: the trash error is raised, the failed put-back chained into it as its cause
+    (shots / "second.png").write_bytes(png(5, 5))
+    store = captures.CaptureStore(live.data_dir)
+    d = store.add(png(5, 5), "second.png", time.time(), source=str(shots / "second.png"))
+    with pytest.raises(captures.TrashFailed, match="to the trash: Permission denied$") as raised:
+        store.delete(d["id"], shots)
+    assert str(raised.value.__cause__) == "[Errno 13] Permission denied (the put-back)"

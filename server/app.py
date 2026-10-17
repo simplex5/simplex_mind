@@ -20,12 +20,12 @@ Routes are added only through register():
 - req.headers is the request's email.message.Message: lookups ignore case, so
   req.headers.get("Content-Type") works whether the browser or the Vite dev proxy (which
   lowercases every name) sent it.
-- req.body is the parsed JSON body of a POST, PUT or PATCH (None when empty, 400 when not JSON).
+- req.body is the parsed JSON body of a POST, PUT, PATCH or DELETE (None when empty, 400 when not JSON).
   A handler marked @raw_body(limit) gets the body's bytes instead, unparsed: 400 without a
   Content-Length or with an empty body, 413 when it is over `limit` bytes.
 - req.data_dir is the server's data/ folder (the token, checklist marks under data/marks/).
 
-Every request passes the Host check, then (POST, PUT, PATCH) the Origin check (server/auth.py). A GET
+Every request passes the Host check, then (POST, PUT, PATCH, DELETE) the Origin check (server/auth.py). A GET
 outside /api is a static file (server/static.py) and needs no token; everything else needs a
 valid X-SM-Token header or answers 401 JSON before it reaches a route.
 """
@@ -57,7 +57,7 @@ class Request:
     data_dir: Path | None = None
 
 
-WRITE_METHODS = ("POST", "PUT", "PATCH")   # the methods that carry a body and pass the Origin check
+WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")   # the methods that change data: they pass the Origin check
 
 
 @dataclass
@@ -192,6 +192,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._handle()
 
     def do_PATCH(self) -> None:
+        self._handle()
+
+    def do_DELETE(self) -> None:
         self._handle()
 
     def _handle(self) -> None:

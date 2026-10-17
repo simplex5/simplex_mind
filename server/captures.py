@@ -1,16 +1,20 @@
 """Screenshot captures: this machine's inbox of images, and the poller that fills it from a folder.
 
     image_info(data)              (ext, content_type, w, h) of a PNG, JPEG or WebP, or None
-    CaptureStore(data_dir)        <data>/captures/: add(), list(), get(), set_issue(), image()
+    CaptureStore(data_dir)        <data>/captures/: add(), list(), get(), set_issue(), image(),
+                                  original(), delete(), duplicate()
+    move_to_trash(path, name, as_path)   `path` into the system trash as `name`; its new path
     Watcher(store, folder)        polls `folder`; poll_once() is one look, start() a daemon thread
     start_watcher(data_dir)       the server's watcher over the folder data/settings.json names
     watcher_for(data_dir)         the watcher start_watcher() made for that data folder, or None
 
 - A capture is two files in the dashboard's git-ignored data/captures/ (ruling R-D16, memory
-  #380): the image `<id>.<ext>` and `<id>.json` holding {id, name, path, w, h, time, issue}, where
-  path is the stored copy's absolute path and time its UTC time (ISO 8601, `...Z`): a watched
-  file's modification time, an upload's arrival. The json is written last, so a capture is listed
-  only once its image is complete. Captures are per machine; an issue gives them a project.
+  #380): the image `<id>.<ext>` and `<id>.json` holding {id, name, path, w, h, time, issue, source},
+  where path is the stored copy's absolute path, time its UTC time (ISO 8601, `...Z`): a watched
+  file's modification time, an upload's arrival, and source the absolute path of the original a
+  watched import was copied from (null for a paste, a drop and a duplicate; a json written before
+  the key existed reads as null). The json is written last, so a capture is listed only once its
+  image is complete. Captures are per machine; an issue gives them a project.
 - The type is read from the bytes (PNG signature + IHDR, JPEG SOI + its SOF marker, WebP RIFF +
   its VP8/VP8L/VP8X header), never from a file name, and so is the size.
 - The watcher looks at the folder every 2 s and imports only files modified after its watch
@@ -20,11 +24,36 @@
   image, or over MAX_BYTES, is passed over with one line on stderr. A file whose real path is inside
   the store itself is never imported (settings.py refuses such a folder; this is the second guard),
   so the watcher can never import its own copies.
+- Only an explicit, confirmed Delete touches an original (the user's ruling, 2026-10-17), and it
+  never removes an image for good: exactly one copy goes to the system trash. When original()
+  says the original belongs to the capture, the stored copy is renamed aside in the store, the
+  original is moved to the trash under its own name, and the aside copy (the same bytes) is unlinked;
+  a retry after that unlink failed trashes nothing again and removes the aside copy. Otherwise the stored copy is moved to the trash
+  under the capture's `name`, its trashinfo Path `<store>/<name>`. The json goes last. When the move
+  fails nothing of the store is deleted (TrashFailed). The original that belongs is the recorded
+  `source`, or for a json written before the key existed the file named `name` directly in the
+  watched folder (a null source, a paste, a drop or a duplicate, has no original); it must be a
+  regular file, not a symbolic link, not inside the store, with bytes identical to the stored copy.
+  Identical bytes are the proof it is the same screenshot: one renamed over, edited or replaced
+  since is kept, and the reason says so.
+- The trash is the freedesktop.org Trash specification 1.0, standard library only: the home trash
+  TRASH_HOME (None: $XDG_DATA_HOME/Trash, default ~/.local/share/Trash), or for a file on another
+  filesystem (its real path's top folder) `$topdir/.Trash/$uid` when `$topdir/.Trash` is a sticky
+  directory, else `$topdir/.Trash-$uid` (either one, when it exists already, only if it is a real
+  directory this user owns). `info/<n>.trashinfo` is created exclusively first (a clash
+  becomes `<stem>.2<ext>`, `.3`, ...; a name is shortened, its extension kept, so the info file's
+  name fits 255 bytes), then the file is renamed to `files/<n>`; a failed rename
+  removes the info file. A file is never copied and then deleted. Only Linux has it
+  (TRASH_SUPPORTED); elsewhere delete() raises TrashUnsupported and moves nothing.
+- A duplicate is a new capture of the stored bytes named `<stem> (copy)<suffix>`, with the
+  original capture's time, no issue and no source.
 """
 
+import errno
 import json
 import os
 import re
+import stat
 import struct
 import sys
 import tempfile
@@ -32,7 +61,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
+from urllib.parse import quote
 
 from server import settings
 
@@ -130,15 +160,147 @@ class NotAnImage(ValueError):
     pass
 
 
-_issue_lock = threading.Lock()   # set_issue reads then rewrites one json; the server is threaded
+_issue_lock = threading.Lock()   # set_issue reads then rewrites one json, delete removes it; the server is threaded
+
+
+# -- the system trash (freedesktop.org Trash specification 1.0)
+
+TRASH_HOME: Path | None = None              # None: $XDG_DATA_HOME/Trash; tests point it at a temp folder
+TRASH_SUPPORTED = sys.platform.startswith("linux")
+TRASH_UNSUPPORTED = "the system trash is not supported here"
+
+
+class TrashFailed(OSError):
+    """A file could not be moved to the trash; nothing was deleted."""
+
+
+class TrashUnsupported(OSError):
+    """This platform has no system trash the dashboard knows; nothing was moved or deleted."""
+
+
+def trash_home() -> Path:
+    if TRASH_HOME is not None:
+        return Path(TRASH_HOME)
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    return (Path(xdg) if os.path.isabs(xdg) else Path.home() / ".local" / "share") / "Trash"
+
+
+def _dev(path: Path) -> int:
+    return os.stat(path).st_dev
+
+
+def _mount_point(path: Path) -> Path:
+    """The top directory of the filesystem `path` (a file) lives on. The path is resolved first: a
+    symlinked folder pointing onto another disk would otherwise pass for that disk's top directory."""
+    path = Path(os.path.realpath(path)).parent
+    dev = _dev(path)
+    while path.parent != path and _dev(path.parent) == dev:
+        path = path.parent
+    return path
+
+
+NAME_MAX = 255          # bytes in one file name: `<name>.trashinfo` must fit
+_EXT_MAX = 16           # a longer "extension" is part of the name, not one to keep
+
+
+def _trash_name(name: str, n: int) -> str:
+    """`name` for the n-th try (`<stem>.<n><ext>` from the second on), its stem cut on a UTF-8
+    character boundary so `<it>.trashinfo` fits in NAME_MAX bytes; the extension is kept."""
+    stem, ext = PurePath(name).stem, PurePath(name).suffix
+    if len(ext.encode("utf-8")) > _EXT_MAX:
+        stem, ext = name, ""
+    tail = (f".{n}" if n > 1 else "") + ext
+    budget = NAME_MAX - len(".trashinfo") - len(tail.encode("utf-8"))
+    cut = stem.encode("utf-8")[:budget].decode("utf-8", "ignore")
+    return cut + tail
+
+
+def _trash_into(trash: Path, path: Path, name: str, as_path: str) -> Path:
+    """Move `path` into the trash directory `trash` as `files/<name>` (or `<stem>.N<ext>` on a clash),
+    the name shortened to fit (_trash_name)."""
+    files, info = trash / "files", trash / "info"
+    for d in (trash, files, info):
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    body = ("[Trash Info]\nPath=" + quote(as_path, safe="/") + "\nDeletionDate="
+            + time.strftime("%Y-%m-%dT%H:%M:%S") + "\n").encode("utf-8")
+    n = 1
+    while True:
+        got = _trash_name(name, n)
+        n += 1
+        info_file = info / (got + ".trashinfo")
+        try:
+            fd = os.open(info_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+            if os.path.lexists(files / got):   # a file without its info: leave it, take the next name
+                info_file.unlink()
+                continue
+            os.rename(path, files / got)
+            return files / got
+        except BaseException:
+            info_file.unlink(missing_ok=True)
+            raise
+
+
+def move_to_trash(path: Path, name: str, as_path: str) -> Path:
+    """Move `path` to the trash as `name`, its trashinfo Path `as_path` (absolute); its new path.
+
+    The home trash first; a file on another filesystem (EXDEV) goes to its own disk's trash, as the
+    specification orders: `$topdir/.Trash/$uid` when `$topdir/.Trash` is a directory (not a symbolic
+    link) with the sticky bit, else `$topdir/.Trash-$uid`; an existing one is used only when it is a
+    real directory (not a link) this user owns. TrashFailed when none takes it: the file
+    is then where it was.
+    """
+    try:
+        return _trash_into(trash_home(), path, name, as_path)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise TrashFailed(f"cannot move {as_path} to the trash: {exc.strerror or exc}") from exc
+    try:
+        top = _mount_point(path)
+    except OSError as exc:
+        raise TrashFailed(f"cannot move {as_path} to the trash on its own disk: {exc.strerror or exc}") from exc
+    uid = os.getuid()
+    tries = [top / f".Trash-{uid}"]
+    try:
+        shared = os.lstat(top / ".Trash")
+        if stat.S_ISDIR(shared.st_mode) and shared.st_mode & stat.S_ISVTX:
+            tries.insert(0, top / ".Trash" / str(uid))
+    except OSError:
+        pass
+    last: OSError = FileNotFoundError(errno.ENOENT, "no trash folder this user owns")
+    for trash in tries:
+        # one that exists already must be a real directory (not a link) this user owns; a missing one is made
+        try:
+            own = os.lstat(trash)
+            if not stat.S_ISDIR(own.st_mode) or own.st_uid != uid:
+                last = PermissionError(errno.EACCES, f"{trash} is not a folder this user owns")
+                continue
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            last = exc
+            continue
+        try:
+            return _trash_into(trash, path, name, as_path)
+        except OSError as exc:
+            last = exc
+    raise TrashFailed(f"cannot move {as_path} to the trash on its own disk: {last.strerror or last}") from last
 
 
 class CaptureStore:
     def __init__(self, data_dir: Path):
         self.root = data_dir / settings.CAPTURES_DIR
 
-    def add(self, data: bytes, name: str, ts: float) -> dict:
-        """Store `data` as a new capture named `name` at time `ts`; NotAnImage when it is not one."""
+    def add(self, data: bytes, name: str, ts: float, source: str | None = None) -> dict:
+        """Store `data` as a new capture named `name` at time `ts`; NotAnImage when it is not one.
+        `source` is the original's absolute path for a watched import, None for anything else."""
+        return self._new(data, name, utc_iso(ts), source)
+
+    def _new(self, data: bytes, name: str, when: str, source: str | None) -> dict:
         info = image_info(data)
         if info is None:
             raise NotAnImage(NOT_AN_IMAGE)
@@ -148,16 +310,20 @@ class CaptureStore:
         image = self.root / f"{cid}.{ext}"
         _write_atomic(image, data)
         capture = {"id": cid, "name": name, "path": str(image.resolve()), "w": w, "h": h,
-                   "time": utc_iso(ts), "issue": None}
+                   "time": when, "issue": None, "source": source}
         _write_atomic(self.root / f"{cid}.json", (json.dumps(capture, ensure_ascii=False) + "\n").encode("utf-8"))
         return capture
 
-    def _read(self, file: Path) -> dict | None:
+    def _read(self, file: Path, fill: bool = True) -> dict | None:
         try:
             got = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return None
-        return got if isinstance(got, dict) and got.get("id") == file.stem else None
+        if not isinstance(got, dict) or got.get("id") != file.stem:
+            return None
+        if fill:
+            got.setdefault("source", None)   # stored before the key existed
+        return got
 
     def list(self) -> list[dict]:
         """Every capture, newest first."""
@@ -173,24 +339,151 @@ class CaptureStore:
 
     def set_issue(self, cid: str, issue: str | None) -> dict | None:
         """Set (or clear, with None) the capture's issue id; None when there is no such capture."""
+        if not ID_RE.fullmatch(cid or ""):
+            return None
+        with _issue_lock:
+            # the record as it is on disk: a json without `source` must stay one (stored before sources)
+            raw = self._read(self.root / f"{cid}.json", fill=False)
+            if raw is None:
+                return None
+            raw["issue"] = issue
+            _write_atomic(self.root / f"{cid}.json", (json.dumps(raw, ensure_ascii=False) + "\n").encode("utf-8"))
+            return {**raw, "source": raw.get("source")}
+
+    def _image_file(self, cid: str) -> tuple[Path, str] | None:
+        for ext, ctype in CONTENT_TYPES.items():
+            file = self.root / f"{cid}.{ext}"
+            if file.is_file():
+                return file, ctype
+        return None
+
+    def image(self, cid: str) -> tuple[bytes, str] | None:
+        """(bytes, content type) of the stored image, or None."""
+        if self.get(cid) is None:
+            return None
+        got = self._image_file(cid)
+        return None if got is None else (got[0].read_bytes(), got[1])
+
+    def original(self, capture: dict, watch_folder: Path | None) -> tuple[Path | None, str | None]:
+        """(the original file that belongs to `capture`, None) or (None, why one was refused).
+
+        The candidate is the recorded `source`; for a capture stored before sources were recorded
+        (its json has no `source` key) the file named `name` directly in `watch_folder`. A capture
+        whose source is null (a paste, a drop, a duplicate) has no original: (None, None). A missing
+        candidate is a reason, so the dialog can say the original is already gone.
+        """
+        source = capture.get("source")
+        name = str(capture.get("name") or "")
+        if isinstance(source, str) and source:
+            candidate = Path(source)
+        elif watch_folder is not None and name and PurePath(name).name == name and self._before_sources(capture):
+            candidate = Path(watch_folder) / name
+        else:
+            return None, None
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            return None, f"{candidate} not found"
+        except OSError as exc:
+            return None, f"{candidate} cannot be read: {exc.strerror or exc}"
+        if os.path.islink(candidate):
+            return None, f"{candidate} is a symbolic link, not the file itself"
+        if not candidate.is_file():
+            return None, f"{candidate} is not a regular file"
+        try:
+            inside = candidate.resolve().is_relative_to(self.root.resolve())
+        except (OSError, RuntimeError):
+            inside = True
+        if inside:
+            return None, f"{candidate} is inside the capture store"
+        stored = self._image_file(capture["id"])
+        if stored is None:
+            return None, f"{candidate} cannot be compared: the stored copy is missing"
+        if st.st_size != stored[0].stat().st_size or st.st_size > MAX_BYTES:
+            return None, f"{candidate} changed since it was captured"
+        try:
+            same = candidate.read_bytes() == stored[0].read_bytes()
+        except OSError as exc:
+            return None, f"{candidate} cannot be read: {exc.strerror or exc}"
+        return (candidate, None) if same else (None, f"{candidate} changed since it was captured")
+
+    def _before_sources(self, capture: dict) -> bool:
+        """Whether the capture's json was written before the `source` key existed."""
+        raw = self._read(self.root / f"{capture['id']}.json", fill=False)
+        return raw is not None and "source" not in raw
+
+    def delete(self, cid: str, watch_folder: Path | None, dry_run: bool = False) -> dict | None:
+        """{trash, remove, original, original_kept, issue}: the paths moved (or, dry_run, to be
+        moved) to the trash and unlinked; None when there is no such capture. Exactly one copy of the
+        image goes to the trash: the original when it belongs, else the stored copy under the
+        capture's name. TrashFailed (nothing deleted) when the move fails; TrashUnsupported (nothing
+        deleted) where there is no system trash."""
         with _issue_lock:
             capture = self.get(cid)
             if capture is None:
                 return None
-            capture["issue"] = issue
-            _write_atomic(self.root / f"{cid}.json", (json.dumps(capture, ensure_ascii=False) + "\n").encode("utf-8"))
-            return capture
+            original, kept = self.original(capture, watch_folder)
+            stored = self._image_file(cid)
+            stored_path = None if stored is None else str(stored[0].resolve())
+            if original is not None:
+                trash, remove = [str(original)], ([stored_path] if stored_path else [])
+            else:
+                trash, remove = ([stored_path] if stored_path else []), []
+            # a stored copy renamed aside by an earlier delete whose last unlink failed (its original is in the trash)
+            left = [f for ext in CONTENT_TYPES if (f := self.root / f".{cid}.{ext}.deleting").is_file()]
+            remove += [str(f.resolve()) for f in left]
+            answer = {"trash": trash, "remove": remove, "original": None if original is None else str(original),
+                      "original_kept": kept, "issue": capture.get("issue")}
+            if dry_run:
+                return answer
+            if not TRASH_SUPPORTED:
+                raise TrashUnsupported(TRASH_UNSUPPORTED)
+            if original is not None:
+                # The stored copy is renamed aside first: that proves the store can be written before
+                # the original goes, a failed move puts it back, and once the original is in the trash
+                # no `<id>.<ext>` is left, so a retry after a failed unlink trashes nothing again.
+                aside = None
+                if stored is not None:
+                    aside = self.root / f".{stored[0].name}.deleting"
+                    try:
+                        os.rename(stored[0], aside)
+                    except OSError as exc:
+                        raise TrashFailed(f"cannot delete the stored copy {stored[0]}: {exc.strerror or exc}") from exc
+                try:
+                    move_to_trash(original, original.name, str(original))
+                except BaseException as exc:
+                    if aside is not None:
+                        try:
+                            os.rename(aside, stored[0])
+                        except OSError as restore:
+                            # the trash error stays the one reported; the failed put-back is chained and logged
+                            _log(f"cannot put the stored copy back at {stored[0]} (it is {aside}): {restore}")
+                            raise exc from restore
+                    raise
+                if aside is not None:
+                    try:
+                        os.unlink(aside)
+                    except OSError as exc:
+                        raise TrashFailed(f"{original} is in the trash, but the stored copy {aside} cannot be "
+                                          f"removed: {exc.strerror or exc}") from exc
+            elif stored is not None:
+                name = PurePath(str(capture.get("name") or "")).name or stored[0].name
+                move_to_trash(stored[0], name, str(self.root.resolve() / name))
+            for f in left:
+                f.unlink(missing_ok=True)
+            (self.root / f"{cid}.json").unlink(missing_ok=True)
+            return answer
 
-    def image(self, cid: str) -> tuple[bytes, str] | None:
-        """(bytes, content type) of the stored image, or None."""
+    def duplicate(self, cid: str) -> dict | None:
+        """A new capture of `cid`'s stored bytes: `<stem> (copy)<suffix>`, its time, no issue, no source."""
         capture = self.get(cid)
-        if capture is None:
+        got = None if capture is None else self.image(cid)
+        if capture is None or got is None:
             return None
-        for ext, ctype in CONTENT_TYPES.items():
-            file = self.root / f"{cid}.{ext}"
-            if file.is_file():
-                return file.read_bytes(), ctype
-        return None
+        name = PurePath(str(capture.get("name") or "capture"))
+        when = capture.get("time")
+        return self._new(got[0], f"{name.stem} (copy){name.suffix}",
+                         when if isinstance(when, str) and when else utc_iso(time.time()), None)
 
 
 def _log(line: str) -> None:
@@ -255,7 +548,7 @@ class Watcher:
                     continue
                 try:
                     data = Path(entry.path).read_bytes()
-                    imported.append(self.store.add(data, entry.name, st.st_mtime))
+                    imported.append(self.store.add(data, entry.name, st.st_mtime, source=os.path.abspath(entry.path)))
                 except NotAnImage:
                     _log(f"passed over {entry.name}: {NOT_AN_IMAGE}")
                 except OSError as exc:

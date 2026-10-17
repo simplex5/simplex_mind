@@ -5,21 +5,33 @@
                                          X-Filename: <original name, percent-encoded> -> Capture
     PATCH /api/captures/:id              body {issue: "<issue id>" | null} -> Capture
     GET   /api/captures/:id/image        the stored image, with its Content-Type
+    DELETE /api/captures/:id[?dry_run=1] -> {trash, remove, original, original_kept, issue}
+    POST  /api/captures/:id/duplicate    no body -> the new Capture
 
-Capture = {id, name, path, w, h, time, issue} (server/captures.py). The POST is raw bytes rather
+Capture = {id, name, path, w, h, time, issue, source} (server/captures.py). The POST is raw bytes rather
 than multipart: the standard library has no multipart parser without the deprecated cgi module.
 Its type is read from the bytes (415 {"error": "not a PNG, JPEG or WebP image"} otherwise, whatever
 the Content-Type says); over 25 MB is 413. Like every write it passes the Origin check, and like
 every /api route the image needs the X-SM-Token header, so the page fetches it as a Blob. An
 unknown id is 404. PATCH stores the issue id as given; P6 gives issues their ids.
+
+DELETE never removes an image for good: one copy goes to the system trash (CaptureStore.delete()).
+When CaptureStore.original() says the original belongs (the watched folder is the one
+data/settings.json names), the original is moved to the trash and the stored copy unlinked;
+otherwise the stored copy is moved to the trash under the capture's name. The json is removed last.
+`trash` lists the paths moved to the trash, `remove` those unlinked, `original` the original's path
+or null, `original_kept` why an original was refused, or null. dry_run=1 moves nothing and answers
+what would happen. A move that fails answers 500 with the reason and deletes nothing; a platform
+without a system trash answers 501. DELETE passes the Origin check like every write. The duplicate
+is a new capture of the stored bytes (CaptureStore.duplicate()).
 """
 
 import re
 import time
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
 
-from server import captures
+from server import captures, settings
 from server.app import Raw, Request, raw_body, register
 from server.routes.common import Fail, answers, int_param
 
@@ -83,7 +95,32 @@ def capture_image(req: Request) -> tuple[int, Raw]:
     return 200, Raw(data, ctype)
 
 
+@answers
+def delete_capture(req: Request) -> tuple[int, dict]:
+    store = _store(req)
+    folder = Path(settings.load(req.data_dir)["watch_folder"])
+    try:
+        got = store.delete(req.params["id"], folder, dry_run=bool(int_param(req.query, "dry_run", 0)))
+    except captures.TrashUnsupported as exc:
+        raise Fail(501, str(exc)) from None
+    except captures.TrashFailed as exc:
+        raise Fail(500, str(exc)) from None
+    if got is None:
+        raise Fail(404, "no such capture")
+    return 200, got
+
+
+@answers
+def duplicate_capture(req: Request) -> tuple[int, dict]:
+    got = _store(req).duplicate(req.params["id"])
+    if got is None:
+        raise Fail(404, "no such capture")
+    return 200, got
+
+
 register("GET", "/api/captures", list_captures)
 register("POST", "/api/captures", post_capture)
 register("PATCH", "/api/captures/:id", patch_capture)
 register("GET", "/api/captures/:id/image", capture_image)
+register("DELETE", "/api/captures/:id", delete_capture)
+register("POST", "/api/captures/:id/duplicate", duplicate_capture)

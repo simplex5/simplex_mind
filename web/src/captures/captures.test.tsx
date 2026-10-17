@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
-import type { Capture } from "../api/types";
-import { BANNER, BANNER_SUB } from "./CapturesScreen";
+import type { Capture, CaptureDeletion } from "../api/types";
+import { BANNER, BANNER_SUB, DELETE_ACTION, DELETE_TITLE } from "./CapturesScreen";
 import { uploadName } from "./CapturesProvider";
 import { captureImagePath, useCaptureImage } from "./useCaptureImage";
 
@@ -14,7 +14,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 function cap(id: string, name: string, issue: string | null = null): Capture {
-  return { id, name, path: "/d/data/captures/" + id + ".png", w: 1440, h: 900, time: "2026-10-17T14:21:07.000Z", issue };
+  return { id, name, path: "/d/data/captures/" + id + ".png", w: 1440, h: 900, time: "2026-10-17T14:21:07.000Z", issue, source: null };
 }
 
 const SETTINGS = { watch_folder: "/home/u/Pictures/Screenshots", watch_folder_display: "~/Pictures/Screenshots", watch_folder_exists: true };
@@ -403,5 +403,187 @@ describe("Captures sort (DASH-D1-018)", () => {
     await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/review/captures?filter=unassigned&sort=oldest"));
     await waitFor(() => expect(names()).toEqual(["c.png", "b.png"]));
     expect((screen.getByLabelText("Sort") as HTMLSelectElement).value).toBe("Oldest first");
+  });
+});
+
+/** A drag event on `target` (it bubbles to the window), carrying files when `files` is given. */
+function drag(target: EventTarget, type: "dragstart" | "dragend" | "dragover" | "drop", files?: File[]) {
+  const ev = new Event(type, { bubbles: true, cancelable: true });
+  if (files) Object.defineProperty(ev, "dataTransfer", { value: { types: ["Files"], files } });
+  act(() => { target.dispatchEvent(ev); });
+  return ev;
+}
+
+describe("a drag inside the page (F9)", () => {
+  const thumbFile = () => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "c000000000001.png", { type: "image/png" });
+  const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && c.path === "/api/captures");
+
+  async function grid() {
+    const calls = stubFetch(() => INBOX);
+    open("/review/captures");
+    const cards = await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(cards[0]?.querySelector("img")).toBeTruthy());
+    return { calls, img: cards[0]?.querySelector("img") as HTMLImageElement, target: cards[2] as HTMLElement };
+  }
+
+  it("never uploads a capture's thumbnail dropped on another capture", async () => {
+    const { calls, img, target } = await grid();
+    drag(img, "dragstart");
+    expect(drag(target, "dragover", [thumbFile()]).defaultPrevented).toBe(false);
+    expect(drag(target, "drop", [thumbFile()]).defaultPrevented).toBe(false);
+    drag(img, "dragend");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it("uploads a drop from outside the browser once", async () => {
+    const { calls, target } = await grid();
+    expect(drag(target, "dragover", [thumbFile()]).defaultPrevented).toBe(true);
+    expect(drag(target, "drop", [thumbFile()]).defaultPrevented).toBe(true);
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it("uploads an outside drop again once the in-page drag has ended", async () => {
+    const { calls, img, target } = await grid();
+    drag(img, "dragstart");
+    drag(img, "dragend");                       // dropped outside the window: no drop event here
+    expect(drag(target, "drop", [thumbFile()]).defaultPrevented).toBe(true);
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    // and after an in-page drag that ended in its own drop (which clears the mark too)
+    drag(img, "dragstart");
+    drag(target, "drop", [thumbFile()]);
+    expect(drag(target, "drop", [thumbFile()]).defaultPrevented).toBe(true);
+    await waitFor(() => expect(posts(calls)).toHaveLength(2));
+  });
+});
+
+describe("Delete a capture (F10, Amendment 1: to the system trash)", () => {
+  const WATCHED = { ...cap("c000000000001", "Screenshot From 2026-10-17.png"), source: "/home/u/Pictures/Screenshots/Screenshot From 2026-10-17.png" };
+  const BELONGS: CaptureDeletion = { trash: [WATCHED.source], remove: [WATCHED.path], original: WATCHED.source, original_kept: null, issue: null };
+  const KEPT: CaptureDeletion = { trash: [WATCHED.path], remove: [], original: null, original_kept: WATCHED.source + " changed since it was captured", issue: "DASH-D1-042" };
+
+  /** The inbox answers `inbox()`; DELETE ?dry_run=1 answers `plan`, DELETE answers `done()`. */
+  function stubDelete(inbox: () => Capture[], plan: CaptureDeletion, done: () => Response | Promise<Response>) {
+    const calls = stubFetch(inbox);
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method !== "DELETE") return inner(path, init);
+      calls.push({ method: "DELETE", path, init });
+      return path.endsWith("?dry_run=1") ? Promise.resolve(json(plan)) : done();
+    }));
+    return calls;
+  }
+
+  it("asks with a dry run and lists every path in its own case, then Cancel deletes nothing", async () => {
+    const calls = stubDelete(() => [WATCHED], BELONGS, () => json(BELONGS));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    const button = screen.getByRole("button", { name: "Delete " + WATCHED.name });
+    expect(button.getAttribute("title")).toBe("Delete " + WATCHED.name);
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: DELETE_TITLE });
+    expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/api/captures/c000000000001?dry_run=1"]);
+    const plan = within(dialog).getByTestId("delete-plan");
+    expect(plan.textContent).toContain("Moved to the trash: " + WATCHED.source);
+    expect(plan.textContent).toContain("Removed (the trash keeps the same image): " + WATCHED.path);
+    expect(plan.textContent).not.toContain("The original stays");
+    const own = Array.from(plan.querySelectorAll("[data-own-case]")).map((e) => e.textContent);
+    expect(own).toEqual([WATCHED.name, WATCHED.source, WATCHED.path]);
+    expect(Array.from(plan.querySelectorAll<HTMLElement>("[data-own-case]")).every((e) => e.style.textTransform === "none")).toBe(true);
+    expect(within(dialog).getByRole("button", { name: DELETE_ACTION }).className).toContain("spx-btn--danger");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("says why an original stays and names the issue", async () => {
+    stubDelete(() => [WATCHED], KEPT, () => json(KEPT));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.click(screen.getByRole("button", { name: "Delete " + WATCHED.name }));
+    const plan = await screen.findByTestId("delete-plan");
+    expect(plan.textContent).toContain("Moved to the trash: " + WATCHED.path);
+    expect(plan.textContent).toContain("The original stays: " + KEPT.original_kept);
+    expect(plan.textContent).toContain("Attached to DASH-D1-042");
+  });
+
+  it("sends one delete for a double press, then refreshes and toasts", async () => {
+    let inbox = [WATCHED];
+    let answer: (r: Response) => void = () => undefined;
+    const calls = stubDelete(() => inbox, BELONGS, () => new Promise<Response>((r) => { answer = r; }));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.click(screen.getByRole("button", { name: "Delete " + WATCHED.name }));
+    const action = await screen.findByRole("button", { name: DELETE_ACTION });
+    fireEvent.click(action);
+    fireEvent.click(action);
+    const real = () => calls.filter((c) => c.method === "DELETE" && !c.path.includes("dry_run"));
+    expect(real()).toHaveLength(1);
+    expect(real()[0]?.path).toBe("/api/captures/c000000000001");
+    expect((action as HTMLButtonElement).disabled).toBe(true);
+    const gets = calls.filter((c) => c.method === "GET" && c.path === "/api/captures").length;
+    inbox = [];
+    await act(async () => { answer(json(BELONGS)); });
+    expect(await screen.findByText(WATCHED.name + " moved to the trash")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(calls.filter((c) => c.method === "GET" && c.path === "/api/captures").length).toBeGreaterThan(gets));
+    expect(await screen.findByTestId("empty")).toBeTruthy();
+    expect(real()).toHaveLength(1);
+  });
+
+  it("toasts that the original was kept", async () => {
+    stubDelete(() => [WATCHED], KEPT, () => json(KEPT));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.click(screen.getByRole("button", { name: "Delete " + WATCHED.name }));
+    fireEvent.click(await screen.findByRole("button", { name: DELETE_ACTION }));
+    expect(await screen.findByText(WATCHED.name + " moved to the trash · original kept: " + KEPT.original_kept)).toBeTruthy();
+  });
+
+  it("keeps the dialog open with the server's refusal, and toasts it in the danger tone", async () => {
+    stubDelete(() => [WATCHED], BELONGS, () => json({ error: "the system trash is not supported here" }, 501));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.click(screen.getByRole("button", { name: "Delete " + WATCHED.name }));
+    fireEvent.click(await screen.findByRole("button", { name: DELETE_ACTION }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("the system trash is not supported here");
+    expect(screen.getByRole("dialog", { name: DELETE_TITLE })).toBeTruthy();
+    const toastLine = screen.getAllByText("the system trash is not supported here").find((e) => e.closest(".spx-toast"));
+    expect(toastLine?.closest(".spx-toast")?.querySelector(".spx-toast__dot")?.getAttribute("style")).toContain("rgb(232, 106, 84)");
+    expect((screen.getByRole("button", { name: DELETE_ACTION }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("Duplicate a capture (DASH-D1-038)", () => {
+  it("posts the duplicate, toasts its name, and the poll that brings it does not toast it as captured", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const original = cap("c000000000001", "shot.png");
+    const copy = cap("c0000000000c1", "shot (copy).png");
+    let inbox = [original];
+    const calls = stubFetch(() => inbox);
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (!path.endsWith("/duplicate")) return inner(path, init);
+      calls.push({ method: init?.method ?? "GET", path, init });
+      inbox = [copy, original];
+      return Promise.resolve(json(copy));
+    }));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate shot.png" }));
+    expect(await screen.findByText("Duplicated as shot (copy).png")).toBeTruthy();
+    const post = calls.find((c) => c.path.endsWith("/duplicate"));
+    expect(post?.method).toBe("POST");
+    expect(post?.path).toBe("/api/captures/c000000000001/duplicate");
+    expect(post?.init?.body).toBeUndefined();
+    await waitFor(() => expect(screen.getAllByTestId("capture-card")).toHaveLength(2));
+    // a toast stays TOAST_MS (3.2 s): look right after the refresh, and right after the next poll
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    expect(screen.queryByText("shot (copy).png captured")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.queryByText("shot (copy).png captured")).toBeNull();
   });
 });
