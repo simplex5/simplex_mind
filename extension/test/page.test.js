@@ -247,6 +247,8 @@ test("page_hook.js reduces a URL in an object's string exactly as lib/strip.js d
     "see https://en.wikipedia.org/wiki/Foo_(bar)?token=S1 now", "https://h/items[0]?token=S2", "http://h/p'?token=S8",
     "http://u:p(w@h/x?token=S3", "    at f (https://h/a.js?v=[1]&k={2}:5:6)", "http://[::1?token=S6", "file:///x.js?q=1:3:4",
     "wss://u:p@rt.example.com/live?auth=t", "http://a:b@c@host.example/p", "two: http://a/1?x http://b/2?y", "no url", "http://@h/?a",
+    "fetch failed: /api/session?token=abc123 500", "redirect to ./cb?code=XYZ", "GET //cdn.x.com/a.js?sig=S",
+    "load=../a/b?k=S#x done", "//u:p@cdn.test/x.js?k=S", "/a//b@c?k=S", "a/b?c and here?x=1",
   ];
   const p = page();
   p.ctx.corpus = corpus;

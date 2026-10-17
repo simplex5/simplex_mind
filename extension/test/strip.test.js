@@ -95,11 +95,36 @@ test("every scheme the ruling names is reduced: http, https, ws, wss, file, chro
   for (const [text, want] of Object.entries(cases)) assert.equal(stripUrlsInText(text), want, text);
 });
 
+test("relative URLs (/, ./, ../, //) lose their query as on the server: the review's three probes, then the server's own cases", () => {
+  // each expected value is what server/captures.py strip_text_urls gives for the same text
+  const cases = {
+    "fetch failed: /api/session?token=abc123 500": "fetch failed: /api/session 500",
+    "redirect to ./cb?code=XYZ": "redirect to ./cb",
+    "GET //cdn.x.com/a.js?sig=S": "GET //cdn.x.com/a.js",
+    "fetch /api/passes?key=SECRET failed": "fetch /api/passes failed",
+    "at f (./src/a.js?t=SECRET:3:4)": "at f (./src/a.js:3:4)",
+    "load=../a/b?k=SECRET#x done": "load=../a/b done",
+    "//u:p@cdn.test/x.js?k=SECRET": "//cdn.test/x.js",
+    "[/api/x#SECRET]": "[/api/x",
+    "<img src=/a.png?k=SECRET>": "<img src=/a.png",
+    '"/q?k=SECRET"': '"/q',
+    "/a//b@c?k=SECRET": "/a//b@c",
+    // another scheme's URL is reduced too: its `//...` after the `:` is a reference by the relative rule
+    "ftp://u:p@a.test/f?x=SECRET stay": "ftp://a.test/f stay",
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    const got = stripUrlsInText(text);
+    assert.equal(got, want, text);
+    assert.doesNotMatch(got, /SECRET|abc123|XYZ|sig=/, text);
+  }
+});
+
 test("what is not a query is untouched: ports, paths, punctuation, other schemes, plain text", () => {
   assert.equal(stripUrlsInText("listening on http://localhost:4398"), "listening on http://localhost:4398");
   assert.equal(stripUrlsInText("see http://h/a. Then go."), "see http://h/a. Then go.");
   assert.equal(stripUrlsInText('{"url":"https://h/p","n":1}'), '{"url":"https://h/p","n":1}');
-  assert.equal(stripUrlsInText("mailto:x@y.z ftp://h/f?a=1 plain text 10:33"), "mailto:x@y.z ftp://h/f?a=1 plain text 10:33");
+  assert.equal(stripUrlsInText("mailto:x@y.z plain text 10:33"), "mailto:x@y.z plain text 10:33");
+  assert.equal(stripUrlsInText("/home/u/file.txt and a/b?c and here?x=1"), "/home/u/file.txt and a/b?c and here?x=1");
   assert.equal(stripUrlsInText("two: http://a/1?x http://b/2?y"), "two: http://a/1 http://b/2");
   assert.equal(stripUrlsInText("no url here"), "no url here");
 });
@@ -115,6 +140,10 @@ test("linear: a 40,000-character line of any shape is reduced in under 50 ms", (
     "ipv6-like": "http://[" + ":".repeat(N),
     "at signs": "http://" + "@".repeat(N),
     "spaces and urls": "x http://h/?q ".repeat(N / 14),
+    "slashes": "/".repeat(N),
+    "parens then slashes": "(".repeat(N / 2) + "/".repeat(N / 2),
+    "relative queries": " /?".repeat(N / 3),
+    "at slash": "@/".repeat(N / 2),
   };
   stripUrlsInText(shapes.dots);   // warm up
   for (const [name, text] of Object.entries(shapes)) {

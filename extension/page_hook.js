@@ -25,21 +25,26 @@
   // URLs inside a logged object's strings and keys are reduced here, one string at a time, before the
   // string becomes JSON text (fix round 2): the same rule as lib/strip.js reduceTextUrl, whose code this
   // repeats (test/page.test.js checks they agree). A plain console string is left to the worker's pass.
-  const IN_TEXT = /\b(?:https?|wss?|file|chrome-extension):\/\/\S*/gi;
+  const IN_TEXT = /\b(?:https?|wss?|file|chrome-extension):\/\/\S*|(?<![^\s(\[{"'`=,:@<])\.{0,2}\/\S*/gi;
   const LINE_COL = /(?::\d+){1,2}\)?$/;
   const LINE_COL_LOOK = 32;
 
   function reduceTextUrl(token) {
-    const head = token.indexOf("://") + 3;
-    const rest = token.slice(head);
-    let end = rest.length;
-    for (const c of ["/", "?", "#"]) {
-      const k = rest.indexOf(c);
-      if (k >= 0 && k < end) end = k;
+    let url = token;
+    let after = 0;
+    const start = token.indexOf("//");
+    if (start === 0 || (start > 0 && token[start - 1] === ":")) {   // it has an authority
+      const head = start + 2;
+      const rest = token.slice(head);
+      let end = rest.length;
+      for (const c of ["/", "?", "#"]) {
+        const k = rest.indexOf(c);
+        if (k >= 0 && k < end) end = k;
+      }
+      const at = end > 0 ? rest.lastIndexOf("@", end - 1) : -1;
+      url = token.slice(0, head) + rest.slice(at + 1);
+      after = head + end - (at + 1);
     }
-    const at = end > 0 ? rest.lastIndexOf("@", end - 1) : -1;
-    const url = token.slice(0, head) + rest.slice(at + 1);
-    const after = head + end - (at + 1);
     const q = url.indexOf("?", after);
     const h = url.indexOf("#", after);
     const cut = q < 0 ? h : h < 0 ? q : Math.min(q, h);

@@ -37,7 +37,11 @@ Issue = {id, project, title, severity, priority, status, area, expected, actual,
 - The write-up (area, expected, actual, repro, capture, pins, docs) is the ticket's description in
   the packet shape of server/issues.py; a description not in that shape opens with its whole text
   in actual. capture_path is the stored capture's path (null when the capture is gone);
-  pinned_image_path is data/issues/<id>-pins.png when that file exists. notes are the ticket's notes.
+  pinned_image_path is data/issues/<id>-pins.png when that file exists and was drawn for the issue's
+  current screenshot and pins (data/issues/<id>-pins.for, written beside it, names the same
+  `<capture id>:<pins_fingerprint>`); else null, so a write-up changed outside the dashboard (the CLI
+  editing the pins or the Screenshot line) never leaves a stale copy in the packet. notes are the
+  ticket's notes.
   pins_fingerprint is server/issues.py pins_fingerprint(pins), sent back with a pinned image.
 - An id that is not a user-reported bug ticket, or is merged, is 404.
 
@@ -77,11 +81,12 @@ write.
   the write-up did not change: the named capture's issue is set to this ticket, and every other
   capture whose issue names this ticket is cleared (a link to another ticket is left alone). So a
   link left out of step with the write-up is put right by naming the capture again.
-- A PATCH that changes the capture or the pins deletes data/issues/<id>-pins.png (ruling R-D24), so
-  pinned_image_path is null until the browser PUTs a fresh one after the save.
+- A PATCH that changes the capture or the pins deletes data/issues/<id>-pins.png and its .for file
+  (ruling R-D24), so pinned_image_path is null until the browser PUTs a fresh one after the save.
 - PUT pinned-image: the screenshot with its pins burned in, rendered by the browser. Only a PNG (by
   its bytes: 415 otherwise), at most 25 MB (413), for an existing issue (404); written atomically
-  (the captures' writer) to data/issues/<id>-pins.png, the only file kept under data/issues/. It holds
+  (the captures' writer) to data/issues/<id>-pins.png, and then the X-Pinned-For value to
+  data/issues/<id>-pins.for beside it: the only files kept under data/issues/. The image holds
   no status and no text. The X-Pinned-For header names what it was drawn for, `<capture id>:<pins
   fingerprint>` as the Issue it was drawn from gave them (400 when missing). An issue with no
   screenshot or no pins, or whose capture and pins are not those any more (a save since changed
@@ -129,7 +134,8 @@ or a non-text note is 400).
   HH:MM>)` with Actual left as it is when the note is blank), the time UTC.
 - The status is written first. The note is then tried twice (NOTE_TRIES, NOTE_RETRY_S apart); when
   both fail (a locked tickets.db, say) the answer is still 200, the Issue with a `warning` saying the
-  status changed but its history entry could not be written.
+  status changed but its history entry could not be written, and that the attempt count will not
+  include this round (attempts are read from those notes).
 - A brain refusal (the closure guard: open findings, a user-facing ticket with no checklist) is 409,
   and then nothing changed. The guard's open-findings refusal is answered as a sentence the
   dashboard user can act on, {"error": "<id> has open findings F3, F5: resolve them first: fixed,
@@ -169,7 +175,7 @@ PRIORITY_TO_SEVERITY = {p: s for s, p in SEVERITY_TO_PRIORITY.items()}
 HOW_DISCOVERED = "reported by the user in the dashboard"
 WONT_FIX_SUFFIX = " (Won't fix, set by the user in the dashboard)"
 EDITOR_STATUSES = ("open", "in_progress", "blocked")
-ISSUES_DIR = "issues"   # data/issues/: the pinned images only
+ISSUES_DIR = "issues"   # data/issues/: the pinned images and what each was drawn for only
 PINNED_FOR = "X-Pinned-For"
 GIT_TIMEOUT_S = 5
 GIT_CACHE_S = 60   # a folder's branch and commit are read again only this often (as projects.py)
@@ -249,10 +255,33 @@ def pinned_image(data_dir: Path, ticket_id: str) -> Path:
     return data_dir / ISSUES_DIR / f"{ticket_id}-pins.png"
 
 
+def pinned_for(data_dir: Path, ticket_id: str) -> Path:
+    """The file beside the pinned image naming what it was drawn for: `<capture id>:<pins_fingerprint>`."""
+    return data_dir / ISSUES_DIR / f"{ticket_id}-pins.for"
+
+
+def drawn_for(w: dict) -> str | None:
+    """What a pinned copy of write-up `w` is drawn for, `<capture id>:<pins_fingerprint>`; None without
+    a screenshot or pins (no pinned copy then)."""
+    return f"{w['capture']}:{issues.pins_fingerprint(w['pins'])}" if w["capture"] and w["pins"] else None
+
+
+def current_pinned_image(data_dir: Path, ticket_id: str, w: dict) -> Path | None:
+    """The pinned image when it exists and was drawn for write-up `w` as it is now, else None."""
+    pinned, now = pinned_image(data_dir, ticket_id), drawn_for(w)
+    if now is None or not pinned.is_file():
+        return None
+    try:
+        recorded = pinned_for(data_dir, ticket_id).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return pinned if recorded == now else None
+
+
 def issue_view(project: str, ticket: dict, store: captures.CaptureStore, data_dir: Path) -> dict:
     w = issues.parse_writeup(ticket.get("description"))
     capture = store.get(w["capture"]) if w["capture"] else None
-    pinned = pinned_image(data_dir, ticket["id"])
+    pinned = current_pinned_image(data_dir, ticket["id"], w)
     return {
         "id": ticket["id"], "project": project, "title": ticket.get("title"),
         "severity": PRIORITY_TO_SEVERITY.get(ticket.get("priority")), "priority": ticket.get("priority"),
@@ -260,7 +289,7 @@ def issue_view(project: str, ticket: dict, store: captures.CaptureStore, data_di
         "area": w["area"], "expected": w["expected"], "actual": w["actual"], "repro": w["repro"],
         "capture": w["capture"], "capture_path": capture["path"] if capture else None,
         "pins": w["pins"], "pins_fingerprint": issues.pins_fingerprint(w["pins"]), "docs": w["docs"],
-        "pinned_image_path": str(pinned.resolve()) if pinned.is_file() else None,
+        "pinned_image_path": str(pinned.resolve()) if pinned is not None else None,
         "created_at": ticket.get("created_at"), "updated_at": ticket.get("updated_at"), "notes": ticket.get("notes"),
     }
 
@@ -572,6 +601,7 @@ def patch_issue(req: Request) -> tuple[int, dict]:
             raise Fail(409, str(result.get("error") or "the brain refused the change"))
         if (w["capture"], w["pins"]) != (stored["capture"], stored["pins"]):
             pinned_image(data_dir, ticket["id"]).unlink(missing_ok=True)   # stale: the browser uploads a fresh one
+            pinned_for(data_dir, ticket["id"]).unlink(missing_ok=True)
     if names_capture:
         relink(store, ticket["id"], w["capture"])
     return 200, issue_view(name, result["ticket"], store, data_dir)
@@ -594,21 +624,22 @@ def put_pinned_image(req: Request) -> tuple[int, dict]:
     info = captures.image_info(req.body)
     if info is None or info[0] != "png":
         raise Fail(415, "not a PNG image")
-    drawn_for = req.headers.get(PINNED_FOR)
-    if not drawn_for:
+    header = req.headers.get(PINNED_FOR)
+    if not header:
         raise Fail(400, f"{PINNED_FOR}: <capture id>:<pins_fingerprint> is required")
     path = pinned_image(_data_dir(req), ticket["id"])
     with _pinned_lock:
         # read again under the lock: a PATCH that changed the capture or pins has finished, or waits
         _, ticket = load_issue(fresh_resolver(), req.params["id"])
-        w = issues.parse_writeup(ticket.get("description"))
-        if not w["capture"] or not w["pins"]:
+        now = drawn_for(issues.parse_writeup(ticket.get("description")))
+        if now is None:
             raise Fail(409, "the issue has no screenshot or no pins, so it has no pinned copy")
-        now = f"{w['capture']}:{issues.pins_fingerprint(w['pins'])}"
-        if drawn_for != now:
-            raise Fail(409, f"the image was drawn for {drawn_for}; the issue now has {now}")
+        if header != now:
+            raise Fail(409, f"the image was drawn for {header}; the issue now has {now}")
         path.parent.mkdir(parents=True, exist_ok=True)
         captures._write_atomic(path, req.body)
+        # what it was drawn for, after the image: until this lands the image is not reported (issue_view)
+        captures._write_atomic(pinned_for(_data_dir(req), ticket["id"]), now.encode("utf-8"))
     return 200, {"path": str(path.resolve())}
 
 
@@ -795,7 +826,8 @@ def verify_issue(req: Request) -> tuple[int, dict]:
         return 200, {**issue_view(name, got["ticket"], store, _data_dir(req)),
                      "warning": f"{ticket['id']} is {got['ticket'].get('status')}, but its "
                                 f"{'Verified' if result == 'verified' else 'Still broken'} history entry "
-                                f"could not be written to the ticket's notes"}
+                                f"could not be written to the ticket's notes; the attempt count will not "
+                                f"include this round"}
     return 200, issue_view(name, noted["ticket"], store, _data_dir(req))
 
 

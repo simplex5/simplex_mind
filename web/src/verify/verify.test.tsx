@@ -503,7 +503,7 @@ describe("the footer: Verified and Still broken (R-D29)", () => {
 
   it("a status written without its note shows the server's warning", async () => {
     const srv = server(QUEUE);
-    srv.verify = (id) => json({ ...(srv.issues.find((i) => i.id === id) as Issue), status: "done", warning: id + " is done, but its Verified history entry could not be written to the ticket's notes" });
+    srv.verify = (id) => json({ ...(srv.issues.find((i) => i.id === id) as Issue), status: "done", warning: id + " is done, but its Verified history entry could not be written to the ticket's notes; the attempt count will not include this round" });
     await opened(srv);
     await act(async () => { screen.getByRole("button", { name: "Verified" }).click(); });
     expect(await screen.findByText(/its Verified history entry could not be written/)).toBeTruthy();
@@ -519,19 +519,16 @@ describe("empty states", () => {
     expect(screen.getByTestId("detail-empty").textContent).toBe(DETAIL_EMPTY);
   });
 
-  it("Back from an open Verify issue goes to the queues with their filters (parentOf)", () => {
-    expect(parentOf("/review/verify", "?severity=major&id=ALPH-T9-001")).toBe("/review/verify?severity=major");
+  it("Verify is no subsection (parentOf): its queues without the id would only pick an issue again", () => {
+    expect(parentOf("/review/verify", "?severity=major&id=ALPH-T9-001")).toBeNull();
     expect(parentOf("/review/verify", "?severity=major")).toBeNull();
   });
 
-  it("a reload of /review/verify?id= shows the Back button", async () => {
+  it("a reload of /review/verify?id= shows no Back button (it would be a dead press)", async () => {
     server(QUEUE);
     open("/review/verify?id=ALPH-T9-001");
     await screen.findByText("Title of ALPH-T9-001", { selector: "h2" });
-    fireEvent.click(screen.getByTestId("back"));
-    expect(window.location.pathname).toBe("/review/verify");
-    // the queues without an id: the first of the queue opens again, as on entering the screen
-    await waitFor(() => expect(query().get("id")).toBe("ALPH-T9-002"));
+    expect(screen.queryByTestId("back")).toBeNull();
   });
 
   it("an ?id= that is not waiting says so", async () => {

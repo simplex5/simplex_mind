@@ -15,7 +15,9 @@ The dates (DASH-D1-015), UTC ISO 8601 (`2026-10-17T05:43:30Z`), for the Overview
 - A folder that is gone has both null.
 - A project whose ticket read fails (a locked or broken tickets.db) takes modified_at from git (or
   the mtime) alone and carries dates_error with the message; the other projects are unaffected.
-The git reads are cached for GIT_CACHE_S per folder; the ticket read is made on every request.
+The git reads are cached for GIT_CACHE_S per folder, and each project's newest ticket update for the same
+60 s (TICKET_CACHE_S): the Shell polls this route every 5 s on every screen. A project with no tickets.db is
+looked at again on every request (a file test), and a ticket read that fails is not cached.
 """
 
 import os
@@ -30,9 +32,12 @@ from server.routes.common import Fail, answers, checked, fresh_resolver, has_tic
 
 GIT_CACHE_S = 60
 GIT_TIMEOUT_S = 5
+TICKET_CACHE_S = GIT_CACHE_S
 
 _git_cache: dict[str, tuple[float, tuple[float, float] | None]] = {}
 _git_lock = threading.Lock()
+_ticket_cache: dict[tuple[str, str], tuple[float, float | None]] = {}
+_ticket_lock = threading.Lock()
 
 
 def _git_times(folder: Path) -> tuple[float, float] | None:
@@ -82,14 +87,29 @@ def _db_epoch(ts) -> float | None:
         return None
 
 
-def newest_ticket_update(pr, project: dict) -> float | None:
-    """The newest updated_at / resolved_at / created_at of the project's tickets, merged ones included."""
-    if not has_tickets_db(pr, project):
-        return None
+def _newest_ticket_update(project: dict) -> float | None:
     result = checked(ticket_db().list_tickets(target=project["name"], show_all=True, include_merged=True, limit=0))
     stamps = [e for t in result["tickets"] for k in ("updated_at", "resolved_at", "created_at")
               if t.get(k) and (e := _db_epoch(t[k])) is not None]
     return max(stamps) if stamps else None
+
+
+def newest_ticket_update(pr, project: dict) -> float | None:
+    """The newest updated_at / resolved_at / created_at of the project's tickets, merged ones included;
+    read again only once TICKET_CACHE_S have passed since the last read. None without a tickets.db (not
+    cached); a read that raises (Fail or a database error) is not cached either."""
+    if not has_tickets_db(pr, project):
+        return None
+    key = (project["name"], str(project["path"]))
+    now = time.monotonic()
+    with _ticket_lock:
+        hit = _ticket_cache.get(key)
+        if hit and now - hit[0] < TICKET_CACHE_S:
+            return hit[1]
+    value = _newest_ticket_update(project)
+    with _ticket_lock:
+        _ticket_cache[key] = (now, value)
+    return value
 
 
 def project_dates(pr, project: dict) -> dict:

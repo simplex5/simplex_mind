@@ -825,7 +825,7 @@ def test_a_name_too_long_for_the_trash_is_shortened_keeping_its_extension(live, 
     assert capture_list(live) == []
 
 
-def test_a_retry_after_the_stored_copy_could_not_be_removed_trashes_nothing_again(live, shots, tmp_trash, monkeypatch):
+def test_a_retry_after_the_stored_copy_could_not_be_removed_unlinks_nothing(live, shots, tmp_trash, monkeypatch):
     data = png(9, 9)
     c = watched_import(live, shots, data=data)
     real_unlink = os.unlink
@@ -843,11 +843,15 @@ def test_a_retry_after_the_stored_copy_could_not_be_removed_trashes_nothing_agai
     monkeypatch.setattr(os, "unlink", real_unlink)
     aside = (live.data_dir / "captures" / f".{c['id']}.png.deleting").resolve()
     got = json.loads(delete(live, c["id"], dry_run=True).body)
-    assert (got["trash"], got["remove"], got["original"]) == ([], [str(aside)], None)
+    # the store cannot tell this leftover from one whose original the user removed (F19): alone, it is
+    # moved to the trash too, never unlinked, so the trash holds a second copy of the image
+    assert (got["trash"], got["remove"], got["original"]) == ([str(aside)], [], None)
     assert got["original_kept"] == f"{shots / c['name']} not found"
     assert delete(live, c["id"]).status == 200
-    assert trashed(tmp_trash) == [c["name"]]                           # still exactly one copy
+    second = Path(c["name"]).stem + ".2" + Path(c["name"]).suffix
+    assert trashed(tmp_trash) == sorted([c["name"], second])
     assert (tmp_trash / "files" / c["name"]).read_bytes() == data
+    assert (tmp_trash / "files" / second).read_bytes() == data
     assert sorted(p.name for p in (live.data_dir / "captures").iterdir()) == []
     assert capture_list(live) == []
 
@@ -973,13 +977,44 @@ def test_when_the_stored_copy_cannot_be_put_back_the_trash_error_is_still_the_an
     aside = live.data_dir / "captures" / f".{c['id']}.png.deleting"
     assert f"captures: cannot put the stored copy back at {c['path']} (it is {aside}): " in capsys.readouterr().err
     assert (shots / c["name"]).read_bytes() == data                    # the original is where it was
-    # called directly: the trash error is raised, the failed put-back chained into it as its cause
+    # called directly: the trash error is raised with its own cause, the failed put-back noted on it
     (shots / "second.png").write_bytes(png(5, 5))
     store = captures.CaptureStore(live.data_dir)
     d = store.add(png(5, 5), "second.png", time.time(), source=str(shots / "second.png"))
-    with pytest.raises(captures.TrashFailed, match="to the trash: Permission denied$") as raised:
+    with pytest.raises(captures.TrashFailed) as raised:
         store.delete(d["id"], shots)
-    assert str(raised.value.__cause__) == "[Errno 13] Permission denied (the put-back)"
+    assert str(raised.value) == f"cannot move {shots / 'second.png'} to the trash: Permission denied"
+    assert str(raised.value.__cause__) == "[Errno 13] Permission denied"           # the trash's own error
+    second_aside = live.data_dir / "captures" / f".{d['id']}.png.deleting"
+    assert raised.value.__notes__ == [f"the stored copy could not be put back at {live.data_dir / 'captures' / (d['id'] + '.png')} "
+                                      f"(it is {second_aside}): [Errno 13] Permission denied (the put-back)"]
+
+
+def test_a_copy_left_aside_by_two_failures_goes_to_the_trash_once_the_original_is_removed(live, shots, tmp_trash, monkeypatch):
+    data = png(9, 9)
+    c = watched_import(live, shots, data=data)
+    real_rename = os.rename
+
+    def refuse(src, dst):
+        if Path(dst).is_relative_to(tmp_trash):
+            raise PermissionError(13, "Permission denied")
+        if str(src).endswith(".deleting"):
+            raise PermissionError(13, "Permission denied (the put-back)")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", refuse)
+    assert delete(live, c["id"]).status == 500                         # the move and the put-back both fail
+    monkeypatch.setattr(os, "rename", real_rename)
+    aside = (live.data_dir / "captures" / f".{c['id']}.png.deleting").resolve()
+    assert aside.read_bytes() == data and not Path(c["path"]).exists()  # the only stored copy is the one aside
+    (shots / c["name"]).unlink()                                       # the user removes the original
+    got = json.loads(delete(live, c["id"], dry_run=True).body)
+    assert (got["trash"], got["remove"], got["original"]) == ([str(aside)], [], None)
+    assert delete(live, c["id"]).status == 200
+    assert trashed(tmp_trash) == [c["name"]]                           # the last copy is in the trash, not unlinked
+    assert (tmp_trash / "files" / c["name"]).read_bytes() == data
+    assert sorted(p.name for p in (live.data_dir / "captures").iterdir()) == []
+    assert capture_list(live) == []
 
 
 # -- how a capture came in: `via` (DASH-D1-022)
