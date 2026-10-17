@@ -1,0 +1,243 @@
+# Dashboard v1 — manual tests (DASH-D1-004, DASH-D1-005)
+
+This checks the first version of simplex_dashboard: the local server, the checklist runner, the
+Board, the Overview and Memory. You can run most of it **inside the dashboard itself**: section D
+opens this very checklist in the runner, and its Send back writes the reviewed file you return.
+If the runner fails you, mark this file by hand instead and send it back as
+`01-2026-10-17_dashboard-v1-manual-tests_reviewed.md`. DASH-D1-004 and DASH-D1-005 close only on
+your marks.
+
+**Verified against:** 06334df6d3fd63e2f5d4e3d6108dfe797f0a8dea
+**Covers:** server/, web/src/
+**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+checkout that carries that code; another branch runs different code. simplex_mind itself is on its
+`simplex_dashboard` branch, and the server imports that branch's brain code.
+
+## Prerequisites
+
+You need two terminal windows. Terminal 1 runs the server; terminal 2 runs the checks. The
+dashboard has no venv of its own: the server runs on simplex_mind's venv, called by its full
+path, so nothing has to be activated.
+
+- [ ] Terminal 1 and terminal 2 are both in the dashboard folder:
+      ```
+      cd /home/simplex/projects/simplex_dashboard
+      ```
+- [ ] `git branch --show-current` prints `develop`.
+- [ ] `git log -1 --format=%h` prints `06334df` or a later commit.
+- [ ] `node --version` prints `v22.` followed by more digits.
+
+---
+
+## A. It builds and its tests pass
+
+- [ ] **A1. The web app installs and builds.**
+      ```
+      cd /home/simplex/projects/simplex_dashboard/web && npm install && npm run build
+      ```
+      Pass: the last line reads `✓ built in` followed by a time.
+      <!-- src: web/package.json scripts.build (tsc -b && vite build) -->
+      Fail: any `error TS` line, or `npm ERR!`. Paste the last 20 lines.
+      > `npm install` downloads packages the first time (no cost). A few `npm warn` lines about
+      > funding or deprecated packages are expected — do not report.
+
+- [ ] **A2. The web tests pass.**
+      ```
+      cd /home/simplex/projects/simplex_dashboard/web && npm test
+      ```
+      Pass: a line reads `Tests  115 passed (115)`.
+      Fail: any `failed` count. Paste the summary lines.
+
+- [ ] **A3. The server tests pass.**
+      ```
+      cd /home/simplex/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m pytest
+      ```
+      Pass: the last line reads `142 passed in` followed by a time.
+      Fail: any `failed` or `error` in the last line. Paste the last 20 lines.
+      > The tests build a temporary brain; none of them reads or writes your real databases or
+      > checklists.
+
+## B. The server answers only you
+
+- [ ] **B1. In terminal 1, start the server.**
+      ```
+      cd /home/simplex/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m server
+      ```
+      Pass: it prints one line, `simplex_dashboard: http://127.0.0.1:4317/#token=` followed by a long
+      random string, and keeps running. <!-- src: server/__main__.py start_line -->
+      Fail: `simplex_dashboard: cannot listen on 127.0.0.1:4317: …` (something else holds the port)
+      or any traceback. Paste it.
+      Leave terminal 1 running until section F.
+
+- [ ] **B2. In terminal 2: without the token, the data is refused.**
+      ```
+      curl -s http://127.0.0.1:4317/api/health; echo
+      ```
+      Pass: `{"error": "not linked: open the URL the server printed at start (http://127.0.0.1:4317/#token=<token>)"}`
+      <!-- src: server/app.py token check -->
+      Fail: anything containing `"ok": true`. Paste it.
+      > The `<token>` in that message is literal text; the server never prints the real token in
+      > an answer — expected, do not report.
+
+- [ ] **B3. With the token, it answers.**
+      ```
+      T=$(cat /home/simplex/projects/simplex_dashboard/data/token); curl -s -H "X-SM-Token: $T" http://127.0.0.1:4317/api/health; echo
+      ```
+      Pass: `{"ok": true, "version": "0.1.0", "brain_root": "/home/simplex/projects/simplex_mind", "brain_found": true}`
+      <!-- src: server/routes/health.py -->
+      Fail: a 401 message, or `"brain_found": false`. Paste it.
+
+- [ ] **B4. A request that pretends to come from another site is refused, even with the token.**
+      ```
+      T=$(cat /home/simplex/projects/simplex_dashboard/data/token); curl -s -o /dev/null -w '%{http_code}\n' -H "Host: evil.example" -H "X-SM-Token: $T" http://127.0.0.1:4317/api/health
+      ```
+      Pass: `403`. <!-- src: server/auth.py host check -->
+      Fail: `200`.
+
+- [ ] **B5. The server listens on this computer only.**
+      ```
+      ss -ltn | grep 4317
+      ```
+      Pass: exactly one line, containing `127.0.0.1:4317`.
+      Fail: a line with `0.0.0.0:4317` or `*:4317` — then it is reachable from your network.
+
+## C. Overview and Board
+
+- [ ] **C1. Open the dashboard.** Copy the whole URL terminal 1 printed in B1 (with its
+      `#token=…`) into your browser.
+      Pass: the Overview screen shows, the sidebar footer shows a green `SERVER LINKED` badge,
+      and the address bar now reads `http://127.0.0.1:4317/overview` without the token.
+      Fail: a blank page, or `NOT LINKED · OPEN THE URL THE SERVER PRINTED`. Paste what you see.
+
+- [ ] **C2. The Overview shows your real numbers.** The TODAY card has four readouts: Open
+      tickets, Awaiting you, Pending checklists, Memories, and below it one card per registered
+      project (simplex_mind first).
+      Pass: Awaiting you is the same number as the count this prints:
+      ```
+      ~/projects/simplex_mind/venv/bin/simplex ticket list --all-projects --status pending_user_verification --limit 0 | grep "ticket(s) shown"
+      ```
+      (the line reads `N of N ticket(s) shown`; write N here: ____).
+      Fail: the numbers differ. Paste both.
+
+- [ ] **C3. The Board's Awaiting you column holds the same tickets.** Click **Board** in the sidebar.
+      Pass: five columns (Open · In progress · Blocked · Awaiting you · Done · 14 days), and the
+      Awaiting you count badge equals N from C2.
+      Fail: a different count, or a column missing. Paste what you see.
+      > The Open column leaves out open considerations behind a `CONSIDERATIONS · N HIDDEN`
+      > toggle, the way the digest's Open count does — expected, do not report.
+
+- [ ] **C4. A card opens its ticket.** Click any card.
+      Pass: a panel opens on the right with the ticket's title, badges, findings and notes.
+      Fail: nothing opens, or an error badge. Paste it.
+
+- [ ] **C5. An Awaiting-you card opens its checklist.** On the card **SHOP-D1-363** in Awaiting
+      you, click **Open checklist**. (Its checklist lives in simplex_mind's `testing/`, not in
+      app_test2's; this was the review's broken case.)
+      Pass: the checklist runner opens with that checklist's steps.
+      Fail: `checklist not found`, or no Open checklist button. Paste what you see.
+      If SHOP-D1-363 is no longer in Awaiting you, use any other card with the button and say which.
+
+- [ ] **C6. The Board cannot change anything.** Try dragging a card to another column.
+      Pass: nothing moves, and the toolbar reads `READ ONLY · STATUS CHANGES GO THROUGH CLAUDE`.
+      Fail: a card changes column.
+
+## D. Run this checklist in the runner
+
+- [ ] **D1. Open this checklist from its ticket.** On the Board, find **DASH-D1-004** in Awaiting
+      you and click **Open checklist**.
+      Pass: this checklist renders with a `ROUND 01` header, its sections and step cards, and no
+      `<!-- src:` text appears anywhere on the page.
+      Fail: raw `<!--` comments visible, or `checklist not found`. Paste what you see.
+
+- [ ] **D2. Mark what you have done so far.** In the runner, mark the prerequisite boxes and the
+      A, B and C steps the way they went: PASS, or FAIL with what you saw in the box that opens. On
+      one passing step, click **+ ADD EVIDENCE** and paste the output you got.
+      Pass: the step-index dots turn green (pass) or red (fail), and the toolbar badge goes
+      `SAVING` → `SAVED`.
+      Fail: the badge shows `NOT SAVED`. Paste the error toast.
+
+- [ ] **D3. Marks survive a reload.** Press F5.
+      Pass: every mark and the evidence from D2 are still there.
+      Fail: marks gone.
+
+- [ ] **D4. Send it back.** Click **Send back** (top right of the runner).
+      Pass: a toast `Reviewed file written`, and a line `reviewed: /home/simplex/projects/simplex_dashboard/testing/2026-10-17/01-2026-10-17_dashboard-v1-manual-tests_reviewed.md`
+      with a Copy button. <!-- src: server/routes/checklist_write.py line_for_claude -->
+      Then, in terminal 2:
+      ```
+      cd /home/simplex/projects/simplex_dashboard && git diff --no-index --stat testing/2026-10-17/01-2026-10-17_dashboard-v1-manual-tests.md testing/2026-10-17/01-2026-10-17_dashboard-v1-manual-tests_reviewed.md
+      ```
+      Pass: one file changed, with only insertions for your evidence and `[x]` changes.
+      Fail: an error toast in the browser. Paste it.
+
+- [ ] **D5. Sending again asks before replacing.** Mark D1–D4 in the runner, then click **Send
+      back** again.
+      Pass: a dialog `Replace the reviewed file you sent before?`. Click **Replace**; the toast
+      `Reviewed file written` shows again.
+      Fail: no dialog (it replaced silently), or an error.
+
+## E. Memory, without touching the brain
+
+Do E1–E3 without sending Claude a message in between: each message to Claude can itself record
+a memory recall and change the count.
+
+- [ ] **E1. Note the memory access count before.**
+      ```
+      ~/projects/simplex_mind/venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:/home/simplex/projects/simplex_mind/database/memory/memory.db?mode=ro',uri=True);print(c.execute('select count(*) from memory_access_log').fetchone()[0], c.execute('select sum(access_count) from memory_entries').fetchone()[0])"
+      ```
+      Pass: two numbers. Write them here: ____ ____
+      Fail: a traceback. Paste it.
+
+- [ ] **E2. Browse memory.** Click **Memory** in the sidebar, type `simplex_dashboard` in the
+      search box, and click entry **#367**.
+      Pass: the detail shows the full text that begins `On 2026-10-16 the user started project
+      simplex_dashboard`, a table with type `decision`, and `UNFILED` for its tree path.
+      Fail: no result, or an error badge. Paste what you see.
+
+- [ ] **E3. Browsing wrote nothing.** Run the E1 command again.
+      Pass: the same two numbers as E1.
+      Fail: either number is higher. Paste both lines.
+
+## F. Stop the server
+
+- [ ] **F1. In terminal 1, press Ctrl-C.**
+      Pass: the prompt comes back with no traceback, and in terminal 2
+      `ss -ltn | grep 4317` prints nothing.
+      Fail: a traceback, or the port still listening.
+
+---
+
+## Known limits
+
+- **Read-only screens:** the Board and Memory change nothing. Ticket status changes, memory
+  edits and the distiller and retire-sweep queues still go through Claude.
+- **One file written:** the only file the dashboard writes is a checklist's `_reviewed.md` twin.
+  In-progress marks are kept under `data/marks/` in the dashboard folder (git-ignored).
+- **Evidence in the browser:** a safety copy of unsaved marks sits in that browser's storage until
+  the next save or until the checklist is sent back.
+- **Brain database upgrades:** reading tickets and memory goes through simplex_mind's own code.
+  Like any `simplex` command, that may run simplex_mind's normal one-way database upgrades
+  (rulings R-D4, R-D9).
+- **Board layout at 1440 px:** the toolbar wraps onto two rows, and with the ticket panel open
+  the board scrolls sideways.
+- **Renumbered prerequisite boxes:** if a box is inserted at the top of a checklist, the marks on
+  the boxes below it are dropped and named in a warning, never moved to another box.
+- **Not built yet:** screenshots and issues, Claude sessions, notes, rounds and an MCP server.
+- **Two brain bugs found during the build, ticketed and not fixed:** SIMP-D1-100 (an empty
+  `projects:` line in projects.yaml crashes the brain) and SIMP-D1-101 (a checklist path check
+  that only works from simplex_mind's folder).
+
+## Dev command appendix
+
+| Command | What it does |
+|---|---|
+| `npm install` / `npm run build` / `npm test` (in `web/`) | Installs the web packages (first time downloads them, no cost), builds the app into `web/dist`, runs the web tests |
+| `~/projects/simplex_mind/venv/bin/python -m pytest` | Runs the server tests against a temporary brain |
+| `~/projects/simplex_mind/venv/bin/python -m server` | Starts the dashboard on 127.0.0.1:4317 and prints its link; `--new-token` makes a new token |
+| `curl … /api/health` | Asks the server whether it is up; with `-H "X-SM-Token: …"` it answers |
+| `ss -ltn \| grep 4317` | Shows which address the server listens on |
+| `simplex ticket list --all-projects --status pending_user_verification --limit 0` | The CLI's list of tickets awaiting you, to compare with the Board |
+| the `sqlite3 … mode=ro` one-liner | Reads the memory access counts without being able to write |
+| `git diff --no-index --stat …` | Compares the checklist with the reviewed file you sent back |
+
+Nothing here costs money or calls a model. The only file written is the `_reviewed.md` in D4/D5.
