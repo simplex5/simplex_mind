@@ -1,0 +1,18 @@
+# dependencies and builds
+node_modules/
+web/node_modules/
+web/dist/
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# local state: dashboard marks, scratch papers, the project's tickets.db
+data/
+.work/
+database/
+*.db
+
+# OS
+.DS_Store

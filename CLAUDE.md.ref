@@ -1,0 +1,107 @@
+# CLAUDE.md.ref — simplex_dashboard Project Instructions
+<!-- Project-specific instructions. Loaded by simplex_mind via projects.yaml -->
+<!-- Agnostic protocols (memory, tickets, git, response summary) live in simplex_mind's CLAUDE.md -->
+
+## Project Overview
+
+**simplex_dashboard** is a local browser dashboard for working with Claude Code over the
+simplex_mind brain's own data. It is a window onto data that already exists: the brain's
+tickets (simplex_mind `database/tickets.db` and every registered project's
+`<path>/database/tickets.db`), memory (`simplex_mind/database/memory/memory.db`), manual-test
+checklists (`<repo>/testing/<date>/`) and conversation history. It keeps no second store of
+tickets, memories or checklists (user decision 2026-10-16, memory #367).
+
+- **Ticket prefix:** DASH. Repo `~/projects/simplex_dashboard`, simplex_mind branch `simplex_dashboard`
+  (cut from simplex_mind `develop`, not master: user decision 2026-10-16).
+- **Git:** work lands on `develop`; `main` is merged from develop once verified. Native git in this
+  repo. Nothing is pushed until the user asks. Identity simplex5.
+
+## Stack
+
+- `web/`: Vite + React + TypeScript. Exact versions pinned in `web/package.json` (no `^`/`~`).
+  Node is v22 (nvm). Icons `lucide-react` with `strokeWidth={2}`, `strokeLinecap="square"`,
+  `strokeLinejoin="miter"`. Plain CSS custom properties; no UI library.
+- `server/`: Python, standard library only (`http.server.ThreadingHTTPServer`). It runs on
+  simplex_mind's venv interpreter (`~/projects/simplex_mind/venv/bin/python`) and imports the
+  brain's modules from `~/projects/simplex_mind/src/utils/agent_skills` by path. No package is
+  added to simplex_mind's venv.
+- Binds `127.0.0.1:4317` only. Every `/api/*` request needs the random token the server prints
+  at start (query `?token=` once, then a cookie).
+- Live updates poll every 5 seconds in v1; no WebSocket yet.
+
+## Rules of the data
+
+1. **Every write goes through a brain function.** The server never opens a brain database for
+   writing itself, so the closure guard, memory scope and duplicate rules apply unchanged.
+   Reads open databases read-only (`mode=ro`); they are WAL, so the hooks are never blocked.
+2. **v1 writes exactly one kind of file:** a checklist's `<name>_reviewed.md` twin, beside the
+   original under that repo's `testing/`. Only checkbox characters change, plus a `**Seen:**`
+   fenced block after each failed step. It never overwrites an existing twin without an
+   explicit overwrite.
+3. Checklist marks in progress are saved under this repo's `data/marks/` (git-ignored), never
+   beside the checklist: simplex_mind's `git_commit.py` stages `testing/`.
+4. A file path from the browser is resolved and must stay under a registered repo's
+   `testing/` folder; anything else is refused.
+5. The server imports whatever brain code the simplex_mind checkout is on. Brain behaviour is
+   the brain's; a dashboard bug is never fixed by editing simplex_mind from this project.
+6. Ticket statuses and memory types are the brain's own (statuses open, in_progress, blocked,
+   pending_user_verification, done, wont_fix, merged; types fact, preference, event, insight,
+   task, relationship, decision), not the hand-off's.
+
+## Design reference
+
+`design/` is the user's design hand-off, copied from `simplex_mind/design/simplex_mind Design
+System/` on 2026-10-16. Read-only reference: tokens (`design/tokens/*.css`) and fonts
+(`design/assets/fonts/`) are copied into `web/` verbatim; components in
+`design/components/**` (`.jsx` + `.d.ts` + `.prompt.md`) are ported to `.tsx`; screens follow
+`design/ui_kits/dashboard/` and `design/design_handoff_review_dashboard/README.md`.
+`design/_ds_bundle.js` is the prototype's bundle and is never shipped.
+
+The hand-off's architecture (Node server, `.simplex/` store, its own memory kinds and issue
+statuses) is deliberately NOT followed; its screen designs, tokens and checklist parser
+contract (`DATA_MODEL.md`) are. Copy rules: labels mono uppercase, product name `simplex_mind`
+lowercase, no emoji, no exclamation marks.
+
+**Placeholder content:** the prototype's sample data (`design/ui_kits/dashboard/data.js`,
+`reviewData.js`, `featureData.js`, the sample checklist) and any fixture data in tests. A problem
+that exists only in that sample data is placeholder-only (simplex_mind Ticket Protocol).
+
+## Commands
+
+```bash
+cd ~/projects/simplex_dashboard/web && npm install      # once
+cd ~/projects/simplex_dashboard/web && npm run dev      # Vite dev server (proxies /api to 4317)
+cd ~/projects/simplex_dashboard/web && npm run build    # -> web/dist, served by the server
+cd ~/projects/simplex_dashboard/web && npx vitest run   # web tests
+cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m server   # start, prints the URL with token
+cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m pytest server/tests
+cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/ruff check server
+```
+
+## Testing
+
+- Server tests are hermetic: temporary memory.db / tickets.db built with the brain's own
+  functions, a temporary `testing/` tree. A test never reads or writes a live database or a live
+  checklist.
+- `.work/` (delegated-work papers holding copies of source and tests) is excluded from vitest,
+  tsc, eslint and pytest collection.
+- Manual-test checklists for user-facing work live in this repo's `testing/<date>/`.
+
+## Key files
+
+```
+simplex_dashboard/
+├── CLAUDE.md.ref          <- this file
+├── design/                <- the user's design hand-off (reference, read-only)
+├── web/                   <- Vite + React + TS front end
+├── server/                <- Python stdlib server over the brain
+├── testing/               <- manual-test checklists
+├── data/                  <- local state: checklist marks (git-ignored)
+└── database/tickets.db    <- DASH tickets, created by simplex_mind's ticket tools (git-ignored)
+```
+
+## Claude Code only: subagent delegation
+
+Pieces are built with simplex_mind's delegated-work skill. Code in this repo goes to the
+`gameplay-implementer` agent (the brain's project-code implementer; its Unity tools are unused
+here) and every review to `code-reviewer`. Record-keeping goes to `scribe`.

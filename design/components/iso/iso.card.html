@@ -1,0 +1,32 @@
+<!-- @dsCard group="Components" viewport="700x400" name="Iso — IsoUnit, IsoRack, DimLabel" subtitle="The isometric line-art illustration system" -->
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="../../styles.css">
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+<script src="../../_ds_bundle.js"></script>
+<style>body{margin:0;padding:16px;background:var(--paper-1);background-image:var(--bg-dots);background-size:var(--bg-dots-size)}</style></head><body>
+<div id="root"></div>
+<script type="text/babel">
+const { IsoUnit, IsoRack, DimLabel } = window[Object.keys(window).find(k=>/^Simplex/i.test(k)&&typeof window[k]==="object")];
+function Demo() {
+  const [sel, setSel] = React.useState(2);
+  return (
+    <div style={{ display: "flex", gap: 24, alignItems: "flex-start" }}>
+      <IsoRack label="RACK A-02" k={15} selected={sel} onSelectSlot={setSel} slots={[
+        { span: 2, kind: "power", label: "PDU A+B" },
+        { span: 3, kind: "gpu", label: "GPU-01" },
+        { span: 3, kind: "gpu", label: "GPU-02" },
+        { span: 2, kind: "network", label: "SPINE" },
+        { span: 3, kind: "empty" },
+      ]} />
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <IsoUnit w={4} d={3} h={2} k={24} hatchTop label="GPU NODE · 1.2 kW" />
+        <DimLabel value="1200.0" width={170} />
+        <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, letterSpacing: "0.09em", color: "var(--text-faint)", marginTop: 6 }}>CLICK A RACK SLOT · SELECTED: {sel}</div>
+      </div>
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<Demo/>);
+</script>
+</body></html>
