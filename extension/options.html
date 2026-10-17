@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>simplex_mind capture - options</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="options">
+  <h1>simplex_mind capture</h1>
+
+  <label class="label" for="start">Dashboard start URL</label>
+  <input type="password" id="start" autocomplete="off" spellcheck="false"
+         placeholder="http://127.0.0.1:4317/#token=...">
+  <p class="muted">The line the dashboard prints when it starts. It holds the token, so it is kept in this
+    browser's extension storage and shown here only as its address.</p>
+  <button id="save">Save</button>
+  <button id="test">Test link</button>
+
+  <span class="label">Linked to</span>
+  <div id="linked" class="mono muted">-</div>
+  <div id="result" class="muted"></div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

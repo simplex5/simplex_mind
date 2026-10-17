@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>simplex_mind capture</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="popup">
+  <h1>simplex_mind capture</h1>
+
+  <span class="label">Origin</span>
+  <div id="origin" class="mono">-</div>
+  <label class="toggle"><input type="checkbox" id="opt" disabled> <span>Capture this origin</span></label>
+
+  <span class="label">Dashboard</span>
+  <div id="link" class="muted">-</div>
+
+  <span class="label">Buffered, last 30 s</span>
+  <div id="counts" class="muted">-</div>
+
+  <button id="send" disabled>Send to newest capture</button>
+  <div id="result" class="muted"></div>
+
+  <p class="muted"><a href="#" id="options">Options</a></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
