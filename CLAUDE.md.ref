@@ -134,7 +134,7 @@ simplex_dashboard/
 ├── extension/             <- Chrome MV3 console/network capture extension, loaded unpacked (DASH-D1-011)
 ├── server/                <- Python stdlib server over the brain
 ├── testing/               <- manual-test checklists
-├── data/                  <- local state (git-ignored): marks/, captures/, issues/, settings.json, token
+├── data/                  <- local state (git-ignored): marks/, captures/, issues/, notes/, memory-reviewed.json, settings.json, token
 └── database/tickets.db    <- DASH tickets, created by simplex_mind's ticket tools (git-ignored)
 ```
 
