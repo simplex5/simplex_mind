@@ -25,7 +25,9 @@ export interface Pages<T, A> {
  *
  * While `live`, every page loaded is read again POLL_MS after the last read finished, so the rows a
  * running session adds show up, at the top of a newest-first list or in the count of an oldest-first
- * one. A row that moved from one page to the next between reads is kept once (`idOf`).
+ * one. A row that moved from one page to the next between reads is kept once (`idOf`). A re-read
+ * that began before a Load more is dropped when it ends after it (the newest Load more wins): it read
+ * fewer pages than are now shown, and the next re-read reads them all.
  */
 export function usePages<T, A>(pathAt: (offset: number, limit: number) => string, key: string | null, page: number, live: boolean,
   pick: (answer: A) => { items: T[]; total: number }, idOf: (item: T) => string): Pages<T, A> {
@@ -39,6 +41,7 @@ export function usePages<T, A>(pathAt: (offset: number, limit: number) => string
   pickRef.current = pick;
   const pagesRef = React.useRef(0);
   pagesRef.current = state.key === key ? state.pages.length : 0;
+  const moreRef = React.useRef(0);   // counts Load more calls: a live re-read older than the newest is dropped
   const loadedRef = React.useRef(0);
   loadedRef.current = state.key === key ? state.pages.reduce((n, p) => n + p.length, 0) : 0;
 
@@ -67,6 +70,7 @@ export function usePages<T, A>(pathAt: (offset: number, limit: number) => string
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {
       const n = Math.max(1, pagesRef.current);
+      const more = moreRef.current;
       try {
         const pages: T[][] = [];
         let first: A | null = null;
@@ -79,7 +83,8 @@ export function usePages<T, A>(pathAt: (offset: number, limit: number) => string
           pages.push(got.items);
         }
         if (cancelled || current.current !== forKey) return;
-        setState((s) => (s.key === forKey && !s.loading ? { ...s, pages, total, answer: first, error: null } : s));
+        if (moreRef.current === more)
+          setState((s) => (s.key === forKey && !s.loading ? { ...s, pages, total, answer: first, error: null } : s));
       } catch (err) {
         if (!cancelled) fail(forKey, err);
       }
@@ -95,6 +100,7 @@ export function usePages<T, A>(pathAt: (offset: number, limit: number) => string
   const loadMore = React.useCallback(() => {
     if (key === null) return;
     const forKey = key;
+    moreRef.current += 1;
     setState((s) => (s.key === forKey ? { ...s, loading: true } : s));
     apiGet<A>(pathRef.current(loadedRef.current, page)).then((answer) => {
       if (current.current !== forKey) return;

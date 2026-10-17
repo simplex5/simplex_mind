@@ -1,6 +1,7 @@
 """The dashboard's own settings: data/settings.json (git-ignored, this machine's).
 
     load(data_dir)                  {"watch_folder": "<abs path>"}, the default filled in
+    unreadable(data_dir)            None, or why data/settings.json cannot be read (then every read is the defaults)
     save_watch_folder(data_dir, p)  check `p` is an existing folder, write it, return load()
     default_watch_folder()          <xdg-user-dir PICTURES>/Screenshots if it exists, else ~/Pictures/Screenshots
     display_path(p)                 `p` with the home folder written `~`
@@ -19,6 +20,11 @@ save_watch_folder raises BadFolder for a path that is not absolute (after ~ is e
 existing folder, or the dashboard's own capture store (data/captures/) or a folder inside it (real
 paths compared): the watcher would import its own copies forever. It then writes nothing. A folder that holds the store (~, say) is accepted: the
 watcher reads only the files directly in its folder, never a subfolder.
+
+A data/settings.json that exists but is not a JSON object (it does not parse, or cannot be read) is
+never overwritten: every save raises Unreadable and writes nothing, since writing over it would lose
+what the user wrote there by hand (doc_globs). Every read meanwhile takes the defaults, and
+unreadable() says why (GET /api/settings settings_error).
 
 doc_globs (DASH-D1-032) is read only, from {"doc_globs": {"<project>": ["docs/**/*.md", ...]}}, which the
 user writes into the file by hand: a project's entry is used when it is a non-empty list of globs, each
@@ -47,6 +53,10 @@ class BadLimit(ValueError):
     pass
 
 
+class Unreadable(Exception):
+    """data/settings.json exists but is not a JSON object: it is never overwritten."""
+
+
 def _xdg_pictures() -> Path | None:
     try:
         res = subprocess.run(["xdg-user-dir", "PICTURES"], capture_output=True, text=True, timeout=2)
@@ -63,12 +73,42 @@ def default_watch_folder() -> Path:
     return Path.home() / "Pictures" / "Screenshots"
 
 
-def _stored(data_dir: Path) -> dict:
+_UNTIL_FIXED = "fix it by hand or remove it; until then the dashboard uses the defaults and saves nothing to it"
+
+
+def _read_stored(data_dir: Path) -> dict:
+    """The stored settings ({} with no file yet); Unreadable for a file that is not a JSON object."""
+    path = data_dir / SETTINGS_FILE
     try:
-        got = json.loads((data_dir / SETTINGS_FILE).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
-    return got if isinstance(got, dict) else {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Unreadable(f"{path} cannot be read ({exc}): {_UNTIL_FIXED}") from None
+    try:
+        got = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise Unreadable(f"{path} is not valid JSON ({exc}): {_UNTIL_FIXED}") from None
+    if not isinstance(got, dict):
+        raise Unreadable(f"{path} is not a JSON object: {_UNTIL_FIXED}")
+    return got
+
+
+def _stored(data_dir: Path) -> dict:
+    """The stored settings for a read: {} (every default) when the file cannot be read."""
+    try:
+        return _read_stored(data_dir)
+    except Unreadable:
+        return {}
+
+
+def unreadable(data_dir: Path) -> str | None:
+    """None, or why data/settings.json cannot be read."""
+    try:
+        _read_stored(data_dir)
+    except Unreadable as exc:
+        return str(exc)
+    return None
 
 
 def load(data_dir: Path) -> dict:
@@ -77,6 +117,7 @@ def load(data_dir: Path) -> dict:
 
 
 def save_watch_folder(data_dir: Path, raw: str) -> dict:
+    """Check and store the folder (BadFolder); Unreadable, writing nothing, when the file cannot be read."""
     folder = Path(os.path.expanduser(raw.strip()))
     if not folder.is_absolute():
         raise BadFolder("the folder must be an absolute path")
@@ -87,7 +128,7 @@ def save_watch_folder(data_dir: Path, raw: str) -> dict:
         raise BadFolder(f"the dashboard keeps its own captures in {store}: choose the folder your screenshots are saved in, "
                         f"not that folder or one inside it")
     with _write_lock:
-        stored = _stored(data_dir)
+        stored = _read_stored(data_dir)
         stored["watch_folder"] = str(folder.resolve())
         _write(data_dir, stored)
     return load(data_dir)
@@ -140,9 +181,9 @@ def check_circle_limits(raw) -> dict:
 
 def save_circle_limits(data_dir: Path, limits: dict) -> dict:
     """Merge checked `limits` into the stored ones (a None removes the project's own limit); returns
-    circle_limits()."""
+    circle_limits(). Unreadable, writing nothing, when the file cannot be read."""
     with _write_lock:
-        stored = _stored(data_dir)
+        stored = _read_stored(data_dir)
         current = stored.get("circle_limit") if isinstance(stored.get("circle_limit"), dict) else {}
         for name, limit in limits.items():
             if limit is None:

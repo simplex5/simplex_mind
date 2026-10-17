@@ -218,6 +218,57 @@ describe("the Rounds screen", () => {
     expect(rows()).toEqual(["A1:pass,pass,fail,pass", "A3:fail,pass,absent,absent"]);
   });
 
+  it("sorts the step history by step order, title, latest result or failures, each way, in the URL (slice 3 review I2)", async () => {
+    stubFetch();
+    await open("/rounds?ticket=ALPH-T9-001&dir=asc");
+    await screen.findAllByTestId("round-card");
+    const rows = () => screen.getAllByTestId("step-row").map((r) => r.getAttribute("data-step") + ":" + [...r.querySelectorAll("td[data-cell]")].map((c) => c.getAttribute("data-cell")).join(","));
+    const [a1, a2new, a4, a2old, a3] = ["A1:pass,pass,fail,pass", "A2:absent,absent,pass,unmarked", "A4:absent,absent,unmarked,unmarked", "A2:fail,fail,absent,absent", "A3:fail,pass,absent,absent"];
+    const select = screen.getByRole("combobox", { name: "Sort steps" }) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Step order", "Title", "Latest result", "Failures"]);
+    expect(rows()).toEqual([a1, a2new, a4, a2old, a3]);   // the default: the history's own order
+    fireEvent.click(screen.getByTestId("steps.sort-dir"));
+    expect(search()["steps.dir"]).toBe("desc");
+    expect(rows()).toEqual([a3, a2old, a4, a2new, a1]);
+    fireEvent.change(select, { target: { value: "title" } });
+    expect([search()["steps.sort"], search()["steps.dir"]]).toEqual(["title", undefined]);
+    expect(rows()).toEqual([a4, a3, a1, a2old, a2new]);   // two "Filter by project" rows keep their order
+    fireEvent.change(select, { target: { value: "result" } });
+    expect(rows()).toEqual([a2old, a4, a1, a2new, a3]);   // failing now, never marked, passing
+    fireEvent.change(select, { target: { value: "fails" } });
+    expect(rows()).toEqual([a2old, a1, a3, a2new, a4]);   // most failures first by default
+    fireEvent.click(screen.getByTestId("steps.sort-dir"));
+    expect(rows()).toEqual([a2new, a4, a1, a3, a2old]);
+    // the chips still apply under the sort, and the rounds' own sort is apart
+    fireEvent.click(screen.getByRole("button", { name: "Add Changed between rounds" }));
+    expect(rows()).toEqual([a1, a3]);
+    expect(search().dir).toBe("asc");
+  });
+
+  it("sorts what carried over by step order, title, how it stands now or failures, in the URL (slice 3 review I2)", async () => {
+    stubFetch();
+    await open("/rounds?ticket=ALPH-T9-001&round=02");
+    await screen.findAllByTestId("round-card");
+    const carried = () => within(screen.getByTestId("carried")).getAllByTestId("carried-row").map((r) => r.textContent);
+    const [a2, a3] = ["A2Sort by dateStill fails", "A3Filter by projectNow passes"];
+    const select = within(screen.getByTestId("carried")).getByRole("combobox", { name: "Sort carried over" }) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Step order", "Title", "Now", "Failures"]);
+    expect(carried()).toEqual([a2, a3]);
+    fireEvent.change(select, { target: { value: "title" } });
+    expect(search()["carried.sort"]).toBe("title");
+    expect(carried()).toEqual([a3, a2]);
+    fireEvent.change(select, { target: { value: "status" } });
+    expect(carried()).toEqual([a2, a3]);                    // still fails first
+    fireEvent.click(within(screen.getByTestId("carried")).getByTestId("carried.sort-dir"));
+    expect(search()["carried.dir"]).toBe("desc");
+    expect(carried()).toEqual([a3, a2]);
+    fireEvent.change(select, { target: { value: "fails" } });
+    expect(carried()).toEqual([a2, a3]);                    // A2 failed twice, A3 once
+    // its chips stay under the sort
+    fireEvent.click(screen.getByRole("button", { name: "Add Now Now passes" }));
+    expect(carried()).toEqual([a3]);
+  });
+
   it("links a square to its step in the runner, and a round to the runner", async () => {
     stubFetch();
     const view = await open("/rounds?ticket=ALPH-T9-001");

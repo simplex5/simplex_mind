@@ -14,6 +14,15 @@ export function DashedNote({ children, testId }: { children: React.ReactNode; te
   return <div data-testid={testId} style={dashed}>{children}</div>;
 }
 
+/** The line before an unreadable data/settings.json's reason (GET /api/settings settings_error). */
+export const SETTINGS_UNREADABLE = "Settings not read, the defaults are in use: ";
+
+/** Why data/settings.json cannot be read, in the warn colour; nothing while it reads. */
+export function SettingsError({ text }: { text: string | null | undefined }) {
+  if (!text) return null;
+  return <span role="alert" data-testid="settings-error" style={{ ...kitMono, textTransform: "none", color: "var(--warn)", overflowWrap: "anywhere" }}>{SETTINGS_UNREADABLE + text}</span>;
+}
+
 /** A failed read: the ApiError message on a danger Badge, or the Not linked text for a 401. */
 export function ErrorNote({ what, error }: { what: string; error: ApiError }) {
   return (

@@ -4,7 +4,8 @@ import { DndContext } from "@dnd-kit/core";
 import { App } from "../App";
 import type { Project, Ticket, TicketStatus } from "../api/types";
 import { COLUMN_SORTS } from "./BoardScreen";
-import { needsWords, useCardDrag, WORDS_LINE } from "./boardDrag";
+import { asksStillBroken, LEAVING_LINE, LEAVING_NOTE, needsWords, useCardDrag, WORDS_LINE } from "./boardDrag";
+import { TOAST_MS } from "../shell/toast";
 
 // The Board's drag (DASH-D1-035, rulings memories #408 and #410): a drop shows the card in its new
 // column at once and PATCHes /api/tickets/:id with the status only; a 409 puts it back and shows the
@@ -105,6 +106,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
@@ -213,6 +215,7 @@ describe("Board drag (DASH-D1-035)", () => {
       "Exits, per finding: --resolve-finding N --as fixed | --as accepted_limit --finding-note \"...\" | --promote-finding N";
     patchAnswer = () => json({ error: text }, 409);
     const { calls } = await openBoard();
+    vi.useFakeTimers({ shouldAdvanceTime: true });   // the toast's TOAST_MS on the fake clock, not in real time (DASH-D1-035 F5)
     await pointerDrag("T-UF", 760, 200);
     expect(patches(calls)).toEqual([["/api/tickets/T-UF", { status: "pending_user_verification" }]]);
     const line = await screen.findByTestId("move-refused");
@@ -225,7 +228,8 @@ describe("Board drag (DASH-D1-035)", () => {
     const toasts = screen.getByTestId("toasts");
     expect(within(toasts).getByText("T-UF → Awaiting you refused: the reason is under the toolbar")).toBeTruthy();
     expect(toasts.textContent).not.toContain("F1");                            // the toast is the short notice only
-    await waitFor(() => expect(toasts.textContent).toBe(""), { timeout: 4500 });   // TOAST_MS 3.2 s
+    await act(async () => { await vi.advanceTimersByTimeAsync(TOAST_MS + 100); });
+    expect(toasts.textContent).toBe("");
     expect(screen.getByTestId("move-refused-text").textContent).toBe(text);    // the line outlives it
     fireEvent.click(within(screen.getByTestId("move-refused")).getByRole("button", { name: "Dismiss the refusal" }));
     expect(screen.queryByTestId("move-refused")).toBeNull();
@@ -240,6 +244,21 @@ describe("Board drag (DASH-D1-035)", () => {
     await waitFor(() => expect(screen.getByTestId("move-refused-head").textContent).toBe("T-AUTO · Awaiting you → Blocked refused"));
     patchAnswer = serverMove;
     await pointerDrag("T-TASK", 320, 200);                                    // another ticket's move succeeds
+    await waitFor(() => expect(screen.queryByTestId("move-refused")).toBeNull());
+  });
+
+  it("the answer to a move sent before the refused one leaves the refusal line; a move sent after it clears it (DASH-D1-035 F5)", async () => {
+    let release: (r: Response) => void = () => undefined;
+    patchAnswer = (id, body) => (id === "T-TASK" ? new Promise<Response>((r) => { release = r; })
+      : id === "T-UF" ? json({ error: "[closure-guard] DENIED: T-UF refused" }, 409) : serverMove(id, body));
+    await openBoard();
+    await pointerDrag("T-TASK", 320, 200);                                    // sent first, answered last
+    await pointerDrag("T-UF", 760, 200);                                      // sent second, refused
+    expect((await screen.findByTestId("move-refused-text")).textContent).toBe("[closure-guard] DENIED: T-UF refused");
+    await act(async () => { release(serverMove("T-TASK", { status: "in_progress" })); });
+    await waitFor(() => expect(screen.getByText("T-TASK → In progress")).toBeTruthy());
+    expect(screen.getByTestId("move-refused-text").textContent).toBe("[closure-guard] DENIED: T-UF refused");
+    await pointerDrag("T-BUG", 320, 200);                                     // sent after the refusal
     await waitFor(() => expect(screen.queryByTestId("move-refused")).toBeNull());
   });
 
@@ -289,6 +308,56 @@ describe("Board drag (DASH-D1-035)", () => {
       expect(colIds("done")).not.toContain(id);
     }
     expect(patches(calls)).toHaveLength(2);                                     // Cancel sent nothing
+  });
+
+  it("an issue dropped out of Awaiting you asks Still broken or Just move it; each sends its own body; Cancel sends nothing (ruling memory #412)", async () => {
+    const issue = ticket("T-ISSUE", "pending_user_verification", { ticket_type: "bug", origin: "user_report", attempts: 1 });
+    for (const [x, to, label] of [[100, "open", "Open"], [540, "blocked", "Blocked"]] as const) {
+      tickets = [...BOARD, issue];
+      const { calls, unmount } = await openBoard();
+      // Cancel: nothing sent, the card stays in Awaiting you
+      await pointerDrag("T-ISSUE", x, 200);
+      await settle();
+      let dialog = screen.getByRole("dialog", { name: label + " · T-ISSUE" });
+      expect(within(dialog).getByText(LEAVING_LINE)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(patches(calls)).toEqual([]);
+      expect(colIds("awaiting")).toContain("T-ISSUE");
+      // Still broken: what the user saw goes with the status, and the card lands where it was dropped
+      await pointerDrag("T-ISSUE", x, 200);
+      await settle();
+      dialog = screen.getByRole("dialog", { name: label + " · T-ISSUE" });
+      fireEvent.change(within(dialog).getByLabelText(LEAVING_NOTE), { target: { value: "  still clips at 1100px  " } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Still broken" }));
+      expect(patches(calls)).toEqual([["/api/tickets/T-ISSUE", { status: to, still_broken: "still clips at 1100px" }]]);
+      expect(colIds(to)).toContain("T-ISSUE");
+      await waitFor(() => expect(screen.getByText("T-ISSUE → " + label + " · still broken")).toBeTruthy());
+      unmount();
+      // Just move it: the plain status move
+      tickets = [...BOARD, issue];
+      const again = await openBoard();
+      await pointerDrag("T-ISSUE", x, 200);
+      await settle();
+      fireEvent.click(within(screen.getByRole("dialog", { name: label + " · T-ISSUE" })).getByRole("button", { name: "Just move it" }));
+      expect(patches(again.calls)).toEqual([["/api/tickets/T-ISSUE", { status: to }]]);
+      expect(colIds(to)).toContain("T-ISSUE");
+      again.unmount();
+    }
+  });
+
+  it("a ticket that is not an issue leaves Awaiting you with no Dialog, and an issue asks only out of Awaiting you", async () => {
+    const { calls } = await openBoard();
+    await pointerDrag("T-FEAT", 100, 200);                                     // a user-reported feature: not an issue
+    await pointerDrag("T-AUTO", 540, 200);                                     // an automated task
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(patches(calls)).toEqual([["/api/tickets/T-FEAT", { status: "open" }], ["/api/tickets/T-AUTO", { status: "blocked" }]]);
+    const issue = { ticket_type: "bug" as const, origin: "user_report" };
+    expect(asksStillBroken({ ...issue, status: "pending_user_verification" }, "in_progress")).toBe(true);
+    expect(asksStillBroken({ ...issue, status: "pending_user_verification" }, "done")).toBe(false);   // a close asks the words instead
+    expect(asksStillBroken({ ...issue, status: "open" }, "blocked")).toBe(false);
+    expect(asksStillBroken({ ticket_type: "bug", origin: "agent_found", status: "pending_user_verification" }, "open")).toBe(false);
   });
 
   it("the confirmed words go with the status", async () => {
@@ -384,7 +453,21 @@ describe("Board card meta (DASH-D1-035)", () => {
     for (const id of ["T-TASK", "C-in_progress", "C-blocked", "C-pending_user_verification"]) expect(badge(id)?.textContent).toBe("Going in circles?");
     expect(badge("C-done")).toBeNull();
     expect(badge("C-wont_fix")).toBeNull();
-    expect(within(card("C-wont_fix")).getByTestId("meta-tokens").style.color).toBe("var(--warn)");   // its tokens still read warn
+    // the warn colour follows the badge: a closed card's tokens are faint (the Board checklist author, DASH-D1-035)
+    for (const id of ["C-done", "C-wont_fix"]) {
+      const tokens = within(card(id)).getByTestId("meta-tokens");
+      expect([tokens.dataset.tone, tokens.style.color]).toEqual(["faint", ""]);
+    }
+    expect(within(card("C-blocked")).getByTestId("meta-tokens").dataset.tone).toBe("warn");
+  });
+
+  it("the count line reads one ticket in the singular (the Board checklist author, DASH-D1-035)", async () => {
+    tickets = [ticket("T-TASK", "open", { tokens: 1500 })];
+    await openBoard();
+    expect(screen.getByTestId("board-count").textContent).toBe("1 ticket · 1.5k tokens · drag cards between columns");
+    // none shown is plural again
+    fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "nothing matches this" } });
+    expect(screen.getByTestId("board-count").textContent).toBe("0 tickets · 0k tokens · drag cards between columns");
   });
 
   it("an old conversation history: no tokens on the cards, the brain's text, and the Board still drags", async () => {

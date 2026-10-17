@@ -38,13 +38,13 @@ Note = {id, project, text, time, edited, pinned, promoted: null | {kind: "issue"
 
 from server import notes
 from server.app import Request, register
-from server.routes.common import Fail, answers, fresh_resolver, memory_db, memory_write, project_or_404
+from server.routes.common import (
+    MEMORY_SCOPE_FOR_BRAIN, Fail, answers, fresh_resolver, memory_db, memory_scope, memory_write, project_or_404,
+)
 
 CREATE_KEYS = {"project", "text"}
 PATCH_KEYS = {"text", "base", "pinned", "promoted"}
 MEMORY_KEYS = {"type", "importance", "scope"}
-BRAIN_PROJECT = "simplex_mind"
-MEMORY_SCOPE_FOR_BRAIN = "global"   # simplex_mind's own notes are saved global (the brain's own scope)
 MEMORY_SOURCE = "user"
 
 
@@ -82,11 +82,6 @@ def _run(action):
         raise Fail(404, str(exc)) from None
     except notes.NoteConflict as exc:
         raise Fail(409, str(exc)) from None
-
-
-def memory_scope(project: str) -> str:
-    """The scope a note of `project` is saved to memory under: the project, or global for the brain's own."""
-    return MEMORY_SCOPE_FOR_BRAIN if project == BRAIN_PROJECT else project
 
 
 def _promoted_text(promoted: dict) -> str:

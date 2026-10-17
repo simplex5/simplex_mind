@@ -307,7 +307,8 @@ def test_settings_answers_the_default_folder_before_anything_is_saved(live, no_r
     assert res.status == 200
     assert json.loads(res.body) == {"watch_folder": str(no_real_default), "watch_folder_display": str(no_real_default),
                                     "watch_folder_exists": False,
-                                    "circle_limit": {"simplex_mind": {"attempts": 3, "tokens_k": 80}}}
+                                    "circle_limit": {"simplex_mind": {"attempts": 3, "tokens_k": 80}},
+                                    "settings_error": None}
     assert not (live.data_dir / "settings.json").exists()
 
 
@@ -345,6 +346,31 @@ def test_settings_saves_a_valid_folder_and_the_poller_switches_to_it(live, no_re
     assert [c["name"] for c in capture_list(live)] == ["new.png"]
     assert put_settings(live, {"watch_folder": str(first)}, headers={"Origin": ORIGIN_EVIL}).status == 403
     assert w.folder == second.resolve()
+
+
+@pytest.mark.parametrize("text", ['{"doc_globs": {"alpha": ["docs/*.md",]}}', '["docs/*.md"]', b"\xff\xfe not text"],
+                         ids=["trailing-comma", "not-an-object", "not-utf8"])
+def test_a_settings_file_that_does_not_parse_is_never_overwritten_and_reads_say_so(live, no_real_default, tmp_path, text):
+    """M1 of the slice 3 review: one typo in a hand-edited settings.json; a save from Captures or the
+    circle limit would have written the file again with only its own setting."""
+    path = live.data_dir / "settings.json"
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    before = path.read_bytes()
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    got = json.loads(live.request("GET", "/api/settings").body)
+    assert got["watch_folder"] == str(no_real_default) and got["circle_limit"] == {"simplex_mind": {"attempts": 3, "tokens_k": 80}}
+    assert got["settings_error"].startswith(f"{path} ") and got["settings_error"].endswith(
+        "fix it by hand or remove it; until then the dashboard uses the defaults and saves nothing to it")
+    for body in ({"watch_folder": str(folder)}, {"circle_limit": {"simplex_mind": {"attempts": 5, "tokens_k": 90}}}):
+        res = put_settings(live, body)
+        assert (res.status, json.loads(res.body)["error"]) == (409, got["settings_error"]), body
+        assert path.read_bytes() == before
+    assert not path.with_name("settings.json.tmp").exists()
+    # fixed by hand, it reads and saves again
+    path.write_text("{}")
+    assert json.loads(live.request("GET", "/api/settings").body)["settings_error"] is None
+    assert put_settings(live, {"watch_folder": str(folder)}).status == 200
 
 
 def test_settings_writes_only_its_own_file(live, no_real_default, tmp_path):

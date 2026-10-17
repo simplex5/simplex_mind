@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Check, ExternalLink, Paperclip } from "lucide-react";
 import { apiGet, apiPatch, apiPost, usePoll } from "../api";
-import type { Doc, DocDetail, Issue, IssueList } from "../api/types";
+import type { Doc, DocDetail, Issue, IssueList, Settings } from "../api/types";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
 import { Input } from "../components/forms/Input";
@@ -10,7 +10,7 @@ import { chosenProjects } from "../issues/model";
 import { openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { applyFilters, FilterRow } from "../screens/filters";
 import { SortControls } from "../screens/sort";
-import { DashedNote, ErrorNote, ListState } from "../screens/states";
+import { DashedNote, ErrorNote, ListState, SettingsError } from "../screens/states";
 import { useGet } from "../screens/useGet";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
@@ -130,6 +130,8 @@ export function DocsScreen() {
   if (Array.isArray(poll.data)) last.current = poll.data;
   const docs = last.current;
   const issuesPoll = usePoll<IssueList>("/api/issues", DOCS_POLL_MS);
+  // a project's doc_globs live in data/settings.json; one the server cannot read leaves every project on the defaults
+  const settings = useGet<Settings>("/api/settings");
   const issuesKnown = issuesPoll.data !== null && Array.isArray(issuesPoll.data.issues);
   const issues = issuesKnown ? (issuesPoll.data as IssueList).issues : [];
   const chosen = chosenProjects(query);
@@ -160,6 +162,7 @@ export function DocsScreen() {
         <SortControls options={DOC_SORTS} query={query} />
         <FilterRow variables={filters} query={query} />
         <div style={{ ...kitMono, paddingBottom: 8 }}>{list.length + " of " + rows.length + " docs"}</div>
+        <SettingsError text={settings.data?.settings_error} />
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: beside ? "280px minmax(0,1fr)" : "minmax(0,1fr)", gridTemplateRows: beside ? "minmax(0,1fr)" : "auto", overflow: beside ? "hidden" : "auto", alignContent: "start" }}>
         <div ref={listRef} data-testid="doc-list" style={{ borderRight: beside ? "1px solid var(--border-soft)" : 0, borderBottom: beside ? 0 : "1px solid var(--border-soft)", padding: "16px 0", maxHeight: beside ? "none" : 260, overflow: "auto", minHeight: 0 }}>

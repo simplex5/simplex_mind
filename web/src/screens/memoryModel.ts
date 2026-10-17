@@ -39,7 +39,7 @@ export function archiveLine(e: RecallOf): string {
 
 /** The New memory dialog's hint, with recall's floor as the server read it (MIN_IMPORTANCE); null while unknown. */
 export function importanceHint(floor: number | null | undefined): string {
-  return floor ? "Recall brings in entries of " + floor + " or more by itself." : "Recall brings in entries at or above its importance floor by itself.";
+  return floor ? "Recall may bring in entries of " + floor + " or more by itself." : "Recall may bring in entries at or above its importance floor by itself.";
 }
 
 /** What the recall wording reads: the server's judgment of the entry (ruling memory #409), its importance and scope. */

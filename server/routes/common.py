@@ -143,6 +143,17 @@ def projects_in_order(pr) -> list[dict]:
     return sorted(pr.get_all_projects(), key=lambda p: (p["name"] != "simplex_mind", p["name"]))
 
 
+BRAIN_PROJECT = "simplex_mind"
+MEMORY_SCOPE_FOR_BRAIN = "global"   # the brain's own memories are global: no session recalls a scope named simplex_mind
+
+
+def memory_scope(project: str) -> str:
+    """The memory scope a project's entries are written under: the project, or global for the brain's
+    own. Recall reads the active project's name or 'global' (memory_db._default_scope), and simplex_mind
+    is never an active project, so an entry scoped simplex_mind would never be recalled."""
+    return MEMORY_SCOPE_FOR_BRAIN if project == BRAIN_PROJECT else project
+
+
 def project_or_404(pr, name: str) -> dict:
     project = pr.get_project(name)
     if not project:

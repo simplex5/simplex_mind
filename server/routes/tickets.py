@@ -6,7 +6,7 @@
                                                     {captures, attempts, tokens, main_tokens,
                                                      subagent_tokens, circling}, and spend_error
     /api/tickets/:id                                the ticket with its notes and findings
-    PATCH /api/tickets/:id   body {status, confirmed?}  -> the ticket
+    PATCH /api/tickets/:id   body {status, confirmed?, still_broken?}  -> the ticket (+ warning)
 
 - No `project`: every project's tickets.db, merged in the brain's order (priority, then oldest)
   by ticket_db.list_tickets_all(), as `simplex ticket list --all-projects` lists them.
@@ -17,8 +17,9 @@
   never created: ticket_db makes a missing database on connect.
 - Every ticket also carries `checklist_project` and `checklist_path_rel` (ruling R-D15, memory
   #376): the project whose testing tree holds its `checklist` file, and the file's path relative to
-  that project's folder; both null when there is no checklist or no testing tree holds it. See
-  checklist_location().
+  that project's folder as registered (routes/checklists.py as_registered: the checklist list's
+  path_rel, also through a symlinked folder); both null when there is no checklist or no testing
+  tree holds it. See checklist_location().
 
 Card meta (`meta=1`; the Board asks for it, the other readers do not pay for it):
 - captures: how many captures under data/captures/ are linked to the ticket (their `issue` field).
@@ -34,8 +35,15 @@ Card meta (`meta=1`; the Board asks for it, the other readers do not pay for it)
   text; then every ticket's tokens are null and circling counts attempts alone. The list still answers.
 
 PATCH (CLAUDE.md.ref rule 1; the Origin check and the token as every write): only `status` changes.
-- The body is {status, confirmed?}; any other key is 400, and so is a status that is not the brain's
-  or a confirmed that is not non-blank text. An unknown id is 404.
+- The body is {status, confirmed?, still_broken?}; any other key is 400, and so is a status that is not
+  the brain's or a confirmed that is not non-blank text. An unknown id is 404.
+- still_broken (DASH-D1-048, ruling memory #412): text, blank allowed, what the user saw. The Board's
+  Still broken on a drop out of Awaiting you: the ticket must be an issue (routes/issues.py
+  load_issue's rule, 404 otherwise) at pending_user_verification (409 otherwise), the status open,
+  in_progress or blocked, and no confirmed with it (400). It is Verify's own Still broken step,
+  routes/issues.py still_broken(), to the dropped status: the note at the top of Actual and the
+  `Still broken (<stamp>)` note the attempts and Going in circles count. When that note could not be
+  written the answer carries `warning`, as Verify's does.
 - merged is neither set nor left here (the brain's merge tool owns it): 409 with a sentence saying so,
   and update_ticket is never called.
 - A status equal to the ticket's own writes nothing and answers the ticket.
@@ -52,9 +60,9 @@ from server import captures, paths, settings, spend
 from server.app import Request, register
 from server.routes.common import (Fail, answers, capped_limit, checked, fresh_resolver, has_tickets_db,
                                   project_or_404, projects_in_order, ticket_db)
-from server.routes.issues import circling, fix_rounds, registered_prefixes
+from server.routes.issues import EDITOR_STATUSES, VERIFY_FROM, circling, fix_rounds, load_issue, registered_prefixes, still_broken
 
-PATCH_KEYS = {"status", "confirmed"}
+PATCH_KEYS = {"status", "confirmed", "still_broken"}
 BOARD_SUFFIX = " (moved to {status} by the user on the dashboard Board)"
 
 def _bases(pr, routed: str | None) -> list[tuple[str, Path]]:
@@ -116,9 +124,9 @@ def checklist_location(pr, ticket: dict) -> dict:
     owner = _owner(found, order, pr) if found is not None else None
     if owner is None or found is None:
         return none
-    project_dir = Path(pr.get_project(owner)["path"])
-    real, real_dir = found.resolve(), project_dir.resolve()
-    rel = real.relative_to(real_dir).as_posix() if real.is_relative_to(real_dir) else real.as_posix()
+    from server.routes.checklists import as_registered, path_rel   # checklists.py imports this module
+    project = pr.get_project(owner)
+    rel = path_rel(as_registered(project, found.resolve()), Path(project["path"]))   # as the checklist list gives it
     return {"checklist_project": owner, "checklist_path_rel": rel}
 
 
@@ -222,6 +230,13 @@ def patch_ticket(req: Request) -> tuple[int, dict]:
         if not isinstance(confirmed, str) or not confirmed.strip():
             raise Fail(400, "confirmed must be the user's own words, not blank")
         words = confirmed.strip()
+    broken = None
+    if "still_broken" in body:
+        if not isinstance(body["still_broken"], str):
+            raise Fail(400, "still_broken must be text: what you saw (it may be blank)")
+        if status not in EDITOR_STATUSES or words is not None:
+            raise Fail(400, f"still_broken goes with a status of {', '.join(EDITOR_STATUSES)} and no confirmed")
+        broken = body["still_broken"].replace("\r\n", "\n").replace("\r", "\n").strip()
     ticket_id = req.params["id"]
     if status == tdb.MERGED_STATUS:
         raise Fail(409, f"{ticket_id} cannot be moved to merged from the Board: merging is done with the "
@@ -235,6 +250,12 @@ def patch_ticket(req: Request) -> tuple[int, dict]:
     if ticket.get("status") == tdb.MERGED_STATUS:
         raise Fail(409, f"{ticket_id} is merged into {ticket.get('merged_into')}: a merged ticket does not "
                         f"move on the Board (undoing a merge is the brain's merge tool's, ask Claude)")
+    if broken is not None:
+        name, ticket = load_issue(pr, ticket_id)
+        if ticket.get("status") != VERIFY_FROM:
+            raise Fail(409, f"{ticket_id} is {ticket.get('status')}: Still broken is only for an issue at {VERIFY_FROM}")
+        stored, warning = still_broken(req, name, ticket, broken, status)
+        return 200, {**with_checklist(pr, stored), **({"warning": warning} if warning else {})}
     if ticket.get("status") == status:
         return 200, with_checklist(pr, ticket)
     confirmed = words + BOARD_SUFFIX.format(status=status) if words else None

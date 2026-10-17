@@ -418,7 +418,7 @@ describe("A distiller candidate (DASH-D1-034)", () => {
 });
 
 describe("New memory (DASH-D1-034)", () => {
-  it("has the brain's seven types, global and every project as the scope, importance 6 by default, the text; no pin switch", async () => {
+  it("has the brain's seven types, global and every project but the brain as the scope, importance 6 by default, the text; no pin switch", async () => {
     fakeBrain();
     window.history.replaceState(null, "", "/memory?scope=beta");
     render(<App />);
@@ -429,13 +429,28 @@ describe("New memory (DASH-D1-034)", () => {
     expect(within(d).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["fact", "preference", "event", "insight", "task", "relationship", "decision"]);
     expect((within(d).getByRole("radio", { name: "fact" }) as HTMLInputElement).checked).toBe(true);
     const scope = within(d).getByLabelText("Scope") as HTMLSelectElement;
-    expect([...scope.options].map((o) => o.value)).toEqual(["global", "simplex_mind", "alpha", "beta"]);
+    expect([...scope.options].map((o) => o.value)).toEqual(["global", "alpha", "beta"]);   // simplex_mind's own are global
     expect(scope.value).toBe("beta");   // the list's scope
     expect((within(d).getByLabelText("Importance") as HTMLSelectElement).value).toBe("6");
-    expect(within(d).getByText("Recall brings in entries of 6 or more by itself.")).toBeTruthy();
+    expect(within(d).getByText("Recall may bring in entries of 6 or more by itself.")).toBeTruthy();
     expect(within(d).queryByRole("checkbox")).toBeNull();
     expect(within(d).queryByText(/pin/i)).toBeNull();
     expect((within(d).getByRole("button", { name: "Write entry" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("from the list filtered to simplex_mind, starts at global and sends global: recall never reads a simplex_mind scope", async () => {
+    const brain = fakeBrain();
+    window.history.replaceState(null, "", "/memory?scope=simplex_mind");
+    render(<App />);
+    await screen.findByTestId("memory-row-1");
+    fireEvent.click(screen.getByRole("button", { name: "New memory" }));
+    const d = dialog();
+    const scope = within(d).getByLabelText("Scope") as HTMLSelectElement;
+    expect(scope.value).toBe("global");
+    expect([...scope.options].map((o) => o.value)).not.toContain("simplex_mind");
+    fireEvent.change(within(d).getByLabelText("Memory"), { target: { value: "The brain keeps its hooks in one file" } });
+    await act(async () => { fireEvent.click(within(d).getByRole("button", { name: "Write entry" })); });
+    expect(writes(brain.calls)).toEqual([{ method: "POST", path: "/api/memory", body: { content: "The brain keeps its hooks in one file", type: "fact", scope: "global", importance: 6 } }]);
   });
 
   it("Write entry sends type, scope, importance and the text; a refusal stays in the dialog; a write opens the entry", async () => {
@@ -472,7 +487,7 @@ describe("New memory (DASH-D1-034)", () => {
     await waitFor(() => expect(screen.getByRole("tab", { name: /^Needs review/ }).textContent).toMatch(/\d/));
     fireEvent.click(screen.getByRole("button", { name: "New memory" }));
     const d = dialog();
-    expect(within(d).getByText("Recall brings in entries of 8 or more by itself.")).toBeTruthy();
+    expect(within(d).getByText("Recall may bring in entries of 8 or more by itself.")).toBeTruthy();
     expect((within(d).getByLabelText("Importance") as HTMLSelectElement).value).toBe("8");
     fireEvent.change(within(d).getByLabelText("Memory"), { target: { value: "Gamma exports at three" } });
     await act(async () => { fireEvent.click(within(d).getByRole("button", { name: "Write entry" })); });
@@ -486,7 +501,7 @@ describe("New memory (DASH-D1-034)", () => {
     await screen.findByTestId("memory-row-1");
     fireEvent.click(screen.getByRole("button", { name: "New memory" }));
     const d = dialog();
-    expect(within(d).getByText("Recall brings in entries at or above its importance floor by itself.")).toBeTruthy();
+    expect(within(d).getByText("Recall may bring in entries at or above its importance floor by itself.")).toBeTruthy();
     const imp = within(d).getByLabelText("Importance") as HTMLSelectElement;
     expect(imp.value).toBe("");
     expect(imp.options[0]?.textContent).toBe("—");

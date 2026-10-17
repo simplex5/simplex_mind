@@ -354,6 +354,10 @@ describe("the list: sort and filters in the URL", () => {
     expect([...tags.querySelectorAll(".spx-tag")].map((t) => t.textContent)).toEqual(["Severity: blocker×", "Project: simplex_mind×", "Project: alpha×"]);
     // a project name keeps its case in the tag as in the chip (R-D12)
     expect(tags.querySelectorAll("[data-own-case]").length).toBe(2);
+    // the group name is a label, uppercase as the open groups show it (copy rule); the value is not (DASH-D1-043 F1)
+    const groups = [...tags.querySelectorAll<HTMLElement>("[data-tag-group]")];
+    expect(groups.map((g) => [g.textContent, g.style.textTransform])).toEqual([["Severity: ", "uppercase"], ["Project: ", "uppercase"], ["Project: ", "uppercase"]]);
+    expect(groups.every((g) => !g.contains(g.parentElement?.querySelector("[data-own-case]") ?? null))).toBe(true);
     expect(rowIds()).toEqual(["ALPH-T9-002"]);
     // a tag's x removes that chip from the URL, as the chip's own x does
     fireEvent.click(within(tags).getByRole("button", { name: "Remove Severity blocker" }));

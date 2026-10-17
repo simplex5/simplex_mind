@@ -2,7 +2,7 @@
 each project's circle limit.
 
     GET /api/settings   {watch_folder, watch_folder_display, watch_folder_exists,
-                         circle_limit: {"<project>": {attempts, tokens_k}}}
+                         circle_limit: {"<project>": {attempts, tokens_k}}, settings_error}
     PUT /api/settings   body {watch_folder?: "<absolute path, ~ allowed>",
                               circle_limit?: {"<project>": {attempts, tokens_k} | null}} -> the same
 
@@ -17,6 +17,10 @@ not an existing folder is 400. circle_limit sets the limits of the projects it n
 {attempts, tokens_k} of whole numbers from 1, or null to go back to the default; the projects it
 does not name keep theirs. A bad limit or an unknown project is 400. Everything is checked before
 anything is written, so a refused PUT changes nothing.
+
+A data/settings.json that does not parse (server/settings.py Unreadable) is never overwritten: a PUT
+is 409 with the reason and writes nothing, and every answer meanwhile holds the defaults with the
+reason in settings_error (null while the file reads, or is not there yet).
 """
 
 from pathlib import Path
@@ -40,7 +44,8 @@ def _answer(data_dir: Path) -> dict:
     limits = {p["name"]: stored.get(p["name"]) or dict(settings.CIRCLE_LIMIT_DEFAULT)
               for p in projects_in_order(fresh_resolver())}
     return {"watch_folder": folder, "watch_folder_display": settings.display_path(folder),
-            "watch_folder_exists": Path(folder).is_dir(), "circle_limit": limits}
+            "watch_folder_exists": Path(folder).is_dir(), "circle_limit": limits,
+            "settings_error": settings.unreadable(data_dir)}
 
 
 @answers
@@ -73,11 +78,16 @@ def put_settings(req: Request) -> tuple[int, dict]:
             stored = settings.save_watch_folder(data_dir, raw)
         except settings.BadFolder as exc:
             raise Fail(400, str(exc)) from None
+        except settings.Unreadable as exc:
+            raise Fail(409, str(exc)) from None
         watcher = captures.watcher_for(data_dir)
         if watcher is not None:
             watcher.set_folder(Path(stored["watch_folder"]))
     if limits is not None:
-        settings.save_circle_limits(data_dir, limits)
+        try:
+            settings.save_circle_limits(data_dir, limits)
+        except settings.Unreadable as exc:
+            raise Fail(409, str(exc)) from None
     return 200, _answer(data_dir)
 
 

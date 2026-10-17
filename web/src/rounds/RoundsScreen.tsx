@@ -17,8 +17,8 @@ import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepProductName } from "../shell/productName";
 import {
-  CARRIED_FILTERS, CARRIED_LABEL, carriedOver, type Cell, defaultRound, PICKER_PREFIX, PICKER_SORTS, pickerFilters, roundFilters, ROUND_SORTS,
-  roundLink, type RoundView, roundViews, STEP_FILTERS, stepRows, type StepRow,
+  CARRIED_FILTERS, CARRIED_LABEL, CARRIED_PREFIX, CARRIED_SORTS, carriedOver, type Cell, defaultRound, PICKER_PREFIX, PICKER_SORTS, pickerFilters,
+  roundFilters, ROUND_SORTS, roundLink, type RoundView, roundViews, STEP_FILTERS, STEP_SORTS, stepRows, type StepRow, STEPS_PREFIX,
 } from "./model";
 
 function counted<T>(items: readonly T[], variables: readonly FilterVariable<T>[]): Record<string, Record<string, number>> {
@@ -96,11 +96,12 @@ function Legend() {
 }
 
 function StepHistory({ rows, rounds, selected, query }: { rows: StepRow[]; rounds: RoundView[]; selected: number; query: URLSearchParams }) {
-  const shown = applyFilters(rows, STEP_FILTERS, query);
+  const shown = sortItems(applyFilters(rows, STEP_FILTERS, query), query, STEP_SORTS, STEPS_PREFIX);
   const th: React.CSSProperties = { padding: "8px 10px", ...kitMono, fontWeight: 500, borderBottom: "2px solid var(--border-default)" };
   return (
     <Card label="Step history" labelRight={<Legend />} padded={false}>
-      <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--border-hair)" }}>
+      <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--border-hair)", display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap" }}>
+        <SortControls options={STEP_SORTS} query={query} prefix={STEPS_PREFIX} name="steps" />
         <FilterRow variables={STEP_FILTERS} query={query} counts={counted(rows, STEP_FILTERS)} />
       </div>
       <div style={{ overflowX: "auto" }}>
@@ -158,13 +159,16 @@ function Summary({ round, slugLink }: { round: RoundView; slugLink: boolean }) {
 function Carried({ rows, rounds, cur, query }: { rows: StepRow[]; rounds: RoundView[]; cur: number; query: URLSearchParams }) {
   const prev = rounds[cur - 1];
   const carried = carriedOver(rows, cur);
-  const shown = applyFilters(carried, CARRIED_FILTERS, query);
+  const shown = sortItems(applyFilters(carried, CARRIED_FILTERS, query), query, CARRIED_SORTS, CARRIED_PREFIX);
   return (
     <Card label={prev ? "Carried over from round " + prev.n : "Carried over"} data-testid="carried">
       {!prev ? <span style={{ fontSize: 13, color: "var(--text-faint)" }}>No earlier round.</span>
         : !carried.length ? <span style={{ fontSize: 13, color: "var(--text-faint)" }}>Nothing failed in the previous round.</span> : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <FilterRow variables={CARRIED_FILTERS} query={query} counts={counted(carried, CARRIED_FILTERS)} />
+            <div style={{ display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap" }}>
+              <SortControls options={CARRIED_SORTS} query={query} prefix={CARRIED_PREFIX} name="carried over" />
+              <FilterRow variables={CARRIED_FILTERS} query={query} counts={counted(carried, CARRIED_FILTERS)} />
+            </div>
             {shown.length === 0 && <span style={{ ...kitMono, color: "var(--text-faint)" }}>No step matches</span>}
             {shown.map(({ row, now }) => (
               <div key={row.key} data-testid="carried-row" style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13 }}>
@@ -183,7 +187,8 @@ function Carried({ rows, rounds, cur, query }: { rows: StepRow[]; rounds: RoundV
  * Workspace › Rounds (DASH-D1-031): a ticket's manual-test rounds, polled every 5 s so the Live
  * round follows the runner's marks. The view is the URL (memory #381): `?ticket=` (or
  * `?project=&slug=`), `round=` (the selected round), the rounds' `sort=`, `dir=`, `result=` and `repo=`, the
- * step history's `failing=` and `changed=`, the carried-over list's `carried=`, and the picker's `picker.sort=`, `picker.dir=` and
+ * step history's `failing=`, `changed=`, `steps.sort=` and `steps.dir=`, the carried-over list's `carried=`,
+ * `carried.sort=` and `carried.dir=`, and the picker's `picker.sort=`, `picker.dir=` and
  * `picker.project=`.
  */
 export function RoundsScreen() {

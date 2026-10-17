@@ -33,7 +33,7 @@ export const DELETED_VIEW = "deleted";
 /** `?pinfirst=0`: the sort alone, pinned notes not lifted to the top. */
 export const PIN_FIRST_KEY = "pinfirst";
 
-/** The scope a note is saved to memory under (routes/notes.py memory_scope): its project, or global for simplex_mind's own. */
+/** The scope a note, or a New memory, is saved to memory under (routes/common.py memory_scope): its project, or global for simplex_mind's own. */
 export function memoryScope(project: string): string {
   return project === BRAIN_PROJECT ? "global" : project;
 }

@@ -24,6 +24,12 @@ export interface StepRow {
   failing: boolean;
   /** It has passed in one round and failed in another. */
   changed: boolean;
+  /** Its place in the history's own order (stepRows), from 0: the Step order sort. */
+  order: number;
+  /** Its latest pass or fail, or null when no round marked it. */
+  latest: "pass" | "fail" | null;
+  /** The rounds it failed in. */
+  fails: number;
 }
 
 /** A round with its counts and its place in the ticket's rounds (oldest first), for the cards. */
@@ -62,8 +68,10 @@ export function stepRows(rounds: readonly Round[]): StepRow[] {
       if (seen.has(key)) continue;
       seen.add(key);
       const cells = rounds.map((r) => cellOf(r, key));
-      const marked = cells.filter((c) => c === "pass" || c === "fail");
-      rows.push({ key, id: s.id, title: s.title, cells, failing: marked[marked.length - 1] === "fail", changed: marked.includes("pass") && marked.includes("fail") });
+      const marked = cells.filter((c): c is "pass" | "fail" => c === "pass" || c === "fail");
+      const latest = marked[marked.length - 1] ?? null;
+      rows.push({ key, id: s.id, title: s.title, cells, failing: latest === "fail", changed: marked.includes("pass") && marked.includes("fail"),
+        order: rows.length, latest, fails: marked.filter((c) => c === "fail").length });
     }
   }
   return rows;
@@ -140,6 +148,38 @@ const YES = { value: "yes" };
 export const STEP_FILTERS: readonly FilterVariable<StepRow>[] = [
   { key: "failing", label: "Only failing now", hideLabel: true, field: "failing", values: [{ ...YES, label: "Only failing now" }], bucket: (raw) => (raw ? "yes" : null) },
   { key: "changed", label: "Changed between rounds", hideLabel: true, field: "changed", values: [{ ...YES, label: "Changed between rounds" }], bucket: (raw) => (raw ? "yes" : null) },
+];
+
+/** A step's latest result as a sort key: failing first ascending, then never marked, then passing. */
+const LATEST_RANK: Record<"fail" | "none" | "pass", number> = { fail: 0, none: 1, pass: 2 };
+const byOrder = (a: StepRow, b: StepRow) => a.order - b.order;
+
+/**
+ * The step history's sorts, keyed under STEPS_PREFIX: `?steps.sort=order|title|result|fails&steps.dir=`.
+ * The default is the history's own order (stepRows: the newest round's checklist order). Ties keep
+ * that order, whichever the direction.
+ */
+export const STEPS_PREFIX = "steps.";
+export const STEP_SORTS: readonly SortOption<StepRow>[] = [
+  { value: "order", label: "Step order", asc: "Checklist order", desc: "Reverse order", defaultDir: "asc", compare: (a, b, dir) => byOrder(a, b) * dir },
+  { value: "title", label: "Title", asc: "A–Z", desc: "Z–A", defaultDir: "asc", compare: (a, b, dir) => a.title.localeCompare(b.title) * dir || byOrder(a, b) },
+  { value: "result", label: "Latest result", asc: "Failing first", desc: "Passing first", defaultDir: "asc",
+    compare: (a, b, dir) => (LATEST_RANK[a.latest ?? "none"] - LATEST_RANK[b.latest ?? "none"]) * dir || byOrder(a, b) },
+  { value: "fails", label: "Failures", asc: "Fewest first", desc: "Most first", defaultDir: "desc", compare: (a, b, dir) => (a.fails - b.fails) * dir || byOrder(a, b) },
+];
+
+type CarriedRow = { row: StepRow; now: CarriedState };
+/** How a carried-over step stands now, as a sort key: still failing first ascending. */
+const NOW_RANK: Record<CarriedState, number> = { fails: 0, "not-run": 1, passes: 2 };
+
+/** The carried-over list's sorts, keyed under CARRIED_PREFIX: `?carried.sort=order|title|status|fails&carried.dir=`. */
+export const CARRIED_PREFIX = "carried.";
+export const CARRIED_SORTS: readonly SortOption<CarriedRow>[] = [
+  { value: "order", label: "Step order", asc: "Checklist order", desc: "Reverse order", defaultDir: "asc", compare: (a, b, dir) => byOrder(a.row, b.row) * dir },
+  { value: "title", label: "Title", asc: "A–Z", desc: "Z–A", defaultDir: "asc", compare: (a, b, dir) => a.row.title.localeCompare(b.row.title) * dir || byOrder(a.row, b.row) },
+  { value: "status", label: "Now", asc: "Still fails first", desc: "Now passes first", defaultDir: "asc",
+    compare: (a, b, dir) => (NOW_RANK[a.now] - NOW_RANK[b.now]) * dir || byOrder(a.row, b.row) },
+  { value: "fails", label: "Failures", asc: "Fewest first", desc: "Most first", defaultDir: "desc", compare: (a, b, dir) => (a.row.fails - b.row.fails) * dir || byOrder(a.row, b.row) },
 ];
 
 export const PICKER_PREFIX = "picker.";

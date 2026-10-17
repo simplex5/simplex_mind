@@ -4,6 +4,7 @@ The world is built with the brain's own functions in a temporary brain (conftest
 conversation history with the brain's own writers; a stored ticket is read back through ticket_db."""
 
 import json
+import re
 import sqlite3
 import struct
 import sys
@@ -211,6 +212,57 @@ def test_only_the_status_changes_here(world, monkeypatch):
     assert world.ticket(tid)["title"] == "a task"
     assert world.move("ALPH-T9-999", {"status": "open"})[0] == 404
     assert world.move("ZZZ-T9-001", {"status": "open"})[0] == 404
+
+
+@pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])
+def test_still_broken_on_a_drop_out_of_awaiting_is_verifys_round_to_the_dropped_status(world, status):
+    """DASH-D1-048 item 3 (ruling memory #412): the issue lands where it was dropped, with Verify's own
+    Still broken write (routes/issues.py still_broken): the note at the top of Actual and the round the
+    attempts count. A plain move of the same issue writes no round."""
+    bug = world.ids["reported"]
+    assert world.tdb.update_ticket(bug, target="alpha", status="pending_user_verification")["success"]
+    assert row(world.board(), bug)["attempts"] == 1
+    code, got = world.move(bug, {"status": status, "still_broken": "  The sort still drops the newest row  "})
+    assert code == 200 and got["status"] == status and "warning" not in got, got
+    stored = world.ticket(bug)
+    assert stored["status"] == status
+    assert re.search(r"Still broken \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\): The sort still drops the newest row$", stored["notes"])
+    assert "The sort still drops the newest row" in stored["description"]
+    assert row(world.board(), bug)["attempts"] == 2          # the round counted, out of Awaiting you too
+    assert world.tdb.update_ticket(bug, target="alpha", status="pending_user_verification")["success"]
+    assert row(world.board(), bug)["attempts"] == 2          # parked again: 1 + one Still broken
+    # blank: the round without a note text, Actual as it was
+    before = world.ticket(bug)["description"]
+    assert world.move(bug, {"status": status, "still_broken": ""})[0] == 200
+    assert world.ticket(bug)["description"] == before and world.ticket(bug)["notes"].rstrip().endswith(")")
+    assert row(world.board(), bug)["attempts"] == 3
+
+
+def test_a_plain_move_out_of_awaiting_writes_no_round(world):
+    bug = world.ids["reported"]
+    assert world.tdb.update_ticket(bug, target="alpha", status="pending_user_verification")["success"]
+    assert world.move(bug, {"status": "blocked"})[0] == 200
+    assert "Still broken" not in (world.ticket(bug)["notes"] or "") and row(world.board(), bug)["attempts"] == 0
+
+
+def test_still_broken_is_refused_where_verify_would_refuse_it_and_writes_nothing(world):
+    bug, task = world.ids["reported"], world.ids["agent"]   # an agent-found bug is not an issue
+    assert world.tdb.update_ticket(task, target="alpha", status="pending_user_verification")["success"]
+    before = world.ticket(task)
+    code, got = world.move(task, {"status": "open", "still_broken": "x"})   # not an issue
+    assert code == 404 and "not an issue" in got["error"], got
+    unchanged(world, task, before)
+    before = world.ticket(bug)                                             # an issue, but open
+    code, got = world.move(bug, {"status": "blocked", "still_broken": "x"})
+    assert code == 409 and "only for an issue at pending_user_verification" in got["error"], got
+    unchanged(world, bug, before)
+    assert world.tdb.update_ticket(bug, target="alpha", status="pending_user_verification")["success"]
+    before = world.ticket(bug)
+    for body in ({"status": "done", "still_broken": "x"}, {"status": "pending_user_verification", "still_broken": "x"},
+                 {"status": "open", "still_broken": "x", "confirmed": "words"}, {"status": "open", "still_broken": None},
+                 {"status": "open", "still_broken": 3}):
+        assert world.move(bug, body)[0] == 400, body
+    unchanged(world, bug, before)
 
 
 def test_the_same_status_writes_nothing(world):

@@ -273,6 +273,90 @@ def test_a_checklist_a_ticket_records_is_its_round_also_after_it_moved_to_comple
     assert [(r["file"]["path_rel"], r["pending"]) for r in rows["rounds"]] == [(f"testing/2026-10-10/completed/{name}", False)]
 
 
+def _recording_ticket(world, path: Path, title: str = "sweep") -> str:
+    got = world.tdb.create_ticket(target="alpha", ticket_type="task", title=title)
+    tid = got["ticket"]["id"] if "ticket" in got else got["id"]
+    assert world.tdb.update_ticket(tid, target="alpha", checklist=str(path))["success"]
+    return tid
+
+
+def _round_ids(world, project: str = "alpha") -> dict:
+    res = world.live.request("GET", "/api/checklists?project=" + project)
+    assert res.status == 200, res.text
+    return {r["name"]: r["round_ticket_ids"] for r in json.loads(res.body)}
+
+
+def test_a_recorded_checklist_reached_through_symlinked_folders_keeps_its_registered_path_and_its_round(
+        world, tmp_brain, tmp_path):
+    """DASH-D1-044 F1: a ticket's checklist_path_rel reads as registered, as the checklist list's path_rel
+    does, and the recorded file is still matched to its rounds through the symlinks."""
+    shared = tmp_path / "shared-testing"
+    (world.alpha / "testing").mkdir()
+    (world.alpha / "testing").rename(shared)
+    (world.alpha / "testing").symlink_to(shared, target_is_directory=True)
+    link = tmp_path / "alpha-link"
+    link.symlink_to(world.alpha, target_is_directory=True)
+    tmp_brain.projects_yaml.write_text(tmp_brain.projects_yaml.read_text().replace(f"path: {world.alpha}\n", f"path: {link}\n"))
+    tmp_brain.modules["project_resolver"].load_projects(refresh=True)
+    name = "01-2026-10-10_backlog-sweep-manual-tests.md"
+    world.put("alpha", "2026-10-10", name, "# Backlog sweep — manual tests\n\n## Steps\n\n- [ ] **A1. One**\n")
+    tid = _recording_ticket(world, link / "testing" / "2026-10-10" / name)
+    res = world.live.request("GET", f"/api/tickets/{tid}")
+    assert res.status == 200, res.text
+    one = json.loads(res.body)
+    # computed from the resolved folders it was the shared tree's full real path
+    assert (one["checklist_project"], one["checklist_path_rel"]) == ("alpha", f"testing/2026-10-10/{name}")
+    assert _round_ids(world)[name] == [tid]
+    _, rows = world.get("?ticket=" + tid)
+    assert [r["file"]["path_rel"] for r in rows["rounds"]] == [f"testing/2026-10-10/{name}"]
+
+
+@pytest.fixture
+def recorded_reads(world, monkeypatch):
+    """The brain's list_tickets calls the recorded-paths read makes (include_merged), by project, on an empty cache."""
+    from server.routes import checklists as checklist_routes
+    from server.routes.common import ticket_db
+    monkeypatch.setattr(checklist_routes, "_recorded_cache", {}, raising=False)
+    tdb, real, calls = ticket_db(), ticket_db().list_tickets, []
+
+    def spy(*args, **kwargs):
+        if kwargs.get("include_merged"):
+            calls.append(kwargs.get("target"))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(tdb, "list_tickets", spy)
+    return calls
+
+
+def test_recorded_paths_are_read_once_until_that_tickets_db_changes(world, recorded_reads):
+    """DASH-D1-031 F4: the Checklists list and the Issues screen poll every 5 s; each tickets.db is read
+    again only when it was written."""
+    first = world.put("alpha", "2026-10-10", "01-2026-10-10_a-manual-tests.md", "# A — manual tests\n\n- [ ] **A1. One**\n")
+    second = world.put("alpha", "2026-10-11", "01-2026-10-11_b-manual-tests.md", "# B — manual tests\n\n- [ ] **A1. One**\n")
+    tid = _recording_ticket(world, first)
+    assert _round_ids(world)[first.name] == [tid]
+    assert _round_ids(world)[first.name] == [tid]
+    world.get("?ticket=" + tid)
+    assert recorded_reads.count("alpha") == 1   # three reads, one read of alpha's tickets.db
+    other = _recording_ticket(world, second, title="second sweep")
+    ids = _round_ids(world)
+    assert (ids[first.name], ids[second.name]) == ([tid], [other])   # the write is seen at once
+    assert recorded_reads.count("alpha") == 2
+
+
+def test_one_unreadable_tickets_db_records_nothing_for_that_project_only(world):
+    """DASH-D1-031 F5: a broken beta tickets.db leaves alpha's recorded rounds, the Checklists list and
+    the Rounds page answering."""
+    path = world.put("alpha", "2026-10-10", "01-2026-10-10_backlog-sweep-manual-tests.md",
+                     "# Backlog sweep — manual tests\n\n## Steps\n\n- [ ] **A1. One**\n")
+    tid = _recording_ticket(world, path)
+    (world.beta / "database").mkdir()
+    (world.beta / "database" / "tickets.db").write_bytes(b"this is not a sqlite database " * 64)
+    assert _round_ids(world)[path.name] == [tid]
+    code, rows = world.get("?ticket=" + tid)
+    assert code == 200 and [r["file"]["name"] for r in rows["rounds"]] == [path.name]
+    assert [t["id"] for t in world.get()[1]["tickets"]] == [tid]
+
+
 def test_the_newest_pending_round_is_live_even_when_a_completed_round_is_newer(world):
     text = checklist("ALPH-T9-001", "A1. One")
     world.put("alpha", "2026-10-10", "01-2026-10-10_a-manual-tests.md", text)
