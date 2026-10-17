@@ -83,7 +83,7 @@ function NavFooter() {
           : <Badge tone="danger" dot title={health.error?.message}>Server offline</Badge>}
       </div>
       <span style={{ fontFamily: "var(--font-display)", fontSize: 18, color: "var(--lavender)" }}>64K RAM SYSTEM · 38911 BYTES FREE</span>
-      <span style={{ ...kitMono, fontSize: 10, color: "var(--text-faint)" }}>v0.1 · 127.0.0.1:4317</span>
+      <span style={{ ...kitMono, fontSize: 10, color: "var(--text-faint)" }}>v0.1 · {window.location.host}</span>
     </div>
   );
 }
