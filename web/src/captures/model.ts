@@ -2,12 +2,17 @@
 // its attached issue's project and status. Issue statuses are the brain's own (CLAUDE.md.ref, Rules of
 // the data 6), labelled as the Issues list labels them.
 import type { Capture, CaptureVia, Issue, IssueProject, TicketStatus } from "../api/types";
-import { STATUS_LABEL } from "../issues/model";
+import { heldBy, STATUS_LABEL } from "../issues/model";
+import type { SelectGroup, SelectOption } from "../components/forms/Select";
 import type { FilterVariable } from "../screens/filters";
 
-/** A capture with its attached issue's project and status: null without an issue, or one /api/issues does not list. */
+/**
+ * A capture with the issue it belongs to (`owner`, heldBy: its link, else an open issue's write-up) and
+ * that issue's project and status: null without an owner, or for one /api/issues does not list.
+ */
 export interface CaptureRow extends Capture {
   via: CaptureVia;
+  owner: string | null;
   issue_project: string | null;
   issue_status: TicketStatus | null;
 }
@@ -17,12 +22,13 @@ export function viaOf(c: Pick<Capture, "via" | "source">): CaptureVia {
   return c.via ?? (c.source ? "watched" : "pasted");
 }
 
-/** Each capture joined in the browser with the issue its `issue` names, from GET /api/issues (all projects). */
+/** Each capture joined in the browser with the issue it belongs to (heldBy), from GET /api/issues (all projects). */
 export function joinIssues(captures: readonly Capture[], issues: readonly Issue[]): CaptureRow[] {
   const byId = new Map(issues.map((i) => [i.id, i]));
   return captures.map((c) => {
-    const issue = c.issue ? byId.get(c.issue) : undefined;
-    return { ...c, via: viaOf(c), issue_project: issue?.project ?? null, issue_status: issue?.status ?? null };
+    const owner = heldBy(c, issues);
+    const issue = owner ? byId.get(owner) : undefined;
+    return { ...c, via: viaOf(c), owner, issue_project: issue?.project ?? null, issue_status: issue?.status ?? null };
   });
 }
 
@@ -61,9 +67,10 @@ export const LEGACY_FILTER_KEY = "filter";
 
 /**
  * The inbox's filter variables (DASH-D1-022): Assignment, Taken (local days before `now`), Source,
- * File type, and the attached issue's Project and Ticket status, as
- * `?assignment=unassigned&taken=7d&via=watched,dropped&type=png&project=alpha&status=open`. A capture
- * with no issue, or one /api/issues does not list, matches no Project and no Ticket status value.
+ * File type, and the Project and Ticket status of the issue it belongs to (heldBy), as
+ * `?assignment=unassigned&taken=7d&via=watched,dropped&type=png&project=alpha&status=open`. Assigned
+ * is a capture with an owner (its link, else an open issue's write-up naming it). A capture
+ * with no owner, or one /api/issues does not list, matches no Project and no Ticket status value.
  * `issuesPending` (the issues are not known yet: loading, or the read failed) makes the two issue
  * groups pending: they show that line and filter nothing until the issues arrive.
  */
@@ -71,7 +78,7 @@ export function captureFilters(rows: readonly CaptureRow[], projects: readonly I
   const pending = issuesPending === null ? {} : { pending: issuesPending };
   const names = [...new Set([...projects.map((p) => p.name), ...rows.flatMap((r) => (r.issue_project ? [r.issue_project] : []))])];
   return [
-    { key: ASSIGNMENT_KEY, label: "Assignment", field: "issue", values: [{ value: "unassigned", label: "Unassigned" }, { value: "assigned", label: "Assigned" }],
+    { key: ASSIGNMENT_KEY, label: "Assignment", field: "owner", values: [{ value: "unassigned", label: "Unassigned" }, { value: "assigned", label: "Assigned" }],
       bucket: (raw) => (raw ? "assigned" : "unassigned") },
     { key: "taken", label: "Taken", field: "time", values: TAKEN, bucket: (raw) => (typeof raw === "string" ? takenBands(raw, now) : null) },
     { key: "via", label: "Source", field: "via", values: [
@@ -97,4 +104,47 @@ export function mapLegacyFilter(query: URLSearchParams): URLSearchParams | null 
   const chosen = (next.get(ASSIGNMENT_KEY) ?? "").split(",").map((v) => v.trim()).filter(Boolean);
   if (!chosen.includes("unassigned")) next.set(ASSIGNMENT_KEY, [...chosen, "unassigned"].join(","));
   return next;
+}
+
+/** The assign select's last option: the Issues screen's new-issue form with this screenshot chosen. */
+export const NEW_ISSUE = { value: "__new", label: "+ New issue from this" };
+/** Its title on a capture attached to an issue: a capture belongs to one issue (R-D23). */
+export const NEW_ISSUE_HELD = "Attached to an issue: choose Unassigned first, a capture belongs to one issue";
+export const UNASSIGNED = "Unassigned";
+/** An issue's option is cut to this many characters: a native select's list is as wide as its longest option. */
+export const ISSUE_LABEL_MAX = 56;
+
+/** `<ID> · <title>`, cut with an ellipsis to ISSUE_LABEL_MAX; a blank title reads as the Issues list's "Untitled issue". */
+export function issueLabel(issue: Pick<Issue, "id" | "title">): string {
+  const full = issue.id + " · " + ((issue.title ?? "").trim() || "Untitled issue");
+  return full.length > ISSUE_LABEL_MAX ? full.slice(0, ISSUE_LABEL_MAX - 1).trimEnd() + "…" : full;
+}
+
+/** The statuses of an issue not yet fixed: the ones the assign select offers (open, in progress, blocked). */
+export const UNFIXED: readonly TicketStatus[] = ["open", "in_progress", "blocked"];
+
+/**
+ * A capture card's assign select (README §3, DASH-D1-009), as the Select component's options:
+ * Unassigned; the issue the capture belongs to (heldBy: its link, else a write-up naming it; by its
+ * id alone while /api/issues does not list it); the issues not yet fixed (UNFIXED) of every project, one group per project in the list's
+ * project order, newest reported first, less the attached one; then "+ New issue from this", which a
+ * capture attached to an issue cannot take (R-D23), its title saying why.
+ */
+export function assignChoices(capture: Pick<Capture, "id" | "issue">, issues: readonly Issue[], projects: readonly IssueProject[]): (SelectOption | SelectGroup)[] {
+  const out: (SelectOption | SelectGroup)[] = [{ value: "", label: UNASSIGNED }];
+  const holder = heldBy(capture, issues);
+  if (holder) {
+    const held = issues.find((i) => i.id === holder);
+    out.push({ value: holder, label: held ? issueLabel(held) : holder });
+  }
+  const unfixed = issues.filter((i) => UNFIXED.includes(i.status) && i.id !== holder);
+  const names = [...new Set([...projects.map((p) => p.name), ...unfixed.map((i) => i.project)])];
+  for (const name of names) {
+    const options = unfixed.filter((i) => i.project === name)
+      .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "") || a.id.localeCompare(b.id))
+      .map((i) => ({ value: i.id, label: issueLabel(i) }));
+    if (options.length > 0) out.push({ group: name, options });
+  }
+  out.push(holder ? { ...NEW_ISSUE, disabled: true, title: NEW_ISSUE_HELD } : { ...NEW_ISSUE });
+  return out;
 }

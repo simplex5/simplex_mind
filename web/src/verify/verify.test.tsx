@@ -347,6 +347,16 @@ describe("the detail: compare view and the after screenshot", () => {
   const OTHER = cap("c0000000000o1", "other.png", "2026-10-12T10:00:00Z", "ALPH-T9-001");
   const withBefore = QUEUE.map((i) => (i.id === "ALPH-T9-002" ? { ...i, capture: BEFORE.id, capture_path: BEFORE.path } : i));
 
+  it("labels · new only a capture no issue holds: one another open issue's write-up names, with no link, is not new (heldBy)", async () => {
+    const NAMED = cap("c0000000000n1", "named.png", "2026-10-12T11:00:00Z");
+    const queue = withBefore.map((i) => (i.id === "ALPH-T9-001" ? { ...i, capture: NAMED.id, capture_path: NAMED.path } : i));
+    server(queue, { captures: [AUTO, NAMED, BEFORE], after: { "ALPH-T9-002": AUTO } });
+    open("/review/verify?id=ALPH-T9-002");
+    await waitFor(() => expect((screen.getByLabelText("After screenshot") as HTMLSelectElement).value).toBe(AUTO.id));
+    const labels = [...(screen.getByLabelText("After screenshot") as HTMLSelectElement).options].map((o) => (o.textContent ?? "").replace(/^\d{4}-\d\d-\d\d \d\d:\d\d · /, ""));
+    expect(labels.slice(1)).toEqual(["after-auto.png · new", "named.png"]);
+  });
+
   it("shows BEFORE and the server's after pick by default; the select lists every other capture, the unassigned ones · new", async () => {
     server(withBefore, { captures: [AUTO, OTHER, BEFORE], after: { "ALPH-T9-002": AUTO } });
     open("/review/verify?id=ALPH-T9-002");
@@ -555,6 +565,11 @@ describe("model", () => {
   it("afterOptions leaves out the before screenshot and labels the unassigned · new; sliderClip", () => {
     const o = afterOptions([cap("x", "x.png", "bad time"), cap("y", "y.png", "bad time", "I-1")], "y");
     expect(o).toEqual([{ value: "", label: "None yet" }, { value: "x", label: "bad time · x.png · new" }]);
+    // · new reads who holds a capture (heldBy): an open issue's write-up holds it with no link, a done one's does not
+    const named = (id: string, captureId: string, status: Issue["status"]) => ({ id, status, capture: captureId }) as Issue;
+    const z = cap("z", "z.png", "bad time");
+    expect(afterOptions([z], null, [named("I-2", "z", "in_progress")])[1]?.label).toBe("bad time · z.png");
+    expect(afterOptions([z], null, [named("I-2", "z", "done")])[1]?.label).toBe("bad time · z.png · new");
     expect(sliderClip(12.5)).toBe("inset(0 0 0 12.5%)");
   });
 });

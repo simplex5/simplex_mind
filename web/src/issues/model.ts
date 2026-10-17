@@ -1,7 +1,7 @@
 // Review › Issues (DASH-D1-009, DASH-D1-019): the list's sorts and filters, the pin maths, the
 // dictation split and the new issue's draft. An issue is a view of a bug ticket the user reported
 // (memory #382); its statuses are the brain's own (CLAUDE.md.ref, Rules of the data 6).
-import type { Issue, IssuePin, IssueProject, IssueSeverity, TicketStatus } from "../api/types";
+import type { Capture, Issue, IssuePin, IssueProject, IssueSeverity, TicketStatus } from "../api/types";
 import type { BadgeProps } from "../components/core/Badge";
 import type { FilterVariable } from "../screens/filters";
 import { compareBy, type SortOption } from "../screens/sort";
@@ -154,6 +154,53 @@ export interface IssueDraft extends IssueForm {
 
 export function emptyDraft(project: string): IssueDraft {
   return { project, title: "", severity: "minor", area: "", status: "open", expected: "", actual: "", repro: [], capture: null, pins: [], docs: [] };
+}
+
+/** `?id=new&capture=<capture id>`: the new issue's form with that screenshot chosen (Captures' "+ New issue from this"). */
+export const PRESELECT_KEY = "capture";
+
+/**
+ * The new issue's form as it opens: the stored draft (kept until create, 6b), else an empty one, in
+ * the one chosen project when the draft has none. `capture`, read once from the URL, replaces the
+ * draft's screenshot, and the draft's pins leave with the old one (they were placed on it). The
+ * project is never taken from the screenshot: it still has to be chosen.
+ */
+export function openingDraft(draft: IssueDraft | null, single: string, capture: string | null): IssueDraft {
+  const base = draft ? { ...draft, project: draft.project || single } : emptyDraft(single);
+  if (!capture) return base;
+  return { ...base, capture, pins: base.capture === capture ? base.pins : [] };
+}
+
+/** An issue in these statuses no longer holds the screenshot its write-up names (routes/issues.py CLOSED_STATUSES). */
+export const CLOSED_STATUSES: readonly TicketStatus[] = ["done", "wont_fix"];
+
+/**
+ * The issue a capture belongs to, as the server decides it (routes/issues.py check_free, R-D23): its
+ * own link, else an open issue (not done or won't fix) whose write-up names it (a capture unassigned
+ * on its own, before DASH-D1-009, left the write-up naming it), else null. Every view of who holds a
+ * capture reads this: the Captures card (select, NEW badge, the Assignment, Project and Ticket status
+ * filters), the editor's Screenshot select, the INBOX readout, and the new form's preselect.
+ */
+export function heldBy(capture: Pick<Capture, "id" | "issue">, issues: readonly Issue[]): string | null {
+  return capture.issue ?? issues.find((i) => i.capture === capture.id && !CLOSED_STATUSES.includes(i.status))?.id ?? null;
+}
+
+/** The server's own words for a capture held by another issue (routes/issues.py check_free, R-D23). */
+export function heldMessage(issue: string): string {
+  return "capture is attached to " + issue;
+}
+
+/**
+ * Why the URL's `capture` cannot be preselected, or null when it can: it is not in the inbox (or the
+ * inbox cannot be read), or it belongs to an issue (heldBy), which a new issue would be refused.
+ */
+export function preselectRefusal(id: string, captures: readonly Capture[] | null, issues: readonly Issue[]): string | null {
+  if (captures === null) return "Cannot read the inbox to check capture " + id + ": the new issue opens without a screenshot";
+  const capture = captures.find((c) => c.id === id);
+  if (!capture) return "No capture " + id + " in the inbox: the new issue opens without a screenshot";
+  const holder = heldBy(capture, issues);
+  if (holder !== null) return capture.name + " is attached to " + holder + ": the new issue opens without it, a capture belongs to one issue";
+  return null;
 }
 
 /** The one localStorage key of the new issue's draft (memory #382: the unsaved write-up is only the open form). */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Capture, Issue } from "../api/types";
 import { applyFilters, chosenCount, valueCounts } from "../screens/filters";
+import { heldBy } from "../issues/model";
 import { captureFilters, fileTypeOf, joinIssues, mapLegacyFilter, takenBands, viaOf, type CaptureRow } from "./model";
 
 function cap(id: string, over: Partial<Capture> = {}): Capture {
@@ -115,5 +116,23 @@ describe("the old ?filter=unassigned link", () => {
     expect(mapLegacyFilter(new URLSearchParams("filter=unassigned&assignment=unassigned"))?.toString()).toBe("assignment=unassigned");
     expect(mapLegacyFilter(new URLSearchParams("assignment=unassigned"))).toBeNull();
     expect(mapLegacyFilter(new URLSearchParams("filter=all"))).toBeNull();
+  });
+});
+
+describe("who a capture belongs to (heldBy, DASH-D1-009)", () => {
+  const named = (id: string, capture: string, status: Issue["status"] = "open") => ({ ...issue(id, "alpha", status), capture });
+  it("is its link, else an open issue whose write-up names it; a done or won't fix write-up holds nothing", () => {
+    expect(heldBy(cap("c1", { issue: "ALPH-1" }), [named("ALPH-2", "c1")])).toBe("ALPH-1");   // the link wins
+    expect(heldBy(cap("c1"), [named("ALPH-2", "c1")])).toBe("ALPH-2");
+    for (const status of ["in_progress", "blocked", "pending_user_verification"] as const) expect(heldBy(cap("c1"), [named("ALPH-2", "c1", status)])).toBe("ALPH-2");
+    for (const status of ["done", "wont_fix"] as const) expect(heldBy(cap("c1"), [named("ALPH-2", "c1", status)])).toBeNull();
+    expect(heldBy(cap("c1"), [named("ALPH-2", "c9")])).toBeNull();
+  });
+
+  it("gives each row its owner, and the owner's project and status", () => {
+    const rows = joinIssues([cap("c1"), cap("c2", { issue: "BETA-1" }), cap("c3")], [named("ALPH-2", "c1", "blocked"), issue("BETA-1", "beta", "open")]);
+    expect(rows.map((r) => [r.owner, r.issue_project, r.issue_status])).toEqual([["ALPH-2", "alpha", "blocked"], ["BETA-1", "beta", "open"], [null, null, null]]);
+    const vars = captureFilters(rows, [], NOW);
+    expect(applyFilters(rows, vars, new URLSearchParams("assignment=assigned")).map((r) => r.id)).toEqual(["c1", "c2"]);
   });
 });

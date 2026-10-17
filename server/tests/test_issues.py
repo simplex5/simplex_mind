@@ -651,3 +651,84 @@ def test_git_heads_are_cached_for_60_seconds(world, monkeypatch):
     assert world.call("GET", "/api/issues")[1]["projects"] == first and len(calls) == spawned
     clock[0] += 2
     assert world.call("GET", "/api/issues")[1]["projects"] == first and len(calls) == 2 * spawned
+
+
+def stale(world: World) -> tuple[str, str]:
+    """Piece 5's bare Unassigned: issue A's write-up names capture c, and c's own link is empty."""
+    cid = world.capture()
+    _, issue = create(world, capture=cid)
+    code, _ = world.call("PATCH", f"/api/captures/{cid}", {"issue": None})
+    assert code == 200 and world.store().get(cid)["issue"] is None
+    assert issues.parse_writeup(world.ticket(issue["id"])["description"])["capture"] == cid
+    return issue["id"], cid
+
+
+def test_naming_the_capture_the_write_up_already_names_sets_the_link(world):
+    tid, cid = stale(world)
+    before = world.ticket(tid)["description"]
+    code, got = world.call("PATCH", f"/api/issues/{tid}", {"capture": cid})
+    assert code == 200 and got["capture"] == cid
+    assert world.store().get(cid)["issue"] == tid                 # relinked though nothing was written
+    assert world.ticket(tid)["description"] == before
+
+
+def test_naming_a_capture_clears_another_capture_left_linked_to_the_ticket(world):
+    _, issue = create(world)
+    tid = issue["id"]
+    old, new, elsewhere = world.capture(), world.capture(), world.capture()
+    world.store().set_issue(old, tid)                              # a link the write-up does not name
+    world.store().set_issue(elsewhere, "ALPH-T9-999")
+    assert world.call("PATCH", f"/api/issues/{tid}", {"capture": new})[0] == 200
+    assert [world.store().get(c)["issue"] for c in (old, new, elsewhere)] == [None, tid, "ALPH-T9-999"]
+    world.store().set_issue(old, tid)
+    code, got = world.call("PATCH", f"/api/issues/{tid}", {"capture": None, "pins": []})
+    assert code == 200 and got["capture"] is None
+    assert [world.store().get(c)["issue"] for c in (old, new, elsewhere)] == [None, None, "ALPH-T9-999"]
+
+
+def test_a_capture_an_open_issues_write_up_names_is_held_by_it(world):
+    tid, cid = stale(world)
+    _, other = create(world, title="Another")
+    code, got = world.call("PATCH", f"/api/issues/{other['id']}", {"capture": cid, "title": "changed"})
+    assert (code, got) == (409, {"error": f"capture is attached to {tid}"})
+    assert world.ticket(other["id"])["title"] == "Another" and world.store().get(cid)["issue"] is None
+    before = world.tdb.list_tickets(target="beta", show_all=True, limit=0)["total"]
+    assert create(world, capture=cid, project="beta", docs=[]) == (409, {"error": f"capture is attached to {tid}"})
+    assert world.tdb.list_tickets(target="beta", show_all=True, limit=0)["total"] == before
+    # the holder itself may name it, and then the link follows
+    assert world.call("PATCH", f"/api/issues/{tid}", {"capture": cid})[0] == 200
+    assert world.store().get(cid)["issue"] == tid
+
+
+@pytest.mark.parametrize("status", ["in_progress", "blocked", "pending_user_verification"])
+def test_a_write_up_holds_its_capture_while_the_issue_is_not_closed(world, status):
+    tid, cid = stale(world)
+    assert world.tdb.update_ticket(tid, target="alpha", status=status)["success"]
+    _, other = create(world, title="Another")
+    assert world.call("PATCH", f"/api/issues/{other['id']}", {"capture": cid})[0] == 409
+
+
+@pytest.mark.parametrize("status", ["done", "wont_fix"])
+def test_a_closed_issues_write_up_does_not_hold_its_capture(world, status):
+    tid, cid = stale(world)
+    fields = {"status": status, "user_confirmed": "closed in the test"}
+    assert world.tdb.update_ticket(tid, target="alpha", **fields)["success"], fields
+    _, other = create(world, title="Another")
+    code, got = world.call("PATCH", f"/api/issues/{other['id']}", {"capture": cid})
+    assert code == 200 and got["capture"] == cid and world.store().get(cid)["issue"] == other["id"]
+
+
+def test_the_write_ups_are_read_only_for_a_request_naming_a_capture_not_linked_to_the_ticket(world, monkeypatch):
+    _, issue = create(world)
+    tid = issue["id"]
+    mine = world.capture()
+    world.store().set_issue(mine, tid)
+    calls = []
+    real = issue_routes.writeup_holder
+    monkeypatch.setattr(issue_routes, "writeup_holder", lambda *a: calls.append(a) or real(*a))
+    assert world.call("PATCH", f"/api/issues/{tid}", {"title": "only a title"})[0] == 200
+    assert world.call("PATCH", f"/api/issues/{tid}", {"capture": mine})[0] == 200
+    assert calls == []
+    free = world.capture()
+    assert world.call("PATCH", f"/api/issues/{tid}", {"capture": free})[0] == 200
+    assert len(calls) == 1

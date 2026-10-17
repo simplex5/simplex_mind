@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
-import type { Capture, CaptureDeletion } from "../api/types";
-import { BANNER, BANNER_SUB, CONTEXT_REMOVED, DELETE_ACTION, DELETE_TITLE } from "./CapturesScreen";
+import type { Capture, CaptureDeletion, Issue, IssueProject } from "../api/types";
+import { DRAFT_KEY } from "../issues/model";
+import { BANNER, BANNER_SUB, CONTEXT_REMOVED, DELETE_ACTION, DELETE_TITLE, REPLACE_ACTION, REPLACE_TITLE } from "./CapturesScreen";
+import { ISSUE_LABEL_MAX, NEW_ISSUE_HELD } from "./model";
 import { uploadName } from "./CapturesProvider";
 import { captureImagePath, useCaptureImage } from "./useCaptureImage";
 
@@ -108,20 +110,6 @@ describe("Captures screen", () => {
     expect(screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent)).toEqual([INBOX[0]?.name, INBOX[2]?.name]);
     fireEvent.click(screen.getByRole("button", { name: "Remove Assignment Unassigned" }));
     expect(screen.getAllByTestId("capture-card")).toHaveLength(3);
-  });
-
-  it("offers Unassigned and a disabled + New issue from this, and Unassigned clears an issue", async () => {
-    const calls = stubFetch(() => INBOX);
-    open("/review/captures");
-    await screen.findAllByTestId("capture-card");
-    const select = screen.getByLabelText("Assign " + INBOX[1]?.name) as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => [o.textContent, o.disabled])).toEqual([["Unassigned", false], ["I-02", false], ["+ New issue from this", true]]);
-    expect(select.value).toBe("I-02");
-    fireEvent.change(select, { target: { value: "" } });
-    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
-    const patch = calls.find((c) => c.method === "PATCH");
-    expect(patch?.path).toBe("/api/captures/c000000000002");
-    expect(patch?.init?.body).toBe('{"issue":null}');
   });
 
   it("toasts <name> captured for a capture that arrives with a later poll, not for the first answer", async () => {
@@ -735,5 +723,310 @@ describe("how an upload came in (X-Capture-Via, DASH-D1-022)", () => {
     await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(2));
     const vias = calls.filter((c) => c.method === "POST").map((c) => (c.init?.headers as Record<string, string>)["X-Capture-Via"]);
     expect(vias).toEqual(["pasted", "dropped"]);
+  });
+});
+
+describe("the assign select (DASH-D1-009)", () => {
+  function iss(id: string, project: string, over: Partial<Issue> = {}): Issue {
+    return {
+      id, project, title: "Title of " + id, severity: "minor", priority: "medium", status: "open", area: "", expected: "", actual: "", repro: [],
+      capture: null, capture_path: null, pins: [], pins_fingerprint: "", docs: [], pinned_image_path: null,
+      created_at: "2026-10-10 10:00:00", updated_at: "2026-10-10 10:00:00", notes: null, ...over,
+    };
+  }
+  const PROJECTS: IssueProject[] = [{ name: "simplex_mind", branch: null, commit: null }, { name: "alpha", branch: null, commit: null }];
+
+  interface Srv {
+    captures: Capture[];
+    issues: Issue[];
+    /** Answer a PATCH of an issue yourself (undefined: the default, which applies it as the server does). */
+    patch?: (id: string, body: Record<string, unknown>) => Response | undefined;
+  }
+
+  /**
+   * stubFetch with GET and PATCH /api/issues/:id and PATCH /api/captures/:id. A PATCH naming `capture`
+   * relinks as the server's does (routes/issues.py relink): even when the write-up already names it,
+   * the named capture's link is set and every other capture linked to the issue is cleared.
+   */
+  function assignServer(srv: Srv): Call[] {
+    const calls = stubFetch(() => srv.captures, undefined, () => ({ issues: srv.issues, projects: PROJECTS }));
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (path.startsWith("/api/issues/")) {
+        calls.push({ method, path, init });
+        const id = decodeURIComponent(path.slice("/api/issues/".length));
+        const found = srv.issues.find((i) => i.id === id);
+        if (!found) return json({ error: "Ticket " + id + " not found" }, 404);
+        if (method === "GET") return json(found);
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const own = srv.patch?.(id, body);
+        if (own) return own;
+        const next = { ...found, ...(body as Partial<Issue>) };
+        srv.issues = srv.issues.map((i) => (i.id === id ? next : i));
+        if ("capture" in body) srv.captures = srv.captures.map((c) => (c.id === next.capture ? { ...c, issue: id } : c.issue === id ? { ...c, issue: null } : c));
+        return json(next);
+      }
+      if (method === "PATCH" && path.startsWith("/api/captures/")) {
+        calls.push({ method, path, init });
+        const id = decodeURIComponent(path.slice("/api/captures/".length));
+        const issue = (JSON.parse(String(init?.body)) as { issue: string | null }).issue;
+        srv.captures = srv.captures.map((c) => (c.id === id ? { ...c, issue } : c));
+        return json(srv.captures.find((c) => c.id === id));
+      }
+      return inner(path, init);
+    }));
+    return calls;
+  }
+
+  const writes = (calls: Call[]) => calls.filter((c) => c.method === "PATCH").map((c) => [c.path, c.init?.body]);
+  const select = (name: string) => screen.getByLabelText("Assign " + name) as HTMLSelectElement;
+  const LONG = "The countdown wraps onto two lines at 1280 pixels and pushes the panel down";
+
+  it("lists Unassigned, the attached issue, then the issues not yet fixed grouped by project, newest first; + New issue only for a free capture", async () => {
+    assignServer({
+      captures: [cap("c000000000001", "free.png"), cap("c000000000002", "held.png", "ALPH-T9-003")],
+      issues: [
+        iss("ALPH-T9-001", "alpha", { created_at: "2026-10-01 09:00:00" }),
+        iss("ALPH-T9-002", "alpha", { created_at: "2026-10-05 09:00:00", title: LONG }),
+        iss("ALPH-T9-003", "alpha", { status: "in_progress", capture: "c000000000002", title: "Held by me" }),
+        iss("ALPH-T9-004", "alpha", { status: "blocked", created_at: "2026-10-03 09:00:00" }),
+        iss("ALPH-T9-005", "alpha", { status: "in_progress", created_at: "2026-10-02 09:00:00" }),
+        iss("SIMP-T9-001", "simplex_mind", { title: "  " }),
+        iss("SIMP-T9-002", "simplex_mind", { status: "done" }),
+        iss("SIMP-T9-003", "simplex_mind", { status: "pending_user_verification" }),
+        iss("SIMP-T9-004", "simplex_mind", { status: "wont_fix" }),
+      ],
+    });
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(select("free.png").querySelectorAll("optgroup")).toHaveLength(2));
+    const shape = (el: HTMLSelectElement) => Array.from(el.children).map((child) => child instanceof HTMLOptGroupElement
+      ? [child.label, Array.from(child.children).map((o) => (o as HTMLOptionElement).value)]
+      : [(child as HTMLOptionElement).value, (child as HTMLOptionElement).textContent, (child as HTMLOptionElement).disabled]);
+    // the groups follow the list's project order; open, in progress and blocked are offered (not yet fixed), awaiting you, done and won't fix are not
+    expect(shape(select("free.png"))).toEqual([
+      ["", "Unassigned", false],
+      ["simplex_mind", ["SIMP-T9-001"]],
+      ["alpha", ["ALPH-T9-003", "ALPH-T9-002", "ALPH-T9-004", "ALPH-T9-005", "ALPH-T9-001"]],
+      ["__new", "+ New issue from this", false],
+    ]);
+    const labels = Array.from(select("free.png").options).map((o) => o.textContent);
+    expect(labels).toContain("SIMP-T9-001 · Untitled issue");
+    const long = labels.find((l) => l?.startsWith("ALPH-T9-002")) ?? "";
+    expect(long.length).toBe(ISSUE_LABEL_MAX);
+    expect(long.endsWith("…")).toBe(true);
+    // the attached issue comes second and is not offered again
+    expect(shape(select("held.png"))).toEqual([
+      ["", "Unassigned", false],
+      ["ALPH-T9-003", "ALPH-T9-003 · Held by me", false],
+      ["simplex_mind", ["SIMP-T9-001"]],
+      ["alpha", ["ALPH-T9-002", "ALPH-T9-004", "ALPH-T9-005", "ALPH-T9-001"]],
+      ["__new", "+ New issue from this", true],
+    ]);
+    expect(select("held.png").value).toBe("ALPH-T9-003");
+    expect(select("held.png").options[select("held.png").options.length - 1]?.title).toBe(NEW_ISSUE_HELD);
+    expect(select("free.png").options[select("free.png").options.length - 1]?.title).toBe("");
+    // drawn by the shared Select: its field box and chevron
+    expect(select("free.png").closest(".spx-select")?.querySelector("svg")).not.toBeNull();
+    expect(select("free.png").closest("label")?.className).toContain("spx-field");
+  });
+
+  it("names an attached issue the list does not have by its id", async () => {
+    assignServer({ captures: [cap("c000000000002", "held.png", "I-02")], issues: [] });
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(select("held.png").disabled).toBe(false));
+    expect(Array.from(select("held.png").options).map((o) => [o.value, o.textContent])).toEqual([["", "Unassigned"], ["I-02", "I-02"], ["__new", "+ New issue from this"]]);
+  });
+
+  it("shows the select as loading, disabled, until the issues answer, and why when they cannot be read", async () => {
+    let answer: (r: Response) => void = () => {};
+    stubFetch(() => [cap("c000000000001", "named.png")], undefined, () => new Promise<Response>((r) => { answer = r; }));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    expect(Array.from(select("named.png").options).map((o) => o.textContent)).toEqual(["Loading issues…"]);
+    expect(select("named.png").disabled).toBe(true);
+    // the write-up holds it: once the issues are known the select says so (it was never shown as Unassigned)
+    await act(async () => { answer(json({ issues: [iss("ALPH-T9-001", "alpha", { capture: "c000000000001" })], projects: PROJECTS })); });
+    await waitFor(() => expect(select("named.png").value).toBe("ALPH-T9-001"));
+    expect(select("named.png").disabled).toBe(false);
+    cleanup();
+    stubFetch(() => [cap("c000000000001", "named.png")], undefined, () => Promise.resolve(json({ error: "the brain is not found" }, 500)));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(Array.from(select("named.png").options).map((o) => o.textContent)).toEqual(["Cannot load issues: the brain is not found"]));
+    expect(select("named.png").disabled).toBe(true);
+  });
+
+  it("attaches through the issue's PATCH with only the capture, reads the issue first, and never the bare capture PATCH", async () => {
+    const srv: Srv = { captures: [cap("c000000000001", "free.png")], issues: [iss("ALPH-T9-001", "alpha")] };
+    const calls = assignServer(srv);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(select("free.png").querySelector("optgroup")).not.toBeNull());
+    fireEvent.change(select("free.png"), { target: { value: "ALPH-T9-001" } });
+    await waitFor(() => expect(writes(calls)).toEqual([["/api/issues/ALPH-T9-001", '{"capture":"c000000000001"}']]));
+    expect(calls.some((c) => c.method === "GET" && c.path === "/api/issues/ALPH-T9-001")).toBe(true);
+    // the inbox is read again and shows the link; no dialog was asked
+    await waitFor(() => expect(select("free.png").value).toBe("ALPH-T9-001"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(screen.getAllByTestId("capture-card")[0] as HTMLElement).queryByText("New")).toBeNull();   // the NEW badge goes
+  });
+
+  it("asks before replacing an issue's screenshot, naming it and its pins; Cancel sends nothing, Replace sends the capture with no pins", async () => {
+    const srv: Srv = {
+      captures: [cap("c000000000001", "free.png"), cap("c000000000009", "Old Shot.png", "ALPH-T9-001")],
+      issues: [iss("ALPH-T9-001", "alpha", { capture: "c000000000009", pins: [{ x: 1, y: 2, note: "a" }, { x: 3, y: 4, note: "b" }] })],
+    };
+    const calls = assignServer(srv);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(Array.from(select("free.png").options).some((o) => o.value === "ALPH-T9-001")).toBe(true));
+    fireEvent.change(select("free.png"), { target: { value: "ALPH-T9-001" } });
+    const dialog = await screen.findByRole("dialog", { name: REPLACE_TITLE });
+    expect(within(dialog).getByTestId("replace-plan").textContent).toBe("Replace Old Shot.png on ALPH-T9-001?Its 2 pins are removed with it.");
+    expect(dialog.querySelector("[data-own-case]")?.textContent).toBe("Old Shot.png");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(writes(calls)).toEqual([]);
+    expect(select("free.png").value).toBe("");
+    fireEvent.change(select("free.png"), { target: { value: "ALPH-T9-001" } });
+    fireEvent.click(within(await screen.findByRole("dialog", { name: REPLACE_TITLE })).getByRole("button", { name: REPLACE_ACTION }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(writes(calls)).toEqual([["/api/issues/ALPH-T9-001", '{"capture":"c000000000001","pins":[]}']]);
+    await waitFor(() => expect(select("free.png").value).toBe("ALPH-T9-001"));
+    expect(select("Old Shot.png").value).toBe("");
+  });
+
+  it("shows a 409's message: as a toast on attach, and in the replace dialog, which stays open", async () => {
+    const srv: Srv = {
+      captures: [cap("c000000000001", "free.png"), cap("c000000000009", "old.png", "ALPH-T9-002")],
+      issues: [iss("ALPH-T9-001", "alpha"), iss("ALPH-T9-002", "alpha", { capture: "c000000000009" })],
+      patch: () => json({ error: "capture is attached to SIMP-T9-007" }, 409),
+    };
+    assignServer(srv);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(select("free.png").querySelector("optgroup")).not.toBeNull());
+    fireEvent.change(select("free.png"), { target: { value: "ALPH-T9-001" } });
+    const toastLine = await screen.findByText("capture is attached to SIMP-T9-007");
+    expect(toastLine.closest(".spx-toast")).not.toBeNull();
+    await waitFor(() => expect(select("free.png").disabled).toBe(false));
+    expect(select("free.png").value).toBe("");
+    fireEvent.change(select("free.png"), { target: { value: "ALPH-T9-002" } });
+    const dialog = await screen.findByRole("dialog", { name: REPLACE_TITLE });
+    fireEvent.click(within(dialog).getByRole("button", { name: REPLACE_ACTION }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("capture is attached to SIMP-T9-007");
+    expect(screen.getByRole("dialog", { name: REPLACE_TITLE })).toBeTruthy();
+  });
+
+  it("detaches through the holding issue's PATCH with no capture and no pins; a link to a gone issue, or one holding another screenshot, is cleared on the capture", async () => {
+    const srv: Srv = {
+      captures: [cap("c000000000001", "mine.png", "ALPH-T9-001"), cap("c000000000002", "gone.png", "ALPH-T9-404"), cap("c000000000003", "stale.png", "ALPH-T9-002")],
+      issues: [iss("ALPH-T9-001", "alpha", { capture: "c000000000001", pins: [{ x: 1, y: 1, note: "" }] }), iss("ALPH-T9-002", "alpha", { capture: "c000000000099" })],
+    };
+    const calls = assignServer(srv);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.change(select("mine.png"), { target: { value: "" } });
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    fireEvent.change(select("gone.png"), { target: { value: "" } });
+    await waitFor(() => expect(writes(calls)).toHaveLength(2));
+    fireEvent.change(select("stale.png"), { target: { value: "" } });
+    await waitFor(() => expect(writes(calls)).toHaveLength(3));
+    expect(writes(calls)).toEqual([
+      ["/api/issues/ALPH-T9-001", '{"capture":null,"pins":[]}'],
+      ["/api/captures/c000000000002", '{"issue":null}'],
+      ["/api/captures/c000000000003", '{"issue":null}'],
+    ]);
+    // the other issue's own screenshot was left alone
+    expect(srv.issues.find((i) => i.id === "ALPH-T9-002")?.capture).toBe("c000000000099");
+    await waitFor(() => expect(["mine.png", "gone.png", "stale.png"].map((n) => select(n).value)).toEqual(["", "", ""]));
+  });
+
+  it("a capture whose link is empty but an issue's write-up names it shows as that issue's, New disabled; Unassigned clears the write-up", async () => {
+    const srv: Srv = { captures: [cap("c000000000001", "named.png")], issues: [iss("ALPH-T9-001", "alpha", { capture: "c000000000001", pins: [{ x: 1, y: 1, note: "" }] })] };
+    const calls = assignServer(srv);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(select("named.png").value).toBe("ALPH-T9-001"));
+    const last = () => select("named.png").options[select("named.png").options.length - 1] as HTMLOptionElement;
+    expect([last().disabled, last().title]).toEqual([true, NEW_ISSUE_HELD]);
+    fireEvent.change(select("named.png"), { target: { value: "" } });
+    await waitFor(() => expect(writes(calls)).toEqual([["/api/issues/ALPH-T9-001", '{"capture":null,"pins":[]}']]));
+    await waitFor(() => expect(select("named.png").value).toBe(""));
+    expect(last().disabled).toBe(false);
+  });
+
+  it("attaching to an issue whose write-up already names the capture goes through the issue's PATCH, which sets the link", async () => {
+    const srv: Srv = { captures: [cap("c000000000001", "free.png")], issues: [iss("ALPH-T9-001", "alpha")] };
+    const calls = assignServer(srv);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(select("free.png").querySelector("optgroup")).not.toBeNull());
+    // the write-up names it now; the issues list on the page is older than that
+    srv.issues = [iss("ALPH-T9-001", "alpha", { capture: "c000000000001" })];
+    fireEvent.change(select("free.png"), { target: { value: "ALPH-T9-001" } });
+    await waitFor(() => expect(writes(calls)).toEqual([["/api/issues/ALPH-T9-001", '{"capture":"c000000000001"}']]));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(select("free.png").value).toBe("ALPH-T9-001"));
+    expect(srv.captures[0]?.issue).toBe("ALPH-T9-001");
+  });
+
+  it("refuses at once, with no dialog and no request, another issue for a capture that belongs to one", async () => {
+    const srv: Srv = {
+      captures: [cap("c000000000001", "held.png", "ALPH-T9-001"), cap("c000000000002", "named.png"), cap("c000000000009", "other.png", "ALPH-T9-002")],
+      issues: [iss("ALPH-T9-001", "alpha", { capture: "c000000000001" }), iss("ALPH-T9-002", "alpha", { capture: "c000000000009" }), iss("ALPH-T9-003", "alpha", { capture: "c000000000002" })],
+    };
+    const calls = assignServer(srv);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    await waitFor(() => expect(select("named.png").value).toBe("ALPH-T9-003"));
+    const before = calls.length;
+    fireEvent.change(select("held.png"), { target: { value: "ALPH-T9-002" } });   // B has a screenshot: would have asked to replace
+    expect(await screen.findByText("capture is attached to ALPH-T9-001")).toBeTruthy();
+    fireEvent.change(select("named.png"), { target: { value: "ALPH-T9-001" } });  // held by a write-up only: the server would let it through
+    expect(await screen.findByText("capture is attached to ALPH-T9-003")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.slice(before).filter((c) => c.path.startsWith("/api/issues/") || c.method === "PATCH")).toEqual([]);
+    expect([select("held.png").value, select("named.png").value]).toEqual(["ALPH-T9-001", "ALPH-T9-003"]);
+  });
+
+  it("a capture held by an open issue's write-up is assigned everywhere on the card: no NEW, not quiet, the Assignment, Project and Ticket status chips; a closed issue's write-up holds nothing", async () => {
+    assignServer({
+      captures: [cap("c000000000001", "named.png"), cap("c000000000002", "closed.png"), cap("c000000000003", "free.png")],
+      issues: [iss("BETA-T9-001", "beta", { capture: "c000000000001", status: "blocked" }), iss("ALPH-T9-001", "alpha", { capture: "c000000000002", status: "done" })],
+    });
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    const card = (name: string) => screen.getAllByTestId("capture-card").find((c) => c.querySelector("[title]")?.textContent === name) as HTMLElement;
+    await waitFor(() => expect(select("named.png").value).toBe("BETA-T9-001"));
+    expect(within(card("named.png")).queryByText("New")).toBeNull();
+    expect(card("named.png").className).not.toContain("spx-card--quiet");
+    expect(select("closed.png").value).toBe("");
+    expect(within(card("closed.png")).queryByText("New")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("captures-filter"));
+    const chipText = (group: string) => within(screen.getByRole("group", { name: group })).getAllByRole("button").map((b) => b.textContent);
+    expect(chipText("Assignment")).toEqual(["+ Unassigned · 2", "+ Assigned · 1"]);
+    expect(chipText("Project")).toContain("+ beta · 1");
+    expect(chipText("Ticket status")).toContain("+ Blocked · 1");
+    fireEvent.click(screen.getByRole("button", { name: "Add Assignment Assigned" }));
+    expect(screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent)).toEqual(["named.png"]);
+  });
+
+  it("+ New issue from this opens the new-issue form with the screenshot chosen, the project still to choose", async () => {
+    assignServer({ captures: [cap("c000000000001", "free.png")], issues: [] });
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.change(select("free.png"), { target: { value: "__new" } });
+    const editor = await screen.findByTestId("issue-editor");
+    expect(window.location.pathname).toBe("/review/issues");
+    await waitFor(() => expect(window.location.search).toBe("?id=new"));   // read once: the key leaves the URL
+    expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe("c000000000001");
+    expect((within(editor).getByLabelText("Project") as HTMLSelectElement).value).toBe("");
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}")).toMatchObject({ capture: "c000000000001", project: "", pins: [] });
+    // a history step from the inbox: Back returns to it
+    expect(window.history.state?.depth).toBe(1);
   });
 });

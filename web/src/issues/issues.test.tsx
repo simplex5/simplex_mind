@@ -382,6 +382,26 @@ describe("pins", () => {
     expect(patches(srv)[0]?.body).toEqual({ pins: [{ x: 10, y: 10, note: "clipped" }] });
   });
 
+  it("does not offer a capture another open issue's write-up holds; offers one this issue's write-up holds, and one a closed issue's names (DASH-D1-009)", async () => {
+    server([
+      issue("ALPH-T9-001"),
+      issue("ALPH-T9-002", { capture: "c000000000002", status: "in_progress" }),
+      issue("ALPH-T9-003", { capture: "c000000000003", status: "wont_fix" }),
+      issue("ALPH-T9-004", { capture: "c000000000004" }),
+    ], [cap("c000000000001", "free.png"), cap("c000000000002", "held.png"), cap("c000000000003", "closed.png"), cap("c000000000004", "own.png")]);
+    open("/review/issues?id=ALPH-T9-001");
+    const select = await screen.findByLabelText("Screenshot") as HTMLSelectElement;
+    await waitFor(() => expect(select.options.length).toBe(3));
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["None attached", "free.png · new", "closed.png · new"]);
+    // the INBOX readout counts the same captures as free
+    await waitFor(() => expect(screen.getByTestId("issues-stats").textContent).toContain("Inbox2new"));
+    cleanup();
+    open("/review/issues?id=ALPH-T9-004");
+    const own = await screen.findByLabelText("Screenshot") as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(own.options).map((o) => o.textContent)).toEqual(["None attached", "free.png · new", "closed.png · new", "own.png"]));
+    expect(own.value).toBe("c000000000004");
+  });
+
   it("offers the unassigned captures and this issue's own, and a new choice saves the capture with no pins", async () => {
     const srv = server([issue("ALPH-T9-001")], [cap("c000000000001", "mine.png", "ALPH-T9-001"), cap("c000000000002", "free.png"), cap("c000000000003", "other.png", "ALPH-T9-099")]);
     open("/review/issues?id=ALPH-T9-001");
@@ -803,6 +823,82 @@ describe("a new issue", () => {
     expect(query().get("id")).toBe("new");
     expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Broken");
     expect(window.localStorage.getItem(DRAFT_KEY)).toContain("Broken");
+  });
+});
+
+describe("a new issue from a capture (?id=new&capture=, DASH-D1-009)", () => {
+  it("opens the stored draft with the URL's screenshot instead of its own, its pins dropped, and its project kept", async () => {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ project: "alpha", title: "Half written", severity: "major", area: "", expected: "", actual: "",
+      repro: ["Open it"], capture: "c000000000007", pins: [{ x: 5, y: 5, note: "here" }], docs: [] }));
+    server([], [cap("c000000000001", "fresh.png"), cap("c000000000007", "older.png")]);
+    open("/review/issues?id=new&capture=c000000000001");
+    const editor = await screen.findByTestId("issue-editor");
+    await waitFor(() => expect(window.location.search).toBe("?id=new"));
+    expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe("c000000000001");
+    expect((within(editor).getByLabelText("Title") as HTMLInputElement).value).toBe("Half written");
+    expect((within(editor).getByLabelText("Project") as HTMLSelectElement).value).toBe("alpha");
+    expect(within(editor).queryAllByTestId("pin-row")).toHaveLength(0);
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}")).toMatchObject({ title: "Half written", capture: "c000000000001", pins: [], repro: ["Open it"] });
+  });
+
+  it("reads the screenshot once: a choice made after it is what the draft keeps, and a reload does not choose it again", async () => {
+    const srv = server([], [cap("c000000000001", "fresh.png"), cap("c000000000002", "other.png")]);
+    open("/review/issues?id=new&capture=c000000000001");
+    const editor = await screen.findByTestId("issue-editor");
+    await waitFor(() => expect(window.location.search).toBe("?id=new"));
+    expect((within(editor).getByLabelText("Project") as HTMLSelectElement).value).toBe("");   // still to choose
+    fireEvent.change(within(editor).getByLabelText("Screenshot"), { target: { value: "c000000000002" } });
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}").capture).toBe("c000000000002");
+    cleanup();
+    open(window.location.pathname + window.location.search);
+    const again = await screen.findByTestId("issue-editor");
+    expect((within(again).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe("c000000000002");
+    // a draft only: nothing was sent
+    expect(srv.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+
+  it("does not choose a capture the inbox does not have, or one that belongs to an issue, and says why; the key still leaves the URL", async () => {
+    const cases: [string, string][] = [
+      ["c0000000000zz", "No capture c0000000000zz in the inbox: the new issue opens without a screenshot"],
+      ["c000000000002", "held.png is attached to ALPH-T9-001: the new issue opens without it, a capture belongs to one issue"],
+      ["c000000000003", "named.png is attached to ALPH-T9-002: the new issue opens without it, a capture belongs to one issue"],
+    ];
+    for (const [id, line] of cases) {
+      window.localStorage.removeItem(DRAFT_KEY);
+      server([issue("ALPH-T9-001", { capture: "c000000000002" }), issue("ALPH-T9-002", { capture: "c000000000003" })],
+        [cap("c000000000001", "free.png"), cap("c000000000002", "held.png", "ALPH-T9-001"), cap("c000000000003", "named.png")]);
+      open("/review/issues?id=new&capture=" + id);
+      const editor = await screen.findByTestId("issue-editor");
+      await waitFor(() => expect(window.location.search).toBe("?id=new"));
+      expect(screen.getByTestId("preselect-note").textContent).toBe(line);
+      expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe("");
+      expect(window.localStorage.getItem(DRAFT_KEY)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("the note stays on the form after the key leaves the URL and goes when the form is closed", async () => {
+    server([], [cap("c000000000001", "free.png")]);
+    open("/review/issues?id=new&capture=nope");
+    await screen.findByTestId("issue-editor");
+    await waitFor(() => expect(window.location.search).toBe("?id=new"));
+    expect(screen.getByTestId("preselect-note")).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId("issue-editor")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(query().get("id")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "New issue" }));
+    await screen.findByTestId("issue-editor");
+    expect(screen.queryByTestId("preselect-note")).toBeNull();
+  });
+
+  it("Save creates the issue with the chosen screenshot", async () => {
+    const srv = server([], [cap("c000000000001", "fresh.png")]);
+    open("/review/issues?id=new&capture=c000000000001");
+    const editor = await screen.findByTestId("issue-editor");
+    fireEvent.change(within(editor).getByLabelText("Project"), { target: { value: "alpha" } });
+    fireEvent.change(within(editor).getByLabelText("Title"), { target: { value: "From the inbox" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(srv.calls.some((c) => c.method === "POST")).toBe(true));
+    expect(srv.calls.find((c) => c.method === "POST")?.body).toMatchObject({ project: "alpha", title: "From the inbox", capture: "c000000000001", pins: [] });
   });
 });
 

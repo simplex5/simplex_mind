@@ -631,6 +631,29 @@ def test_after_is_the_newest_capture_after_the_before_screenshot_not_attached_el
     assert world.call("GET", f"/api/issues/{tid}/after")[1]["capture"]["id"] == mine
 
 
+def test_after_skips_a_capture_another_open_issues_write_up_holds(world, monkeypatch):
+    """A capture with no link that another open issue's write-up names (piece 5's bare Unassigned) is
+    that issue's, so it is not picked; a done issue's write-up holds nothing (DASH-D1-009)."""
+    base = datetime(2026, 10, 2, 9, 40, tzinfo=timezone.utc).timestamp()
+    tid = world.issue(capture=capture_at(world, base))
+    free = capture_at(world, base + 3)
+    named = capture_at(world, base + 6)
+    other = world.issue(title="other", capture=named)
+    assert world.call("PATCH", f"/api/captures/{named}", {"issue": None})[0] == 200   # the link left empty
+    assert world.call("GET", f"/api/issues/{tid}/after")[1]["capture"]["id"] == free
+    got = world.tdb.update_ticket(other, target="alpha", status="done", user_confirmed="works now")
+    assert got["success"], got
+    assert world.call("GET", f"/api/issues/{tid}/after")[1]["capture"]["id"] == named
+    # the write-ups are read only when a candidate has no link
+    calls = []
+    real = issue_routes.writeup_holders
+    monkeypatch.setattr(issue_routes, "writeup_holders", lambda *a: calls.append(a) or real(*a))
+    world.store().set_issue(free, tid)
+    world.store().set_issue(named, tid)
+    assert world.call("GET", f"/api/issues/{tid}/after")[1]["capture"]["id"] == named
+    assert calls == []
+
+
 def test_after_without_a_before_screenshot_counts_from_the_tickets_creation(world):
     tid = world.issue()
     created = spend.instant(world.ticket(tid)["created_at"])

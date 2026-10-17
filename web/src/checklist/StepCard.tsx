@@ -1,10 +1,11 @@
 import * as React from "react";
 import { Plus } from "lucide-react";
-import type { Capture } from "../api/types";
+import type { Capture, Issue } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
+import { heldBy } from "../issues/model";
 import { navigate } from "../router";
 import { kitMono } from "../shell/kit";
 import { ClBlock, Inline } from "./blocks";
@@ -18,8 +19,10 @@ export const NO_SHOT = "No screenshot";
 export interface LogIssue {
   /** The checklist's project: the issue's ticket is created there. */
   project: string;
-  /** Every capture, newest first (the unassigned ones are offered); null while unknown. */
+  /** Every capture, newest first (the ones no issue holds are offered: heldBy); null while unknown. */
   captures: Capture[] | null;
+  /** Every issue, for who holds each capture (heldBy: its link, else an open issue's write-up); none while unknown. */
+  issues: readonly Issue[];
   /** Create the issue from the step, with the chosen capture or none. */
   onLog: (item: ChecklistItem, capture: string | null) => Promise<void>;
 }
@@ -31,7 +34,7 @@ export function issueHref(project: string, id: string): string {
 
 /**
  * The failed step's issue: a link chip to it once logged (the mark's `issue`), else the capture select
- * (the unassigned captures, the newest by default) and Log issue with screenshot.
+ * (the captures no issue holds, heldBy, the newest by default) and Log issue with screenshot.
  */
 function StepIssue({ item, issue, log }: { item: ChecklistItem; issue: string | undefined; log: LogIssue | undefined }) {
   const [picked, setPicked] = React.useState<string | null | undefined>(undefined);
@@ -44,7 +47,7 @@ function StepIssue({ item, issue, log }: { item: ChecklistItem; issue: string | 
       : <span style={{ alignSelf: "flex-start" }}>{chip}</span>;
   }
   if (!log) return null;
-  const free = (log.captures ?? []).filter((c) => !c.issue);
+  const free = (log.captures ?? []).filter((c) => heldBy(c, log.issues) === null);
   // the newest unassigned capture until the user picks; a pick that left the inbox falls back to it
   const shot = picked === null ? null : free.some((c) => c.id === picked) ? picked as string : free[0]?.id ?? null;
   const go = async () => {
