@@ -47,7 +47,8 @@ export function reviewFilters(items: readonly ReviewItem[], query: URLSearchPara
   return prefixed<ReviewItem>([
     { key: "source", label: "Source", field: "kind", values: [{ value: "memory", label: "Memory" }, { value: "candidate", label: "Distiller candidate" }] },
     { key: "type", label: "Type", field: "type", values: MEMORY_TYPES.map((t) => ({ value: t, label: t })) },
-    { key: "scope", label: "Scope", field: "scope", values: scopes.map((s) => ({ value: s, label: s })) },
+    { key: "scope", label: "Scope", field: "scope",
+      values: scopes.map((s) => (s === "global" ? { value: s, label: s } : { value: s, label: s, ownCase: true })) },
     { key: "imp", label: "Importance", field: "importance", values: IMPORTANCE_BANDS.map((b) => ({ value: b.value, label: b.value })), bucket: band },
     { key: "written", label: "Date written", field: "written_at", values: TAKEN.map((t) => ({ value: t.value, label: t.label })),
       bucket: (raw) => (typeof raw === "string" ? takenBands(raw, now) : null) },

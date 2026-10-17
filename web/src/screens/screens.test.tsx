@@ -17,6 +17,8 @@ import { pickerFilters, roundFilters, type RoundView } from "../rounds/model";
 import { projectFilter } from "../sessions/model";
 import { projectFilter as notesProjectFilter } from "../notes/model";
 import { docFilters } from "../docs/model";
+import { reviewFilters } from "./memoryReview";
+import type { ReviewItem } from "../api/types";
 
 // The write calls of api.ts are spies, so a test can prove a screen never makes one; the reads go
 // through the real apiGet/usePoll to the fetch stub below.
@@ -649,6 +651,13 @@ describe("Project chips keep the project's own case (DASH-D1-045, R-D12)", () =>
     render(<FilterRow variables={variables} query={new URLSearchParams({ [key]: "simplex_mind" })} />);
     const tag = container.ownerDocument.querySelector("[data-chosen] [data-own-case]") as HTMLElement | null;
     expect(tag?.textContent).toBe("simplex_mind");
+  });
+
+  it("Needs review: a project scope chip keeps its case, global keeps the uppercase style", () => {
+    const items = [{ scope: "simplex_mind" }, { scope: "global" }] as ReviewItem[];
+    render(<FilterRow variables={reviewFilters(items, new URLSearchParams(), new Date())} query={new URLSearchParams()} />);
+    expect(screen.getByRole("button", { name: "Add Scope simplex_mind" }).querySelector("[data-own-case]")?.textContent).toBe("+ simplex_mind");
+    expect(screen.getByRole("button", { name: "Add Scope global" }).querySelector("[data-own-case]")).toBeNull();
   });
 
   it("leaves a chip that is not a name in the uppercase style (Sessions' No project, an Issues severity)", () => {
