@@ -346,6 +346,26 @@ describe("Board drag (DASH-D1-035)", () => {
     }
   });
 
+  it("a Still broken whose note could not be written after the status change shows the server's warning as a warn toast (DASH-D1-050)", async () => {
+    const issue = ticket("T-ISSUE", "pending_user_verification", { ticket_type: "bug", origin: "user_report", attempts: 1 });
+    tickets = [...BOARD, issue];
+    const warning = "T-ISSUE is open, but its Still broken history entry could not be written to the ticket's notes; the attempt count will not include this round";
+    patchAnswer = async (id, body) => json({ ...(await serverMove(id, body).json()), warning });
+    const { calls } = await openBoard();
+    await pointerDrag("T-ISSUE", 100, 200);
+    await settle();
+    const dialog = screen.getByRole("dialog", { name: "Open · T-ISSUE" });
+    fireEvent.change(within(dialog).getByLabelText(LEAVING_NOTE), { target: { value: "still clips" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Still broken" }));
+    expect(patches(calls)).toEqual([["/api/tickets/T-ISSUE", { status: "open", still_broken: "still clips" }]]);
+    const shown = await screen.findByText(warning);
+    const toast = shown.closest("[role='status']") as HTMLElement;
+    expect((toast.querySelector(".spx-toast__dot") as HTMLElement).style.background).toBe("rgb(226, 182, 77)");   // warn, not ok
+    expect(screen.getByText("T-ISSUE → Open · still broken")).toBeTruthy();       // the move itself went through
+    expect(colIds("open")).toContain("T-ISSUE");
+    expect(screen.queryByText(/refused/)).toBeNull();
+  });
+
   it("a ticket that is not an issue leaves Awaiting you with no Dialog, and an issue asks only out of Awaiting you", async () => {
     const { calls } = await openBoard();
     await pointerDrag("T-FEAT", 100, 200);                                     // a user-reported feature: not an issue

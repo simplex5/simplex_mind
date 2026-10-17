@@ -60,7 +60,8 @@ from server import captures, paths, settings, spend
 from server.app import Request, register
 from server.routes.common import (Fail, answers, capped_limit, checked, fresh_resolver, has_tickets_db,
                                   project_or_404, projects_in_order, ticket_db)
-from server.routes.issues import EDITOR_STATUSES, VERIFY_FROM, circling, fix_rounds, load_issue, registered_prefixes, still_broken
+from server.routes.issues import (EDITOR_STATUSES, VERIFY_FROM, _text, circling, fix_rounds, load_issue, registered_prefixes,
+                                  still_broken)
 
 PATCH_KEYS = {"status", "confirmed", "still_broken"}
 BOARD_SUFFIX = " (moved to {status} by the user on the dashboard Board)"
@@ -236,7 +237,7 @@ def patch_ticket(req: Request) -> tuple[int, dict]:
             raise Fail(400, "still_broken must be text: what you saw (it may be blank)")
         if status not in EDITOR_STATUSES or words is not None:
             raise Fail(400, f"still_broken goes with a status of {', '.join(EDITOR_STATUSES)} and no confirmed")
-        broken = body["still_broken"].replace("\r\n", "\n").replace("\r", "\n").strip()
+        broken = _text("still_broken", body["still_broken"])   # cleaned as Verify's note is
     ticket_id = req.params["id"]
     if status == tdb.MERGED_STATUS:
         raise Fail(409, f"{ticket_id} cannot be moved to merged from the Board: merging is done with the "

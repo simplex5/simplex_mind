@@ -4,6 +4,7 @@
     group_of(path_rel)               Specs (docs/), Notes (notes/), Session logs (sessions/), else Records
     title_of(text, name)             the first `# ` heading outside code fences and HTML comments, else the file name
     visible_lines(lines)             the lines as the reader shows them: comments hidden as markdown.ts hides them
+                                     (server/checklist_steps.py's, the one rule the checklist runner uses too)
     project_docs(project, globs, testing_root)
                                      the project's Doc rows, from the cache or a fresh walk (see below)
     search(docs, q)                  the docs every word of `q` is in, title hits first
@@ -37,6 +38,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from server.checklist_steps import visible_lines   # the comment rule, shared with the checklist runner
+
 DEFAULT_GLOBS = ("docs/**/*.md", "notes/**/*.md", "sessions/**/*.md", "CHANGELOG.md", "*.md")
 SKIP_DIRS = frozenset({"node_modules", ".git", ".work", "venv", "dist"})
 MAX_BYTES = 1024 * 1024
@@ -55,70 +58,6 @@ def group_of(path_rel: str) -> str:
     if folders and folders[0] in _GROUP_DIRS:
         return _GROUP_DIRS[folders[0]]
     return "Session logs" if "sessions" in folders else "Records"
-
-
-def _kept(text: str) -> str | None:
-    return text.rstrip() if text.strip() else None
-
-
-def visible_lines(lines: list[str]) -> list[str | None]:
-    """Each line as the reader shows it (web/src/docs/markdown.ts hideComments, the same rules): HTML
-    comments removed outside ``` and ~~~ fences and `code` spans, None for a line that held nothing but
-    (part of) a comment. A comment closes at the first `-->` on its line or a later line of its
-    paragraph; one that starts its line (up to three spaces before it) closes at the first `-->` on any
-    later line, blank lines and fences in between (CommonMark's HTML block). A `<!--` that is not
-    closed so (before a blank line, a fence or the end; for one at a line's start, before the end)
-    stays as text."""
-    out: list[str | None] = []
-    fence: str | None = None
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if fence is not None:
-            out.append(line)
-            if line.strip().startswith(fence):
-                fence = None
-            i += 1
-            continue
-        m = _FENCE_RE.match(line)
-        if m:
-            fence = m.group(1)
-            out.append(line)
-            i += 1
-            continue
-        rest, text, touched = line, "", False
-        while True:
-            tick, opened = rest.find("`"), rest.find("<!--")
-            if tick < 0 and opened < 0:
-                text += rest
-                break
-            if tick >= 0 and (opened < 0 or tick < opened):
-                run = re.match(r"`+", rest[tick:]).group(0)
-                close = rest.find(run, tick + len(run))
-                up_to = tick + len(run) if close < 0 else close + len(run)
-                text, rest = text + rest[:up_to], rest[up_to:]
-                continue
-            end = rest.find("-->", opened + 4)
-            if end >= 0:
-                text, rest, touched = text + rest[:opened], rest[end + 3:], True
-                continue
-            # at the start of its line it is an HTML block (CommonMark type 2): it runs to its --> whatever comes between
-            line_start = not touched and re.fullmatch(r" {0,3}", text + rest[:opened]) is not None
-            j, at = i + 1, -1
-            while j < len(lines) and (line_start or (lines[j].strip() and not _FENCE_RE.match(lines[j]))):
-                at = lines[j].find("-->")
-                if at >= 0:
-                    break
-                j += 1
-            if at < 0:   # not closed in its paragraph (at the start of a line: not closed at all): shown as written
-                text, rest = text + rest[:opened + 4], rest[opened + 4:]
-                continue
-            out.append(_kept(text + rest[:opened]))
-            out.extend([None] * (j - i - 1))
-            i, rest, text, touched = j, lines[j][at + 3:], "", True
-        out.append(_kept(text) if touched else text)
-        i += 1
-    return out
 
 
 def title_of(text: str, name: str) -> str:

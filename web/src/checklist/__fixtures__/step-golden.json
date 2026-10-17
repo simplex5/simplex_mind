@@ -1,5 +1,5 @@
 {
-  "about": "The step parser's golden: what web/src/checklist/parse.ts parseChecklist() and marks.ts stepFingerprints() give for each text, as [id, title, line, end, fingerprint] (node, 2026-10-17). checklist.test.ts asserts the web parser and server/tests/test_verify.py the server's port (server/checklist_steps.py) against this one file, so a change to either side fails a test. 'edge' holds the rare characters where Python's and JavaScript's regex classes differ: a BOM (JS whitespace), U+0085 and U+001C-001F (Python whitespace only), U+2028 and a mid-line CR (not matched by JS's dot).",
+  "about": "The step parser's golden: what web/src/checklist/parse.ts parseChecklist() and marks.ts stepFingerprints() give for each text, as [id, title, line, end, fingerprint] (node, 2026-10-17). checklist.test.ts asserts the web parser and server/tests/test_verify.py the server's port (server/checklist_steps.py) against this one file, so a change to either side fails a test. 'edge' holds the rare characters where Python's and JavaScript's regex classes differ: a BOM (JS whitespace), U+0085 and U+001C-001F (Python whitespace only), U+2028 and a mid-line CR (not matched by JS's dot). 'comments' holds the HTML comment rule (DASH-D1-046): a `<!--` in a code span, one shown in backticks, comment lines in a ~~~ fence, an unclosed marker shown as text, and a line-start comment block whose box line keeps its id.",
   "cases": [
     {
       "name": "synthetic",
@@ -38,6 +38,20 @@
         ["PRE4", "", 10, 12, "06f1f055e42048"],
         ["PRE5", "para with bom indent", 13, 14, "0784b48020f97f"],
         ["A9", "ok", 16, 16, "122693fd9f9f30"]
+      ]
+    },
+    {
+      "name": "comments",
+      "text": "# T `<!--` in the title\n\nIntro with `<!-- src: a.py -->` in backticks.\n\n## A\n\n- [ ] **A1. Inline `<!--` marker** with no close\n      Pass: this line shows.\n- [ ] **A2. Shown `<!-- src: a.py -->` in backticks**\n- [ ] Run ``echo '<!--'`` and look\n      Pass: shown.\n- [ ] **A3. Tilde fence**\n      ~~~\n      <!-- kept in a tilde fence -->\n      - [ ] still in the fence\n      ~~~\n- [ ] **A4. A real comment <!-- hidden --> is hidden**\n- [ ] <!-- hidden -->**A5. Its title after a comment**\n\n<!-- a commented-out block\n\n- [ ] **Z1. Inside the block, still a step**\n\n-->\n- [ ] **A6. Bare <!-- with no close at all**\n      Pass: shown too.\n",
+      "steps": [
+        ["A1", "Inline `<!--` marker", 6, 7, "0fff5d54156c9f"],
+        ["A2", "Shown `<!-- src: a.py -->` in backticks", 8, 8, "0f5ced0e0e02c0"],
+        ["PRE1", "Run ``echo '<!--'`` and look", 9, 10, "13c8a1d92ae8c5"],
+        ["A3", "Tilde fence", 11, 15, "06144363bf17a9"],
+        ["A4", "A real comment  is hidden", 16, 16, "0bab784f1c0e12"],
+        ["PRE2", "Its title after a comment", 17, 17, "12ec7dbc2fbb97"],
+        ["Z1", "", 21, 21, "0bbe8583ae311c"],
+        ["A6", "Bare <!-- with no close at all", 24, 25, "0a5e9fbbbe1ad4"]
       ]
     }
   ]

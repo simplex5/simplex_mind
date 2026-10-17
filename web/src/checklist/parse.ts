@@ -11,9 +11,10 @@
 //   next line. An id used twice in one file gets `~2`, `~3` on its later steps, so every step
 //   has a mark of its own.
 // - A table cell may hold an escaped `\|`.
-// - HTML comments (`<!-- src: … -->`, on one line or several) outside code fences are not
-//   rendered. Steps, sections, ids and step ends are still read from the lines as stored, so
-//   this changes what is shown, never what is exported.
+// - HTML comments (`<!-- src: … -->`, on one line or several) are not rendered, by the Docs
+//   reader's rule (visibleLines): outside ``` and ~~~ fences and `code` spans, and an unclosed
+//   `<!--` is text. Steps, sections, ids and step ends are still read from the lines as stored,
+//   so this changes what is shown, never what is exported.
 // server/reviewed.py step_ends() finds the same step ends; change the two together.
 
 export type InlineKind = "text" | "code" | "strong";
@@ -189,43 +190,94 @@ export function clBlocks(lines: string[]): Block[] {
   return out;
 }
 
+/** A line that opens or closes a code fence for the comment rule: ``` or ~~~ after any indent. */
+export const FENCE_RE = /^\s*(```|~~~)/;
+
+/** The end of a line, trailing space dropped; null when nothing but a comment was on it. */
+function kept(text: string): string | null {
+  return text.trim() ? text.replace(/\s+$/, "") : null;
+}
+
 /**
- * Each line as it is shown: HTML comments removed outside code fences, or null for a line that
- * held nothing but (part of) a comment.
+ * Each line as it is shown: HTML comments removed outside ``` and ~~~ fences and `code` spans, or
+ * null for a line that held nothing but (part of) a comment. A comment closes at the first `-->` on
+ * its line or a later line of the same paragraph; one that starts its line (up to three spaces before
+ * it) closes at the first `-->` on any later line, blank lines and fences in between (CommonMark's
+ * HTML block). One that does not close so is not a comment, and its `<!--` stays as text. The one rule
+ * for the checklist runner and the Docs reader (docs/markdown.ts hideComments); server/checklist_steps.py
+ * visible_lines is its port, used by server/docs.py too.
  */
-export function visibleLines(L: readonly string[]): (string | null)[] {
-  let fence = false;
-  let comment = false;
-  return L.map((l) => {
-    if (!comment && l.trim().startsWith("```")) {
-      fence = !fence;
-      return l;
+export function visibleLines(lines: readonly string[]): (string | null)[] {
+  const out: (string | null)[] = [];
+  let fence: string | null = null;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i] as string;
+    if (fence !== null) {
+      out.push(line);
+      if (line.trim().startsWith(fence)) fence = null;
+      i++;
+      continue;
     }
-    if (fence) return l;
-    let touched = comment;
-    let out = "";
-    let rest = l;
-    while (rest) {
-      if (comment) {
-        const e = rest.indexOf("-->");
-        if (e < 0) break;
-        rest = rest.slice(e + 3);
-        comment = false;
-      } else {
-        const b = rest.indexOf("<!--");
-        if (b < 0) {
-          out += rest;
-          break;
-        }
-        out += rest.slice(0, b);
-        rest = rest.slice(b + 4);
-        comment = true;
-        touched = true;
+    const f = FENCE_RE.exec(line);
+    if (f) {
+      fence = f[1] as string;
+      out.push(line);
+      i++;
+      continue;
+    }
+    let rest = line;
+    let text = "";
+    let touched = false;
+    for (;;) {
+      const tick = rest.indexOf("`");
+      const open = rest.indexOf("<!--");
+      if (tick < 0 && open < 0) {
+        text += rest;
+        break;
       }
+      if (tick >= 0 && (open < 0 || tick < open)) {
+        // a code span runs to the next run of as many backticks; without one the backticks are text
+        const run = (/^`+/.exec(rest.slice(tick)) as RegExpExecArray)[0];
+        const close = rest.indexOf(run, tick + run.length);
+        const upTo = close < 0 ? tick + run.length : close + run.length;
+        text += rest.slice(0, upTo);
+        rest = rest.slice(upTo);
+        continue;
+      }
+      const end = rest.indexOf("-->", open + 4);
+      if (end >= 0) {
+        text += rest.slice(0, open);
+        rest = rest.slice(end + 3);
+        touched = true;
+        continue;
+      }
+      // at the start of its line it is an HTML block (CommonMark type 2): it runs to its --> whatever comes between
+      const lineStart = !touched && /^ {0,3}$/.test(text + rest.slice(0, open));
+      let j = i + 1;
+      let at = -1;
+      while (j < lines.length && (lineStart || ((lines[j] as string).trim() !== "" && !FENCE_RE.test(lines[j] as string)))) {
+        at = (lines[j] as string).indexOf("-->");
+        if (at >= 0) break;
+        j++;
+      }
+      if (at < 0) {
+        // not closed in its paragraph (at the start of a line: not closed at all): shown as written
+        text += rest.slice(0, open + 4);
+        rest = rest.slice(open + 4);
+        continue;
+      }
+      out.push(kept(text + rest.slice(0, open)));
+      for (let k = i + 1; k < j; k++) out.push(null);
+      i = j;
+      rest = (lines[j] as string).slice(at + 3);
+      text = "";
+      touched = true;
     }
-    if (!touched) return l;
-    return out.trim() ? out.replace(/\s+$/, "") : null;
-  });
+    out.push(touched ? kept(text) : text);
+    i++;
+  }
+  return out;
 }
 
 export function parseChecklist(raw: string): ChecklistDoc {
