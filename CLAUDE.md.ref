@@ -43,14 +43,23 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    (`mode=ro`). Apart from those brain migrations, reads never write rows, access bookkeeping
    or files. The databases are WAL, so
    the hooks are never blocked.
-2. **v1 writes exactly one kind of file:** a checklist's `<name>_reviewed.md` twin, beside the
-   original under that repo's `testing/`. Only checkbox characters change, plus a `**Seen:**`
-   fenced block after each failed step. It never overwrites an existing twin without an
-   explicit overwrite.
+2. **What the dashboard writes.** Into a repo, exactly one kind of file: a checklist's
+   `<name>_reviewed.md` twin, beside the original under that repo's `testing/`. Only checkbox
+   characters change, plus a `**Seen:**` fenced block after each failed step. It never overwrites
+   an existing twin without an explicit overwrite (R-D6). Into the brain, only through its
+   functions (rule 1): bug tickets for Issues (create, update, append_note; memory #382) and a
+   memory's archive and restore. Into this repo's git-ignored `data/` only: `marks/`, `captures/`
+   (images, their json and `.context.json`; R-D16, R-D36), `issues/<ticket>-pins.png` (R-D24),
+   `settings.json`, `templates.json` if the user makes one. Outside those, one act: Delete moves
+   a screenshot (the watched folder's original, or the stored copy) to the system trash, after a
+   confirm dialog naming the paths (memory #386); nothing is ever deleted for good.
 3. Checklist marks in progress are saved under this repo's `data/marks/` (git-ignored), never
    beside the checklist: simplex_mind's `git_commit.py` stages `testing/`.
-4. A file path from the browser is resolved and must stay under a registered repo's
-   `testing/` folder; anything else is refused.
+4. A file path from the browser is resolved and must stay inside the place it belongs to: a
+   checklist under a registered repo's `testing/` folder, an issue's Context doc inside its
+   project's folder; anything else is refused. The one exception is the watched screenshot folder
+   (a setting the user types on the Captures screen), which may be any existing folder except the
+   capture store itself; the watcher only reads it and only Delete moves a file out of it.
 5. The server imports whatever brain code the simplex_mind checkout is on. Brain behaviour is
    the brain's; a dashboard bug is never fixed by editing simplex_mind from this project.
 6. Ticket statuses and memory types are the brain's own (statuses open, in_progress, blocked,
@@ -119,7 +128,7 @@ simplex_dashboard/
 ├── extension/             <- Chrome MV3 console/network capture extension, loaded unpacked (DASH-D1-011)
 ├── server/                <- Python stdlib server over the brain
 ├── testing/               <- manual-test checklists
-├── data/                  <- local state: checklist marks (git-ignored)
+├── data/                  <- local state (git-ignored): marks/, captures/, issues/, settings.json, token
 └── database/tickets.db    <- DASH tickets, created by simplex_mind's ticket tools (git-ignored)
 ```
 
