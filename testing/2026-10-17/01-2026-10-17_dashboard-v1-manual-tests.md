@@ -1,14 +1,14 @@
-# Dashboard v1 — manual tests (DASH-D1-004, DASH-D1-005)
+# Dashboard v1 — manual tests (DASH-D1-004, DASH-D1-005, DASH-D1-006)
 
 This checks the first version of simplex_dashboard: the local server, the checklist runner, the
 Board, the Overview and Memory. You can run most of it **inside the dashboard itself**: section D
 opens this very checklist in the runner, and its Send back writes the reviewed file you return.
 If the runner fails you, mark this file by hand instead and send it back as
 `01-2026-10-17_dashboard-v1-manual-tests_reviewed.md`. DASH-D1-004 and DASH-D1-005 close only on
-your marks.
+your marks, and so does DASH-D1-006 (the `simplex-dashboard` command).
 
-**Verified against:** 06334df6d3fd63e2f5d4e3d6108dfe797f0a8dea
-**Covers:** server/, web/src/
+**Verified against:** 4a1fdc6d90ae776d1c6c359416429456df26e51f
+**Covers:** server/, web/src/, bin/simplex-dashboard
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code. simplex_mind itself is on its
 `simplex_dashboard` branch, and the server imports that branch's brain code.
@@ -24,7 +24,7 @@ path, so nothing has to be activated.
       cd /home/simplex/projects/simplex_dashboard
       ```
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git log -1 --format=%h` prints `06334df` or a later commit.
+- [ ] `git log -1 --format=%h` prints `4a1fdc6` or a later commit.
 - [ ] `node --version` prints `v22.` followed by more digits.
 
 ---
@@ -59,14 +59,19 @@ path, so nothing has to be activated.
 
 ## B. The server answers only you
 
-- [ ] **B1. In terminal 1, start the server.**
+- [ ] **B1. In terminal 1, start the dashboard with its one command.** It works from any folder.
       ```
-      cd /home/simplex/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m server
+      simplex-dashboard
       ```
-      Pass: it prints one line, `simplex_dashboard: http://127.0.0.1:4317/#token=` followed by a long
-      random string, and keeps running. <!-- src: server/__main__.py start_line -->
-      Fail: `simplex_dashboard: cannot listen on 127.0.0.1:4317: …` (something else holds the port)
-      or any traceback. Paste it.
+      Pass: it prints `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`,
+      keeps running, and your browser opens on the dashboard's Overview by itself.
+      <!-- src: bin/simplex-dashboard -->
+      Fail: `simplex-dashboard: command not found`, a line starting `simplex-dashboard:` that names
+      a problem, or a traceback. Paste it.
+      > If the app's code changed since its last build, it first prints
+      > `simplex-dashboard: building the web app` and takes a few seconds — expected, do not report.
+      > The line `simplex_dashboard: http://127.0.0.1:4317/#token=…` above it is the server's own
+      > start line; you no longer need to copy it.
       Leave terminal 1 running until section F.
 
 - [ ] **B2. In terminal 2: without the token, the data is refused.**
@@ -101,12 +106,19 @@ path, so nothing has to be activated.
       Pass: exactly one line, containing `127.0.0.1:4317`.
       Fail: a line with `0.0.0.0:4317` or `*:4317` — then it is reachable from your network.
 
+- [ ] **B6. Running the command again while it is up just reopens the browser.** In terminal 2:
+      ```
+      simplex-dashboard
+      ```
+      Pass: it prints `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`,
+      returns to the prompt, and a dashboard tab opens. Close that extra tab.
+      Fail: an error, or a second server starting.
+
 ## C. Overview and Board
 
-- [ ] **C1. Open the dashboard.** Copy the whole URL terminal 1 printed in B1 (with its
-      `#token=…`) into your browser.
+- [ ] **C1. The dashboard opened linked.** Look at the browser tab B1 opened.
       Pass: the Overview screen shows, the sidebar footer shows a green `SERVER LINKED` badge,
-      and the address bar now reads `http://127.0.0.1:4317/overview` without the token.
+      and the address bar reads `http://127.0.0.1:4317/overview` without the token.
       Fail: a blank page, or `NOT LINKED · OPEN THE URL THE SERVER PRINTED`. Paste what you see.
 
 - [ ] **C2. The Overview shows your real numbers.** The TODAY card has four readouts: Open
@@ -233,7 +245,8 @@ a memory recall and change the count.
 |---|---|
 | `npm install` / `npm run build` / `npm test` (in `web/`) | Installs the web packages (first time downloads them, no cost), builds the app into `web/dist`, runs the web tests |
 | `~/projects/simplex_mind/venv/bin/python -m pytest` | Runs the server tests against a temporary brain |
-| `~/projects/simplex_mind/venv/bin/python -m server` | Starts the dashboard on 127.0.0.1:4317 and prints its link; `--new-token` makes a new token |
+| `simplex-dashboard` | Builds the app if its code changed, starts the dashboard on 127.0.0.1:4317 and opens the browser; run again while up, it only opens the browser; Ctrl-C stops it |
+| `~/projects/simplex_mind/venv/bin/python -m server` | The server alone, without the build or the browser (what `simplex-dashboard` runs); `--new-token` makes a new token |
 | `curl … /api/health` | Asks the server whether it is up; with `-H "X-SM-Token: …"` it answers |
 | `ss -ltn \| grep 4317` | Shows which address the server listens on |
 | `simplex ticket list --all-projects --status pending_user_verification --limit 0` | The CLI's list of tickets awaiting you, to compare with the Board |
