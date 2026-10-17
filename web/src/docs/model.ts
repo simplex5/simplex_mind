@@ -1,7 +1,7 @@
 // Review › Docs & notes (DASH-D1-032): the list's filters and sorts, the attached state read from the
 // issues, and the paths the screen reads.
 import type { Doc, DocGroup, Issue } from "../api/types";
-import type { FilterVariable } from "../screens/filters";
+import { projectValues, type FilterVariable } from "../screens/filters";
 import { compareBy, sortItems, type SortOption } from "../screens/sort";
 
 export const DOCS_ROUTE = "/review/docs";
@@ -79,7 +79,7 @@ export function docFilters(docs: readonly Doc[], chosenProjects: readonly string
   return [
     { key: "group", label: "Group", field: "group", values: DOC_GROUPS.map((g) => ({ value: g.value, label: g.heading })),
       bucket: (raw) => DOC_GROUPS.find((g) => g.group === raw)?.value ?? null },
-    { key: PROJECT_KEY, label: "Project", field: "project", values: names.map((n) => ({ value: n, label: n })) },
+    { key: PROJECT_KEY, label: "Project", field: "project", values: projectValues(names) },
     { key: "attached", label: "Attached", field: "attached", values: [{ value: "yes", label: "To an issue" }, { value: "no", label: "Not attached" }],
       bucket: (raw) => (Array.isArray(raw) && raw.length > 0 ? "yes" : "no"), ...(issuesKnown ? {} : { pending: ATTACHED_PENDING }) },
   ];
