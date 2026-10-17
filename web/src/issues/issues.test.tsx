@@ -156,7 +156,8 @@ describe("Issues route and shell", () => {
     expect(window.location.pathname).toBe("/review/issues");
     expect(screen.getByRole("button", { name: "Issues" }).className).toContain("spx-sidenav__item--active");
     expect(screen.getByTestId("topbar-line").textContent).toBe('READY. LOAD "Review/Issues",8,1');
-    await screen.findByTestId("issue-row-ALPH-T9-001");
+    const row = await screen.findByTestId("issue-row-ALPH-T9-001");
+    expect(row.getAttribute("data-focus")).toBe("inset");   // a full-width row in a scrolling list: its focus ring is drawn inside (DASH-D1-041)
   });
 
   it("shows ALL PROJECTS without a project, and <project> · <branch> @ <commit> with one", async () => {
@@ -704,6 +705,7 @@ describe("a new issue", () => {
     const srv = server(LIST);
     open("/review/issues");
     await screen.findByTestId("issue-row-ALPH-T9-001");
+    expect(screen.getByTestId("new-issue-row").getAttribute("data-focus")).toBe("inset");   // flush with the scrolling list's edge (DASH-D1-041)
     fireEvent.click(screen.getByTestId("new-issue-row"));
     expect(query().get("id")).toBe("new");
     const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;

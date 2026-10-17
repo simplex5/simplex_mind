@@ -76,7 +76,7 @@ export function headerLabel(chosen: readonly string[], projects: readonly IssueP
 function IssueRow({ issue, chosen }: { issue: Issue; chosen: boolean }) {
   const closed = issue.status === "done" || issue.status === "wont_fix";
   return (
-    <button type="button" data-testid={"issue-row-" + issue.id} aria-current={chosen ? "true" : undefined} onClick={() => openItem("id", issue.id)}
+    <button type="button" data-testid={"issue-row-" + issue.id} data-focus="inset" aria-current={chosen ? "true" : undefined} onClick={() => openItem("id", issue.id)}
       style={{ all: "unset", boxSizing: "border-box", width: "100%", display: "block", padding: "11px 16px", cursor: "pointer", borderLeft: "3px solid " + (chosen ? "var(--accent)" : "transparent"), background: chosen ? "var(--surface-hover)" : "transparent", borderBottom: "1px solid var(--border-hair)" }}>
       <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", whiteSpace: "nowrap" }}>{issue.id}</span>

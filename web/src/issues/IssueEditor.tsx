@@ -641,7 +641,7 @@ export function NewIssueEditor({ initial, projects, areasOf, captures, onCreated
 /** The "+ NEW ISSUE" row at the bottom of the list. */
 export function NewIssueRow({ onClick }: { onClick: () => void }) {
   return (
-    <button type="button" data-testid="new-issue-row" onClick={onClick} style={{ all: "unset", cursor: "pointer", display: "block", padding: "12px 16px", ...kitMono, color: "var(--text-faint)" }}>
+    <button type="button" data-testid="new-issue-row" data-focus="inset" onClick={onClick} style={{ all: "unset", cursor: "pointer", display: "block", padding: "12px 16px", ...kitMono, color: "var(--text-faint)" }}>
       + New issue
     </button>
   );
