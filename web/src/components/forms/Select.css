@@ -1,0 +1,7 @@
+.spx-select{position:relative;display:flex;align-items:center;height:36px;background:var(--surface-card);border:1px solid var(--border-soft);transition:border-color var(--dur-fast)}
+.spx-select:hover{border-color:var(--border-default)}
+.spx-select:focus-within{border-color:var(--phosphor);outline:2px solid var(--focus-ring);outline-offset:1px}
+.spx-select select{all:unset;appearance:none;-webkit-appearance:none;flex:1;height:100%;padding:0 30px 0 12px;font-family:var(--font-mono);font-size:13px;color:var(--text-bright);cursor:pointer}
+.spx-select option{background:var(--screen);color:var(--text-bright)}
+.spx-select svg{position:absolute;right:10px;pointer-events:none}
+.spx-select--disabled{opacity:.5;pointer-events:none;background:var(--surface-sunken)}

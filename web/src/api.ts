@@ -1,0 +1,130 @@
+// Same-origin JSON client for the dashboard server (server/app.py).
+// Every call carries the X-SM-Token header from localStorage (ruling R-D8: no cookie); the
+// server answers JSON and reports failures as {"error": "..."}. A 401 means not linked.
+import { useCallback, useEffect, useRef, useState } from "react";
+
+/** localStorage key of the access token. */
+export const TOKEN_KEY = "sm_token";
+export const TOKEN_HEADER = "X-SM-Token";
+
+/**
+ * Move `#token=<token>` from the URL (the link the server prints) into localStorage and drop
+ * the hash, so the token is not left in the address bar or history. Call once before rendering.
+ */
+export function captureToken(): void {
+  const token = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("token");
+  if (!token) return;
+  window.localStorage.setItem(TOKEN_KEY, token);
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+}
+
+function storedToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function errorMessage(text: string, res: Response): string {
+  try {
+    const body: unknown = JSON.parse(text);
+    if (body && typeof body === "object" && "error" in body && typeof body.error === "string") return body.error;
+  } catch {
+    // not JSON: the server's plain-text answers (401, 403, 503) are one line
+  }
+  return text.trim() || `${res.status} ${res.statusText}`.trim();
+}
+
+async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  const token = storedToken();
+  if (token) headers[TOKEN_HEADER] = token;
+  const init: RequestInit = { method, credentials: "same-origin", headers };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch (err) {
+    throw new ApiError(0, `server unreachable: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const text = await res.text();
+  if (!res.ok) throw new ApiError(res.status, errorMessage(text, res));
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiError(res.status, `${method} ${path}: the answer is not JSON`);
+  }
+}
+
+export function apiGet<T>(path: string): Promise<T> {
+  return request<T>("GET", path);
+}
+
+export function apiPost<T>(path: string, body: unknown): Promise<T> {
+  return request<T>("POST", path, body);
+}
+
+export interface PollState<T> {
+  /** The last good answer; kept while a later poll fails. */
+  data: T | null;
+  /** The last poll's failure, or null once a poll succeeds. */
+  error: ApiError | null;
+  /** Poll now instead of waiting for the next tick. */
+  refresh: () => void;
+}
+
+/**
+ * GET `path` now, then again `ms` milliseconds after each answer, so a hook's own timer never
+ * overlaps itself. refresh() or a new path starts a fresh run at once; an answer still in
+ * flight from the old run is discarded, not waited for.
+ */
+export function usePoll<T>(path: string, ms = 5000): PollState<T> {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [tick, setTick] = useState(0);
+  const refresh = useCallback(() => setTick((n) => n + 1), []);
+  const pathRef = useRef(path);
+
+  useEffect(() => {
+    if (pathRef.current !== path) {
+      pathRef.current = path;
+      setData(null);
+      setError(null);
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async () => {
+      try {
+        const next = await apiGet<T>(path);
+        if (cancelled) return;
+        setData(next);
+        setError(null);
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof ApiError ? err : new ApiError(0, String(err)));
+      }
+      timer = setTimeout(run, ms);
+    };
+    void run();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [path, ms, tick]);
+
+  return { data, error, refresh };
+}

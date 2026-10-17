@@ -1,0 +1,6 @@
+.spx-spec{width:100%;border-collapse:collapse;font-size:13px}
+.spx-spec td{padding:7px 0;border-bottom:1px solid var(--border-hair);vertical-align:baseline}
+.spx-spec tr:last-child td{border-bottom:none}
+.spx-spec__k{font-family:var(--font-mono);font-size:10.5px;letter-spacing:var(--tracking-label);text-transform:uppercase;color:var(--text-label);padding-right:16px;white-space:nowrap}
+.spx-spec__v{font-family:var(--font-mono);color:var(--text-bright);text-align:right;white-space:nowrap}
+.spx-spec__u{color:var(--text-faint);font-size:11px;margin-left:4px;text-transform:uppercase}

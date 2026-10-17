@@ -1,0 +1,17 @@
+:root{
+/* Flat — no shadows, no glows, no gradients */
+--shadow-plate:none;
+--shadow-plate-sm:none;
+--shadow-pop:none;
+/* Screen textures (purple, very faint) */
+--bg-grid-fine:repeating-linear-gradient(0deg,rgba(108,94,181,0.09) 0 1px,transparent 1px 24px),repeating-linear-gradient(90deg,rgba(108,94,181,0.09) 0 1px,transparent 1px 24px);
+--bg-dots:radial-gradient(rgba(108,94,181,0.32) 1px,transparent 1px);
+--bg-dots-size:20px 20px;
+/* Motion — instant, terminal-like */
+--ease-draft:steps(1,end); /* @kind other */
+--ease-out:cubic-bezier(0.2,0,0,1); /* @kind other */
+--dur-fast:90ms; /* @kind other */
+--dur-base:160ms; /* @kind other */
+--dur-blink:1060ms; /* @kind other */
+}
+@keyframes spx-blink{0%,49%{opacity:1}50%,100%{opacity:0}}
