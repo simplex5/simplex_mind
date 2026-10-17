@@ -11,7 +11,8 @@ Routes are added only through register():
 
 - A pattern is a path with literal segments and `:name` segments; each `:name` matches one
   non-empty segment and lands URL-decoded in req.params. Registering the same method and
-  pattern again replaces the earlier handler.
+  pattern again replaces the earlier handler. When two patterns match a path, the one with a
+  literal segment where the other has a `:name` wins (GET /api/memory/review, not /api/memory/:id).
 - The handler returns (status, payload). A dict or list payload is sent as JSON, a str as
   one line of text/plain, a Raw as its bytes with its own Content-Type (an image).
 - An unknown /api route answers 404 {"error": "not found"}; a handler that raises answers
@@ -102,7 +103,11 @@ def register(method: str, pattern: str, handler: Handler) -> None:
 
 
 def match(method: str, path: str) -> tuple[Handler, dict[str, str]] | None:
+    """The handler for method + path. When several patterns match, a literal segment beats a
+    `:name` segment at the first place they differ (`/api/memory/review` before `/api/memory/:id`),
+    whatever order they were registered in."""
     got = [unquote(s) for s in _segments(path)]
+    best: tuple[tuple[bool, ...], Handler, dict[str, str]] | None = None
     for m, _, want, handler in _ROUTES:
         if m != method or len(want) != len(got):
             continue
@@ -113,8 +118,10 @@ def match(method: str, path: str) -> tuple[Handler, dict[str, str]] | None:
             elif w != g:
                 break
         else:
-            return handler, params
-    return None
+            rank = tuple(w.startswith(":") for w in want)   # False (literal) sorts first
+            if best is None or rank < best[0]:
+                best = (rank, handler, params)
+    return None if best is None else (best[1], best[2])
 
 
 class BadRequest(Exception):

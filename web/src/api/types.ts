@@ -182,6 +182,8 @@ export interface MemoryEntry {
   importance: number;
   /** "global" or a project name. */
   scope: string;
+  /** Who wrote it: user, inferred, session, external, system (the brain's sources); "user" is the user's own. */
+  source?: string | null;
   content: string;
   tags: unknown[];
   created_at: string;
@@ -195,6 +197,11 @@ export interface MemoryEntry {
    */
   retired_at?: string | null;
   retired_reason?: string | null;
+  /**
+   * Whether Needs review lists it (DASH-D1-034): active, not written by the user, not yet marked
+   * Correct; null when the dashboard's reviewed list cannot be read.
+   */
+  needs_review?: boolean | null;
 }
 
 /** An entry of /api/memory/:id: every stored column but the embedding. */
@@ -205,7 +212,25 @@ export interface MemoryEntryFull extends MemoryEntry {
   is_active: number;
   expires_at: string | null;
   has_embedding?: boolean;
+  /** /api/memory/:id: the session the brain recorded for it (a distiller entry's), else null. */
+  session_id?: string | null;
+  /** /api/memory/:id and every write's entry: what recall does with it (an archived entry: once restored). */
+  recall?: RecallState | null;
+  recall_limits?: RecallLimits | null;
   [column: string]: unknown;
+}
+
+/**
+ * What memory_recall does with an entry by itself, judged on the server with recall's own constants
+ * (ruling memory #409): below its importance floor never, an event older than its age limit never,
+ * otherwise only when a prompt matches it.
+ */
+export type RecallState = "eligible" | "below_importance" | "old_event";
+
+/** memory_recall.MIN_IMPORTANCE and EVENT_MAX_AGE_DAYS, as the server read them from the brain. */
+export interface RecallLimits {
+  min_importance: number;
+  event_max_age_days: number;
 }
 
 /** GET /api/memory?[archived=1&]q=&scope=&type=&sort=&dir=&limit=&offset= (sorted whole on the server, then paged) */
@@ -225,9 +250,57 @@ export interface MemoryDetail {
   tree_paths: string[];
 }
 
-/** POST /api/memory/:id/retire and /restore, body {reason?} */
+/** POST /api/memory/:id/retire and /restore, body {reason?}; POST /api/memory (New memory), 201 */
 export interface MemoryWritten {
   entry: MemoryEntryFull;
+}
+
+/** POST /api/memory/:id/correct (Fix it): the new entry, which supersedes the old one. */
+export interface MemoryCorrected {
+  entry: MemoryEntryFull;
+  superseded: number;
+}
+
+/** GET /api/memory/review: one item of Needs review (DASH-D1-034), a memory or a distiller candidate. */
+export interface ReviewItem {
+  kind: "memory" | "candidate";
+  /** A memory id, or the candidate's own id (8 hex characters). */
+  id: number | string;
+  type: MemoryType;
+  importance: number;
+  scope: string;
+  content: string;
+  /** A memory's created_at or a candidate's queued_at, `YYYY-MM-DDTHH:MM:SSZ`; null when unreadable. */
+  written_at: string | null;
+  /** The session it was written in, when the brain records it. */
+  session_id: string | null;
+  /** A memory's source; "distiller" for a candidate. */
+  source: string | null;
+  tags: unknown[];
+  ticket_ids: string[];
+  /** A candidate's: the branch its session ran on, and the near-duplicate the distiller found. */
+  branch?: string | null;
+  dup_hint?: string | null;
+  /** What recall does with it (a candidate: with the entry its approval would write). */
+  recall?: RecallState | null;
+  recall_limits?: RecallLimits | null;
+}
+
+/** GET /api/memory/review */
+export interface MemoryReview {
+  items: ReviewItem[];
+  memories: number;
+  candidates: number;
+  /** Why the distiller's queue could not be read; the memories are listed either way. */
+  candidates_error: string | null;
+  /** memory_recall's floor and event age, as the server read them (the New memory dialog's hint reads it). */
+  recall_limits?: RecallLimits | null;
+}
+
+/** POST /api/memory/candidates/:id/approve */
+export interface CandidateApproved {
+  id: string;
+  memory_id: number | null;
 }
 
 export interface ProjectCounts {

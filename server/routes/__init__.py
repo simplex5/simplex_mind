@@ -9,6 +9,10 @@
                 POST /api/checklists/:project/:date/:name/reviewed  (the reviewed twin: the one write)
     memory      GET /api/memory, /api/memory/:id
                 POST /api/memory/:id/retire, /api/memory/:id/restore (archive and restore, DASH-D1-012)
+    memory_review
+                GET /api/memory/review, POST, DELETE /api/memory/:id/reviewed (data/memory-reviewed.json),
+                POST /api/memory/:id/correct, POST /api/memory, POST /api/memory/candidates/:id/approve,
+                /reject (Needs review and New memory, DASH-D1-034)
     overview    GET /api/overview
     captures    GET, POST /api/captures, PATCH, DELETE /api/captures/:id, GET /api/captures/:id/image,
                 POST /api/captures/:id/duplicate (data/captures/, this repo's own state; DASH-D1-008),
@@ -34,8 +38,10 @@ function that writes access bookkeeping (ruling R-D3, memory #369). The only wri
 checklist_write's (marks under data/marks/, and a checklist's `_reviewed.md` twin), the
 dashboard's own data/ files: captures and their contexts under data/captures/ and data/settings.json (ruling R-D16),
 an issue's pinned image and the file naming what it was drawn for under data/issues/, a memory's archive and restore, only through
-memory_db.retire_entry() and restore_entry(), a note under data/notes/ and its Save to memory, only through
-memory_write.write_to_memory(), and an issue's bug ticket, only through
+memory_db.retire_entry() and restore_entry(), a note under data/notes/ and its Save to memory, the reviewed
+memory ids in data/memory-reviewed.json, a memory's correction and a new memory, only through
+memory_write.write_to_memory(), a distiller candidate's approval or rejection, only through
+distiller.resolve(), and an issue's bug ticket, only through
 ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
 spend is read from conversation_history.db only through agent_usage's read-only functions
 (server/spend.py), and so are the sessions (server/sessions.py), whose memory in context is read
@@ -43,6 +49,6 @@ from hooks.db on a read-only connection.
 """
 
 from server.routes import (  # noqa: F401
-    captures, checklist_write, checklists, docs, health, issues, memory, notes, overview, projects,
-    rounds, sessions, settings, tickets, verify,
+    captures, checklist_write, checklists, docs, health, issues, memory, memory_review, notes, overview,
+    projects, rounds, sessions, settings, tickets, verify,
 )

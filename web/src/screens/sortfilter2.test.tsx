@@ -397,7 +397,7 @@ describe("Archived memories sort (DASH-D1-027)", () => {
   it("the archive sort is the Archived view's only: in Active the same URL falls back to Date created", async () => {
     const { calls } = await openMemory("/memory?view=archived&sort=archived&dir=asc");
     expect(memRows()).toEqual([101, 103, 102]);
-    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Active" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "All entries" })); });
     await waitFor(() => expect(memRows()[0]).toBe(1));
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?dir=asc&limit=50&offset=0");
     expect((screen.getByLabelText("Sort") as HTMLSelectElement).value).toBe("created");

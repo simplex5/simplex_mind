@@ -174,7 +174,8 @@ def test_archived_lists_retired_entries_and_not_superseded_ones(mem, live):
     first = body["entries"][0]
     assert first["retired_reason"] == f"reason {g}" and len(first["retired_at"]) == 10
     assert set(first) == {"id", "type", "importance", "scope", "content", "tags", "created_at", "updated_at",
-                          "superseded_by", "ticket_ids", "retired_at", "retired_reason"}
+                          "superseded_by", "ticket_ids", "retired_at", "retired_reason", "source", "needs_review"}
+    assert first["needs_review"] is False   # archived: never in Needs review (DASH-D1-034)
     # the same scope, type and search filters as the active list, and its paging
     assert ids(get(live, "/api/memory?archived=1&scope=alpha&sort=importance")[1]) == [g, a]
     assert ids(get(live, "/api/memory?archived=1&scope=global")[1]) == [g]

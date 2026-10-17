@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { App } from "../App";
 import type { MemoryEntryFull, Overview, Project } from "../api/types";
 import { goBack } from "../shell/back";
-import { ARCHIVE_LINE } from "./MemoryScreen";
 
 // Archive and restore (DASH-D1-012). The api module is the real one: the writes go through fetch to
 // the stub below, a small fake brain that keeps each entry's state, so the request sent and what the
@@ -70,7 +69,8 @@ function fakeBrain() {
       if (!e) return json({ error: "not found" }, 404);
       const successors = e.superseded_by ? [rows.get(e.superseded_by) as MemoryEntryFull] : [];
       const predecessors = [...rows.values()].filter((p) => p.superseded_by === e.id);
-      return json({ entry: withRetirement(e), predecessors, successors, tree_paths: [] });
+      const recall = e.importance < 6 ? "below_importance" : "eligible";   // the server's judgment, as recall's floor 6 gives it
+      return json({ entry: { ...withRetirement(e), recall, recall_limits: { min_importance: 6, event_max_age_days: 14 } }, predecessors, successors, tree_paths: [] });
     }
     return json({ error: "not found" }, 404);
   }));
@@ -97,8 +97,8 @@ describe("Archive a memory (DASH-D1-012)", () => {
 
     fireEvent.click(within(detail).getByRole("button", { name: "Archive" }));
     expect(within(dialog() as HTMLElement).getByText("Archive memory #2?")).toBeTruthy();
-    expect(within(dialog() as HTMLElement).getByText(ARCHIVE_LINE)).toBeTruthy();
-    expect(ARCHIVE_LINE).toBe("It stops being recalled into Claude's sessions. Nothing is deleted; you can restore it from Archived.");
+    // #2 is importance 7, which recall may bring in: archiving stops it being recalled
+    expect(within(dialog() as HTMLElement).getByText("It stops being recalled into Claude's sessions. Nothing is deleted; you can restore it from Archived.")).toBeTruthy();
     fireEvent.click(within(dialog() as HTMLElement).getByRole("button", { name: "Cancel" }));
     expect(dialog()).toBeNull();
     expect(writes(calls)).toEqual([]);
@@ -166,7 +166,7 @@ describe("The Archived view (DASH-D1-012)", () => {
     window.history.replaceState(null, "", "/memory");
     render(<App />);
     await screen.findByTestId("memory-row-1");
-    expect(screen.getByRole("tab", { name: "Active" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "All entries" }).getAttribute("aria-selected")).toBe("true");
     const before = window.history.length;
     await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Archived" })); });
     expect(window.location.search).toBe("?view=archived");
@@ -187,7 +187,7 @@ describe("The Archived view (DASH-D1-012)", () => {
     expect(await screen.findByTestId("no-selection")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Archived" }).getAttribute("aria-selected")).toBe("true");
 
-    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Active" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "All entries" })); });
     expect(window.location.search).toBe("");
     expect(await screen.findByTestId("memory-row-1")).toBeTruthy();
   });
@@ -208,6 +208,8 @@ describe("The Archived view (DASH-D1-012)", () => {
     await screen.findByTestId("memory-row-6");
     fireEvent.click(within(detail).getByRole("button", { name: "Restore" }));
     expect(within(dialog() as HTMLElement).getByText("Restore memory #6?")).toBeTruthy();
+    // #6 is importance 3: the line reads the server's judgment, not "recalled into Claude's sessions again"
+    expect(within(dialog() as HTMLElement).getByText("It is active and searchable again. Recall does not bring it in on its own at importance 3 (the floor is 6).")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "still true" } });
     await act(async () => { fireEvent.click(within(dialog() as HTMLElement).getByRole("button", { name: "Restore" })); });
     expect(writes(calls)).toEqual([{ method: "POST", path: "/api/memory/6/restore", body: { reason: "still true" } }]);
