@@ -169,11 +169,23 @@ function DeleteCaptureDialog({ capture, plan, onClose, onDeleted }: {
   );
 }
 
+export const CHANGE_FOLDER = "Change the watched folder";
+
+/**
+ * The watched-folder badge: a long path is cut with an ellipsis inside the banner, never wider than
+ * it (DASH-D1-042), and the full path, in its own case, is in the title with what a click does.
+ */
 function WatchBadge({ settings, onOpen }: { settings: Settings | null; onOpen: () => void }) {
-  const badge = settings === null ? <Badge tone="neutral" dot>Watching …</Badge>
-    : settings.watch_folder_exists ? <Badge tone="ok" dot>Watching {keepOwnCase(settings.watch_folder_display)}</Badge>
-    : <Badge tone="warn" dot>Folder missing · {keepOwnCase(settings.watch_folder_display)}</Badge>;
-  return <button type="button" data-testid="watch-badge" title="Change the watched folder" onClick={onOpen} style={{ all: "unset", cursor: "pointer" }}>{badge}</button>;
+  const head = settings === null ? "Watching …" : settings.watch_folder_exists ? "Watching " : "Folder missing · ";
+  const fit: React.CSSProperties = { maxWidth: "100%", minWidth: 0 };
+  const badge = (
+    <Badge tone={settings === null ? "neutral" : settings.watch_folder_exists ? "ok" : "warn"} style={fit}>
+      <span className="spx-badge__dot" style={{ flex: "none" }}></span>
+      <span data-testid="watch-badge-text" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{head}{settings !== null && keepOwnCase(settings.watch_folder_display)}</span>
+    </Badge>
+  );
+  const title = settings === null ? CHANGE_FOLDER : (settings.watch_folder_exists ? "Watching " : "Folder missing · ") + settings.watch_folder + "\n" + CHANGE_FOLDER;
+  return <button type="button" data-testid="watch-badge" title={title} onClick={onOpen} style={{ all: "unset", cursor: "pointer", display: "inline-flex", flex: "0 1 auto", ...fit }}>{badge}</button>;
 }
 
 /** Captures by `time` (UTC ISO 8601), newest first or oldest first; one with an unreadable time goes last. */

@@ -77,6 +77,11 @@ export interface StepCardProps {
   readOnly?: boolean;
   /** Log issue with screenshot on a failed step; absent where no issue can be logged (read only). */
   logIssue?: LogIssue;
+  /**
+   * The card is the step's place on the page (the index scrolls to its `cl-<id>`). False for a copy
+   * shown elsewhere (the reviewed.md preview): no element id, test id `twin-step-<id>`. @default true
+   */
+  anchor?: boolean;
 }
 
 const OPTIONS: { v: Exclude<MarkState, null>; label: string; bg: string }[] = [
@@ -90,15 +95,16 @@ const OPTIONS: { v: Exclude<MarkState, null>; label: string; bg: string }[] = [
  * open and labelled WHAT YOU SAW, with Log issue with screenshot or, once logged, the issue's chip;
  * on PASS a collapsed ADD EVIDENCE opens the same textarea.
  */
-export function StepCard({ item, mark, setMark, readOnly = false, logIssue }: StepCardProps) {
+export function StepCard({ item, mark, setMark, readOnly = false, logIssue, anchor = true }: StepCardProps) {
   const st = mark?.state ?? null;
   const seen = mark?.seen ?? "";
   const [evidenceOpen, setEvidenceOpen] = React.useState(false);
   const showEvidence = st === "fail" || (st === "pass" && (evidenceOpen || seen !== ""));
   const idBg = st === "pass" ? "var(--ok)" : st === "fail" ? "var(--danger)" : "var(--ink-1)";
   const tone = st === "fail" ? "var(--danger)" : "var(--border-soft)";
+  const seenId = (anchor ? "seen-" : "twin-seen-") + item.id;
   return (
-    <div id={"cl-" + item.id} data-testid={"step-" + item.id} style={{ background: "var(--surface-card)", border: "2px solid var(--border-default)", boxShadow: st ? "none" : "var(--shadow-plate-sm)" }}>
+    <div id={anchor ? "cl-" + item.id : undefined} data-testid={(anchor ? "step-" : "twin-step-") + item.id} style={{ background: "var(--surface-card)", border: "2px solid var(--border-default)", boxShadow: st ? "none" : "var(--shadow-plate-sm)" }}>
       <div style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "12px 14px" }}>
         <span style={{ flex: "none", minWidth: 30, height: 22, padding: "0 5px", boxSizing: "border-box", display: "grid", placeItems: "center", background: idBg, color: "var(--screen)", fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 600 }}>{item.id}</span>
         <div style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: 14.5, lineHeight: 1.4, paddingTop: 1, textWrap: "pretty" }}><Inline text={item.title} /></div>
@@ -117,8 +123,8 @@ export function StepCard({ item, mark, setMark, readOnly = false, logIssue }: St
       )}
       {showEvidence && (
         <div style={{ borderTop: "1px solid var(--border-soft)", padding: "12px 14px 14px 56px", display: "flex", flexDirection: "column", gap: 8, background: st === "fail" ? "var(--danger-soft)" : "transparent" }}>
-          <label htmlFor={"seen-" + item.id} style={{ ...kitMono, color: st === "fail" ? "var(--danger)" : "var(--text-label)" }}>{st === "fail" ? "What you saw" : "Evidence"}</label>
-          <textarea id={"seen-" + item.id} value={seen} readOnly={readOnly} onChange={(e) => setMark(item.id, { seen: e.target.value })} placeholder="Paste the output or describe it" style={{ width: "100%", boxSizing: "border-box", minHeight: 64, resize: "vertical", padding: "8px 12px", background: "var(--surface-card)", border: "1px solid " + tone, fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.5, color: "var(--text-body)", outline: "none" }}></textarea>
+          <label htmlFor={seenId} style={{ ...kitMono, color: st === "fail" ? "var(--danger)" : "var(--text-label)" }}>{st === "fail" ? "What you saw" : "Evidence"}</label>
+          <textarea id={seenId} value={seen} readOnly={readOnly} onChange={(e) => setMark(item.id, { seen: e.target.value })} placeholder="Paste the output or describe it" style={{ width: "100%", boxSizing: "border-box", minHeight: 64, resize: "vertical", padding: "8px 12px", background: "var(--surface-card)", border: "1px solid " + tone, fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.5, color: "var(--text-body)", outline: "none" }}></textarea>
           {st === "fail" && <StepIssue item={item} issue={mark?.issue} log={readOnly ? undefined : logIssue} />}
         </div>
       )}
