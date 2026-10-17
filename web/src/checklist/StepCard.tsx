@@ -1,0 +1,59 @@
+import * as React from "react";
+import { kitMono } from "../shell/kit";
+import { ClBlock, Inline } from "./blocks";
+import type { Mark, MarkState } from "./export";
+import type { ChecklistItem } from "./parse";
+
+export interface StepCardProps {
+  item: ChecklistItem;
+  mark: Mark | undefined;
+  /** Merge a change into this step's mark. */
+  setMark: (id: string, patch: Partial<Mark>) => void;
+  /** A completed checklist: the toggle and the evidence cannot change. */
+  readOnly?: boolean;
+}
+
+const OPTIONS: { v: Exclude<MarkState, null>; label: string; bg: string }[] = [
+  { v: "pass", label: "Pass", bg: "var(--ok)" },
+  { v: "fail", label: "Fail", bg: "var(--danger)" },
+];
+
+/**
+ * A step card (ClItem in ReviewChecklist.jsx): id chip, title, the tri-state PASS / FAIL toggle
+ * (click the lit one again to clear), the step's blocks, and the evidence textarea. On FAIL it is
+ * open and labelled WHAT YOU SAW; on PASS a collapsed ADD EVIDENCE opens the same textarea.
+ */
+export function StepCard({ item, mark, setMark, readOnly = false }: StepCardProps) {
+  const st = mark?.state ?? null;
+  const seen = mark?.seen ?? "";
+  const [evidenceOpen, setEvidenceOpen] = React.useState(false);
+  const showEvidence = st === "fail" || (st === "pass" && (evidenceOpen || seen !== ""));
+  const idBg = st === "pass" ? "var(--ok)" : st === "fail" ? "var(--danger)" : "var(--ink-1)";
+  const tone = st === "fail" ? "var(--danger)" : "var(--border-soft)";
+  return (
+    <div id={"cl-" + item.id} data-testid={"step-" + item.id} style={{ background: "var(--surface-card)", border: "2px solid var(--border-default)", boxShadow: st ? "none" : "var(--shadow-plate-sm)" }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "12px 14px" }}>
+        <span style={{ flex: "none", minWidth: 30, height: 22, padding: "0 5px", boxSizing: "border-box", display: "grid", placeItems: "center", background: idBg, color: "var(--screen)", fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 600 }}>{item.id}</span>
+        <div style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: 14.5, lineHeight: 1.4, paddingTop: 1, textWrap: "pretty" }}><Inline text={item.title} /></div>
+        <div role="group" aria-label={item.id + " result"} style={{ display: "flex", border: "1px solid var(--border-soft)", flex: "none" }}>
+          {OPTIONS.map((o, k) => {
+            const on = st === o.v;
+            return <button key={o.v} aria-pressed={on} disabled={readOnly} onClick={() => setMark(item.id, { state: on ? null : o.v })} style={{ all: "unset", cursor: readOnly ? "default" : "pointer", padding: "4px 10px", fontFamily: "var(--font-mono)", fontSize: 10.5, fontWeight: 500, letterSpacing: "var(--tracking-label)", textTransform: "uppercase", background: on ? o.bg : "var(--surface-card)", color: on ? "var(--screen)" : "var(--text-muted)", borderLeft: k ? "1px solid var(--border-soft)" : 0 }}>{o.label}</button>;
+          })}
+        </div>
+      </div>
+      {item.blocks.length > 0 && <div style={{ padding: "0 14px 14px 56px", display: "flex", flexDirection: "column", gap: 10 }}>{item.blocks.map((b, i) => <ClBlock key={i} b={b} />)}</div>}
+      {st === "pass" && !showEvidence && !readOnly && (
+        <div style={{ borderTop: "1px solid var(--border-soft)", padding: "8px 14px 8px 56px" }}>
+          <button onClick={() => setEvidenceOpen(true)} style={{ all: "unset", cursor: "pointer", ...kitMono }}>+ Add evidence</button>
+        </div>
+      )}
+      {showEvidence && (
+        <div style={{ borderTop: "1px solid var(--border-soft)", padding: "12px 14px 14px 56px", display: "flex", flexDirection: "column", gap: 8, background: st === "fail" ? "var(--danger-soft)" : "transparent" }}>
+          <label htmlFor={"seen-" + item.id} style={{ ...kitMono, color: st === "fail" ? "var(--danger)" : "var(--text-label)" }}>{st === "fail" ? "What you saw" : "Evidence"}</label>
+          <textarea id={"seen-" + item.id} value={seen} readOnly={readOnly} onChange={(e) => setMark(item.id, { seen: e.target.value })} placeholder="Paste the output or describe it" style={{ width: "100%", boxSizing: "border-box", minHeight: 64, resize: "vertical", padding: "8px 12px", background: "var(--surface-card)", border: "1px solid " + tone, fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.5, color: "var(--text-body)", outline: "none" }}></textarea>
+        </div>
+      )}
+    </div>
+  );
+}

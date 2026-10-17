@@ -201,6 +201,16 @@ def test_spa_fallback_for_paths_without_a_dot(live):
     assert live.request("GET", "/missing.js").status == 404
 
 
+def test_the_checklist_runner_address_falls_back_although_its_name_has_a_dot(live):
+    index = (live.dist_dir / "index.html").read_text()
+    res = live.request("GET", "/checklists/simplex_mind/2026-10-16/01-2026-10-16_recall-battery-manual-tests.md")
+    assert (res.status, res.text) == (200, index)
+    for path in ("/checklists/../secret", "/checklists/%2e%2e/%2e%2e/secret", "/checklists/x/../../CLAUDE.md.ref"):
+        res = live.request("GET", path)
+        assert live.secret not in res.text and res.status in (200, 404), path
+    assert live.request("GET", "/assets/missing.js").status == 404
+
+
 def test_without_a_build_static_is_503(start):
     live = start(dist=False)
     res = live.request("GET", "/", token=False)

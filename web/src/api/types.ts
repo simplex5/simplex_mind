@@ -110,9 +110,40 @@ export interface ChecklistSummary {
 export interface ChecklistFile {
   project: string;
   path_rel: string;
+  /** False for a checklist under a completed/ folder: the runner opens it read only. */
+  pending: boolean;
+  /** Hex SHA-256 of the file's bytes; Send back returns it (409 when the file changed since). */
+  sha256: string;
+  /** The file exactly as stored ("\r\n" endings and a missing final newline kept). */
   text: string;
   /** The `_reviewed.md` twin, or null when there is none. */
   reviewed_text: string | null;
+}
+
+/** A step's mark as the runner saves it (data/marks/): pass, fail or unmarked, with the evidence. */
+export interface StepMark {
+  state: "pass" | "fail" | null;
+  seen: string;
+  /** Fingerprint of the step's own text the mark was made on (ruling R-D10). */
+  fp?: string;
+}
+
+/** GET /api/checklists/:project/:date/:name/marks; PUT takes and answers the same shape. */
+export interface ChecklistMarks {
+  /** By step id; null when no marks file exists yet. */
+  marks: Record<string, StepMark> | null;
+  /** The checklist's SHA-256 when the marks were saved; null when unknown. */
+  sha256: string | null;
+  /** When the saved change was made (ms since the epoch, the browser's clock); null when unknown. */
+  saved_at: number | null;
+}
+
+/** POST /api/checklists/:project/:date/:name/reviewed: the twin written. */
+export interface ReviewedWritten {
+  path_abs: string;
+  path_rel: string;
+  /** `reviewed: <path_abs>`, the line to paste to Claude. */
+  line_for_claude: string;
 }
 
 export type MemoryType = "fact" | "preference" | "event" | "insight" | "task" | "relationship" | "decision";

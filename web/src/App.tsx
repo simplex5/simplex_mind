@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { ChecklistList } from "./checklist/ChecklistList";
+import { ChecklistRunner } from "./checklist/ChecklistRunner";
 import { Placeholder } from "./screens/Placeholder";
 import { Shell } from "./shell/Shell";
 import { ToastProvider } from "./shell/toast";
@@ -15,8 +17,12 @@ export const DEFAULT_PATH = "/overview";
 
 export const ROUTES: readonly AppRoute[] = [
   { pattern: "/overview", nav: "/overview", render: () => <Placeholder screen="Overview" ticket="DASH-D1-005" crumbs={["simplex_mind", "Overview"]} /> },
-  { pattern: "/checklists", nav: "/checklists", render: () => <Placeholder screen="Checklists" ticket="DASH-D1-004" crumbs={["simplex_mind", "Checklists"]} /> },
-  { pattern: "/checklists/:project/:name", nav: "/checklists", render: (p) => <Placeholder screen="Checklists" ticket="DASH-D1-004" crumbs={["simplex_mind", "Checklists", p.project ?? "", p.name ?? ""]} /> },
+  { pattern: "/checklists", nav: "/checklists", render: () => <ChecklistList /> },
+  // A checklist's name repeats across days, so the day is part of its address (route.ts).
+  { pattern: "/checklists/:project/:date/:name", nav: "/checklists", render: (p) => {
+    const project = p.project ?? "", date = p.date ?? "", name = p.name ?? "";
+    return <ChecklistRunner key={`${project}/${date}/${name}`} project={project} date={date} name={name} />;
+  } },
   { pattern: "/board", nav: "/board", render: () => <Placeholder screen="Board" ticket="DASH-D1-005" crumbs={["simplex_mind", "Board"]} /> },
   { pattern: "/memory", nav: "/memory", render: () => <Placeholder screen="Memory" ticket="DASH-D1-005" crumbs={["simplex_mind", "Memory"]} /> },
 ];

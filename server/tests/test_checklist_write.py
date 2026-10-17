@@ -1,0 +1,444 @@
+"""The checklist runner's write routes (DASH-D1-004): the shape check, Send back, and marks.
+
+The checklists are the web fixtures (web/src/checklist/__fixtures__/, read here, never copied
+into a second folder), placed in a tmp testing tree of a tmp brain. A "real export" is made by
+the web's own exportReviewed(), run by node over the TypeScript sources.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import textwrap
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+
+from server import reviewed
+
+REPO = Path(__file__).resolve().parents[2]
+WEB_CHECKLIST = REPO / "web" / "src" / "checklist"
+FIXTURES = WEB_CHECKLIST / "__fixtures__"
+DAY, DONE_DAY = "2026-10-16", "2026-10-15"
+BATTERY = "01-2026-10-16_recall-battery-manual-tests.md"
+CRLF = "90-2026-10-16_synthetic-crlf-manual-tests.md"
+NO_EOL = "91-2026-10-16_synthetic-no-final-newline-manual-tests.md"
+COMPLETED = "02-2026-10-15_recall-measure-manual-tests.md"
+SECRET = "SECRET-OUTSIDE-TESTING"
+
+# For each checklist: the first step passes with evidence, the second fails with text, the third
+# fails with nothing pasted, a PRE box passes, and the last step fails with a pasted fence.
+NODE_EXPORT = """
+import { parseChecklist } from %(parse)s;
+import { exportReviewed } from %(export)s;
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const out = JSON.parse(input).map((raw) => {
+  const doc = parseChecklist(raw);
+  const it = doc.items, marks = {};
+  if (it[0]) marks[it[0].id] = { state: "pass", seen: "evidence one" };
+  if (it[1]) marks[it[1].id] = { state: "fail", seen: "saw\\nthat" };
+  if (it[2]) marks[it[2].id] = { state: "fail", seen: "" };
+  const pre = it.find((i) => i.id.startsWith("PRE") && !marks[i.id]);
+  if (pre) marks[pre.id] = { state: "pass", seen: "" };
+  const last = it[it.length - 1];
+  if (last && it.length > 3) marks[last.id] = { state: "fail", seen: "```\\nfence\\n```" };
+  return { text: exportReviewed(raw, doc, marks), marked: Object.keys(marks),
+           items: it.map((i) => ({ id: i.id, line: i.line, end: i.end })) };
+});
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def raw(name: str) -> str:
+    return (FIXTURES / name).read_bytes().decode("utf-8")
+
+
+def sha(name: str) -> str:
+    """The checklist's SHA-256 as the file route gives it and Send back returns it."""
+    return hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest()
+
+
+def fixture_names() -> list[str]:
+    return sorted(p.name for p in FIXTURES.glob("*.md"))
+
+
+def ts_export(texts: list[str]) -> list[dict]:
+    node = shutil.which("node")
+    assert node, "node (v22, as web/ needs) must be on PATH: the real export comes from web/src/checklist/export.ts"
+    script = NODE_EXPORT % {"parse": json.dumps((WEB_CHECKLIST / "parse.ts").as_uri()),
+                            "export": json.dumps((WEB_CHECKLIST / "export.ts").as_uri())}
+    res = subprocess.run([node, "--no-warnings", "--input-type=module", "-e", script], input=json.dumps(texts),
+                         capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=REPO / "web")
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+@pytest.fixture(scope="module")
+def exports() -> dict[str, dict]:
+    names = fixture_names()
+    return dict(zip(names, ts_export([raw(n) for n in names])))
+
+
+# -- the shape check
+
+def test_there_are_ten_fixtures_and_node_reads_them_with_their_line_endings(exports):
+    assert len(exports) == 10
+    assert "\r\n" in raw(CRLF) and not raw(NO_EOL).endswith("\n")
+    assert exports[CRLF]["text"].replace("\r\n", "").count("\n") == 0
+
+
+@pytest.mark.parametrize("name", fixture_names())
+def test_the_shape_check_accepts_a_real_export(exports, name):
+    original, got = raw(name), exports[name]
+    assert reviewed.marks_only(original, original)
+    assert got["text"] != original and len(got["marked"]) >= 3
+    assert reviewed.marks_only(original, got["text"])
+
+
+def test_the_server_finds_the_step_ends_the_web_parser_finds(exports):
+    for name, got in exports.items():
+        lines = raw(name).split("\n")
+        assert reviewed.step_ends(lines) == {i["end"] for i in got["items"]}, name
+
+
+def _lines(name, exports):
+    return raw(name).split("\n"), exports[name]["text"].split("\n")
+
+
+def test_it_rejects_a_changed_word(exports):
+    original, out = _lines(BATTERY, exports)
+    i = next(k for k, line in enumerate(out) if "scratch folder" in line)
+    out[i] = out[i].replace("scratch folder", "scratch drawer")
+    assert not reviewed.marks_only("\n".join(original), "\n".join(out))
+
+
+def test_it_rejects_an_added_line_outside_a_seen_block(exports):
+    original, out = _lines(BATTERY, exports)
+    for at in (1, len(out) - 1):
+        bad = [*out[:at], "an added line", *out[at:]]
+        assert not reviewed.marks_only("\n".join(original), "\n".join(bad)), at
+    assert not reviewed.marks_only("\n".join(original), "\n".join(out) + "\n")      # a newline added at the end
+
+
+def test_it_rejects_a_tick_on_a_line_the_original_had_not_as_a_box(exports):
+    original, out = _lines(BATTERY, exports)
+    intro = next(k for k, line in enumerate(original) if line.startswith("Mark each box"))
+    out[intro] = "- [x] " + out[intro]
+    assert not reviewed.marks_only("\n".join(original), "\n".join(out))
+    # a box line of the original that was already ticked does not turn back to unticked
+    done = raw("02-2026-09-05_backlog-sweep-round2-manual-tests.md")
+    ticked = next(line for line in done.split("\n") if line.startswith("- [x]"))
+    assert not reviewed.marks_only(done, done.replace(ticked, "- [ ]" + ticked[5:], 1))
+
+
+def test_it_rejects_a_seen_block_in_the_middle_of_a_step(exports):
+    original = raw(BATTERY)
+    lines = original.split("\n")
+    a1 = next(i for i in exports[BATTERY]["items"] if i["id"] == "A1")
+    assert a1["end"] > a1["line"] + 1
+    block = ["", reviewed.SEEN_LINE, "      ```", "      what I saw", "      ```"]
+    middle = [*lines[:a1["line"] + 1], *block, *lines[a1["line"] + 1:]]
+    assert not reviewed.marks_only(original, "\n".join(middle))
+    after_end = [*lines[:a1["end"] + 1], *block, *lines[a1["end"] + 1:]]
+    assert reviewed.marks_only(original, "\n".join(after_end))          # the same block where it belongs
+
+
+def test_it_rejects_a_broken_or_doubled_seen_block(exports):
+    original = raw(BATTERY)
+    lines = original.split("\n")
+    end = next(i for i in exports[BATTERY]["items"] if i["id"] == "A1")["end"]
+
+    def with_block(block):
+        return "\n".join([*lines[:end + 1], *block, *lines[end + 1:]])
+
+    good = ["", reviewed.SEEN_LINE, "      ```", "      x", "      ```"]
+    assert reviewed.marks_only(original, with_block(good))
+    assert not reviewed.marks_only(original, with_block(["", reviewed.SEEN_LINE, "      ```", "x", "      ```"]))
+    assert not reviewed.marks_only(original, with_block(["", reviewed.SEEN_LINE, "      ```", "      x"]))
+    assert not reviewed.marks_only(original, with_block(["", reviewed.SEEN_LINE, "      ```", "      x", "      ````"]))
+    assert not reviewed.marks_only(original, with_block(good + good))
+
+
+# -- the routes
+
+@dataclass
+class Tree:
+    alpha: Path
+    testing: Path
+    outside: Path
+
+
+@pytest.fixture
+def tree(tmp_brain, tmp_path) -> Tree:
+    alpha = tmp_path / "alpha"
+    testing = alpha / "testing"
+    (testing / DAY).mkdir(parents=True)
+    (testing / DONE_DAY / "completed").mkdir(parents=True)
+    tmp_brain.projects_yaml.write_text(textwrap.dedent(f"""\
+        machine: T9
+        projects:
+          alpha:
+            path: {alpha}
+            ticket_prefix: ALPH
+            branch: alpha-branch
+    """))
+    for name in fixture_names():
+        if "_reviewed" not in name:
+            (testing / DAY / name).write_bytes((FIXTURES / name).read_bytes())
+    (testing / DONE_DAY / "completed" / COMPLETED).write_bytes((FIXTURES / COMPLETED).read_bytes())
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret-manual-tests.md").write_text(SECRET)
+    return Tree(alpha, testing, outside)
+
+
+def url(name: str, suffix: str = "", day: str = DAY) -> str:
+    return f"/api/checklists/alpha/{day}/{quote(name, safe='')}{suffix}"
+
+
+def call(live, method: str, path: str, body=None, headers: dict | None = None):
+    hdrs = {"Content-Type": "application/json", **(headers or {})}
+    res = live.request(method, path, headers=hdrs, body=None if body is None else json.dumps(body).encode())
+    return res.status, json.loads(res.body)
+
+
+def twin(tree: Tree, name: str = BATTERY, day: str = DAY) -> Path:
+    return tree.testing / day / name.replace(".md", "_reviewed.md")
+
+
+def test_send_back_writes_the_twin_exactly_and_answers_the_line_for_claude(tree, live, exports):
+    text = exports[BATTERY]["text"]
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": text, "overwrite": False, "sha256": sha(BATTERY)})
+    assert status == 200, body
+    path = twin(tree)
+    assert body == {"path_abs": str(path), "path_rel": f"testing/{DAY}/{path.name}",
+                    "line_for_claude": f"reviewed: {path}"}
+    assert path.read_bytes() == text.encode("utf-8")
+    assert not path.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert sorted(p.name for p in (tree.testing / DAY).iterdir() if p.name.startswith(".")) == []   # no temp file left
+
+
+@pytest.mark.parametrize("name", [CRLF, NO_EOL])
+def test_send_back_keeps_crlf_and_a_missing_final_newline(tree, live, exports, name):
+    status, body = call(live, "GET", url(name))
+    assert (status, body["text"], body["pending"], body["sha256"]) == (200, raw(name), True, sha(name))
+    text = exports[name]["text"]
+    status, body = call(live, "POST", url(name, "/reviewed"), {"text": text, "sha256": sha(name)})
+    assert status == 200, body
+    assert twin(tree, name).read_bytes() == text.encode("utf-8")
+
+
+def test_an_existing_twin_is_409_without_overwrite_and_replaced_with_it(tree, live, exports):
+    first = exports[BATTERY]["text"]
+    assert call(live, "POST", url(BATTERY, "/reviewed"), {"text": first, "sha256": sha(BATTERY)})[0] == 200
+    second = raw(BATTERY).replace("- [ ] **A1.", "- [x] **A1.", 1)
+    assert second != first
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": second, "overwrite": False, "sha256": sha(BATTERY)})
+    assert (status, body) == (409, {"error": "reviewed twin exists", "path_rel": f"testing/{DAY}/{twin(tree).name}"})
+    assert twin(tree).read_text() == first
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": second, "overwrite": True, "sha256": sha(BATTERY)})
+    assert status == 200, body
+    assert twin(tree).read_text() == second
+
+
+def test_text_that_is_not_the_checklist_with_marks_is_422_and_writes_nothing(tree, live, exports):
+    bad = exports[BATTERY]["text"].replace("scratch folder", "scratch drawer", 1)
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": bad, "sha256": sha(BATTERY)})
+    assert (status, body) == (422, {"error": "reviewed text is not the checklist with marks"})
+    assert not twin(tree).exists()
+
+
+def test_a_completed_checklist_is_403(tree, live, exports):
+    status, body = call(live, "GET", url(COMPLETED, day=DONE_DAY))
+    assert (status, body["pending"]) == (200, False)
+    status, body = call(live, "POST", url(COMPLETED, "/reviewed", day=DONE_DAY), {"text": raw(COMPLETED), "sha256": sha(COMPLETED)})
+    assert (status, body) == (403, {"error": "a completed checklist is read only"})
+    assert not twin(tree, COMPLETED, f"{DONE_DAY}/completed").exists()
+    status, _ = call(live, "PUT", url(COMPLETED, "/marks", day=DONE_DAY), {"marks": {}, "sha256": sha(COMPLETED), "saved_at": 1})
+    assert status == 403
+
+
+def test_a_completed_checklists_marks_file_is_never_read_nor_touched(tree, live):
+    """F4: the read-only view shows the returned twin; a marks file left from the pending days
+    (unscrubbed evidence) is not read, written or deleted."""
+    old = live.data_dir / "marks" / "alpha" / DONE_DAY / (COMPLETED + ".json")
+    old.parent.mkdir(parents=True)
+    old.write_text('{"sha256": null, "marks": {"A1": {"state": "pass", "seen": "unscrubbed", "fp": "x"}}}')
+    before = old.read_bytes()
+    assert call(live, "GET", url(COMPLETED, "/marks", day=DONE_DAY)) == (403, {"error": "a completed checklist is read only"})
+    assert call(live, "PUT", url(COMPLETED, "/marks", day=DONE_DAY), {"marks": {}, "sha256": sha(COMPLETED), "saved_at": 1})[0] == 403
+    assert old.read_bytes() == before
+
+
+@pytest.mark.parametrize("path", [
+    f"/api/checklists/alpha/{DAY}/" + quote("../../../outside/secret-manual-tests.md", safe="") + "/reviewed",
+    f"/api/checklists/alpha/{quote('../../outside', safe='')}/secret-manual-tests.md/reviewed",
+    url(BATTERY.replace(".md", "_reviewed.md"), "/reviewed"),                      # a twin is never an original
+])
+def test_a_path_out_of_the_testing_tree_is_refused_by_the_post_route(tree, live, path):
+    status, body = call(live, "POST", path, {"text": SECRET, "sha256": "0" * 64})
+    assert (status, body) == (403, {"error": "path refused"})
+    assert sorted(p.name for p in tree.outside.iterdir()) == ["secret-manual-tests.md"]
+
+
+def test_the_write_is_atomic_when_the_replace_fails(tree, live, exports, monkeypatch):
+    def broken_replace(src, dst):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", broken_replace)
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "sha256": sha(BATTERY)})
+    assert status == 500 and "disk full" in body["error"]
+    assert not twin(tree).exists()
+    assert sorted(p.name for p in (tree.testing / DAY).iterdir()) == sorted(
+        n for n in fixture_names() if "_reviewed" not in n)                          # no temp file left either
+
+
+def test_a_bad_body_is_400(tree, live):
+    for body in (None, ["x"], {"overwrite": True}, {"text": 3, "sha256": sha(BATTERY)},
+                 {"text": "x", "overwrite": "yes", "sha256": sha(BATTERY)}, {"text": "x"}, {"text": "x", "sha256": 5}):
+        assert call(live, "POST", url(BATTERY, "/reviewed"), body)[0] == 400, body
+
+
+def test_a_foreign_origin_cannot_write_marks_or_send_back(tree, live, exports):
+    evil = {"Origin": "http://evil.example"}
+    assert live.request("PUT", url(BATTERY, "/marks"), headers=evil,
+                        body=json.dumps({"marks": {}, "sha256": sha(BATTERY), "saved_at": 1}).encode()).status == 403
+    assert live.request("POST", url(BATTERY, "/reviewed"), headers=evil,
+                        body=json.dumps({"text": exports[BATTERY]["text"], "sha256": sha(BATTERY)}).encode()).status == 403
+    assert not twin(tree).exists()
+    assert not (live.data_dir / "marks").exists()
+
+
+# -- marks
+
+def test_marks_put_then_get_round_trip_under_the_tmp_data_folder(tree, live):
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, {"marks": None, "sha256": None, "saved_at": None})
+    marks = {"PRE1": {"state": "pass", "seen": "", "fp": "0a1b2c3d4e5f60"}, "A1": {"state": "fail", "seen": "saw ü\nthis", "fp": "f1"},
+             "B1": {"state": None, "seen": "kept", "fp": "b1"}}
+    stored = {"sha256": sha(BATTERY), "saved_at": 1792204000123, "marks": marks}
+    assert call(live, "PUT", url(BATTERY, "/marks"), stored) == (200, stored)
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, stored)
+    file = live.data_dir / "marks" / "alpha" / DAY / (BATTERY + ".json")
+    assert json.loads(file.read_text(encoding="utf-8")) == stored
+    assert sorted(p.name for p in file.parent.iterdir()) == [file.name]             # written atomically, no temp left
+    empty = {"marks": {}, "sha256": sha(BATTERY), "saved_at": 1792204000999}
+    assert call(live, "PUT", url(BATTERY, "/marks"), empty) == (200, empty)
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, empty)                # empty is not "no marks file"
+    assert not twin(tree).exists() and sorted(p.name for p in (tree.testing / DAY).iterdir() if "_reviewed" in p.name) == []
+
+
+def test_marks_refuse_a_bad_shape_and_a_path_out_of_the_tree(tree, live):
+    h = sha(BATTERY)
+    t = {"sha256": h, "saved_at": 5}
+    for body in ({}, {"marks": [], **t}, {"marks": {"A1": "pass"}, **t},
+                 {"marks": {"A1": {"state": "maybe", "seen": "", "fp": "f"}}, **t},
+                 {"marks": {"A1": {"state": "pass", "seen": 3, "fp": "f"}}, **t},
+                 {"marks": {"A1": {"state": "pass", "seen": ""}}, **t},                      # no fingerprint
+                 {"marks": {"A1": {"state": "pass", "seen": "", "fp": ""}}, **t},
+                 {"marks": {}, "sha256": h}, {"marks": {}, "sha256": h, "saved_at": -1},     # saved_at missing or bad
+                 {"marks": {}, "sha256": h, "saved_at": "now"}, {"marks": {}, "sha256": h, "saved_at": True},
+                 {"marks": {}}, {"marks": {}, "sha256": "abc"}, {"marks": {}, "sha256": h.upper()}):
+        assert call(live, "PUT", url(BATTERY, "/marks"), body)[0] == 400, body
+    out = f"/api/checklists/alpha/{DAY}/" + quote("../../../outside/secret-manual-tests.md", safe="") + "/marks"
+    assert call(live, "PUT", out, {"marks": {}, **t}) == (403, {"error": "path refused"})
+    assert call(live, "GET", out) == (403, {"error": "path refused"})
+    assert call(live, "GET", url("09-2026-10-16_none-manual-tests.md", "/marks"))[0] == 404
+    assert not (live.data_dir / "marks").exists()
+
+
+def test_a_send_back_with_a_stale_hash_gets_409_and_writes_nothing(tree, live, exports):
+    """R-D10: the checklist was corrected on disk after the page loaded it."""
+    stale = sha(BATTERY)
+    path = tree.testing / DAY / BATTERY
+    path.write_bytes(path.read_bytes().replace(b"scratch folder", b"scratch drawer", 1))
+    now = hashlib.sha256(path.read_bytes()).hexdigest()
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "sha256": stale})
+    assert (status, body) == (409, {"error": "checklist changed on disk", "sha256": now})
+    assert not twin(tree).exists()
+    # with the new hash the old text is still refused by the shape check, the last line of defence
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "sha256": now})
+    assert (status, body) == (422, {"error": "reviewed text is not the checklist with marks"})
+    # and a stale hash comes before the twin-exists question
+    twin(tree).write_text("an earlier twin")
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "sha256": stale})
+    assert (status, body["error"]) == (409, "checklist changed on disk")
+    assert twin(tree).read_text() == "an earlier twin"
+
+
+def test_a_marks_file_from_before_fingerprints_reads_with_no_hash(tree, live):
+    file = live.data_dir / "marks" / "alpha" / DAY / (BATTERY + ".json")
+    file.parent.mkdir(parents=True)
+    file.write_text('{"A1": {"state": "pass", "seen": ""}}')
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, {"marks": {"A1": {"state": "pass", "seen": ""}}, "sha256": None,
+                                                               "saved_at": None})
+
+
+def test_marks_keep_the_time_of_their_change_so_a_newer_draft_can_win(tree, live):
+    """F6: the saved_at the browser sent is stored and read back; the browser compares it with its
+    local draft of a save that may not have landed."""
+    first = {"marks": {"A1": {"state": "pass", "seen": "", "fp": "f1"}}, "sha256": sha(BATTERY), "saved_at": 1000}
+    assert call(live, "PUT", url(BATTERY, "/marks"), first)[0] == 200
+    assert call(live, "GET", url(BATTERY, "/marks"))[1]["saved_at"] == 1000
+    later = {**first, "saved_at": 2500}
+    assert call(live, "PUT", url(BATTERY, "/marks"), later) == (200, later)
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, later)
+
+
+def test_the_file_route_hashes_the_same_bytes_it_serves(tree, live, monkeypatch):
+    """F7: one read of the checklist, so its sha256 always belongs to the text served. The read is
+    counted, and a write between two reads would show as a second read of a changed file."""
+    target = (tree.testing / DAY / BATTERY).resolve()
+    reads = []
+    real = Path.read_bytes
+
+    def counting(self):
+        data = real(self)
+        if self == target:
+            reads.append(data)
+            target.write_bytes(data + b"\nchanged after the read\n")   # a writer right after each read
+        return data
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    status, body = call(live, "GET", url(BATTERY))
+    assert status == 200 and len(reads) == 1
+    assert body["text"] == reads[0].decode("utf-8")
+    assert body["sha256"] == hashlib.sha256(reads[0]).hexdigest()
+
+
+def test_an_older_save_never_overwrites_newer_marks(tree, live):
+    """F10: two saves that cross on the threaded server; the one of the older change gets 409."""
+    def body(at, seen):
+        return {"marks": {"A1": {"state": "pass", "seen": seen, "fp": "f1"}}, "sha256": sha(BATTERY), "saved_at": at}
+    assert call(live, "PUT", url(BATTERY, "/marks"), body(2000, "newer"))[0] == 200
+    assert call(live, "PUT", url(BATTERY, "/marks"), body(1500, "older")) == (409, {"error": "newer marks already saved",
+                                                                                   "saved_at": 2000})
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, body(2000, "newer"))
+    assert call(live, "PUT", url(BATTERY, "/marks"), body(2000, "same change, sent again"))[0] == 200   # equal time is allowed
+    assert call(live, "PUT", url(BATTERY, "/marks"), body(2001, "later"))[0] == 200
+    assert call(live, "GET", url(BATTERY, "/marks"))[1]["saved_at"] == 2001
+
+
+def test_concurrent_saves_leave_the_newest_marks(tree, live):
+    """F10: under the per-file lock, many PUTs in parallel in any order end with the newest on disk."""
+    import random
+    import threading
+    times = list(range(1000, 1040))
+    random.Random(7).shuffle(times)
+    results = []
+    start = threading.Barrier(4)
+
+    def worker(chunk):   # 4 connections at a time: the test server's listen backlog is 5
+        start.wait()
+        for at in chunk:
+            body = {"marks": {"A1": {"state": "pass", "seen": str(at), "fp": "f1"}}, "sha256": sha(BATTERY), "saved_at": at}
+            results.append(call(live, "PUT", url(BATTERY, "/marks"), body)[0])
+    threads = [threading.Thread(target=worker, args=(times[k::4],)) for k in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(results) == 40 and set(results) <= {200, 409} and 409 in results
+    got = call(live, "GET", url(BATTERY, "/marks"))[1]
+    assert (got["saved_at"], got["marks"]["A1"]["seen"]) == (1039, "1039")

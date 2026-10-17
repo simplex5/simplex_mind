@@ -38,7 +38,7 @@ def build_server(args: argparse.Namespace, data_dir: Path = DATA_DIR, dist_dir: 
         path = data_dir / auth.TOKEN_FILE
         raise StartError(f"simplex_dashboard: cannot use the token file {path}: {exc}") from None
     try:
-        return DashboardServer(args.port, token, dist_dir)
+        return DashboardServer(args.port, token, dist_dir, data_dir)
     except OSError as exc:
         raise StartError(f"simplex_dashboard: cannot listen on {auth.HOST}:{args.port}: {exc}") from None
 

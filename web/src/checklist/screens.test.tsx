@@ -1,0 +1,478 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { App } from "../App";
+import type { ChecklistSummary } from "../api/types";
+import { CHANGED_TEXT, REPLACE_QUESTION, SAVE_DELAY_MS } from "./ChecklistRunner";
+import { exportReviewed, SEEN_LINE } from "./export";
+import { stepFingerprints } from "./marks";
+import { parseChecklist } from "./parse";
+
+const NAME = "03-2026-10-16_runner-manual-tests.md";
+const PATH = `/checklists/alpha/2026-10-16/${NAME}`;
+const API = `/api/checklists/alpha/2026-10-16/${NAME}`;
+const TEXT = [
+  "# Runner - manual tests (DASH-D1-004)",
+  "",
+  "**Verified against:** abc1234",
+  "",
+  "## Prerequisites",
+  "",
+  "- [ ] `git branch --show-current` prints `develop`.",
+  "",
+  "## A. Steps",
+  "",
+  "- [ ] **A1. The first step.**",
+  "      Pass: it works.",
+  "- [ ] **A2. The second step.**",
+  "      Pass: it works too.",
+  "",
+].join("\n");
+
+const SHA = "a".repeat(64);
+const FPS = stepFingerprints(TEXT, parseChecklist(TEXT));
+const fp = (id: string): string => FPS.get(id) as string;
+
+interface Call { method: string; path: string; body: unknown; init?: RequestInit }
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+/** A fetch stub: `answer(method, path, body)` gives the JSON (or a Response); every call is recorded. */
+function stubFetch(answer: (method: string, path: string, body: unknown) => unknown): Call[] {
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, path, body, init });
+    if (path === "/api/health") return json({ ok: true, version: "0.1.0", brain_root: "/b", brain_found: true });
+    if (path === "/api/projects") return json([]);
+    const got = answer(method, path, body);
+    return got instanceof Response ? got : json(got);
+  }));
+  return calls;
+}
+
+function file(over: Record<string, unknown> = {}) {
+  return { project: "alpha", path_rel: `testing/2026-10-16/${NAME}`, pending: true, sha256: SHA, text: TEXT, reviewed_text: null, ...over };
+}
+
+const step = (id: string) => screen.getByTestId("step-" + id);
+const toggle = (id: string, label: "Pass" | "Fail") => within(step(id)).getByRole("button", { name: label });
+
+// RTL's cleanup unmounts after this file's afterEach, and an unmount flushes a waiting save (which
+// writes a draft); so storage is also cleared before each test.
+beforeEach(() => window.localStorage.clear());
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
+  window.localStorage.clear();
+  setVisibility("visible");
+});
+
+/** jsdom's document.visibilityState is read-only; tests set it to fake a tab switch. */
+function setVisibility(v: "visible" | "hidden"): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => v });
+}
+
+const DRAFT_KEY = `sm_marks_draft:alpha/2026-10-16/${NAME}`;
+const draftIn = () => { const raw = window.localStorage.getItem(DRAFT_KEY); return raw ? JSON.parse(raw) : null; };
+
+describe("checklist runner", () => {
+  it("marks steps, saves 600 ms after the last change, and sends back after the replace question", async () => {
+    let posts = 0;
+    const calls = stubFetch((method, path, body) => {
+      if (method === "GET" && path === API) return file();
+      if (method === "GET" && path === API + "/marks") return { marks: null };
+      if (method === "PUT" && path === API + "/marks") return body;
+      if (method === "POST" && path === API + "/reviewed") {
+        posts += 1;
+        if (posts === 1) return json({ error: "reviewed twin exists", path_rel: "testing/x" }, 409);
+        return { path_abs: "/p/alpha/testing/2026-10-16/r_reviewed.md", path_rel: "testing/2026-10-16/r_reviewed.md", line_for_claude: "reviewed: /p/alpha/testing/2026-10-16/r_reviewed.md" };
+      }
+      return json({ error: "not found" }, 404);
+    });
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    expect(await screen.findByText("Runner - manual tests (DASH-D1-004)")).toBeTruthy();
+    expect(screen.getByText("Round 03")).toBeTruthy();
+    expect(screen.getByTestId("save-state").textContent).toBe("Saved");
+
+    fireEvent.click(toggle("A1", "Pass"));
+    fireEvent.click(toggle("PRE1", "Pass"));
+    fireEvent.click(toggle("A2", "Fail"));
+    fireEvent.change(within(step("A2")).getByLabelText("What you saw"), { target: { value: "it broke" } });
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("3 of 3 marked · 1 failed")).toBeTruthy();
+    expect(screen.getByTestId("save-state").textContent).toBe("Saving");
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"), { timeout: SAVE_DELAY_MS + 1000 });
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts).toHaveLength(1);       // one save for the four changes
+    const marks = { A1: { state: "pass", seen: "", fp: fp("A1") }, PRE1: { state: "pass", seen: "", fp: fp("PRE1") }, A2: { state: "fail", seen: "it broke", fp: fp("A2") } };
+    expect(puts[0]?.body).toEqual({ marks, sha256: SHA, saved_at: expect.any(Number) });
+    expect(draftIn()).toBeNull();            // the confirmed save cleared its draft
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
+    expect(await screen.findByText(REPLACE_QUESTION)).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Replace" })); });
+    expect(await screen.findByText("reviewed: /p/alpha/testing/2026-10-16/r_reviewed.md")).toBeTruthy();
+    expect(screen.getByText("Reviewed file written")).toBeTruthy();
+    const sent = calls.filter((c) => c.method === "POST");
+    const text = exportReviewed(TEXT, parseChecklist(TEXT), marks as never);
+    expect(sent.map((c) => c.body)).toEqual([{ text, overwrite: false, sha256: SHA }, { text, overwrite: true, sha256: SHA }]);
+    expect(text).toContain("- [x] **A1.");
+    expect(text).toContain("- [x] `git branch");
+    expect(text).toContain(SEEN_LINE + "\n      ```\n      it broke\n      ```");
+  });
+
+  it("opens the evidence on PASS only when asked, labelled Evidence", async () => {
+    stubFetch((_method, path) => (path === API ? file() : path === API + "/marks" ? { marks: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    expect(within(step("A1")).queryByRole("textbox")).toBeNull();
+    fireEvent.click(within(step("A1")).getByRole("button", { name: "+ Add evidence" }));
+    expect(within(step("A1")).getByLabelText("Evidence")).toBeTruthy();
+  });
+
+  it("takes the marks from the reviewed twin when there is no marks file", async () => {
+    const twin = TEXT.replace("- [ ] **A1.", "- [x] **A1.").replace("      Pass: it works too.", "      Pass: it works too.\n\n" + SEEN_LINE + "\n      ```\n      nope\n      ```");
+    stubFetch((_method, path) => (path === API ? file({ reviewed_text: twin }) : path === API + "/marks" ? { marks: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
+    expect(toggle("A2", "Fail").getAttribute("aria-pressed")).toBe("true");
+    expect((within(step("A2")).getByLabelText("What you saw") as HTMLTextAreaElement).value).toBe("nope");
+  });
+
+  it("prefers a saved marks file over the twin", async () => {
+    const twin = TEXT.replace("- [ ] **A1.", "- [x] **A1.");
+    stubFetch((_method, path) => (path === API ? file({ reviewed_text: twin }) : path === API + "/marks" ? { marks: {} } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("opens a completed checklist read only, without Send back, from its twin and never its marks file", async () => {
+    const twin = TEXT.replace("- [ ] **A2.", "- [x] **A2.");
+    const calls = stubFetch((_method, path) => (path === API ? file({ pending: false, reviewed_text: twin })
+      : path === API + "/marks" ? { marks: { A1: { state: "pass", seen: "unscrubbed /home/someone", fp: fp("A1") } }, sha256: SHA } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(screen.getByText("Done · read only")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
+    expect((toggle("A1", "Pass") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(toggle("A1", "Pass"));
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("false");
+    expect(calls.some((c) => c.method !== "GET")).toBe(false);
+    expect(calls.some((c) => c.path.endsWith("/marks"))).toBe(false);      // F4: the marks file is never read
+    expect(toggle("A2", "Pass").getAttribute("aria-pressed")).toBe("true");  // the twin's tick
+    expect(screen.queryByText(/unscrubbed/)).toBeNull();
+  });
+
+  it("keeps saved marks only on unchanged steps and names the dropped ones (R-D10)", async () => {
+    const saved = {
+      A1: { state: "pass", seen: "", fp: fp("A1") },
+      A2: { state: "fail", seen: "x", fp: "00000000000000" },          // its step's text changed since
+      PRE1: { state: "pass", seen: "", fp: fp("A2") },                  // a fingerprint of another step
+      Z9: { state: "pass", seen: "", fp: "11111111111111" },            // its step is gone
+      PRE9: { state: null, seen: "", fp: "22222222222222" },            // said nothing: not named
+    };
+    stubFetch((_method, path) => (path === API ? file() : path === API + "/marks" ? { marks: saved, sha256: "b".repeat(64) } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    expect((await screen.findByTestId("marks-dropped")).textContent).toBe("Checklist changed · 3 marks dropped: A2, PRE1, Z9");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
+    expect(toggle("A2", "Fail").getAttribute("aria-pressed")).toBe("false");
+    expect(toggle("PRE1", "Pass").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("shows no banner when every saved mark still fits its step", async () => {
+    stubFetch((_method, path) => (path === API ? file() : path === API + "/marks" ? { marks: { A1: { state: "pass", seen: "", fp: fp("A1") } }, sha256: SHA } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(screen.queryByTestId("marks-dropped")).toBeNull();
+  });
+
+  it("a Send back refused because the checklist changed on disk offers Reload, which loads the new text", async () => {
+    let fileGets = 0;
+    const changedText = TEXT.replace("# Runner - manual tests", "# Runner v2 - manual tests");
+    const calls = stubFetch((method, path) => {
+      if (method === "GET" && path === API) return ++fileGets === 1 ? file() : file({ text: changedText, sha256: "c".repeat(64) });
+      if (method === "GET" && path === API + "/marks") return { marks: null, sha256: null };
+      if (method === "POST") return json({ error: "checklist changed on disk", sha256: "c".repeat(64) }, 409);
+      return {};
+    });
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
+    expect(await screen.findByText(CHANGED_TEXT)).toBeTruthy();
+    expect(screen.queryByText(REPLACE_QUESTION)).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Reload" })); });
+    expect(await screen.findByText("Runner v2 - manual tests (DASH-D1-004)")).toBeTruthy();
+    expect(fileGets).toBe(2);
+    expect(calls.filter((c) => c.method === "POST")[0]?.body).toMatchObject({ sha256: SHA });
+  });
+
+  it("a 422 says the text does not match the checklist and to reload", async () => {
+    stubFetch((method, path) => (method === "POST" ? json({ error: "reviewed text is not the checklist with marks" }, 422)
+      : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
+    expect(await screen.findByText("Not sent: the reviewed text does not match the checklist on disk. Reload the page.")).toBeTruthy();
+  });
+
+  it("flushes a waiting save on pagehide with fetch keepalive, the token header, and a draft (F3, F5)", async () => {
+    window.localStorage.setItem("sm_token", "tok-123");
+    const calls = stubFetch((_method, path) => (path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.init?.keepalive).toBe(true);
+    expect((puts[0]?.init?.headers as Record<string, string>)["X-SM-Token"]).toBe("tok-123");
+    const marks = { A1: { state: "pass", seen: "", fp: fp("A1") } };
+    expect(puts[0]?.body).toEqual({ marks, sha256: SHA, saved_at: expect.any(Number) });
+    expect(draftIn()).toEqual({ sha256: SHA, saved_at: (puts[0]?.body as { saved_at: number }).saved_at, marks });
+    await new Promise((r) => setTimeout(r, SAVE_DELAY_MS + 100));
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);      // the timer was cancelled, not sent twice
+  });
+
+  it("an unload with a body over 60 KiB sends no keepalive request and keeps the marks as a draft (F5)", async () => {
+    const calls = stubFetch((_method, path) => (path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Fail"));
+    const log = "x".repeat(70 * 1024);
+    fireEvent.change(within(step("A1")).getByLabelText("What you saw"), { target: { value: log } });
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    expect(draftIn()).toMatchObject({ sha256: SHA, marks: { A1: { state: "fail", seen: log, fp: fp("A1") } } });
+  });
+
+  it("a tab switch sends the waiting change with the normal save and the badge shows SAVED (F5)", async () => {
+    const calls = stubFetch((method, path, body) => (method === "PUT" ? body : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    expect(screen.getByTestId("save-state").textContent).toBe("Saving");
+    setVisibility("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.init?.keepalive).toBeUndefined();
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"));
+    expect(draftIn()).toBeNull();
+  });
+
+  it("a failed tab-switch save shows NOT SAVED and keeps the draft (F5)", async () => {
+    stubFetch((method, path) => (method === "PUT" ? json({ error: "server restarted" }, 500) : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    setVisibility("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Not saved"));
+    expect(draftIn()).toMatchObject({ sha256: SHA, marks: { A1: { state: "pass" } } });
+  });
+
+  it("leaving the runner inside the app sends the waiting change with the normal save, not keepalive (F5)", async () => {
+    const calls = stubFetch((method, path, body) => (method === "PUT" ? body : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Board" })); });
+    expect(window.location.pathname).toBe("/board");
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.init?.keepalive).toBeUndefined();
+    await waitFor(() => expect(draftIn()).toBeNull());
+  });
+
+  it("restores a draft newer than the server's marks, saves it normally, then clears it (F5, F6)", async () => {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ sha256: SHA, saved_at: 2000, marks: { A1: { state: "pass", seen: "from the draft", fp: fp("A1") }, A2: { state: "fail", seen: "", fp: "stale-fp" } } }));
+    const calls = stubFetch((method, path, body) => (method === "PUT" ? body : path === API ? file()
+      : path === API + "/marks" ? { marks: { PRE1: { state: "pass", seen: "", fp: fp("PRE1") } }, sha256: SHA, saved_at: 1000 } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
+    expect(toggle("PRE1", "Pass").getAttribute("aria-pressed")).toBe("false");   // the draft is the newer whole
+    expect(screen.getByTestId("marks-dropped").textContent).toBe("Checklist changed · 1 mark dropped: A2");
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ marks: { A1: { state: "pass", seen: "from the draft", fp: fp("A1") } }, sha256: SHA, saved_at: 2000 });
+    await waitFor(() => expect(draftIn()).toBeNull());
+  });
+
+  // The checklist corrected on disk after the draft was written: A2's text changed, A1's did not.
+  const CORRECTED = TEXT.replace("      Pass: it works too.", "      Pass: it works too, now checked twice.");
+  const NEW_SHA = "e".repeat(64);
+  const NEW_FPS = stepFingerprints(CORRECTED, parseChecklist(CORRECTED));
+
+  it("a draft-only mark survives a correction of another step: the fingerprint rule, not the sha256, decides (F8)", async () => {
+    const log = "x".repeat(70 * 1024);
+    expect(NEW_FPS.get("A1")).toBe(fp("A1"));
+    expect(NEW_FPS.get("A2")).not.toBe(fp("A2"));
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ sha256: SHA, saved_at: 2000, marks: { A1: { state: "pass", seen: log, fp: fp("A1") } } }));
+    const calls = stubFetch((method, path, body) => (method === "PUT" ? body : path === API ? file({ text: CORRECTED, sha256: NEW_SHA })
+      : path === API + "/marks" ? { marks: { A1: { state: "pass", seen: "", fp: fp("A1") } }, sha256: SHA, saved_at: 1000 } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("marks-dropped")).toBeNull();
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ marks: { A1: { state: "pass", seen: log, fp: fp("A1") } }, sha256: NEW_SHA, saved_at: 2000 });
+    await waitFor(() => expect(draftIn()).toBeNull());             // cleared by the save's success, not before
+  });
+
+  it("a draft mark on a corrected step is dropped and named, though the server has a mark for it (F8)", async () => {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ sha256: SHA, saved_at: 2000, marks: {
+      A1: { state: "pass", seen: "", fp: fp("A1") }, A2: { state: "fail", seen: "newer evidence", fp: fp("A2") } } }));
+    const calls = stubFetch((method, path, body) => (method === "PUT" ? body : path === API ? file({ text: CORRECTED, sha256: NEW_SHA })
+      : path === API + "/marks" ? { marks: { A2: { state: "fail", seen: "older", fp: fp("A2") } }, sha256: SHA, saved_at: 1000 } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(screen.getByTestId("marks-dropped").textContent).toBe("Checklist changed · 1 mark dropped: A2");
+    expect(toggle("A2", "Fail").getAttribute("aria-pressed")).toBe("false");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ marks: { A1: { state: "pass" } }, sha256: NEW_SHA });
+  });
+
+  it("a cancelled load leaves the draft in place (F8)", async () => {
+    const draft = { sha256: SHA, saved_at: 2000, marks: { A1: { state: "pass", seen: "keep me", fp: fp("A1") } } };
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    let answerMarks: (r: Response) => void = () => undefined;
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      calls.push((init?.method ?? "GET") + " " + path);
+      if (path === "/api/health") return json({ ok: true, version: "0.1.0", brain_root: "/b", brain_found: true });
+      if (path === "/api/projects") return json([]);
+      if (path === API) return json(file());
+      if (path === API + "/marks") return new Promise<Response>((r) => { answerMarks = r; });
+      return json({});
+    }));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await waitFor(() => expect(calls).toContain("GET " + API + "/marks"));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Board" })); });   // leave: the load is cancelled
+    // the server answers with marks newer than the draft, which a live load would treat as superseding it
+    await act(async () => { answerMarks(json({ marks: {}, sha256: SHA, saved_at: 9000 })); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(draftIn()).toEqual(draft);
+    expect(calls.some((c) => c.startsWith("PUT"))).toBe(false);
+  });
+
+  it("opening a completed checklist removes its draft (F9)", async () => {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ sha256: SHA, saved_at: 2000, marks: { A1: { state: "pass", seen: "evidence", fp: fp("A1") } } }));
+    stubFetch((_method, path) => (path === API ? file({ pending: false }) : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Done · read only");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("false");    // the draft is not shown either
+    expect(draftIn()).toBeNull();
+  });
+
+  it("a successful Send back removes the draft (F9)", async () => {
+    stubFetch((method, path) => (method === "POST" ? { path_abs: "/p/r_reviewed.md", path_rel: "r", line_for_claude: "reviewed: /p/r_reviewed.md" }
+      : method === "PUT" ? json({ error: "server down" }, 500) : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    setVisibility("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Not saved"));
+    expect(draftIn()).not.toBeNull();                                          // the failed save left a draft
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
+    expect(await screen.findByText("reviewed: /p/r_reviewed.md")).toBeTruthy();
+    expect(draftIn()).toBeNull();
+  });
+
+  it("a save refused because newer marks already landed (409) counts as SAVED (F10)", async () => {
+    stubFetch((method, path) => (method === "PUT" ? json({ error: "newer marks already saved", saved_at: 9_999_999_999_999 }, 409)
+      : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    setVisibility("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"));
+    expect(draftIn()).toBeNull();
+  });
+
+  it("prefers the server's marks over an older draft and clears the draft (F6)", async () => {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ sha256: SHA, saved_at: 1000, marks: { A1: { state: "fail", seen: "old", fp: fp("A1") } } }));
+    const calls = stubFetch((_method, path) => (path === API ? file()
+      : path === API + "/marks" ? { marks: { A1: { state: "pass", seen: "", fp: fp("A1") } }, sha256: SHA, saved_at: 3000 } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
+    expect(draftIn()).toBeNull();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
+  it("shows NOT SAVED when the save fails", async () => {
+    stubFetch((method, path) => {
+      if (method === "PUT") return json({ error: "disk full" }, 500);
+      return path === API ? file() : path === API + "/marks" ? { marks: null } : {};
+    });
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Not saved"), { timeout: SAVE_DELAY_MS + 1000 });
+  });
+});
+
+describe("checklist list", () => {
+  const row = (over: Partial<ChecklistSummary>): ChecklistSummary => ({
+    project: "alpha", name: NAME, date: "2026-10-16", path_rel: `testing/2026-10-16/${NAME}`, pending: true,
+    ticket_ids: ["ALPH-T9-001"], verified_against: "abc", commits_since: 0, cites_closed: false, reviewed_exists: false, ...over,
+  });
+  const rows = [
+    row({ project: "simplex_mind", name: "01-2026-10-15_old-manual-tests.md", date: "2026-10-15", path_rel: "a", pending: false, commits_since: null, cites_closed: null }),
+    row({ project: "simplex_mind", name: "02-2026-10-16_new-manual-tests.md", path_rel: "b", commits_since: 3, cites_closed: true, reviewed_exists: true }),
+    row({ path_rel: "c" }),
+  ];
+
+  it("groups by project with pending first, shows the badges, filters, and opens a row", async () => {
+    stubFetch((_method, path) => (path === "/api/checklists" ? rows : path === API ? file() : path === API + "/marks" ? { marks: null } : {}));
+    window.history.replaceState(null, "", "/checklists");
+    render(<App />);
+    const brain = await screen.findByTestId("group-simplex_mind");
+    expect(within(brain).getAllByTestId("checklist-row")).toHaveLength(1);       // Pending: the done one is hidden
+    const r = within(brain).getByTestId("checklist-row");
+    for (const t of ["2026-10-16", "Round 02", "new", "ALPH-T9-001", "Stale · 3 commits", "Cites closed", "Reviewed", "Pending"]) expect(within(r).getByText(t)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    const all = within(screen.getByTestId("group-simplex_mind")).getAllByTestId("checklist-row");
+    expect(all.map((n) => within(n).queryByText("Done") !== null)).toEqual([false, true]);   // pending before done
+    fireEvent.change(screen.getByLabelText("Project"), { target: { value: "alpha" } });
+    expect(screen.queryByTestId("group-simplex_mind")).toBeNull();
+    await act(async () => { fireEvent.click(within(screen.getByTestId("group-alpha")).getByTestId("checklist-row")); });
+    expect(window.location.pathname).toBe(PATH);
+  });
+});

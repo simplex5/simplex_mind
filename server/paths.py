@@ -3,6 +3,8 @@
     testing_root(project)                  <project path>/<testing_dir>, default checklist_audit's
     completed_subdirs(project)             the completed/ folder name(s), default checklist_audit's
     resolve_checklist(project, date, name) the checklist file, or PathRefused / FileNotFoundError
+    is_completed(project, date, file)      whether a resolved checklist sits in a completed/ folder
+    reviewed_twin(project, file)           the `<stem>_reviewed.md` path beside it, under the same rules
 
 resolve_checklist() is the only way a date and a name from a URL become a file (CLAUDE.md.ref,
 Rules of the data 4): the date must be YYYY-MM-DD, the name a `*-manual-tests.md` file name or
@@ -81,3 +83,25 @@ def resolve_checklist(project_name: str, date: str, name: str) -> Path:
             raise FileNotFoundError(f"checklist not found: {date}/{name}")
         return real
     raise FileNotFoundError(f"checklist not found: {date}/{name}")
+
+
+def is_completed(project_name: str, date: str, file: Path) -> bool:
+    """Whether `file` (from resolve_checklist) is in <testing>/<date>/<completed>/, not in <date>/."""
+    return file.parent != (testing_root(project_name) / date).resolve()
+
+
+def reviewed_twin(project_name: str, file: Path) -> Path:
+    """`<name>_reviewed.md` beside the original `file` (from resolve_checklist), the name
+    checklist_complete expects. The twin's name must be a checklist twin's name, its folder's real
+    path inside the testing root, and an existing twin a plain file (not a symlink or a folder);
+    anything else raises PathRefused. The twin need not exist yet."""
+    if not file.name.endswith("-manual-tests.md"):
+        raise PathRefused("path refused")
+    twin = file.with_name(file.name[:-3] + "_reviewed.md")
+    if not NAME_RE.fullmatch(twin.name):
+        raise PathRefused("path refused")
+    if not twin.parent.resolve().is_relative_to(testing_root(project_name).resolve()):
+        raise PathRefused("path refused")
+    if twin.is_symlink() or (twin.exists() and not twin.is_file()):
+        raise PathRefused("path refused")
+    return twin

@@ -46,7 +46,7 @@ function errorMessage(text: string, res: Response): string {
   return text.trim() || `${res.status} ${res.statusText}`.trim();
 }
 
-async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const token = storedToken();
   if (token) headers[TOKEN_HEADER] = token;
@@ -76,6 +76,25 @@ export function apiGet<T>(path: string): Promise<T> {
 
 export function apiPost<T>(path: string, body: unknown): Promise<T> {
   return request<T>("POST", path, body);
+}
+
+export function apiPut<T>(path: string, body: unknown): Promise<T> {
+  return request<T>("PUT", path, body);
+}
+
+/**
+ * PUT that survives the page going away (fetch keepalive), for a last save on pagehide. The
+ * answer is not read: the page may be gone by then.
+ */
+export function apiPutKeepalive(path: string, body: unknown): void {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const token = storedToken();
+  if (token) headers[TOKEN_HEADER] = token;
+  try {
+    void fetch(path, { method: "PUT", credentials: "same-origin", headers, body: JSON.stringify(body), keepalive: true }).catch(() => undefined);
+  } catch {
+    // a page being torn down may refuse the request; nothing more can be done
+  }
 }
 
 export interface PollState<T> {

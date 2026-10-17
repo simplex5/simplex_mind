@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { App } from "./App";
 
 function jsonResponse(body: unknown): Response {
@@ -42,12 +42,23 @@ describe("App routing", () => {
     expect(screen.queryByText("Not linked · open the URL the server printed")).toBeNull();
   });
 
-  it("lights Checklists for a checklist path and shows its segments in the top bar", async () => {
+  it("lights Checklists for a checklist path (project, day, name) and shows its segments in the top bar", async () => {
+    const name = "04-2026-10-13_statusline-manual-tests.md";
+    vi.stubGlobal("fetch", vi.fn(async (path: string) =>
+      jsonResponse(path === "/api/health" ? { ok: true, version: "0.1.0", brain_root: "/tmp/brain", brain_found: true }
+        : path === `/api/checklists/simplex_mind/2026-10-13/${name}` ? { project: "simplex_mind", path_rel: "t", pending: true, text: "# Statusline\n", reviewed_text: null }
+        : path.endsWith("/marks") ? { marks: null } : [])));
+    window.history.replaceState(null, "", `/checklists/simplex_mind/2026-10-13/${name}`);
+    render(<App />);
+    expect(await screen.findByText("Statusline")).toBeTruthy();
+    expect(screen.getByTestId("topbar-line").textContent).toBe(`READY. LOAD "Checklists/simplex_mind/${name}",8,1`);
+    expect(screen.getByRole("button", { name: "Checklists" }).className).toContain("spx-sidenav__item--active");
+  });
+
+  it("no longer matches the two-segment checklist path P1 had", async () => {
     window.history.replaceState(null, "", "/checklists/simplex_mind/04-statusline");
     render(<App />);
-    expect(await screen.findByText("CHECKLISTS · NOT LOADED YET · DASH-D1-004")).toBeTruthy();
-    expect(screen.getByTestId("topbar-line").textContent).toBe('READY. LOAD "Checklists/simplex_mind/04-statusline",8,1');
-    expect(screen.getByRole("button", { name: "Checklists" }).className).toContain("spx-sidenav__item--active");
+    await waitFor(() => expect(window.location.pathname).toBe("/overview"));
   });
 
   it("follows a nav click to the new URL", async () => {

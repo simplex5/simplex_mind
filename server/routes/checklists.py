@@ -4,7 +4,7 @@
         [{project, name, date, path_rel, pending, ticket_ids, verified_against, commits_since,
           cites_closed, reviewed_exists}]
     /api/checklists/:project/:date/:name
-        {project, path_rel, text, reviewed_text}
+        {project, path_rel, pending, sha256, text, reviewed_text}
 
 - Pending checklists, and their staleness, are checklist_audit.audit(project)'s: the
   `*-manual-tests.md` files not under a completed/ folder. commits_since is the number of
@@ -19,8 +19,14 @@
 - No `project`: every project whose folder exists, in /api/projects order. Rows run newest day
   first, then by name, highest first.
 - The file route resolves through server/paths.py: 403 {"error": "path refused"} for anything
-  that is not a checklist of that testing tree, 404 for a missing file or project.
+  that is not a checklist of that testing tree, 404 for a missing file or project. text and
+  reviewed_text are the files exactly as stored: "\r\n" endings and a missing final newline are
+  kept (read_text() would turn "\r\n" into "\n"), so the reviewed twin the browser builds from
+  text can equal the file byte for byte. sha256 is the hex SHA-256 of the file's bytes: Send back
+  returns it, and a checklist changed on disk since is refused (ruling R-D10, memory #373).
 """
+
+import hashlib
 
 from pathlib import Path
 
@@ -32,6 +38,15 @@ from server.routes.common import Fail, answers, checklist_audit, fresh_resolver,
 def reviewed_twin(path: Path) -> Path:
     """`<name>_reviewed.md` beside `<name>.md`, named the way checklist_complete names it."""
     return path.with_name(path.name[:-3] + "_reviewed.md")
+
+
+def decode_exact(data: bytes) -> str:
+    """A file's text with its line endings as stored (no newline translation)."""
+    return data.decode("utf-8", errors="replace")
+
+
+def read_exact(path: Path) -> str:
+    return decode_exact(path.read_bytes())
 
 
 def path_rel(path: Path, project_dir: Path) -> str:
@@ -130,11 +145,14 @@ def get_checklist(req: Request) -> tuple[int, dict]:
         raise Fail(403, "path refused") from None
     except FileNotFoundError as exc:
         raise Fail(404, str(exc)) from None
+    data = file.read_bytes()   # one read: the hash and the text are of the same bytes
     return 200, {
         "project": project["name"],
         "path_rel": path_rel(file, Path(project["path"]).resolve()),
-        "text": file.read_text(encoding="utf-8", errors="replace"),
-        "reviewed_text": twin.read_text(encoding="utf-8", errors="replace") if twin else None,
+        "pending": not paths.is_completed(project["name"], p["date"], file),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "text": decode_exact(data),
+        "reviewed_text": read_exact(twin) if twin else None,
     }
 
 

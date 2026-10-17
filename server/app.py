@@ -20,8 +20,10 @@ Routes are added only through register():
 - req.headers is the request's email.message.Message: lookups ignore case, so
   req.headers.get("Content-Type") works whether the browser or the Vite dev proxy (which
   lowercases every name) sent it.
+- req.body is the parsed JSON body of a POST or PUT (None when empty, 400 when not JSON).
+- req.data_dir is the server's data/ folder (the token, checklist marks under data/marks/).
 
-Every request passes the Host check, then (POST) the Origin check (server/auth.py). A GET
+Every request passes the Host check, then (POST, PUT) the Origin check (server/auth.py). A GET
 outside /api is a static file (server/static.py) and needs no token; everything else needs a
 valid X-SM-Token header or answers 401 JSON before it reaches a route.
 """
@@ -50,6 +52,10 @@ class Request:
     query: dict[str, str] = field(default_factory=dict)
     body: Any = None
     headers: Message = field(default_factory=Message)  # case-insensitive .get()/[]
+    data_dir: Path | None = None
+
+
+WRITE_METHODS = ("POST", "PUT")   # the methods that carry a body and pass the Origin check
 
 
 _ROUTES: list[tuple[str, str, list[str], Handler]] = []
@@ -92,9 +98,10 @@ class BadRequest(Exception):
 class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, token: str, dist_dir: Path):
+    def __init__(self, port: int, token: str, dist_dir: Path, data_dir: Path | None = None):
         self.token = token
         self.dist_dir = dist_dir
+        self.data_dir = data_dir
         super().__init__((auth.HOST, port), DashboardHandler)
 
     @property
@@ -152,12 +159,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._handle()
 
+    def do_PUT(self) -> None:
+        self._handle()
+
     def _handle(self) -> None:
         port = self.server.port
         url = urlsplit(self.path)
         if not auth.host_ok(self.headers.get("Host"), port):
             return self._send(403, "forbidden: Host must be 127.0.0.1:%d or localhost:%d" % (port, port))
-        if self.command == "POST" and not auth.origin_ok(self.headers.get("Origin"), port):
+        if self.command in WRITE_METHODS and not auth.origin_ok(self.headers.get("Origin"), port):
             return self._send(403, "forbidden: Origin does not match this server")
         is_api = url.path == "/api" or url.path.startswith("/api/")
         if self.command == "GET" and not is_api:
@@ -175,7 +185,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         handler, params = hit
         try:
             req = Request(method=self.command, path=path, params=params, query=query,
-                          body=self._json_body(), headers=self.headers)
+                          body=self._json_body(), headers=self.headers, data_dir=self.server.data_dir)
         except BadRequest as exc:
             return self._send(400, {"error": str(exc)})
         try:
@@ -186,7 +196,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(status, payload)
 
     def _json_body(self) -> Any:
-        if self.command != "POST":
+        if self.command not in WRITE_METHODS:
             return None
         try:
             length = int(self.headers.get("Content-Length") or 0)

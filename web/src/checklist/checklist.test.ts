@@ -1,0 +1,288 @@
+import { describe, expect, it } from "vitest";
+import { exportReviewed, NOTHING_PASTED, SEEN_LINE, seenFence, type Marks } from "./export";
+import { applySavedMarks, marksFromReviewed, stepFingerprints, withFingerprints } from "./marks";
+import { type Block, parseChecklist } from "./parse";
+import { checklistRoute } from "./route";
+
+// Eight real checklists copied from simplex_mind/testing/ (one with prerequisite boxes, one with
+// tables, one with `>` callouts, one with column-0 and step fences, two completed/ ones and a
+// completed twin, one with wrapped bold titles) and two synthetic ones: CRLF, no final newline.
+// server/tests/test_checklist_write.py reads this same folder.
+const FIXTURES = import.meta.glob("./__fixtures__/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const fixture = (part: string): string => {
+  const key = Object.keys(FIXTURES).find((k) => k.includes(part));
+  if (!key) throw new Error("no fixture " + part);
+  return FIXTURES[key] as string;
+};
+
+const BATTERY = "recall-battery-manual-tests.md";
+const CRLF = "synthetic-crlf";
+const NO_EOL = "synthetic-no-final-newline";
+
+function item(raw: string, id: string) {
+  const it = parseChecklist(raw).items.find((i) => i.id === id);
+  if (!it) throw new Error("no step " + id);
+  return it;
+}
+
+describe("round trip", () => {
+  it("has the ten fixtures, the CRLF one with its \\r\\n kept by the loader", () => {
+    expect(Object.keys(FIXTURES)).toHaveLength(10);
+    expect(fixture(CRLF)).toContain("\r\n");
+    expect(fixture(CRLF).replace(/\r\n/g, "")).not.toContain("\n");
+    expect(fixture(NO_EOL).endsWith("\n")).toBe(false);
+  });
+
+  it.each(Object.keys(FIXTURES))("exportReviewed(raw, parse(raw), {}) is raw exactly: %s", (key) => {
+    const raw = FIXTURES[key] as string;
+    expect(exportReviewed(raw, parseChecklist(raw), {})).toBe(raw);
+  });
+
+  it("an unmarked step keeps a tick the file already has (the completed backlog-sweep original)", () => {
+    const raw = fixture("02-2026-09-05_backlog-sweep-round2-manual-tests.md");
+    expect(raw).toMatch(/^- \[x\]/m);
+    expect(exportReviewed(raw, parseChecklist(raw), {})).toBe(raw);
+  });
+});
+
+describe("marks in the export", () => {
+  it("a pass changes exactly that step's box line", () => {
+    const raw = fixture(BATTERY);
+    const doc = parseChecklist(raw);
+    const a1 = item(raw, "A1");
+    const before = raw.split("\n");
+    const after = exportReviewed(raw, doc, { A1: { state: "pass", seen: "" } }).split("\n");
+    expect(after).toHaveLength(before.length);
+    const changed = before.map((l, i) => (l !== after[i] ? i : -1)).filter((i) => i >= 0);
+    expect(changed).toEqual([a1.line]);
+    expect(after[a1.line]).toBe("- [x]" + (before[a1.line] as string).slice(5));
+    expect(before[a1.line]).toMatch(/^- \[ \] \*\*A1\./);
+  });
+
+  it("a fail with text inserts exactly the Seen block after the step's last line", () => {
+    const raw = fixture(BATTERY);
+    const b1 = item(raw, "B1");
+    const before = raw.split("\n");
+    const after = exportReviewed(raw, parseChecklist(raw), { B1: { state: "fail", seen: "ADMITTED:\n  #138 kw" } }).split("\n");
+    const block = ["", SEEN_LINE, "      ```", "      ADMITTED:", "        #138 kw", "      ```"];
+    expect(after).toEqual([...before.slice(0, b1.end + 1), ...block, ...before.slice(b1.end + 1)]);
+    expect(before[b1.end]).toMatch(/^ {6}tree is built only in copies/);
+    expect(before[b1.line]).toMatch(/^- \[ \] \*\*B1\./);   // a fail leaves the box unticked
+  });
+
+  it("a fail with no text gets (nothing pasted); a pass with evidence gets its Seen block too", () => {
+    const raw = fixture(BATTERY);
+    const doc = parseChecklist(raw);
+    const out = exportReviewed(raw, doc, { C2: { state: "fail", seen: "  " }, C3: { state: "pass", seen: "ERROR refused" }, C1: { state: "pass", seen: "" } });
+    const lines = out.split("\n");
+    const c2 = item(raw, "C2");
+    expect(lines.slice(c2.end + 1, c2.end + 6)).toEqual(["", SEEN_LINE, "      ```", "      " + NOTHING_PASTED, "      ```"]);
+    expect(out.split(SEEN_LINE)).toHaveLength(3);      // C2 and C3, none for C1 (a pass without evidence)
+    expect(out).toContain("      ERROR refused\n      ```");
+  });
+
+  it("the fence is longer than any run of backticks opening a line of the evidence", () => {
+    expect(seenFence(["plain"])).toBe("```");
+    expect(seenFence(["```", "x"])).toBe("````");
+    expect(seenFence(["``", "`````bash"])).toBe("``````");
+    const raw = fixture(BATTERY);
+    const out = exportReviewed(raw, parseChecklist(raw), { A1: { state: "fail", seen: "```\npasted fence\n```" } });
+    expect(out).toContain(SEEN_LINE + "\n      ````\n      ```\n      pasted fence\n      ```\n      ````\n");
+  });
+
+  it("CRLF: the box keeps its \\r and every inserted line ends in \\r", () => {
+    const raw = fixture(CRLF);
+    const out = exportReviewed(raw, parseChecklist(raw), { A1: { state: "pass", seen: "" }, A2: { state: "fail", seen: "saw\nthis" } });
+    expect(out.replace(/\r\n/g, "")).not.toContain("\n");
+    expect(out).toContain("- [x] **A1. The first step.**\r\n");
+    expect(out).toContain("      Fail: never.\r\n\r\n" + SEEN_LINE + "\r\n      ```\r\n      saw\r\n      this\r\n      ```\r\n");
+    expect(out.endsWith("\r\n")).toBe(true);
+  });
+
+  it("no final newline: a Seen block after the last step leaves the file without one", () => {
+    const raw = fixture(NO_EOL);
+    const out = exportReviewed(raw, parseChecklist(raw), { A2: { state: "fail", seen: "" } });
+    expect(out.endsWith("      Fail: never.\n\n" + SEEN_LINE + "\n      ```\n      " + NOTHING_PASTED + "\n      ```")).toBe(true);
+  });
+});
+
+describe("step ids", () => {
+  it("names unnumbered boxes PRE1..PREn in file order and keeps A1-style ids", () => {
+    const raw = fixture(BATTERY);
+    const items = parseChecklist(raw).items;
+    expect(items.map((i) => i.id).slice(0, 6)).toEqual(["PRE1", "PRE2", "PRE3", "PRE4", "A1", "B1"]);
+    const pre = items.filter((i) => i.id.startsWith("PRE"));
+    expect(pre.map((i) => i.line)).toEqual([...pre.map((i) => i.line)].sort((a, b) => a - b));
+    expect(pre[1]?.title).toBe("`git branch --show-current` prints `develop`.");
+  });
+
+  it("keeps a wrapped bold title's id, a plain `C1.` id, and makes every id unique", () => {
+    const findings = parseChecklist(fixture("ticket-findings-groups"));
+    expect(findings.items.map((i) => i.id)).toEqual(expect.arrayContaining(["A3", "A4", "A5", "E2"]));
+    expect(findings.items.filter((i) => i.id.startsWith("PRE"))).toHaveLength(0);
+    const scratch = parseChecklist(fixture("scratch-folder-in-repo"));
+    const c1 = scratch.items.find((i) => i.id === "C1");
+    expect(c1?.title).toBe("The tests of the two tools pass with the fix.");
+    for (const raw of Object.values(FIXTURES)) {
+      const ids = parseChecklist(raw).items.map((i) => i.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+  });
+});
+
+describe("marks from a reviewed twin", () => {
+  it("rebuilds what the dashboard exported: pass, pass with evidence, fail, fail with nothing pasted", () => {
+    const raw = fixture(BATTERY);
+    const marks: Marks = {
+      PRE2: { state: "pass", seen: "" },
+      A1: { state: "pass", seen: "1097 passed, 1 skipped in 40.2s" },
+      B1: { state: "fail", seen: "ADMITTED:\n  #140 kw\n\n```\nfence\n```" },
+      C2: { state: "fail", seen: "" },
+    };
+    expect(marksFromReviewed(exportReviewed(raw, parseChecklist(raw), marks))).toEqual(marks);
+  });
+
+  it("rebuilds from CRLF and no-final-newline twins", () => {
+    for (const name of [CRLF, NO_EOL]) {
+      const raw = fixture(name);
+      const marks: Marks = { PRE1: { state: "pass", seen: "" }, A2: { state: "fail", seen: "line one\nline two" } };
+      expect(marksFromReviewed(exportReviewed(raw, parseChecklist(raw), marks))).toEqual(marks);
+    }
+  });
+
+  it("reads the user's hand-ticked boxes `[x ]` and `[ x]` in a real returned twin", () => {
+    const marks = marksFromReviewed(fixture("recall-measure-manual-tests_reviewed"));
+    expect(Object.keys(marks).sort()).toEqual(["A1", "A2", "B1", "B2", "C1", "C2", "C3", "D1", "D2"]);
+    expect(Object.values(marks).every((m) => m.state === "pass")).toBe(true);
+  });
+
+  it("gives nothing for an original with no ticks and no Seen blocks", () => {
+    expect(marksFromReviewed(fixture(BATTERY))).toEqual({});
+  });
+});
+
+describe("checklistRoute", () => {
+  it("builds /checklists/:project/:date/:name from a ticket's checklist path", () => {
+    expect(checklistRoute("simplex_mind", "testing/2026-10-16/01-2026-10-16_recall-battery-manual-tests.md"))
+      .toBe("/checklists/simplex_mind/2026-10-16/01-2026-10-16_recall-battery-manual-tests.md");
+    expect(checklistRoute("app test", "testing/2026-10-15/completed/02-2026-10-15_x-manual-tests.md"))
+      .toBe("/checklists/app%20test/2026-10-15/02-2026-10-15_x-manual-tests.md");
+    expect(checklistRoute("p", "testing/notes/x-manual-tests.md")).toBeNull();
+    expect(checklistRoute("p", "")).toBeNull();
+  });
+});
+
+describe("saved marks belong to the step they were made on (ruling R-D10)", () => {
+  const raw = fixture(BATTERY);
+  const doc = parseChecklist(raw);
+  const fps = stepFingerprints(raw, doc);
+  const saved: Marks = withFingerprints({
+    PRE1: { state: "pass", seen: "" }, PRE2: { state: "pass", seen: "" }, A1: { state: "pass", seen: "1097 passed" },
+    B1: { state: "fail", seen: "other ids" }, C2: { state: "pass", seen: "" }, F1: { state: "pass", seen: "" },
+  }, fps);
+  const lines = raw.split("\n");
+  const insertAt = (at: number, add: string[]) => [...lines.slice(0, at), ...add, ...lines.slice(at)].join("\n");
+  const reload = (text: string) => applySavedMarks(saved, stepFingerprints(text, parseChecklist(text)));
+
+  it("every step has a fingerprint; a tick does not change it, any other edit does", () => {
+    expect(fps.size).toBe(doc.items.length);
+    expect(new Set(fps.values()).size).toBe(doc.items.length);
+    const a1 = doc.items.find((i) => i.id === "A1")!;
+    const ticked = lines.map((l, i) => (i === a1.line ? "- [x]" + l.slice(5) : l)).join("\n");
+    expect(stepFingerprints(ticked, parseChecklist(ticked)).get("A1")).toBe(fps.get("A1"));
+    const crlf = fixture(CRLF), lf = fixture(NO_EOL);   // the same checklist, CRLF and LF: "\r" is not part of a fingerprint
+    expect(stepFingerprints(crlf, parseChecklist(crlf))).toEqual(stepFingerprints(lf, parseChecklist(lf)));
+  });
+
+  it("the unchanged checklist keeps every mark and drops none", () => {
+    expect(reload(raw)).toEqual({ marks: saved, dropped: [] });
+  });
+
+  it("a step inserted before others keeps every other mark on its own step and drops none wrongly", () => {
+    const a1 = doc.items.find((i) => i.id === "A1")!;
+    const text = insertAt(a1.line, ["- [ ] **A0. A step added in front.**", "      Pass: it is there.", ""]);
+    const got = reload(text);
+    expect(got.dropped).toEqual([]);
+    expect(got.marks).toEqual(saved);
+    expect(parseChecklist(text).items.map((i) => i.id)).toContain("A0");
+  });
+
+  it("an edited step's mark is dropped and named; the others stay", () => {
+    const text = raw.replace("Fail: other ids, or a `path:` other than `unfiled`.", "Fail: other ids, or any other `path:`.");
+    expect(text).not.toBe(raw);
+    const got = reload(text);
+    expect(got.dropped).toEqual(["B1"]);
+    expect(Object.keys(got.marks).sort()).toEqual(["A1", "C2", "F1", "PRE1", "PRE2"]);
+  });
+
+  it("a PRE box inserted at the top does not inherit a PASS (the renumbered PRE marks are dropped, not moved)", () => {
+    const pre1 = doc.items.find((i) => i.id === "PRE1")!;
+    const text = insertAt(pre1.line, ["- [ ] A new first prerequisite nobody ran."]);
+    const got = reload(text);
+    expect(got.marks.PRE1).toBeUndefined();
+    expect(got.dropped).toEqual(["PRE1", "PRE2"]);
+    expect(Object.keys(got.marks).sort()).toEqual(["A1", "B1", "C2", "F1"]);
+    const out = exportReviewed(text, parseChecklist(text), got.marks);
+    expect(out).toContain("- [ ] A new first prerequisite nobody ran.");
+  });
+
+  it("a saved mark with no fingerprint (a file from before fingerprints) is dropped", () => {
+    expect(applySavedMarks({ A1: { state: "pass", seen: "" } }, fps)).toEqual({ marks: {}, dropped: ["A1"] });
+  });
+
+  it("marks rebuilt from a twin get the original's fingerprints", () => {
+    const twin = exportReviewed(raw, doc, { A1: { state: "pass", seen: "" }, B1: { state: "fail", seen: "x" } });
+    const marks = withFingerprints(marksFromReviewed(twin), fps);
+    expect(marks.A1?.fp).toBe(fps.get("A1"));
+    expect(applySavedMarks(marks, fps).dropped).toEqual([]);
+  });
+});
+
+describe("HTML comments are not rendered (F1)", () => {
+  const texts = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.type === "table" ? b.rows.flat() : b.type === "code" ? [] : [b.text]));
+  const allText = (raw: string): string[] => {
+    const doc = parseChecklist(raw);
+    return [doc.title, ...texts(doc.intro), ...doc.meta.map((m) => m.value), ...doc.sections.flatMap((s) => [s.title,
+      ...s.content.flatMap((c) => (c.kind === "item" ? [c.item.title, ...texts(c.item.blocks)] : texts(c.blocks)))])];
+  };
+
+  it("the brain's <!-- src: --> comments are gone from every fixture's text, and the round trip is unchanged", () => {
+    expect(fixture(BATTERY)).toContain("<!-- src:");
+    for (const raw of Object.values(FIXTURES)) {
+      expect(allText(raw).filter((t) => t.includes("<!--") || t.includes("-->"))).toEqual([]);
+      expect(exportReviewed(raw, parseChecklist(raw), {})).toBe(raw);
+    }
+    const b1 = parseChecklist(fixture(BATTERY)).items.find((i) => i.id === "B1")!;
+    const pass = b1.blocks.find((b) => b.type === "pass");
+    expect(pass && "text" in pass ? pass.text : "").toBe("three lines, `ADMITTED:` then a line starting `  #138 kw` and a line starting `  #152 combined`, both ending in `path: unfiled  shared: …`.");
+  });
+
+  it("removes single- and multi-line comments outside fences, keeps them inside fences, and keeps step ends", () => {
+    const raw = [
+      "# Title <!-- hidden -->",
+      "",
+      "- [ ] **A1. First.** <!-- one line -->",
+      "      Pass: shown. <!-- src: a.py",
+      "      still in the comment",
+      "      --> after the comment.",
+      "      <!-- a whole line -->",
+      "      ```",
+      "      echo '<!-- kept in a fence -->'",
+      "      ```",
+      "      Fail: shown too.",
+      "- [ ] **A2. Second.**",
+      "",
+    ].join("\n");
+    const doc = parseChecklist(raw);
+    expect(doc.title).toBe("Title");
+    const a1 = doc.items[0]!;
+    expect([a1.id, a1.title, a1.line, a1.end]).toEqual(["A1", "First.", 2, 10]);
+    expect(a1.blocks).toEqual([
+      { type: "pass", text: "shown. after the comment." },
+      { type: "code", text: "echo '<!-- kept in a fence -->'" },
+      { type: "fail", text: "shown too." },
+    ]);
+    expect(doc.items[1]?.line).toBe(11);
+    expect(exportReviewed(raw, doc, {})).toBe(raw);
+  });
+});

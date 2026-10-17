@@ -4,6 +4,8 @@ resolve(dist, url_path) -> (status, file or None):
     - the decoded path is resolved and must stay inside dist, else 404
     - an existing file inside dist is served
     - an unknown path without a dot falls back to index.html (client-side routes)
+    - so does any unknown path under /checklists/: the runner's address ends in the checklist's
+      file name (/checklists/:project/:date/:name, name `*-manual-tests.md`), which has a dot
     - anything else is 404
 Without a build (no dist/index.html) every static GET is 503 and says to run npm run build.
 """
@@ -26,6 +28,8 @@ CONTENT_TYPES = {
 }
 
 NOT_BUILT = "web/dist is not built: run npm run build in web/"
+# Client routes whose last segment may hold a dot; every unknown path under them is the app.
+CLIENT_PREFIXES = ("checklists",)
 
 
 def content_type(path: Path) -> str:
@@ -54,6 +58,6 @@ def resolve(dist: Path, url_path: str) -> tuple[int, Path | None]:
         return 404, None
     if target.is_file():
         return 200, target
-    if "." not in Path(rel).name:
+    if "." not in Path(rel).name or rel.split("/", 1)[0] in CLIENT_PREFIXES:
         return 200, root / "index.html"
     return 404, None
