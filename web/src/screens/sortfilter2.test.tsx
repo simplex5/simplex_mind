@@ -5,7 +5,7 @@ import type { ChecklistSummary, Finding, MemoryEntry, Overview, Project, Ticket,
 import { COLUMN_SORTS } from "./BoardScreen";
 import { ARCHIVED_SORTS, MEMORY_SORTS } from "./MemoryScreen";
 import { PROJECT_FILTERS } from "./OverviewScreen";
-import { CHECKLIST_FILTERS } from "../checklist/ChecklistList";
+import { CHECKLIST_FILTERS, NONE_MATCH as CHECKLISTS_NONE_MATCH } from "../checklist/ChecklistList";
 
 // Sort and filter pass 2 (DASH-D1-020, 021, 024, 025, 026, 027): the Board's per-column sort and
 // chips, the ticket panel's findings chips and notes order, Memory's server-side sort (the Archived
@@ -466,6 +466,30 @@ describe("Checklists list: chips and the ticket filter (DASH-D1-025)", () => {
     expect(slugs()).toEqual(["one"]);
     fireEvent.change(screen.getByLabelText("Ticket"), { target: { value: "" } });
     expect(search()).toEqual({ show: "all", sort: "round", dir: "asc", stale: "yes" });
+  });
+
+  it("says nothing matches when the filters hide every checklist, and that there are none when there are none (DASH-D1-025 F1)", async () => {
+    stubFetch((path) => (path === "/api/checklists" ? CHECKLISTS : undefined));
+    window.history.replaceState(null, "", "/checklists");
+    const { unmount } = render(<App />);
+    await screen.findByTestId("group-alpha");
+    expect(CHECKLISTS_NONE_MATCH).toBe("No checklists match these filters");
+    fireEvent.change(screen.getByLabelText("Ticket"), { target: { value: "NOPE-1" } });
+    expect(slugs()).toEqual([]);
+    expect(screen.getByTestId("checklists-empty").textContent).toBe(CHECKLISTS_NONE_MATCH);
+    fireEvent.change(screen.getByLabelText("Ticket"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Stale" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Reviewed returned Yes" }));
+    expect(slugs()).toEqual(["one"]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Cites closed" }));     // stale, returned AND cites closed: none
+    expect(slugs()).toEqual([]);
+    expect(screen.getByTestId("checklists-empty").textContent).toBe(CHECKLISTS_NONE_MATCH);
+    unmount();
+    // no checklist at all, or none pending: the plain wording
+    stubFetch((path) => (path === "/api/checklists" ? [CHECKLISTS[4]] : undefined));
+    window.history.replaceState(null, "", "/checklists");
+    render(<App />);
+    expect((await screen.findByTestId("checklists-empty")).textContent).toBe("No pending checklists");
   });
 
   it("a reload keeps the chips and the ticket filter", async () => {

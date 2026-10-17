@@ -444,7 +444,9 @@ class CaptureStore:
         """{trash, remove, original, original_kept, issue, context}: the paths moved (or, dry_run, to be
         moved) to the trash and unlinked; None when there is no such capture. Exactly one copy of the
         image goes to the trash: the original when it belongs, else the stored copy under the
-        capture's name. `context` is the capture's context file, unlinked (dry_run: to be unlinked) with
+        capture's name, else (no original, no stored copy) a stored copy an earlier delete left
+        renamed aside, under the capture's name: an image copy is never removed for good unless
+        another copy goes to the trash in the same delete. `context` is the capture's context file, unlinked (dry_run: to be unlinked) with
         the json, or None when it has none; it is never in `remove`, which lists image copies. TrashFailed (nothing deleted) when the move fails; TrashUnsupported (nothing deleted) where
         there is no system trash."""
         with _issue_lock:
@@ -458,8 +460,14 @@ class CaptureStore:
                 trash, remove = [str(original)], ([stored_path] if stored_path else [])
             else:
                 trash, remove = ([stored_path] if stored_path else []), []
-            # a stored copy renamed aside by an earlier delete whose last unlink failed (its original is in the trash)
+            # A stored copy renamed aside by an earlier delete: its last unlink failed (the original is in the
+            # trash), or its move to the trash and its put-back both failed (the original stayed, and the user
+            # may have removed it since). With an original or a stored copy going to the trash it is removed;
+            # alone, it is the last copy and goes to the trash itself.
             left = [f for ext in CONTENT_TYPES if (f := self.root / f".{cid}.{ext}.deleting").is_file()]
+            last = left.pop(0) if left and original is None and stored is None else None
+            if last is not None:
+                trash = [str(last.resolve())]
             remove += [str(f.resolve()) for f in left]
             context = self._context_file(cid)
             answer = {"trash": trash, "remove": remove, "original": None if original is None else str(original),
@@ -487,9 +495,11 @@ class CaptureStore:
                         try:
                             os.rename(aside, stored[0])
                         except OSError as restore:
-                            # the trash error stays the one reported; the failed put-back is chained and logged
+                            # the trash error stays the one reported, with its own cause; the failed put-back
+                            # is logged and noted on it
                             _log(f"cannot put the stored copy back at {stored[0]} (it is {aside}): {restore}")
-                            raise exc from restore
+                            exc.add_note(f"the stored copy could not be put back at {stored[0]} "
+                                         f"(it is {aside}): {restore}")
                     raise
                 if aside is not None:
                     try:
@@ -500,6 +510,9 @@ class CaptureStore:
             elif stored is not None:
                 name = PurePath(str(capture.get("name") or "")).name or stored[0].name
                 move_to_trash(stored[0], name, str(self.root.resolve() / name))
+            elif last is not None:
+                name = PurePath(str(capture.get("name") or "")).name or last.name[1:-len(".deleting")]
+                move_to_trash(last, name, str(self.root.resolve() / name))
             for f in left:
                 f.unlink(missing_ok=True)
             context.unlink(missing_ok=True)   # the dashboard's own record: not to the trash
@@ -715,7 +728,9 @@ class Watcher:
                 key = (entry.name, st.st_mtime_ns)
                 if st.st_mtime <= started or key in self._handled:
                     continue
-                # Only a candidate's real path is resolved, and only once: a store file is then handled.
+                # Only a candidate's real path is resolved (one that is new and not yet handled). A store
+                # file is handled at once and never resolved again; any other candidate is resolved on
+                # every look until it is handled (while it is new or still growing, each poll).
                 try:
                     own = Path(entry.path).resolve().is_relative_to(store)
                 except (OSError, RuntimeError):

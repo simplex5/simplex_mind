@@ -1,4 +1,4 @@
-"""/api/projects dates (DASH-D1-015): created_at, modified_at and dates_estimated, and the 60 s git cache.
+"""/api/projects dates (DASH-D1-015): created_at, modified_at and dates_estimated, and the 60 s git and ticket caches.
 
 The world is a temporary brain (conftest.tmp_brain) with three projects: `repo`, a git repository
 whose commits carry fixed dates; `plain`, a folder with no git and a fixed mtime; and `gone`, a
@@ -43,6 +43,7 @@ def set_ticket_times(tdb, target: str, tid: str, **stamps: str) -> None:
 @pytest.fixture
 def dated(tmp_brain, tmp_path, monkeypatch):
     monkeypatch.setattr(projects_route, "_git_cache", {})
+    monkeypatch.setattr(projects_route, "_ticket_cache", {})
     repo, plain, gone = tmp_path / "repo", tmp_path / "plain", tmp_path / "gone"
     repo.mkdir()
     plain.mkdir()
@@ -92,8 +93,10 @@ def test_dates_come_from_git_and_fall_back_to_the_folder_mtime(dated, live):
     assert by["simplex_mind"]["dates_estimated"] is True
 
 
-def test_modified_is_the_later_of_the_newest_commit_and_the_newest_ticket_update(dated, live):
+def test_modified_is_the_later_of_the_newest_commit_and_the_newest_ticket_update(dated, live, monkeypatch):
     tmp_brain, _, _ = dated
+    clock = [1000.0]
+    monkeypatch.setattr(projects_route.time, "monotonic", lambda: clock[0])
     tdb = tmp_brain.modules["tickets.ticket_db"]
     old = tdb.create_ticket(target="repo", ticket_type="task", title="older than the commits", priority="low")
     old_id = old["ticket"]["id"] if "ticket" in old else old["id"]
@@ -110,7 +113,8 @@ def test_modified_is_the_later_of_the_newest_commit_and_the_newest_ticket_update
     assert by["plain"]["modified_at"] == "2022-04-04T10:11:12Z"                      # the ticket is later
     assert by["plain"]["created_at"] == "2019-05-05T05:05:05Z" and by["plain"]["dates_estimated"] is True
     set_ticket_times(tdb, "repo", old_id, updated_at="2023-08-08 08:08:08")
-    assert get_projects(live)["repo"]["modified_at"] == "2023-08-08T08:08:08Z"     # tickets are not cached
+    clock[0] += 61                                                                  # past both 60 s caches
+    assert get_projects(live)["repo"]["modified_at"] == "2023-08-08T08:08:08Z"
 
 
 @pytest.mark.parametrize("failure", ["raises", "refuses"])
@@ -174,3 +178,60 @@ def test_git_reads_are_cached_for_60_seconds(dated, live, monkeypatch):
     clock[0] += 2
     assert get_projects(live)["repo"]["modified_at"] == "2024-01-01T00:00:00Z"     # 61 s: read again
     assert len(runs) > first
+
+
+def test_ticket_reads_are_cached_for_60_seconds(dated, live, monkeypatch):
+    tmp_brain, _, _ = dated
+    tdb = tmp_brain.modules["tickets.ticket_db"]
+    made = tdb.create_ticket(target="repo", ticket_type="task", title="t", priority="low")
+    tid = made["ticket"]["id"] if "ticket" in made else made["id"]
+    set_ticket_times(tdb, "repo", tid, created_at="2025-02-02 00:00:00", updated_at="2025-02-02 00:00:00")
+    clock = [1000.0]
+    monkeypatch.setattr(projects_route.time, "monotonic", lambda: clock[0])
+    real = projects_route.ticket_db()
+    reads = []
+
+    class Counting:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def list_tickets(self, **kw):
+            reads.append(kw.get("target"))
+            return real.list_tickets(**kw)
+
+    monkeypatch.setattr(projects_route, "ticket_db", lambda: Counting())
+    assert get_projects(live)["repo"]["modified_at"] == "2025-02-02T00:00:00Z"
+    assert reads.count("repo") == 1
+    set_ticket_times(tdb, "repo", tid, updated_at="2026-03-03 03:03:03")
+    clock[0] += 59
+    assert get_projects(live)["repo"]["modified_at"] == "2025-02-02T00:00:00Z"     # still the cached read
+    assert reads.count("repo") == 1                                                 # no ticket read at all
+    clock[0] += 2
+    assert get_projects(live)["repo"]["modified_at"] == "2026-03-03T03:03:03Z"     # 61 s: read again
+    assert reads.count("repo") == 2
+
+
+def test_a_failed_ticket_read_is_not_cached(dated, live, monkeypatch):
+    tmp_brain, _, _ = dated
+    tdb = tmp_brain.modules["tickets.ticket_db"]
+    made = tdb.create_ticket(target="repo", ticket_type="task", title="t", priority="low")
+    tid = made["ticket"]["id"] if "ticket" in made else made["id"]
+    set_ticket_times(tdb, "repo", tid, created_at="2025-02-02 00:00:00", updated_at="2025-02-02 00:00:00")
+    monkeypatch.setattr(projects_route.time, "monotonic", lambda: 1000.0)   # the clock never moves
+    real = projects_route.ticket_db()
+    locked = [True]
+
+    class Flaky:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def list_tickets(self, **kw):
+            if locked[0] and kw.get("target") == "repo":
+                raise sqlite3.OperationalError("database is locked")
+            return real.list_tickets(**kw)
+
+    monkeypatch.setattr(projects_route, "ticket_db", lambda: Flaky())
+    assert get_projects(live)["repo"]["dates_error"] == "database is locked"
+    locked[0] = False
+    by = get_projects(live)                                                         # read again at once
+    assert by["repo"]["modified_at"] == "2025-02-02T00:00:00Z" and "dates_error" not in by["repo"]

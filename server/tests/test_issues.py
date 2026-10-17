@@ -434,7 +434,50 @@ def test_the_pinned_image_is_written_and_shown(world):
     path = Path(json.loads(res.body)["path"])
     assert path == (world.data / "issues" / f"{issue['id']}-pins.png").resolve() and path.read_bytes() == data
     assert world.call("GET", f"/api/issues/{issue['id']}")[1]["pinned_image_path"] == str(path)
-    assert [p.name for p in path.parent.iterdir()] == [path.name]   # no temp file stays
+    # beside it, what it was drawn for; no temp file stays
+    assert sorted(p.name for p in path.parent.iterdir()) == sorted([path.name, f"{issue['id']}-pins.for"])
+    assert (path.parent / f"{issue['id']}-pins.for").read_text() == drawn_for(world, issue["id"])["X-Pinned-For"]
+
+
+def test_a_write_up_changed_outside_the_dashboard_drops_the_stale_pinned_copy_from_the_answer(world):
+    """DASH-D1-009 F23: the CLI edits the description (the pins, or the Screenshot line); the old
+    pinned file stays on disk, but the issue no longer names it, so the packet never shows it."""
+    c1, c2 = world.capture(), world.capture()
+    _, issue = create(world, capture=c1, pins=[{"x": 10, "y": 20, "note": "here"}])
+    tid = issue["id"]
+    image = world.data / "issues" / f"{tid}-pins.png"
+    assert world.live.request("PUT", f"/api/issues/{tid}/pinned-image", body=png(), headers=drawn_for(world, tid)).status == 200
+
+    def cli_edit(**change):
+        w = {**issues.parse_writeup(world.ticket(tid)["description"]), **change}
+        capture = world.store().get(w["capture"]) if w["capture"] else None
+        description = issues.format_writeup(w, capture["path"] if capture else None)
+        assert world.tdb.update_ticket(tid, target="alpha", description=description)["success"]
+
+    def shown():
+        listed = next(i for i in world.call("GET", "/api/issues")[1]["issues"] if i["id"] == tid)
+        detail = world.call("GET", f"/api/issues/{tid}")[1]
+        assert listed["pinned_image_path"] == detail["pinned_image_path"]
+        return detail["pinned_image_path"]
+
+    assert shown() == str(image.resolve())
+    for change in ({"pins": [{"x": 50, "y": 20, "note": "here"}]}, {"pins": [{"x": 10, "y": 20, "note": "moved"}]},
+                   {"capture": c2}):
+        cli_edit(capture=c1, pins=[{"x": 10, "y": 20, "note": "here"}])
+        assert shown() == str(image.resolve()), change                            # back to what it was drawn for
+        cli_edit(**change)
+        assert image.is_file() and shown() is None, change                         # on disk, not in the answer
+    # a fresh upload for the write-up as it is now is shown again
+    assert world.live.request("PUT", f"/api/issues/{tid}/pinned-image", body=png(), headers=drawn_for(world, tid)).status == 200
+    assert shown() == str(image.resolve())
+
+
+def test_a_pinned_image_without_its_drawn_for_file_is_not_shown(world):
+    _, issue = create(world, capture=world.capture(), pins=[{"x": 10, "y": 20, "note": "here"}])
+    tid = issue["id"]
+    assert world.live.request("PUT", f"/api/issues/{tid}/pinned-image", body=png(), headers=drawn_for(world, tid)).status == 200
+    (world.data / "issues" / f"{tid}-pins.for").unlink()                           # an image from before the file existed
+    assert world.call("GET", f"/api/issues/{tid}")[1]["pinned_image_path"] is None
 
 
 def test_the_pinned_image_refuses_other_types_size_and_tickets(world):
@@ -521,6 +564,7 @@ def test_a_change_of_capture_or_pins_drops_the_pinned_image(world):
         put()
         code, got = world.call("PATCH", url, change)
         assert code == 200 and got["pinned_image_path"] is None and not image.exists(), change
+        assert not (world.data / "issues" / f"{tid}-pins.for").exists(), change
     assert world.call("PATCH", url, {"capture": c1, "pins": [{"x": 1, "y": 2, "note": "a"}]})[0] == 200
     put()
     assert world.tdb.add_finding(tid, "open finding", target="alpha")["success"]

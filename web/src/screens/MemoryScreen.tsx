@@ -250,7 +250,8 @@ function ReasonDialog({ open, title, line, action, danger, onClose, run }: {
 
 /**
  * The detail's archive actions: Archive on an active entry, Restore on an archived one, and on a
- * superseded entry neither, with the entry that replaced it named instead.
+ * superseded entry neither, with the entry that replaced it named instead, and what that one offers:
+ * archive when it is active, restore when it is archived itself (DASH-D1-012 F2).
  */
 function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onArchive: (id: number, reason: string) => Promise<void>; onRestore: (id: number, reason: string) => Promise<void> }) {
   const [asking, setAsking] = React.useState(false);
@@ -258,8 +259,10 @@ function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onAr
   const close = () => setAsking(false);
   if (e.superseded_by) {
     // the newest entry of the chain is the current truth; an older successor is superseded itself
-    const head = data.successors.at(-1)?.id ?? e.superseded_by;
-    return <span data-testid="replaced-by" style={{ ...monoSmall, fontSize: 12 }}>{"Replaced by #" + head + ": archive that one instead"}</span>;
+    const newest = data.successors.at(-1);
+    const head = newest?.id ?? e.superseded_by;
+    const offer = newest && !newest.is_active ? "restore" : "archive";
+    return <span data-testid="replaced-by" style={{ ...monoSmall, fontSize: 12 }}>{"Replaced by #" + head + ": " + offer + " that one instead"}</span>;
   }
   if (e.is_active) {
     return (
@@ -431,7 +434,7 @@ export function MemoryScreen() {
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: "380px minmax(0,1fr)" }}>
         <div ref={list} data-testid="memory-list" style={{ overflow: "auto", borderRight: "1px solid var(--border-soft)" }}>
-          <div style={{ ...kitMono, padding: "12px 20px" }}>{(pages && loaded ? pages.total + " " : "") + (archived ? "archived entries" : "entries")}</div>
+          <div style={{ ...kitMono, padding: "12px 20px" }}>{(pages && loaded ? pages.total + " " : "") + (archived ? "archived " : "") + (pages && loaded && pages.total === 1 ? "entry" : "entries")}</div>
           <div style={{ padding: "0 20px" }}>
             <ListState what="memories" data={loaded ? pages : null} error={pages?.error ?? null} empty={(archived ? "No archived memories" : "No memories") + (q ? " match" : "")} count={entries.length} />
           </div>

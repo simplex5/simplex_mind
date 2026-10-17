@@ -9,7 +9,8 @@
     save_circle_limits(data_dir, l) the checked limits merged into the stored ones (None: back to the default)
 
 Two settings: the screenshot folder, and each project's circle limit (ruling R-D31): an issue is
-"circling" once it has had `attempts` sessions or `tokens_k` thousand tokens. The file stores a
+"circling" once it has had `attempts` fix rounds (routes/issues.py fix_rounds: the rounds handed to the
+user for a check) or `tokens_k` thousand main-session tokens. The file stores a
 limit only for a project the user set; a project not stored has CIRCLE_LIMIT_DEFAULT. Both values
 are whole numbers from 1. A stored entry that is not such a pair reads as not set.
 

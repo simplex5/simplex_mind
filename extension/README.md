@@ -63,12 +63,16 @@ otherwise the opted-in tab used most recently.
 
 Every URL (each request's and the page's) is cut to scheme, host, port and path: **no query string,
 no fragment, no user name or password**. The same goes for every http, https, ws, wss, file and
-chrome-extension URL inside a console line, stack frames included (the same rule as the dashboard's
-own). There a URL runs from its scheme to the next white space, whatever it holds (parentheses,
+chrome-extension URL inside a console line, stack frames included, and for every relative one (`/`,
+`./`, `../` or `//` where a reference can start: after white space, a bracket, a quote, `=`, `,`, `:`,
+`@`, `<` or at the start of the line), the same rule as the dashboard's own. There a URL runs from
+its scheme, or its first `.` or `/`, to the next white space, whatever it holds (parentheses,
 brackets, braces, quotes, backslashes); its user name and password are removed, and so is everything
-from the first `?` or `#` after its host, except a stack frame's trailing `:line:col`:
-`at http://localhost:5173/app.js?v=3:10:33` is sent as `at http://localhost:5173/app.js:10:33`, and
-`see https://en.wikipedia.org/wiki/Foo_(bar)?token=x now` as `see https://en.wikipedia.org/wiki/Foo_(bar) now`.
+from the first `?` or `#` after its host (in a relative one without a host, the first anywhere),
+except a stack frame's trailing `:line:col`:
+`at http://localhost:5173/app.js?v=3:10:33` is sent as `at http://localhost:5173/app.js:10:33`,
+`see https://en.wikipedia.org/wiki/Foo_(bar)?token=x now` as `see https://en.wikipedia.org/wiki/Foo_(bar) now`,
+and `fetch failed: /api/session?token=x 500` as `fetch failed: /api/session 500`.
 In a logged object each string and key has its URLs reduced as the object is written out, and the
 parts are written with `", "` and `": "`, so the rest of the object survives:
 `console.log([{url: "https://h/a?x=1", status: 500}])` is sent as `[{"url": "https://h/a", "status": 500}]`.

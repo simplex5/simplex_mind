@@ -174,7 +174,7 @@ describe("The Archived view (DASH-D1-012)", () => {
     expect(await screen.findByTestId("memory-row-6")).toBeTruthy();
     expect(screen.queryByTestId("memory-row-1")).toBeNull();
     expect(screen.getByTestId("retired-6").textContent).toBe("Archived 2026-10-10 · out of date");
-    expect(screen.getByText("1 archived entries")).toBeTruthy();
+    expect(screen.getByText("1 archived entry")).toBeTruthy();             // one: "entry" (DASH-D1-012 F3)
     expect(calls.filter((c) => c.path.startsWith("/api/memory?")).map((c) => c.path).at(-1)).toBe("/api/memory?archived=1&limit=50&offset=0");
     expect(screen.getByRole("tab", { name: "Archived" }).getAttribute("aria-selected")).toBe("true");
 
@@ -232,5 +232,17 @@ describe("A superseded entry (DASH-D1-012)", () => {
     await act(async () => { fireEvent.click(within(detail).getByTestId("chain-4")); });
     expect(await within(await screen.findByTestId("memory-detail")).findByRole("button", { name: "Archive" })).toBeTruthy();
     expect(writes(calls)).toEqual([]);
+  });
+
+  it("names restore, not archive, when the entry that replaced it is archived itself (DASH-D1-012 F2)", async () => {
+    const { rows } = fakeBrain();
+    rows.set(4, { ...(rows.get(4) as MemoryEntryFull), is_active: 0, context: "retired 2026-10-12: gone" });
+    window.history.replaceState(null, "", "/memory?id=3");
+    render(<App />);
+    const detail = await screen.findByTestId("memory-detail");
+    await waitFor(() => expect(within(detail).getByTestId("replaced-by").textContent).toBe("Replaced by #4: restore that one instead"));
+    // and #4 offers just that
+    await act(async () => { fireEvent.click(within(detail).getByTestId("chain-4")); });
+    expect(await within(await screen.findByTestId("memory-detail")).findByRole("button", { name: "Restore" })).toBeTruthy();
   });
 });

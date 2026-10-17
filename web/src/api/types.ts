@@ -382,6 +382,7 @@ export interface Issue {
   pins_fingerprint: string;
   /** Paths relative to the project's folder. */
   docs: string[];
+  /** The screenshot with its pins burned in; null unless it was drawn for this capture and these pins (a CLI edit makes it null). */
   pinned_image_path: string | null;
   /** tickets.db timestamps, `YYYY-MM-DD HH:MM:SS` UTC. */
   created_at: string;

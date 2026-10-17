@@ -25,7 +25,7 @@ nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never t
 function that writes access bookkeeping (ruling R-D3, memory #369). The only writes are
 checklist_write's (marks under data/marks/, and a checklist's `_reviewed.md` twin), the
 dashboard's own data/ files: captures and their contexts under data/captures/ and data/settings.json (ruling R-D16),
-an issue's pinned image under data/issues/, a memory's archive and restore, only through
+an issue's pinned image and the file naming what it was drawn for under data/issues/, a memory's archive and restore, only through
 memory_db.retire_entry() and restore_entry(), and an issue's bug ticket, only through
 ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
 spend is read from conversation_history.db only through agent_usage's read-only functions

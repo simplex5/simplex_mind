@@ -238,6 +238,29 @@ describe("saved marks belong to the step they were made on (ruling R-D10)", () =
   });
 });
 
+// The step parser's golden, shared with the server's port (server/checklist_steps.py): the same file is
+// asserted by server/tests/test_verify.py, so a change to parse.ts or marks.ts that moves an id, a title,
+// a line or a fingerprint fails here, and the server's copy cannot drift from the runner unnoticed.
+interface GoldenCase {
+  name: string;
+  text: string;
+  steps: [string, string, number, number, string][];
+}
+const GOLDEN = JSON.parse(Object.values(import.meta.glob("./__fixtures__/step-golden.json",
+  { query: "?raw", import: "default", eager: true }))[0] as string) as { cases: GoldenCase[] };
+
+describe("the step golden shared with the server (server/tests/test_verify.py)", () => {
+  it("has its three cases", () => {
+    expect(GOLDEN.cases.map((c) => c.name)).toEqual(["synthetic", "crlf", "edge"]);
+  });
+
+  it.each(GOLDEN.cases.map((c) => [c.name, c] as const))("ids, titles, lines and fingerprints: %s", (_, c) => {
+    const doc = parseChecklist(c.text);
+    const fps = stepFingerprints(c.text, doc);
+    expect(doc.items.map((i) => [i.id, i.title, i.line, i.end, fps.get(i.id)])).toEqual(c.steps);
+  });
+});
+
 describe("HTML comments are not rendered (F1)", () => {
   const texts = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.type === "table" ? b.rows.flat() : b.type === "code" ? [] : [b.text]));
   const allText = (raw: string): string[] => {

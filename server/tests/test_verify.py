@@ -34,38 +34,22 @@ def png() -> bytes:
 
 # -- the step parser: the web runner's ids, titles, lines and fingerprints (parse.ts, marks.ts)
 
-SYNTHETIC = "\n".join([
-    "# T", "", "**Covers:** x", "", "## A", "",
-    "- [ ] **A1. First:** rest here", "      body \U0001F600 line", "", "      ```", "      - [ ] in fence",
-    "      ```",
-    "- [x] **A1.** again", "      A paragraph title", "      that wraps", "      Pass: ok",
-    "- [ ] C2. plain id",
-    "- [ ] <!-- hidden --> **B1. Shown title**",
-    "- [ ] no id at all <!-- c", "      still comment -->", "      second para",
-    "- [X] **D1** bold no dot", "", "", "      far body",
-    "x",
-    "- [ ] ", "      > quote first", "      then",
-    "- [ ] **E1. Ünïcode ✓**",
-]) + "\n"
-
-# what web/src/checklist parseChecklist() and stepFingerprints() give for SYNTHETIC (node, 2026-10-17)
-WEB_STEPS = [
-    ("A1", "First", 6, 11, "061966b9832a71"),
-    ("A1~2", "again A paragraph title that wraps", 12, 15, "0998e16bbf794e"),
-    ("C2", "plain id", 16, 16, "0a31d80932fd8f"),
-    ("PRE1", "Shown title", 17, 17, "0167d0adf7df20"),
-    ("PRE2", "no id at all second para", 18, 20, "19bd8bf4597077"),
-    ("D1", "**D1** bold no dot", 21, 24, "039b7294ddf4e0"),
-    ("PRE3", "", 26, 28, "1e8ac0a2977fe5"),
-    ("E1", "Ünïcode ✓", 29, 29, "0866728389a01d"),
-]
+# The golden is one file the web's checklist.test.ts asserts too: what web/src/checklist parseChecklist() and
+# stepFingerprints() give for each text (node, 2026-10-17), as [id, title, line, end, fingerprint]. Its
+# cases: a synthetic checklist, a CRLF one, and the rare characters where Python's and JavaScript's regex
+# classes differ (a BOM, U+0085, U+001C-001F, U+2028, a mid-line CR).
+GOLDEN = json.loads((Path(__file__).resolve().parents[2] / "web" / "src" / "checklist" / "__fixtures__"
+                     / "step-golden.json").read_text(encoding="utf-8"))["cases"]
 
 
-def test_steps_are_named_titled_and_fingerprinted_as_the_web_runner_does():
-    got = [(s["id"], s["title"], s["line"], s["end"], s["fp"]) for s in checklist_steps.steps(SYNTHETIC)]
-    assert got == WEB_STEPS
-    crlf = checklist_steps.steps("line\r\n- [ ] **R1. crlf**\r\n      body\r\n")
-    assert [(s["id"], s["title"], s["line"], s["end"], s["fp"]) for s in crlf] == [("R1", "crlf", 1, 2, "187ebe2e4ab39b")]
+def test_the_step_golden_holds_its_three_cases():
+    assert [c["name"] for c in GOLDEN] == ["synthetic", "crlf", "edge"]
+
+
+@pytest.mark.parametrize("case", GOLDEN, ids=[c["name"] for c in GOLDEN])
+def test_steps_are_named_titled_and_fingerprinted_as_the_web_runner_does(case):
+    got = [[s["id"], s["title"], s["line"], s["end"], s["fp"]] for s in checklist_steps.steps(case["text"])]
+    assert got == case["steps"]
 
 
 def test_the_steps_of_the_runners_fixture_checklists_have_the_web_fingerprints():
@@ -75,48 +59,6 @@ def test_the_steps_of_the_runners_fixture_checklists_have_the_web_fingerprints()
     assert got[:5] == [("P1", "A terminal in the repo"), ("P2", "`git branch --show-current` prints `develop`."),
                        ("S1", "The live copy is byte for byte the repo copy"), ("S2", "The old copy is kept."),
                        ("S3", "The statusline works in Claude Code.")]
-
-
-# the rare characters where Python's and JavaScript's regex classes differ: a BOM (JS whitespace),
-# U+0085 and U+001C-001F (Python whitespace only), U+2028 and a mid-line CR (not matched by JS's dot)
-EDGE = "\n".join([
-    "- [ ] \ufeff**A1. bom before bold**",
-    "- [ ]\ufeff**A2. bom as the only space**",
-    "- [ ] \x85**A3. nel before bold**",
-    "- [ ] **A4. title\u2028with line separator**",
-    "- [ ] **A5. title\rwith mid cr**",
-    "- [ ] C6.\x1fplain with unit separator",
-    "- [ ] C7.\ufeffplain with bom",
-    "- [ ] **A8.\u3000ideographic space title**",
-    "- [ ] ",
-    "      Pass:\u2028not a pass line",
-    "- [ ] ",
-    "      Fail:\x1c still a fail line",
-    "      more",
-    "- [ ] ",
-    "      \ufeffpara with bom indent",
-    "\x85- [ ] not a step line",
-    "- [ ] **A9. ok**",
-]) + "\n"
-WEB_EDGE = [
-    ('A1', 'bom before bold', 0, 0, '097c43378e63f9'),
-    ('A2', 'bom as the only space', 1, 1, '100250e0e69743'),
-    ('PRE1', '\x85**A3. nel before bold**', 2, 2, '03efaf69ad087f'),
-    ('A4', '**A4. title\u2028with line separator**', 3, 3, '1c7d5d77388cef'),
-    ('A5', '**A5. title\rwith mid cr**', 4, 4, '1648edf340ea23'),
-    ('PRE2', 'C6.\x1fplain with unit separator', 5, 5, '064d8524b14f7d'),
-    ('C7', 'plain with bom', 6, 6, '0c7a87e306aa44'),
-    ('A8', 'ideographic space title', 7, 7, '00eea2e59c3567'),
-    ('PRE3', '', 8, 9, '0d4779d4680af2'),
-    ('PRE4', '', 10, 12, '06f1f055e42048'),
-    ('PRE5', 'para with bom indent', 13, 14, '0784b48020f97f'),
-    ('A9', 'ok', 16, 16, '122693fd9f9f30'),
-]
-
-
-def test_rare_whitespace_and_line_separators_are_read_as_the_browser_reads_them():
-    got = [(s["id"], s["title"], s["line"], s["end"], s["fp"]) for s in checklist_steps.steps(EDGE)]
-    assert got == WEB_EDGE
 
 
 # -- the world: two projects, issues as user-reported bug tickets, a conversation history
@@ -528,11 +470,13 @@ def test_a_note_that_cannot_be_written_is_a_warning_and_the_status_stays(world, 
     monkeypatch.setattr(world.tdb, "append_note", refused)
     code, got = world.call("POST", f"/api/issues/{tid}/verify", {"result": "verified", "note": "fits"})
     assert code == 200 and got["status"] == "done" and len(calls) == 2
-    assert got["warning"] == f"{tid} is done, but its Verified history entry could not be written to the ticket's notes"
+    assert got["warning"] == (f"{tid} is done, but its Verified history entry could not be written to the ticket's notes; "
+                              "the attempt count will not include this round")
     assert world.ticket(tid)["status"] == "done" and "Verified in the dashboard" not in world.ticket(tid)["notes"]
     code, got = world.call("POST", f"/api/issues/{tid2}/verify", {"result": "still broken", "note": "wraps"})
     assert code == 200 and got["status"] == "open" and got["actual"].startswith("wraps\n\n")
-    assert "is open, but its Still broken history entry" in got["warning"]
+    assert got["warning"] == (f"{tid2} is open, but its Still broken history entry could not be written to the ticket's "
+                              "notes; the attempt count will not include this round")
 
 
 def test_an_open_findings_refusal_is_409_with_a_sentence_and_the_brains_text_and_changes_nothing(world):

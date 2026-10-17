@@ -97,6 +97,9 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
  * `sort=` and `dir=`, so leaving a checklist with Back finds the list as it was. The Pending and
  * All counts follow the chips and the ticket filter.
  */
+/** The list when its project, ticket and chip filters hide every checklist of the tab (DASH-D1-025 F1). */
+export const NONE_MATCH = "No checklists match these filters";
+
 export function ChecklistList() {
   const { data, error } = usePoll<ChecklistSummary[]>("/api/checklists", 5000);
   const query = useSearchParams();
@@ -128,8 +131,8 @@ export function ChecklistList() {
         {error && <div style={{ ...kitMono, color: "var(--danger)" }}>{keepProductName("Cannot load checklists · " + error.message)}</div>}
         {data === null && !error && <div style={kitMono}>Loading checklists…</div>}
         {data !== null && groups.length === 0 && (
-          <div style={{ border: "2px dashed var(--border-default)", padding: 32, textAlign: "center", ...kitMono, color: "var(--text-faint)" }}>
-            {show === "pending" ? "No pending checklists" : "No checklists"}
+          <div data-testid="checklists-empty" style={{ border: "2px dashed var(--border-default)", padding: 32, textAlign: "center", ...kitMono, color: "var(--text-faint)" }}>
+            {(show === "pending" ? rows.some((r) => r.pending) : rows.length > 0) ? NONE_MATCH : show === "pending" ? "No pending checklists" : "No checklists"}
           </div>
         )}
         {groups.map((g) => (

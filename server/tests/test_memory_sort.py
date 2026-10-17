@@ -137,6 +137,42 @@ def test_the_archived_list_sorts_by_the_archive_date_by_default(sorted_world, li
     assert by_label["r4"]["retired_at"] is None and by_label["r2"]["retired_at"] == "2026-06-01"
 
 
+# the archived entries' own created_at and importance, set for the two sorts below (they are made alike above)
+# r2 and r3 tie on importance and r2 is created later though made first, so the tie goes by date created,
+# not by id
+ARCHIVED_FIELDS = {
+    "r1": ("2026-01-03 10:00:00", 9),
+    "r2": ("2026-01-05 10:00:00", 8),
+    "r3": ("2026-01-04 10:00:00", 8),
+    "r4": ("2026-01-02 10:00:00", 2),
+}
+
+
+@pytest.fixture
+def archived_fields(sorted_world, tmp_brain):
+    con = sqlite3.connect(Path(tmp_brain.modules["memory.memory_db"].DB_PATH))   # test rig only: known values
+    for label, (created, importance) in ARCHIVED_FIELDS.items():
+        con.execute("UPDATE memory_entries SET created_at = ?, importance = ? WHERE id = ?",
+                    (created, importance, sorted_world[label]))
+    con.commit()
+    con.close()
+    return sorted_world
+
+
+def test_the_archived_list_sorts_by_date_created_both_ways(archived_fields, live):
+    for query, order in [("sort=created", ["r2", "r3", "r1", "r4"]), ("sort=created&dir=asc", ["r4", "r1", "r3", "r2"])]:
+        status, body = get(live, "/api/memory?archived=1&" + query)
+        assert status == 200, body
+        assert labels(archived_fields, body) == order and body["total"] == 4, query
+
+
+def test_the_archived_list_sorts_by_importance_both_ways_ties_by_date_created(archived_fields, live):
+    for query, order in [("sort=importance", ["r1", "r2", "r3", "r4"]), ("sort=importance&dir=asc", ["r4", "r3", "r2", "r1"])]:
+        status, body = get(live, "/api/memory?archived=1&" + query)
+        assert status == 200, body
+        assert labels(archived_fields, body) == order and body["total"] == 4, query
+
+
 def test_the_archived_sort_pages_over_the_whole_list(sorted_world, live, monkeypatch):
     monkeypatch.setattr(memory_routes, "LIMIT_MAX", 3)
     pages = [labels(sorted_world, get(live, f"/api/memory?archived=1&limit=3&offset={o}")[1]) for o in (0, 3)]

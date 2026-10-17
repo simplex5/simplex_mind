@@ -16,30 +16,37 @@ export function stripUrl(u) {
 
 // URLs inside console text (a logged address, a stack frame), ruling R-D37 as extended in fix rounds 1-2,
 // the same rule as the server's strip_text_urls (server/captures.py):
-// - a URL starts at one of the schemes below and `://` and runs to the next white space character,
-//   whatever it holds (parens, brackets, braces, quotes and backslashes included);
-// - its credentials (the authority up to its last `@`; the authority ends at the first `/`, `?` or `#`)
-//   are removed;
+// - a URL starts at one of the schemes below and `://`, or is a relative one (`/`, `./`, `../`, `//`) where
+//   a reference can start (after white space, a bracket, a quote, `=`, `,`, `:`, `@`, `<` or the start);
+//   either runs to the next white space character, whatever it holds (parens, brackets, braces, quotes and
+//   backslashes included);
+// - its credentials (when it has an authority, `//` at its start or after the scheme's `:`: the authority
+//   up to its last `@`; the authority ends at the first `/`, `?` or `#`) are removed;
 // - everything from the first `?` or `#` after the host to the URL's end is removed, except a trailing
 //   `:line:col` or `:line` (with an optional closing paren) that a stack frame puts there.
 // Linear: the pattern's `\S*` takes each run once, a URL is searched only inside itself, and the
 // line:col tail is looked for in the run's last LINE_COL_LOOK characters only.
-const IN_TEXT = /\b(?:https?|wss?|file|chrome-extension):\/\/\S*/gi;
+const IN_TEXT = /\b(?:https?|wss?|file|chrome-extension):\/\/\S*|(?<![^\s(\[{"'`=,:@<])\.{0,2}\/\S*/gi;
 const LINE_COL = /(?::\d+){1,2}\)?$/;
 const LINE_COL_LOOK = 32;
 
 /** One URL of console text without its credentials, query and fragment (a trailing :line:col kept). */
 export function reduceTextUrl(token) {
-  const head = token.indexOf("://") + 3;
-  const rest = token.slice(head);
-  let end = rest.length;
-  for (const c of ["/", "?", "#"]) {
-    const k = rest.indexOf(c);
-    if (k >= 0 && k < end) end = k;
+  let url = token;
+  let after = 0;   // where the query may start: after the authority, or anywhere in a reference without one
+  const start = token.indexOf("//");
+  if (start === 0 || (start > 0 && token[start - 1] === ":")) {   // it has an authority
+    const head = start + 2;
+    const rest = token.slice(head);
+    let end = rest.length;
+    for (const c of ["/", "?", "#"]) {
+      const k = rest.indexOf(c);
+      if (k >= 0 && k < end) end = k;
+    }
+    const at = end > 0 ? rest.lastIndexOf("@", end - 1) : -1;
+    url = token.slice(0, head) + rest.slice(at + 1);
+    after = head + end - (at + 1);
   }
-  const at = end > 0 ? rest.lastIndexOf("@", end - 1) : -1;
-  const url = token.slice(0, head) + rest.slice(at + 1);
-  const after = head + end - (at + 1);
   const q = url.indexOf("?", after);
   const h = url.indexOf("#", after);
   const cut = q < 0 ? h : h < 0 ? q : Math.min(q, h);
@@ -48,7 +55,7 @@ export function reduceTextUrl(token) {
   return url.slice(0, cut) + (keep ? keep[0] : "");
 }
 
-/** `text` with every http, https, ws, wss, file and chrome-extension URL in it reduced (reduceTextUrl). */
+/** `text` with every http, https, ws, wss, file and chrome-extension URL in it, and every relative one, reduced (reduceTextUrl). */
 export function stripUrlsInText(text) {
   return String(text).replace(IN_TEXT, reduceTextUrl);
 }
