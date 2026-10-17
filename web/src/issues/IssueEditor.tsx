@@ -239,9 +239,9 @@ export function statusOptions(current: TicketStatus): { value: string; label: st
   return out;
 }
 
-/** The editor's fields (README §1 and §1b), shared by an existing issue and a new one. */
-function Fields({ form, issueId, areas, captures, missing, statusLocked, on }: {
-  form: IssueForm; issueId: string | null; areas: readonly string[]; captures: Capture[] | null; missing: boolean; statusLocked: boolean; on: Handlers;
+/** The editor's fields (README §1 and §1b), shared by an existing issue and a new one; `after` follows the Context line (an existing issue's spend). */
+function Fields({ form, issueId, areas, captures, missing, statusLocked, on, after }: {
+  form: IssueForm; issueId: string | null; areas: readonly string[]; captures: Capture[] | null; missing: boolean; statusLocked: boolean; on: Handlers; after?: React.ReactNode;
 }) {
   const listId = "issue-areas-" + (issueId ?? "new");
   return (
@@ -264,6 +264,7 @@ function Fields({ form, issueId, areas, captures, missing, statusLocked, on }: {
       </div>
       <ReproSteps steps={form.repro} onChange={(next) => on.choose({ repro: next })} onAppend={on.appendSteps} onEditing={on.editingSteps} onEditDraft={on.editStep} />
       <ContextDocs docs={form.docs} onRemove={(i) => on.choose({ docs: form.docs.filter((_, j) => j !== i) })} onAdd={on.addDoc} />
+      {after}
     </>
   );
 }
@@ -306,6 +307,8 @@ export interface ExistingIssueProps {
   renderPacket?: (live: Issue) => React.ReactNode;
   /** The packet is a sticky column beside the editor (from PACKET_BESIDE_MIN_WIDTH), else under it. */
   packetBeside?: boolean;
+  /** Spend and session history (IssueSpend.tsx), after the Context line (README §1b). */
+  spend?: React.ReactNode;
 }
 
 /** The save badge (the checklist runner's pattern): SAVED, SAVING, or NOT SAVED with Retry while a change has not landed. */
@@ -326,7 +329,7 @@ function SaveBadge({ state, onRetry }: { state: keyof typeof SAVE_BADGE; onRetry
  * sends it. A poll answer never overwrites a field being edited, waiting, in flight or unsaved; an
  * answer older than the one already shown is ignored. A 404 means the issue is gone.
  */
-export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, onClose, onPinImage, renderPacket, packetBeside = false }: ExistingIssueProps) {
+export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, onClose, onPinImage, renderPacket, packetBeside = false, spend }: ExistingIssueProps) {
   const toast = useToast();
   const [form, formRef, setForm] = useForm<IssueForm>(() => formOf(issue));
   const [base, setBaseState] = React.useState<Issue>(issue);
@@ -523,7 +526,7 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
       <EditorHead label={keepProductName(issue.id + " · " + issue.project)} onClose={onClose}>
         <SaveBadge state={state} onRetry={retry} />
       </EditorHead>
-      <Fields form={form} issueId={issue.id} areas={areas} captures={captures} missing={missing} statusLocked={false} on={on} />
+      <Fields form={form} issueId={issue.id} areas={areas} captures={captures} missing={missing} statusLocked={false} on={on} after={spend} />
       {askWontFix && (
         <WontFixDialog id={issue.id} onClose={() => setAskWontFix(false)}
           onConfirm={async (reason) => {

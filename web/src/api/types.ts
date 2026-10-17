@@ -283,12 +283,20 @@ export interface CaptureDeletion {
   issue: string | null;
 }
 
-/** GET, PUT /api/settings: the folder the screenshot watcher polls. */
+/** A project's circle limit (server/settings.py): an issue is circling at `attempts` fix rounds or `tokens_k` thousand main-session tokens. */
+export interface CircleLimit {
+  attempts: number;
+  tokens_k: number;
+}
+
+/** GET, PUT /api/settings: the folder the screenshot watcher polls, and each project's circle limit. */
 export interface Settings {
   watch_folder: string;
   /** The same with the home folder written `~`. */
   watch_folder_display: string;
   watch_folder_exists: boolean;
+  /** Every registered project's limit, the default {attempts: 3, tokens_k: 80} when the user set none. */
+  circle_limit: Record<string, CircleLimit>;
 }
 
 /** An issue's severity (the hand-off's); the server maps it to the ticket's priority both ways. */
@@ -332,6 +340,52 @@ export interface Issue {
   created_at: string;
   updated_at: string | null;
   notes: string | null;
+  /** The spend fields, present when the list was asked with `spend=1` (IssueSpendFields). */
+  tokens?: number;
+  main_tokens?: number;
+  subagent_tokens?: number;
+  attempts?: number;
+  sessions?: number;
+  circling?: boolean;
+}
+
+/**
+ * What an issue cost (server/spend.py, rulings R-D30 as amended and R-D32): fresh tokens, never cache
+ * reads. tokens = main_tokens + subagent_tokens. main_tokens is the issue's even share of each session
+ * whose prompts or agent text mention it; subagent_tokens counts in full for each ticket a brief names.
+ */
+export interface IssueSpendFields {
+  tokens: number;
+  main_tokens: number;
+  subagent_tokens: number;
+  /** The fix rounds the user saw: 0 before the first hand-over, then 1 + its Still broken outcomes. */
+  attempts: number;
+  /** The sessions that mention the issue. */
+  sessions: number;
+  /** attempts or main_tokens at the project's circle limit. */
+  circling: boolean;
+}
+
+export type SpendResult = "worked on" | "verified" | "still broken";
+
+/** One entry of an issue's session history: a session that mentions it, or a dashboard Verify note (session null). */
+export interface SpendEntry {
+  session: string | null;
+  /** ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`); null when unknown. */
+  when: string | null;
+  /** The issue's share of the session's fresh main tokens; 0 for a Verify note. */
+  tokens: number;
+  result: SpendResult;
+  /** The session's first prompt (at most 200 characters), or the note's text. */
+  summary: string;
+  /** The session's edited files, base names. */
+  files: string[];
+}
+
+/** GET /api/issues/:id/spend: the figures, the project's circle limit, and the history newest first. */
+export interface IssueSpend extends IssueSpendFields {
+  limit: CircleLimit;
+  history: SpendEntry[];
 }
 
 /** A project of GET /api/issues: its git branch and short commit (null when git cannot say). */
