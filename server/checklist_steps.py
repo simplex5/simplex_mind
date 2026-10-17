@@ -14,7 +14,7 @@ matched to its step here exactly as the browser matches it (ruling R-D10). Chang
   non-blank line's.
 - id: the step's own (`**A1. Title**`, `**A1.**`, `**J1a.**`, `**D1**`, `C1. Title`) read from the
   box line as stored, PRE1..PREn for an unnumbered box, `~2`, `~3` on a repeated id.
-- title: the bold title of the box line as shown (HTML comments outside code fences removed), its
+- title: the bold title of the box line as shown (HTML comments removed by visible_lines), its
   trailing colon dropped; without one, the step's first paragraph when its body opens with one,
   else "".
 - fp: cyrb53 (hash53) of the step's lines `line`..`end` joined by "\\n", the box line without its
@@ -34,6 +34,7 @@ HEAD_RE = re.compile(rf"\*\*([A-Z]+[0-9]+[a-z]?)\.{JS_S}*({JS_DOT}*?)\*\*{JS_S}*
 BOLD_ID_RE = re.compile(r"\*\*([A-Z]+[0-9]+[a-z]?)\b", re.ASCII)
 PLAIN_ID_RE = re.compile(rf"([A-Z]+[0-9]+[a-z]?)\.{JS_S}+")
 PASS_FAIL_RE = re.compile(rf"(Pass|Fail):{JS_S}*{JS_DOT}*")
+FENCE_RE = re.compile(rf"{JS_S}*(```|~~~)")   # parse.ts FENCE_RE: a fence for the comment rule
 PRE_PREFIX = "PRE"
 _JS_WS = "".join(JS_WS)
 _M32 = 0xFFFFFFFF
@@ -58,37 +59,69 @@ def step_head(text: str) -> tuple[str | None, str, str]:
     return None, "", text
 
 
+def _kept(text: str) -> str | None:
+    """The end of a line, trailing space dropped; None when nothing but a comment was on it."""
+    return text.rstrip(_JS_WS) if _trim(text) else None
+
+
 def visible_lines(lines: list[str]) -> list[str | None]:
-    """Each line as shown: HTML comments removed outside code fences, None for a line that held
-    nothing but (part of) a comment (parse.ts visibleLines)."""
-    fence = comment = False
+    """Each line as shown (parse.ts visibleLines, the one rule of the checklist runner and the Docs
+    reader; server/docs.py uses this one): HTML comments removed outside ``` and ~~~ fences and
+    `code` spans, None for a line that held nothing but (part of) a comment. A comment closes at the
+    first `-->` on its line or a later line of its paragraph; one that starts its line (up to three
+    spaces before it) closes at the first `-->` on any later line, blank lines and fences in between
+    (CommonMark's HTML block). A `<!--` that is not closed so (before a blank line, a fence or the end;
+    for one at a line's start, before the end) stays as text."""
     out: list[str | None] = []
-    for line in lines:
-        if not comment and _trim(line).startswith("```"):
-            fence = not fence
+    fence: str | None = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if fence is not None:
             out.append(line)
+            if _trim(line).startswith(fence):
+                fence = None
+            i += 1
             continue
-        if fence:
+        m = FENCE_RE.match(line)
+        if m:
+            fence = m.group(1)
             out.append(line)
+            i += 1
             continue
-        touched, shown, rest = comment, "", line
-        while rest:
-            if comment:
-                e = rest.find("-->")
-                if e < 0:
+        rest, text, touched = line, "", False
+        while True:
+            tick, opened = rest.find("`"), rest.find("<!--")
+            if tick < 0 and opened < 0:
+                text += rest
+                break
+            if tick >= 0 and (opened < 0 or tick < opened):
+                # a code span runs to the next run of as many backticks; without one the backticks are text
+                run = re.match(r"`+", rest[tick:]).group(0)
+                close = rest.find(run, tick + len(run))
+                up_to = tick + len(run) if close < 0 else close + len(run)
+                text, rest = text + rest[:up_to], rest[up_to:]
+                continue
+            end = rest.find("-->", opened + 4)
+            if end >= 0:
+                text, rest, touched = text + rest[:opened], rest[end + 3:], True
+                continue
+            # at the start of its line it is an HTML block (CommonMark type 2): it runs to its --> whatever comes between
+            line_start = not touched and re.fullmatch(r" {0,3}", text + rest[:opened]) is not None
+            j, at = i + 1, -1
+            while j < len(lines) and (line_start or (_trim(lines[j]) and not FENCE_RE.match(lines[j]))):
+                at = lines[j].find("-->")
+                if at >= 0:
                     break
-                rest, comment = rest[e + 3:], False
-            else:
-                b = rest.find("<!--")
-                if b < 0:
-                    shown += rest
-                    break
-                shown += rest[:b]
-                rest, comment, touched = rest[b + 4:], True, True
-        if not touched:
-            out.append(line)
-        else:
-            out.append(shown.rstrip(_JS_WS) if _trim(shown) else None)
+                j += 1
+            if at < 0:   # not closed in its paragraph (at the start of a line: not closed at all): shown as written
+                text, rest = text + rest[:opened + 4], rest[opened + 4:]
+                continue
+            out.append(_kept(text + rest[:opened]))
+            out.extend([None] * (j - i - 1))
+            i, rest, text, touched = j, lines[j][at + 3:], "", True
+        out.append(_kept(text) if touched else text)
+        i += 1
     return out
 
 

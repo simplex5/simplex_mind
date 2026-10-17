@@ -250,8 +250,8 @@ const GOLDEN = JSON.parse(Object.values(import.meta.glob("./__fixtures__/step-go
   { query: "?raw", import: "default", eager: true }))[0] as string) as { cases: GoldenCase[] };
 
 describe("the step golden shared with the server (server/tests/test_verify.py)", () => {
-  it("has its three cases", () => {
-    expect(GOLDEN.cases.map((c) => c.name)).toEqual(["synthetic", "crlf", "edge"]);
+  it("has its four cases", () => {
+    expect(GOLDEN.cases.map((c) => c.name)).toEqual(["synthetic", "crlf", "edge", "comments"]);
   });
 
   it.each(GOLDEN.cases.map((c) => [c.name, c] as const))("ids, titles, lines and fingerprints: %s", (_, c) => {
@@ -306,6 +306,33 @@ describe("HTML comments are not rendered (F1)", () => {
       { type: "fail", text: "shown too." },
     ]);
     expect(doc.items[1]?.line).toBe(11);
+    expect(exportReviewed(raw, doc, {})).toBe(raw);
+  });
+
+  it("shows a marker in a code span, a ~~~ fence's comment lines and an unclosed <!-- as text, by the Docs reader's rule (DASH-D1-046)", () => {
+    const raw = [
+      "# Title `<!-- src:` shown",
+      "",
+      "Intro `<!-- src: a.py -->` in backticks.",
+      "",
+      "- [ ] **A1. First.**",
+      "      Pass: no `<!-- src:` text appears.",
+      "      Fail: raw `<!--` comments visible.",
+      "- [ ] **A2. Fence.**",
+      "      ~~~",
+      "      <!-- kept in a tilde fence -->",
+      "      ~~~",
+      "- [ ] **A3. Last.** <!-- hidden --> after",
+      "      Pass: a <!-- never closed",
+      "",
+    ].join("\n");
+    const doc = parseChecklist(raw);
+    expect(doc.title).toBe("Title `<!-- src:` shown");
+    expect(doc.intro).toEqual([{ type: "p", text: "Intro `<!-- src: a.py -->` in backticks." }]);
+    expect(doc.items.map((i) => [i.id, i.title, i.line, i.end])).toEqual([["A1", "First.", 4, 6], ["A2", "Fence.", 7, 10], ["A3", "Last.", 11, 12]]);
+    expect(doc.items[0]?.blocks).toEqual([{ type: "pass", text: "no `<!-- src:` text appears." }, { type: "fail", text: "raw `<!--` comments visible." }]);
+    expect(doc.items[1]?.blocks).toEqual([{ type: "p", text: "~~~ <!-- kept in a tilde fence --> ~~~" }]);
+    expect(doc.items[2]?.blocks).toEqual([{ type: "p", text: "after" }, { type: "pass", text: "a <!-- never closed" }]);
     expect(exportReviewed(raw, doc, {})).toBe(raw);
   });
 });

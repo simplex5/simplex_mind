@@ -238,6 +238,30 @@ def test_still_broken_on_a_drop_out_of_awaiting_is_verifys_round_to_the_dropped_
     assert row(world.board(), bug)["attempts"] == 3
 
 
+def test_still_broken_whose_note_cannot_be_written_is_a_warning_and_the_status_stays(world, monkeypatch):
+    """DASH-D1-050: the Board's Still broken answers as Verify's does when its round note cannot be written
+    after the status change (a locked tickets.db): 200, the issue at the dropped status with Actual
+    written, and the `warning` the web shows as a toast."""
+    monkeypatch.setattr(issue_routes, "NOTE_RETRY_S", 0)
+    calls = []
+
+    def refused(*args, **kwargs):
+        calls.append(args)
+        return {"success": False, "error": "database is locked"}
+
+    bug = world.ids["reported"]
+    assert world.tdb.update_ticket(bug, target="alpha", status="pending_user_verification")["success"]
+    monkeypatch.setattr(world.tdb, "append_note", refused)
+    code, got = world.move(bug, {"status": "in_progress", "still_broken": "  wraps\r\nagain  "})
+    assert code == 200 and got["status"] == "in_progress" and len(calls) == 2, got
+    assert got["warning"] == (f"{bug} is in_progress, but its Still broken history entry could not be written to the "
+                              "ticket's notes; the attempt count will not include this round")
+    stored = world.ticket(bug)
+    assert stored["status"] == "in_progress" and "Still broken" not in (stored["notes"] or "")
+    assert "wraps\nagain" in stored["description"]           # the text cleaned as Verify's note is (_text)
+    assert row(world.board(), bug)["attempts"] == 0          # no round note, so no round counted
+
+
 def test_a_plain_move_out_of_awaiting_writes_no_round(world):
     bug = world.ids["reported"]
     assert world.tdb.update_ticket(bug, target="alpha", status="pending_user_verification")["success"]

@@ -42,8 +42,18 @@ GOLDEN = json.loads((Path(__file__).resolve().parents[2] / "web" / "src" / "chec
                      / "step-golden.json").read_text(encoding="utf-8"))["cases"]
 
 
-def test_the_step_golden_holds_its_three_cases():
-    assert [c["name"] for c in GOLDEN] == ["synthetic", "crlf", "edge"]
+def test_the_step_golden_holds_its_four_cases():
+    assert [c["name"] for c in GOLDEN] == ["synthetic", "crlf", "edge", "comments"]
+
+
+def test_visible_lines_keeps_a_marker_in_code_a_tilde_fence_and_an_unclosed_one_as_text():
+    """The Docs reader's comment rule, the one helper (DASH-D1-046): parse.ts visibleLines in step."""
+    assert checklist_steps.visible_lines(["- [ ] **A1. Inline `<!--` marker**", "      Pass: shown."]) == [
+        "- [ ] **A1. Inline `<!--` marker**", "      Pass: shown."]
+    assert checklist_steps.visible_lines(["`<!-- src: a.py -->` shown, <!-- b --> hidden"]) == ["`<!-- src: a.py -->` shown,  hidden"]
+    assert checklist_steps.visible_lines(["      ~~~", "      <!-- kept -->", "      ~~~", "<!-- gone -->"]) == [
+        "      ~~~", "      <!-- kept -->", "      ~~~", None]
+    assert checklist_steps.visible_lines(["A <!-- never closed", "- [ ] **A2. Next**"]) == ["A <!-- never closed", "- [ ] **A2. Next**"]
 
 
 @pytest.mark.parametrize("case", GOLDEN, ids=[c["name"] for c in GOLDEN])

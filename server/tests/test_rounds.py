@@ -118,6 +118,8 @@ def test_a_crlf_twin_reads_the_same():
 
 def test_the_title_and_the_name_parts():
     assert rounds.doc_title("# First\n\n# Second <!-- note -->\n- [ ] **A1. x**\n") == "Second"
+    # a marker in a code span is text, as the runner shows it (DASH-D1-046)
+    assert rounds.doc_title("# Round `<!-- src:` shown\n- [ ] **A1. x** -->\n") == "Round `<!-- src:` shown"
     assert rounds.name_parts("03-2026-10-17_rounds-page-manual-tests.md") == ("03", "rounds-page", "2026-10-17")
     assert rounds.name_parts("2026-10-17_old-manual-tests.md") == (None, "old", "2026-10-17")
     assert rounds.name_parts("odd-manual-tests.md") == (None, "odd-manual-tests", None)

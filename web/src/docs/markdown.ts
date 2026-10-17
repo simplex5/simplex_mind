@@ -8,8 +8,9 @@
 // to its `-->` whatever the blank lines, as CommonMark's HTML block does, so a commented-out block of
 // paragraphs stays hidden. Any other `<!--` whose `-->` does not come before its paragraph ends (a
 // blank line, a fence, the end of the doc) is shown literally, and so is one with no `-->` after it
-// at all, so an unclosed one never hides the rest of the doc. server/docs.py visible_lines reads
-// comments the same way for the index's title.
+// at all, so an unclosed one never hides the rest of the doc. The rule is the checklist runner's too
+// (checklist/parse.ts visibleLines, one helper); server/docs.py visible_lines reads comments the same
+// way for the index's title.
 //
 // Blocks: ATX headings (`#` to `######`), fenced code (``` or ~~~), `>` quotes, `|` tables, bullet
 // lists (`-`, `*`, `+`), numbered lists (`1.` or `1)`), rules (`---`, `***`, `___`), paragraphs.
@@ -17,7 +18,7 @@
 // items of the one list.
 // Inline: `code`, **bold**, *italic*, [text](url). A link is a link only for http, https and mailto
 // (it opens in a new tab); any other target, an image included, shows its text alone.
-import { bare, splitLines } from "../checklist/parse";
+import { bare, FENCE_RE, splitLines, visibleLines } from "../checklist/parse";
 
 export type MdInline =
   | { kind: "text" | "code" | "strong" | "em"; text: string }
@@ -34,7 +35,6 @@ export type MdBlock =
   | { type: "hr" };
 
 const HEADING_RE = /^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
-const FENCE_RE = /^\s*(```|~~~)/;
 const RULE_RE = /^\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const UL_RE = /^\s*[-*+][ \t]+(.*)$/;
 const OL_RE = /^\s*(\d{1,9})[.)][ \t]+(.*)$/;
@@ -45,90 +45,12 @@ function cells(row: string): string[] {
   return inner.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
-/** The end of a line, trailing space dropped; null when nothing but a comment was on it. */
-function kept(text: string): string | null {
-  return text.trim() ? text.replace(/\s+$/, "") : null;
-}
-
 /**
  * Each line as it is shown: HTML comments removed outside fences and `code` spans, or null for a
- * line that held nothing but (part of) a comment. A comment closes at the first `-->` on its line or
- * a later line of the same paragraph; one that starts its line (up to three spaces before it) closes
- * at the first `-->` on any later line, blank lines and fences in between. One that does not close
- * is not a comment, and its `<!--` stays.
+ * line that held nothing but (part of) a comment. The checklist runner's rule, shared (parse.ts
+ * visibleLines).
  */
-export function hideComments(lines: readonly string[]): (string | null)[] {
-  const out: (string | null)[] = [];
-  let fence: string | null = null;
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i] as string;
-    if (fence !== null) {
-      out.push(line);
-      if (line.trim().startsWith(fence)) fence = null;
-      i++;
-      continue;
-    }
-    const f = FENCE_RE.exec(line);
-    if (f) {
-      fence = f[1] as string;
-      out.push(line);
-      i++;
-      continue;
-    }
-    let rest = line;
-    let text = "";
-    let touched = false;
-    for (;;) {
-      const tick = rest.indexOf("`");
-      const open = rest.indexOf("<!--");
-      if (tick < 0 && open < 0) {
-        text += rest;
-        break;
-      }
-      if (tick >= 0 && (open < 0 || tick < open)) {
-        // a code span runs to the next run of as many backticks; without one the backticks are text
-        const run = (/^`+/.exec(rest.slice(tick)) as RegExpExecArray)[0];
-        const close = rest.indexOf(run, tick + run.length);
-        const upTo = close < 0 ? tick + run.length : close + run.length;
-        text += rest.slice(0, upTo);
-        rest = rest.slice(upTo);
-        continue;
-      }
-      const end = rest.indexOf("-->", open + 4);
-      if (end >= 0) {
-        text += rest.slice(0, open);
-        rest = rest.slice(end + 3);
-        touched = true;
-        continue;
-      }
-      // at the start of its line it is an HTML block (CommonMark type 2): it runs to its --> whatever comes between
-      const lineStart = !touched && /^ {0,3}$/.test(text + rest.slice(0, open));
-      let j = i + 1;
-      let at = -1;
-      while (j < lines.length && (lineStart || ((lines[j] as string).trim() !== "" && !FENCE_RE.test(lines[j] as string)))) {
-        at = (lines[j] as string).indexOf("-->");
-        if (at >= 0) break;
-        j++;
-      }
-      if (at < 0) {
-        // not closed in its paragraph (at the start of a line: not closed at all): shown as written
-        text += rest.slice(0, open + 4);
-        rest = rest.slice(open + 4);
-        continue;
-      }
-      out.push(kept(text + rest.slice(0, open)));
-      for (let k = i + 1; k < j; k++) out.push(null);
-      i = j;
-      rest = (lines[j] as string).slice(at + 3);
-      text = "";
-      touched = true;
-    }
-    out.push(touched ? kept(text) : text);
-    i++;
-  }
-  return out;
-}
+export const hideComments = visibleLines;
 
 /** A doc's text as blocks; HTML comments are left out (hideComments). */
 export function parseMarkdown(raw: string): MdBlock[] {

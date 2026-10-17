@@ -67,6 +67,76 @@ describe("usePages", () => {
     expect(result.current.items).toEqual(["f", "e", "d", "c"]);
   });
 
+  // A fetch stub over six rows, newest first, whose answers wait while `hold` says so (DASH-D1-049).
+  function heldFetch(hold: (offset: number, call: number) => Promise<void> | null) {
+    let rows = ["f", "e", "d", "c", "b", "a"];
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      calls.push(path);
+      const q = new URLSearchParams(path.split("?")[1]);
+      const offset = Number(q.get("offset"));
+      const wait = hold(offset, calls.length);
+      if (wait) await wait;
+      return json({ rows: rows.slice(offset, offset + Number(q.get("limit"))), total: rows.length } satisfies Answer);
+    }));
+    return { calls, setRows: (r: string[]) => { rows = r; } };
+  }
+  function gate(): { wait: Promise<void>; open: () => void } {
+    let open: () => void = () => {};
+    const wait = new Promise<void>((resolve) => { open = resolve; });
+    return { wait, open };
+  }
+  const hook = () => renderHook(() => usePages<string, Answer>((o, l) => `/x?limit=${l}&offset=${o}`, "k", 2, true, (a) => ({ items: a.rows, total: a.total }), (r) => r));
+
+  it("a live re-read that starts while a Load more is loading and ends after it does not take the loaded page away (DASH-D1-049)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const more = gate();
+    const reread = gate();
+    const { calls } = heldFetch((offset, call) => (offset === 2 ? more.wait : call > 1 ? reread.wait : null));
+    const { result } = hook();
+    await waitFor(() => expect(result.current.items).toEqual(["f", "e"]));
+    act(() => result.current.loadMore());                     // the Load more is held open
+    expect(calls.at(-1)).toBe("/x?limit=2&offset=2");
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 10); });
+    expect(calls.at(-1)).toBe("/x?limit=2&offset=0");        // a re-read of the one page shown began during it
+    await act(async () => { more.open(); await vi.advanceTimersByTimeAsync(10); });
+    expect(result.current.items).toEqual(["f", "e", "d", "c"]);
+    await act(async () => { reread.open(); await vi.advanceTimersByTimeAsync(10); });
+    expect(result.current.items).toEqual(["f", "e", "d", "c"]);   // the one-page answer came last and is dropped
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 10); });
+    await waitFor(() => expect(calls.slice(-2)).toEqual(["/x?limit=2&offset=0", "/x?limit=2&offset=2"]));
+    expect(result.current.items).toEqual(["f", "e", "d", "c"]);
+  });
+
+  it("a live re-read that ends while a Load more is still loading leaves the Load more its page (DASH-D1-049)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const more = gate();
+    const reread = gate();
+    const { calls } = heldFetch((offset, call) => (offset === 2 ? more.wait : call > 1 ? reread.wait : null));
+    const { result } = hook();
+    await waitFor(() => expect(result.current.items).toEqual(["f", "e"]));
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 10); });
+    expect(calls.at(-1)).toBe("/x?limit=2&offset=0");        // the re-read began first, and is held
+    act(() => result.current.loadMore());
+    await act(async () => { reread.open(); await vi.advanceTimersByTimeAsync(10); });
+    expect(result.current.items).toEqual(["f", "e"]);
+    expect(result.current.loading).toBe(true);
+    await act(async () => { more.open(); await vi.advanceTimersByTimeAsync(10); });
+    expect(result.current.items).toEqual(["f", "e", "d", "c"]);
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("a plain live re-read with no Load more about is still applied (DASH-D1-049)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { setRows } = heldFetch(() => null);
+    const { result } = hook();
+    await waitFor(() => expect(result.current.items).toEqual(["f", "e"]));
+    setRows(["h", "g", "f", "e", "d", "c", "b", "a"]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 10); });
+    await waitFor(() => expect(result.current.items).toEqual(["h", "g"]));
+    expect(result.current.total).toBe(8);
+  });
+
   it("does not poll a list that is not live, and starts again on a new key", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const calls: string[] = [];

@@ -26,8 +26,8 @@ export interface Pages<T, A> {
  * While `live`, every page loaded is read again POLL_MS after the last read finished, so the rows a
  * running session adds show up, at the top of a newest-first list or in the count of an oldest-first
  * one. A row that moved from one page to the next between reads is kept once (`idOf`). A re-read
- * that began before a Load more is dropped when it ends after it (the newest Load more wins): it read
- * fewer pages than are now shown, and the next re-read reads them all.
+ * that began before a Load more, or while one was loading, is dropped when it ends after it (the
+ * newest Load more wins): it read fewer pages than are now shown, and the next re-read reads them all.
  */
 export function usePages<T, A>(pathAt: (offset: number, limit: number) => string, key: string | null, page: number, live: boolean,
   pick: (answer: A) => { items: T[]; total: number }, idOf: (item: T) => string): Pages<T, A> {
@@ -83,8 +83,10 @@ export function usePages<T, A>(pathAt: (offset: number, limit: number) => string
           pages.push(got.items);
         }
         if (cancelled || current.current !== forKey) return;
+        // dropped when older than what is shown: a Load more began since, or one that was loading when
+        // this began has added its page (DASH-D1-049)
         if (moreRef.current === more)
-          setState((s) => (s.key === forKey && !s.loading ? { ...s, pages, total, answer: first, error: null } : s));
+          setState((s) => (s.key === forKey && !s.loading && s.pages.length <= pages.length ? { ...s, pages, total, answer: first, error: null } : s));
       } catch (err) {
         if (!cancelled) fail(forKey, err);
       }
