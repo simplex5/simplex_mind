@@ -2,7 +2,8 @@
 
     health      GET /api/health                                  (P1)
     projects    GET /api/projects
-    tickets     GET /api/tickets, /api/tickets/:id
+    tickets     GET /api/tickets (?meta=1 adds the Board's card meta), /api/tickets/:id
+                PATCH /api/tickets/:id (the Board's status move, only through ticket_db.update_ticket; DASH-D1-035)
     checklists  GET /api/checklists, /api/checklists/:project/:date/:name
     checklist_write
                 GET, PUT /api/checklists/:project/:date/:name/marks (data/marks/, this repo's own state)
@@ -41,7 +42,7 @@ an issue's pinned image and the file naming what it was drawn for under data/iss
 memory_db.retire_entry() and restore_entry(), a note under data/notes/ and its Save to memory, the reviewed
 memory ids in data/memory-reviewed.json, a memory's correction and a new memory, only through
 memory_write.write_to_memory(), a distiller candidate's approval or rejection, only through
-distiller.resolve(), and an issue's bug ticket, only through
+distiller.resolve(), a ticket's status from the Board and an issue's bug ticket, only through
 ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
 spend is read from conversation_history.db only through agent_usage's read-only functions
 (server/spend.py), and so are the sessions (server/sessions.py), whose memory in context is read
