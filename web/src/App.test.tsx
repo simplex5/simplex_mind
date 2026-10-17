@@ -60,4 +60,17 @@ describe("App routing", () => {
     expect(screen.getByText("BOARD · NOT LOADED YET · DASH-D1-005")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Board" }).className).toContain("spx-sidenav__item--active");
   });
+
+  it("lists /api/projects under PROJECTS with each branch on its own line", async () => {
+    const projects = [
+      { name: "simplex_mind", path: "/b", prefix: "SIMP", branch: "master", active: false, checklists_enabled: true, path_exists: true },
+      { name: "alpha", path: "/a", prefix: "ALPH", branch: "alpha-branch", active: true, checklists_enabled: false, path_exists: true },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (path: string) =>
+      jsonResponse(path === "/api/projects" ? projects : { ok: true, version: "0.1.0", brain_root: "/tmp/brain", brain_found: true })));
+    window.history.replaceState(null, "", "/overview");
+    render(<App />);
+    expect(await screen.findByText("alpha")).toBeTruthy();
+    expect(screen.getAllByTestId("project-branch").map((n) => n.textContent)).toEqual(["master", "alpha-branch"]);
+  });
 });

@@ -98,3 +98,98 @@ def start(tmp_path):
 @pytest.fixture
 def live(start) -> Live:
     return start()
+
+
+# -- a temporary brain (DASH-D1-003): the brain's code, imported from the real simplex_mind
+# checkout through server/brain.py (read only), with every data path it would use pointed
+# into tmp. No test reaches the live projects.yaml, a live tickets.db, memory.db or hooks.db.
+
+BRAIN_MODULES = ("project_resolver", "checklist_audit", "tickets.ticket_db", "memory.memory_db",
+                 "memory.hook_state", "memory.memory_tree", "memory.memory_recall", "memory.session_digest")
+# Module objects that hold a live database path, under every name the brain loads them by. The bare
+# names are imported lazily by brain code (ticket_db._log_closure_guard runs `import hook_state`,
+# memory_tree._conversation_modules() `import conversation_db`), so the fixture loads them first and
+# redirects them with the rest; a later lazy import then finds the redirected module in sys.modules.
+DB_MODULES = {"memory.memory_db": "memory/memory.db", "memory_db": "memory/memory.db",
+              "memory.hook_state": "hooks.db", "hook_state": "hooks.db",
+              "conversation_db": "conversation_history.db"}
+DB_FILES = {"/memory/memory_db.py": "memory/memory.db", "/memory/hook_state.py": "hooks.db",
+            "/conversation/conversation_db.py": "conversation_history.db"}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    import subprocess
+    res = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "user.name=t", "-c", "user.email=t@t",
+                          "-c", "commit.gpgsign=false", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    return res.stdout.strip()
+
+
+@dataclass
+class TmpBrain:
+    root: Path                 # stands in for the simplex_mind checkout: projects.yaml, database/
+    projects_yaml: Path
+    modules: dict              # import name -> module, as the routes import them
+
+    def git(self, cwd: Path, *args: str) -> str:
+        return _git(cwd, *args)
+
+
+@pytest.fixture
+def tmp_brain(tmp_path, monkeypatch) -> TmpBrain:
+    """tmp_brain.root holds projects.yaml (empty: the test writes its projects there) and database/.
+
+    The root is a git repo on branch `alpha-branch`, so get_active_project() runs its real git
+    call. memory_db.DB_PATH, hook_state.DB_PATH, conversation_db.DB_PATH, the digest's two queue
+    files and the brain's own tickets.db all land under root/database/, on every copy of each module
+    (DB_MODULES names them, bare and package spellings, loaded here before brain code can).
+    """
+    import importlib
+    import sys
+
+    from server import brain
+    brain.ensure_importable()
+    modules = {name: importlib.import_module(name) for name in BRAIN_MODULES}
+    monkeypatch.syspath_prepend(str(brain.AGENT_SKILLS / "memory"))   # the folder ticket_db adds for its import
+    for bare in ("hook_state", "memory_db"):
+        importlib.import_module(bare)
+    modules["memory.memory_tree"]._conversation_modules()             # the brain's own route to conversation_db
+    root = tmp_path / "brain"
+    (root / "database" / "memory").mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "alpha-branch")
+    projects_yaml = root / "projects.yaml"
+    projects_yaml.write_text("machine: T9\nprojects: {}\n")
+
+    pr = modules["project_resolver"]
+    monkeypatch.setattr(pr, "_PROJECTS_YAML", projects_yaml)
+    monkeypatch.setattr(pr, "_REPO_ROOT", root)
+    monkeypatch.setattr(pr, "_SIMPLEX_MIND_ENTRY", {**pr._SIMPLEX_MIND_ENTRY, "path": str(root)})
+    monkeypatch.setattr(pr, "_projects_cache", None)
+    monkeypatch.setattr(pr, "_machine_cache", ...)
+    monkeypatch.setattr(pr, "_branch_cache", ...)
+    # every loaded copy of a module holding a database path, whatever name it was loaded by
+    for mod in list(sys.modules.values()):
+        source = (getattr(mod, "__file__", None) or "").replace("\\", "/")
+        rel = next((db for suffix, db in DB_FILES.items() if source.endswith(suffix)), None)
+        if rel is None:
+            continue
+        monkeypatch.setattr(mod, "DB_PATH", root / "database" / rel)
+        if hasattr(mod, "_schema_ready"):
+            monkeypatch.setattr(mod, "_schema_ready", False)
+    sd = modules["memory.session_digest"]
+    monkeypatch.setattr(sd, "DISTILLER_STATE", root / "database" / "memory" / "distiller_state.json")
+    monkeypatch.setattr(sd, "SWEEP_STATE", root / "database" / "memory" / "memory_sweep_state.json")
+    # the tree embeds node names through a model; tests need no embedding
+    monkeypatch.setattr(modules["memory.memory_tree"], "_embed", lambda text: (None, None))
+
+    # the guard: every path the brain will touch is inside tmp, by name and by file
+    for name, rel in DB_MODULES.items():
+        assert name in sys.modules, f"{name} not loaded, so a lazy import would get a live DB_PATH"
+        assert Path(sys.modules[name].DB_PATH) == root / "database" / rel, (name, sys.modules[name].DB_PATH)
+    for mod in list(sys.modules.values()):
+        source = (getattr(mod, "__file__", None) or "").replace("\\", "/")
+        if source.endswith(tuple(DB_FILES)):
+            assert Path(mod.DB_PATH).is_relative_to(tmp_path), (mod, mod.DB_PATH)
+    assert Path(pr.get_ticket_db_path("simplex_mind")).is_relative_to(tmp_path)
+    assert Path(pr.get_ticket_db_path(None)).is_relative_to(tmp_path)
+    assert Path(sd.DISTILLER_STATE).is_relative_to(tmp_path) and Path(sd.SWEEP_STATE).is_relative_to(tmp_path)
+    return TmpBrain(root=root, projects_yaml=projects_yaml, modules=modules)

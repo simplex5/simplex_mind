@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Brain, Folder, LayoutGrid, ListChecks, SquareKanban } from "lucide-react";
 import { usePoll } from "../api";
+import type { Project } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Pictogram } from "../components/core/Pictogram";
 import { SideNav, type SideNavProps } from "../components/app/SideNav";
@@ -15,13 +16,25 @@ export interface Health {
   brain_found: boolean;
 }
 
-/** One registered project as `GET /api/projects` lists it. */
-export interface ProjectSummary {
-  name: string;
+const clipLine: React.CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+
+/**
+ * A project item: its name, and its simplex_mind branch on a faint line under it. SideNav (as in
+ * the design) wraps a label in a bare <span> flex item, whose min-width:auto is the label's
+ * min-content width. A one-column `minmax(0, 1fr)` grid has a min-content width of 0, so that span
+ * can shrink to the row and each line ellipsises inside it; SideNav itself is unchanged.
+ */
+function projectLabel(p: Pick<Project, "name" | "branch">): React.ReactNode {
+  return (
+    <span data-testid="project-label" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", lineHeight: 1.2 }}>
+      <span style={clipLine}>{p.name}</span>
+      {p.branch && <span data-testid="project-branch" style={{ ...kitMono, ...clipLine, fontSize: 10, color: "var(--text-faint)" }}>{p.branch}</span>}
+    </span>
+  );
 }
 
 /** Nav values are route paths; a project item's value is `project:<name>`. */
-export function navSections(projects: readonly ProjectSummary[]): SideNavProps["sections"] {
+export function navSections(projects: readonly Pick<Project, "name" | "branch">[]): SideNavProps["sections"] {
   return [
     { items: [{ value: "/overview", label: "Overview", icon: <Icon icon={LayoutGrid} /> }] },
     { title: "Review", items: [{ value: "/checklists", label: "Checklists", icon: <Icon icon={ListChecks} /> }] },
@@ -29,12 +42,12 @@ export function navSections(projects: readonly ProjectSummary[]): SideNavProps["
       { value: "/board", label: "Board", icon: <Icon icon={SquareKanban} /> },
       { value: "/memory", label: "Memory", icon: <Icon icon={Brain} /> },
     ] },
-    { title: "Projects", items: projects.map((p) => ({ value: "project:" + p.name, label: p.name, icon: <Icon icon={Folder} /> })) },
+    { title: "Projects", items: projects.map((p) => ({ value: "project:" + p.name, label: projectLabel(p), icon: <Icon icon={Folder} /> })) },
   ];
 }
 
 function onNav(value: string) {
-  // Project items get their screen in DASH-D1-003; until then only route paths navigate.
+  // Project items have no screen of their own yet (none in DASH-D1-003); only route paths navigate.
   if (value.startsWith("/")) navigate(value);
 }
 
@@ -59,7 +72,7 @@ function NavFooter() {
 
 /** The bezel frame, the SideNav and the screen column. `active` is the nav value to highlight. */
 export function Shell({ active, children }: { active?: string; children?: React.ReactNode }) {
-  const projects = usePoll<ProjectSummary[]>("/api/projects");
+  const projects = usePoll<Project[]>("/api/projects");
   return (
     <div style={{ height: "100vh", boxSizing: "border-box", padding: 12, background: "var(--surface-bezel)" }}>
       <div style={{ display: "flex", height: "100%", background: "var(--surface-page)", overflow: "hidden" }}>

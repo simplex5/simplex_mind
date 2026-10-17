@@ -76,12 +76,6 @@ def test_auth_is_gone_and_nothing_sets_a_cookie(live, echo_route):
         assert t not in res.text
 
 
-def test_projects_is_an_empty_list(live):
-    res = live.request("GET", "/api/projects")
-    assert res.status == 200
-    assert json.loads(res.body) == []
-
-
 def test_the_start_line_puts_the_token_in_the_fragment(live):
     assert start_line(live.server) == f"simplex_dashboard: http://127.0.0.1:{live.port}/#token={live.token}"
 
