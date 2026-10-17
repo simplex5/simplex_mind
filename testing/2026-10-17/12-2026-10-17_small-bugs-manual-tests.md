@@ -1,28 +1,38 @@
-# Small bugs: the Issues toolbar, checklist paths, Project chip case, manual tests (DASH-D1-043, DASH-D1-044, DASH-D1-045)
+# Small bugs: the Issues toolbar, checklist paths, Project chip case, the Captures label, manual tests (DASH-D1-043, DASH-D1-044, DASH-D1-045, DASH-D1-047)
 
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
-back as `12-2026-10-17_small-bugs-manual-tests_reviewed.md`. Tickets DASH-D1-043, DASH-D1-044 and
-DASH-D1-045 close on your marks.
+back as `12-2026-10-17_small-bugs-manual-tests_reviewed.md`. Tickets DASH-D1-043, DASH-D1-044,
+DASH-D1-045 and DASH-D1-047 close on your marks.
 
-This checklist covers three small fixes:
+This checklist covers four small fixes:
 - **DASH-D1-043:** the Issues sort and filter toolbar took about 340 pixels of height. Its chip
-  groups now fold behind a `FILTERS` button, and the chips you set stay in sight as removable tags.
+  groups now fold behind a `FILTERS` button, and the chips you set stay in sight as removable tags,
+  each with its group's name in capitals, as the open groups write it.
 - **DASH-D1-045:** Project chips read `SIMPLEX_MIND` in capitals. They now keep the project's own
   case on every screen with Project chips: Issues, Verify, Captures, Rounds, Sessions and the
   Overview, Notes, and Docs & notes.
 - **DASH-D1-044:** a checklist's path in the runner and after Send back could differ from the
   Checklists list's. It shows only on a project whose `testing/` folder is reached through a
-  symlink. Section C checks whether you have one; on 2026-10-17 you had none, so its test is
-  skipped.
+  symlink. The Board and Rounds now give a ticket's checklist path the same way. Section C checks
+  whether you have such a project; on 2026-10-17 you had none, so its test is skipped.
+- **DASH-D1-047:** a capture card's issue select cut a long issue label after 56 characters by
+  UTF-16 units, so an emoji at the cut could show as half a character. It now cuts on whole
+  characters. Section D checks whether any of your issues has an emoji in its title; on
+  2026-10-17 none had, so its test is skipped.
 
 **What this changes:** nothing. Every step only reads and clicks chips. The only writes are your
 marks on this checklist, which the runner saves as it always does.
 
-**Verified against:** 2302e49bf6fa1da92937379082ff7b1b46514dd2
-**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, server/routes/checklists.py, server/routes/checklist_write.py, web/src/issues/model.ts, web/src/verify/model.ts, web/src/captures/model.ts, web/src/rounds/model.ts, web/src/sessions/model.ts, web/src/notes/model.ts, web/src/docs/model.ts
+**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, server/routes/checklists.py, server/routes/checklist_write.py, server/routes/tickets.py, web/src/issues/model.ts, web/src/verify/model.ts, web/src/captures/model.ts, web/src/rounds/model.ts, web/src/sessions/model.ts, web/src/notes/model.ts, web/src/docs/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
-**Corrected:** re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code); earlier against 33030f9. DASH-D1-045 now also covers the Notes page (merged with
+**Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). The removable
+tags now write the group's name in capitals (DASH-D1-043 F1): A3 to A5 quote `STATUS:` and
+`PROJECT:`, and the known limit is gone. The Board and Rounds now take a ticket's checklist path
+from the folder as registered (DASH-D1-044 F1): C1 names it, and the known limit is gone. The new
+section D covers DASH-D1-047 (a skip, with the reason), and this file is recorded on that ticket.
+C1's title now fits on its box line, so the runner shows it as a title. Earlier: re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code); earlier against 33030f9. DASH-D1-045 now also covers the Notes page (merged with
 the fix, ec8daaf) and the Docs & notes page (33030f9): B6 and the new B7 check them, and the Docs
 line is gone from Known limits.
 
@@ -39,7 +49,7 @@ line is gone from Known limits.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `2302e49` or a later commit.
+      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -93,16 +103,16 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
       close the groups.
       Pass:
       - The button reads `FILTERS · 2`.
-      - Beside it, two tags with an `×` each: `Status: In progress` and `Project: simplex_mind`.
+      - Beside it, two tags with an `×` each: `STATUS: In progress` and `PROJECT: simplex_mind`.
+        The group's name is in capitals, as in the open groups; the value keeps its own case.
       - The address holds `status=in_progress` and `project=simplex_mind`.
       - Every row in the list has an `IN PROGRESS` badge and a `SIMP-` id (on 2026-10-17, one row:
         `SIMP-D1-074`).
-      <!-- src: web/src/screens/filters.tsx ChosenTags (Tag per chosen value, v.label + ": " + label, removeLabel "Remove " + chipName), chosenCount; web/src/issues/IssuesScreen.tsx Filters button text; issues/model.ts STATUS_LABEL in_progress "In progress" -->
-      Fail: no tags beside the button, or a count other than 2. Paste the toolbar.
-      > Known limit, do not report: the tags write the group's name in mixed case (`Status:`), while
-      > the open groups write it in capitals (`STATUS`). Recorded on DASH-D1-043 as F1, for the
-      > slice 3 branch review.
-- [ ] **A4. Removing a tag removes the filter.** Click the `×` of `Status: In progress`.
+      <!-- src: web/src/screens/filters.tsx ChosenTags (Tag per chosen value, the group's v.label + ": " in a span data-tag-group with textTransform uppercase, then the value, keepOwnCase for a project; removeLabel "Remove " + chipName), chosenCount; web/src/issues/IssuesScreen.tsx Filters button text; issues/model.ts STATUS_LABEL in_progress "In progress" -->
+      Fail: no tags beside the button, a count other than 2, or a tag reading `Status: In progress`
+      with the group's name in mixed case (the page before the slice 3 branch fix). Paste the
+      toolbar.
+- [ ] **A4. Removing a tag removes the filter.** Click the `×` of `STATUS: In progress`.
       Pass:
       - The tag is gone, and the button reads `FILTERS · 1`.
       - The address no longer holds `status=`, and still holds `project=simplex_mind`.
@@ -111,7 +121,7 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
       Fail: the tag stays, or the list does not change. Paste the address.
 - [ ] **A5. Reload keeps the filter; the groups start closed.** Press F5.
       Pass:
-      - After the reload, the `Project: simplex_mind` tag is still beside `FILTERS · 1`, and the list
+      - After the reload, the `PROJECT: simplex_mind` tag is still beside `FILTERS · 1`, and the list
         is the same.
       - Click `FILTERS`: in the open `PROJECT` group, `simplex_mind` is a filled tag. While the groups
         are open, no tags are shown beside the button, so none is shown twice.
@@ -197,34 +207,58 @@ project's `testing/` folder really lies outside the project's own folder, throug
 (DASH-D1-044 F1: a project registered through a symlink alone never made them differ). This step
 checks whether you have such a project.
 
-- [ ] **C1. No project or testing folder is reached through a symlink, so the path test is
-      skipped.** In any terminal:
+- [ ] **C1. No project or testing folder is reached through a symlink: the test is skipped.**
+      In any terminal:
       ```
       ~/projects/simplex_mind/venv/bin/python -c "import os, yaml; y = yaml.safe_load(open(os.path.expanduser('~/projects/simplex_mind/projects.yaml'))); rows = [('simplex_mind', '~/projects/simplex_mind', None)] + [(n, c['path'], c.get('testing_dir')) for n, c in y['projects'].items()]; home = lambda p: os.path.abspath(os.path.expanduser(p)); link = [n for n, p, t in rows if os.path.realpath(home(p)) != home(p)]; tests = [(n, os.path.join(home(p), t or 'testing'), home(p)) for n, p, t in rows]; out = [n for n, d, r in tests if os.path.isdir(d) and not (os.path.realpath(d) + '/').startswith(os.path.realpath(r) + '/')]; print('projects registered through a symlink:', len(link), link); print('testing folders outside their project:', len(out), out)"
       ```
       Pass: `projects registered through a symlink: 0 []` and
       `testing folders outside their project: 0 []`, as on 2026-10-17. There is then nothing on
-      this machine for the fix to change, and DASH-D1-044 rests on its automated test (a project
-      and a testing folder reached through symlinks, the list, the file route and Send back all
-      giving the same `testing/…` path).
-      <!-- src: server/routes/checklists.py as_registered, get_checklist path_rel; server/routes/checklist_write.py (path_rel of the 200 and both 409s); server/tests/test_checklist_write.py (project-link, project-and-testing-link) -->
+      this machine for the fix to change, and DASH-D1-044 rests on its automated tests (a project
+      and a testing folder reached through symlinks: the list, the file route and Send back all
+      give the same `testing/…` path, and so do the Board's and Rounds' ticket routes).
+      <!-- src: server/routes/checklists.py as_registered, get_checklist path_rel, recorded_checklists (the joined path resolved again); server/routes/checklist_write.py (path_rel of the 200 and both 409s); server/routes/tickets.py checklist_location (path_rel(as_registered(project, found.resolve()), project folder)); server/tests/test_checklist_write.py (project-link, project-and-testing-link); server/tests/test_rounds.py (a ticket's path_rel through a symlinked testing tree) -->
       Fail: a count above 0. Paste both lines. Then a check on that project is worth writing, and the
       ticket is not closed on this skip.
+
+## D. A capture card's issue label is cut on whole characters (DASH-D1-047, terminal)
+
+A capture card's assign select names each issue `<ID> · <title>`, cut with `…` after 56
+characters so the list stays narrow. The old cut counted UTF-16 units, so an emoji (two units)
+right at the cut showed as half a character, a box or a question mark. Seeing the fix needs an
+issue whose label is longer than 56 characters with an emoji at the cut. This step checks whether
+any of your issues has an emoji in its title at all.
+
+- [ ] **D1. No issue title holds an emoji, so the label test is skipped.** In any terminal (it
+      reads every registered project's tickets database, read-only):
+      ```
+      ~/projects/simplex_mind/venv/bin/python -c "import os, sqlite3, yaml; y = yaml.safe_load(open(os.path.expanduser('~/projects/simplex_mind/projects.yaml'))); dbs = [os.path.expanduser(p) + '/database/tickets.db' for p in ['~/projects/simplex_mind'] + [c['path'] for c in y['projects'].values()]]; rows = [(i, t) for d in dbs if os.path.isfile(d) for i, t in sqlite3.connect('file:' + d + '?mode=ro', uri=True).execute(\"SELECT id, title FROM tickets WHERE ticket_type = 'bug' AND origin = 'user_report' AND status != 'merged'\") if any(ord(ch) > 0xFFFF for ch in t or '')]; print('issues with a two-unit character (most emoji) in the title:', len(rows), [i for i, t in rows])"
+      ```
+      Pass: `issues with a two-unit character (most emoji) in the title: 0 []`, as on 2026-10-17.
+      No label on this machine can be cut in half, and DASH-D1-047 rests on its automated test (an
+      emoji at the cut is kept whole and the label is 56 characters).
+      <!-- src: web/src/captures/model.ts issueLabel (Array.from(full): cut on code points, ISSUE_LABEL_MAX 56), assignChoices (UNFIXED issues of every project, and the issue holding the capture), UNFIXED; web/src/captures/captures.test.tsx (DASH-D1-047 case); server/routes/issues.py is_issue (a bug with origin user_report) -->
+      Fail: a count above 0. Paste the line. Then the label can be looked at on a capture card's
+      select (the ids listed are the issues to look for), and the ticket is not closed on this skip.
+      > Expected, do not report: an emoji such as a check mark that is one UTF-16 unit is not
+      > counted. Such an emoji was never cut in half.
 
 ---
 
 ## Known limits
 
-Recorded on the tickets and carried to the slice 3 branch review:
-- **DASH-D1-043 F1 (Minor):** the tags beside `FILTERS` write the group's name in mixed case
-  (`Status: In progress`), while the open groups write it in capitals (A3).
-- **DASH-D1-044 F1:** the Board and Rounds take a ticket's checklist path from another route
-  (`server/routes/tickets.py`), which still computes it the old way. Through a symlinked testing
-  folder, the path they show would be the full real path. The links still open the right checklist.
-  Nothing on this machine shows it (C1).
+Fixed in the slice 3 branch fix (DASH-D1-048), once open on the tickets:
+- **DASH-D1-043 F1:** the tags beside `FILTERS` wrote the group's name in mixed case
+  (`Status: In progress`); they now write it in capitals, as the open groups do (A3).
+- **DASH-D1-044 F1:** the Board and Rounds took a ticket's checklist path from a route
+  (`server/routes/tickets.py`) that computed it the old way; it now gives the path as the
+  Checklists list does. Nothing on this machine shows the difference (C1).
 
 Not covered here:
 - **DASH-D1-044 itself** is not exercised by hand on this machine (C1).
+- **DASH-D1-047 itself** is not exercised by hand on this machine (D1). The cut counts whole
+  characters (code points), not what the eye sees as one: a flag or a joined emoji (a family) is
+  several characters, and can still be cut between its parts.
 - Whether the filter groups are open is not kept in the address (A5): a reload or Back closes them.
 - With many chips set at 1100 pixels, the tags can take more than two rows. The design promises one
   row with none set at 1440, and two at 1100 for a few chips.
@@ -238,5 +272,6 @@ Not covered here:
 | `simplex-dashboard` | Starts the dashboard server and opens the browser (P2). It may build the web app first. |
 | `Math.round(document.querySelector(…).getBoundingClientRect().height)` | In the DevTools Console: the Issues toolbar's height in pixels (A1, A6). Reads only. |
 | `~/projects/simplex_mind/venv/bin/python -c "import os, yaml; …"` | Lists projects and testing folders reached through a symlink, from `projects.yaml` (C1). Reads only. |
+| `~/projects/simplex_mind/venv/bin/python -c "import os, sqlite3, yaml; …"` | Counts the issues whose title holds a two-unit character (most emoji), in every registered tickets database opened read-only (D1). Reads only. |
 
 Nothing here writes anything except your marks. No step spends money.

@@ -20,10 +20,16 @@ this check are:
 - your marks on this checklist, which the runner saves as it always does;
 - the one message you send Claude in A2, which the brain records as it does every message.
 
-**Verified against:** f9942517d447b0323689f1376e18a73a76d571a4
+**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
 **Covers:** server/sessions.py, server/routes/sessions.py, web/src/sessions, web/src/screens/OverviewScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
+**Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). Since f994251 this
+file's code changed twice: the Project chips keep the project's case (72a74e1; no step quotes their
+case), and Load more's race with the live refresh is partly fixed (`web/src/sessions/usePages.ts`).
+What is left of the race has its own ticket, DASH-D1-049: C8's callout and Known limits now say so
+in plain words. No Pass line quotes the changed code. B3's title now fits on its box line, so the
+runner shows it as a title.
 
 **Numbers in this file are from 2026-10-17.** Every count here (sessions, tokens, rows) is from
 your history on 2026-10-17, and it grows with every session. Where a step quotes a number, it says
@@ -39,7 +45,7 @@ terminal commands only read.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `f994251` or a later commit.
+      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -123,9 +129,9 @@ terminal commands only read.
       - With `Messages` it holds `sort=messages`, and the `… msg` figures fall from the top down.
       <!-- src: web/src/sessions/model.ts SESSION_SORTS (tokens "Most first"; messages "Most first"); SessionsScreen.tsx SessionRow (tokens(s.tokens) + " tok", s.messages + " msg"); server/routes/sessions.py sort_key -->
       Fail: a row with more tokens (or messages) below one with fewer. Paste the first rows.
-- [ ] **B3. The tokens figure is the fresh tokens, and the cache-inclusive total matches `simplex
-      cost`.** This reads the session at the top of the Tokens sort from the dashboard, then
-      reads the same session with `simplex cost`. In any terminal:
+- [ ] **B3. The tokens figure is the fresh tokens, and the total matches `simplex cost`.**
+      The total is the cache-inclusive one. This reads the session at the top of the Tokens sort
+      from the dashboard, then reads the same session with `simplex cost`. In any terminal:
       ```
       TOKEN=$(cat ~/projects/simplex_dashboard/data/token); S=$(curl -s -H "X-SM-Token: $TOKEN" "http://127.0.0.1:4317/api/sessions?sort=tokens&limit=1" | python3 -c "import json,sys; print(json.load(sys.stdin)['sessions'][0]['id'])"); echo "S=${S:0:8}"; ~/projects/simplex_mind/venv/bin/simplex cost --session "$S" --json | python3 -c "import json,sys; r=json.load(sys.stdin)['rows']; t=lambda n: str(n) if n<1000 else (f'{n/1e3:.1f}'.removesuffix('.0')+'k' if n<10**6 else (f'{n/1e6:.2f}'.rstrip('0').rstrip('.')+'M' if n<10**9 else f'{n/1e9:.2f}'.rstrip('0').rstrip('.')+'B')); print('Tokens', t(sum(x['input_tokens']+x['cache_creation_tokens']+x['output_tokens'] for x in r)), '· With cache reads', t(sum(x['total_tokens'] for x in r)))"
       ```
@@ -235,9 +241,9 @@ terminal commands only read.
       - The rows above stay where they were, and the address bar does not change.
       <!-- src: web/src/sessions/model.ts PAGE_SIZE = 50; web/src/sessions/usePages.ts loadMore (offset = rows loaded) -->
       Fail: the button does nothing, or the list starts over. Paste what you saw.
-      > Known limit F6, report only if it happens: if the rows you just added vanish a few
-      > seconds later, the list's 5-second refresh has overwritten them. Note it under the box
-      > and click `LOAD MORE` again.
+      > Known limit DASH-D1-049, report only if it happens: if a live refresh lands while Load
+      > more is loading, the extra rows can vanish until you click `LOAD MORE` again. Note it
+      > under the box and click `LOAD MORE` again.
 
 ## D. One session: the tabs
 
@@ -430,9 +436,11 @@ terminal commands only read.
 
 ## Known limits
 
-- **F6, open (Minor), on the ticket:** a 5-second refresh of a live list (the session list, a
-  running session's transcript or tool calls) can overwrite rows that a `LOAD MORE` click added
-  just before it. The added rows vanish until the next click. C8 says what to do if you see it.
+- **DASH-D1-049 (its own ticket, once DASH-D1-030 F6):** if a live refresh lands while Load more
+  is loading, the extra rows can vanish until you click Load more again. It can happen on a live
+  list: the session list, or a running session's transcript or tool calls. A refresh that began
+  before the click no longer overwrites them (fixed in the slice 3 branch fix); one that begins
+  while the click's page is still loading still can. C8 says what to do if you see it.
 - A session of more than 2000 rows, the size at which an earlier version stopped reaching the
   newest rows, does not exist in the history today (the longest held 1118 on 2026-10-17). F1 runs
   on the longest one there is. The over-2000 case is covered by the automated tests only.

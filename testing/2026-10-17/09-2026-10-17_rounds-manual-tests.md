@@ -7,7 +7,7 @@ This covers the new Rounds page (Workspace > Rounds). The page shows a ticket's 
 checklists as rounds, oldest first, and covers these parts:
 - the ticket picker with its sort and Project chips;
 - the round cards (`ROUND NN · FILE NN`, the bar, the counts, `LIVE`);
-- the step-history matrix with its chips and its order;
+- the step-history matrix with its chips, its order and its own sort;
 - the round summary and `Carried over`;
 - the ticket's own Project chips (`repo=`);
 - the links from a Board ticket panel and from a Checklists row;
@@ -19,10 +19,15 @@ twins and the dashboard's saved marks. The only writes are your own marks on thi
 runner (tab 1), which the runner saves as it always does. P3 and H3 check that no checklist file
 changed.
 
-**Verified against:** 95300e72b2eba5aaeec15ced22262bed63dec8c0
-**Covers:** server/rounds.py, server/routes/rounds.py, server/routes/checklists.py, web/src/rounds, web/src/screens/BoardScreen.tsx, web/src/checklist/ChecklistList.tsx
+**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Covers:** server/rounds.py, server/routes/rounds.py, server/routes/checklists.py, server/routes/tickets.py, web/src/rounds, web/src/screens/BoardScreen.tsx, web/src/screens/sort.tsx, web/src/screens/filters.tsx, web/src/checklist/ChecklistList.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
+**Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). The Step history
+card now has its own sort, so the new step C5 walks it and B4 names which `Sort` select it means.
+A3 and B6 quote the Project chips in lowercase, as they read since 72a74e1 (DASH-D1-045). The two
+Minors F4 and F5 are fixed, so Known limits says so, and why F5 is not walked by hand; it also
+names Carried over's new sort, which shows only after a failed step.
 
 **How a checklist becomes a round of a ticket** (ruling R-D38 as amended):
 - its `# Title` line names the ticket; or
@@ -43,7 +48,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `95300e7` or a later commit.
+      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -90,13 +95,14 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       - After the arrow, it also holds `picker.dir=asc`, and the dates run from the oldest up.
       <!-- src: web/src/rounds/model.ts PICKER_SORTS, PICKER_PREFIX "picker."; web/src/screens/sort.tsx SortControls (compact: the arrow alone) -->
       Fail: the order does not change, or the address bar does not change. Paste the address bar.
-- [ ] **A3. The Project chips.** Under the select, click `+ SIMPLEX_DASHBOARD · <a number>`.
+- [ ] **A3. The Project chips.** Under the select, click `+ simplex_dashboard · <a number>` (the
+      project names keep their own case; the label `PROJECT` is in capitals).
       Pass:
       - The address bar holds `picker.project=simplex_dashboard`.
       - Every row starts `DASH-`.
       - The chip becomes a filled tag `simplex_dashboard · <the number>` with an `×`.
       Then click the `×` to clear it.
-      <!-- src: web/src/rounds/model.ts pickerFilters (key picker.project); web/src/screens/filters.tsx FilterRow -->
+      <!-- src: web/src/rounds/model.ts pickerFilters (key picker.project, projectValues); web/src/screens/filters.tsx projectValues (ownCase), FilterRow -->
       Fail: rows of another project stay, or nothing changes. Paste the address bar.
 
 ## B. One ticket's rounds: SIMP-D2-093 has exactly 2 here
@@ -138,7 +144,8 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       > `FILE 07` is the file's own `07-` prefix, the day's sequence number that the Checklists list
       > shows as `Round 07`.
 - [ ] **B4. The order toggle and the sort.** Above the cards, click the `NEWEST FIRST` button.
-      Then pick `Round` in the `Sort` select.
+      Then pick `Round` in the `Sort` select above the cards (the `STEP HISTORY` card below has a
+      `Sort` select of its own; C5 walks it).
       Pass:
       - After the button, it reads `OLDEST FIRST`, the address bar holds `dir=asc`, and `ROUND 01`
         comes first. The step-history columns below read `01  02`.
@@ -154,13 +161,13 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       Then click the `×` on the tag to clear it.
       <!-- src: web/src/rounds/model.ts roundFilters (result: failures | passed), roundViews outcome -->
       Fail: both cards stay. Paste the chip row.
-- [ ] **B6. The ticket's own Project chips.** In the same row, click `+ SIMPLEX_MIND · 2` under
-      `PROJECT`.
+- [ ] **B6. The ticket's own Project chips.** In the same row, click `+ simplex_mind · 2` under
+      `PROJECT` (in lowercase, as the project is registered).
       Pass:
       - The address bar holds `repo=simplex_mind`; both cards stay.
       - The picker's own chips are not set: no `picker.project` appears in the address bar.
       Then click the `×` to clear it.
-      <!-- src: web/src/rounds/model.ts roundFilters (key "repo", the project whose testing tree holds the file) -->
+      <!-- src: web/src/rounds/model.ts roundFilters (key "repo", the project whose testing tree holds the file, projectValues) -->
       Fail: `picker.project` changes, or cards vanish. Paste the address bar.
       > Expected, do not report: SIMP-D2-093's rounds are all in simplex_mind, so this chip hides
       > nothing here. No ticket on this machine has rounds in two repos (Known limits).
@@ -212,6 +219,27 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       address bar as before C3.
       <!-- src: web/src/router.tsx navigate (push), memory #381 state in the URL -->
       Fail: the picker without a ticket, or the sort or chips are lost. Paste the address bar.
+- [ ] **C5. The step history's own sort, in the address.** In the `STEP HISTORY` card, the `Sort`
+      select reads `Step order` and the button beside it `CHECKLIST ORDER`. Pick `Latest result` in
+      that select. Then click the button beside it. Then press F5.
+      Pass:
+      - Before: the first row is `PRE1 Git Bash in H:/projects/simplex_mind …` (as in C1).
+      - After `Latest result`: the address bar holds `steps.sort=result` and no `steps.dir`, and
+        the button reads `FAILING FIRST`. The first rows are the steps no round marked, in their
+        checklist order: `A3 Supersede it.`, `A4 The chain is visible from the new entry.`,
+        `A5 …and from the old entry, which is now closed.`, each with a dashed square in `01` and a
+        `·` in `02`. The rows with green squares follow, `PRE1` first among them.
+      - After the button: the address bar also holds `steps.dir=desc`, the button reads
+        `PASSING FIRST`, `PRE1` is the first row again, and the rows with a dashed square are at the
+        bottom.
+      - After F5: the address bar and the order are unchanged.
+      - The rounds' own `sort` and `dir`, and the round cards, did not change.
+      Then pick `Step order` again in the Step history's `Sort` select.
+      <!-- src: web/src/rounds/model.ts STEP_SORTS (order "Step order", asc "Checklist order"; result "Latest result", asc "Failing first", desc "Passing first", LATEST_RANK fail 0, none 1, pass 2, ties keep step order), STEPS_PREFIX "steps.", stepRows (latest: the last marked cell, null when none); web/src/rounds/RoundsScreen.tsx StepHistory (SortControls prefix steps., name "steps"); web/src/screens/sort.tsx SortControls (a new sort drops its dir), DirButton -->
+      Fail: the rows keep their C1 order after `Latest result`, the address keys lack `steps.`, or
+      the round cards re-sort. Paste the address bar and the first three rows.
+      > Expected, do not report: nothing is listed as failing first. No step failed in either
+      > round, so the steps no round marked come first and the passing ones after them.
 
 ## D. The summary and Carried over
 
@@ -361,25 +389,36 @@ When everything is marked, press `SEND BACK` in tab 1.
 
 ## Known limits
 
-- Accepted limit (DASH-D1-031 F6): 4 of 83 real checklists that cite a ticket still match no
-  ticket:
+- Accepted limit (DASH-D1-031 F6): Four older checklists (the Florida property tax website, two
+  backlog sweeps of 2026-09-05, one hand-made decline) name their ticket nowhere the Rounds page
+  reads, so they show under no ticket. In detail, 4 of 83 real checklists that cite a ticket:
   - the Florida property tax website-v1 checklist, whose ids are a range;
   - two backlog sweeps of 2026-09-05, which cite their ids only in steps;
   - the hand-made 2026-09-27 decline checklist, which says "closes as won't-fix only on your mark".
-
-  They name their ticket nowhere the Rounds page reads, so they show under no ticket.
-- `Carried over`'s chips (Now passes, Still fails, Not re-run) only appear when a step failed in
-  the previous round. No twin and no saved marks on this machine hold a failed step, so they are
-  not walked here. Tests cover them. The same holds for non-zero counts on `ONLY FAILING NOW` and
+- `Carried over`'s chips (Now passes, Still fails, Not re-run) and its sort (`Step order`,
+  `Title`, `Now`, `Failures`, kept in the address as `carried.sort=` and `carried.dir=`) only
+  appear when a step failed in the previous round. No twin and no saved marks on this machine
+  hold a failed step, so they are not walked here. Tests cover them
+  (`web/src/rounds/rounds.test.tsx`). The same holds for non-zero counts on `ONLY FAILING NOW` and
   `CHANGED BETWEEN ROUNDS` (C2).
+- The step history's `Title` and `Failures` sorts are not walked (C5 walks `Latest result`). With
+  no failed step, `Failures` keeps the checklist order; `Title` follows the browser's own
+  alphabetical order. Tests cover both.
 - The ticket's Project chips (`repo=`) only filter when a ticket has rounds in two repos. None
   does on this machine, so B6 shows the chip and its address key only.
 - A round's results land on its steps by step id, as the runner shows them. A completed checklist
   edited after its twin came back could show a result on a renumbered step. The runner does the
   same; no real twin on this machine shows it.
-- Two Minors are carried to the next branch review and are not walked:
-  - F4: the Checklists list and Rounds re-read every tickets database on each 5-second poll.
-  - F5: one unreadable tickets.db makes both pages fail.
+- Two Minors are fixed in the slice 3 branch fix (DASH-D1-048) and are not walked by hand:
+  - F4: the Checklists list and Rounds now read a project's tickets database again only when it
+    (or its `-wal` file) changed, and at least every 60 seconds. In a rare case (a write that
+    leaves the `-wal` file the same size within the same clock tick) a newly recorded checklist
+    path shows up only after those 60 seconds.
+  - F5: one unreadable tickets.db now leaves only its own project without recorded checklist
+    paths; both pages still answer for every other project. Seeing it by hand would need a second
+    dashboard on a copy of the brain with a broken tickets.db, and a second server shares this
+    one's `data/` folder and starts its own screenshot watcher, which writes captures there. So it
+    rests on its automated test (`server/tests/test_rounds.py`).
 - The `Open current round` button in the top bar is not walked separately. It opens the `LIVE`
   round, else the newest, the same as `OPEN ROUND` on that round.
 

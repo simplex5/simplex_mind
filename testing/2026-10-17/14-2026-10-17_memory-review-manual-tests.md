@@ -8,7 +8,8 @@ This checklist covers Memory's **Needs review** tab and the **New memory** dialo
 - the dashed warn box, and the three things it says about recall, on three of your real memories;
 - Correct (and its Undo), Fix it (a correction that replaces the entry), Wrong (archive);
 - the Archive and Restore dialogs' lines, which follow the same three recall states;
-- the New memory dialog, its importance taken from recall's floor, and a duplicate refusal;
+- the New memory dialog: the scopes it offers, its importance taken from recall's floor, and a
+  duplicate refusal;
 - distiller candidates: what can and cannot be checked today.
 
 **What this changes. Read this before you start.**
@@ -22,11 +23,16 @@ This checklist covers Memory's **Needs review** tab and the **New memory** dialo
   that section H archives.
 - **This checklist's marks** are saved as always.
 
-**Verified against:** 2302e49bf6fa1da92937379082ff7b1b46514dd2
-**Covers:** server/memory_reviewed.py, web/src/screens/filters.tsx, server/routes/memory_review.py, server/routes/memory.py, web/src/screens/memoryReview.tsx, web/src/screens/memoryDialogs.tsx, web/src/screens/memoryModel.ts
+**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Covers:** server/memory_reviewed.py, web/src/screens/filters.tsx, server/routes/memory_review.py, server/routes/memory.py, server/routes/common.py, web/src/screens/MemoryScreen.tsx, web/src/screens/memoryReview.tsx, web/src/screens/memoryDialogs.tsx, web/src/screens/memoryModel.ts, web/src/notes/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
-**Corrected:** re-stamped against 2302e49, which makes Needs review's Scope chips keep a project's case: the A2 known limit is now step A3, and the line is gone from Known limits.
+**Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). New memory and Fix
+it now write only scopes recall reads: `simplex_mind` (the brain itself) is written global. F1 now
+opens New memory from the list's `simplex_mind` scope and checks the dialog's scopes. The New
+memory hint now says recall may bring entries in, so F1 quotes it and its known-limit callout is
+gone. The expiry part of DASH-D1-034 F4 is an accepted limit: Known limits quotes it. Earlier:
+re-stamped against 2302e49, which makes Needs review's Scope chips keep a project's case: the A2 known limit is now step A3, and the line is gone from Known limits.
 
 **Numbers in this file are from 2026-10-17.** Counts (361 entries to review) are from your
 memory.db on 2026-10-17; they grow with every memory Claude writes.
@@ -47,7 +53,7 @@ would write the same texts again and be refused as duplicates of the first run's
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `2302e49` or a later commit.
+      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -246,17 +252,25 @@ Do not press `CORRECT`, `FIX IT` or `WRONG` in this section.
 
 ## F. New memory (tab 2)
 
-- [ ] **F1. The dialog starts at recall's floor.** Press `NEW MEMORY` in the top bar.
+- [ ] **F1. The dialog offers only scopes recall reads, and starts at recall's floor.** Click
+      `All entries`, and in the toolbar's `Scope` select choose `simplex_mind`: the address holds
+      `scope=simplex_mind`. Press `NEW MEMORY` in the top bar.
       Pass:
       - A dialog `NEW MEMORY` with seven `TYPE` radios, one per memory type, `fact` chosen;
-        `Scope` at `global`; `Importance` at `6`; the line
-        `Recall brings in entries of 6 or more by itself.`, and a `MEMORY` box reading
-        `What should Claude remember?`.
-      - `WRITE ENTRY` is greyed while the box is empty.
-      <!-- src: web/src/screens/memoryDialogs.tsx NewMemoryDialog (type "fact", defaultScope global, importance = floor from review.data.recall_limits.min_importance, importanceHint, placeholder, "Write entry" disabled while blank); server/routes/memory_review.py review_list recall_limits -->
-      Fail: Importance at another number than P3's floor. Paste the dialog.
-      > Known limit, do not report: the hint says `brings in`, while the warn box says `may bring`.
-      > Recall brings in an entry only when a prompt matches it. Recorded on DASH-D1-034 as F4.
+        `Importance` at `6`; the line `Recall may bring in entries of 6 or more by itself.`, and a
+        `MEMORY` box reading `What should Claude remember?`. `WRITE ENTRY` is greyed while the box
+        is empty.
+      - `Scope` reads `global`, although the list is on `simplex_mind`: the brain's own memories are
+        written global, because recall never reads a scope named `simplex_mind`.
+      - Open the dialog's `Scope` select and read it: `global` first, then your other projects by
+        name (`app_test2`, …, `simplex_dashboard`, …), and no `simplex_mind`. Leave it on `global`.
+      - Press `CANCEL`. In the toolbar's `Scope` select choose `All scopes` (the address loses
+        `scope=`), and press `NEW MEMORY` again: `Scope` reads `global`. Keep this dialog open for
+        F2.
+      <!-- src: web/src/screens/MemoryScreen.tsx writeScopes (unique ["global", ...projectNames.map(memoryScope)]), NewMemoryDialog defaultScope (memoryScope of the list's scope, else global), the toolbar Scope select (All scopes, global, the projects); web/src/notes/model.ts memoryScope; web/src/screens/memoryDialogs.tsx NewMemoryDialog (type "fact", importance = floor from review.data.recall_limits.min_importance, importanceHint, placeholder, "Write entry" disabled while blank); web/src/screens/memoryModel.ts importanceHint ("Recall may bring in entries of " + floor + " or more by itself."); server/routes/memory_review.py new_memory (scope = memory_scope(scope)), review_list recall_limits; server/routes/common.py memory_scope -->
+      Fail: `Scope` reads `simplex_mind`, the select offers `simplex_mind`, or the hint reads
+      `Recall brings in entries …` (the page before the slice 3 branch fix). Or Importance at
+      another number than P3's floor. Paste the dialog.
 - [ ] **F2. Write an entry with an explicit scope.** Choose `simplex_dashboard` in `Scope` and `5` in
       `Importance` (below the floor, so recall leaves it out), and type:
       ```
@@ -317,9 +331,11 @@ Do not press `CORRECT`, `FIX IT` or `WRONG` in this section.
   candidate is pending on this machine.
 - **Reject** is only worth running on a candidate you want rejected; with none pending, it is not
   tried (G1).
-- **DASH-D1-034 F4 (Minor), for the slice 3 branch review:** the recall judgment does not look at an
-  entry's expiry (no active entry has one on 2026-10-17, and the dashboard never sets one), and the
-  New memory hint reads stronger than the warn box (F1).
+- **Accepted limit, DASH-D1-034 F4:** An entry with an expiry date is judged as if it had none (no
+  active entry has one today, and the dashboard never sets one); the New memory hint's wording was
+  fixed in the branch fix.
+- **Fix it on an entry scoped `simplex_mind`** now writes its correction global, as New memory does.
+  No entry has that scope (on 2026-10-17), so it is not tried here; the automated tests cover it.
 - **A session link in the warn box** shows only for an entry the distiller wrote (it records its
   session). Every entry on 2026-10-17 reads `a session`.
 - **Fix it's refusals** (an exact duplicate, a scope rule) are covered by the automated tests only.

@@ -9,7 +9,7 @@ This checklist covers the **Notes** page (Workspace > Notes), a scratchpad per p
 - pin and Pinned first, the sorts, the chips and the search, all kept in the address;
 - Save to memory, with its scope shown, and the duplicate refusal with its `Already on file` ids;
 - Make issue: the new issue prefilled from the note, and the question before it replaces a draft;
-- Delete, which only moves a note to Deleted, with Undo and Restore;
+- Delete, which only moves a note to Deleted, with Undo and Restore, and Forward after a Delete;
 - Back and reload.
 
 **What this changes. Read this before you start.**
@@ -24,11 +24,16 @@ This checklist covers the **Notes** page (Workspace > Notes), a scratchpad per p
   unsaved new issue you want to keep, save or copy it before section F.
 - **This checklist's marks** are saved as always.
 
-**Verified against:** 2302e49bf6fa1da92937379082ff7b1b46514dd2
-**Covers:** server/notes.py, server/routes/notes.py, web/src/notes, web/src/issues/model.ts
+**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Covers:** server/notes.py, server/routes/notes.py, server/routes/common.py, web/src/notes, web/src/issues/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
-**Corrected:** re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code).
+**Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). The last edited
+note's copy is now cleared when you delete that note here (DASH-D1-029 F5), so the new step G3
+checks that Forward brings no editor back, and F5 is gone from Known limits. F4 is an accepted
+limit: Known limits quotes it as the ticket records it. Saving a simplex_mind note as global moved
+to a helper shared with New memory (`server/routes/common.py`); E1 and E2 read as before. Earlier:
+re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code).
 
 **Run this checklist once.** The memory step finds its entry by the note's text. A second run would
 write the same text again and be refused as a duplicate of the first run's archived entry.
@@ -47,7 +52,7 @@ write the same text again and be refused as a duplicate of the first run's archi
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `2302e49` or a later commit.
+      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -210,7 +215,7 @@ write the same text again and be refused as a duplicate of the first run's archi
         last line reads `The brain also tags it project:simplex_dashboard, its own branch's project,
         not the note's (SIMP-D1-104).`
       - Press `CANCEL`. Nothing is written.
-      <!-- src: web/src/notes/NotesScreen.tsx MemoryDialog (title "Save note to memory", type "fact", IMPORTANCE_DEFAULT 5, memory-scope, "simplex_mind's own notes are global", brainTagLine(activeProject) when activeProject !== note.project); web/src/notes/model.ts memoryScope; server/routes/notes.py MEMORY_SCOPE_FOR_BRAIN -->
+      <!-- src: web/src/notes/NotesScreen.tsx MemoryDialog (title "Save note to memory", type "fact", IMPORTANCE_DEFAULT 5, memory-scope, "simplex_mind's own notes are global", brainTagLine(activeProject) when activeProject !== note.project); web/src/notes/model.ts memoryScope; server/routes/common.py MEMORY_SCOPE_FOR_BRAIN, memory_scope (imported by server/routes/notes.py) -->
       Fail: the scope reads `simplex_mind`. Paste the dialog.
       > Expected, do not report: the tag line names the project of your simplex_mind checkout's
       > branch, and is not shown when that branch is no project's. It is the brain's open bug
@@ -302,6 +307,20 @@ write the same text again and be refused as a duplicate of the first run's archi
         `Notes` tab: it is back there, with its `edited` stamp.
       <!-- src: web/src/notes/NotesScreen.tsx (deletedView: DELETED_SORTS, no Switch, no Composer, line, DeletedCard "deleted " + localTime, Restore); web/src/notes/model.ts DELETED_SORTS; server/notes.py delete / restore (moved to deleted/ and back) -->
       Fail: no `RESTORE`, or the note does not come back. Paste the view.
+- [ ] **G3. Forward after deleting the note you were editing brings no editor back.** On the
+      `CL13 scratch` card, click the Edit (pencil) icon: the address gains `id=n2026…`. Then click
+      that card's Delete (bin) icon (do not click `UNDO`), and then the browser's Forward button.
+      Pass:
+      - After Delete: the editor and the card are gone, the address has no `id=`, and the toast
+        `Deleted notes are kept: open Deleted to restore one.` shows.
+      - After Forward: the address holds `id=n2026…` again, but neither the `CL13 scratch` card
+        nor its editor comes back, and no line `This note was deleted elsewhere. …` shows.
+      - Then click the `Deleted` tab, press `RESTORE` on the `CL13 scratch` card (a toast
+        `Note restored`), and click the `Notes` tab: the card is back.
+      <!-- src: web/src/notes/NotesScreen.tsx act.remove (lastEditing cleared when it holds the deleted note, closeItem("id")), kept and held (an editor kept only for a note it last saw, HELD_GONE_LINE), restore (toast "Note restored"); web/src/router.tsx closeItem (history.back from an item opened from the list) -->
+      Fail: after Forward, the `CL13 scratch` editor is back with the line `This note was deleted
+      elsewhere. Your text is kept here until you close the editor: copy it first. Restore the note
+      from Deleted to edit it again.` (the page before the slice 3 branch fix). Paste what you see.
 
 ## H. Back (tab 2)
 
@@ -352,12 +371,13 @@ write the same text again and be refused as a duplicate of the first run's archi
 
 ## Known limits
 
-Recorded on DASH-D1-029 and carried to the slice 3 branch review (open Minors F4, F5):
-- **F4:** a note kept open in its editor after another tab deleted it still offers Make issue. The
-  issue is then created, and only afterwards the note cannot be marked (a red toast says so).
-- **F5:** after you delete a note you were editing, the browser's Forward can bring its editor
-  back, saying it was deleted elsewhere. Save is greyed and no text is lost. The replace dialog's
-  line has a lost space in the code; it reads correctly on screen.
+Accepted limit, recorded on DASH-D1-029:
+- **F4:** If you delete a note in another tab, Make issue in this tab still creates the issue; the
+  note is then not marked as made into an issue, and a red message says so.
+
+Fixed in the slice 3 branch fix (DASH-D1-048):
+- **F5:** Forward after you delete a note you were editing no longer brings its editor back (G3).
+  The replace dialog's line had a lost space in the code only; it read correctly on screen.
 
 Not covered here:
 - **A near-duplicate that only warns** (60% to 85% of the words already on file): the save goes

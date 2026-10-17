@@ -6,7 +6,8 @@ back as `11-2026-10-17_docs-notes-manual-tests_reviewed.md`. Ticket DASH-D1-032 
 This checklist covers the new **Docs & notes** page (Review > Docs & notes), on your own projects:
 - where it lives: the SideNav entry, and the Issues screen's `Docs` tab with its count;
 - the list: its groups, sorts, chips and search, all kept in the address, through Back and reload;
-- reading a doc: headings, lists, code blocks, tables, HTML comments, links;
+- reading a doc: headings, lists, code blocks, tables, HTML comments (one of them on a probe
+  file you make and remove in C5), links;
 - a path outside a project, refused by the server;
 - attaching a doc to an issue, from the reader and from the issue editor, and the packet's Context;
 - Open in editor, when it works and when it fails;
@@ -17,6 +18,8 @@ This checklist covers the new **Docs & notes** page (Review > Docs & notes), on 
   ticket, reported by you) and attaches two docs to it. Section I closes it as Won't fix. Until
   then it is a real open ticket, and a Claude session's digest may list it.
 - **Your editor opens a file.** F1 opens `CLAUDE.md` in your text editor. Close it without saving.
+- **One probe doc for a minute.** C5 writes `CL11-comment-probe.md` at the top of the dashboard's
+  own folder (`~/projects/simplex_dashboard`, not committed), and C6 removes it again.
 - **Two extra restarts of the dashboard** in section H, and a small script in `/tmp/cl11-xdg-open`
   that section I removes.
 - **Optional:** section G adds one setting to `data/settings.json` and takes it out again.
@@ -24,11 +27,18 @@ This checklist covers the new **Docs & notes** page (Review > Docs & notes), on 
 
 The docs themselves are never written: the page only reads them.
 
-**Verified against:** 2302e49bf6fa1da92937379082ff7b1b46514dd2
-**Covers:** server/docs.py, server/routes/docs.py, web/src/docs, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx
+**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Covers:** server/docs.py, server/routes/docs.py, server/settings.py, server/routes/settings.py, web/src/docs, web/src/screens/states.tsx, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
-**Corrected:** re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code); earlier against 33030f9, which makes the Docs page's Project chips keep the
+**Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048): an HTML comment
+that starts a line now runs to its closing whatever the blank lines, in the reader and in the doc's
+title (F3). No indexed doc on this machine has such a comment, so the new step C5 makes a probe doc
+and reads it, and the new C6 removes it. In Known limits F3 is now a fixed line, and the accepted
+limits F4 and F5 are quoted as the ticket records them. C3's source note names the new rule; its
+FluidX3D comment has no blank line, so it reads as before. The Docs page can now show a line when `data/settings.json` cannot be read; no step
+meets it (section G writes the file with valid JSON), so it is only named in Known limits.
+Earlier: re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code); earlier against 33030f9, which makes the Docs page's Project chips keep the
 project's case (DASH-D1-045). The known limit in A3 is now step A4, and E2, G1 to G3 quote the
 lowercase chips.
 
@@ -54,7 +64,7 @@ greater-than" for the closing.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `2302e49` or a later commit.
+      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -235,7 +245,7 @@ greater-than" for the closing.
       314. In tab 2, press Ctrl+F and look for `markdown equations`.
       Pass: the browser finds no match in the reader. The block of `$$` formulas inside that
       comment is not shown either.
-      <!-- src: web/src/docs/markdown.ts hideComments (a comment closed on a later line of its paragraph is hidden, its lines dropped) -->
+      <!-- src: web/src/docs/markdown.ts hideComments (a comment that starts its line is closed by the first closing on any later line; its lines dropped) -->
       Fail: the reader shows `markdown equations don't render properly in mobile browser`. Paste the
       lines around it.
 - [ ] **C4. Links only for http, https and mailto; HTML shown as text.** Still in the FluidX3D
@@ -259,6 +269,45 @@ greater-than" for the closing.
       > `[Git for Windows](https://gitforwindows.org/)` as written. The renderer reads no heading
       > inside a quote and no link inside bold text. This was found while writing this checklist and
       > is reported for the ticket.
+- [ ] **C5. A commented-out block with blank lines stays hidden, in the reader and the title.**
+      No indexed doc on this machine has such a comment, so this writes a probe doc of eight lines
+      into the dashboard's own folder. Its first line opens an HTML comment; the comment holds a
+      heading, a blank line and a paragraph, and closes on line 5; a real heading and one line
+      follow. The command writes the two markers as octal escapes (`\074\041--` and
+      `--\076`), for the reason given at the top of this file. In the second terminal:
+      ```
+      printf '\074\041--\n# CL11 hidden heading\n\nThe hidden paragraph, after a blank line.\n--\076\n# CL11 comment probe\n\nThe visible line after the comment.\n' > ~/projects/simplex_dashboard/CL11-comment-probe.md && head -1 ~/projects/simplex_dashboard/CL11-comment-probe.md | wc -c && grep -c "CL11" ~/projects/simplex_dashboard/CL11-comment-probe.md
+      ```
+      The command prints `5` (the first line is the opening marker alone) and `2`. Wait 40
+      seconds: the server looks for new docs at most every 30 seconds. Then, in tab 2, type
+      `CL11 comment probe` in the search box.
+      Pass:
+      - One row, under `RECORDS`: title `CL11 comment probe`, path
+        `simplex_dashboard · CL11-comment-probe.md`. The title is not `CL11 hidden heading`, the
+        heading inside the comment (the list took that one before this fix).
+      - Open it: the big title reads `CL11 COMMENT PROBE`, and the body is the one line
+        `The visible line after the comment.` No `CL11 HIDDEN HEADING` heading, no
+        `The hidden paragraph` line, and no comment marker shown as text.
+      <!-- src: server/docs.py visible_lines (a comment that starts its line, up to three spaces before it, closes at the first closing on any later line, blank lines between), title_of (the first heading visible_lines leaves), group_of (a top-level file: Records), REFRESH_S = 30; web/src/docs/markdown.ts hideComments (the same rule, lineStart); web/src/docs/Markdown.tsx (the h1 equal to the title left out); server/docs.py search (title hits first) -->
+      Fail: the title reads `CL11 hidden heading`, or the reader shows the hidden heading, the
+      hidden paragraph or a marker. Paste the row and the reader's text. No row after 60 seconds:
+      paste the command's output.
+      > Expected, do not report: while the probe exists, the `PROJECT` chips include
+      > `+ simplex_dashboard`. It is that project's only doc.
+- [ ] **C6. Remove the probe doc.** In the second terminal:
+      ```
+      rm ~/projects/simplex_dashboard/CL11-comment-probe.md && ls ~/projects/simplex_dashboard/CL11-comment-probe.md
+      ```
+      Then wait 40 seconds and look at tab 2, the search box still reading `CL11 comment probe`.
+      Pass:
+      - The terminal prints
+        `ls: cannot access '/home/simplex/projects/simplex_dashboard/CL11-comment-probe.md': No such file or directory`.
+      - The list reads `NO DOCS MATCH CL11 COMMENT PROBE` and the count `0 OF 0 DOCS`. An open
+        reader may keep showing the doc until you pick another.
+      - Clear the search box: the count is back to the number of A1 (222 on 2026-10-17), and the
+        `PROJECT` chips have no `simplex_dashboard`.
+      <!-- src: server/docs.py project_docs (walked again after REFRESH_S = 30, a file gone is left out); web/src/docs/DocsScreen.tsx ListState empty ("No docs match " + q), list.length + " of " + rows.length + " docs" -->
+      Fail: `rm: cannot remove`, or the row is still listed after 60 seconds. Paste the output.
 
 ## D. A path outside a project is refused (terminal)
 
@@ -457,20 +506,28 @@ browser still opens. Then it starts the dashboard normally again.
 
 ## Known limits
 
-Recorded on DASH-D1-032 and carried to the slice 3 branch review (open Minors F3, F4):
-- **F3:** an HTML comment that starts a line and holds a blank line before its closing is shown as
-  text, so a commented-out block with blank lines in it shows as live headings and lists, and the
-  list can take its title from a heading inside it. None of your indexed docs has one (on
-  2026-10-17).
-- **F4:** a comment opened mid-sentence whose closing comes after a heading line, before any blank
-  line, hides that heading. A code span wrapped across two lines that holds a comment marker can lose
-  it. Both are rare.
+Fixed in the slice 3 branch fix (DASH-D1-048):
+- **F3:** an HTML comment that starts a line now runs to its closing whatever the blank lines, in
+  the reader and in the doc's title (C5). As CommonMark's HTML block does, it also runs across code
+  blocks: a line-start opening marker whose only closing is inside a later code block hides
+  everything up to that closing. Not tried here.
+
+Accepted limits, recorded on DASH-D1-032:
+- **F4:** In the Docs reader, an HTML comment marker inside inline code that wraps onto the next
+  line can hide or show the wrong text. Also from F4: a comment opened mid-sentence whose closing
+  comes after a heading line, before any blank line, hides that heading. Both are rare.
+- **F5:** Bold text that contains inline code or a link is not shown bold in the Docs reader (C2,
+  C4).
 
 Found while writing this checklist, reported for the ticket:
-- Bold text around a code span, or around a link, shows its asterisks or the link's markdown as
-  written; a quote shows a heading's hashes (C2, C4).
+- A quote shows a heading's hashes as written (C4).
 
 Not covered here:
+- **An unreadable `data/settings.json`:** the Docs page then shows the line
+  `Settings not read, the defaults are in use: <the reason>` in the warning colour, every project
+  uses the default globs, and a save of a setting elsewhere is refused rather than overwriting the
+  file. No step meets it: G2 and G3 write the file as valid JSON. Covered by the automated tests
+  (`web/src/docs/docs.test.tsx`, `server/tests/test_captures.py`).
 - **A `~~~` code fence:** no indexed doc on this machine uses one, and no `.md` file under
   `~/projects` does. The renderer's handling of both fence kinds, and of comment lines inside a
   `~~~` fence, is covered by the automated tests (`web/src/docs/docs.test.tsx`) only.
@@ -492,6 +549,8 @@ Not covered here:
 | `simplex-dashboard` | Starts the dashboard server and opens the browser (P2, H4). It may build the web app first. |
 | `~/projects/simplex_mind/venv/bin/simplex ticket list --help` | Shows that the brain's CLI runs by its full path (P3). Reads only. |
 | `grep -n "markdown equations" ~/projects/FluidX3D/README.md` | Finds the comment line in the FluidX3D README (C3). Reads only. |
+| `printf '\074\041--\n…' > ~/projects/simplex_dashboard/CL11-comment-probe.md`, `head -1 … \| wc -c`, `grep -c "CL11" …` | Writes the eight-line probe doc and checks its first line and its two headings (C5). Writes that one file. |
+| `rm ~/projects/simplex_dashboard/CL11-comment-probe.md && ls …` | Removes the probe doc and shows it is gone (C6). |
 | `curl … /api/docs/simplex_mind/<path>` with `data/token` | Four reads of the docs route, one inside and three refused (D1). Reads only. |
 | `simplex ticket list --target simplex_mind --type bug --query "CL11 test issue"`, `simplex ticket read --id "$ID"` | Finds the test issue's id and prints its Context (E7). Reads only. |
 | `python -c "… data/settings.json …"` | Adds (G2) and removes (G3) the `doc_globs` entry for comfyui. Writes `data/settings.json` only. Optional. |
@@ -499,5 +558,5 @@ Not covered here:
 | `PATH=/tmp/cl11-xdg-open:$PATH simplex-dashboard` | Runs the dashboard with the stand-in first on its PATH (H2). |
 | `simplex ticket list --target simplex_mind --all --query "CL11 test issue"`, `rm -r /tmp/cl11-xdg-open` | Shows the test ticket closed and removes the stand-in (I2). |
 
-No step spends money. The writes are the test issue (E1 to E5, I1), the optional setting (G2, G3),
-the stand-in script (H1, I2), and your marks.
+No step spends money. The writes are the probe doc (C5, removed in C6), the test issue (E1 to E5,
+I1), the optional setting (G2, G3), the stand-in script (H1, I2), and your marks.

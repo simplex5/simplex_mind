@@ -11,11 +11,21 @@ Run it in the dashboard's checklist runner and press Send back, or mark this fil
 back as `06-2026-10-17_captures-issues-verify-manual-tests_reviewed.md`. DASH-D1-010 closes only on
 your marks.
 
-**Verified against:** befe6687a60eda575d81e4aff6025dc36e9af547
-**Covers:** web/src/issues, web/src/verify, web/src/captures, web/src/checklist, server/routes/issues.py, server/routes/verify.py, server/spend.py, server/captures.py
+**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Covers:** web/src/issues, web/src/verify, web/src/captures, web/src/checklist, web/src/screens/filters.tsx, web/src/shell/Shell.tsx, web/src/shell/back.tsx, server/routes/issues.py, server/routes/verify.py, server/spend.py, server/captures.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
-**Corrected:** re-stamped against befe668 (the runner now adopts marks saved elsewhere, so E20's reload is no longer needed but still harmless); F4 quotes the dialog's body line in its own case.
+**Corrected:** re-stamped against e7c3eb9 after checking every step whose cited code changed since
+befe668. The Issues chip groups now fold behind a `FILTERS` button and the set chips show as
+removable tags (72a74e1, DASH-D1-043): C6 and E17 open `FILTERS` first. P4: the side bar's REVIEW
+group ends with `Docs & notes`, the Docs tab has a count, and the callout about the header's case
+was wrong (only `simplex_mind` keeps its case) and is gone. A6: the Captures card's select lists
+the issues not yet fixed and `+ New issue from this` can be chosen (7d9383b). B6 quotes the
+select's issue label, B12 the Attach doc field's new placeholder, and E1's Back-button callout
+follows back.tsx. Other checklists' throwaway issues can show in the list (a note before section
+C). In Known limits, F9, F21 and F23 are fixed, F6 now has its warning, and F8 is an accepted
+limit. Verify's Still broken now goes through a shared helper with unchanged behaviour (E8 to
+E14 hold). Earlier: re-stamped against befe668 (the runner now adopts marks saved elsewhere, so E20's reload is no longer needed but still harmless); F4 quotes the dialog's body line in its own case.
 
 **What this changes. Read this before you start.**
 - **Two real bug tickets.** Section B creates one and section C creates another. Saving an issue
@@ -58,7 +68,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `27c9261` or a later commit.
+      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the terminal
       where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -85,13 +95,13 @@ so there is nothing to pull.
       http://127.0.0.1:4317/review/issues?project=simplex_dashboard
       ```
       Pass:
-      - The side bar's REVIEW group reads `Issues`, `Checklists`, `Captures`, `Verify`.
-      - The tabs read `ISSUES`, `CHECKLIST`, `VERIFY`, `CAPTURES`, `DOCS`, each but Docs with a count.
+      - The side bar's REVIEW group reads `Issues`, `Checklists`, `Captures`, `Verify`,
+        `Docs & notes`.
+      - The tabs read `ISSUES`, `CHECKLIST`, `VERIFY`, `CAPTURES`, `DOCS`, each with a count (Docs
+        counts simplex_dashboard's docs: `0` on 2026-10-17).
       - The header reads `SIMPLEX_DASHBOARD · DEVELOP @ ` and a commit.
-      <!-- src: web/src/shell/Shell.tsx navSections; web/src/issues/IssuesScreen.tsx Tabs, headerLabel -->
+      <!-- src: web/src/shell/Shell.tsx navSections (Review: ... "/review/verify", "/review/docs" "Docs & notes"); web/src/issues/IssuesScreen.tsx Tabs (docs count: docsIndex of the chosen projects), headerLabel; web/src/shell/productName.tsx keepProductName (only "simplex_mind" keeps its case) -->
       Fail: no `Verify` item or tab (the old build: reload the tab after P2). Paste the tab line.
-      > Expected, do not report: the header shows `simplex_dashboard` in lowercase inside the
-      > capitals. The product's name keeps its own case.
 
 ---
 
@@ -137,13 +147,20 @@ so there is nothing to pull.
       Pass: a toast `cl06-drop.png captured`.
       <!-- src: web/src/captures/CapturesProvider.tsx onDrop -> upload(files, "dropped") -->
       Fail: nothing happens, or the browser opens the image in the tab. Say which.
-- [ ] **A6. The assign select offers Unassigned, and New issue from this is not offered yet.** Click
+- [ ] **A6. The assign select offers Unassigned, the open issues, and New issue from this.** Click
       `Captures`. On the `cl06-drop.png` card, open its select (do not change it).
-      Pass: two options: `Unassigned` (chosen) and `+ New issue from this`, the second greyed out and
-      not choosable. The A2, A3 and A5 cards all sit at the top with `NEW` badges.
-      <!-- src: web/src/captures/CapturesScreen.tsx CaptureCard options: UNASSIGNED, NEW_ISSUE disabled -->
-      Fail: other options, or `+ New issue from this` can be chosen. Paste the options. Close the
-      select with Escape.
+      Pass:
+      - `Unassigned` first (chosen). Then, under one heading per project, every issue not yet fixed
+        (open, in progress or blocked) as `<id> · <title>`; none at all if you have no such issue.
+        Last, `+ New issue from this`, which can be chosen (do not choose it here: it opens a new
+        issue's form).
+      - The A2, A3 and A5 cards all sit at the top with `NEW` badges.
+      - Close the select with Escape.
+      <!-- src: web/src/captures/model.ts assignChoices (UNASSIGNED, UNFIXED issues of every project grouped by project, sorted newest first, issueLabel; NEW_ISSUE enabled unless the capture belongs to an issue); web/src/captures/CapturesScreen.tsx CaptureCard (Badge New while no owner) -->
+      Fail: `+ New issue from this` is greyed out (the page before 7d9383b), or a closed issue is
+      offered. Paste the options.
+      > Expected, do not report: right after a load the select can read `Loading issues…` and be
+      > greyed out for a moment. It waits for the issues list.
 
 ## B. The first issue (tab 2)
 
@@ -197,9 +214,9 @@ so there is nothing to pull.
       which.
 - [ ] **B6. The Captures card now names the issue.** Click `Captures`, find the A2 card, then come
       back with the browser's Back button.
-      Pass: the A2 card's select reads your B2 id, and its `NEW` badge is gone. Back returns to the
-      issue with its pins.
-      <!-- src: server/routes/issues.py relink (capture issue field); web/src/captures/CapturesScreen.tsx CaptureCard (Badge New only when !capture.issue) -->
+      Pass: the A2 card's select reads your B2 id and the start of its title, cut with `…`, and its
+      `NEW` badge is gone. Back returns to the issue with its pins.
+      <!-- src: server/routes/issues.py relink (capture issue field); web/src/captures/CapturesScreen.tsx CaptureCard (Badge New only while no owner, the select's value the owner); web/src/captures/model.ts issueLabel (cut to ISSUE_LABEL_MAX 56 characters) -->
       Fail: the card still reads `Unassigned`. Paste what it reads.
 - [ ] **B7. Expected and Actual.** Type `The clock stays on one line.` in `EXPECTED` and
       `The clock wraps under the title.` in `ACTUAL`, then click an empty part of the page.
@@ -236,11 +253,15 @@ so there is nothing to pull.
 - [ ] **B12. A Context doc.** Click `+ ATTACH DOC`, type `no-such-file.md` and press Enter. Then
       clear the field, type `CLAUDE.md.ref` and press Enter.
       Pass:
+      - The field reads `Or type a path relative to the project folder, e.g. docs/spec.md` before
+        you type.
       - The first try shows a red line under the field:
         `doc no-such-file.md is not a file inside the project's folder /home/simplex/projects/simplex_dashboard`.
       - The second adds a purple tag `CLAUDE.md.ref` after `CONTEXT`, and the field closes.
-      <!-- src: server/routes/issues.py _check_doc; web/src/issues/IssueEditor.tsx ContextDocs (error under the field, Tag) -->
+      <!-- src: server/routes/issues.py _check_doc; web/src/issues/IssueEditor.tsx ContextDocs (the doc select only when the project's docs index has docs; the typed path's Input placeholder, error under the field, Tag) -->
       Fail: the refusal shows as a toast as well, or the tag does not appear. Say which.
+      > Expected, do not report: no doc select above the field. It lists the project's indexed
+      > docs, and simplex_dashboard has none (on 2026-10-17).
 - [ ] **B13. NOT SAVED shows only on a failed save, and Retry recovers.** Select the whole title (the
       big green line), delete it, and click an empty part of the page. Then type the title again,
       `CL06 test issue: the clock wraps under the title`, and click an empty part of the page.
@@ -279,6 +300,12 @@ so there is nothing to pull.
       Fail: the text does not change, or the paste differs from the dark text. Say which.
 
 ## C. The second issue, from a failed step of this checklist (tab 1 and tab 2)
+
+**Other checklists' throwaway issues.** The Issues list holds closed issues too. If you ran
+checklist 13 or 15 before this one, its closed throwaway issue (`CL13 test issue: …`,
+`Checklist probe drag: user-reported bug`) is in the simplex_dashboard list as well. The counts
+in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug can read
+`· circling` too (it has 2 attempts). Count only the B2 and C2 issues.
 
 - [ ] **C1. A screenshot for the second issue.** Press PrtSc and save another screenshot.
       Pass: in tab 2, a toast `Screenshot from … captured`.
@@ -335,16 +362,26 @@ so there is nothing to pull.
       Fail: a row disappears, or the address does not change. Paste the address.
       > Expected, do not report: both issues have 0 tokens and 0 attempts now, so these two sorts
       > fall back to Date reported. Section E shows Attempts and Circling telling them apart.
-- [ ] **C6. The chips.** Click `+ CL06 TEST` in the `AREA` group, then remove it with its `×`. Then
-      click `+ MAJOR` in `SEVERITY`, and remove that too.
+- [ ] **C6. The chips.** The chip groups are folded behind the `FILTERS` button in the toolbar.
+      1. Click `FILTERS`, click `+ CL06 TEST` in the `AREA` group, then click `FILTERS` again to fold
+         the groups.
+      2. Remove the `AREA: CL06 test` tag beside the button with its `×`.
+      3. Click `FILTERS`, click `+ MAJOR` in `SEVERITY`, and remove it with its `×` in the open
+         group. Click `FILTERS` to fold the groups again.
+
       Pass:
       - With `CL06 test` only the B2 issue is listed, the address holds `area=CL06+test` (or
-        `area=CL06%20test`), and the count line reads `1 of 2 issues`.
+        `area=CL06%20test`), and the count line reads `1 OF 2 ISSUES`.
+      - With the groups folded, the button reads `FILTERS · 1` and the tag beside it reads
+        `AREA: CL06 test`. Its `×` brings both issues back, and the button reads `FILTERS`.
       - With `major` only the C2 issue is listed.
-      - The `CIRCLING` group offers `+ CIRCLING` and `+ NOT CIRCLING`.
-      - After both removals, `2 of 2 issues`.
-      <!-- src: web/src/issues/model.ts issueFilters (area, severity, circling); IssuesScreen.tsx count line list.length + " of " + all.length + " issues" -->
-      Fail: the wrong row stays, or the count is wrong. Paste the count line.
+      - The open groups include `CIRCLING`, offering `+ CIRCLING` and `+ NOT CIRCLING`.
+      - After both removals, `2 OF 2 ISSUES`.
+      <!-- src: web/src/issues/IssuesScreen.tsx (the Filters button "Filters" + " · " + set, FilterRow only while filtering, ChosenTags while folded and set), count line list.length + " of " + all.length + " issues"; web/src/screens/filters.tsx ChosenTags (group name uppercase, the value as it is, onRemove); web/src/issues/model.ts issueFilters (area, severity, circling) -->
+      Fail: the wrong row stays, the count is wrong, or no tag shows beside `FILTERS` while a chip
+      is set. Paste the count line and the toolbar.
+      > Expected, do not report: no chip groups show until you click `FILTERS`. They fold behind it
+      > so the toolbar stays one row (DASH-D1-043).
 - [ ] **C7. The batch dialog: both open issues, most severe first.** Click `SEND OPEN TO CLAUDE` in
       the top bar.
       Pass:
@@ -415,8 +452,9 @@ so there is nothing to pull.
       > Expected, do not report: `updated 0m ago` (or a few minutes). The brain keeps no time of
       > the fix, so the row shows when the ticket was last written, and the park's note is that
       > write. Any later note moves it again (ruling R-D34).
-      > Expected, do not report: the top bar shows a Back button although you came from the side
-      > bar. It takes you to the same queue (DASH-D1-010 F21, open).
+      > Expected, do not report: the top bar shows a Back button. It goes back to the page you came
+      > from, as the browser's Back does, since you came through the side bar.
+      > <!-- src: web/src/shell/back.tsx BackButton (shown when there is an in-app entry to go back to), goBack (history.back); web/src/shell/Shell.tsx navigateIfNew -->
 - [ ] **E2. The queue's sorts.** Open the sort select under the header and choose `Severity`, then
       `Least recently updated`.
       Pass:
@@ -552,12 +590,19 @@ so there is nothing to pull.
       - The B2 row in the list now ends `· circling` in yellow. The C2 row (1 attempt) does not.
       <!-- src: web/src/issues/IssueSpend.tsx SpendBody circling-box; server/routes/issues.py circling (attempts >= limit.attempts); IssuesScreen.tsx issue-spend-line " · circling" -->
       Fail: no box, or C2 also reads circling. Paste the limit line.
-- [ ] **E17. The Circling chip, and Use Investigate only.** Click `+ CIRCLING` in the list's chips,
-      then remove it. Then click `USE INVESTIGATE ONLY`.
-      Pass: with the chip only the B2 issue is listed. After the button, the packet's `TEMPLATE`
-      reads `Investigate only` and its text starts `Investigate the issue below.`
-      <!-- src: web/src/issues/model.ts issueFilters circling; IssueSpend.tsx onTemplate(investigate) -->
-      Fail: both issues stay listed, or the template does not change. Say which.
+- [ ] **E17. The Circling chip, and Use Investigate only.** Click `FILTERS` in the list's toolbar,
+      click `+ CIRCLING` in the `CIRCLING` group, and click `FILTERS` again to fold the groups. Then
+      remove the `CIRCLING: Circling` tag beside the button with its `×`. Then click
+      `USE INVESTIGATE ONLY`.
+      Pass:
+      - With the chip only the B2 issue is listed, the address holds `circling=yes`, and the
+        button reads `FILTERS · 1` with the tag `CIRCLING: Circling` beside it.
+      - After the `×`, both issues are listed again.
+      - After the button, the packet's `TEMPLATE` reads `Investigate only` and its text starts
+        `Investigate the issue below.`
+      <!-- src: web/src/issues/model.ts issueFilters circling ("Circling", value yes); web/src/issues/IssuesScreen.tsx Filters button, ChosenTags while folded; web/src/screens/filters.tsx ChosenTags; IssueSpend.tsx onTemplate(investigate) -->
+      Fail: both issues stay listed, the chip cannot be found (open `FILTERS` first), or the
+      template does not change. Say which.
 - [ ] **E18. Put the limit back.** Click the limit line again, set both fields back to the numbers you
       wrote in the E15 blank, and press `SAVE`.
       Pass: the limit line reads exactly as you wrote it down. The dashed box is gone, and the B2
@@ -658,15 +703,17 @@ When everything is marked, close tab 2 and press `SEND BACK` in tab 1.
 - **Circling at the default limit.** At 80k main-session tokens about 30% of this machine's
   tickets read as circling. A ticket closed from the CLI without Verify reads as 0 rounds
   (DASH-D1-010 F9).
+- **An Area with a comma:** An area whose name holds a comma cannot be chosen as a filter chip
+  (DASH-D1-009 F8).
 
-**Open findings that this run can meet:**
-- **Back on Verify.** It always shows, and returns to the same queue (DASH-D1-010 F21).
-- **A failed Verify note.** When the note cannot be written twice in a row, the attempt count misses
-  that round without saying so (DASH-D1-010 F6).
-- **An Area with a comma** cannot be filtered by the Area chip (DASH-D1-009 F8).
-- **The Issues toolbar** takes about 400 px of height in a 1000 px tall window (DASH-D1-009 F9).
-- **Pins changed outside the dashboard** (through the CLI) leave the old pinned copy, which the
-  packet still names (DASH-D1-009 F23).
+**Fixed since this checklist was first written:**
+- **Back on Verify** shows only when there is a page to go back to (DASH-D1-010 F21; E1).
+- **A failed Verify note:** the warning toast now says the attempt count will not include that
+  round (DASH-D1-010 F6; covered by tests only, below).
+- **The Issues toolbar** is one row, its chip groups folded behind `FILTERS` (DASH-D1-009 F9,
+  fixed as DASH-D1-043; C6, E17).
+- **Pins changed outside the dashboard** (through the CLI) no longer leave the old pinned copy
+  in the packet (DASH-D1-009 F23).
 
 **What this run leaves behind:**
 - **Pinned copies stay.** `data/issues/<B2 id>-pins.png` stays after the issue is closed, and both
@@ -688,7 +735,8 @@ When everything is marked, close tab 2 and press `SEND BACK` in tab 1.
   - a screenshot deleted from Captures while its issue is open (`SCREENSHOT MISSING` with Clear).
 - **Not built:** the Send buttons wait for the Claude runner (DASH-D1-037).
 - **Not covered by this checklist:** Captures Delete, Duplicate, drag and the capture filters
-  (checklists 02 and 04).
+  (checklists 02 and 04). Attaching a screenshot from a Captures card's select (with its Replace
+  dialog), `+ New issue from this`, and the Docs tab are not walked here either.
 
 ## Dev command appendix
 
