@@ -22,6 +22,8 @@
     rounds      GET /api/rounds (a ticket's manual-test rounds: checklists, twins and data/marks/, read only; DASH-D1-031)
     sessions    GET /api/sessions, /api/sessions/:id, /api/sessions/:id/events (the brain's conversation
                 history, read only through server/sessions.py; DASH-D1-030)
+    docs        GET /api/docs, /api/docs/:project/:path, POST /api/docs/open (each project's docs index,
+                read only; open in editor runs xdg-open on this machine; DASH-D1-032)
 
 Every read goes through the brain's own functions (server/brain.py, routes/common.py) and writes
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
@@ -37,6 +39,6 @@ from hooks.db on a read-only connection.
 """
 
 from server.routes import (  # noqa: F401
-    captures, checklist_write, checklists, health, issues, memory, overview, projects, rounds, sessions,
-    settings, tickets, verify,
+    captures, checklist_write, checklists, docs, health, issues, memory, overview, projects, rounds,
+    sessions, settings, tickets, verify,
 )

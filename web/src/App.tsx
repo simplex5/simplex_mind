@@ -3,6 +3,7 @@ import { CapturesProvider } from "./captures/CapturesProvider";
 import { CapturesScreen } from "./captures/CapturesScreen";
 import { ChecklistList } from "./checklist/ChecklistList";
 import { ChecklistRunner } from "./checklist/ChecklistRunner";
+import { DocsScreen } from "./docs/DocsScreen";
 import { IssuesScreen } from "./issues/IssuesScreen";
 import { RoundsScreen } from "./rounds/RoundsScreen";
 import { BoardScreen } from "./screens/BoardScreen";
@@ -37,6 +38,7 @@ export const ROUTES: readonly AppRoute[] = [
   { pattern: "/review/issues", nav: "/review/issues", review: true, render: () => <IssuesScreen /> },
   { pattern: "/review/captures", nav: "/review/captures", review: true, render: () => <CapturesScreen /> },
   { pattern: "/review/verify", nav: "/review/verify", review: true, render: () => <VerifyScreen /> },
+  { pattern: "/review/docs", nav: "/review/docs", review: true, render: () => <DocsScreen /> },
   { pattern: "/board", nav: "/board", render: () => <BoardScreen /> },
   { pattern: "/rounds", nav: "/rounds", render: () => <RoundsScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },
