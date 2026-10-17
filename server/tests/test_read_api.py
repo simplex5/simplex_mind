@@ -472,26 +472,27 @@ def ids(body) -> list:
 
 def test_memory_list_respects_the_scope(world, live):
     mem = world.mem
-    _, body = get(live, "/api/memory")
+    # sort=importance is the brain's own order (DASH-D1-021); the default, newest first, is tested below
+    _, body = get(live, "/api/memory?sort=importance")
     assert ids(body) == [mem["global"], mem["alpha"], mem["new"], mem["beta"]]   # importance, then newest
     assert body["total"] == 4
-    _, body = get(live, "/api/memory?scope=*")
+    _, body = get(live, "/api/memory?scope=*&sort=importance")
     assert ids(body) == [mem["global"], mem["alpha"], mem["new"], mem["beta"]]
-    _, body = get(live, "/api/memory?scope=alpha")
+    _, body = get(live, "/api/memory?scope=alpha&sort=importance")
     assert ids(body) == [mem["global"], mem["alpha"], mem["new"]]
-    _, body = get(live, "/api/memory?scope=global")
+    _, body = get(live, "/api/memory?scope=global&sort=importance")
     assert ids(body) == [mem["global"], mem["new"]]
     _, body = get(live, "/api/memory?type=decision")
     assert ids(body) == [mem["alpha"]]
-    _, body = get(live, "/api/memory?limit=1&offset=1")
+    _, body = get(live, "/api/memory?limit=1&offset=1&sort=importance")
     assert ids(body) == [mem["alpha"]] and body["total"] == 4
 
 
 def test_memory_entries_carry_tags_and_ticket_ids(world, live):
-    _, body = get(live, "/api/memory?scope=global")
+    _, body = get(live, "/api/memory?scope=global&sort=importance")
     first = body["entries"][0]
-    assert set(first) == {"id", "type", "importance", "scope", "content", "tags", "created_at", "superseded_by",
-                          "ticket_ids"}
+    assert set(first) == {"id", "type", "importance", "scope", "content", "tags", "created_at", "updated_at",
+                          "superseded_by", "ticket_ids"}
     assert first["tags"] == ["ALPH-T9-001", "ui"]
     assert first["ticket_ids"] == ["ALPH-T9-001"]
     assert first["scope"] == "global" and first["importance"] == 9
@@ -566,6 +567,8 @@ def test_memory_reads_write_no_access_bookkeeping(world, live):
     assert all(count == 0 for _, count, _ in counts_before)
     for path in ["/api/memory", "/api/memory?scope=alpha", "/api/memory?scope=global&type=fact",
                  "/api/memory?q=dashboard", "/api/memory?q=rule&scope=global", "/api/overview",
+                 "/api/memory?sort=updated&dir=asc", "/api/memory?sort=importance&limit=1&offset=2",
+                 "/api/memory?q=the&sort=created&dir=asc", "/api/memory?archived=1&sort=archived&dir=asc",
                  *[f"/api/memory/{i}" for i in world.mem.values()]]:
         assert live.request("GET", path).status == 200, path
     log_after, counts_after = _bookkeeping(world.memory_db_path())
