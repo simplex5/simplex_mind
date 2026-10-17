@@ -4,24 +4,39 @@
     save_watch_folder(data_dir, p)  check `p` is an existing folder, write it, return load()
     default_watch_folder()          <xdg-user-dir PICTURES>/Screenshots if it exists, else ~/Pictures/Screenshots
     display_path(p)                 `p` with the home folder written `~`
+    circle_limit(data_dir, project) {attempts, tokens_k}: the project's circle limit, or CIRCLE_LIMIT_DEFAULT
+    check_circle_limits(raw)        {project: {attempts, tokens_k} | None} checked, or BadLimit
+    save_circle_limits(data_dir, l) the checked limits merged into the stored ones (None: back to the default)
 
-Only the screenshot folder is a setting today. save_watch_folder raises BadFolder for a path that
-is not absolute (after ~ is expanded), not an existing folder, or the dashboard's own capture store
-(data/captures/) or a folder inside it (real paths compared): the watcher would import its own
-copies forever. It then writes nothing. A folder that holds the store (~, say) is accepted: the
+Two settings: the screenshot folder, and each project's circle limit (ruling R-D31): an issue is
+"circling" once it has had `attempts` sessions or `tokens_k` thousand tokens. The file stores a
+limit only for a project the user set; a project not stored has CIRCLE_LIMIT_DEFAULT. Both values
+are whole numbers from 1. A stored entry that is not such a pair reads as not set.
+
+save_watch_folder raises BadFolder for a path that is not absolute (after ~ is expanded), not an
+existing folder, or the dashboard's own capture store (data/captures/) or a folder inside it (real
+paths compared): the watcher would import its own copies forever. It then writes nothing. A folder that holds the store (~, say) is accepted: the
 watcher reads only the files directly in its folder, never a subfolder.
 """
 
 import json
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 SETTINGS_FILE = "settings.json"
 CAPTURES_DIR = "captures"   # the capture store under data/ (server/captures.py CaptureStore)
+CIRCLE_LIMIT_DEFAULT = {"attempts": 3, "tokens_k": 80}
+CIRCLE_KEYS = ("attempts", "tokens_k")
+_write_lock = threading.Lock()   # every save reads the file, changes one setting and writes it whole
 
 
 class BadFolder(ValueError):
+    pass
+
+
+class BadLimit(ValueError):
     pass
 
 
@@ -64,14 +79,72 @@ def save_watch_folder(data_dir: Path, raw: str) -> dict:
     if real.is_relative_to(store):
         raise BadFolder(f"the dashboard keeps its own captures in {store}: choose the folder your screenshots are saved in, "
                         f"not that folder or one inside it")
-    stored = _stored(data_dir)
-    stored["watch_folder"] = str(folder.resolve())
+    with _write_lock:
+        stored = _stored(data_dir)
+        stored["watch_folder"] = str(folder.resolve())
+        _write(data_dir, stored)
+    return load(data_dir)
+
+
+def _write(data_dir: Path, stored: dict) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / SETTINGS_FILE
     tmp = path.with_name(SETTINGS_FILE + ".tmp")
     tmp.write_text(json.dumps(stored, indent=1) + "\n", encoding="utf-8")
     os.replace(tmp, path)
-    return load(data_dir)
+
+
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _limit_or_none(value) -> dict | None:
+    """The limit `value` holds, or None when it is not {attempts, tokens_k} of whole numbers from 1."""
+    if isinstance(value, dict) and set(value) == set(CIRCLE_KEYS) and all(_whole(value[k]) for k in CIRCLE_KEYS):
+        return {k: value[k] for k in CIRCLE_KEYS}
+    return None
+
+
+def circle_limits(data_dir: Path) -> dict:
+    """{project: {attempts, tokens_k}} for every project with a valid stored limit."""
+    raw = _stored(data_dir).get("circle_limit")
+    if not isinstance(raw, dict):
+        return {}
+    return {name: limit for name, value in raw.items() if (limit := _limit_or_none(value)) is not None}
+
+
+def circle_limit(data_dir: Path, project: str) -> dict:
+    return circle_limits(data_dir).get(project) or dict(CIRCLE_LIMIT_DEFAULT)
+
+
+def check_circle_limits(raw) -> dict:
+    """`raw` as {project: {attempts, tokens_k} | None}; BadLimit naming the first entry that is not one."""
+    if not isinstance(raw, dict):
+        raise BadLimit('circle_limit must be {"<project>": {"attempts": n, "tokens_k": n} | null}')
+    out = {}
+    for name, value in raw.items():
+        limit = None if value is None else _limit_or_none(value)
+        if value is not None and limit is None:
+            raise BadLimit(f"circle_limit {name}: give {{attempts, tokens_k}}, each a whole number from 1, "
+                           f"or null for the default")
+        out[name] = limit
+    return out
+
+
+def save_circle_limits(data_dir: Path, limits: dict) -> dict:
+    """Merge checked `limits` into the stored ones (a None removes the project's own limit); returns
+    circle_limits()."""
+    with _write_lock:
+        stored = _stored(data_dir)
+        current = stored.get("circle_limit") if isinstance(stored.get("circle_limit"), dict) else {}
+        for name, limit in limits.items():
+            if limit is None:
+                current.pop(name, None)
+            else:
+                current[name] = limit
+        stored["circle_limit"] = current
+        _write(data_dir, stored)
+    return circle_limits(data_dir)
 
 
 def display_path(path: str) -> str:

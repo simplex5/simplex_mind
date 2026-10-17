@@ -105,14 +105,16 @@ def live(start) -> Live:
 # into tmp. No test reaches the live projects.yaml, a live tickets.db, memory.db or hooks.db.
 
 BRAIN_MODULES = ("project_resolver", "checklist_audit", "tickets.ticket_db", "memory.memory_db",
-                 "memory.hook_state", "memory.memory_tree", "memory.memory_recall", "memory.session_digest")
+                 "memory.hook_state", "memory.memory_tree", "memory.memory_recall", "memory.session_digest",
+                 "agent_usage")
 # Module objects that hold a live database path, under every name the brain loads them by. The bare
 # names are imported lazily by brain code (ticket_db._log_closure_guard runs `import hook_state`,
 # memory_tree._conversation_modules() `import conversation_db`), so the fixture loads them first and
 # redirects them with the rest; a later lazy import then finds the redirected module in sys.modules.
+# agent_usage (server/spend.py) reads conversation_history.db through `conversation.conversation_db`.
 DB_MODULES = {"memory.memory_db": "memory/memory.db", "memory_db": "memory/memory.db",
               "memory.hook_state": "hooks.db", "hook_state": "hooks.db",
-              "conversation_db": "conversation_history.db"}
+              "conversation_db": "conversation_history.db", "conversation.conversation_db": "conversation_history.db"}
 DB_FILES = {"/memory/memory_db.py": "memory/memory.db", "/memory/hook_state.py": "hooks.db",
             "/conversation/conversation_db.py": "conversation_history.db"}
 

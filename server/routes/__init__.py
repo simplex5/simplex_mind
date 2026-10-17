@@ -12,9 +12,11 @@
     overview    GET /api/overview
     captures    GET, POST /api/captures, PATCH /api/captures/:id, GET /api/captures/:id/image
                 (data/captures/, this repo's own state; DASH-D1-008)
-    settings    GET, PUT /api/settings (data/settings.json: the screenshot folder)
+    settings    GET, PUT /api/settings (data/settings.json: the screenshot folder, the circle limits)
     issues      GET, POST /api/issues, GET, PATCH /api/issues/:id, PUT /api/issues/:id/pinned-image,
-                GET /api/templates (an issue is a user-reported bug ticket; DASH-D1-009)
+                GET /api/templates (an issue is a user-reported bug ticket; DASH-D1-009),
+                GET /api/issues/:id/spend, /api/issues/:id/after, POST /api/issues/:id/verify (DASH-D1-010)
+    verify      GET /api/verify/failed-steps (fail marks of pending checklists, read from data/marks/)
 
 Every read goes through the brain's own functions (server/brain.py, routes/common.py) and writes
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
@@ -23,9 +25,11 @@ checklist_write's (marks under data/marks/, and a checklist's `_reviewed.md` twi
 dashboard's own data/ files: captures under data/captures/ and data/settings.json (ruling R-D16),
 an issue's pinned image under data/issues/, a memory's archive and restore, only through
 memory_db.retire_entry() and restore_entry(), and an issue's bug ticket, only through
-ticket_db.create_ticket() and update_ticket() (CLAUDE.md.ref rule 1).
+ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
+spend is read from conversation_history.db only through agent_usage's read-only functions
+(server/spend.py).
 """
 
 from server.routes import (  # noqa: F401
-    captures, checklist_write, checklists, health, issues, memory, overview, projects, settings, tickets,
+    captures, checklist_write, checklists, health, issues, memory, overview, projects, settings, tickets, verify,
 )
