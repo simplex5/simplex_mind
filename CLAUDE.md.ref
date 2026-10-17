@@ -26,7 +26,10 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
   brain's modules from `~/projects/simplex_mind/src/utils/agent_skills` by path. No package is
   added to simplex_mind's venv.
 - Binds `127.0.0.1:4317` only. Every `/api/*` request needs the random token the server prints
-  at start (query `?token=` once, then a cookie).
+  at start as `http://127.0.0.1:4317/#token=<token>`: the page keeps it in `localStorage` (scoped
+  to the exact origin, port included) and sends it as an `X-SM-Token` header. No cookie, because
+  browsers send cookies to every port of 127.0.0.1 (ruling R-D8, memory #371). The static app
+  holds no data and is served without the token.
 - Live updates poll every 5 seconds in v1; no WebSocket yet.
 
 ## Rules of the data

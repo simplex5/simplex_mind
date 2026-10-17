@@ -9,9 +9,9 @@ __pycache__/
 .ruff_cache/
 
 # local state: dashboard marks, scratch papers, the project's tickets.db
-data/
-.work/
-database/
+/data/
+/.work/
+/database/
 *.db
 
 # OS
