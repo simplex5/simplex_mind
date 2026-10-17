@@ -47,10 +47,15 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    `<name>_reviewed.md` twin, beside the original under that repo's `testing/`. Only checkbox
    characters change, plus a `**Seen:**` fenced block after each failed step. It never overwrites
    an existing twin without an explicit overwrite (R-D6). Into the brain, only through its
-   functions (rule 1): bug tickets for Issues (create, update, append_note; memory #382) and a
-   memory's archive and restore. Into this repo's git-ignored `data/` only: `marks/`, `captures/`
+   functions (rule 1): bug tickets for Issues (create, update, append_note; memory #382), a
+   memory's archive and restore, a new memory, a correction and a note's Save to memory
+   (`write_to_memory`, with supersedes for a correction; DASH-D1-029, DASH-D1-034) and a distiller
+   candidate's approval or rejection, only on the user's click (`distiller.resolve`; R-D39). Into
+   this repo's git-ignored `data/` only: `marks/`, `captures/`
    (images, their json and `.context.json`; R-D16, R-D36), `issues/<ticket>-pins.png` with its `.for` stamp of what it was drawn for (R-D24),
-   `settings.json`, `templates.json` if the user makes one. Outside those, one act: Delete moves
+   `notes/` (DASH-D1-029), `memory-reviewed.json` (memory ids only, R-D39),
+   `settings.json`, `templates.json` if the user makes one. Outside those, two acts: Open in editor
+   runs `xdg-open` on an indexed doc (DASH-D1-032), and Delete moves
    a screenshot (the watched folder's original, or the stored copy) to the system trash, after a
    confirm dialog naming the paths (memory #386); nothing is ever deleted for good.
 3. Checklist marks in progress are saved under this repo's `data/marks/` (git-ignored), never
