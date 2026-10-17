@@ -8,7 +8,8 @@ This checklist covers three small fixes:
 - **DASH-D1-043:** the Issues sort and filter toolbar took about 340 pixels of height. Its chip
   groups now fold behind a `FILTERS` button, and the chips you set stay in sight as removable tags.
 - **DASH-D1-045:** Project chips read `SIMPLEX_MIND` in capitals. They now keep the project's own
-  case on every screen with Project chips.
+  case on every screen with Project chips: Issues, Verify, Captures, Rounds, Sessions and the
+  Overview, Notes, and Docs & notes.
 - **DASH-D1-044:** a checklist's path in the runner and after Send back could differ from the
   Checklists list's. It shows only on a project whose `testing/` folder is reached through a
   symlink. Section C checks whether you have one; on 2026-10-17 you had none, so its test is
@@ -17,10 +18,13 @@ This checklist covers three small fixes:
 **What this changes:** nothing. Every step only reads and clicks chips. The only writes are your
 marks on this checklist, which the runner saves as it always does.
 
-**Verified against:** ec8daafb7b1c4baa9974cf6152c8a4d13dcdbab1
-**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, server/routes/checklists.py, server/routes/checklist_write.py, web/src/issues/model.ts, web/src/verify/model.ts, web/src/captures/model.ts, web/src/rounds/model.ts, web/src/sessions/model.ts, web/src/notes/model.ts
+**Verified against:** 2302e49bf6fa1da92937379082ff7b1b46514dd2
+**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, server/routes/checklists.py, server/routes/checklist_write.py, web/src/issues/model.ts, web/src/verify/model.ts, web/src/captures/model.ts, web/src/rounds/model.ts, web/src/sessions/model.ts, web/src/notes/model.ts, web/src/docs/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
+**Corrected:** re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code); earlier against 33030f9. DASH-D1-045 now also covers the Notes page (merged with
+the fix, ec8daaf) and the Docs & notes page (33030f9): B6 and the new B7 check them, and the Docs
+line is gone from Known limits.
 
 **Tabs.**
 - **Tab 1:** this checklist in the runner. Mark every step here.
@@ -35,7 +39,7 @@ checkout that carries that code; another branch runs different code.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `ec8daaf` or a later commit.
+      Pass: the first line is `develop`, the second `2302e49` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -176,6 +180,14 @@ every other chip stay in capitals.
       (`+ PINNED`, `+ TO ISSUE`) are in capitals.
       <!-- src: web/src/notes/model.ts projectFilter (projectValues(projects), all: "All"), PINNED_FILTER, PROMOTED_FILTER -->
       Fail: a project chip in capitals. Paste it.
+- [ ] **B7. Docs & notes.** Click `Docs & notes` in the SideNav.
+      Pass: the `PROJECT` chips read in lowercase (`+ simplex_mind`, `+ app_test2`). The `GROUP`
+      chips (`+ SPECS`, `+ RECORDS`) and the `ATTACHED` chips (`+ TO AN ISSUE`, `+ NOT ATTACHED`)
+      are in capitals.
+      <!-- src: web/src/docs/model.ts docFilters (Project: projectValues(names); Group DOC_GROUPS headings; Attached "To an issue", "Not attached") -->
+      Fail: `+ SIMPLEX_MIND` in capitals (the page before 33030f9). Paste the chips.
+      > Expected, do not report: the `ATTACHED` group can read `Waiting for the issues` for a moment
+      > after a load.
 
 ## C. A checklist's path through a symlinked folder (DASH-D1-044, terminal)
 
@@ -210,10 +222,6 @@ Recorded on the tickets and carried to the slice 3 branch review:
   (`server/routes/tickets.py`), which still computes it the old way. Through a symlinked testing
   folder, the path they show would be the full real path. The links still open the right checklist.
   Nothing on this machine shows it (C1).
-
-Found while writing these checklists, reported for the ticket:
-- The Docs & notes page's Project chips read in capitals (`+ SIMPLEX_MIND`). That page was built
-  after this fix and does not use it yet. Section B leaves it out for that reason.
 
 Not covered here:
 - **DASH-D1-044 itself** is not exercised by hand on this machine (C1).

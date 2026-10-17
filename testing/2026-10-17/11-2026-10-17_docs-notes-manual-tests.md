@@ -24,10 +24,13 @@ This checklist covers the new **Docs & notes** page (Review > Docs & notes), on 
 
 The docs themselves are never written: the page only reads them.
 
-**Verified against:** ec8daafb7b1c4baa9974cf6152c8a4d13dcdbab1
+**Verified against:** 2302e49bf6fa1da92937379082ff7b1b46514dd2
 **Covers:** server/docs.py, server/routes/docs.py, web/src/docs, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
+**Corrected:** re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code); earlier against 33030f9, which makes the Docs page's Project chips keep the
+project's case (DASH-D1-045). The known limit in A3 is now step A4, and E2, G1 to G3 quote the
+lowercase chips.
 
 **Numbers in this file are from 2026-10-17.** Doc counts and dates are from your projects on
 2026-10-17. They change whenever a doc is added or edited. Where a step quotes a number, the Pass is
@@ -51,7 +54,7 @@ greater-than" for the closing.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `ec8daaf` or a later commit.
+      Pass: the first line is `develop`, the second `2302e49` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -108,10 +111,16 @@ greater-than" for the closing.
         chosen).
       <!-- src: web/src/issues/IssuesScreen.tsx pickTab ("docs": keys.project = chosen.join(","), navigate "/review/docs"); web/src/docs/DocsScreen.tsx DocRowButton (showProject when chosen.length !== 1) -->
       Fail: every project's docs show, or the address has no `project=`. Paste the address.
-      > Known limit, do not report: the other `PROJECT` chips on this page read in capitals
-      > (`+ APP_TEST2`, `+ FLUIDX3D`, and `+ SIMPLEX_MIND` when it is not chosen). The Docs page
-      > builds its Project chips without the own-case rule the other screens got in DASH-D1-045.
-      > This was found while writing this checklist and is reported for the ticket.
+- [ ] **A4. The Docs page's Project chips keep the project's case.** Click the `×` of the
+      `simplex_mind` tag, and look at the `PROJECT` chips.
+      Pass:
+      - The chips read `+ simplex_mind`, `+ app_test2`, `+ fluidx3d` and your other projects in
+        lowercase.
+      - The labels `GROUP`, `PROJECT`, `ATTACHED` and the other chips (`+ SPECS`, `+ RECORDS`,
+        `+ TO AN ISSUE`) stay in capitals.
+      - Click `+ simplex_mind` again: the address is back to `project=simplex_mind`.
+      <!-- src: web/src/docs/model.ts docFilters (Project: projectValues(names)); web/src/screens/filters.tsx projectValues (ownCase), FilterRow shown (keepOwnCase) -->
+      Fail: `+ SIMPLEX_MIND` in capitals (the page before 33030f9). Paste the chips.
 
 ## B. The list (tab 2)
 
@@ -284,7 +293,7 @@ greater-than" for the closing.
       <!-- src: web/src/issues/IssueEditor.tsx NewIssueEditor ("Save creates a bug ticket in " + project, keepProductName), ExistingIssueEditor EditorHead (issue.id + " · " + issue.project), ContextDocs ("Context", "+ Attach doc") -->
       Fail: a red toast. Paste it.
 - [ ] **E2. The Docs tab takes the open issue along.** With the E1 issue still open, click the
-      `Docs` tab. If the `PROJECT` chips have no `simplex_mind` tag, click `+ SIMPLEX_MIND`. Open
+      `Docs` tab. If the `PROJECT` chips have no `simplex_mind` tag, click `+ simplex_mind`. Open
       `CLAUDE.md`.
       Pass:
       - The address holds `issue=SIMP-D1-NNN`.
@@ -361,10 +370,10 @@ file holds is kept.
 
 - [ ] **G1. Before: comfyui has no docs.** In tab 2, on the Docs page with no chip set, look at
       the `PROJECT` chips.
-      Pass: there is no `COMFYUI` chip and no `NOTES` heading. The default globs find no `.md` file
+      Pass: there is no `comfyui` chip and no `NOTES` heading. The default globs find no `.md` file
       in `~/projects/comfy`.
       <!-- src: web/src/docs/model.ts docFilters (Project values from the docs' own projects); server/docs.py DEFAULT_GLOBS -->
-      Fail: a `COMFYUI` chip already there. Paste the chips.
+      Fail: a `comfyui` chip already there. Paste the chips.
 - [ ] **G2. Index comfyui's text notes.** In the second terminal:
       ```
       cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -c "import json, pathlib; f = pathlib.Path('data/settings.json'); s = json.loads(f.read_text()) if f.exists() else {}; s.setdefault('doc_globs', {})['comfyui'] = ['notes/**/*.txt']; f.write_text(json.dumps(s, indent=1) + '\n'); print(json.dumps(s['doc_globs']))"
@@ -373,7 +382,7 @@ file holds is kept.
       Pass:
       - A `NOTES` heading appears, with one row: title `error1.txt`, path
         `comfyui · notes/errors/error1.txt`.
-      - The `PROJECT` chips now include `+ COMFYUI`.
+      - The `PROJECT` chips now include `+ comfyui`.
       - Open the row: the reader's foot reads `NOTES`.
       <!-- src: server/settings.py doc_globs (data/settings.json {"doc_globs": {"<project>": [...]}}, used in place of the defaults); server/docs.py group_of (notes/ -> Notes), title_of (no # heading: the file name); server/routes/docs.py index_of -->
       Fail: no `NOTES` heading after 10 seconds. Paste the command's output.
@@ -383,7 +392,7 @@ file holds is kept.
       ```
       Pass: the command prints `doc_globs left: None | file kept: False` when the file held nothing
       else (it was not there on 2026-10-17), or `file kept: True` when it holds your other settings.
-      Within 5 seconds the `NOTES` heading and the `COMFYUI` chip are gone from tab 2. If
+      Within 5 seconds the `NOTES` heading and the `comfyui` chip are gone from tab 2. If
       `error1.txt` was open, the reader keeps it until you pick another doc.
       <!-- src: server/settings.py _stored (a missing file reads as no setting), doc_globs -->
       Fail: an error, or the `NOTES` row stays after 10 seconds. Paste the output.
@@ -458,8 +467,6 @@ Recorded on DASH-D1-032 and carried to the slice 3 branch review (open Minors F3
   it. Both are rare.
 
 Found while writing this checklist, reported for the ticket:
-- The Docs page's Project chips read in capitals (`+ SIMPLEX_MIND`); the other screens keep the
-  project's case since DASH-D1-045 (A3).
 - Bold text around a code span, or around a link, shows its asterisks or the link's markdown as
   written; a quote shows a heading's hashes (C2, C4).
 
