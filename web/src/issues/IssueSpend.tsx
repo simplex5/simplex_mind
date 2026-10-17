@@ -12,6 +12,7 @@ import { DirButton, type SortDir } from "../screens/sort";
 import { ErrorNote } from "../screens/states";
 import { kitMono } from "../shell/kit";
 import { keepOwnCase } from "../shell/productName";
+import { localTime } from "../shell/time";
 import { kTokens, plural, SPEND_TITLE } from "./model";
 import type { Templates } from "./PacketCard";
 
@@ -59,16 +60,6 @@ export function orderHistory(entries: readonly SpendEntry[], dir: SortDir): Spen
     if (y === null) return -1;
     return dir === "asc" ? x - y : y - x;
   });
-}
-
-const pad = (n: number) => String(n).padStart(2, "0");
-
-/** An ISO time as `YYYY-MM-DD HH:MM` in the browser's own zone; the text as it came when it cannot be read. */
-export function localTime(iso: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
 }
 
 /** The one line while spend cannot be read (the screen's shared state): a warn mono line, not an error. */
