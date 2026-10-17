@@ -31,13 +31,32 @@ export function statusLabel(status: TicketStatus): string {
 const reported = (i: Issue) => i.created_at || null;
 const updated = (i: Issue) => i.updated_at || i.created_at || null;
 const weight = (i: Issue) => (i.severity ? SEVERITY_WEIGHT[i.severity] : null);
+/** A list read without spend (the spend fallback) has none: those rows sort last. */
+const spent = (i: Issue) => i.tokens ?? null;
+const tried = (i: Issue) => i.attempts ?? null;
 
 /** The list's sorts (DASH-D1-019), as `?sort=updated&dir=asc`; Date reported, newest first, is the default. */
 export const ISSUE_SORTS: readonly SortOption<Issue>[] = [
   { value: "reported", label: "Date reported", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy(reported) },
   { value: "updated", label: "Last updated", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy(updated, reported) },
   { value: "severity", label: "Severity", asc: "Least severe first", desc: "Most severe first", defaultDir: "desc", compare: compareBy(weight, reported) },
+  { value: "spend", label: "Spend", asc: "Least first", desc: "Most first", defaultDir: "desc", compare: compareBy(spent, reported) },
+  { value: "attempts", label: "Attempts", asc: "Fewest first", desc: "Most first", defaultDir: "desc", compare: compareBy(tried, reported) },
 ];
+
+/** The title on every spend figure (rulings R-D30 as amended, R-D32): how the number is counted. */
+export const SPEND_TITLE = "An estimate: each session's tokens are split evenly among the tickets it mentions; "
+  + "subagent work counts in full for each ticket its brief names. Cache reads are not counted.";
+
+/** Tokens as thousands with one decimal, the hand-off's `22.4k` without the k: 47634 -> "47.6", 0 -> "0". */
+export function kTokens(tokens: number): string {
+  return String(Math.round(tokens / 100) / 10);
+}
+
+/** `s` after a count other than one. */
+export function plural(n: number, word: string): string {
+  return n + " " + word + (n === 1 ? "" : "s");
+}
 
 /** The URL key of the Project chip group; it is also the header strip's project. */
 export const PROJECT_KEY = "project";
@@ -53,11 +72,12 @@ export function areasOf(issues: readonly Issue[]): string[] {
 }
 
 /**
- * The list's filter variables (DASH-D1-019): Status, Severity, Area (the areas present), Project and
- * Has screenshot, as `?status=open,blocked&severity=blocker&area=Charts&project=alpha&shot=yes`. A
- * capture whose file is gone (no capture_path) is no screenshot.
+ * The list's filter variables (DASH-D1-019): Status, Severity, Area (the areas present), Project, Has
+ * screenshot and Circling, as `?status=open,blocked&severity=blocker&area=Charts&project=alpha&shot=yes&circling=yes`.
+ * A capture whose file is gone (no capture_path) is no screenshot. `spendPending` is set while the list
+ * has no spend (the server refused it): the Circling group shows it instead of chips and filters nothing.
  */
-export function issueFilters(issues: readonly Issue[], projects: readonly IssueProject[]): FilterVariable<Issue>[] {
+export function issueFilters(issues: readonly Issue[], projects: readonly IssueProject[], spendPending: string | null = null): FilterVariable<Issue>[] {
   const names = [...new Set([...projects.map((p) => p.name), ...issues.map((i) => i.project)])];
   return [
     { key: "status", label: "Status", field: "status", values: Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label })) },
@@ -65,6 +85,10 @@ export function issueFilters(issues: readonly Issue[], projects: readonly IssueP
     { key: "area", label: "Area", field: "area", values: areasOf(issues).map((a) => ({ value: a, label: a })) },
     { key: PROJECT_KEY, label: "Project", field: "project", values: names.map((n) => ({ value: n, label: n })) },
     { key: "shot", label: "Has screenshot", field: "capture_path", values: [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }], bucket: (raw) => (raw ? "yes" : "no") },
+    {
+      key: "circling", label: "Circling", field: "circling", values: [{ value: "yes", label: "Circling" }, { value: "no", label: "Not circling" }],
+      bucket: (raw) => (raw === true ? "yes" : raw === false ? "no" : null), ...(spendPending === null ? {} : { pending: spendPending }),
+    },
   ];
 }
 

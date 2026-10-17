@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Plus, Send } from "lucide-react";
-import { usePoll } from "../api";
+import { ApiError, apiGet, usePoll } from "../api";
 import type { ChecklistSummary, Issue, IssueList, IssueProject } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
 import { Badge } from "../components/core/Badge";
@@ -20,8 +20,9 @@ import { useWidth } from "../shell/useWidth";
 import { BatchDialog } from "./BatchDialog";
 import { useChecklistProgress } from "./checklistProgress";
 import { ExistingIssueEditor, NewIssueEditor, NewIssueRow } from "./IssueEditor";
+import { IssueSpendPanel, SpendRefusedLine } from "./IssueSpend";
 import {
-  areasOf, chosenProjects, emptyDraft, ISSUE_SORTS, issueFilters, readIssueDraft, SEVERITY_TONE, statusLabel, STATUS_TONE,
+  areasOf, chosenProjects, emptyDraft, ISSUE_SORTS, issueFilters, kTokens, plural, readIssueDraft, SEVERITY_TONE, SPEND_TITLE, statusLabel, STATUS_TONE,
 } from "./model";
 import { PACKET_BESIDE_MIN_WIDTH, PacketCard, useTemplates } from "./PacketCard";
 import { usePinnedImages, wantsPinnedImage } from "./pinnedImage";
@@ -36,6 +37,11 @@ export const ALL_PROJECTS = "All projects";
 export const PICK_ISSUE = "Pick an issue from the list, or start a new one";
 /** The Docs tab waits for the docs index. */
 export const DOCS_LATER = "Docs and notes come with the docs index (DASH-D1-032)";
+/** The list with each issue's spend (routes/issues.py `spend=1`); the bare list when the server cannot read spend (503). */
+export const ISSUES_SPEND_PATH = "/api/issues?spend=1";
+export const ISSUES_PATH = "/api/issues";
+/** While spend is refused, spend=1 is asked again this often; once it answers, the list and the open issue show spend again. */
+export const SPEND_RETRY_MS = 60_000;
 
 /** A save answer of this page and when it arrived (Date.now()). */
 export interface SavedIssue {
@@ -46,13 +52,13 @@ export interface SavedIssue {
 /**
  * The poll's issues with this page's own save answers laid over them, for the gap until a poll sent
  * after the save answers (pruneSaved then drops them, and the poll wins: an issue merged or re-typed
- * elsewhere leaves the list). Meanwhile an answer at least as new as the poll's row shows, and one the
- * poll does not have yet (a just-created issue) is added.
+ * elsewhere leaves the list). Meanwhile an answer at least as new as the poll's row shows, keeping the
+ * row's spend (a save answers no spend), and one the poll does not have yet (a just-created issue) is added.
  */
 export function withSaved(rows: readonly Issue[], saved: Readonly<Record<string, SavedIssue>>): Issue[] {
   const out = rows.map((r) => {
     const s = saved[r.id]?.issue;
-    return s && (s.updated_at ?? "") >= (r.updated_at ?? "") ? s : r;
+    return s && (s.updated_at ?? "") >= (r.updated_at ?? "") ? { ...r, ...s } : r;
   });
   for (const { issue } of Object.values(saved)) if (!rows.some((r) => r.id === issue.id)) out.push(issue);
   return out;
@@ -84,6 +90,13 @@ function IssueRow({ issue, chosen }: { issue: Issue; chosen: boolean }) {
         <span style={{ marginLeft: "auto", flex: "none" }}><Badge tone={STATUS_TONE[issue.status]} dot data-status={issue.status}>{statusLabel(issue.status)}</Badge></span>
       </span>
       <span style={{ display: "block", fontSize: 13.5, fontWeight: 500, marginTop: 6, color: closed ? "var(--text-faint)" : "var(--text-body)", overflowWrap: "anywhere" }}>{issue.title || "Untitled issue"}</span>
+      {issue.tokens !== undefined && (
+        <span data-testid="issue-spend-line" data-circling={issue.circling ? "true" : undefined} title={SPEND_TITLE}
+          style={{ display: "flex", flexWrap: "wrap", gap: "0 10px", marginTop: 4, fontFamily: "var(--font-mono)", fontSize: 11, color: issue.circling ? "var(--warn)" : "var(--text-faint)" }}>
+          <span style={{ whiteSpace: "nowrap" }}>{kTokens(issue.tokens) + "k tokens · " + plural(issue.sessions ?? 0, "session")}</span>
+          {issue.circling && <span style={{ whiteSpace: "nowrap" }}>· circling</span>}
+        </span>
+      )}
     </button>
   );
 }
@@ -96,8 +109,12 @@ function newIssue(): void {
  * Review › Issues (README §1, §1b; DASH-D1-009, DASH-D1-019): the user's reported bug tickets of every
  * project, with the list's sort and filters and the editor of the open one. The view is the URL
  * (memory #381): `?project=` (the Project chips, and the header's project), `status=`, `severity=`,
- * `area=`, `shot=`, `sort=`, `dir=`, and `id=` for the open issue (`new` for the new issue's form).
+ * `area=`, `shot=`, `circling=`, `sort=`, `dir=`, the open issue's session history `hist.order=asc` and
+ * `hist.result=` (its own keys, prefixed: IssueSpend.tsx), and `id=` for the open issue (`new` for the new issue's form).
  * Opening an issue is a history step from the list; Back or Close returns to the list as it is now (R-D17).
+ * The list is read with its spend (DASH-D1-010); while the server cannot read spend (503) the screen reads
+ * the bare list, the open issue shows no spend, one line gives the brain's reason, and spend is asked again
+ * every SPEND_RETRY_MS until it answers.
  */
 export function IssuesScreen() {
   const query = useSearchParams();
@@ -106,17 +123,55 @@ export function IssuesScreen() {
   const templates = useTemplates();
   const [templateId, setTemplateId] = React.useState("");
   const [batchOpen, setBatchOpen] = React.useState(false);
-  const poll = usePoll<IssueList>("/api/issues", ISSUES_POLL_MS);
+  // The screen's one spend state: null while spend can be read. A 503 (a conversation database not yet
+  // migrated), from the list or from the open issue's spend, sets it to the brain's message: the list reads the
+  // bare path, the open issue's panel shows the same line and stops polling, and spend=1 is asked again every
+  // SPEND_RETRY_MS. Its first answer clears the state, and the list and the panel read spend again together.
+  const [spendRefused, setSpendRefused] = React.useState<string | null>(null);
+  const poll = usePoll<IssueList>(spendRefused === null ? ISSUES_SPEND_PATH : ISSUES_PATH, ISSUES_POLL_MS);
   const { refresh } = poll;
+  React.useEffect(() => {
+    if (spendRefused === null && poll.error?.status === 503) setSpendRefused(poll.error.message);
+  }, [poll.error, spendRefused]);
+  const refused = spendRefused !== null;
+  React.useEffect(() => {
+    if (!refused) return undefined;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const retry = async () => {
+      try {
+        await apiGet<IssueList>(ISSUES_SPEND_PATH);
+        if (!cancelled) setSpendRefused(null);
+        return;
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 503) setSpendRefused(err.message);
+      }
+      timer = setTimeout(() => void retry(), SPEND_RETRY_MS);
+    };
+    timer = setTimeout(() => void retry(), SPEND_RETRY_MS);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [refused]);
+  // the 503 that starts the fallback is not a failed read: the bare list follows at once, never "Cannot load issues".
+  // It is also still held for the one render after the path changes (usePoll clears it in its effect); spend is
+  // the only /api read the server answers 503 (routes/issues.py), so a 503 here is always that refusal
+  const listError = poll.error?.status === 503 ? null : poll.error;
   const captures = useCaptures();
   const checklists = usePoll<ChecklistSummary[]>("/api/checklists", ISSUES_POLL_MS).data;
   const [saved, setSaved] = React.useState<Record<string, SavedIssue>>({});
   const toast = useToast();
-  const data = poll.data && Array.isArray(poll.data.issues) ? poll.data : null;
+  // a switch of the spend state changes the list's address, and usePoll empties its data until the new one answers:
+  // the last answer stays on screen meanwhile, so the open editor is never unmounted (focus, typed text, dialogs)
+  const lastList = React.useRef<IssueList | null>(null);
+  if (poll.data && Array.isArray(poll.data.issues)) lastList.current = poll.data;
+  const data = lastList.current;
   const projects = data && Array.isArray(data.projects) ? data.projects : [];
   const all = withSaved(data?.issues ?? [], saved);
   const chosen = chosenProjects(query);
-  const filters = issueFilters(all, projects);
+  const filters = issueFilters(all, projects, spendRefused === null ? null : "Needs spend");
   const list = sortItems(applyFilters(all, filters, query), query, ISSUE_SORTS);
   const inProjects = all.filter((i) => chosen.length === 0 || chosen.includes(i.project));
   const pendingChecklists = (checklists ?? []).filter((c) => c.pending && (chosen.length === 0 || chosen.includes(c.project)));
@@ -179,7 +234,9 @@ export function IssuesScreen() {
     const project = projects.find((p) => p.name === current.project);
     editor = <ExistingIssueEditor key={current.id} issue={current} areas={areasIn(current.project)} captures={captures.captures} onSaved={onSaved} onGone={onGone} onClose={close}
       onPinImage={pinImage} packetBeside={width >= PACKET_BESIDE_MIN_WIDTH}
-      renderPacket={(live) => <PacketCard issue={live} project={project} templates={templates} templateId={templateId} onTemplate={setTemplateId} />} />;
+      renderPacket={(live) => <PacketCard issue={live} project={project} templates={templates} templateId={templateId} onTemplate={setTemplateId} />}
+      spend={<IssueSpendPanel key={current.id} issue={current} templates={templates} onTemplate={setTemplateId} onLimitSaved={refresh}
+        spendRefused={spendRefused} onSpendRefused={setSpendRefused} />} />;
   } else if (id && data !== null) {
     editor = <DashedNote testId="issue-not-found">{"No issue " + id}</DashedNote>;
   } else if (id) {
@@ -225,12 +282,13 @@ export function IssuesScreen() {
         <SortControls options={ISSUE_SORTS} query={query} />
         <FilterRow variables={filters} query={query} />
         <div style={{ ...kitMono, paddingBottom: 8 }}>{list.length + " of " + all.length + " issues"}</div>
+        {spendRefused !== null && <SpendRefusedLine message={spendRefused} testId="spend-refused" style={{ paddingBottom: 8, flexBasis: "100%" }} />}
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: beside ? "260px minmax(0,1fr)" : "minmax(0,1fr)", gridTemplateRows: beside ? "minmax(0,1fr)" : "auto", overflow: beside ? "hidden" : "auto", alignContent: "start" }}>
         <div ref={listRef} data-testid="issue-list" style={{ borderRight: beside ? "1px solid var(--border-soft)" : 0, borderBottom: beside ? 0 : "1px solid var(--border-soft)", maxHeight: beside ? "none" : 220, overflow: "auto", minHeight: 0 }}>
-          {(list.length === 0 || poll.error) && (
+          {(list.length === 0 || listError) && (
             <div style={{ padding: 12 }}>
-              <ListState what="issues" data={data} error={poll.error} count={list.length} empty={all.length ? "No issues match these filters" : "No issues"} />
+              <ListState what="issues" data={data} error={listError} count={list.length} empty={all.length ? "No issues match these filters" : "No issues"} />
             </div>
           )}
           {list.map((i) => <IssueRow key={i.id} issue={i} chosen={i.id === id} />)}

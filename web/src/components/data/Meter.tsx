@@ -9,12 +9,14 @@ export interface MeterProps {
   unit?: string;
   /** Budget line; drawn as a dashed accent tick. */
   limit?: number;
+  /** Paint the over-limit state; by default it is value > limit. A caller whose own rule decides (the server's circling flag) passes it. */
+  over?: boolean;
   style?: React.CSSProperties;
   className?: string;
 }
 
-export function Meter({ label, value, max, unit = "", limit, style, className = "" }: MeterProps) {
-  const over = limit !== undefined && value > limit;
+export function Meter({ label, value, max, unit = "", limit, over: overGiven, style, className = "" }: MeterProps) {
+  const over = overGiven ?? (limit !== undefined && value > limit);
   const pct = Math.min(100, (value / max) * 100);
   return (
     <div className={`spx-meter ${className}`} style={style}>

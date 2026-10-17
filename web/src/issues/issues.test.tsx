@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
-import type { Capture, Issue, IssueList, IssuePin, IssueProject, PromptTemplate } from "../api/types";
+import type { Capture, Issue, IssueList, IssuePin, IssueProject, IssueSpend, PromptTemplate } from "../api/types";
 import { parentOf } from "../shell/back";
 import { DICTATION_UNAVAILABLE } from "./ReproSteps";
 import { NO_SCREENSHOT, SCREENSHOT_MISSING, statusOptions, TITLE_BLANK, WONT_FIX_LINE } from "./IssueEditor";
-import { headerLabel, pruneSaved, withSaved } from "./IssuesScreen";
-import { DRAFT_KEY, pinAt, pinCoordinate, removePin, splitDictation } from "./model";
+import { headerLabel, pruneSaved, SPEND_RETRY_MS, withSaved } from "./IssuesScreen";
+import { HISTORY_KEY, HISTORY_RESULTS, investigateTemplate, localTime, NO_HISTORY, NO_HISTORY_MATCH, orderHistory, SPEND_REFUSED } from "./IssueSpend";
+import { DRAFT_KEY, pinAt, pinCoordinate, removePin, SPEND_TITLE, splitDictation } from "./model";
 import { BATCH_TITLE, BATCH_WIDTH, batchOrder, sortBatch } from "./BatchDialog";
 import { batchPacket, issuePacket, SEND_LATER, withTemplate } from "./packet";
 
@@ -46,6 +47,47 @@ interface Server {
   write?: (method: string, path: string, body: Record<string, unknown>) => Response | undefined;
   /** Answer a PUT of a pinned image yourself (return undefined for the default: written). */
   pin?: (path: string) => Response | undefined;
+  /** GET /api/issues/:id/spend by issue id; an issue not named has no spend and no history. */
+  spends?: Record<string, IssueSpend>;
+  /** Answer GET /api/issues?spend=1 yourself (return undefined for the default: the issues as they are). */
+  listSpend?: () => Response | undefined;
+  /** Set: spend=1 and every /spend answer 503 with this text (a conversation database not yet migrated). */
+  spendDown?: string;
+  /** Set: only the /spend route answers 503 with this text (spend=1 still answers). */
+  issueSpendDown?: string;
+}
+
+/** An issue less its spend fields: what GET /api/issues without spend=1 answers. */
+function bare(i: Issue): Issue {
+  const { tokens: _t, main_tokens: _m, subagent_tokens: _s, attempts: _a, sessions: _n, circling: _c, ...rest } = i;
+  void [_t, _m, _s, _a, _n, _c];
+  return rest;
+}
+
+/** Every element with `testId` added to the page while `body` runs, even one removed again before an observer runs. */
+async function everShown(testId: string, body: () => Promise<void>): Promise<string[]> {
+  const seen: string[] = [];
+  const watch = new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of Array.from(r.addedNodes)) {
+        if (!(n instanceof Element)) continue;
+        const hits = n.matches("[data-testid='" + testId + "']") ? [n] : Array.from(n.querySelectorAll("[data-testid='" + testId + "']"));
+        for (const h of hits) seen.push(h.textContent ?? "");
+      }
+    }
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  try {
+    await body();
+  } finally {
+    watch.disconnect();
+  }
+  return seen;
+}
+
+/** A spend answer: zero and the default limit, with `over` laid on. */
+function spendOf(over: Partial<IssueSpend> = {}): IssueSpend {
+  return { tokens: 0, main_tokens: 0, subagent_tokens: 0, attempts: 0, sessions: 0, circling: false, limit: { attempts: 3, tokens_k: 80 }, history: [], ...over };
 }
 
 /** The server's four default templates (server/issues.py DEFAULT_TEMPLATES). */
@@ -69,7 +111,19 @@ function stub(srv: Server): void {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
     srv.calls.push({ method, path, body: body ?? init?.body, headers: new Headers(init?.headers) });
     if (path === "/api/health") return json({ ok: true, version: "0.1.0", brain_root: "/b", brain_found: true });
-    if (path === "/api/issues" && method === "GET") return json({ issues: srv.issues, projects: PROJECTS } satisfies IssueList);
+    if (srv.spendDown !== undefined && method === "GET" && (path === "/api/issues?spend=1" || path.endsWith("/spend"))) return json({ error: srv.spendDown }, 503);
+    if (srv.issueSpendDown !== undefined && method === "GET" && path.endsWith("/spend")) return json({ error: srv.issueSpendDown }, 503);
+    if (path === "/api/issues?spend=1" && method === "GET") {
+      const own = srv.listSpend?.();
+      if (own) return own;
+    }
+    if (path === "/api/issues?spend=1" && method === "GET") return json({ issues: srv.issues, projects: PROJECTS } satisfies IssueList);
+    // the bare list carries no spend fields, as the server's
+    if (path === "/api/issues" && method === "GET") return json({ issues: srv.issues.map(bare), projects: PROJECTS } satisfies IssueList);
+    if (method === "GET" && path.startsWith("/api/issues/") && path.endsWith("/spend")) {
+      const id = decodeURIComponent(path.split("/")[3] as string);
+      return json(srv.spends?.[id] ?? spendOf());
+    }
     if (path === "/api/templates") return json(TEMPLATES);
     if (method === "PUT" && path.endsWith("/pinned-image")) {
       const own = srv.pin?.(path);
@@ -106,7 +160,7 @@ function stub(srv: Server): void {
     }
     if (path === "/api/captures") return json(srv.captures);
     if (path.endsWith("/image")) return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { "Content-Type": "image/png" } });
-    if (path === "/api/settings") return json({ watch_folder: "/w", watch_folder_display: "/w", watch_folder_exists: true });
+    if (path === "/api/settings") return json({ watch_folder: "/w", watch_folder_display: "/w", watch_folder_exists: true, circle_limit: {} });
     return json([]);
   }));
 }
@@ -1333,3 +1387,423 @@ describe("the save path, continued (DASH-D1-009 F15-F18)", () => {
     await waitFor(() => expect((field("Status") as HTMLSelectElement).value).toBe("open"));
   });
 });
+
+describe("spend, circling and session history (DASH-D1-010, DASH-D1-019)", () => {
+  const SPENT: Issue[] = [
+    issue("ALPH-T9-001", { created_at: "2026-10-10 10:00:00", tokens: 47634, main_tokens: 30000, subagent_tokens: 17634, attempts: 1, sessions: 2, circling: false }),
+    issue("ALPH-T9-002", { created_at: "2026-10-11 10:00:00", tokens: 120400, main_tokens: 95000, subagent_tokens: 25400, attempts: 3, sessions: 1, circling: true }),
+    issue("ALPH-T9-003", { created_at: "2026-10-12 10:00:00", tokens: 0, main_tokens: 0, subagent_tokens: 0, attempts: 2, sessions: 0, circling: false }),
+  ];
+  const HISTORY = [
+    { session: "s-new", when: "2026-10-16T14:36:00Z", tokens: 12500, result: "worked on" as const, summary: "Moved the filter into the store", files: ["filters.ts", "Tabs.tsx"] },
+    { session: null, when: "2026-10-15T09:00:00Z", tokens: 0, result: "still broken" as const, summary: "Still resets", files: [] },
+    { session: null, when: "2026-10-17T08:00:00Z", tokens: 0, result: "verified" as const, summary: "Holds now", files: [] },
+    { session: "s-old", when: "2026-10-14T11:48:00Z", tokens: 9000, result: "worked on" as const, summary: "First look", files: [] },
+  ];
+
+  it("asks the list with spend=1; a row reads <N>k tokens · <N> sessions, warn-coloured with · circling over the limit", async () => {
+    const srv = server(SPENT);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    expect(srv.calls.some((c) => c.method === "GET" && c.path === "/api/issues?spend=1")).toBe(true);
+    const line = (id: string) => within(screen.getByTestId("issue-row-" + id)).getByTestId("issue-spend-line");
+    expect(line("ALPH-T9-001").textContent).toBe("47.6k tokens · 2 sessions");
+    expect(line("ALPH-T9-001").style.color).toBe("var(--text-faint)");
+    expect(line("ALPH-T9-001").title).toBe(SPEND_TITLE);
+    expect(line("ALPH-T9-002").textContent).toBe("120.4k tokens · 1 session· circling");
+    expect(line("ALPH-T9-002").style.color).toBe("var(--warn)");
+    expect(line("ALPH-T9-002").getAttribute("data-circling")).toBe("true");
+    expect(line("ALPH-T9-003").textContent).toBe("0k tokens · 0 sessions");
+  });
+
+  it("sorts by Spend and Attempts with their direction, and filters by the Circling chips, all in the URL", async () => {
+    server(SPENT);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "spend" } });
+    expect(query().get("sort")).toBe("spend");
+    expect(rowIds()).toEqual(["ALPH-T9-002", "ALPH-T9-001", "ALPH-T9-003"]);
+    expect(screen.getByTestId("sort-dir").textContent).toBe("Most first");
+    fireEvent.click(screen.getByTestId("sort-dir"));
+    expect(query().get("dir")).toBe("asc");
+    expect(rowIds()).toEqual(["ALPH-T9-003", "ALPH-T9-001", "ALPH-T9-002"]);
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "attempts" } });
+    expect(query().get("sort")).toBe("attempts");
+    expect(query().get("dir")).toBeNull();
+    expect(rowIds()).toEqual(["ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-001"]);
+    fireEvent.click(screen.getByTestId("sort-dir"));
+    expect(screen.getByTestId("sort-dir").textContent).toBe("Fewest first");
+    expect(rowIds()).toEqual(["ALPH-T9-001", "ALPH-T9-003", "ALPH-T9-002"]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Circling Circling" }));
+    expect(query().get("circling")).toBe("yes");
+    expect(rowIds()).toEqual(["ALPH-T9-002"]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Circling Not circling" }));
+    expect(query().get("circling")).toBe("yes,no");
+    expect(rowIds()).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Circling Circling" }));
+    expect(query().get("circling")).toBe("no");
+    expect(rowIds()).toEqual(["ALPH-T9-001", "ALPH-T9-003"]);
+  });
+
+  it("opens with sort=spend and circling=no from the URL", async () => {
+    server(SPENT);
+    open("/review/issues?sort=spend&circling=no");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    expect(rowIds()).toEqual(["ALPH-T9-001", "ALPH-T9-003"]);
+  });
+
+  it("a 503 on spend=1 falls back to the bare list with one line giving the brain's message; Circling waits", async () => {
+    const brain = "this conversation_history.db was last written before the token measure and has no per-response count yet. Run `simplex history ingest` once, then ask again.";
+    const srv = server([issue("ALPH-T9-001")]);
+    srv.listSpend = () => json({ error: brain }, 503);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    expect(srv.calls.some((c) => c.path === "/api/issues")).toBe(true);
+    expect(screen.getByTestId("spend-refused").textContent).toBe(SPEND_REFUSED + brain);
+    expect(screen.queryByTestId("issue-spend-line")).toBeNull();
+    expect(screen.getByTestId("filter-pending-circling").textContent).toBe("Needs spend");
+    expect(screen.queryByTestId("error-note")).toBeNull();
+  });
+
+  it("a 503 on spend=1 never renders Cannot load issues, not even for one render", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    srv.listSpend = () => json({ error: "not ready. Run `simplex history ingest` once, then ask again." }, 503);
+    const seen = await everShown("error-note", async () => {
+      open("/review/issues");
+      await screen.findByTestId("issue-row-ALPH-T9-001");
+      await screen.findByTestId("spend-refused");
+    });
+    expect(seen).toEqual([]);
+  });
+
+
+  it("an issue opened during the fallback shows the same line, never polls spend, and recovers with the list after the slow retry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const brain = "not ready. Run `simplex history ingest` once, then ask again.";
+    const srv = server(SPENT);
+    srv.spendDown = brain;
+    srv.spends = { "ALPH-T9-001": spendOf({ tokens: 47634, main_tokens: 30000, subagent_tokens: 17634, sessions: 2 }) };
+    const errors = await everShown("error-note", async () => {
+      open("/review/issues?id=ALPH-T9-001");
+      expect((await screen.findByTestId("issue-spend-refused")).textContent).toBe(SPEND_REFUSED + brain);
+      expect(screen.getByTestId("spend-refused").textContent).toBe(SPEND_REFUSED + brain);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(srv.calls.filter((c) => c.path.endsWith("/spend"))).toHaveLength(0);
+      const retries = () => srv.calls.filter((c) => c.path === "/api/issues?spend=1").length;
+      const before = retries();
+      expect(before).toBe(1);   // the first read, which answered 503
+      // still refused at the first retry: the line stays
+      await act(async () => { await vi.advanceTimersByTimeAsync(SPEND_RETRY_MS - 15_000); });
+      expect(retries()).toBe(2);
+      expect(screen.getByTestId("issue-spend-refused")).toBeTruthy();
+      // the ingest ran: the next retry answers, and the list and the panel read spend together
+      srv.spendDown = undefined;
+      await act(async () => { await vi.advanceTimersByTimeAsync(SPEND_RETRY_MS); });
+      await waitFor(() => expect(screen.queryByTestId("spend-refused")).toBeNull());
+      await waitFor(() => expect(within(screen.getByTestId("issue-spend")).getByTestId("spend-total").textContent).toBe("47.6k tokens in all · 17.6k by subagents · 2 sessions"));
+      expect(screen.queryByTestId("issue-spend-refused")).toBeNull();
+      expect(within(screen.getByTestId("issue-row-ALPH-T9-001")).getByTestId("issue-spend-line").textContent).toBe("47.6k tokens · 2 sessions");
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it("a 503 on the open issue's own spend becomes the screen's state: the list falls back too, with no error", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const srv = server(SPENT);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("spend-total");
+    expect(screen.getAllByTestId("issue-spend-line").length).toBe(3);
+    const errors = await everShown("error-note", async () => {
+      // only the open issue's route refuses: the list's own spend=1 still answers, so the fallback comes from the panel
+      srv.issueSpendDown = "not ready";
+      await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+      await waitFor(() => expect(screen.getByTestId("issue-spend-refused").textContent).toBe(SPEND_REFUSED + "not ready"));
+      await waitFor(() => expect(screen.getByTestId("spend-refused")).toBeTruthy());
+      await waitFor(() => expect(screen.queryAllByTestId("issue-spend-line")).toHaveLength(0));
+      expect(srv.calls.some((c) => c.path === "/api/issues")).toBe(true);
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it("the open editor stays mounted, keeps focus and its typed text, across both spend switches, with no loading flash", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const srv = server(SPENT);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("spend-total");
+    const editor = screen.getByTestId("issue-editor");
+    const title = field("Title") as HTMLInputElement;
+    title.focus();
+    fireEvent.change(title, { target: { value: "Half-typ" } });
+    const loadingSeen = await everShown("loading", async () => {
+      // switch 1: the open issue's spend refuses, the list moves to the bare path
+      srv.issueSpendDown = "not ready";
+      await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+      await waitFor(() => expect(screen.getByTestId("spend-refused")).toBeTruthy());
+      await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+      expect(srv.calls.some((c) => c.path === "/api/issues")).toBe(true);
+      expect(screen.getByTestId("issue-editor")).toBe(editor);
+      expect(document.activeElement).toBe(title);
+      expect(title.value).toBe("Half-typ");
+      // switch 2: spend comes back at the slow retry, the list moves back to spend=1
+      srv.issueSpendDown = undefined;
+      await act(async () => { await vi.advanceTimersByTimeAsync(SPEND_RETRY_MS); });
+      await waitFor(() => expect(screen.queryByTestId("spend-refused")).toBeNull());
+      await waitFor(() => expect(screen.getByTestId("spend-total")).toBeTruthy());
+      await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+      expect(screen.getByTestId("issue-editor")).toBe(editor);
+      expect(document.activeElement).toBe(title);
+      expect(title.value).toBe("Half-typ");
+    });
+    expect(loadingSeen).toEqual([]);
+    // nothing was saved for the user: the title was never left
+    expect(patches(srv)).toHaveLength(0);
+  });
+
+  it("an open Won't fix dialog stays open across both spend switches", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const srv = server(SPENT);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("spend-total");
+    fireEvent.change(field("Status"), { target: { value: "wont_fix" } });
+    const dialog = screen.getByRole("dialog", { name: "Won't fix ALPH-T9-001" });
+    fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "dup" } });
+    srv.issueSpendDown = "not ready";
+    await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+    await waitFor(() => expect(screen.getByTestId("spend-refused")).toBeTruthy());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    srv.issueSpendDown = undefined;
+    await act(async () => { await vi.advanceTimersByTimeAsync(SPEND_RETRY_MS); });
+    await waitFor(() => expect(screen.queryByTestId("spend-refused")).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect((within(dialog).getByLabelText("Reason") as HTMLInputElement).value).toBe("dup");
+  });
+
+  it("an open Limit dialog stays open while spend is refused, and after it comes back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const srv = server(SPENT);
+    open("/review/issues?id=ALPH-T9-001");
+    fireEvent.click(await screen.findByTestId("limit-control"));
+    const dialog = screen.getByRole("dialog", { name: "Circle limit · alpha" });
+    fireEvent.change(within(dialog).getByLabelText("Attempts"), { target: { value: "7" } });
+    srv.issueSpendDown = "not ready";
+    await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+    await waitFor(() => expect(screen.getByTestId("issue-spend-refused")).toBeTruthy());
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    srv.issueSpendDown = undefined;
+    await act(async () => { await vi.advanceTimersByTimeAsync(SPEND_RETRY_MS); });
+    await waitFor(() => expect(screen.queryByTestId("issue-spend-refused")).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5200); });
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect((within(dialog).getByLabelText("Attempts") as HTMLInputElement).value).toBe("7");
+  });
+
+  it("the meter is red once the raw main tokens reach the limit (the server's token rule), not on attempts alone", async () => {
+    const srv = server(SPENT);
+    srv.spends = {
+      // 80,020 reads 80, which is not over 80 by the rounded number, but the raw count has reached 80,000
+      "ALPH-T9-001": spendOf({ main_tokens: 80020, attempts: 1, circling: true }),
+      // circling on attempts alone: the box shows it, the token meter stays calm below its mark
+      "ALPH-T9-003": spendOf({ main_tokens: 79999, attempts: 3, circling: true }),
+    };
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("circling-box");
+    const fill = () => within(screen.getByTestId("issue-spend")).getByRole("meter").firstElementChild as HTMLElement;
+    expect(within(screen.getByTestId("issue-spend")).getByRole("meter").getAttribute("aria-valuenow")).toBe("80");
+    expect(fill().className).toContain("spx-meter__fill--over");
+    cleanupAndOpen("/review/issues?id=ALPH-T9-003");
+    await screen.findByTestId("circling-box");
+    expect(fill().className).not.toContain("spx-meter__fill--over");
+  });
+
+
+  it("the session history's URL keys are its own, prefixed hist.", () => {
+    expect(HISTORY_KEY).toBe("hist.order");
+    expect(HISTORY_RESULTS.key).toBe("hist.result");
+  });
+
+  it("the editor's meter shows the main tokens against the dashed limit mark, with the total and subagent part beside it", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-001": spendOf({ tokens: 47634, main_tokens: 30000, subagent_tokens: 17634, attempts: 1, sessions: 2, limit: { attempts: 3, tokens_k: 60 } }) };
+    open("/review/issues?id=ALPH-T9-001");
+    const panel = await screen.findByTestId("session-history").then(() => screen.getByTestId("issue-spend"));
+    expect(srv.calls.some((c) => c.path === "/api/issues/ALPH-T9-001/spend")).toBe(true);
+    const meter = within(panel).getByRole("meter");
+    expect(meter.getAttribute("aria-valuenow")).toBe("30");
+    expect(meter.getAttribute("aria-valuemax")).toBe("120");
+    expect(panel.textContent).toContain("Spend on this issue · 1 attempt");
+    expect(panel.textContent).toContain("30 / 120 k main tokens");
+    const mark = meter.querySelector(".spx-meter__mark") as HTMLElement;
+    expect(mark.style.left).toBe("50%");
+    expect(within(panel).getByTestId("spend-total").textContent).toBe("47.6k tokens in all · 17.6k by subagents · 2 sessions");
+    expect(within(panel).getByTestId("spend-total").title).toBe(SPEND_TITLE);
+    expect(within(panel).getByTestId("limit-control").textContent).toBe("Limit: 3 attempts · 60k tokens");
+    expect(within(panel).queryByTestId("circling-box")).toBeNull();
+  });
+
+  it("a limit above 120k stretches the meter so its mark stays on the track", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-001": spendOf({ main_tokens: 100000, limit: { attempts: 3, tokens_k: 200 } }) };
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("session-history");
+    const meter = within(screen.getByTestId("issue-spend")).getByRole("meter");
+    expect(meter.getAttribute("aria-valuemax")).toBe("200");
+    expect((meter.querySelector(".spx-meter__mark") as HTMLElement).style.left).toBe("100%");
+  });
+
+  it("over the limit shows Going in circles?, whose button picks Investigate only in the packet's Template select", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-002": spendOf({ tokens: 120400, main_tokens: 95000, subagent_tokens: 25400, attempts: 3, sessions: 1, circling: true }) };
+    open("/review/issues?id=ALPH-T9-002");
+    const box = await screen.findByTestId("circling-box");
+    expect(box.style.border).toBe("2px dashed var(--warn)");
+    expect(box.textContent).toContain("Going in circles?");
+    expect(box.textContent).toContain("3 attempts and 95k main tokens. Try “Investigate only” before another fix.");
+    const card = screen.getByTestId("packet-card");
+    await waitFor(() => expect((within(card).getByLabelText("Template") as HTMLSelectElement).value).toBe("fix"));
+    fireEvent.click(within(box).getByRole("button", { name: "Use Investigate only" }));
+    expect((within(card).getByLabelText("Template") as HTMLSelectElement).value).toBe("investigate");
+    expect(screen.getByTestId("packet").textContent?.startsWith((TEMPLATES[1] as PromptTemplate).intro)).toBe(true);
+  });
+
+  it("finds Investigate only by name when templates.json gives it another id, and is disabled when there is none", () => {
+    const named = { list: [{ id: "look", name: "Investigate only", intro: "", outro: "" }], error: null };
+    expect(investigateTemplate(named)).toBe("look");
+    expect(investigateTemplate({ list: [TEMPLATES[0] as PromptTemplate], error: null })).toBeNull();
+    expect(investigateTemplate({ list: null, error: null })).toBeNull();
+  });
+
+  it("draws the session history newest first with node colours and dashed purple connectors; the toggle turns it round in the URL", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-001": spendOf({ history: HISTORY }) };
+    open("/review/issues?id=ALPH-T9-001");
+    const hist = await screen.findByTestId("session-history");
+    await waitFor(() => expect(within(hist).getAllByTestId("history-entry")).toHaveLength(4));
+    expect(hist.textContent).toContain("Session history · 4");
+    const order = () => within(hist).getAllByTestId("history-entry").map((e) => e.getAttribute("data-result") + ":" + within(e).getByTestId("history-session").textContent);
+    expect(order()).toEqual(["verified:Verify", "worked on:s-new", "still broken:Verify", "worked on:s-old"]);
+    const nodes = within(hist).getAllByTestId("history-node").map((n) => n.style.background);
+    expect(nodes).toEqual(["var(--phosphor)", "var(--lavender)", "var(--danger)", "var(--lavender)"]);
+    expect(nodes.every(Boolean)).toBe(true);
+    const nodeStyle = within(hist).getAllByTestId("history-node")[0] as HTMLElement;
+    expect([nodeStyle.style.width, nodeStyle.style.height]).toEqual(["10px", "10px"]);
+    const connectors = within(hist).getAllByTestId("history-connector");
+    expect(connectors).toHaveLength(3);
+    expect(connectors[0]?.style.borderLeft).toBe("2px dashed var(--purple)");
+    // an entry: session id (not a link), time, tokens, result badge, summary, file chips
+    const newest = within(hist).getAllByTestId("history-entry")[1] as HTMLElement;
+    expect(within(newest).queryByRole("link")).toBeNull();
+    expect(newest.textContent).toContain(localTime("2026-10-16T14:36:00Z") + " · 12.5k");
+    expect(newest.textContent).toContain("Moved the filter into the store");
+    expect(within(newest).getByText("filters.ts")).toBeTruthy();
+    expect(within(newest).getByText("Tabs.tsx")).toBeTruthy();
+    expect(within(newest).getByText("worked on")).toBeTruthy();
+    fireEvent.click(within(hist).getByTestId("history-dir"));
+    expect(query().get(HISTORY_KEY)).toBe("asc");
+    expect(order()).toEqual(["worked on:s-old", "still broken:Verify", "worked on:s-new", "verified:Verify"]);
+    fireEvent.click(within(hist).getByTestId("history-dir"));
+    expect(query().get(HISTORY_KEY)).toBeNull();
+    expect(order()[0]).toBe("verified:Verify");
+  });
+
+  it("filters the session history by the Result chips, each counting every entry, in the URL beside the toggle", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-001": spendOf({ history: HISTORY }) };
+    open("/review/issues?id=ALPH-T9-001");
+    const hist = await screen.findByTestId("session-history");
+    await waitFor(() => expect(within(hist).getAllByTestId("history-entry")).toHaveLength(4));
+    const group = within(hist).getByTestId("filter-hist.result");
+    expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["+ worked on · 2", "+ verified · 1", "+ still broken · 1"]);
+    const results = () => within(hist).queryAllByTestId("history-entry").map((e) => e.getAttribute("data-result"));
+    fireEvent.click(within(hist).getByRole("button", { name: "Add Result worked on" }));
+    expect(query().get(HISTORY_RESULTS.key)).toBe("worked on");
+    expect(results()).toEqual(["worked on", "worked on"]);
+    fireEvent.click(within(hist).getByRole("button", { name: "Add Result still broken" }));
+    expect(query().get(HISTORY_RESULTS.key)).toBe("worked on,still broken");
+    expect(results()).toEqual(["worked on", "still broken", "worked on"]);
+    // the counts count every entry, not the ones shown
+    expect(within(group).getByRole("button", { name: "Add Result verified" }).textContent).toBe("+ verified · 1");
+    fireEvent.click(within(hist).getByTestId("history-dir"));
+    expect(results()).toEqual(["worked on", "still broken", "worked on"].reverse());
+    fireEvent.click(within(hist).getByRole("button", { name: "Remove Result worked on" }));
+    fireEvent.click(within(hist).getByRole("button", { name: "Remove Result still broken" }));
+    expect(query().get(HISTORY_RESULTS.key)).toBeNull();
+    expect(results()).toHaveLength(4);
+  });
+
+  it("opens with hist.result=verified from the URL, and says when no entry matches", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-001": spendOf({ history: HISTORY.filter((e) => e.result !== "verified") }) };
+    open("/review/issues?id=ALPH-T9-001&hist.result=verified");
+    expect((await screen.findByTestId("no-history-match")).textContent).toBe(NO_HISTORY_MATCH);
+    expect(screen.queryAllByTestId("history-entry")).toHaveLength(0);
+    expect(screen.queryByTestId("no-history")).toBeNull();
+  });
+
+  it("opens with hist.order=asc oldest first, and says so when no session has touched the issue", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-001": spendOf({ history: HISTORY }) };
+    open("/review/issues?id=ALPH-T9-001&hist.order=asc");
+    const hist = await screen.findByTestId("session-history");
+    await waitFor(() => expect(within(hist).getAllByTestId("history-entry")[0]?.textContent).toContain("s-old"));
+    cleanupAndOpen("/review/issues?id=ALPH-T9-003");
+    expect((await screen.findByTestId("no-history")).textContent).toBe(NO_HISTORY);
+  });
+
+  it("orderHistory sorts by time either way and puts an unknown time last", () => {
+    const e = (when: string | null) => ({ session: "s", when, tokens: 0, result: "worked on" as const, summary: "", files: [] });
+    const got = orderHistory([e(null), e("2026-10-01T00:00:00Z"), e("2026-10-03T00:00:00Z")], "desc").map((x) => x.when);
+    expect(got).toEqual(["2026-10-03T00:00:00Z", "2026-10-01T00:00:00Z", null]);
+    expect(orderHistory([e(null), e("2026-10-03T00:00:00Z"), e("2026-10-01T00:00:00Z")], "asc").map((x) => x.when)).toEqual(["2026-10-01T00:00:00Z", "2026-10-03T00:00:00Z", null]);
+  });
+
+  it("the Limit control opens a Dialog that PUTs this project's circle_limit, then reads spend and the list again", async () => {
+    const srv = server(SPENT);
+    srv.spends = { "ALPH-T9-001": spendOf() };
+    open("/review/issues?id=ALPH-T9-001");
+    fireEvent.click(await screen.findByTestId("limit-control"));
+    const dialog = screen.getByRole("dialog", { name: "Circle limit · alpha" });
+    fireEvent.change(within(dialog).getByLabelText("Attempts"), { target: { value: "0" } });
+    expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText("Attempts"), { target: { value: "5" } });
+    fireEvent.change(within(dialog).getByLabelText("Tokens"), { target: { value: "150" } });
+    srv.spends = { "ALPH-T9-001": spendOf({ limit: { attempts: 5, tokens_k: 150 } }) };
+    const before = srv.calls.length;
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Save" })); await new Promise((r) => setTimeout(r, 20)); });
+    const put = srv.calls.find((c) => c.method === "PUT" && c.path === "/api/settings");
+    expect(put?.body).toEqual({ circle_limit: { alpha: { attempts: 5, tokens_k: 150 } } });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const after = srv.calls.slice(before);
+    expect(after.some((c) => c.path === "/api/issues/ALPH-T9-001/spend")).toBe(true);
+    expect(after.some((c) => c.path === "/api/issues?spend=1")).toBe(true);
+    await waitFor(() => expect(screen.getByTestId("limit-control").textContent).toBe("Limit: 5 attempts · 150k tokens"));
+  });
+
+  it("a refused limit stays in the dialog with the server's words", async () => {
+    const srv = server(SPENT);
+    const stubbed = globalThis.fetch as unknown as (p: string, i?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (p: string, i?: RequestInit) => (p === "/api/settings" && i?.method === "PUT"
+      ? json({ error: "circle_limit: unknown project(s) alpha" }, 400) : stubbed(p, i))));
+    void srv;
+    open("/review/issues?id=ALPH-T9-001");
+    fireEvent.click(await screen.findByTestId("limit-control"));
+    const dialog = screen.getByRole("dialog");
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Save" })); await new Promise((r) => setTimeout(r, 20)); });
+    expect(within(screen.getByRole("dialog")).getByTestId("limit-error").textContent).toBe("circle_limit: unknown project(s) alpha");
+  });
+
+  it("a save's answer keeps the row's spend until the next poll (withSaved)", () => {
+    const row = SPENT[0] as Issue;
+    const answer = issue("ALPH-T9-001", { title: "Saved", updated_at: "2026-10-18 00:00:00" });
+    const [got] = withSaved([row], { "ALPH-T9-001": { issue: answer, at: 1 } });
+    expect(got?.title).toBe("Saved");
+    expect(got?.tokens).toBe(47634);
+    expect(got?.circling).toBe(false);
+  });
+});
+
+function cleanupAndOpen(path: string) {
+  cleanup();
+  open(path);
+}
