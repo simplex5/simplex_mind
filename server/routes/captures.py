@@ -1,0 +1,89 @@
+"""Screenshot captures (DASH-D1-008): the inbox the watcher and paste/drop fill, under data/captures/.
+
+    GET   /api/captures[?unassigned=1]   [Capture], newest first; unassigned=1: only those without an issue
+    POST  /api/captures                  the image's own bytes as the body, its own Content-Type, and
+                                         X-Filename: <original name, percent-encoded> -> Capture
+    PATCH /api/captures/:id              body {issue: "<issue id>" | null} -> Capture
+    GET   /api/captures/:id/image        the stored image, with its Content-Type
+
+Capture = {id, name, path, w, h, time, issue} (server/captures.py). The POST is raw bytes rather
+than multipart: the standard library has no multipart parser without the deprecated cgi module.
+Its type is read from the bytes (415 {"error": "not a PNG, JPEG or WebP image"} otherwise, whatever
+the Content-Type says); over 25 MB is 413. Like every write it passes the Origin check, and like
+every /api route the image needs the X-SM-Token header, so the page fetches it as a Blob. An
+unknown id is 404. PATCH stores the issue id as given; P6 gives issues their ids.
+"""
+
+import re
+import time
+from pathlib import PurePosixPath, PureWindowsPath
+from urllib.parse import unquote
+
+from server import captures
+from server.app import Raw, Request, raw_body, register
+from server.routes.common import Fail, answers, int_param
+
+NAME_MAX = 200
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _store(req: Request) -> captures.CaptureStore:
+    if req.data_dir is None:
+        raise Fail(500, "the server has no data folder")
+    return captures.CaptureStore(req.data_dir)
+
+
+def upload_name(header: str | None, ext: str, now: float) -> str:
+    """The original file name from X-Filename (percent-encoded UTF-8), its folder dropped; a
+    missing or blank one becomes `Pasted HH:MM:SS.<ext>` (local time), as the prototype names a paste."""
+    name = _CONTROL.sub("", unquote(header or "")).strip()
+    name = PureWindowsPath(PurePosixPath(name).name).name.strip()
+    if not name or name in (".", ".."):
+        return "Pasted " + time.strftime("%H:%M:%S", time.localtime(now)) + "." + ext
+    return name[:NAME_MAX]
+
+
+@answers
+def list_captures(req: Request) -> tuple[int, list]:
+    rows = _store(req).list()
+    if int_param(req.query, "unassigned", 0):
+        rows = [c for c in rows if not c.get("issue")]
+    return 200, rows
+
+
+@raw_body(captures.MAX_BYTES)
+@answers
+def post_capture(req: Request) -> tuple[int, dict]:
+    data: bytes = req.body
+    info = captures.image_info(data)
+    if info is None:
+        raise Fail(415, captures.NOT_AN_IMAGE)
+    now = time.time()
+    return 200, _store(req).add(data, upload_name(req.headers.get("X-Filename"), info[0], now), now)
+
+
+@answers
+def patch_capture(req: Request) -> tuple[int, dict]:
+    body = req.body
+    issue = body.get("issue", ...) if isinstance(body, dict) else ...
+    if issue is not None and (not isinstance(issue, str) or not issue.strip()):
+        raise Fail(400, 'body must be {"issue": "<issue id>" | null}')
+    got = _store(req).set_issue(req.params["id"], issue)
+    if got is None:
+        raise Fail(404, "no such capture")
+    return 200, got
+
+
+@answers
+def capture_image(req: Request) -> tuple[int, Raw]:
+    got = _store(req).image(req.params["id"])
+    if got is None:
+        raise Fail(404, "no such capture")
+    data, ctype = got
+    return 200, Raw(data, ctype)
+
+
+register("GET", "/api/captures", list_captures)
+register("POST", "/api/captures", post_capture)
+register("PATCH", "/api/captures/:id", patch_capture)
+register("GET", "/api/captures/:id/image", capture_image)

@@ -9,11 +9,17 @@
                 POST /api/checklists/:project/:date/:name/reviewed  (the reviewed twin: the one write)
     memory      GET /api/memory, /api/memory/:id
     overview    GET /api/overview
+    captures    GET, POST /api/captures, PATCH /api/captures/:id, GET /api/captures/:id/image
+                (data/captures/, this repo's own state; DASH-D1-008)
+    settings    GET, PUT /api/settings (data/settings.json: the screenshot folder)
 
 Every read goes through the brain's own functions (server/brain.py, routes/common.py) and writes
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
 function that writes access bookkeeping (ruling R-D3, memory #369). The only writes are
-checklist_write's: marks under data/marks/, and a checklist's `_reviewed.md` twin.
+checklist_write's (marks under data/marks/, and a checklist's `_reviewed.md` twin) and the
+dashboard's own data/ files: captures under data/captures/ and data/settings.json (ruling R-D16).
 """
 
-from server.routes import checklist_write, checklists, health, memory, overview, projects, tickets  # noqa: F401
+from server.routes import (  # noqa: F401
+    captures, checklist_write, checklists, health, memory, overview, projects, settings, tickets,
+)

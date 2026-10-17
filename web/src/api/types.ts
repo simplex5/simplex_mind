@@ -221,3 +221,26 @@ export interface Overview {
 export interface ApiErrorBody {
   error: string;
 }
+
+/** GET /api/captures: one screenshot in this machine's inbox (server/captures.py, DASH-D1-008). */
+export interface Capture {
+  id: string;
+  /** The original file name (a watched file's, or the pasted or dropped file's). */
+  name: string;
+  /** The stored copy's absolute path, under the dashboard's data/captures/. */
+  path: string;
+  w: number;
+  h: number;
+  /** UTC, ISO 8601 (`...Z`): a watched file's modification time, or when an upload arrived. */
+  time: string;
+  /** The issue it is attached to, or null while it is in the inbox. */
+  issue: string | null;
+}
+
+/** GET, PUT /api/settings: the folder the screenshot watcher polls. */
+export interface Settings {
+  watch_folder: string;
+  /** The same with the home folder written `~`. */
+  watch_folder_display: string;
+  watch_folder_exists: boolean;
+}

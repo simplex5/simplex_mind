@@ -52,28 +52,38 @@ function errorMessage(text: string, res: Response): string {
   return text.trim() || `${res.status} ${res.statusText}`.trim();
 }
 
-async function request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+type Method = "GET" | "POST" | "PUT" | "PATCH";
+
+/** fetch with the token header; a network failure or a non-2xx answer is an ApiError. */
+async function send(method: Method, path: string, headers: Record<string, string>, body?: BodyInit): Promise<Response> {
   const token = storedToken();
   if (token) headers[TOKEN_HEADER] = token;
   const init: RequestInit = { method, credentials: "same-origin", headers };
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
-  }
+  if (body !== undefined) init.body = body;
   let res: Response;
   try {
     res = await fetch(path, init);
   } catch (err) {
     throw new ApiError(0, `server unreachable: ${err instanceof Error ? err.message : String(err)}`);
   }
+  if (!res.ok) throw new ApiError(res.status, errorMessage(await res.text(), res));
+  return res;
+}
+
+async function parsed<T>(res: Response, method: Method, path: string): Promise<T> {
   const text = await res.text();
-  if (!res.ok) throw new ApiError(res.status, errorMessage(text, res));
   try {
     return JSON.parse(text) as T;
   } catch {
     throw new ApiError(res.status, `${method} ${path}: the answer is not JSON`);
   }
+}
+
+async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await send(method, path, headers, body === undefined ? undefined : JSON.stringify(body));
+  return parsed<T>(res, method, path);
 }
 
 export function apiGet<T>(path: string): Promise<T> {
@@ -86,6 +96,25 @@ export function apiPost<T>(path: string, body: unknown): Promise<T> {
 
 export function apiPut<T>(path: string, body: unknown): Promise<T> {
   return request<T>("PUT", path, body);
+}
+
+export function apiPatch<T>(path: string, body: unknown): Promise<T> {
+  return request<T>("PATCH", path, body);
+}
+
+/**
+ * POST a file's own bytes as the body (not JSON, not multipart), with its own Content-Type and any
+ * extra headers; the answer is JSON. POST /api/captures takes an image this way.
+ */
+export async function apiPostBytes<T>(path: string, body: Blob, headers: Record<string, string> = {}): Promise<T> {
+  const res = await send("POST", path, { Accept: "application/json", "Content-Type": body.type || "application/octet-stream", ...headers }, body);
+  return parsed<T>(res, "POST", path);
+}
+
+/** GET an answer that is not JSON (an image) as a Blob, with the token header like every /api read. */
+export async function apiGetBlob(path: string): Promise<Blob> {
+  const res = await send("GET", path, {});
+  return res.blob();
 }
 
 /**
@@ -115,9 +144,9 @@ export interface PollState<T> {
 /**
  * GET `path` now, then again `ms` milliseconds after each answer, so a hook's own timer never
  * overlaps itself. refresh() or a new path starts a fresh run at once; an answer still in
- * flight from the old run is discarded, not waited for.
+ * flight from the old run is discarded, not waited for. A null path polls nothing (data null).
  */
-export function usePoll<T>(path: string, ms = 5000): PollState<T> {
+export function usePoll<T>(path: string | null, ms = 5000): PollState<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [tick, setTick] = useState(0);
@@ -130,6 +159,7 @@ export function usePoll<T>(path: string, ms = 5000): PollState<T> {
       setData(null);
       setError(null);
     }
+    if (path === null) return undefined;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {

@@ -15,3 +15,12 @@ export function keepProductName(text: string): React.ReactNode {
     <span key={i} data-product-name="" style={{ textTransform: "none" }}>{PRODUCT_NAME}</span>, part,
   ])).filter((p) => p !== "");
 }
+
+/**
+ * Text that keeps its own case inside an uppercase label or badge: a case-sensitive path (the
+ * watched folder) or a server message that names one. The same undoing span as keepProductName
+ * (R-D12), marked data-own-case.
+ */
+export function keepOwnCase(text: string): React.ReactNode {
+  return <span data-own-case="" style={{ textTransform: "none" }}>{text}</span>;
+}

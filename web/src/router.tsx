@@ -1,5 +1,5 @@
 // A small URL router: History API paths, `:name` segments, one redirect for anything unmatched.
-// No dependency; the dashboard has five routes.
+// No dependency; the dashboard has six routes.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 export type Params = Record<string, string>;

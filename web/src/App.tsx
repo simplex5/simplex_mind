@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { CapturesProvider } from "./captures/CapturesProvider";
+import { CapturesScreen } from "./captures/CapturesScreen";
 import { ChecklistList } from "./checklist/ChecklistList";
 import { ChecklistRunner } from "./checklist/ChecklistRunner";
 import { BoardScreen } from "./screens/BoardScreen";
@@ -14,6 +16,8 @@ export interface AppRoute {
   /** The SideNav item this route lights up. */
   nav: string;
   render: (params: Params) => ReactNode;
+  /** A Review screen: a pasted or dropped screenshot anywhere on it goes to the capture inbox. */
+  review?: boolean;
 }
 
 export const DEFAULT_PATH = "/overview";
@@ -22,10 +26,11 @@ export const ROUTES: readonly AppRoute[] = [
   { pattern: "/overview", nav: "/overview", render: () => <OverviewScreen /> },
   { pattern: "/checklists", nav: "/checklists", render: () => <ChecklistList /> },
   // A checklist's name repeats across days, so the day is part of its address (route.ts).
-  { pattern: "/checklists/:project/:date/:name", nav: "/checklists", render: (p) => {
+  { pattern: "/checklists/:project/:date/:name", nav: "/checklists", review: true, render: (p) => {
     const project = p.project ?? "", date = p.date ?? "", name = p.name ?? "";
     return <ChecklistRunner key={`${project}/${date}/${name}`} project={project} date={date} name={name} />;
   } },
+  { pattern: "/review/captures", nav: "/review/captures", review: true, render: () => <CapturesScreen /> },
   { pattern: "/board", nav: "/board", render: () => <BoardScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },
 ];
@@ -35,7 +40,9 @@ export function App() {
   return (
     <ToastProvider>
       <OverviewProvider>
-        <Shell active={hit?.route.nav}>{hit ? hit.route.render(hit.params) : null}</Shell>
+        <CapturesProvider active={Boolean(hit?.route.review)}>
+          <Shell active={hit?.route.nav}>{hit ? hit.route.render(hit.params) : null}</Shell>
+        </CapturesProvider>
       </OverviewProvider>
     </ToastProvider>
   );

@@ -4,14 +4,15 @@
     --new-token    rotate the access token in data/token
 
 Prints one line, `simplex_dashboard: http://127.0.0.1:<port>/#token=<token>`, then logs one
-line per request to stderr. Ctrl-C stops it.
+line per request to stderr. It also starts the screenshot watcher (server/captures.py) on the
+folder data/settings.json names. Ctrl-C stops it.
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-from server import auth, routes  # noqa: F401 - importing routes registers them
+from server import auth, captures, routes  # noqa: F401 - importing routes registers them
 from server.app import DashboardServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -55,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 1
     print(start_line(server), flush=True)
+    captures.start_watcher(DATA_DIR)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Brain, Folder, LayoutGrid, ListChecks, SquareKanban } from "lucide-react";
+import { Brain, Folder, Images, LayoutGrid, ListChecks, SquareKanban } from "lucide-react";
 import { usePoll } from "../api";
 import type { Project } from "../api/types";
 import { Badge } from "../components/core/Badge";
@@ -45,7 +45,10 @@ export interface NavCounts {
 export function navSections(projects: readonly Pick<Project, "name" | "branch">[], counts: NavCounts = {}): SideNavProps["sections"] {
   return [
     { items: [{ value: "/overview", label: "Overview", icon: <Icon icon={LayoutGrid} /> }] },
-    { title: "Review", items: [{ value: "/checklists", label: "Checklists", icon: <Icon icon={ListChecks} /> }] },
+    { title: "Review", items: [
+      { value: "/checklists", label: "Checklists", icon: <Icon icon={ListChecks} /> },
+      { value: "/review/captures", label: "Captures", icon: <Icon icon={Images} /> },
+    ] },
     { title: "Workspace", items: [
       { value: "/board", label: "Board", icon: <Icon icon={SquareKanban} />, count: counts.board },
       { value: "/memory", label: "Memory", icon: <Icon icon={Brain} />, count: counts.memory },

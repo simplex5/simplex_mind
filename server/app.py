@@ -13,17 +13,19 @@ Routes are added only through register():
   non-empty segment and lands URL-decoded in req.params. Registering the same method and
   pattern again replaces the earlier handler.
 - The handler returns (status, payload). A dict or list payload is sent as JSON, a str as
-  one line of text/plain.
+  one line of text/plain, a Raw as its bytes with its own Content-Type (an image).
 - An unknown /api route answers 404 {"error": "not found"}; a handler that raises answers
   500 {"error": "<ExcType>: <msg>"} and prints the traceback to stderr.
 
 - req.headers is the request's email.message.Message: lookups ignore case, so
   req.headers.get("Content-Type") works whether the browser or the Vite dev proxy (which
   lowercases every name) sent it.
-- req.body is the parsed JSON body of a POST or PUT (None when empty, 400 when not JSON).
+- req.body is the parsed JSON body of a POST, PUT or PATCH (None when empty, 400 when not JSON).
+  A handler marked @raw_body(limit) gets the body's bytes instead, unparsed: 400 without a
+  Content-Length or with an empty body, 413 when it is over `limit` bytes.
 - req.data_dir is the server's data/ folder (the token, checklist marks under data/marks/).
 
-Every request passes the Host check, then (POST, PUT) the Origin check (server/auth.py). A GET
+Every request passes the Host check, then (POST, PUT, PATCH) the Origin check (server/auth.py). A GET
 outside /api is a static file (server/static.py) and needs no token; everything else needs a
 valid X-SM-Token header or answers 401 JSON before it reaches a route.
 """
@@ -55,7 +57,22 @@ class Request:
     data_dir: Path | None = None
 
 
-WRITE_METHODS = ("POST", "PUT")   # the methods that carry a body and pass the Origin check
+WRITE_METHODS = ("POST", "PUT", "PATCH")   # the methods that carry a body and pass the Origin check
+
+
+@dataclass
+class Raw:
+    """A payload sent as it is: `body` with `content_type` (an image, not JSON)."""
+    body: bytes
+    content_type: str
+
+
+def raw_body(limit: int) -> Callable[[Handler], Handler]:
+    """Mark a handler as taking the request body as bytes (at most `limit` of them), not JSON."""
+    def mark(handler: Handler) -> Handler:
+        handler.raw_body_limit = limit  # type: ignore[attr-defined]
+        return handler
+    return mark
 
 
 _ROUTES: list[tuple[str, str, list[str], Handler]] = []
@@ -95,6 +112,14 @@ class BadRequest(Exception):
     pass
 
 
+class TooLarge(Exception):
+    pass
+
+
+DRAIN_FACTOR = 4   # a body over its limit is read and dropped up to this many times the limit, so the
+                   # client can read the 413; a bigger one is not read at all and the connection closes
+
+
 class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -130,7 +155,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     # -- responses
     def _send(self, status: int, payload: Payload) -> None:
-        if isinstance(payload, (dict, list)):
+        if isinstance(payload, Raw):
+            body, ctype = payload.body, payload.content_type
+        elif isinstance(payload, (dict, list)):
             body = json.dumps(payload).encode("utf-8")
             ctype = "application/json"
         else:
@@ -140,6 +167,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if isinstance(payload, Raw):
+            self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -160,6 +189,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._handle()
 
     def do_PUT(self) -> None:
+        self._handle()
+
+    def do_PATCH(self) -> None:
         self._handle()
 
     def _handle(self) -> None:
@@ -183,11 +215,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if hit is None:
             return self._send(404, {"error": "not found"})
         handler, params = hit
+        limit = getattr(handler, "raw_body_limit", None)
         try:
+            body = self._json_body() if limit is None else self._raw_body(limit)
             req = Request(method=self.command, path=path, params=params, query=query,
-                          body=self._json_body(), headers=self.headers, data_dir=self.server.data_dir)
+                          body=body, headers=self.headers, data_dir=self.server.data_dir)
         except BadRequest as exc:
             return self._send(400, {"error": str(exc)})
+        except TooLarge as exc:
+            return self._send(413, {"error": str(exc)})
         try:
             status, payload = handler(req)
         except Exception as exc:
@@ -209,6 +245,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return json.loads(raw)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BadRequest(f"body is not JSON: {exc}") from None
+
+    def _raw_body(self, limit: int) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise BadRequest("bad Content-Length") from None
+        if length <= 0:
+            raise BadRequest("the body is empty")
+        if length > limit:
+            if length <= DRAIN_FACTOR * limit:
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            else:
+                self.close_connection = True
+            raise TooLarge(f"the body is over {limit // (1024 * 1024)} MB")
+        raw = self.rfile.read(length)
+        if len(raw) < length:
+            raise BadRequest("the body ended early")
+        return raw
 
     def _static(self, path: str) -> None:
         status, file = static.resolve(self.server.dist_dir, path)
