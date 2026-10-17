@@ -9,12 +9,15 @@
     watcher_for(data_dir)         the watcher start_watcher() made for that data folder, or None
 
 - A capture is two files in the dashboard's git-ignored data/captures/ (ruling R-D16, memory
-  #380): the image `<id>.<ext>` and `<id>.json` holding {id, name, path, w, h, time, issue, source},
-  where path is the stored copy's absolute path, time its UTC time (ISO 8601, `...Z`): a watched
-  file's modification time, an upload's arrival, and source the absolute path of the original a
+  #380): the image `<id>.<ext>` and `<id>.json` holding {id, name, path, w, h, time, issue, source,
+  via}, where path is the stored copy's absolute path, time its UTC time (ISO 8601, `...Z`): a
+  watched file's modification time, an upload's arrival, source the absolute path of the original a
   watched import was copied from (null for a paste, a drop and a duplicate; a json written before
-  the key existed reads as null). The json is written last, so a capture is listed only once its
-  image is complete. Captures are per machine; an issue gives them a project.
+  the key existed reads as null), and via how it came in (VIAS: `watched`, `pasted`, `dropped`,
+  `duplicate`; DASH-D1-022). A json written before `via` existed reads as `watched` when it has a
+  source path or no `source` key at all, else `pasted`; it is never rewritten to add the key. The
+  json is written last, so a capture is listed only once its image is complete. Captures are per
+  machine; an issue gives them a project.
 - The type is read from the bytes (PNG signature + IHDR, JPEG SOI + its SOF marker, WebP RIFF +
   its VP8/VP8L/VP8X header), never from a file name, and so is the size.
 - The watcher looks at the folder every 2 s and imports only files modified after its watch
@@ -46,7 +49,7 @@
   removes the info file. A file is never copied and then deleted. Only Linux has it
   (TRASH_SUPPORTED); elsewhere delete() raises TrashUnsupported and moves nothing.
 - A duplicate is a new capture of the stored bytes named `<stem> (copy)<suffix>`, with the
-  original capture's time, no issue and no source.
+  original capture's time, no issue, no source and via `duplicate`.
 """
 
 import errno
@@ -71,6 +74,7 @@ POLL_SECONDS = 2.0
 ID_RE = re.compile(r"c[0-9a-f]{12}", re.ASCII)
 CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 NOT_AN_IMAGE = "not a PNG, JPEG or WebP image"
+VIAS = ("watched", "pasted", "dropped", "duplicate")   # how a capture came in: its json's `via`
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # JPEG start-of-frame markers carry the size; C4 (DHT), C8 (JPG) and CC (DAC) share the range but do not
@@ -295,12 +299,15 @@ class CaptureStore:
     def __init__(self, data_dir: Path):
         self.root = data_dir / settings.CAPTURES_DIR
 
-    def add(self, data: bytes, name: str, ts: float, source: str | None = None) -> dict:
+    def add(self, data: bytes, name: str, ts: float, source: str | None = None, via: str = "pasted") -> dict:
         """Store `data` as a new capture named `name` at time `ts`; NotAnImage when it is not one.
-        `source` is the original's absolute path for a watched import, None for anything else."""
-        return self._new(data, name, utc_iso(ts), source)
+        `source` is the original's absolute path for a watched import, None for anything else;
+        `via` is how it came in (VIAS)."""
+        return self._new(data, name, utc_iso(ts), source, via)
 
-    def _new(self, data: bytes, name: str, when: str, source: str | None) -> dict:
+    def _new(self, data: bytes, name: str, when: str, source: str | None, via: str) -> dict:
+        if via not in VIAS:
+            raise ValueError(f"unknown via {via!r}")
         info = image_info(data)
         if info is None:
             raise NotAnImage(NOT_AN_IMAGE)
@@ -310,7 +317,7 @@ class CaptureStore:
         image = self.root / f"{cid}.{ext}"
         _write_atomic(image, data)
         capture = {"id": cid, "name": name, "path": str(image.resolve()), "w": w, "h": h,
-                   "time": when, "issue": None, "source": source}
+                   "time": when, "issue": None, "source": source, "via": via}
         _write_atomic(self.root / f"{cid}.json", (json.dumps(capture, ensure_ascii=False) + "\n").encode("utf-8"))
         return capture
 
@@ -321,9 +328,7 @@ class CaptureStore:
             return None
         if not isinstance(got, dict) or got.get("id") != file.stem:
             return None
-        if fill:
-            got.setdefault("source", None)   # stored before the key existed
-        return got
+        return _filled(got) if fill else got
 
     def list(self) -> list[dict]:
         """Every capture, newest first."""
@@ -348,7 +353,7 @@ class CaptureStore:
                 return None
             raw["issue"] = issue
             _write_atomic(self.root / f"{cid}.json", (json.dumps(raw, ensure_ascii=False) + "\n").encode("utf-8"))
-            return {**raw, "source": raw.get("source")}
+            return _filled(dict(raw))
 
     def _image_file(self, cid: str) -> tuple[Path, str] | None:
         for ext, ctype in CONTENT_TYPES.items():
@@ -475,7 +480,8 @@ class CaptureStore:
             return answer
 
     def duplicate(self, cid: str) -> dict | None:
-        """A new capture of `cid`'s stored bytes: `<stem> (copy)<suffix>`, its time, no issue, no source."""
+        """A new capture of `cid`'s stored bytes: `<stem> (copy)<suffix>`, its time, no issue, no source,
+        via `duplicate`."""
         capture = self.get(cid)
         got = None if capture is None else self.image(cid)
         if capture is None or got is None:
@@ -483,7 +489,18 @@ class CaptureStore:
         name = PurePath(str(capture.get("name") or "capture"))
         when = capture.get("time")
         return self._new(got[0], f"{name.stem} (copy){name.suffix}",
-                         when if isinstance(when, str) and when else utc_iso(time.time()), None)
+                         when if isinstance(when, str) and when else utc_iso(time.time()), None, "duplicate")
+
+
+def _filled(raw: dict) -> dict:
+    """A capture as the API answers it: the keys a json written before them lacks, filled in place.
+    `via` is read first, while a missing `source` key still tells a json stored before sources: that
+    one, or one with a source path, is a watched import; any other (a null source) a paste."""
+    if "via" not in raw:
+        source = raw.get("source")
+        raw["via"] = "watched" if "source" not in raw or (isinstance(source, str) and source) else "pasted"
+    raw.setdefault("source", None)
+    return raw
 
 
 def _log(line: str) -> None:
@@ -548,7 +565,8 @@ class Watcher:
                     continue
                 try:
                     data = Path(entry.path).read_bytes()
-                    imported.append(self.store.add(data, entry.name, st.st_mtime, source=os.path.abspath(entry.path)))
+                    imported.append(self.store.add(data, entry.name, st.st_mtime, source=os.path.abspath(entry.path),
+                                                   via="watched"))
                 except NotAnImage:
                     _log(f"passed over {entry.name}: {NOT_AN_IMAGE}")
                 except OSError as exc:

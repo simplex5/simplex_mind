@@ -260,7 +260,16 @@ export interface Capture {
   issue: string | null;
   /** The original's absolute path for a watched import; null for a paste, a drop and a duplicate. */
   source: string | null;
+  /**
+   * How it came in (DASH-D1-022). A capture stored before this was recorded reads as `watched` when
+   * it has a source path or was stored before sources were, else `pasted` (the server decides).
+   * Optional only for a fixture or answer without it: the page then reads it from `source`.
+   */
+  via?: CaptureVia;
 }
+
+/** A capture's way in: the watched folder, a paste, a drop, or Duplicate. */
+export type CaptureVia = "watched" | "pasted" | "dropped" | "duplicate";
 
 /** DELETE /api/captures/:id (and its ?dry_run=1): what goes to the system trash and what is unlinked. */
 export interface CaptureDeletion {

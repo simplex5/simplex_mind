@@ -97,6 +97,7 @@ def test_the_poller_imports_a_new_png_and_jpeg_with_their_size_and_leaves_the_or
         assert json.loads((data_dir / "captures" / (c["id"] + ".json")).read_text()) == c
         assert c["issue"] is None and c["time"].endswith("Z")
         assert c["source"] == str(folder / c["name"])
+        assert c["via"] == "watched"
     assert Path(got[0]["path"]).read_bytes() == a and Path(got[1]["path"]).read_bytes() == b
     # the originals are where they were, unchanged
     assert sorted(p.name for p in folder.iterdir()) == ["Screenshot from 2026-10-17 14-21-07.png", "photo.jpeg"]
@@ -194,8 +195,8 @@ def test_post_stores_a_png_body_under_the_tmp_data_folder(live):
                      headers={"Origin": f"http://127.0.0.1:{live.port}"})
     assert res.status == 200, res.text
     c = json.loads(res.body)
-    assert set(c) == {"id", "name", "path", "w", "h", "time", "issue", "source"}
-    assert (c["name"], c["w"], c["h"], c["issue"], c["source"]) == ("Screenshot from 2026-10-17 14-21-07.png", 120, 80, None, None)
+    assert set(c) == {"id", "name", "path", "w", "h", "time", "issue", "source", "via"}
+    assert (c["name"], c["w"], c["h"], c["issue"], c["source"], c["via"]) == ("Screenshot from 2026-10-17 14-21-07.png", 120, 80, None, None, "pasted")
     assert Path(c["path"]) == (live.data_dir / "captures" / (c["id"] + ".png")).resolve()
     assert Path(c["path"]).read_bytes() == data
     assert json.loads((live.data_dir / "captures" / (c["id"] + ".json")).read_text()) == c
@@ -543,11 +544,11 @@ def test_a_recorded_original_that_is_gone_says_so(live, shots, tmp_trash):
 
 
 def old_json(live, data: bytes, name: str) -> dict:
-    """A capture stored before sources were recorded: its json has no `source` key."""
+    """A capture stored before sources were recorded: its json has no `source` key (nor `via`)."""
     c = captures.CaptureStore(live.data_dir).add(data, name, time.time())
     file = live.data_dir / "captures" / (c["id"] + ".json")
     raw = json.loads(file.read_text())
-    del raw["source"]
+    del raw["source"], raw["via"]
     file.write_text(json.dumps(raw))
     return c
 
@@ -756,6 +757,7 @@ def test_duplicate_makes_a_new_capture_of_the_stored_bytes_beside_the_original(l
     d = json.loads(res.body)
     assert d["id"] != c["id"] and captures.ID_RE.fullmatch(d["id"])
     assert (d["name"], d["time"], d["issue"], d["source"], d["w"], d["h"]) == ("shot (copy).png", c["time"], None, None, 14, 10)
+    assert (c["via"], d["via"]) == ("watched", "duplicate")
     assert Path(d["path"]).read_bytes() == data and d["path"] != c["path"]
     assert json.loads((live.data_dir / "captures" / (d["id"] + ".json")).read_text()) == d
     assert {x["id"] for x in capture_list(live)} == {c["id"], d["id"]}
@@ -976,3 +978,59 @@ def test_when_the_stored_copy_cannot_be_put_back_the_trash_error_is_still_the_an
     with pytest.raises(captures.TrashFailed, match="to the trash: Permission denied$") as raised:
         store.delete(d["id"], shots)
     assert str(raised.value.__cause__) == "[Errno 13] Permission denied (the put-back)"
+
+
+# -- how a capture came in: `via` (DASH-D1-022)
+
+def test_an_upload_records_the_via_its_header_names_and_anything_else_as_pasted(live):
+    def via(header: str | None) -> str:
+        c = json.loads(post_image(live, png(2, 2), headers=None if header is None else {"X-Capture-Via": header}).body)
+        assert json.loads((live.data_dir / "captures" / (c["id"] + ".json")).read_text())["via"] == c["via"]
+        return c["via"]
+    assert via("pasted") == "pasted"
+    assert via("dropped") == "dropped"
+    assert via(" dropped ") == "dropped"
+    for other in (None, "", "watched", "duplicate", "Dropped", "drop"):
+        assert via(other) == "pasted", other
+
+
+def test_the_store_refuses_an_unknown_via_and_writes_nothing(tmp_path):
+    with pytest.raises(ValueError, match="unknown via"):
+        captures.CaptureStore(tmp_path).add(png(2, 2), "x.png", time.time(), via="emailed")
+    assert not (tmp_path / "captures").exists() or stored(tmp_path) == []
+
+
+def old_capture(data_dir: Path, raw: dict) -> Path:
+    """A json as an earlier dashboard wrote it (no `via`, perhaps no `source`) beside its image."""
+    root = data_dir / "captures"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / (raw["id"] + ".png")).write_bytes(png(3, 3))
+    file = root / (raw["id"] + ".json")
+    file.write_text(json.dumps({"name": "old.png", "path": str(root / (raw["id"] + ".png")), "w": 3, "h": 3,
+                                "time": "2026-10-01T10:00:00.000Z", "issue": None, **raw}))
+    return file
+
+
+def test_a_capture_stored_before_via_reads_as_watched_or_pasted_and_its_json_is_never_rewritten(live):
+    cases = {
+        "c0000000000a1": ({}, "watched", None),                                 # stored before sources
+        "c0000000000a2": ({"source": "/home/u/Pictures/Screenshots/a.png"}, "watched", "/home/u/Pictures/Screenshots/a.png"),
+        "c0000000000a3": ({"source": None}, "pasted", None),                    # a paste, a drop or a duplicate
+        "c0000000000a4": ({"source": ""}, "pasted", None),
+    }
+    files = {cid: old_capture(live.data_dir, {"id": cid, **extra}) for cid, (extra, _, _) in cases.items()}
+    before = {cid: f.read_bytes() for cid, f in files.items()}
+    got = {c["id"]: c for c in capture_list(live)}
+    for cid, (_, via, source) in cases.items():
+        assert got[cid]["via"] == via, cid
+        assert (got[cid]["source"] or None) == source, cid
+        assert live.request("GET", "/api/captures/" + cid + "/image").status == 200, cid
+    # reading, and the store's own read, rewrite nothing
+    store = captures.CaptureStore(live.data_dir)
+    assert [store.get(cid)["via"] for cid in cases] == [v for _, v, _ in cases.values()]
+    assert {cid: f.read_bytes() for cid, f in files.items()} == before
+    # setting an issue writes the issue only: the json still has no via
+    res = patch(live, "c0000000000a1", b'{"issue": "I-09"}')
+    assert res.status == 200 and json.loads(res.body)["via"] == "watched"
+    raw = json.loads(files["c0000000000a1"].read_text())
+    assert raw["issue"] == "I-09" and "via" not in raw and "source" not in raw

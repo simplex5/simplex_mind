@@ -72,7 +72,7 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
   const date = row.date;
   const open = date ? () => navigate(runnerPath(row.project, date, row.name)) : undefined;
   return (
-    <button data-testid="checklist-row" disabled={!open} onClick={open} title={open ? row.path_rel : row.path_rel + " (not in a day folder: cannot be opened)"}
+    <button data-testid="checklist-row" data-focus="inset" disabled={!open} onClick={open} title={open ? row.path_rel : row.path_rel + " (not in a day folder: cannot be opened)"}
       style={{ all: "unset", cursor: open ? "pointer" : "default", display: "grid", gridTemplateColumns: "96px 72px minmax(0,1fr) auto", gap: 12, alignItems: "center", padding: "10px 14px", borderBottom: "1px solid var(--border-hair)", opacity: open ? 1 : 0.6 }}>
       <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--text-muted)" }}>{date ?? "—"}</span>
       <span style={{ ...kitMono, color: "var(--text-faint)" }}>{round ? "Round " + round : ""}</span>
