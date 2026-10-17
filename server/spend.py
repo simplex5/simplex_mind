@@ -3,6 +3,8 @@ R-D32), read from the brain's conversation_history.db and never written.
 
     of_ticket(ticket_id, prefixes) -> {tokens, main_tokens, subagent_tokens, sessions: [Session]}
                                         cached CACHE_S per ticket
+    of_board(prefixes) -> {ticket id: {tokens, main_tokens, subagent_tokens}}
+                                        every ticket at once, in one pass; cached CACHE_S (the Board, DASH-D1-035)
     clear_cache()
     instant(text) -> datetime | None    a brain or capture time as an aware UTC datetime
     iso(dt) -> str                      `YYYY-MM-DDTHH:MM:SSZ`
@@ -49,6 +51,19 @@ Session = {session, first_at, tokens, shared_with, prompt, files}, oldest first.
   the token measure (agent_usage.usage_not_ready()) raises NotReady with the brain's text, and
   nothing is cached.
 - conversation_db.get_connection() is never called: it creates the file and migrates it.
+
+The Board (DASH-D1-035, ruling memory #408) shows every ticket's tokens, so of_board reads them all in
+one pass instead of of_ticket per ticket (measured on a live history: 0.2 s against 1.4 s a ticket):
+- the ticket ids of every session with a text row, through ticket_sets (the same per-session cache),
+- BOARD_FRESH  SELECT session_id, SUM(input + cache creation + output) FROM message_usage
+               WHERE counted = 1 AND agent_id IS NULL GROUP BY session_id
+- BOARD_AGENTS SELECT ticket, SUM(input + cache creation + output) FROM message_usage
+               WHERE counted = 1 AND ticket IS NOT NULL GROUP BY ticket
+A session's share for a ticket is split as of_ticket splits it. The one difference: a session counts
+for a ticket when TICKET_RE finds the id in its spoken text, which matches the uppercase hyphenated id
+only, where of_ticket's FTS phrase also matches it in lower case or with `_` or spaces between its
+parts. So a Board figure can read below the Issues spend of the same ticket (on the live history, 1
+ticket of 352, by 0.3%). Tickets the history never names are absent (zero).
 """
 
 import threading
@@ -67,6 +82,7 @@ FRESH_COLUMNS = ("input_tokens", "cache_creation_tokens", "output_tokens")   # c
 _cache: dict[str, tuple[float, dict]] = {}
 _cache_lock = threading.Lock()
 _tickets_of: dict[str, tuple[tuple, frozenset]] = {}   # session id -> (VERSIONS key, tickets it mentions)
+_board: list[tuple[float, dict]] = []   # of_board's one cached answer
 
 
 class NotReady(RuntimeError):
@@ -83,6 +99,7 @@ def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
         _tickets_of.clear()
+        _board.clear()
 
 
 def instant(text) -> datetime | None:
@@ -215,4 +232,48 @@ def of_ticket(ticket_id: str, prefixes: frozenset) -> dict:
     value = _read(ticket_id, prefixes)
     with _cache_lock:
         _cache[ticket_id] = (now, value)
+    return value
+
+
+def _read_board(prefixes: frozenset) -> dict:
+    au = agent_usage()
+    not_ready = au.usage_not_ready()
+    if not_ready:
+        raise NotReady(not_ready)
+    fresh_sql = " + ".join(FRESH_COLUMNS)
+    ids = [r["session_id"] for r in au._usage("SELECT DISTINCT session_id FROM messages WHERE kind = 'text'")]
+    # TICKET_RE matches the uppercase hyphenated id only (of_ticket's FTS phrase also matches other
+    # spellings), so a ticket's Board figure can read below its Issues spend
+    tickets = ticket_sets(ids)
+    fresh = {r["session_id"]: r["tokens"] for r in au._usage(
+        f"SELECT session_id, COALESCE(SUM({fresh_sql}), 0) AS tokens FROM message_usage "
+        f"WHERE counted = 1 AND agent_id IS NULL GROUP BY session_id")}
+    main: dict[str, float] = {}
+    for sid, found in tickets.items():
+        tokens = fresh.get(sid, 0)
+        if not tokens:
+            continue
+        own = {t for t in found if prefix(t) in prefixes}
+        for t in found:
+            main[t] = main.get(t, 0.0) + tokens / len(own | {t})
+    agents = {r["ticket"]: r["tokens"] for r in au._usage(
+        f"SELECT ticket, COALESCE(SUM({fresh_sql}), 0) AS tokens FROM message_usage "
+        f"WHERE counted = 1 AND ticket IS NOT NULL GROUP BY ticket")}
+    out = {}
+    for t in set(main) | set(agents):
+        m, s = round(main.get(t, 0.0)), agents.get(t, 0)
+        out[t] = {"tokens": m + s, "main_tokens": m, "subagent_tokens": s}
+    return out
+
+
+def of_board(prefixes: frozenset) -> dict:
+    """_read_board(), read again only once CACHE_S have passed since the last read (whatever prefixes a
+    later call passes, as of_ticket)."""
+    now = time.monotonic()
+    with _cache_lock:
+        if _board and now - _board[0][0] < CACHE_S:
+            return _board[0][1]
+    value = _read_board(prefixes)
+    with _cache_lock:
+        _board[:] = [(now, value)]
     return value

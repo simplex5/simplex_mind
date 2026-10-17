@@ -119,7 +119,7 @@ async function openBoard(url = "/board") {
 describe("Board: each column sorts and filters on its own (DASH-D1-020)", () => {
   it("every sort and direction orders the one column, under its own URL keys; the other columns keep the brain's order", async () => {
     await openBoard();
-    expect(COLUMN_SORTS.map((o) => o.label)).toEqual(["Priority", "Date created", "Last updated"]);
+    expect(COLUMN_SORTS.map((o) => o.label)).toEqual(["Priority", "Date created", "Last updated", "Attempts", "Tokens"]);
     expect(colIds("open")).toEqual(["O-1", "O-3", "O-5", "O-4", "O-2"]);      // the brain's order: priority, then oldest
     expect(colIds("awaiting")).toEqual(["A-1", "A-3", "A-2"]);
     const dir = () => within(col("open")).getByTestId("open.sort-dir");
