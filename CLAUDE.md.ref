@@ -36,7 +36,12 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
 
 1. **Every write goes through a brain function.** The server never opens a brain database for
    writing itself, so the closure guard, memory scope and duplicate rules apply unchanged.
-   Reads open databases read-only (`mode=ro`); they are WAL, so the hooks are never blocked.
+   Reads go through the brain's own read functions (`ticket_db.list_tickets_all`, `get_ticket`,
+   `memory_db.list_entries`, `entry_chain`) on the brain's own connections, which may run the
+   brain's forward-only schema migrations like any `simplex` command (rulings R-D4, R-D9,
+   memories #369, #372). SQL the server writes itself (the memory search) opens read-only
+   (`mode=ro`). Reads never write rows, access bookkeeping or files. The databases are WAL, so
+   the hooks are never blocked.
 2. **v1 writes exactly one kind of file:** a checklist's `<name>_reviewed.md` twin, beside the
    original under that repo's `testing/`. Only checkbox characters change, plus a `**Seen:**`
    fenced block after each failed step. It never overwrites an existing twin without an
