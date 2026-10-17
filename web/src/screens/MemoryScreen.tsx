@@ -11,6 +11,7 @@ import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
 import { Tabs } from "../components/navigation/Tabs";
+import { memoryScope } from "../notes/model";
 import { closeItem, entryValue, openItem, setEntryValue, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
@@ -486,6 +487,8 @@ export function MemoryScreen() {
   const projectNames = projects.map((p) => p.name);
   const scopes = [{ value: ALL_SCOPES, label: "All scopes" }, { value: "global", label: "global" }, ...projectNames.map((n) => ({ value: n, label: n }))];
   if (!scopes.some((s) => s.value === scope)) scopes.push({ value: scope, label: scope });
+  // New memory writes only the scopes recall reads: simplex_mind's own memories are global (routes/common.py memory_scope)
+  const writeScopes = [...new Set(["global", ...projectNames.map(memoryScope)])];
   const items = review.data?.items ?? [];
   const now = new Date();
   const variables = reviewFilters(items, query, now);
@@ -541,7 +544,7 @@ export function MemoryScreen() {
             : <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} onCorrect={correct} onFix={fix} />}
         </div>
       </div>
-      <NewMemoryDialog open={writing} scopes={["global", ...projectNames]} defaultScope={scope !== ALL_SCOPES ? scope : "global"} floor={review.data?.recall_limits?.min_importance ?? null}
+      <NewMemoryDialog open={writing} scopes={writeScopes} defaultScope={scope !== ALL_SCOPES ? memoryScope(scope) : "global"} floor={review.data?.recall_limits?.min_importance ?? null}
         onClose={() => setWriting(false)} onWritten={wroteEntry} />
     </>
   );

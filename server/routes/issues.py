@@ -132,6 +132,8 @@ or a non-text note is 400).
   of Actual, a blank line before the old Actual, formatted again; then
   ticket_db.append_note(`Still broken (<YYYY-MM-DD HH:MM>): <note>`, or `Still broken (<YYYY-MM-DD
   HH:MM>)` with Actual left as it is when the note is blank), the time UTC.
+- Still broken is still_broken(), shared with the Board (routes/tickets.py PATCH `still_broken`), which
+  passes the column the issue was dropped on as the status; Verify's is always open.
 - The status is written first. The note is then tried twice (NOTE_TRIES, NOTE_RETRY_S apart); when
   both fail (a locked tickets.db, say) the answer is still 200, the Issue with a `warning` saying the
   status changed but its history entry could not be written, and that the attempt count will not
@@ -809,26 +811,43 @@ def verify_issue(req: Request) -> tuple[int, dict]:
         # the brain's CLOSURE CONFIRMED note does not say it closed to done: this note does
         note = f"{VERIFIED_NOTE} ({_stamp()}): {confirmed}"
     else:
-        fields: dict = {"status": "open"}
-        if text:
-            w = issues.parse_writeup(ticket.get("description"))
-            w["actual"] = f"{text}\n\n{w['actual']}" if w["actual"] else text
-            error = issues.writeup_error(w)
-            if error:
-                raise Fail(400, error)
-            fields["description"] = description(w, store)
-        got = tdb.update_ticket(ticket["id"], target=name, **fields)
-        if not got.get("success"):
-            raise Fail(409, str(got.get("error") or "the brain refused the change"))
-        note = f"{STILL_BROKEN} ({_stamp()})" + (f": {text}" if text else "")
+        stored, warning = still_broken(req, name, ticket, text, "open")
+        if warning:
+            return 200, {**issue_view(name, stored, store, _data_dir(req)), "warning": warning}
+        return 200, issue_view(name, stored, store, _data_dir(req))
     noted = _append_note(tdb, ticket["id"], note, name)
     if noted is None:
-        return 200, {**issue_view(name, got["ticket"], store, _data_dir(req)),
-                     "warning": f"{ticket['id']} is {got['ticket'].get('status')}, but its "
-                                f"{'Verified' if result == 'verified' else 'Still broken'} history entry "
-                                f"could not be written to the ticket's notes; the attempt count will not "
-                                f"include this round"}
+        return 200, {**issue_view(name, got["ticket"], store, _data_dir(req)), "warning": _unnoted(got["ticket"], "Verified")}
     return 200, issue_view(name, noted["ticket"], store, _data_dir(req))
+
+
+def _unnoted(stored: dict, kind: str) -> str:
+    return (f"{stored['id']} is {stored.get('status')}, but its {kind} history entry could not be written to "
+            f"the ticket's notes; the attempt count will not include this round")
+
+
+def still_broken(req: Request, name: str, ticket: dict, text: str, status: str) -> tuple[dict, str | None]:
+    """Verify's Still broken step for an issue at VERIFY_FROM, moving it to `status` (Verify: open; the
+    Board: the column it was dropped on, DASH-D1-048 ruling memory #412): update_ticket(status, with a
+    note the description too: the note at the top of Actual), then the `Still broken (<stamp>)[: <note>]`
+    note fix_rounds counts. (the stored ticket, None), or with the warning when the note could not be
+    written; Fail 400 for a write-up the note breaks, 409 for the brain's refusal (nothing changed)."""
+    tdb = ticket_db()
+    fields: dict = {"status": status}
+    if text:
+        w = issues.parse_writeup(ticket.get("description"))
+        w["actual"] = f"{text}\n\n{w['actual']}" if w["actual"] else text
+        error = issues.writeup_error(w)
+        if error:
+            raise Fail(400, error)
+        fields["description"] = description(w, _store(req))
+    got = tdb.update_ticket(ticket["id"], target=name, **fields)
+    if not got.get("success"):
+        raise Fail(409, str(got.get("error") or "the brain refused the change"))
+    noted = _append_note(tdb, ticket["id"], f"{STILL_BROKEN} ({_stamp()})" + (f": {text}" if text else ""), name)
+    if noted is None:
+        return got["ticket"], _unnoted(got["ticket"], STILL_BROKEN)
+    return noted["ticket"], None
 
 
 register("GET", "/api/issues", list_issues)

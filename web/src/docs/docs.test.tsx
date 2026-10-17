@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
 import type { Doc, Issue, IssueList, IssueProject } from "../api/types";
@@ -7,6 +7,7 @@ import { goBack, parentOf } from "../shell/back";
 import { attachBlocked, attachedTo, docReadPath, normDocPath, splitDocId } from "./model";
 import { hideComments, parseInline, parseMarkdown } from "./markdown";
 import { NO_ISSUE_LINE, PICK_DOC, SEARCH_DEBOUNCE_MS } from "./DocsScreen";
+import { SETTINGS_UNREADABLE } from "../screens/states";
 
 // Review › Docs & notes (DASH-D1-032). The api module is the real one: reads and writes go through
 // fetch to the stub below, a small fake server holding the docs index, the docs' text and the issues.
@@ -54,6 +55,8 @@ interface Server {
   open?: () => Response | undefined;
   /** Hold the issues' answer until released (the Attached chips wait for it). */
   issuesHeld?: Promise<void>;
+  /** GET /api/settings settings_error: why data/settings.json (doc_globs) cannot be read. */
+  settingsError?: string;
 }
 
 /** The server's search (server/docs.py search): every word in title, path or text; title hits, then path, then text. */
@@ -105,6 +108,7 @@ function stub(srv: Server): void {
       return found ? json(found) : json({ error: "not found" }, 404);
     }
     if (path === "/api/captures") return json([]);
+    if (path === "/api/settings") return json({ watch_folder: "/w", watch_folder_display: "/w", watch_folder_exists: true, circle_limit: {}, settings_error: srv.settingsError ?? null });
     return json([]);
   }));
 }
@@ -183,6 +187,18 @@ describe("the markdown reader (a small safe one)", () => {
     ]);
   });
 
+  it("a comment at a line's start runs to its --> whatever the blank lines, as server/docs.py reads it (DASH-D1-032 F3)", () => {
+    const block = ["<!--", "# Old title", "", "Old paragraph", "", "```", "old code", "```", "--> kept", "# Real title"];
+    expect(hideComments(block)).toEqual([null, null, null, null, null, null, null, null, " kept", "# Real title"]);
+    expect(parseMarkdown(block.join("\n"))).toEqual([{ type: "p", text: "kept" }, { type: "h", level: 1, text: "Real title" }]);
+    expect(hideComments(["   <!-- three spaces", "", "-->", "x"])).toEqual([null, null, null, "x"]);
+    // not at the line's start (four spaces is code; text before it): its paragraph only, as before
+    expect(hideComments(["    <!-- a", "", "-->"])).toEqual(["    <!-- a", "", "-->"]);
+    expect(hideComments(["A <!-- b", "", "-->"])).toEqual(["A <!-- b", "", "-->"]);
+    // with no --> after it at all it hides nothing
+    expect(hideComments(["<!-- never closed", "", "# Real title"])).toEqual(["<!-- never closed", "", "# Real title"]);
+  });
+
   it("comment lines inside a ~~~ or ``` fence stay; a comment closed later in its paragraph is hidden (review F1)", () => {
     expect(parseMarkdown("~~~html\n<!-- a\nb -->\n<p>x</p>\n~~~")).toEqual([{ type: "code", text: "<!-- a\nb -->\n<p>x</p>" }]);
     expect(parseMarkdown("```\n<!-- c -->\n```")).toEqual([{ type: "code", text: "<!-- c -->" }]);
@@ -256,6 +272,19 @@ describe("Docs & notes: the list", () => {
     const row = screen.getByTestId("doc-row-alpha:docs/elevation.md");
     expect(row.textContent).toBe("Elevation chartalpha · docs/elevation.md");
     expect(screen.getByTestId("docs-toolbar").textContent).toContain("6 of 6 docs");
+  });
+
+  it("says when data/settings.json cannot be read: every project's docs are then indexed by the defaults (slice 3 review M1)", async () => {
+    const srv = server();
+    open("/review/docs");
+    await screen.findByTestId("doc-row-alpha:notes/todo.md");
+    await waitFor(() => expect(srv.calls.some((c) => c.path === "/api/settings")).toBe(true));
+    expect(screen.queryByTestId("settings-error")).toBeNull();
+    cleanup();
+    const reason = "/d/data/settings.json is not valid JSON (Expecting value): fix it by hand or remove it; until then the dashboard uses the defaults and saves nothing to it";
+    server().settingsError = reason;
+    open("/review/docs");
+    expect((await screen.findByTestId("settings-error")).textContent).toBe(SETTINGS_UNREADABLE + reason);
   });
 
   it("sorts by Title and Path, each way, in the URL", async () => {

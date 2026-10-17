@@ -16,7 +16,7 @@ import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepOwnCase } from "../shell/productName";
 import { useToast } from "../shell/toast";
-import { BoardDnd, ConfirmMoveDialog, DoneColumn, DRAG_LINE, DROP_LABEL, DropColumn, needsWords, useCardDrag, type DropStatus } from "./boardDrag";
+import { asksStillBroken, BoardDnd, ConfirmMoveDialog, DoneColumn, DRAG_LINE, DROP_LABEL, DropColumn, LeaveAwaitingDialog, needsWords, useCardDrag, type DropStatus } from "./boardDrag";
 import { applyFilters, chosenCount, chosenValues, FilterRow, prefixed, valueCounts, type FilterVariable } from "./filters";
 import { compareBy, DirButton, sortItems, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
@@ -192,13 +192,14 @@ const META_ROW: React.CSSProperties = { display: "flex", gap: 10, alignItems: "c
 
 /**
  * A card's face (README §8): id and badges, title, the hand-off's meta row (project · captures · attempts ·
- * tokens, warn when circling · origin, the brain's own value), the Board's own row (type, findings, UF,
+ * tokens, warn with the badge · origin, the brain's own value), the Board's own row (type, findings, UF,
  * subject), and the Going in circles? badge while circling and not closed (done or wont_fix). Drawn in the column and, while
  * dragged, under the pointer.
  */
 function CardFace({ ticket }: { ticket: Ticket }) {
   const findingsWarn = ticket.findings_open > 0;
-  const circling = ticket.circling === true;
+  // a closed ticket is not going in circles: no badge, and its tokens are not in the warn colour either
+  const circling = ticket.circling === true && ticket.status !== "done" && ticket.status !== "wont_fix";
   return (
     <>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -228,7 +229,7 @@ function CardFace({ ticket }: { ticket: Ticket }) {
         {Boolean(ticket.user_facing) && <span title="User-facing">UF</span>}
         {ticket.subject && <span>{ticket.subject}</span>}
       </div>
-      {circling && ticket.status !== "done" && ticket.status !== "wont_fix" && <div><Badge tone="warn" dot data-testid="circling-badge">Going in circles?</Badge></div>}
+      {circling && <div><Badge tone="warn" dot data-testid="circling-badge">Going in circles?</Badge></div>}
     </>
   );
 }
@@ -383,8 +384,11 @@ interface Move {
   prev?: Move;
 }
 
-/** The last refusal (fix round 1 ruling): kept under the toolbar until dismissed or the next move succeeds. */
-export interface Refusal { id: string; from: TicketStatus; to: DropStatus; text: string }
+/**
+ * The last refusal (fix round 1 ruling): kept under the toolbar until dismissed or a move sent after it
+ * succeeds. `seq` is the refused drop's (useMoves counts them): the answer to a move sent before it leaves it.
+ */
+export interface Refusal { id: string; from: TicketStatus; to: DropStatus; text: string; seq: number }
 
 /** Now as a tickets.db timestamp (`YYYY-MM-DD HH:MM:SS`, UTC). */
 const dbNow = (): string => new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -396,15 +400,17 @@ const statusLabel = (s: TicketStatus): string => (s === "merged" ? "Merged" : DR
  * refusal (the closure guard's 409, with the brain's own text) puts the card back where the server last
  * had it (the last answered move, else the poll) and keeps the text in the refusal line under the
  * toolbar; a short toast points to it. A guarded close (needsWords) first asks the user's words in a
- * Dialog; Cancel sends nothing.
+ * Dialog; an issue leaving Awaiting you (asksStillBroken) first asks Still broken (Verify's round, with
+ * what the user saw: `still_broken`) or Just move it (ruling memory #412). Cancel sends nothing.
  */
 function useMoves(refresh: () => void, startedAt: number | null) {
   const toast = useToast();
   const [moves, setMoves] = React.useState<Record<string, Move>>({});
   const [asking, setAsking] = React.useState<{ ticket: Ticket; status: DropStatus } | null>(null);
+  const [leaving, setLeaving] = React.useState<{ ticket: Ticket; status: DropStatus } | null>(null);
   const [refusal, setRefusal] = React.useState<Refusal | null>(null);
   const seq = React.useRef(0);
-  const send = (ticket: Ticket, status: DropStatus, words?: string) => {
+  const send = (ticket: Ticket, status: DropStatus, words?: string, stillBroken?: string) => {
     const n = ++seq.current;
     const closed = status === "done" || status === "wont_fix";
     const from = ticket.status;
@@ -413,7 +419,8 @@ function useMoves(refresh: () => void, startedAt: number | null) {
       const prev = cur && cur.at !== Infinity ? cur : cur?.prev;
       return { ...m, [ticket.id]: { fields: { status, resolved_at: closed ? dbNow() : null, updated_at: dbNow() }, at: Infinity, seq: n, prev } };
     });
-    apiPatch<Ticket>("/api/tickets/" + encodeURIComponent(ticket.id), words === undefined ? { status } : { status, confirmed: words }).then(
+    const body = words !== undefined ? { status, confirmed: words } : stillBroken !== undefined ? { status, still_broken: stillBroken } : { status };
+    apiPatch<Ticket & { warning?: string }>("/api/tickets/" + encodeURIComponent(ticket.id), body).then(
       (got) => {
         const answered: Move = { fields: { status: got.status, resolved_at: got.resolved_at, updated_at: got.updated_at }, at: Date.now(), seq: n };
         setMoves((m) => {
@@ -421,8 +428,9 @@ function useMoves(refresh: () => void, startedAt: number | null) {
           // a later drop still out keeps its place; this answer becomes what it falls back to
           return { ...m, [ticket.id]: cur && cur.seq > n ? { ...cur, prev: answered } : answered };
         });
-        setRefusal(null);
-        toast(ticket.id + " → " + DROP_LABEL[status], "ok");
+        setRefusal((r) => (r && r.seq > n ? r : null));   // a move sent before the refused one leaves its line
+        toast(ticket.id + " → " + DROP_LABEL[status] + (stillBroken !== undefined ? " · still broken" : ""), "ok");
+        if (got.warning) toast(keepOwnCase(got.warning), "warn");   // the round's note could not be written
         refresh();
       },
       (err: unknown) => {
@@ -433,13 +441,14 @@ function useMoves(refresh: () => void, startedAt: number | null) {
           return cur.prev ? { ...rest, [ticket.id]: cur.prev } : rest;
         });
         const text = err instanceof ApiError ? err.detail ?? err.message : String(err);
-        setRefusal({ id: ticket.id, from, to: status, text });
+        setRefusal((r) => (r && r.seq > n ? r : { id: ticket.id, from, to: status, text, seq: n }));
         toast(ticket.id + " → " + DROP_LABEL[status] + " refused: the reason is under the toolbar", "danger");
       },
     );
   };
   const drop = (ticket: Ticket, status: DropStatus) => {
     if (needsWords(ticket, status)) setAsking({ ticket, status });
+    else if (asksStillBroken(ticket, status)) setLeaving({ ticket, status });
     else send(ticket, status);
   };
   /** The tickets with each move still newer than the poll's answer applied. */
@@ -451,8 +460,12 @@ function useMoves(refresh: () => void, startedAt: number | null) {
     <ConfirmMoveDialog key={asking.ticket.id + asking.status} ticket={asking.ticket} status={asking.status} onCancel={() => setAsking(null)}
       onConfirm={(words) => { setAsking(null); send(asking.ticket, asking.status, words); }} />
   );
+  const leave = leaving && (
+    <LeaveAwaitingDialog key={leaving.ticket.id + leaving.status} ticket={leaving.ticket} status={leaving.status} onCancel={() => setLeaving(null)}
+      onMove={(seen) => { setLeaving(null); send(leaving.ticket, leaving.status, undefined, seen ?? undefined); }} />
+  );
   const refused = refusal && <RefusalLine refusal={refusal} onDismiss={() => setRefusal(null)} />;
-  return { drop, apply, dialog, refused };
+  return { drop, apply, dialog: dialog || leave, refused };
 }
 
 /** The last refused move under the toolbar: the ticket, the move, and the brain's text with its line breaks. */
@@ -525,7 +538,7 @@ export function BoardScreen() {
           </div>
         )}
         {/* README §8: N tickets · Nk tokens · drag cards between columns; no tokens part while the history cannot give them */}
-        <div data-testid="board-count" style={{ ...kitMono, paddingBottom: 8 }}>{shown + " tickets · " + (spendError === null ? kTokens(tokens) + "k tokens · " : "") + DRAG_LINE}</div>
+        <div data-testid="board-count" style={{ ...kitMono, paddingBottom: 8 }}>{shown + (shown === 1 ? " ticket · " : " tickets · ") + (spendError === null ? kTokens(tokens) + "k tokens · " : "") + DRAG_LINE}</div>
       </div>
       {moves.refused}
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>

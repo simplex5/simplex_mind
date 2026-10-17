@@ -125,6 +125,20 @@ def test_visible_lines_matches_the_readers_rules():
     assert docs.visible_lines(["A <!-- never closed", "", "then --> here"]) == ["A <!-- never closed", "", "then --> here"]
 
 
+def test_a_line_start_comment_runs_to_its_close_whatever_the_blank_lines():
+    """DASH-D1-032 F3: a commented-out block of paragraphs (CommonMark's HTML block) stays hidden, and
+    title_of does not take its title from inside one; web/src/docs/markdown.ts hideComments in step."""
+    block = ["<!--", "# Old title", "", "Old paragraph", "", "```", "old code", "```", "--> kept", "# Real title"]
+    assert docs.visible_lines(block) == [None, None, None, None, None, None, None, None, " kept", "# Real title"]
+    assert docs.title_of("\n".join(block) + "\n", "f.md") == "Real title"
+    assert docs.visible_lines(["   <!-- three spaces", "", "-->", "x"]) == [None, None, None, "x"]
+    # not at the line's start (four spaces is code; text before it): its paragraph only, as before
+    assert docs.visible_lines(["    <!-- a", "", "-->"]) == ["    <!-- a", "", "-->"]
+    assert docs.visible_lines(["A <!-- b", "", "-->"]) == ["A <!-- b", "", "-->"]
+    # with no --> after it at all it hides nothing
+    assert docs.visible_lines(["<!-- never closed", "", "# Real title"]) == ["<!-- never closed", "", "# Real title"]
+
+
 def test_group_of_and_glob_regex():
     assert docs.group_of("docs/a/b.md") == "Specs"
     assert docs.group_of("notes/x.md") == "Notes"

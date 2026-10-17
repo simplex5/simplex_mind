@@ -12,7 +12,7 @@ import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
 import { navigate, queryString, setQuery, useSearchParams } from "../router";
 import { applyFilters, chosenCount, FilterRow, valueCounts } from "../screens/filters";
-import { ListState } from "../screens/states";
+import { ListState, SettingsError } from "../screens/states";
 import { TopBar } from "../shell/TopBar";
 import { keepOwnCase } from "../shell/productName";
 import { useToast } from "../shell/toast";
@@ -420,6 +420,7 @@ export function CapturesScreen() {
             style={set ? { color: "var(--phosphor)" } : undefined} onClick={() => setFiltering((o) => !o)}>{"Filters" + (set ? " · " + set : "")}</Button>
           <div style={{ width: 150 }}><Select aria-label="Sort" value={oldest ? OLDEST_FIRST : NEWEST_FIRST} onChange={(e) => setQuery({ sort: e.target.value === OLDEST_FIRST ? "oldest" : null })} options={[NEWEST_FIRST, OLDEST_FIRST]} /></div>
         </div>
+        <SettingsError text={settings.data?.settings_error} />
         {filtering && <FilterRow variables={variables} query={query} counts={counts} />}
         <ListState what="captures" data={captures} error={error} count={list.length}
           empty={all.length > 0 ? NONE_MATCH : "No captures yet"} />

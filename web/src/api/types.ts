@@ -130,7 +130,7 @@ export interface ChecklistSummary {
   pending: boolean;
   /** Every ticket id the file cites. */
   ticket_ids: string[];
-  /** The ticket ids its header block names (title and text before the first `##`): the tickets it is a round of (DASH-D1-031). */
+  /** The tickets it is a round of (DASH-D1-031, server/routes/checklists.py round_ids): the ids its `# Title` line or its "closes only on your marks" sentence names, then every ticket that records the file as its checklist. */
   round_ticket_ids: string[];
   verified_against: string | null;
   /** Commits under its Covers paths since verification; null when unknown or not audited (completed). */
@@ -438,6 +438,8 @@ export interface Settings {
   watch_folder_exists: boolean;
   /** Every registered project's limit, the default {attempts: 3, tokens_k: 80} when the user set none. */
   circle_limit: Record<string, CircleLimit>;
+  /** Why data/settings.json cannot be read (then every value here is the default and a save is refused), or null. */
+  settings_error: string | null;
 }
 
 /** An issue's severity (the hand-off's); the server maps it to the ticket's priority both ways. */

@@ -65,7 +65,10 @@ def visible_lines(lines: list[str]) -> list[str | None]:
     """Each line as the reader shows it (web/src/docs/markdown.ts hideComments, the same rules): HTML
     comments removed outside ``` and ~~~ fences and `code` spans, None for a line that held nothing but
     (part of) a comment. A comment closes at the first `-->` on its line or a later line of its
-    paragraph; a `<!--` that is not closed before a blank line, a fence or the end stays as text."""
+    paragraph; one that starts its line (up to three spaces before it) closes at the first `-->` on any
+    later line, blank lines and fences in between (CommonMark's HTML block). A `<!--` that is not
+    closed so (before a blank line, a fence or the end; for one at a line's start, before the end)
+    stays as text."""
     out: list[str | None] = []
     fence: str | None = None
     i = 0
@@ -99,13 +102,15 @@ def visible_lines(lines: list[str]) -> list[str | None]:
             if end >= 0:
                 text, rest, touched = text + rest[:opened], rest[end + 3:], True
                 continue
+            # at the start of its line it is an HTML block (CommonMark type 2): it runs to its --> whatever comes between
+            line_start = not touched and re.fullmatch(r" {0,3}", text + rest[:opened]) is not None
             j, at = i + 1, -1
-            while j < len(lines) and lines[j].strip() and not _FENCE_RE.match(lines[j]):
+            while j < len(lines) and (line_start or (lines[j].strip() and not _FENCE_RE.match(lines[j]))):
                 at = lines[j].find("-->")
                 if at >= 0:
                     break
                 j += 1
-            if at < 0:   # not closed in its paragraph: shown as written
+            if at < 0:   # not closed in its paragraph (at the start of a line: not closed at all): shown as written
                 text, rest = text + rest[:opened + 4], rest[opened + 4:]
                 continue
             out.append(_kept(text + rest[:opened]))

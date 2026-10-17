@@ -25,13 +25,14 @@ Wrong is POST /api/memory/:id/retire (routes/memory.py, DASH-D1-012).
   by its session's first message (read here read-only), or now when that session is not on record. Newest written first. A state file that cannot be read leaves the
   candidates out and says why in candidates_error; the memories are listed either way.
 - Correct and its Undo write only data/memory-reviewed.json; the entry must exist (404 otherwise).
-- Fix it is memory_write.write_to_memory(content, supersedes=<id>, scope=<the old entry's scope>,
-  source='user'), the old entry's type, importance and tags unless the body names a type or an
+- Fix it is memory_write.write_to_memory(content, supersedes=<id>, scope=<the old entry's scope,
+  common.memory_scope()>, source='user'), the old entry's type, importance and tags unless the body names a type or an
   importance: the brain's supersede and duplicate rules decide, and a refusal (an exact duplicate,
   a retired or superseded entry, a scope rule) is 409 with the brain's own text.
 - New memory is write_to_memory(content, type, importance, scope=<the body's>, source='user'). The
   scope is always explicit, 'global' or a registered project (404 otherwise): left out, the brain
-  would take the active project of its own checkout's branch. A refusal (an exact or a near
+  would take the active project of its own checkout's branch. `simplex_mind` (the brain itself) is
+  written global (common.memory_scope, as Notes does): recall never reads a scope of that name. A refusal (an exact or a near
   duplicate) is 409 with the brain's text. Importance defaults to recall's own floor,
   memory_recall.MIN_IMPORTANCE, read from the brain at the write. The list's recall_limits (the
   same as every item's) is what the New memory dialog's importance hint and default read.
@@ -51,8 +52,8 @@ from datetime import datetime, timezone
 
 from server import memory_reviewed, spend
 from server.app import Request, register
-from server.routes.common import (Fail, answers, distiller, fresh_resolver, memory_db, memory_recall, memory_write,
-                                  project_or_404)
+from server.routes.common import (Fail, answers, distiller, fresh_resolver, memory_db, memory_recall, memory_scope,
+                                  memory_write, project_or_404)
 from server.routes.memory import detail_entry, entry_id_param, every_entry, recall_limits, with_recall, with_tags
 
 CORRECT_CONTEXT = "corrected by the user in the dashboard"
@@ -226,7 +227,7 @@ def correct_memory(req: Request) -> tuple[int, dict]:
     tags = [t for t in with_tags(old)["tags"] if isinstance(t, str)] or None
     result = memory_write().write_to_memory(
         content, entry_type=entry_type, source="user", importance=importance, tags=tags,
-        context=CORRECT_CONTEXT, scope=old.get("scope") or "global", supersedes=entry_id)
+        context=CORRECT_CONTEXT, scope=memory_scope(old.get("scope") or "global"), supersedes=entry_id)
     return 200, {"entry": detail_entry(written_entry(result)), "superseded": entry_id}
 
 
@@ -241,6 +242,7 @@ def new_memory(req: Request) -> tuple[int, dict]:
     scope = scope.strip()
     if scope != "global":
         project_or_404(fresh_resolver(), scope)
+    scope = memory_scope(scope)
     importance = importance_of(body, memory_recall().MIN_IMPORTANCE)
     result = memory_write().write_to_memory(
         content, entry_type=entry_type, source="user", importance=importance, context=NEW_CONTEXT, scope=scope)

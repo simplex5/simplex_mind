@@ -44,7 +44,7 @@ export const CHANGED_ELSEWHERE_LINE = "This note was changed elsewhere since you
 /** Why an open editor stays on screen although its note left the list (finding 3 of the review). */
 export const HELD_HIDDEN_LINE = "Kept open while you edit: this note no longer matches the filters, and it leaves the list once you close it.";
 export const HELD_GONE_LINE = "This note was deleted elsewhere. Your text is kept here until you close the editor: copy it first. Restore the note from Deleted to edit it again.";
-export const REPLACE_DRAFT_LINE ="You have an unsaved new issue. Make issue replaces it with this note, and the unsaved one is lost.";
+export const REPLACE_DRAFT_LINE = "You have an unsaved new issue. Make issue replaces it with this note, and the unsaved one is lost.";
 /** The brain's tag bug (SIMP-D1-104): write_to_memory tags the entry with its own checkout's project, not the note's. */
 export function brainTagLine(active: string): string {
   return "The brain also tags it project:" + active + ", its own branch's project, not the note's (SIMP-D1-104).";
@@ -389,6 +389,8 @@ export function NotesScreen() {
     remove: (note) => {
       apiDelete<Note>("/api/notes/" + encodeURIComponent(note.id)).then(
         () => {
+          // deleted here: Forward to it later brings no editor back (only one deleted elsewhere is held)
+          if (lastEditing.current?.id === note.id) lastEditing.current = null;
           if (editing === note.id) closeItem("id");
           toast(DELETED_LINE, "ok", { label: "Undo", onAction: () => void restore(note) });
         },

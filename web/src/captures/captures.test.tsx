@@ -5,9 +5,10 @@ import { TOKEN_KEY } from "../api";
 import type { Capture, CaptureDeletion, Issue, IssueProject } from "../api/types";
 import { DRAFT_KEY } from "../issues/model";
 import { BANNER, BANNER_SUB, CONTEXT_REMOVED, DELETE_ACTION, DELETE_TITLE, REPLACE_ACTION, REPLACE_TITLE } from "./CapturesScreen";
-import { ISSUE_LABEL_MAX, NEW_ISSUE_HELD } from "./model";
+import { ISSUE_LABEL_MAX, issueLabel, NEW_ISSUE_HELD } from "./model";
 import { uploadName } from "./CapturesProvider";
 import { captureImagePath, useCaptureImage } from "./useCaptureImage";
+import { SETTINGS_UNREADABLE } from "../screens/states";
 
 interface Call { method: string; path: string; init?: RequestInit }
 
@@ -178,6 +179,22 @@ describe("Captures screen", () => {
     const span = badge.querySelector("[data-own-case]") as HTMLElement;
     expect(span.textContent).toBe("~/Pictures/Shots");
     expect(span.style.textTransform).toBe("none");
+  });
+
+  it("says when data/settings.json cannot be read, and shows nothing while it reads (slice 3 review M1)", async () => {
+    stubFetch(() => []);
+    open("/review/captures");
+    await screen.findByTestId("watch-badge");
+    await waitFor(() => expect(screen.getByTestId("watch-badge").textContent).toBe("Watching ~/Pictures/Screenshots"));
+    expect(screen.queryByTestId("settings-error")).toBeNull();
+    cleanup();
+    const reason = "/d/data/settings.json is not valid JSON (Expecting value: line 1 column 30 (char 29)): fix it by hand or remove it; until then the dashboard uses the defaults and saves nothing to it";
+    stubFetch(() => []);
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => path === "/api/settings"
+      ? json({ ...SETTINGS, settings_error: reason }) : inner(path, init)));
+    open("/review/captures");
+    expect((await screen.findByTestId("settings-error")).textContent).toBe(SETTINGS_UNREADABLE + reason);
   });
 
   it("cuts a long watched folder with an ellipsis inside the banner and keeps the full path, in its case, in the title (DASH-D1-042)", async () => {
@@ -816,6 +833,10 @@ describe("the assign select (DASH-D1-009)", () => {
     const long = labels.find((l) => l?.startsWith("ALPH-T9-002")) ?? "";
     expect(long.length).toBe(ISSUE_LABEL_MAX);
     expect(long.endsWith("…")).toBe(true);
+    // the cut counts characters, so an emoji at the edge is kept whole, never half a surrogate pair (DASH-D1-047)
+    const edge = issueLabel({ id: "ALPH-T9-009", title: "a".repeat(40) + "\u{1F600}" + "b".repeat(20) });
+    expect(edge).toBe("ALPH-T9-009 · " + "a".repeat(40) + "\u{1F600}…");
+    expect(Array.from(edge)).toHaveLength(ISSUE_LABEL_MAX);
     // the attached issue comes second and is not offered again
     expect(shape(select("held.png"))).toEqual([
       ["", "Unassigned", false],

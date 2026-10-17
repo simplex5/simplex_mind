@@ -386,6 +386,24 @@ def test_new_memory_writes_with_the_scope_given_never_the_active_project(world, 
     assert ("memory", body["entry"]["id"]) not in keys(review(live))
 
 
+def test_new_memory_scoped_to_the_brain_itself_is_written_global(world, live):
+    # recall reads the active project's name or 'global'; simplex_mind is never the active project
+    status, body = send(live, "POST", "/api/memory",
+                        {"content": "the brain keeps its hooks registered in one settings file", "type": "fact",
+                         "scope": "simplex_mind"})
+    assert status == 201, body
+    assert row(world.db, body["entry"]["id"])["scope"] == "global" and body["entry"]["scope"] == "global"
+
+
+def test_fix_it_on_an_entry_scoped_to_the_brain_itself_writes_the_correction_global(world, live):
+    old_id = add(world.mdb, "an entry once filed under the brain's own name for the hooks", "simplex_mind")
+    status, body = send(live, "POST", f"/api/memory/{old_id}/correct",
+                        {"content": "an entry once filed under the brain's own name for its hook files"})
+    assert status == 200, body
+    assert row(world.db, body["entry"]["id"])["scope"] == "global"
+    assert row(world.db, old_id)["superseded_by"] == body["entry"]["id"]
+
+
 def test_new_memory_default_importance_is_recalls_floor_read_from_the_brain(world, live, monkeypatch):
     monkeypatch.setattr(common.memory_recall(), "MIN_IMPORTANCE", 7)
     status, body = send(live, "POST", "/api/memory",

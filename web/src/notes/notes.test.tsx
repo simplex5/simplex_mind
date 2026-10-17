@@ -485,6 +485,22 @@ describe("delete is soft", () => {
     await waitFor(() => expect(cardIds()).toContain(N1));
   });
 
+  it("Forward to a note deleted in this tab while its editor was open brings no editor back (DASH-D1-029 F5)", async () => {
+    const srv = server();
+    open("/notes");
+    await screen.findByTestId("note-" + N1);
+    fireEvent.click(within(card(N1)).getByRole("button", { name: "Edit" }));
+    await waitFor(() => expect(query().get("id")).toBe(N1));
+    fireEvent.click(within(card(N1)).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(writes(srv)).toEqual([{ method: "DELETE", path: "/api/notes/" + N1, body: undefined }]));
+    await waitFor(() => expect(query().get("id")).toBeNull());
+    await waitFor(() => expect(cardIds()).not.toContain(N1));
+    await act(async () => { window.history.forward(); });
+    await waitFor(() => expect(query().get("id")).toBe(N1));
+    expect(screen.queryByTestId("editor-held")).toBeNull();
+    expect(cardIds()).not.toContain(N1);
+  });
+
   it("the Deleted view lists them by date deleted with its own sort, and Restore brings one back", async () => {
     const gone = [
       note("n20261001T100000-00000a", { text: "deleted first", deleted: "2026-10-02T10:00:00.000Z" }),

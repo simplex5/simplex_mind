@@ -4,9 +4,12 @@
 // so raw HTML in a doc is shown as text and never parsed.
 //
 // HTML comments (hideComments) are not shown, except where they are text: inside a ``` or ~~~ fence
-// or a `code` span they stay as written. A `<!--` whose `-->` does not come before its paragraph ends
-// (a blank line, a fence, the end of the doc) is shown literally, so an unclosed one never hides the
-// rest of the doc. server/docs.py visible_lines reads comments the same way for the index's title.
+// or a `code` span they stay as written. A `<!--` that starts its line (after up to three spaces) runs
+// to its `-->` whatever the blank lines, as CommonMark's HTML block does, so a commented-out block of
+// paragraphs stays hidden. Any other `<!--` whose `-->` does not come before its paragraph ends (a
+// blank line, a fence, the end of the doc) is shown literally, and so is one with no `-->` after it
+// at all, so an unclosed one never hides the rest of the doc. server/docs.py visible_lines reads
+// comments the same way for the index's title.
 //
 // Blocks: ATX headings (`#` to `######`), fenced code (``` or ~~~), `>` quotes, `|` tables, bullet
 // lists (`-`, `*`, `+`), numbered lists (`1.` or `1)`), rules (`---`, `***`, `___`), paragraphs.
@@ -50,7 +53,9 @@ function kept(text: string): string | null {
 /**
  * Each line as it is shown: HTML comments removed outside fences and `code` spans, or null for a
  * line that held nothing but (part of) a comment. A comment closes at the first `-->` on its line or
- * a later line of the same paragraph; one that does not is not a comment, and its `<!--` stays.
+ * a later line of the same paragraph; one that starts its line (up to three spaces before it) closes
+ * at the first `-->` on any later line, blank lines and fences in between. One that does not close
+ * is not a comment, and its `<!--` stays.
  */
 export function hideComments(lines: readonly string[]): (string | null)[] {
   const out: (string | null)[] = [];
@@ -97,15 +102,17 @@ export function hideComments(lines: readonly string[]): (string | null)[] {
         touched = true;
         continue;
       }
+      // at the start of its line it is an HTML block (CommonMark type 2): it runs to its --> whatever comes between
+      const lineStart = !touched && /^ {0,3}$/.test(text + rest.slice(0, open));
       let j = i + 1;
       let at = -1;
-      while (j < lines.length && (lines[j] as string).trim() !== "" && !FENCE_RE.test(lines[j] as string)) {
+      while (j < lines.length && (lineStart || ((lines[j] as string).trim() !== "" && !FENCE_RE.test(lines[j] as string)))) {
         at = (lines[j] as string).indexOf("-->");
         if (at >= 0) break;
         j++;
       }
       if (at < 0) {
-        // not closed in its paragraph: shown as written
+        // not closed in its paragraph (at the start of a line: not closed at all): shown as written
         text += rest.slice(0, open + 4);
         rest = rest.slice(open + 4);
         continue;

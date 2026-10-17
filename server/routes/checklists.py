@@ -32,14 +32,20 @@
 """
 
 import hashlib
+import threading
+import time
 
 from pathlib import Path
 
 from server import paths, rounds
 from server.app import Request, register
-from server.routes.common import (Fail, answers, checklist_audit, fresh_resolver, project_or_404, projects_in_order,
-                                  ticket_db)
+from server.routes.common import (Fail, answers, checklist_audit, fresh_resolver, has_tickets_db, project_or_404,
+                                  projects_in_order, ticket_db)
 from server.routes.tickets import checklist_location
+
+RECORDED_CACHE_S = 60   # a tickets.db's recorded paths are read again at least this often (as projects.py's TICKET_CACHE_S)
+_recorded_cache: dict[tuple[str, str], tuple[float, tuple, list[dict]]] = {}
+_recorded_lock = threading.Lock()
 
 
 def reviewed_twin(path: Path) -> Path:
@@ -121,23 +127,67 @@ def completed_files(project: dict) -> list[Path]:
             if not path.name.startswith(ca.SUMMARY_PREFIX) and path.is_file() and _in_tree(real_root, path)]
 
 
+def _db_signature(db: Path) -> tuple:
+    """What changes when a tickets.db is written: the database's and its -wal's mtime and size (None
+    for a file that is not there)."""
+    out = []
+    for file in (db, db.with_name(db.name + "-wal")):
+        try:
+            st = file.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def _recorded_rows(pr, project: dict) -> list[dict]:
+    """The tickets of one project's tickets.db that record a checklist, as {id, checklist, priority,
+    created_at}, merged ones too, read through ticket_db.list_tickets. Read again only when that
+    tickets.db (or its -wal) changed, or RECORDED_CACHE_S have passed since the read. A project with no
+    tickets.db has none (never created); a read that raises (a locked or broken database) is none for
+    this project only, and is not cached."""
+    if not has_tickets_db(pr, project):
+        return []
+    db = Path(pr.get_ticket_db_path(project["name"]))
+    key = (project["name"], str(db))
+    sig, now = _db_signature(db), time.monotonic()
+    with _recorded_lock:
+        hit = _recorded_cache.get(key)
+        if hit and hit[1] == sig and now - hit[0] < RECORDED_CACHE_S:
+            return hit[2]
+    try:
+        result = ticket_db().list_tickets(target=project["name"], limit=0, show_all=True, include_merged=True)
+    except Exception:   # one project's database must not empty every project's recorded paths
+        return []
+    if not result.get("success"):
+        return []
+    rows = [{k: t.get(k) for k in ("id", "checklist", "priority", "created_at")}
+            for t in result.get("tickets", []) if t.get("checklist")]
+    with _recorded_lock:
+        _recorded_cache[key] = (now, sig, rows)
+    return rows
+
+
 def recorded_checklists(pr) -> dict[Path, list[str]]:
     """{a checklist file's real path: the ids of the tickets that record it as their `checklist`}.
 
-    Every ticket of every project's tickets.db (merged ones too), read through ticket_db.list_tickets_all
-    (which skips a project with no tickets.db, never creating one); each recorded path is found as the
-    ticket routes find it (routes/tickets.py checklist_location: the brain's bases, then the file moved
-    under its day's completed/ folder). Ids run in the brain's list order."""
-    result = ticket_db().list_tickets_all(limit=0, show_all=True, include_merged=True)
+    Every ticket of every project's tickets.db (merged ones too), per project (_recorded_rows: cached
+    until that tickets.db changes; one that cannot be read records nothing, the others still count);
+    each recorded path is found as the ticket routes find it (routes/tickets.py checklist_location: the
+    brain's bases, then the file moved under its day's completed/ folder), on every call, so a file
+    moved since is followed. Ids run in the brain's list order (ticket_db.list_tickets_all's: priority,
+    then oldest)."""
+    tdb = ticket_db()
+    tickets = [t for project in pr.get_all_projects() for t in _recorded_rows(pr, project)]
+    tickets.sort(key=lambda t: (tdb.PRIORITY_ORDER.get(t.get("priority", "low"), 4), t.get("created_at") or ""))
     out: dict[Path, list[str]] = {}
-    for ticket in result.get("tickets", []) if result.get("success") else []:
-        if not ticket.get("checklist"):
-            continue
+    for ticket in tickets:
         loc = checklist_location(pr, ticket)
         if loc["checklist_project"] is None:
             continue
         rel = Path(loc["checklist_path_rel"])
-        real = rel if rel.is_absolute() else Path(pr.get_project(loc["checklist_project"])["path"]).resolve() / rel
+        # path_rel reads as registered (a symlinked folder kept), so the joined path is resolved again
+        real = (rel if rel.is_absolute() else Path(pr.get_project(loc["checklist_project"])["path"]) / rel).resolve()
         ids = out.setdefault(real, [])
         if ticket["id"] not in ids:
             ids.append(ticket["id"])

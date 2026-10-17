@@ -114,10 +114,14 @@ export const UNASSIGNED = "Unassigned";
 /** An issue's option is cut to this many characters: a native select's list is as wide as its longest option. */
 export const ISSUE_LABEL_MAX = 56;
 
-/** `<ID> · <title>`, cut with an ellipsis to ISSUE_LABEL_MAX; a blank title reads as the Issues list's "Untitled issue". */
+/**
+ * `<ID> · <title>`, cut with an ellipsis to ISSUE_LABEL_MAX characters (code points, so an emoji is never
+ * cut in half); a blank title reads as the Issues list's "Untitled issue".
+ */
 export function issueLabel(issue: Pick<Issue, "id" | "title">): string {
   const full = issue.id + " · " + ((issue.title ?? "").trim() || "Untitled issue");
-  return full.length > ISSUE_LABEL_MAX ? full.slice(0, ISSUE_LABEL_MAX - 1).trimEnd() + "…" : full;
+  const chars = Array.from(full);
+  return chars.length > ISSUE_LABEL_MAX ? chars.slice(0, ISSUE_LABEL_MAX - 1).join("").trimEnd() + "…" : full;
 }
 
 /** The statuses of an issue not yet fixed: the ones the assign select offers (open, in progress, blocked). */

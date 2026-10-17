@@ -155,7 +155,7 @@ export function FilterRow<T>({ variables, query, counts, totals }: {
  * The chosen chips alone, each a Tag with its remove x, for a toolbar that folds its chip groups behind
  * a Filters button (the Issues toolbar, DASH-D1-043): a set filter stays in sight and one click from
  * gone while the groups are closed. Each reads `<group>: <value>` (the value alone for a hideLabel
- * group), with the same remove name as in the FilterRow. A pending group shows none, as it counts as
+ * group; the group name uppercase, as a label, the value in its own case), with the same remove name as in the FilterRow. A pending group shows none, as it counts as
  * none set (chosenCount). Nothing is drawn when no chip is set.
  */
 export function ChosenTags<T>({ variables, query }: { variables: readonly FilterVariable<T>[]; query: URLSearchParams }) {
@@ -168,7 +168,7 @@ export function ChosenTags<T>({ variables, query }: { variables: readonly Filter
     <div data-testid="chosen-tags" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
       {chosen.map(({ v, o }) => (
         <Tag key={v.key + "=" + o.value} data-chosen="" removeLabel={"Remove " + chipName(v, o)} onRemove={() => flipChip(v, o.value)}>
-          {!v.hideLabel && v.label + ": "}{o.ownCase ? keepOwnCase(o.label) : o.label}
+          {!v.hideLabel && <span data-tag-group="" style={{ textTransform: "uppercase" }}>{v.label + ": "}</span>}{o.ownCase ? keepOwnCase(o.label) : o.label}
         </Tag>
       ))}
     </div>

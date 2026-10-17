@@ -33,6 +33,12 @@ export const DRAG_LINE = "drag cards between columns";
 /** The Dialog's one line saying why the brain asks (CLAUDE.md, closure guard rules 1 and 2). */
 export const WORDS_LINE = "The brain closes a user-reported bug or a user-facing ticket only on the user's own words; yours are kept on the ticket.";
 
+/** The statuses a drop out of Awaiting you asks Still broken or Just move it for (ruling memory #412). */
+export const STILL_BROKEN_TO: readonly DropStatus[] = ["open", "in_progress", "blocked"];
+/** The Dialog's line: what each choice writes. */
+export const LEAVING_LINE = "Still broken counts this as another fix round, as Verify's Still broken does, and keeps what you saw on the issue. Just move it changes the status only.";
+export const LEAVING_NOTE = "What you see now";
+
 const DROP_PREFIX = "drop:";
 export const dropId = (status: DropStatus): string => DROP_PREFIX + status;
 const statusOfDrop = (id: unknown): DropStatus | null => {
@@ -47,6 +53,15 @@ const statusOfDrop = (id: unknown): DropStatus | null => {
 export function needsWords(t: Pick<Ticket, "ticket_type" | "origin" | "user_facing">, status: TicketStatus): boolean {
   if (status !== "done" && status !== "wont_fix") return false;
   return t.origin === "user_report" || (t.origin == null && t.ticket_type === "bug") || Boolean(t.user_facing);
+}
+
+/**
+ * Whether a drop asks Still broken or Just move it first: an issue (routes/issues.py is_issue: a bug the
+ * user reported, the tickets Verify takes) leaving Awaiting you for open, in progress or blocked.
+ */
+export function asksStillBroken(t: Pick<Ticket, "ticket_type" | "origin" | "status">, status: TicketStatus): boolean {
+  return t.status === "pending_user_verification" && t.ticket_type === "bug" && t.origin === "user_report"
+    && (STILL_BROKEN_TO as readonly TicketStatus[]).includes(status);
 }
 
 /**
@@ -185,6 +200,30 @@ export function ConfirmMoveDialog({ ticket, status, onCancel, onConfirm }: {
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <span>{WORDS_LINE}</span>
         <textarea aria-label="Your confirmation" required autoFocus value={words} placeholder="In your own words, required" onChange={(e) => setWords(e.target.value)}
+          style={{ width: "100%", boxSizing: "border-box", minHeight: 72, resize: "vertical", padding: "8px 12px", background: "var(--surface-card)", border: "1px solid var(--border-soft)", fontFamily: "var(--font-body)", fontSize: 13.5, lineHeight: 1.5, color: "var(--text-body)", outline: "none" }} />
+      </div>
+    </Dialog>
+  );
+}
+
+/**
+ * A drop of an issue out of Awaiting you (asksStillBroken): Still broken sends what the user saw (it may
+ * be blank) with the status, Verify's own round; Just move it sends the status alone. Cancel sends nothing
+ * and the card stays where it was.
+ */
+export function LeaveAwaitingDialog({ ticket, status, onCancel, onMove }: {
+  ticket: Ticket; status: DropStatus; onCancel: () => void; onMove: (stillBroken: string | null) => void;
+}) {
+  const [seen, setSeen] = React.useState("");
+  return (
+    <Dialog open title={DROP_LABEL[status] + " · " + ticket.id} onClose={onCancel} footer={<>
+      <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+      <Button size="sm" variant="secondary" onClick={() => onMove(null)}>Just move it</Button>
+      <Button size="sm" variant="danger" onClick={() => onMove(seen.trim())}>Still broken</Button>
+    </>}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <span>{LEAVING_LINE}</span>
+        <textarea aria-label={LEAVING_NOTE} autoFocus value={seen} placeholder={LEAVING_NOTE + ", for Still broken"} onChange={(e) => setSeen(e.target.value)}
           style={{ width: "100%", boxSizing: "border-box", minHeight: 72, resize: "vertical", padding: "8px 12px", background: "var(--surface-card)", border: "1px solid var(--border-soft)", fontFamily: "var(--font-body)", fontSize: 13.5, lineHeight: 1.5, color: "var(--text-body)", outline: "none" }} />
       </div>
     </Dialog>
