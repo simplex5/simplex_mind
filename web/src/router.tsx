@@ -1,6 +1,6 @@
 // A small URL router: History API paths, `:name` segments, one redirect for anything unmatched.
 // No dependency; the dashboard has five routes.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 export type Params = Record<string, string>;
 
@@ -11,6 +11,31 @@ function subscribe(onChange: () => void): () => void {
 
 export function usePathname(): string {
   return useSyncExternalStore(subscribe, () => window.location.pathname);
+}
+
+/** The URL's query string (`?a=1`, or "" when there is none); re-renders when navigate() changes it. */
+export function useSearch(): string {
+  return useSyncExternalStore(subscribe, () => window.location.search);
+}
+
+/** The URL's query as URLSearchParams. */
+export function useSearchParams(): URLSearchParams {
+  const search = useSearch();
+  return useMemo(() => new URLSearchParams(search), [search]);
+}
+
+/**
+ * Set or clear query values on the current path, swapping the history entry (a filter change is
+ * not a step back). A null or "" value drops the key; the other keys are kept as they are.
+ */
+export function setQuery(values: Record<string, string | null>): void {
+  const params = new URLSearchParams(window.location.search);
+  for (const [key, value] of Object.entries(values)) {
+    if (value === null || value === "") params.delete(key);
+    else params.set(key, value);
+  }
+  const search = params.toString();
+  navigate(window.location.pathname + (search ? "?" + search : ""), { replace: true });
 }
 
 /** Go to `to` (a same-origin path); `replace` swaps the current history entry. */

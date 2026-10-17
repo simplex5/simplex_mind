@@ -10,6 +10,7 @@ import { Dialog } from "../components/feedback/Dialog";
 import { Icon } from "../components/Icon";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
+import { keepProductName } from "../shell/productName";
 import { useToast } from "../shell/toast";
 import { ClBlock, Inline, copyText, plain } from "./blocks";
 import { exportReviewed, type Mark, type Marks } from "./export";
@@ -260,7 +261,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
       <>
         <TopBar crumbs={crumbs} />
         <main style={{ flex: 1, overflow: "auto", padding: 20 }}>
-          <div style={{ ...kitMono, color: loadError ? "var(--danger)" : "var(--text-label)" }}>{loadError ? "Cannot open checklist · " + loadError : "Loading checklist…"}</div>
+          <div style={{ ...kitMono, color: loadError ? "var(--danger)" : "var(--text-label)" }}>{keepProductName(loadError ? "Cannot open checklist · " + loadError : "Loading checklist…")}</div>
         </main>
       </>
     );
@@ -322,7 +323,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
             <nav aria-label="Steps" style={{ position: "sticky", top: 76, display: "flex", flexDirection: "column", gap: 2 }}>
               {sections.map((s, si) => (
                 <div key={si} style={{ display: "flex", flexDirection: "column", gap: 2, marginBottom: 10 }}>
-                  <div style={{ ...kitMono, fontSize: 10, color: "var(--text-faint)", padding: "0 0 4px" }}>{s.title}</div>
+                  <div style={{ ...kitMono, fontSize: 10, color: "var(--text-faint)", padding: "0 0 4px" }}>{keepProductName(s.title)}</div>
                   {s.content.map((c) => {
                     if (c.kind !== "item") return null;
                     const st = marks[c.item.id]?.state;
@@ -359,7 +360,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
                 {doc.meta.length > 0 && (
                   <div style={{ display: "grid", gridTemplateColumns: "140px minmax(0,1fr)", borderTop: "1px solid var(--border-soft)" }}>
                     {doc.meta.map((m, i) => <React.Fragment key={i}>
-                      <span style={{ ...kitMono, fontSize: 10, padding: "8px 0", borderBottom: "1px solid var(--border-hair)" }}>{m.key}</span>
+                      <span style={{ ...kitMono, fontSize: 10, padding: "8px 0", borderBottom: "1px solid var(--border-hair)" }}>{keepProductName(m.key)}</span>
                       <span style={{ fontSize: 13, padding: "6px 0", borderBottom: "1px solid var(--border-hair)", textWrap: "pretty" }}><Inline text={m.value} /></span>
                     </React.Fragment>)}
                   </div>
@@ -368,7 +369,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
             </Card>
             {doc.sections.map((s, si) => (
               <section key={si} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                {s.title && <div style={{ ...kitMono, color: "var(--text-body)", fontSize: 11.5, paddingBottom: 6, borderBottom: "2px solid var(--border-default)" }}>{s.title}</div>}
+                {s.title && <div style={{ ...kitMono, color: "var(--text-body)", fontSize: 11.5, paddingBottom: 6, borderBottom: "2px solid var(--border-default)" }}>{keepProductName(s.title)}</div>}
                 {s.content.map((c, ci) => c.kind === "item"
                   ? <StepCard key={ci} item={c.item} mark={marks[c.item.id]} setMark={setMark} readOnly={readOnly} />
                   : <div key={ci} style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: "70ch" }}>{c.blocks.map((b, bi) => <ClBlock key={bi} b={b} />)}</div>)}

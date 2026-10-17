@@ -4,9 +4,10 @@ import type { ChecklistSummary } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Select } from "../components/forms/Select";
 import { Tabs } from "../components/navigation/Tabs";
-import { navigate } from "../router";
+import { navigate, setQuery, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
+import { keepProductName } from "../shell/productName";
 import { runnerPath } from "./route";
 
 const ALL = "";
@@ -55,7 +56,8 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
 /** Review › Checklists: every project's manual-test checklists, polled every 5 s. */
 export function ChecklistList() {
   const { data, error } = usePoll<ChecklistSummary[]>("/api/checklists", 5000);
-  const [project, setProject] = React.useState(ALL);
+  // ?project= (the Overview's project cards link here with it) is the project filter.
+  const project = useSearchParams().get("project") ?? ALL;
   const [show, setShow] = React.useState("pending");
   const rows = data ?? [];
   const projects = [...new Set(rows.map((r) => r.project))];
@@ -67,14 +69,14 @@ export function ChecklistList() {
       <TopBar crumbs={["simplex_mind", "Checklists"]} />
       <main style={{ flex: 1, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", gap: 20 }}>
         <div style={{ display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap" }}>
-          <Select label="Project" aria-label="Project" value={project} onChange={(e) => setProject(e.target.value)}
-            options={[{ value: ALL, label: "All projects" }, ...projects.map((p) => ({ value: p, label: p }))]} style={{ minWidth: 220 }} />
+          <Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value })}
+            options={[{ value: ALL, label: "All projects" }, ...(projects.includes(project) || project === ALL ? projects : [...projects, project]).map((p) => ({ value: p, label: p }))]} style={{ minWidth: 220 }} />
           <Tabs value={show} onChange={setShow} tabs={[
             { value: "pending", label: "Pending", count: inProject.filter((r) => r.pending).length },
             { value: "all", label: "All", count: inProject.length },
           ]} />
         </div>
-        {error && <div style={{ ...kitMono, color: "var(--danger)" }}>{"Cannot load checklists · " + error.message}</div>}
+        {error && <div style={{ ...kitMono, color: "var(--danger)" }}>{keepProductName("Cannot load checklists · " + error.message)}</div>}
         {data === null && !error && <div style={kitMono}>Loading checklists…</div>}
         {data !== null && groups.length === 0 && (
           <div style={{ border: "2px dashed var(--border-default)", padding: 32, textAlign: "center", ...kitMono, color: "var(--text-faint)" }}>
@@ -83,7 +85,7 @@ export function ChecklistList() {
         )}
         {groups.map((g) => (
           <section key={g.project} data-testid={"group-" + g.project} style={{ display: "flex", flexDirection: "column" }}>
-            <div style={{ ...kitMono, color: "var(--text-body)", fontSize: 11.5, paddingBottom: 6, borderBottom: "2px solid var(--border-default)" }}>{g.project}</div>
+            <div style={{ ...kitMono, color: "var(--text-body)", fontSize: 11.5, paddingBottom: 6, borderBottom: "2px solid var(--border-default)" }}>{keepProductName(g.project)}</div>
             {g.rows.map((r) => <ChecklistRow key={r.path_rel} row={r} />)}
           </section>
         ))}

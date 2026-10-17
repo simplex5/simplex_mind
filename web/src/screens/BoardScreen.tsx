@@ -1,0 +1,271 @@
+import * as React from "react";
+import { ListChecks, X } from "lucide-react";
+import { usePoll } from "../api";
+import type { FindingState, Project, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus } from "../api/types";
+import { checklistRoute } from "../checklist/route";
+import { Badge, type BadgeProps } from "../components/core/Badge";
+import { Button } from "../components/core/Button";
+import { IconButton } from "../components/core/IconButton";
+import { Input } from "../components/forms/Input";
+import { Select } from "../components/forms/Select";
+import { Icon } from "../components/Icon";
+import { navigate, setQuery, useSearchParams } from "../router";
+import { TopBar } from "../shell/TopBar";
+import { kitMono } from "../shell/kit";
+import { DashedNote, ErrorNote, ListState } from "./states";
+import { useGet } from "./useGet";
+
+type Tone = NonNullable<BadgeProps["tone"]>;
+
+/** The board's tickets poll: /api/tickets takes far less than the overview, but the board has no need of 5 s. */
+export const BOARD_POLL_MS = 15000;
+/** How far back the Done column reaches. */
+export const DONE_DAYS = 14;
+export const READ_ONLY_LINE = "Read only · status changes go through Claude";
+/** Five columns at 200 px fit a 1440 px window beside the SideNav (ruling R-D14). */
+export const COLUMN_MIN_PX = 200;
+
+export interface BoardColumn {
+  key: string;
+  label: string;
+  tone: Tone;
+  statuses: readonly TicketStatus[];
+}
+
+/** The brain's statuses as columns (ruling memory #367). merged is never shown. */
+export const BOARD_COLUMNS: readonly BoardColumn[] = [
+  { key: "open", label: "Open", tone: "accent", statuses: ["open"] },
+  { key: "in_progress", label: "In progress", tone: "purple", statuses: ["in_progress"] },
+  { key: "blocked", label: "Blocked", tone: "warn", statuses: ["blocked"] },
+  { key: "awaiting", label: "Awaiting you", tone: "info", statuses: ["pending_user_verification"] },
+  { key: "done", label: "Done · 14 days", tone: "ok", statuses: ["done", "wont_fix"] },
+];
+
+const STATUS_TONE: Record<TicketStatus, Tone> = {
+  open: "accent", in_progress: "purple", blocked: "warn", pending_user_verification: "info", done: "ok", wont_fix: "ok", merged: "neutral",
+};
+const FINDING_TONE: Record<FindingState, Tone> = { open: "warn", fixed: "ok", accepted_limit: "info", wont_fix: "neutral", moved: "purple" };
+const FAINT: React.CSSProperties = { color: "var(--text-faint)" };
+
+/** critical = danger, high = warn, medium = neutral, low = faint. */
+export function PriorityBadge({ priority }: { priority: TicketPriority }) {
+  const tone: Tone = priority === "critical" ? "danger" : priority === "high" ? "warn" : "neutral";
+  return <Badge tone={tone} data-priority={priority} style={priority === "low" ? FAINT : undefined}>{priority}</Badge>;
+}
+
+/** A tickets.db timestamp (`YYYY-MM-DD HH:MM:SS`, UTC) in ms since the epoch; NaN when unreadable. */
+export function dbTime(ts: string | null): number {
+  if (!ts) return NaN;
+  const iso = ts.includes("T") ? ts : ts.replace(" ", "T");
+  return Date.parse(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? iso : iso + "Z");
+}
+
+/** An open consideration: recorded, not worked until its placeholder is replaced (SIMP-D2-157). */
+export function isOpenConsideration(t: Pick<Ticket, "status" | "ticket_type">): boolean {
+  return t.status === "open" && t.ticket_type === "consideration";
+}
+
+/**
+ * Tickets into the five columns, each in the API's order; done and wont_fix only within DONE_DAYS
+ * of `now`. The Open column leaves out considerations, as the digest's `Open: N` does, unless
+ * `considerations` is set (ruling R-D14).
+ */
+export function boardColumns(tickets: readonly Ticket[], now: number, considerations = false): Ticket[][] {
+  const since = now - DONE_DAYS * 86400000;
+  return BOARD_COLUMNS.map((col) => tickets.filter((t) => {
+    if (!col.statuses.includes(t.status)) return false;
+    if (col.key === "open") return considerations || !isOpenConsideration(t);
+    if (col.key !== "done") return true;
+    const at = dbTime(t.resolved_at ?? t.updated_at);
+    return at >= since;
+  }));
+}
+
+/** The project whose ticket prefix the id carries (`SIMP-D1-001` is simplex_mind's); the ticket's own `project` column is metadata. */
+export function projectOfId(id: string, projects: readonly Project[]): Project | undefined {
+  const prefix = id.split("-")[0];
+  return projects.find((p) => p.prefix === prefix);
+}
+
+/** The runner URL of a ticket's checklist, or null when it has none or the path has no day folder. */
+export function ticketChecklistRoute(ticket: Pick<Ticket, "id" | "checklist">, projects: readonly Project[]): string | null {
+  if (!ticket.checklist) return null;
+  const project = projectOfId(ticket.id, projects);
+  return project ? checklistRoute(project.name, ticket.checklist) : null;
+}
+
+/** The notes field split back into the notes ticket_db.append_note joined (`\n\n[<UTC>] <note>`), newest first. */
+export function splitNotes(notes: string | null): { at: string | null; text: string }[] {
+  if (!notes || !notes.trim()) return [];
+  return notes.split(/\n\n(?=\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] )/).map((n) => {
+    const m = /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] ([\s\S]*)$/.exec(n);
+    return m ? { at: m[1] as string, text: m[2] as string } : { at: null, text: n };
+  }).reverse();
+}
+
+function OpenChecklist({ to, path }: { to: string | null; path: string }) {
+  if (!to) return <span data-testid="checklist-path" style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", wordBreak: "break-all" }}>{path}</span>;
+  return (
+    <Button size="sm" variant="secondary" icon={<Icon icon={ListChecks} />} title={path}
+      onClick={(e) => { e.stopPropagation(); navigate(to); }}>Open checklist</Button>
+  );
+}
+
+function TicketCard({ ticket, projects, onOpen, chosen }: { ticket: Ticket; projects: readonly Project[]; onOpen: (id: string) => void; chosen: boolean }) {
+  const open = () => onOpen(ticket.id);
+  const findingsWarn = ticket.findings_open > 0;
+  return (
+    <div role="button" tabIndex={0} data-testid={"card-" + ticket.id} onClick={open} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}
+      style={{ border: "2px solid " + (chosen ? "var(--border-chosen)" : "var(--border-default)"), background: "var(--surface-card)", padding: "10px 12px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--lavender)" }}>{ticket.id}</span>
+        <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+          {ticket.ticket_type === "consideration" && <Badge tone="purple">Consideration</Badge>}
+          <PriorityBadge priority={ticket.priority} />
+        </span>
+      </div>
+      <div style={{ fontSize: 13.5, fontWeight: 500, textWrap: "pretty", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{ticket.title}</div>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", flexWrap: "wrap" }}>
+        <span>{ticket.ticket_type}</span>
+        {ticket.project && <span>{ticket.project}</span>}
+        {ticket.findings_total > 0 && (
+          <span data-testid="findings-meta" data-tone={findingsWarn ? "warn" : "faint"} title="Findings open / total" style={findingsWarn ? { color: "var(--warn)" } : undefined}>
+            {ticket.findings_open + "/" + ticket.findings_total + " findings"}
+          </span>
+        )}
+        {Boolean(ticket.user_facing) && <span title="User-facing">UF</span>}
+        {ticket.subject && <span>{ticket.subject}</span>}
+      </div>
+      {ticket.status === "pending_user_verification" && ticket.checklist && (
+        <div><OpenChecklist to={ticketChecklistRoute(ticket, projects)} path={ticket.checklist} /></div>
+      )}
+    </div>
+  );
+}
+
+function Section({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <section style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid var(--border-hair)", paddingTop: 12 }}>
+      <span style={kitMono}>{label}</span>
+      {children}
+    </section>
+  );
+}
+
+function TicketPanel({ id, projects, onClose }: { id: string; projects: readonly Project[]; onClose: () => void }) {
+  const { data, error } = useGet<TicketDetail>("/api/tickets/" + encodeURIComponent(id));
+  const notes = data ? splitNotes(data.notes) : [];
+  return (
+    <aside data-testid="ticket-panel" aria-label={"Ticket " + id} style={{ width: 440, flex: "none", borderLeft: "2px solid var(--border-default)", overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--lavender)" }}>{id}</span>
+        <span style={{ marginLeft: "auto" }}><IconButton size="sm" variant="ghost" label="Close" onClick={onClose}><Icon icon={X} size={14} /></IconButton></span>
+      </div>
+      {error && <ErrorNote what={"ticket " + id} error={error} />}
+      {!data && !error && <DashedNote testId="loading">{"Loading " + id + "…"}</DashedNote>}
+      {data && (
+        <>
+          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: "var(--text-bright)", textWrap: "pretty" }}>{data.title}</h2>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <Badge tone={STATUS_TONE[data.status]} dot>{data.status}</Badge>
+            <PriorityBadge priority={data.priority} />
+            <Badge>{data.ticket_type}</Badge>
+          </div>
+          {data.description && <div style={{ fontSize: 13.5, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{data.description}</div>}
+          {data.checklist && (
+            <Section label="Checklist">
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--text-muted)", wordBreak: "break-all" }}>{data.checklist}</span>
+              {ticketChecklistRoute(data, projects) && <div><OpenChecklist to={ticketChecklistRoute(data, projects)} path={data.checklist} /></div>}
+            </Section>
+          )}
+          <Section label={"Findings · " + data.findings.length}>
+            {data.findings.length === 0 && <span style={{ ...kitMono, ...FAINT }}>None</span>}
+            {data.findings.map((f) => (
+              <div key={f.seq} data-testid="finding" style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 0", borderBottom: "1px solid var(--border-hair)" }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--lavender)" }}>{"F" + f.seq}</span>
+                  <Badge tone={FINDING_TONE[f.state]}>{f.state}</Badge>
+                </div>
+                <div style={{ fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{f.text}</div>
+                {f.resolution_note && <div style={{ fontSize: 12.5, color: "var(--text-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{f.resolution_note}</div>}
+              </div>
+            ))}
+          </Section>
+          <Section label={"Notes · " + notes.length}>
+            {notes.length === 0 && <span style={{ ...kitMono, ...FAINT }}>None</span>}
+            {notes.map((n, i) => (
+              <div key={i} data-testid="note" style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 0", borderBottom: "1px solid var(--border-hair)" }}>
+                {n.at && <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" }}>{n.at}</span>}
+                <div style={{ fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{n.text}</div>
+              </div>
+            ))}
+          </Section>
+        </>
+      )}
+    </aside>
+  );
+}
+
+/** Workspace › Board: every ticket in the brain's statuses, read only. `?project=` filters through the API. */
+export function BoardScreen() {
+  const query = useSearchParams();
+  const project = query.get("project") ?? "";
+  const path = "/api/tickets" + (project ? "?project=" + encodeURIComponent(project) : "");
+  const { data, error } = usePoll<TicketList>(path, BOARD_POLL_MS);
+  const projects = usePoll<Project[]>("/api/projects").data ?? [];
+  const [text, setText] = React.useState("");
+  const [chosen, setChosen] = React.useState<string | null>(null);
+  const [considerations, setConsiderations] = React.useState(false);
+  // A project switch closes the panel: its ticket may not be on the new board.
+  React.useEffect(() => { setChosen(null); }, [project]);
+  const needle = text.trim().toLowerCase();
+  const all = data && Array.isArray(data.tickets) ? data.tickets : [];   // a malformed answer reads as no tickets, not a crash
+  const tickets = all.filter((t) => !needle || t.id.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle));
+  const columns = boardColumns(tickets, Date.now(), considerations);
+  const considerationCount = tickets.filter(isOpenConsideration).length;
+  const shown = columns.reduce((n, c) => n + c.length, 0);
+  const options = [{ value: "", label: "All projects" }, ...projects.map((p) => ({ value: p.name, label: p.name }))];
+  if (project && !projects.some((p) => p.name === project)) options.push({ value: project, label: project });
+  return (
+    <>
+      <TopBar crumbs={["simplex_mind", "Board", ...(project ? [project] : [])]} />
+      <div style={{ padding: "14px 20px", display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
+        <div style={{ width: 220 }}><Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value })} options={options} /></div>
+        <div style={{ width: 240 }}><Input label="Filter" aria-label="Filter" placeholder="id or title" value={text} onChange={(e) => setText(e.target.value)} /></div>
+        {considerationCount > 0 && (
+          <div style={{ paddingBottom: 4 }}>
+            <Button size="sm" variant={considerations ? "secondary" : "ghost"} aria-pressed={considerations} data-testid="considerations-toggle"
+              title={considerations ? "Hide the open considerations" : "Show the open considerations in the Open column"}
+              onClick={() => setConsiderations((v) => !v)}>{"Considerations · " + considerationCount + (considerations ? " shown" : " hidden")}</Button>
+          </div>
+        )}
+        <div style={{ ...kitMono, paddingBottom: 8 }}>{shown + " tickets · " + READ_ONLY_LINE}</div>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        <main style={{ flex: 1, minWidth: 0, overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
+          <ListState what="tickets" data={data} error={error} empty={project ? "No tickets in " + project : "No tickets"} count={all.length} />
+          {data !== null && (
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(${BOARD_COLUMNS.length},minmax(${COLUMN_MIN_PX}px,1fr))`, gap: 16, alignItems: "start" }}>
+              {BOARD_COLUMNS.map((col, i) => {
+                const list = columns[i] ?? [];
+                return (
+                  <div key={col.key} data-testid={"column-" + col.key} style={{ border: "2px solid var(--border-hair)", minHeight: 320, display: "flex", flexDirection: "column", minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", borderBottom: "2px solid var(--border-default)" }}>
+                      <span style={{ fontFamily: "var(--font-display)", fontSize: 21, lineHeight: 1, textTransform: "uppercase", color: "var(--phosphor)" }}>{col.label}</span>
+                      <span style={{ marginLeft: "auto" }}><Badge tone={col.tone} data-testid={"count-" + col.key}>{list.length}</Badge></span>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 10 }}>
+                      {list.map((t) => <TicketCard key={t.id} ticket={t} projects={projects} onOpen={setChosen} chosen={chosen === t.id} />)}
+                      {!list.length && <div style={{ ...kitMono, ...FAINT, padding: "8px 2px" }}>Empty</div>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </main>
+        {chosen && <TicketPanel key={chosen} id={chosen} projects={projects} onClose={() => setChosen(null)} />}
+      </div>
+    </>
+  );
+}

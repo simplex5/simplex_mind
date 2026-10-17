@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "./App";
+import { NOT_LINKED } from "./screens/states";
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -16,10 +17,10 @@ describe("App routing", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("redirects / to /overview and renders the Overview placeholder", async () => {
+  it("redirects / to /overview and renders the Overview screen", async () => {
     window.history.replaceState(null, "", "/");
     render(<App />);
-    expect(await screen.findByText("OVERVIEW · NOT LOADED YET · DASH-D1-005")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Overview" })).toBeTruthy();
     expect(window.location.pathname).toBe("/overview");
     expect(screen.getByRole("button", { name: "Overview" }).className).toContain("spx-sidenav__item--active");
     expect(await screen.findByText("Server linked")).toBeTruthy();
@@ -29,7 +30,10 @@ describe("App routing", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "not linked: open the URL the server printed at start" }), { status: 401 })));
     window.history.replaceState(null, "", "/overview");
     render(<App />);
-    expect(await screen.findByText("Not linked · open the URL the server printed")).toBeTruthy();
+    const nav = screen.getByRole("navigation");
+    expect(await within(nav).findByText(NOT_LINKED)).toBeTruthy();
+    // the screen's own read fails the same way and says so in the same words
+    expect(within(await screen.findByTestId("error-note")).getByText(NOT_LINKED)).toBeTruthy();
     expect(screen.queryByText("Server offline")).toBeNull();
     expect(screen.queryByText("Server linked")).toBeNull();
   });
@@ -68,7 +72,7 @@ describe("App routing", () => {
       screen.getByRole("button", { name: "Board" }).click();
     });
     expect(window.location.pathname).toBe("/board");
-    expect(screen.getByText("BOARD · NOT LOADED YET · DASH-D1-005")).toBeTruthy();
+    expect(screen.getByText(/Read only · status changes go through Claude/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Board" }).className).toContain("spx-sidenav__item--active");
   });
 
@@ -81,7 +85,7 @@ describe("App routing", () => {
       jsonResponse(path === "/api/projects" ? projects : { ok: true, version: "0.1.0", brain_root: "/tmp/brain", brain_found: true })));
     window.history.replaceState(null, "", "/overview");
     render(<App />);
-    expect(await screen.findByText("alpha")).toBeTruthy();
+    expect(await within(screen.getByRole("navigation")).findByText("alpha")).toBeTruthy();
     expect(screen.getAllByTestId("project-branch").map((n) => n.textContent)).toEqual(["master", "alpha-branch"]);
   });
 });

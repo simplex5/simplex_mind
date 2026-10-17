@@ -8,6 +8,7 @@ import { SideNav, type SideNavProps } from "../components/app/SideNav";
 import { Icon } from "../components/Icon";
 import { navigate } from "../router";
 import { kitMono } from "./kit";
+import { overviewCount, useOverview } from "./overview";
 
 export interface Health {
   ok: boolean;
@@ -33,22 +34,36 @@ function projectLabel(p: Pick<Project, "name" | "branch">): React.ReactNode {
   );
 }
 
+export interface NavCounts {
+  /** Board: tickets awaiting you. */
+  board?: number;
+  /** Memory: active memories. */
+  memory?: number;
+}
+
 /** Nav values are route paths; a project item's value is `project:<name>`. */
-export function navSections(projects: readonly Pick<Project, "name" | "branch">[]): SideNavProps["sections"] {
+export function navSections(projects: readonly Pick<Project, "name" | "branch">[], counts: NavCounts = {}): SideNavProps["sections"] {
   return [
     { items: [{ value: "/overview", label: "Overview", icon: <Icon icon={LayoutGrid} /> }] },
     { title: "Review", items: [{ value: "/checklists", label: "Checklists", icon: <Icon icon={ListChecks} /> }] },
     { title: "Workspace", items: [
-      { value: "/board", label: "Board", icon: <Icon icon={SquareKanban} /> },
-      { value: "/memory", label: "Memory", icon: <Icon icon={Brain} /> },
+      { value: "/board", label: "Board", icon: <Icon icon={SquareKanban} />, count: counts.board },
+      { value: "/memory", label: "Memory", icon: <Icon icon={Brain} />, count: counts.memory },
     ] },
     { title: "Projects", items: projects.map((p) => ({ value: "project:" + p.name, label: projectLabel(p), icon: <Icon icon={Folder} /> })) },
   ];
 }
 
+/** A route path navigates as it is; a project item opens the Board filtered to that project. */
+export function navTarget(value: string): string | null {
+  if (value.startsWith("/")) return value;
+  if (value.startsWith("project:")) return "/board?project=" + encodeURIComponent(value.slice("project:".length));
+  return null;
+}
+
 function onNav(value: string) {
-  // Project items have no screen of their own yet (none in DASH-D1-003); only route paths navigate.
-  if (value.startsWith("/")) navigate(value);
+  const to = navTarget(value);
+  if (to) navigate(to);
 }
 
 function NavFooter() {
@@ -73,10 +88,12 @@ function NavFooter() {
 /** The bezel frame, the SideNav and the screen column. `active` is the nav value to highlight. */
 export function Shell({ active, children }: { active?: string; children?: React.ReactNode }) {
   const projects = usePoll<Project[]>("/api/projects");
+  const overview = useOverview();
+  const counts = { board: overviewCount(overview.data, "awaiting_you"), memory: overviewCount(overview.data, "memories_active") };
   return (
     <div style={{ height: "100vh", boxSizing: "border-box", padding: 12, background: "var(--surface-bezel)" }}>
       <div style={{ display: "flex", height: "100%", background: "var(--surface-page)", overflow: "hidden" }}>
-        <SideNav value={active} onChange={onNav} sections={navSections(projects.data ?? [])} footer={<NavFooter />} />
+        <SideNav value={active} onChange={onNav} sections={navSections(projects.data ?? [], counts)} footer={<NavFooter />} />
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>{children}</div>
       </div>
     </div>
