@@ -11,10 +11,11 @@ Run it in the dashboard's checklist runner and press Send back, or mark this fil
 back as `06-2026-10-17_captures-issues-verify-manual-tests_reviewed.md`. DASH-D1-010 closes only on
 your marks.
 
-**Verified against:** 27c9261be959b649ca27c99770a57517d24e1229
+**Verified against:** befe6687a60eda575d81e4aff6025dc36e9af547
 **Covers:** web/src/issues, web/src/verify, web/src/captures, web/src/checklist, server/routes/issues.py, server/routes/verify.py, server/spend.py, server/captures.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
+**Corrected:** re-stamped against befe668 (the runner now adopts marks saved elsewhere, so E20's reload is no longer needed but still harmless); F4 quotes the dialog's body line in its own case.
 
 **What this changes. Read this before you start.**
 - **Two real bug tickets.** Section B creates one and section C creates another. Saving an issue
@@ -626,7 +627,8 @@ so there is nothing to pull.
 
       Pass:
       - Each dialog is titled `DELETE CAPTURE` and has at least one line starting
-        `MOVED TO THE TRASH:`.
+        `Moved to the trash:` (the dialog's body keeps its case; only the title and buttons are
+        uppercase).
       - The A2 and C1 dialogs also read `Attached to DASH-D1-NNN: the attachment goes with it.`
       - Each delete toasts `<name> moved to the trash`, and the five cards are gone.
       <!-- src: web/src/captures/CapturesScreen.tsx DeleteCaptureDialog (DELETE_TITLE, MOVED_TO_TRASH, "Attached to "), deleted() toast -->
@@ -674,9 +676,9 @@ When everything is marked, close tab 2 and press `SEND BACK` in tab 1.
 **Not covered here:**
 - **Run this checklist once.** The commands in D1, D2, E10 and E12 find the test issues by their
   titles. On a second run they can find the first run's closed tickets.
-- **Passes now with the runner open elsewhere.** The runner does not reload marks that change
-  elsewhere. A mark made in a runner tab opened before Passes now saves that tab's older marks and
-  undoes it. E20 reloads first for this reason.
+- **Passes now with the runner open elsewhere.** Fixed at befe668: an open runner tab now takes a
+  mark changed elsewhere within about 5 s and shows a toast naming the step. E20 still reloads
+  first; the reload is harmless.
 - **Covered by tests only:**
   - the 409 refusal when a ticket has open findings, its sentence and the `Full refusal text`
     disclosure;
