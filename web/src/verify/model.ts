@@ -3,6 +3,7 @@
 // view of a bug ticket the user reported (memory #382); "fixed, waiting for you" is the brain's
 // pending_user_verification.
 import { apiGet, apiPut } from "../api";
+import { localTime } from "../shell/time";
 import type { Capture, ChecklistFile, ChecklistMarks, FailedStep, Issue, SpendEntry, IssueProject } from "../api/types";
 import { checklistApiPath } from "../checklist/route";
 import { SEVERITIES } from "../issues/model";
@@ -101,15 +102,6 @@ export function fixingSession(history: readonly SpendEntry[] | null | undefined)
 /** A session id as the label shows it: its first 8 characters (the full id is the title). */
 export function shortSession(session: string): string {
   return session.length > 8 ? session.slice(0, 8) : session;
-}
-
-/** A capture's time (UTC ISO) in local `YYYY-MM-DD HH:MM`; the raw text when unreadable. */
-export function localTime(iso: string): string {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return iso;
-  const d = new Date(t);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** The "After screenshot" select's value for no screenshot. */

@@ -61,6 +61,10 @@ function stub(srv: Server): void {
     srv.calls.push({ method, path, body });
     if (path === "/api/health") return json({ ok: true, version: "0.1.0", brain_root: "/b", brain_found: true });
     if (path === "/api/issues") return json({ issues: srv.issues, projects: PROJECTS });
+    // the Issues screen reads its list with spend (DASH-D1-010): the same issues, each with the server's spend fields
+    if (path === "/api/issues?spend=1") {
+      return json({ issues: srv.issues.map((i) => ({ ...i, tokens: 0, main_tokens: 0, subagent_tokens: 0, attempts: 0, sessions: 0, circling: false })), projects: PROJECTS });
+    }
     if (path === "/api/captures") return json(srv.captures);
     if (path === "/api/verify/failed-steps") return json(srv.steps);
     if (path === "/api/checklists") return json([]);
