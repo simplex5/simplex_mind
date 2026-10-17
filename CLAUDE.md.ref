@@ -49,7 +49,7 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    an existing twin without an explicit overwrite (R-D6). Into the brain, only through its
    functions (rule 1): bug tickets for Issues (create, update, append_note; memory #382) and a
    memory's archive and restore. Into this repo's git-ignored `data/` only: `marks/`, `captures/`
-   (images, their json and `.context.json`; R-D16, R-D36), `issues/<ticket>-pins.png` (R-D24),
+   (images, their json and `.context.json`; R-D16, R-D36), `issues/<ticket>-pins.png` with its `.for` stamp of what it was drawn for (R-D24),
    `settings.json`, `templates.json` if the user makes one. Outside those, one act: Delete moves
    a screenshot (the watched folder's original, or the stored copy) to the system trash, after a
    confirm dialog naming the paths (memory #386); nothing is ever deleted for good.
