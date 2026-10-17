@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Brain, CopyCheck, Folder, Images, LayoutGrid, ListChecks, MessageSquareWarning, SquareKanban } from "lucide-react";
+import { Brain, CopyCheck, Folder, History, Images, LayoutGrid, ListChecks, MessageSquareWarning, SquareKanban } from "lucide-react";
 import { usePoll } from "../api";
 import type { Project } from "../api/types";
 import { Badge } from "../components/core/Badge";
@@ -53,6 +53,7 @@ export function navSections(projects: readonly Pick<Project, "name" | "branch">[
     ] },
     { title: "Workspace", items: [
       { value: "/board", label: "Board", icon: <Icon icon={SquareKanban} />, count: counts.board },
+      { value: "/rounds", label: "Rounds", icon: <Icon icon={History} /> },
       { value: "/memory", label: "Memory", icon: <Icon icon={Brain} />, count: counts.memory },
     ] },
     { title: "Projects", items: projects.map((p) => ({ value: "project:" + p.name, label: projectLabel(p), icon: <Icon icon={Folder} /> })) },

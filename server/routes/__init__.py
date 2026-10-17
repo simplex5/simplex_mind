@@ -19,6 +19,7 @@
                 GET /api/templates (an issue is a user-reported bug ticket; DASH-D1-009),
                 GET /api/issues/:id/spend, /api/issues/:id/after, POST /api/issues/:id/verify (DASH-D1-010)
     verify      GET /api/verify/failed-steps (fail marks of pending checklists, read from data/marks/)
+    rounds      GET /api/rounds (a ticket's manual-test rounds: checklists, twins and data/marks/, read only; DASH-D1-031)
 
 Every read goes through the brain's own functions (server/brain.py, routes/common.py) and writes
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
@@ -33,5 +34,5 @@ spend is read from conversation_history.db only through agent_usage's read-only 
 """
 
 from server.routes import (  # noqa: F401
-    captures, checklist_write, checklists, health, issues, memory, overview, projects, settings, tickets, verify,
+    captures, checklist_write, checklists, health, issues, memory, overview, projects, rounds, settings, tickets, verify,
 )

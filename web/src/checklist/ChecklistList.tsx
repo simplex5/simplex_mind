@@ -1,6 +1,7 @@
 import { usePoll } from "../api";
 import type { ChecklistSummary } from "../api/types";
 import { Badge } from "../components/core/Badge";
+import { Button } from "../components/core/Button";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Tabs } from "../components/navigation/Tabs";
@@ -10,6 +11,7 @@ import { compareBy, sortItems, SortControls, type SortOption } from "../screens/
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepProductName } from "../shell/productName";
+import { roundsPath } from "../rounds/model";
 import { runnerPath } from "./route";
 
 const ALL = "";
@@ -72,8 +74,9 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
   const date = row.date;
   const open = date ? () => navigate(runnerPath(row.project, date, row.name)) : undefined;
   return (
+    <div style={{ display: "flex", alignItems: "center", borderBottom: "1px solid var(--border-hair)" }}>
     <button data-testid="checklist-row" data-focus="inset" disabled={!open} onClick={open} title={open ? row.path_rel : row.path_rel + " (not in a day folder: cannot be opened)"}
-      style={{ all: "unset", cursor: open ? "pointer" : "default", display: "grid", gridTemplateColumns: "96px 72px minmax(0,1fr) auto", gap: 12, alignItems: "center", padding: "10px 14px", borderBottom: "1px solid var(--border-hair)", opacity: open ? 1 : 0.6 }}>
+      style={{ all: "unset", cursor: open ? "pointer" : "default", flex: 1, minWidth: 0, display: "grid", gridTemplateColumns: "96px 72px minmax(0,1fr) auto", gap: 12, alignItems: "center", padding: "10px 14px", opacity: open ? 1 : 0.6 }}>
       <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--text-muted)" }}>{date ?? "—"}</span>
       <span style={{ ...kitMono, color: "var(--text-faint)" }}>{round ? "Round " + round : ""}</span>
       <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
@@ -87,6 +90,13 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
         {row.pending ? <Badge tone="accent">Pending</Badge> : <Badge tone="neutral">Done</Badge>}
       </span>
     </button>
+    {/* the Rounds page of each ticket its header names (DASH-D1-031) */}
+    {row.round_ticket_ids.length > 0 && (
+      <span style={{ display: "flex", gap: 4, flexWrap: "wrap", paddingRight: 10 }}>
+        {row.round_ticket_ids.map((id) => <Button key={id} size="sm" variant="ghost" data-testid="row-rounds" title={"Rounds of " + id} onClick={() => navigate(roundsPath(id))}>{"Rounds · " + id}</Button>)}
+      </span>
+    )}
+    </div>
   );
 }
 

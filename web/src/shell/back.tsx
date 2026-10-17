@@ -8,8 +8,9 @@ import { historyDepth, matchPath, navigate, queryString, useHistoryDepth, usePat
  * subsection: a ticket panel (`/board?ticket=`) goes to the Board with the same query less the
  * ticket, a memory entry (`/memory?id=`) to Memory with the same filters, an issue
  * (`/review/issues?id=`) to the issue list with the same filters, a Verify issue (`/review/verify?id=`)
- * to the Verify queues with the same filters, and the checklist runner to the
- * checklist list of its project.
+ * to the Verify queues with the same filters, a ticket's or a slug's rounds (`/rounds?ticket=`,
+ * `/rounds?project=&slug=`) to the Rounds picker with its sort and chips, and the checklist runner
+ * to the checklist list of its project.
  */
 export function parentOf(pathname: string, search: string): string | null {
   const query = new URLSearchParams(search);
@@ -21,6 +22,10 @@ export function parentOf(pathname: string, search: string): string | null {
   if (pathname === "/memory" && query.get("id")) return without("id");
   if (pathname === "/review/issues" && query.get("id")) return without("id");
   if (pathname === "/review/verify" && query.get("id")) return without("id");
+  if (pathname === "/rounds" && (query.get("ticket") || query.get("slug"))) {
+    for (const key of ["ticket", "project", "slug", "round"]) query.delete(key);
+    return pathname + queryString(query);
+  }
   const runner = matchPath("/checklists/:project/:date/:name", pathname);
   if (runner) return "/checklists" + queryString(new URLSearchParams({ project: runner.project ?? "" }));
   return null;
