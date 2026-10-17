@@ -1,7 +1,7 @@
 import * as React from "react";
 import { ListChecks, X } from "lucide-react";
 import { usePoll } from "../api";
-import type { FindingState, Project, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus } from "../api/types";
+import type { FindingState, Project, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus, TicketType } from "../api/types";
 import { checklistRoute } from "../checklist/route";
 import { Badge, type BadgeProps } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
@@ -9,9 +9,10 @@ import { IconButton } from "../components/core/IconButton";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
-import { navigate, setQuery, useSearchParams } from "../router";
+import { closeItem, navigate, openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
+import { applyFilters, chosenValues, FilterRow, type FilterVariable } from "./filters";
 import { DashedNote, ErrorNote, ListState } from "./states";
 import { useGet } from "./useGet";
 
@@ -39,6 +40,20 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
   { key: "blocked", label: "Blocked", tone: "warn", statuses: ["blocked"] },
   { key: "awaiting", label: "Awaiting you", tone: "info", statuses: ["pending_user_verification"] },
   { key: "done", label: "Done · 14 days", tone: "ok", statuses: ["done", "wont_fix"] },
+];
+
+const PRIORITIES: readonly TicketPriority[] = ["critical", "high", "medium", "low"];
+const TYPES: readonly TicketType[] = ["bug", "feature", "task", "improvement", "documentation", "consideration"];
+const capital = (v: string) => v.charAt(0).toUpperCase() + v.slice(1);
+
+/**
+ * The Board's filter variables (DASH-D1-013): one chip group each, in the URL as
+ * `?priority=critical,high&type=bug`. Another variable (subject, origin, user-facing) is one entry.
+ */
+const TYPE_FILTER: FilterVariable<Ticket> = { key: "type", label: "Type", field: "ticket_type", values: TYPES.map((v) => ({ value: v, label: capital(v) })) };
+export const BOARD_FILTERS: readonly FilterVariable<Ticket>[] = [
+  { key: "priority", label: "Priority", field: "priority", values: PRIORITIES.map((v) => ({ value: v, label: capital(v) })) },
+  TYPE_FILTER,
 ];
 
 const STATUS_TONE: Record<TicketStatus, Tone> = {
@@ -203,43 +218,51 @@ function TicketPanel({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
-/** Workspace › Board: every ticket in the brain's statuses, read only. `?project=` filters through the API. */
+/**
+ * Workspace › Board: every ticket in the brain's statuses, read only. The view is the URL (memory
+ * #381): `?project=` filters through the API; `q=` (the text filter), `priority=`, `type=` and
+ * `considerations=1` filter here, and `ticket=` is the open panel. Opening a ticket is a history
+ * step, so Back closes it; the rest swap the entry.
+ */
 export function BoardScreen() {
   const query = useSearchParams();
   const project = query.get("project") ?? "";
+  const q = query.get("q") ?? "";
+  const chosen = query.get("ticket");
   const path = "/api/tickets" + (project ? "?project=" + encodeURIComponent(project) : "");
   const { data, error } = usePoll<TicketList>(path, BOARD_POLL_MS);
   const projects = usePoll<Project[]>("/api/projects").data ?? [];
-  const [text, setText] = React.useState("");
-  const [chosen, setChosen] = React.useState<string | null>(null);
-  const [considerations, setConsiderations] = React.useState(false);
-  // A project switch closes the panel: its ticket may not be on the new board.
-  React.useEffect(() => { setChosen(null); }, [project]);
-  const needle = text.trim().toLowerCase();
+  // Choosing type Consideration shows them: the toggle is not needed then (DASH-D1-013).
+  const typeConsideration = chosenValues(query, TYPE_FILTER).includes("consideration");
+  const considerations = query.get("considerations") === "1" || typeConsideration;
+  const needle = q.trim().toLowerCase();
   const all = data && Array.isArray(data.tickets) ? data.tickets : [];   // a malformed answer reads as no tickets, not a crash
-  const tickets = all.filter((t) => !needle || t.id.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle));
+  const tickets = applyFilters(all.filter((t) => !needle || t.id.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle)), BOARD_FILTERS, query);
   const columns = boardColumns(tickets, Date.now(), considerations);
   const considerationCount = tickets.filter(isOpenConsideration).length;
   const shown = columns.reduce((n, c) => n + c.length, 0);
   const options = [{ value: "", label: "All projects" }, ...projects.map((p) => ({ value: p.name, label: p.name }))];
   if (project && !projects.some((p) => p.name === project)) options.push({ value: project, label: project });
+  const board = useScrollMemory<HTMLElement>("board", data !== null);
   return (
     <>
       <TopBar crumbs={["simplex_mind", "Board", ...(project ? [project] : [])]} />
       <div style={{ padding: "14px 20px", display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
-        <div style={{ width: 220 }}><Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value })} options={options} /></div>
-        <div style={{ width: 240 }}><Input label="Filter" aria-label="Filter" placeholder="id or title" value={text} onChange={(e) => setText(e.target.value)} /></div>
-        {considerationCount > 0 && (
+        {/* a project switch closes the panel: its ticket may not be on the new board */}
+        <div style={{ width: 220 }}><Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value, ticket: null })} options={options} /></div>
+        <div style={{ width: 240 }}><Input label="Filter" aria-label="Filter" placeholder="id or title" value={q} onChange={(e) => setQuery({ q: e.target.value })} /></div>
+        <FilterRow variables={BOARD_FILTERS} query={query} />
+        {considerationCount > 0 && !typeConsideration && (
           <div style={{ paddingBottom: 4 }}>
             <Button size="sm" variant="secondary" aria-pressed={considerations} style={considerations ? { borderColor: "var(--border-chosen)", color: "var(--phosphor)" } : undefined} data-testid="considerations-toggle"
               title={considerations ? "Hide the open considerations" : "Show the open considerations in the Open column"}
-              onClick={() => setConsiderations((v) => !v)}>{"Considerations · " + considerationCount + (considerations ? " shown" : " hidden")}</Button>
+              onClick={() => setQuery({ considerations: considerations ? null : "1" })}>{"Considerations · " + considerationCount + (considerations ? " shown" : " hidden")}</Button>
           </div>
         )}
         <div style={{ ...kitMono, paddingBottom: 8 }}>{shown + " tickets · " + READ_ONLY_LINE}</div>
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
-        <main style={{ flex: 1, minWidth: 0, overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
+        <main ref={board} data-testid="board" style={{ flex: 1, minWidth: 0, overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
           {data !== null && typeof data.total === "number" && data.total > all.length && (
             // /api/tickets stops at 2000 rows in the brain's order (priority, then oldest): the rest are not on the board.
             <div role="status" data-testid="capped" style={{ ...kitMono, color: "var(--warn)" }}>{"Showing " + all.length + " of " + data.total}</div>
@@ -256,7 +279,7 @@ export function BoardScreen() {
                       <span style={{ marginLeft: "auto" }}><Badge tone={col.tone} data-testid={"count-" + col.key}>{list.length}</Badge></span>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 10 }}>
-                      {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={setChosen} chosen={chosen === t.id} />)}
+                      {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={openTicket} chosen={chosen === t.id} />)}
                       {!list.length && <div style={{ ...kitMono, ...FAINT, padding: "8px 2px" }}>Empty</div>}
                     </div>
                   </div>
@@ -265,8 +288,13 @@ export function BoardScreen() {
             </div>
           )}
         </main>
-        {chosen && <TicketPanel key={chosen} id={chosen} onClose={() => setChosen(null)} />}
+        {chosen && <TicketPanel key={chosen} id={chosen} onClose={() => closeItem("ticket")} />}
       </div>
     </>
   );
+}
+
+/** Opening a ticket's panel is a history step from the board (openItem); Back or Close returns to the board as it is now. */
+function openTicket(id: string): void {
+  openItem("ticket", id);
 }

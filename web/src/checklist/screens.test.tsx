@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { App } from "../App";
 import type { ChecklistSummary } from "../api/types";
 import { CHANGED_TEXT, REPLACE_QUESTION, SAVE_DELAY_MS } from "./ChecklistRunner";
+import { CHECKLIST_SORTS } from "./ChecklistList";
+import { sortItems } from "../screens/sort";
 import { exportReviewed, SEEN_LINE } from "./export";
 import { stepFingerprints } from "./marks";
 import { parseChecklist } from "./parse";
@@ -518,5 +520,70 @@ describe("checklist list", () => {
     expect(screen.queryByTestId("group-simplex_mind")).toBeNull();
     await act(async () => { fireEvent.click(within(screen.getByTestId("group-alpha")).getByTestId("checklist-row")); });
     expect(window.location.pathname).toBe(PATH);
+  });
+});
+
+describe("checklist list: the view in the URL (DASH-D1-005 F13) and the sorts (DASH-D1-017)", () => {
+  const row = (name: string, date: string | null, over: Partial<ChecklistSummary> = {}): ChecklistSummary => ({
+    project: "alpha", name, date, path_rel: "testing/" + (date ?? "x") + "/" + name, pending: true,
+    ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, ...over,
+  });
+  const ROWS = [
+    row("01-2026-10-15_a-manual-tests.md", "2026-10-15"),
+    row("03-2026-10-14_b-manual-tests.md", "2026-10-14"),
+    row("2026-10-15_unnumbered-manual-tests.md", "2026-10-15"),
+    row("02-2026-10-15_c-manual-tests.md", "2026-10-15"),
+    row("10-2026-10-13_d-manual-tests.md", "2026-10-13"),
+    row("2026-10-12_old-manual-tests.md", "2026-10-12"),
+  ];
+  const order = (q: string) => sortItems(ROWS, new URLSearchParams(q), CHECKLIST_SORTS).map((r) => nameSlug(r.name));
+  const nameSlug = (n: string) => /_(.+?)-manual-tests/.exec(n)?.[1];
+
+  it("Date sorts by the day folder, then the round; an unnumbered file goes after the numbered ones of its day", () => {
+    expect(order("")).toEqual(["c", "a", "unnumbered", "b", "d", "old"]);                    // newest first by default
+    expect(order("sort=date&dir=asc")).toEqual(["old", "d", "b", "a", "c", "unnumbered"]);
+  });
+
+  it("Round sorts by the NN- prefix, then the day; the unnumbered files go last both ways", () => {
+    expect(order("sort=round")).toEqual(["d", "b", "c", "a", "unnumbered", "old"]);           // highest first by default
+    expect(order("sort=round&dir=asc")).toEqual(["a", "c", "b", "d", "old", "unnumbered"]);
+  });
+
+  it("the Sort select and the direction write ?sort= and ?dir=, and the rows follow inside the project group", async () => {
+    stubFetch((_m, path) => (path === "/api/checklists" ? ROWS : {}));
+    window.history.replaceState(null, "", "/checklists");
+    render(<App />);
+    const group = await screen.findByTestId("group-alpha");
+    const slugs = () => within(group).getAllByTestId("checklist-row").map((n) => n.textContent ?? "").map((t) => /(?:Round \d+)?([a-z]+)/.exec(t.replace(/^[\d-]+/, ""))?.[1]);
+    expect(slugs()).toEqual(["c", "a", "unnumbered", "b", "d", "old"]);
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "round" } });
+    expect(window.location.search).toBe("?sort=round");
+    expect(screen.getByTestId("sort-dir").textContent).toBe("Highest first");
+    fireEvent.click(screen.getByTestId("sort-dir"));
+    expect(window.location.search).toBe("?sort=round&dir=asc");
+    expect(slugs()).toEqual(["a", "c", "b", "d", "old", "unnumbered"]);
+  });
+
+  it("show=all, the project, the sort and the scroll survive opening a checklist and leaving it with Back", async () => {
+    const rows = [...ROWS, row("05-2026-10-11_done-manual-tests.md", "2026-10-11", { pending: false }), row("01-2026-10-15_brain-manual-tests.md", "2026-10-15", { project: "simplex_mind" })];
+    stubFetch((_m, path) => (path === "/api/checklists" ? rows : path.endsWith("/marks") ? { marks: null } : path.startsWith("/api/checklists/") ? file() : {}));
+    window.history.replaceState(null, "", "/checklists");
+    render(<App />);
+    await screen.findByTestId("group-alpha");
+    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    expect(window.location.search).toBe("?show=all");
+    await act(async () => { fireEvent.change(screen.getByLabelText("Project"), { target: { value: "alpha" } }); });
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "round" } });
+    expect(window.location.search).toBe("?show=all&project=alpha&sort=round");
+    screen.getByTestId("checklist-list").scrollTop = 180;
+    await act(async () => { fireEvent.click(within(screen.getByTestId("group-alpha")).getAllByTestId("checklist-row")[0] as HTMLElement); });
+    expect(window.location.pathname).toBe("/checklists/alpha/2026-10-13/10-2026-10-13_d-manual-tests.md");
+    await act(async () => { fireEvent.click(screen.getByTestId("back")); });
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/checklists?show=all&project=alpha&sort=round"));
+    await screen.findByTestId("group-alpha");
+    expect(screen.getByRole("tab", { name: /All/ }).getAttribute("aria-selected")).toBe("true");
+    expect(within(screen.getByTestId("group-alpha")).getAllByTestId("checklist-row")).toHaveLength(7);   // the done one too
+    expect(screen.queryByTestId("group-simplex_mind")).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("checklist-list").scrollTop).toBe(180));
   });
 });

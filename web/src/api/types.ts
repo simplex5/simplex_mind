@@ -13,6 +13,14 @@ export interface Project {
   /** False when projects.yaml says `checklists: false`. */
   checklists_enabled: boolean;
   path_exists: boolean;
+  /** UTC ISO 8601: the folder's first git commit; null when the folder is gone. */
+  created_at: string | null;
+  /** UTC ISO 8601: the later of the newest commit and the newest ticket update; null when the folder is gone. */
+  modified_at: string | null;
+  /** True when the folder has no git history and both dates are its mtime (modified_at still counts ticket updates). */
+  dates_estimated: boolean;
+  /** Present when the project's ticket read failed: modified_at then comes from git (or the mtime) alone. */
+  dates_error?: string;
 }
 
 export type TicketStatus = "open" | "in_progress" | "blocked" | "pending_user_verification" | "done" | "wont_fix" | "merged";

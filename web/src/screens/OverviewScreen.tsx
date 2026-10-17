@@ -7,12 +7,13 @@ import { Card } from "../components/core/Card";
 import { IconButton } from "../components/core/IconButton";
 import { StatReadout } from "../components/data/StatReadout";
 import { Icon } from "../components/Icon";
-import { navigate } from "../router";
+import { navigate, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { useOverview } from "../shell/overview";
 import { keepProductName } from "../shell/productName";
 import { useCopy } from "../shell/copy";
+import { compareBy, sortItems, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
 
 /** The review queues the digest names, with the command that reviews each. Nothing runs from the browser. */
@@ -22,6 +23,23 @@ export const QUEUES = [
 ] as const;
 
 const mono: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 12.5 };
+
+const at = (iso: string | null): number | null => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(t) ? null : t;
+};
+const byName = (p: Project) => p.name.toLowerCase();
+
+/**
+ * The project cards' sorts (DASH-D1-015), as `?sort=modified&dir=desc`. The dates come from
+ * /api/projects; a project without one (its folder is gone) sorts last either way, and equal dates
+ * fall back to the name.
+ */
+export const PROJECT_SORTS: readonly SortOption<Project>[] = [
+  { value: "name", label: "Name (A–Z)", asc: "A–Z", desc: "Z–A", defaultDir: "asc", compare: compareBy(byName) },
+  { value: "created", label: "Date created", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((p) => at(p.created_at), byName) },
+  { value: "modified", label: "Last modified", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((p) => at(p.modified_at), byName) },
+];
 
 /** A same-origin link that moves through the router instead of reloading the page. */
 function NavLink({ to, children }: { to: string; children: React.ReactNode }) {
@@ -84,7 +102,8 @@ function ProjectCard({ project, counts }: { project: Project; counts: ProjectCou
 function OverviewBody({ data, projects }: { data: Overview; projects: PollState<Project[]> }) {
   const perProject = Array.isArray(data.per_project) ? data.per_project : [];   // a malformed answer reads as no counts, not a crash
   const counts = new Map(perProject.map((c) => [c.name, c]));
-  const registered = projects.data ?? [];
+  const query = useSearchParams();
+  const registered = sortItems(projects.data ?? [], query, PROJECT_SORTS);
   const queues = QUEUES.map((q) => ({ ...q, count: data[q.key] })).filter((q): q is typeof q & { count: number } => q.count !== null && q.count > 0);
   return (
     <>
@@ -108,7 +127,10 @@ function OverviewBody({ data, projects }: { data: Overview; projects: PollState<
         </div>
       )}
       <div>
-        <div style={{ ...kitMono, marginBottom: 10 }}>{projects.data === null ? "Projects" : "Projects · " + registered.length}</div>
+        <div style={{ display: "flex", gap: 16, alignItems: "flex-end", justifyContent: "space-between", flexWrap: "wrap", marginBottom: 10 }}>
+          <div style={{ ...kitMono, paddingBottom: 8 }}>{projects.data === null ? "Projects" : "Projects · " + registered.length}</div>
+          <SortControls options={PROJECT_SORTS} query={query} />
+        </div>
         <ListState what="projects" data={projects.data} error={projects.error} empty="No projects registered" count={registered.length} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(260px,1fr))", gap: 20 }}>
           {registered.map((p) => <ProjectCard key={p.name} project={p} counts={counts.get(p.name)} />)}

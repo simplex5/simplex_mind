@@ -366,3 +366,42 @@ describe("useCaptureImage", () => {
     await waitFor(() => expect(screen.getByTestId("probe").textContent).toBe("blob:capture-2"));
   });
 });
+
+describe("Captures sort (DASH-D1-018)", () => {
+  const TIMED = [
+    { ...cap("c00000000000b", "b.png"), time: "2026-10-17T10:00:00.000Z" },
+    { ...cap("c00000000000a", "a.png", "I-01"), time: "2026-10-17T12:00:00.000Z" },
+    { ...cap("c00000000000c", "c.png"), time: "2026-10-16T09:00:00.000Z" },
+  ];
+  const names = () => screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent);
+
+  it("lists newest first by default and oldest first with ?sort=oldest, combined with Unassigned", async () => {
+    stubFetch(() => TIMED);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    expect(names()).toEqual(["a.png", "b.png", "c.png"]);
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "Oldest first" } });
+    expect(window.location.search).toBe("?sort=oldest");
+    expect(names()).toEqual(["c.png", "b.png", "a.png"]);
+    fireEvent.change(screen.getByLabelText("Show"), { target: { value: "Unassigned" } });
+    expect(window.location.search).toBe("?sort=oldest&filter=unassigned");
+    expect(names()).toEqual(["c.png", "b.png"]);
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "Newest first" } });
+    expect(window.location.search).toBe("?filter=unassigned");
+    expect(names()).toEqual(["b.png", "c.png"]);
+  });
+
+  it("keeps the sort and the filter through Back", async () => {
+    stubFetch(() => TIMED);
+    open("/review/captures?filter=unassigned&sort=oldest");
+    await screen.findAllByTestId("capture-card");
+    expect(names()).toEqual(["c.png", "b.png"]);
+    expect((screen.getByLabelText("Show") as HTMLSelectElement).value).toBe("Unassigned");
+    await act(async () => { screen.getByRole("button", { name: "Checklists" }).click(); });
+    expect(window.location.pathname).toBe("/checklists");
+    await act(async () => { screen.getByTestId("back").click(); });
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/review/captures?filter=unassigned&sort=oldest"));
+    await waitFor(() => expect(names()).toEqual(["c.png", "b.png"]));
+    expect((screen.getByLabelText("Sort") as HTMLSelectElement).value).toBe("Oldest first");
+  });
+});

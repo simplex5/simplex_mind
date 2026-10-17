@@ -6,7 +6,7 @@ import { Badge } from "../components/core/Badge";
 import { Pictogram } from "../components/core/Pictogram";
 import { SideNav, type SideNavProps } from "../components/app/SideNav";
 import { Icon } from "../components/Icon";
-import { navigate } from "../router";
+import { navigateIfNew } from "../router";
 import { kitMono } from "./kit";
 import { overviewCount, useOverview } from "./overview";
 
@@ -66,7 +66,7 @@ export function navTarget(value: string): string | null {
 
 function onNav(value: string) {
   const to = navTarget(value);
-  if (to) navigate(to);
+  if (to) navigateIfNew(to);   // the section already open adds no entry
 }
 
 function NavFooter() {

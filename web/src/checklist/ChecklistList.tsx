@@ -1,10 +1,10 @@
-import * as React from "react";
 import { usePoll } from "../api";
 import type { ChecklistSummary } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Select } from "../components/forms/Select";
 import { Tabs } from "../components/navigation/Tabs";
-import { navigate, setQuery, useSearchParams } from "../router";
+import { navigate, setQuery, useScrollMemory, useSearchParams } from "../router";
+import { compareBy, sortItems, SortControls, type SortOption } from "../screens/sort";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepProductName } from "../shell/productName";
@@ -19,7 +19,22 @@ export function nameParts(name: string): { round: string | null; slug: string } 
   return m ? { round: m[1] ?? null, slug: m[2] as string } : { round: null, slug: name.replace(/\.md$/, "") };
 }
 
-/** Rows grouped by project in the server's order, pending before done within each group. */
+const roundOf = (r: ChecklistSummary): number | null => {
+  const round = nameParts(r.name).round;
+  return round === null ? null : Number(round);
+};
+
+/**
+ * The list's sorts (DASH-D1-017), as `?sort=round&dir=asc`. Date is the day folder, then the round;
+ * Round is the `NN-` prefix, then the day. A file with no `NN-` (or no day folder) sorts after the
+ * numbered ones in either direction.
+ */
+export const CHECKLIST_SORTS: readonly SortOption<ChecklistSummary>[] = [
+  { value: "date", label: "Date", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((r) => r.date, roundOf) },
+  { value: "round", label: "Round", asc: "Lowest first", desc: "Highest first", defaultDir: "desc", compare: compareBy(roundOf, (r) => r.date) },
+];
+
+/** Rows grouped by project in the order they come in (sorted), pending before done within each group. */
 export function groupChecklists(rows: readonly ChecklistSummary[]): { project: string; rows: ChecklistSummary[] }[] {
   const groups = new Map<string, ChecklistSummary[]>();
   for (const r of rows) {
@@ -53,28 +68,35 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
   );
 }
 
-/** Review › Checklists: every project's manual-test checklists, polled every 5 s. */
+/**
+ * Review › Checklists: every project's manual-test checklists, polled every 5 s. The view is the URL
+ * (memory #381): `?project=` (the Overview's project cards link here with it), `show=all` (Pending
+ * is the default), `sort=` and `dir=`, so leaving a checklist with Back finds the list as it was.
+ */
 export function ChecklistList() {
   const { data, error } = usePoll<ChecklistSummary[]>("/api/checklists", 5000);
-  // ?project= (the Overview's project cards link here with it) is the project filter.
-  const project = useSearchParams().get("project") ?? ALL;
-  const [show, setShow] = React.useState("pending");
+  const query = useSearchParams();
+  const project = query.get("project") ?? ALL;
+  const show = query.get("show") === "all" ? "all" : "pending";
   const rows = data ?? [];
   const projects = [...new Set(rows.map((r) => r.project))];
   const inProject = rows.filter((r) => project === ALL || r.project === project);
   const shown = show === "pending" ? inProject.filter((r) => r.pending) : inProject;
-  const groups = groupChecklists(shown);
+  // the groups keep the server's project order; the sort orders the rows within each
+  const groups = groupChecklists(sortItems(shown, query, CHECKLIST_SORTS)).sort((a, b) => projects.indexOf(a.project) - projects.indexOf(b.project));
+  const list = useScrollMemory<HTMLElement>("checklists", data !== null);
   return (
     <>
       <TopBar crumbs={["simplex_mind", "Checklists"]} />
-      <main style={{ flex: 1, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", gap: 20 }}>
+      <main ref={list} data-testid="checklist-list" style={{ flex: 1, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", gap: 20 }}>
         <div style={{ display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap" }}>
           <Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value })}
             options={[{ value: ALL, label: "All projects" }, ...(projects.includes(project) || project === ALL ? projects : [...projects, project]).map((p) => ({ value: p, label: p }))]} style={{ minWidth: 220 }} />
-          <Tabs value={show} onChange={setShow} tabs={[
+          <Tabs value={show} onChange={(v) => setQuery({ show: v === "all" ? "all" : null })} tabs={[
             { value: "pending", label: "Pending", count: inProject.filter((r) => r.pending).length },
             { value: "all", label: "All", count: inProject.length },
           ]} />
+          <SortControls options={CHECKLIST_SORTS} query={query} />
         </div>
         {error && <div style={{ ...kitMono, color: "var(--danger)" }}>{keepProductName("Cannot load checklists · " + error.message)}</div>}
         {data === null && !error && <div style={kitMono}>Loading checklists…</div>}

@@ -9,6 +9,7 @@ import { Dialog } from "../components/feedback/Dialog";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
+import { setQuery, useSearchParams } from "../router";
 import { ListState } from "../screens/states";
 import { TopBar } from "../shell/TopBar";
 import { keepOwnCase } from "../shell/productName";
@@ -20,6 +21,8 @@ import { useCaptureImage } from "./useCaptureImage";
 export const BANNER = "Paste (Ctrl+V) or drop screenshots anywhere on this page";
 export const BANNER_SUB = "New OS screenshots land here unassigned. Attach them to an issue or start a new one.";
 export const UNASSIGNED = "Unassigned";
+export const NEWEST_FIRST = "Newest first";
+export const OLDEST_FIRST = "Oldest first";
 /** The assign select's last option; P6 enables it. */
 export const NEW_ISSUE = { value: "__new", label: "+ New issue from this" };
 /** The settings read: the folder changes only from this screen, which reads it again after a save. */
@@ -99,15 +102,36 @@ function WatchBadge({ settings, onOpen }: { settings: Settings | null; onOpen: (
   return <button type="button" data-testid="watch-badge" title="Change the watched folder" onClick={onOpen} style={{ all: "unset", cursor: "pointer" }}>{badge}</button>;
 }
 
-/** Review › Captures: the screenshot inbox, as the hand-off's Captures tab (README §3). */
+/** Captures by `time` (UTC ISO 8601), newest first or oldest first; one with an unreadable time goes last. */
+export function sortCaptures(list: readonly Capture[], oldest: boolean): Capture[] {
+  const at = (c: Capture) => {
+    const t = Date.parse(c.time);
+    return Number.isNaN(t) ? null : t;
+  };
+  return [...list].sort((a, b) => {
+    const x = at(a), y = at(b);
+    if (x === y) return 0;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return oldest ? x - y : y - x;
+  });
+}
+
+/**
+ * Review › Captures: the screenshot inbox, as the hand-off's Captures tab (README §3). The view is
+ * the URL (memory #381): `?filter=unassigned` and `?sort=oldest` (DASH-D1-018); newest first and all
+ * captures are the defaults.
+ */
 export function CapturesScreen() {
   const toast = useToast();
   const { captures, error, refresh } = useCaptures();
   const settings = usePoll<Settings>("/api/settings", SETTINGS_POLL_MS);
-  const [show, setShow] = React.useState("All");
+  const query = useSearchParams();
+  const show = query.get("filter") === "unassigned" ? UNASSIGNED : "All";
+  const oldest = query.get("sort") === "oldest";
   const [editing, setEditing] = React.useState(false);
   const all = captures ?? [];
-  const list = show === UNASSIGNED ? all.filter((c) => !c.issue) : all;
+  const list = sortCaptures(show === UNASSIGNED ? all.filter((c) => !c.issue) : all, oldest);
   const assign = async (c: Capture, issue: string | null) => {
     try {
       await apiPatch<Capture>("/api/captures/" + encodeURIComponent(c.id), { issue });
@@ -132,7 +156,8 @@ export function CapturesScreen() {
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>{BANNER_SUB}</div>
           </div>
           <WatchBadge settings={settings.data} onOpen={() => setEditing(true)} />
-          <div style={{ width: 150 }}><Select aria-label="Show" value={show} onChange={(e) => setShow(e.target.value)} options={["All", UNASSIGNED]} /></div>
+          <div style={{ width: 150 }}><Select aria-label="Show" value={show} onChange={(e) => setQuery({ filter: e.target.value === UNASSIGNED ? "unassigned" : null })} options={["All", UNASSIGNED]} /></div>
+          <div style={{ width: 150 }}><Select aria-label="Sort" value={oldest ? OLDEST_FIRST : NEWEST_FIRST} onChange={(e) => setQuery({ sort: e.target.value === OLDEST_FIRST ? "oldest" : null })} options={[NEWEST_FIRST, OLDEST_FIRST]} /></div>
         </div>
         <ListState what="captures" data={captures} error={error} count={list.length}
           empty={show === UNASSIGNED && all.length > 0 ? "No unassigned captures" : "No captures yet"} />

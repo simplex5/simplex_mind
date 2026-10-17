@@ -21,7 +21,8 @@ export function captureToken(): void {
   } catch {
     return;   // storage blocked: leave the link as it is, so the token is not lost from the address bar
   }
-  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  // the entry keeps its state (its in-app depth and scroll positions, router.tsx)
+  window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
 }
 
 function storedToken(): string | null {

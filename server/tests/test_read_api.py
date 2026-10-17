@@ -163,8 +163,10 @@ def test_projects_lists_the_brain_first_then_by_name(world, live):
     assert status == 200
     assert [p["name"] for p in body] == ["simplex_mind", "alpha", "beta", "gone"]
     by = {p["name"]: p for p in body}
+    dates = {k: by["alpha"].pop(k) for k in ("created_at", "modified_at", "dates_estimated")}   # test_project_dates.py
     assert by["alpha"] == {"name": "alpha", "path": str(world.alpha), "prefix": "ALPH", "branch": "alpha-branch",
                            "active": True, "checklists_enabled": True, "path_exists": True}
+    assert dates["dates_estimated"] is False and dates["created_at"] <= dates["modified_at"]
     assert [p["name"] for p in body if p["active"]] == ["alpha"]
     assert by["beta"]["checklists_enabled"] is False
     assert by["gone"]["path_exists"] is False
