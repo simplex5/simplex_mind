@@ -18,6 +18,7 @@ import {
   clearIssueDraft, EDITOR_STATUSES, FORM_KEYS, type FormKey, formOf, type IssueDraft, type IssueForm, pinAt, removePin, SEVERITIES,
   STATUS_LABEL, writeIssueDraft,
 } from "./model";
+import { wantsPinnedImage } from "./pinnedImage";
 import { ReproSteps } from "./ReproSteps";
 import { useIssueSaver } from "./saver";
 
@@ -51,6 +52,8 @@ interface Handlers {
   appendSteps: (added: string[]) => void;
   /** A step is being edited in place: its steps are held from polls meanwhile. */
   editingSteps: (editing: boolean) => void;
+  /** The step being edited in place, as typed so far (kept if the issue is left without a blur). */
+  editStep: (index: number, text: string) => void;
   /** Attach a doc path; resolves with the server's refusal, or null. */
   addDoc: (path: string) => Promise<string | null>;
   /** The Status select's choice (Won't fix asks for a reason first). */
@@ -259,7 +262,7 @@ function Fields({ form, issueId, areas, captures, missing, statusLocked, on }: {
         <TextArea label="Expected" value={form.expected} placeholder="What should happen" onChange={(v) => on.type("expected", v)} onFocus={() => on.focus("expected")} onBlur={() => on.blur("expected")} />
         <TextArea label="Actual" value={form.actual} placeholder="What happens instead" onChange={(v) => on.type("actual", v)} onFocus={() => on.focus("actual")} onBlur={() => on.blur("actual")} />
       </div>
-      <ReproSteps steps={form.repro} onChange={(next) => on.choose({ repro: next })} onAppend={on.appendSteps} onEditing={on.editingSteps} />
+      <ReproSteps steps={form.repro} onChange={(next) => on.choose({ repro: next })} onAppend={on.appendSteps} onEditing={on.editingSteps} onEditDraft={on.editStep} />
       <ContextDocs docs={form.docs} onRemove={(i) => on.choose({ docs: form.docs.filter((_, j) => j !== i) })} onAdd={on.addDoc} />
     </>
   );
@@ -297,6 +300,12 @@ export interface ExistingIssueProps {
   /** A save answered 404: the issue is gone (merged, re-typed or removed elsewhere). */
   onGone: (id: string, message: string) => void;
   onClose: () => void;
+  /** Draw and upload the issue's pinned copy after a save of its screenshot or pins (pinnedImage.ts). */
+  onPinImage?: (issue: Issue) => void;
+  /** The packet card for the issue as the form shows it now (PacketCard.tsx). */
+  renderPacket?: (live: Issue) => React.ReactNode;
+  /** The packet is a sticky column beside the editor (from PACKET_BESIDE_MIN_WIDTH), else under it. */
+  packetBeside?: boolean;
 }
 
 /** The save badge (the checklist runner's pattern): SAVED, SAVING, or NOT SAVED with Retry while a change has not landed. */
@@ -317,12 +326,16 @@ function SaveBadge({ state, onRetry }: { state: keyof typeof SAVE_BADGE; onRetry
  * sends it. A poll answer never overwrites a field being edited, waiting, in flight or unsaved; an
  * answer older than the one already shown is ignored. A 404 means the issue is gone.
  */
-export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, onClose }: ExistingIssueProps) {
+export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, onClose, onPinImage, renderPacket, packetBeside = false }: ExistingIssueProps) {
   const toast = useToast();
   const [form, formRef, setForm] = useForm<IssueForm>(() => formOf(issue));
   const [base, setBaseState] = React.useState<Issue>(issue);
   const baseRef = React.useRef<Issue>(issue);
   const focused = React.useRef<FormKey | null>(null);
+  // the text fields the user typed in since they were focused: only those are sent on leaving them (F18)
+  const dirty = React.useRef(new Set<FormKey>());
+  // the step being edited in place, as typed so far (F15)
+  const stepEdit = React.useRef<{ index: number; text: string } | null>(null);
   const unsaved = React.useRef(new Set<FormKey>());
   const [unsavedCount, setUnsavedCount] = React.useState(0);
   const [askWontFix, setAskWontFix] = React.useState(false);
@@ -351,6 +364,9 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
       setUnsaved(keys as FormKey[], false);
       absorb(saved);
       onSaved(saved, keys.includes("capture"));
+      // the server dropped the old pinned copy (R-D24): draw a fresh one, unless newer pins are on their way
+      const settling = (["capture", "pins"] as const).some((k) => saver.holds(k) || unsaved.current.has(k));
+      if (onPinImage && !settling && wantsPinnedImage(saved, keys)) onPinImage(saved);
     },
     onFailed: (error, keys, quiet) => {
       if (error.status === 404) {
@@ -401,11 +417,19 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
     return out as IssuePatch;
   }, [formRef]);
 
-  /** Send `patch` with every unsaved change (a failed save goes again with the next change). */
+  /**
+   * Send `patch` with every unsaved change (a failed save goes again with the next change). The
+   * unsaved changes are queued as the user's own, never `quiet`, so a quiet `patch` (a doc, Won't fix)
+   * goes in a request of its own after them and each refusal is shown where it belongs (F17).
+   */
   const save = React.useCallback((patch: IssuePatch, opts?: { now?: boolean; quiet?: boolean }) => {
-    const body = { ...unsavedPatch(), ...patch };
-    if (Object.keys(body).length === 0) return Promise.resolve(null);
-    return saverRef.current.queue(body, opts);
+    const rest = unsavedPatch() as Record<string, unknown>;
+    for (const k of Object.keys(patch)) delete rest[k];
+    const hasRest = Object.keys(rest).length > 0;
+    if (Object.keys(patch).length === 0) return hasRest ? saverRef.current.queue(rest as IssuePatch, { now: opts?.now }) : Promise.resolve(null);
+    // the rest waits; `patch` sends it along (in one request when both are the user's own)
+    if (hasRest) void saverRef.current.queue(rest as IssuePatch);
+    return saverRef.current.queue(patch, opts);
   }, [unsavedPatch]);
 
   /** A text field's value, when it differs from the server's. */
@@ -414,21 +438,46 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
     return same(value, formOf(baseRef.current)[key]) ? {} : { [key]: value } as IssuePatch;
   }, [formRef]);
 
-  // leaving the issue (another row, Back, Close): the focused field and every unsaved change go now
+  // leaving the issue (another row, Back, Close, keyboard Back with no blur): the focused field when
+  // the user typed in it, the step being edited, and every unsaved change go now (F15, F18)
   React.useEffect(() => () => {
     const k = focused.current;
     focused.current = null;
     if (gone.current) return;
-    void save(k ? changed(k) : {}, { now: true });
-  }, [save, changed]);
+    const patch: IssuePatch = k && dirty.current.has(k) ? changed(k) : {};
+    const edit = stepEdit.current;
+    const steps = formRef.current.repro;
+    const text = edit?.text.trim() ?? "";
+    if (edit && text && edit.index < steps.length && text !== steps[edit.index]) patch.repro = steps.map((s, j) => (j === edit.index ? text : s));
+    void save(patch, { now: true });
+  }, [save, changed, formRef]);
 
-  const retry = () => { void save({}, { now: true }); };
+  /** A field left without a change of the user's takes the server's value (a poll may have moved it meanwhile, F18). */
+  const release = (key: FormKey) => {
+    if (saverRef.current.holds(key) || unsaved.current.has(key)) return;
+    const server = formOf(baseRef.current)[key];
+    if (!same(formRef.current[key], server)) setForm({ ...formRef.current, [key]: server });
+  };
+
+  const retry = () => {
+    // a blank title is never sent: Retry says so in the field's own words instead of doing nothing (F16)
+    if (unsaved.current.has("title") && !formRef.current.title.trim()) toast(TITLE_BLANK, "danger");
+    void save({}, { now: true });
+  };
 
   const on: Handlers = {
-    type: (key, value) => setForm({ ...formRef.current, [key]: value }),
+    type: (key, value) => {
+      dirty.current.add(key);
+      setForm({ ...formRef.current, [key]: value });
+    },
     focus: (key) => { focused.current = key; },
     blur: (key) => {
       if (focused.current === key) focused.current = null;
+      if (!dirty.current.has(key)) {
+        release(key);
+        return;
+      }
+      dirty.current.delete(key);
       if (key === "title" && !formRef.current.title.trim()) {
         // kept as typed and marked unsaved; the server refuses a blank title
         if (!same(formRef.current.title, baseRef.current.title)) {
@@ -445,9 +494,14 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
     },
     appendSteps: (added) => on.choose({ repro: [...formRef.current.repro, ...added] }),
     editingSteps: (editing) => {
+      stepEdit.current = null;
       if (editing) focused.current = "repro";
-      else if (focused.current === "repro") focused.current = null;
+      else {
+        if (focused.current === "repro") focused.current = null;
+        release("repro");
+      }
     },
+    editStep: (index, text) => { stepEdit.current = { index, text }; },
     addDoc: async (path) => {
       const docs = formRef.current.docs;
       if (docs.includes(path)) return null;
@@ -464,7 +518,7 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
   };
   const missing = Boolean(base.capture) && base.capture_path === null && form.capture === base.capture;
   const state = saver.busy ? "saving" : unsavedCount > 0 ? "failed" : "saved";
-  return (
+  const editor = (
     <div data-testid="issue-editor" style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
       <EditorHead label={keepProductName(issue.id + " · " + issue.project)} onClose={onClose}>
         <SaveBadge state={state} onRetry={retry} />
@@ -480,6 +534,29 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
       )}
     </div>
   );
+  if (!renderPacket) return editor;
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: packetBeside ? "minmax(0,1fr) 360px" : "minmax(0,1fr)", gap: 20, alignItems: "start" }}>
+      {editor}
+      <div data-testid="packet-column" style={{ minWidth: 0, position: packetBeside ? "sticky" : "static", top: 0 }}>
+        {renderPacket(liveIssue(base, form, captures))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The issue as the editor shows it now, for the packet: the form's fields over the server's issue. A
+ * screenshot chosen and not yet saved gives its stored path; the pinned copy counts only while the
+ * screenshot and pins are the ones it was drawn for.
+ */
+export function liveIssue(base: Issue, form: IssueForm, captures: readonly Capture[] | null): Issue {
+  const sameShot = form.capture === base.capture;
+  return {
+    ...base, ...form,
+    capture_path: sameShot ? base.capture_path : (captures ?? []).find((c) => c.id === form.capture)?.path ?? null,
+    pinned_image_path: sameShot && same(form.pins, base.pins) ? base.pinned_image_path : null,
+  };
 }
 
 export interface NewIssueProps {
@@ -510,7 +587,13 @@ export function NewIssueEditor({ initial, projects, areasOf, captures, onCreated
     blur: () => undefined,
     choose: (patch) => setForm({ ...formRef.current, ...patch }),
     appendSteps: (added) => setForm({ ...formRef.current, repro: [...formRef.current.repro, ...added] }),
-    editingSteps: () => undefined,
+    // the draft is the new form's pending change: it holds a step as typed, so leaving with no blur keeps it (F15)
+    editingSteps: (editing) => { if (!editing) writeIssueDraft(formRef.current); },
+    editStep: (index, text) => {
+      const v = text.trim();
+      const steps = formRef.current.repro;
+      writeIssueDraft(v ? { ...formRef.current, repro: steps.map((s, j) => (j === index ? v : s)) } : formRef.current);
+    },
     addDoc: async (path) => {
       if (!formRef.current.docs.includes(path)) setForm({ ...formRef.current, docs: [...formRef.current.docs, path] });
       return null;

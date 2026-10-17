@@ -2,24 +2,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
-import type { Capture, Issue, IssueList, IssueProject } from "../api/types";
+import type { Capture, Issue, IssueList, IssuePin, IssueProject, PromptTemplate } from "../api/types";
 import { parentOf } from "../shell/back";
 import { DICTATION_UNAVAILABLE } from "./ReproSteps";
 import { NO_SCREENSHOT, SCREENSHOT_MISSING, statusOptions, TITLE_BLANK, WONT_FIX_LINE } from "./IssueEditor";
 import { headerLabel, pruneSaved, withSaved } from "./IssuesScreen";
 import { DRAFT_KEY, pinAt, pinCoordinate, removePin, splitDictation } from "./model";
+import { BATCH_TITLE, BATCH_WIDTH, batchOrder, sortBatch } from "./BatchDialog";
+import { batchPacket, issuePacket, SEND_LATER, withTemplate } from "./packet";
 
-interface Call { method: string; path: string; body: unknown }
+interface Call { method: string; path: string; body: unknown; headers?: Headers }
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
+
+/** The stub's stand-in for the server's pins fingerprint (server/issues.py pins_fingerprint). */
+const fingerprint = (pins: readonly IssuePin[]) => "fp" + JSON.stringify(pins).length + ":" + JSON.stringify(pins);
 
 function issue(id: string, over: Partial<Issue> = {}): Issue {
   return {
     id, project: "alpha", title: "Title of " + id, severity: "minor", priority: "medium", status: "open", area: "", expected: "", actual: "",
     repro: [], capture: null, capture_path: null, pins: [], docs: [], pinned_image_path: null,
     created_at: "2026-10-10 10:00:00", updated_at: "2026-10-10 10:00:00", notes: null, ...over,
+    pins_fingerprint: over.pins_fingerprint ?? fingerprint(over.pins ?? []),
   };
 }
 
@@ -38,7 +44,17 @@ interface Server {
   calls: Call[];
   /** Answer a PATCH or POST yourself (return undefined for the default). */
   write?: (method: string, path: string, body: Record<string, unknown>) => Response | undefined;
+  /** Answer a PUT of a pinned image yourself (return undefined for the default: written). */
+  pin?: (path: string) => Response | undefined;
 }
+
+/** The server's four default templates (server/issues.py DEFAULT_TEMPLATES). */
+const TEMPLATES: PromptTemplate[] = [
+  { id: "fix", name: "Fix this issue", intro: "Fix the issue below. Keep the change as small as possible, run the tests that cover it, and tell me which files you changed.", outro: "When done, mark the issue fixed and write a one-line memory note if you learned something about this repo." },
+  { id: "investigate", name: "Investigate only", intro: "Investigate the issue below. Do not change any files. Report the root cause, the files involved, and a proposed fix.", outro: "Stop after the report." },
+  { id: "checklist", name: "Write a re-test checklist", intro: "Write a manual test checklist for the fix to the issue below, in the usual NN-YYYY-MM-DD_<slug>-manual-tests.md format.", outro: "Steps must be runnable in under 5 minutes. Each step needs Pass and Fail lines." },
+  { id: "explain", name: "Explain the diff", intro: "Explain what the last change for this issue did and why, in plain terms, for a reviewer who has not read the code.", outro: "" },
+];
 
 let clock = 0;
 function tick(): string {
@@ -50,10 +66,23 @@ function tick(): string {
 function stub(srv: Server): void {
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
-    srv.calls.push({ method, path, body });
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    srv.calls.push({ method, path, body: body ?? init?.body, headers: new Headers(init?.headers) });
     if (path === "/api/health") return json({ ok: true, version: "0.1.0", brain_root: "/b", brain_found: true });
     if (path === "/api/issues" && method === "GET") return json({ issues: srv.issues, projects: PROJECTS } satisfies IssueList);
+    if (path === "/api/templates") return json(TEMPLATES);
+    if (method === "PUT" && path.endsWith("/pinned-image")) {
+      const own = srv.pin?.(path);
+      if (own) return own;
+      const id = decodeURIComponent(path.split("/")[3] as string);
+      // the server's check: drawn for the screenshot and pins the issue has now, and it has pins
+      const now = srv.issues.find((i) => i.id === id);
+      const drawnFor = new Headers(init?.headers).get("X-Pinned-For");
+      if (!now?.capture || now.pins.length === 0 || drawnFor !== now.capture + ":" + now.pins_fingerprint) return json({ error: "stale" }, 409);
+      const written = "/d/data/issues/" + id + "-pins.png";
+      srv.issues = srv.issues.map((i) => (i.id === id ? { ...i, pinned_image_path: written } : i));
+      return json({ path: written });
+    }
     if ((method === "PATCH" || method === "POST") && path.startsWith("/api/issues")) {
       const own = srv.write?.(method, path, body ?? {});
       if (own) return own;
@@ -66,7 +95,13 @@ function stub(srv: Server): void {
       const id = decodeURIComponent(path.slice("/api/issues/".length));
       const { reason: _r, ...fields } = body ?? {};
       void _r;
-      srv.issues = srv.issues.map((i) => (i.id === id ? { ...i, ...(fields as Partial<Issue>), updated_at: tick() } : i));
+      // the server drops the pinned copy when the capture or the pins change (R-D24)
+      const stale = "pins" in fields || "capture" in fields ? { pinned_image_path: null } : {};
+      srv.issues = srv.issues.map((i) => {
+        if (i.id !== id) return i;
+        const next = { ...i, ...(fields as Partial<Issue>), ...stale, updated_at: tick() };
+        return { ...next, pins_fingerprint: fingerprint(next.pins) };
+      });
       return json(srv.issues.find((i) => i.id === id));
     }
     if (path === "/api/captures") return json(srv.captures);
@@ -758,5 +793,541 @@ describe("polling", () => {
     await waitFor(() => expect(rowIds()).toEqual(["ALPH-T9-002"]));
     expect(screen.getByTestId("issues-toolbar").textContent).toContain("1 of 1 issues");
     expect(screen.getByTestId("issue-not-found")).toBeTruthy();
+  });
+});
+
+describe("the packet (packet.ts)", () => {
+  // DATA_MODEL.md's sample packet, its header lines adapted (no reviews: project @ branch (commit))
+  const SAMPLE = issue("ALPH-T9-001", {
+    title: "Pass panel clips countdown at 1280px", severity: "major", area: "Pass panel",
+    expected: "Countdown stays on the same row as the pass name at every width from 1024px up.",
+    actual: "At 1280px the header takes the full row, the countdown wraps underneath and is clipped by the panel edge.",
+    capture: "c1a2b3c4d5e6f", capture_path: "/d/data/captures/c1a2b3c4d5e6f.png",
+    pins: [{ x: 74, y: 16, note: "Countdown clipped by panel edge" }, { x: 28, y: 16, note: "Header spans the full row" }],
+    docs: ["docs/specs/pass-panel.md", "docs/decisions/ADR-007-grid-panels.md"],
+  });
+  const SAMPLE_TEXT = [
+    "## ALPH-T9-001 · Pass panel clips countdown at 1280px",
+    "alpha @ feat/pass-panel (a41c9e2)",
+    "Severity: major · Area: Pass panel",
+    "",
+    "Expected",
+    "Countdown stays on the same row as the pass name at every width from 1024px up.",
+    "",
+    "Actual",
+    "At 1280px the header takes the full row, the countdown wraps underneath and is clipped by the panel edge.",
+    "",
+    "Screenshot: /d/data/captures/c1a2b3c4d5e6f.png",
+    "  [1] at 74%, 16% - Countdown clipped by panel edge",
+    "  [2] at 28%, 16% - Header spans the full row",
+    "",
+    "Context",
+    "  docs/specs/pass-panel.md",
+    "  docs/decisions/ADR-007-grid-panels.md",
+  ].join("\n");
+  const alpha = PROJECTS[1];
+
+  it("writes the DATA_MODEL sample exactly, with plain hyphens", () => {
+    expect(issuePacket(SAMPLE, alpha)).toBe(SAMPLE_TEXT);
+    expect(issuePacket(SAMPLE, alpha)).not.toMatch(/[–—]/);
+  });
+
+  it("adds the repro steps numbered after Actual, and the pinned copy after the pins", () => {
+    const text = issuePacket({ ...SAMPLE, repro: ["Open the pass panel", "Resize to 1280px"], pinned_image_path: "/d/data/issues/ALPH-T9-001-pins.png" }, alpha);
+    expect(text).toContain("clipped by the panel edge.\n\nRepro steps\n  1. Open the pass panel\n  2. Resize to 1280px\n\nScreenshot: /d/data/captures/c1a2b3c4d5e6f.png\n");
+    expect(text).toContain("  [2] at 28%, 16% - Header spans the full row\nPinned copy: /d/data/issues/ALPH-T9-001-pins.png\n\nContext\n");
+  });
+
+  it("leaves out a blank Area, and each section with nothing in it", () => {
+    const bare = issue("ALPH-T9-002", { title: "Bare", severity: "minor" });
+    expect(issuePacket(bare, alpha)).toBe("## ALPH-T9-002 · Bare\nalpha @ feat/pass-panel (a41c9e2)\nSeverity: minor");
+    expect(issuePacket({ ...bare, area: "  " }, alpha)).toBe(issuePacket(bare, alpha));
+    expect(issuePacket({ ...bare, expected: "E" }, alpha)).toBe(issuePacket(bare, alpha) + "\n\nExpected\nE");
+    expect(issuePacket({ ...bare, actual: "A" }, alpha)).toBe(issuePacket(bare, alpha) + "\n\nActual\nA");
+    expect(issuePacket({ ...bare, repro: ["One"] }, alpha)).toBe(issuePacket(bare, alpha) + "\n\nRepro steps\n  1. One");
+    expect(issuePacket({ ...bare, docs: ["a.md"] }, alpha)).toBe(issuePacket(bare, alpha) + "\n\nContext\n  a.md");
+    // a screenshot with no pins; a pin with no note has no " - "; a decimal stays one decimal
+    expect(issuePacket({ ...bare, capture: "c000000000001", capture_path: "/c1.png" }, alpha)).toBe(issuePacket(bare, alpha) + "\n\nScreenshot: /c1.png");
+    expect(issuePacket({ ...bare, capture: "c000000000001", capture_path: "/c1.png", pins: [{ x: 28.5, y: 0, note: "" }] }, alpha))
+      .toBe(issuePacket(bare, alpha) + "\n\nScreenshot: /c1.png\n  [1] at 28.5%, 0%");
+    // no pinned copy line without the pinned file, nor while the screenshot itself is gone
+    expect(issuePacket({ ...bare, capture: "c000000000001", capture_path: null, pins: [{ x: 1, y: 2, note: "n" }], pinned_image_path: "/p.png" }, alpha))
+      .toBe(issuePacket(bare, alpha) + "\n\nScreenshot: c000000000001 (file missing)\n  [1] at 1%, 2% - n");
+    // a pinned file left on disk with no pins to see is never named (6c review)
+    expect(issuePacket({ ...bare, capture: "c000000000001", capture_path: "/c1.png", pins: [], pinned_image_path: "/p.png" }, alpha))
+      .toBe(issuePacket(bare, alpha) + "\n\nScreenshot: /c1.png");
+    // an untitled issue, and a project the list has no branch for
+    expect(issuePacket({ ...bare, title: " " }, undefined)).toBe("## ALPH-T9-002 · Untitled issue\nalpha @ - (-)\nSeverity: minor");
+  });
+
+  it("wraps a packet in a template: intro, blank line, packet, and the outro only when there is one", () => {
+    const fix = TEMPLATES[0] as PromptTemplate;
+    const explain = TEMPLATES[3] as PromptTemplate;
+    expect(withTemplate(fix, "BODY")).toBe(fix.intro + "\n\nBODY\n\n" + fix.outro);
+    expect(withTemplate(explain, "BODY")).toBe(explain.intro + "\n\nBODY");
+  });
+
+  it("batches issues: the intro, the fix-in-order line, each packet with --- between, the outro", () => {
+    const fix = TEMPLATES[0] as PromptTemplate;
+    const other = issue("SIMP-T9-003", { project: "simplex_mind", title: "Second", severity: "blocker" });
+    expect(batchPacket(fix, [SAMPLE, other], PROJECTS)).toBe([
+      fix.intro, "", "Fix these in order. Finish and test each one before starting the next.", "",
+      SAMPLE_TEXT, "", "---", "",
+      "## SIMP-T9-003 · Second\nsimplex_mind @ develop (aaa1111)\nSeverity: blocker", "",
+      fix.outro,
+    ].join("\n"));
+  });
+});
+
+/** navigator.clipboard.writeText, recorded. */
+function clipboard(): ReturnType<typeof vi.fn> {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  return writeText;
+}
+
+function setWidth(w: number): void {
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: w });
+}
+
+describe("the packet column", () => {
+  afterEach(() => setWidth(1024));
+
+  it("shows the open issue's packet in the chosen template, Send disabled with its title, and Copy copies it", async () => {
+    const writeText = clipboard();
+    const one = issue("ALPH-T9-001", { title: "Clipped", severity: "major", expected: "Fits" });
+    server([one]);
+    open("/review/issues?id=ALPH-T9-001");
+    const card = await screen.findByTestId("packet-card");
+    expect(within(card).getByText("Draft")).toBeTruthy();
+    const body = issuePacket(one, PROJECTS[1]);
+    await waitFor(() => expect(screen.getByTestId("packet").textContent).toBe(withTemplate(TEMPLATES[0] as PromptTemplate, body)));
+    const send = within(card).getByRole("button", { name: "Send to Claude Code" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    expect(send.title).toBe(SEND_LATER);
+    expect(SEND_LATER).toBe("Sending arrives with the Claude runner (DASH-D1-037)");
+    fireEvent.change(within(card).getByLabelText("Template"), { target: { value: "explain" } });
+    expect(screen.getByTestId("packet").textContent).toBe(withTemplate(TEMPLATES[3] as PromptTemplate, body));
+    fireEvent.click(within(card).getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(withTemplate(TEMPLATES[3] as PromptTemplate, body)));
+    expect(await screen.findByText("Packet copied")).toBeTruthy();
+  });
+
+  it("says Copy failed when the clipboard refuses", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => { throw new Error("denied"); }) } });
+    server([issue("ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    fireEvent.click(within(await screen.findByTestId("packet-card")).getByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+  });
+
+  it("follows the form as it is typed, before the field is left", async () => {
+    server([issue("ALPH-T9-001", { actual: "old" })]);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("packet-card");
+    const actual = field("Actual");
+    fireEvent.focus(actual);
+    fireEvent.change(actual, { target: { value: "It wraps" } });
+    expect(screen.getByTestId("packet").textContent).toContain("Actual\nIt wraps");
+  });
+
+  it("is a 360px sticky column beside the editor from 1480px, and under it below", async () => {
+    setWidth(1500);
+    server([issue("ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    const column = await screen.findByTestId("packet-column");
+    expect(column.style.position).toBe("sticky");
+    expect((column.parentElement as HTMLElement).style.gridTemplateColumns).toBe("minmax(0,1fr) 360px");
+    act(() => { setWidth(1479); window.dispatchEvent(new Event("resize")); });
+    expect(column.style.position).toBe("static");
+    expect((column.parentElement as HTMLElement).style.gridTemplateColumns).toBe("minmax(0,1fr)");
+  });
+});
+
+describe("Send open to Claude: the batch dialog", () => {
+  const OPEN = [
+    issue("ALPH-T9-001", { title: "Minor one", severity: "minor", created_at: "2026-10-01 09:00:00" }),
+    issue("ALPH-T9-002", { title: "Blocker", severity: "blocker", created_at: "2026-10-02 09:00:00" }),
+    issue("ALPH-T9-003", { title: "Major", severity: "major", created_at: "2026-10-03 09:00:00" }),
+    issue("ALPH-T9-004", { title: "Blocked one", severity: "blocker", status: "blocked", created_at: "2026-10-04 09:00:00" }),
+    issue("SIMP-T9-005", { project: "simplex_mind", title: "Other project", severity: "polish", created_at: "2026-10-05 09:00:00" }),
+  ];
+  const rows = () => screen.getAllByTestId("batch-row").map((r) => r.getAttribute("data-id"));
+  const numbers = () => screen.getAllByTestId("batch-number").map((n) => n.textContent);
+
+  it("lists the shown list's open issues by severity, includes, reorders and numbers them, and copies them in that order", async () => {
+    const writeText = clipboard();
+    server(OPEN);
+    open("/review/issues?project=alpha");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    const go = screen.getByRole("button", { name: "Send open to Claude" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(false);
+    fireEvent.click(go);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(BATCH_TITLE)).toBeTruthy();
+    // open only (not the blocked one), the shown project only, most severe first
+    expect(rows()).toEqual(["ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-001"]);
+    expect(numbers()).toEqual(["1.", "2.", "3."]);
+    const send = within(dialog).getByRole("button", { name: "Send 3 in this order" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    expect(send.title).toBe(SEND_LATER);
+    fireEvent.click(within(dialog).getByLabelText("Include ALPH-T9-003"));
+    expect(numbers()).toEqual(["1.", "-", "2."]);
+    expect(within(dialog).getByRole("button", { name: "Send 2 in this order" })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move ALPH-T9-001 up" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move ALPH-T9-001 up" }));
+    expect(rows()).toEqual(["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003"]);
+    expect(numbers()).toEqual(["1.", "2.", "-"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move ALPH-T9-002 down" }));
+    expect(rows()).toEqual(["ALPH-T9-001", "ALPH-T9-003", "ALPH-T9-002"]);
+    fireEvent.change(within(dialog).getByLabelText("Template"), { target: { value: "investigate" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy 2 in this order" }));
+    const chosen = [OPEN[0], OPEN[1]] as Issue[];   // 001 then 002; 003 left out
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(batchPacket(TEMPLATES[1] as PromptTemplate, chosen, PROJECTS)));
+    expect(await screen.findByText("Packet of 2 issues copied")).toBeTruthy();
+  });
+
+  it("with nothing included Copy is disabled; Cancel closes it", async () => {
+    server(OPEN);
+    open("/review/issues?project=alpha");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    const dialog = screen.getByRole("dialog");
+    for (const id of ["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003"]) fireEvent.click(within(dialog).getByLabelText("Include " + id));
+    expect((within(dialog).getByRole("button", { name: "Copy 0 in this order" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("is wide enough for Cancel, Copy and Send side by side (R-D28), in the footer in that order", async () => {
+    server(OPEN);
+    open("/review/issues?project=alpha");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.style.width).toBe(BATCH_WIDTH);
+    const foot = dialog.querySelector(".spx-dialog__foot") as HTMLElement;
+    expect(within(foot).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Copy 3 in this order", "Send 3 in this order"]);
+  });
+
+  it("Sort re-sorts once by Severity or Date reported, keeping what is included; up and down reorder after it (R-D28)", async () => {
+    const writeText = clipboard();
+    server(OPEN);
+    open("/review/issues?project=alpha");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    const dialog = screen.getByRole("dialog");
+    const sort = within(dialog).getByLabelText("Sort") as HTMLSelectElement;
+    expect(sort.value).toBe("severity");
+    expect(Array.from(sort.options).map((o) => o.textContent)).toEqual(["Severity", "Date reported"]);
+    fireEvent.click(within(dialog).getByLabelText("Include ALPH-T9-002"));
+    fireEvent.change(sort, { target: { value: "reported" } });
+    // newest reported first: 003 (10-03), 002 (10-02), 001 (10-01); 002 stays left out
+    expect(rows()).toEqual(["ALPH-T9-003", "ALPH-T9-002", "ALPH-T9-001"]);
+    expect(numbers()).toEqual(["1.", "-", "2."]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move ALPH-T9-001 up" }));
+    expect(rows()).toEqual(["ALPH-T9-003", "ALPH-T9-001", "ALPH-T9-002"]);
+    fireEvent.change(sort, { target: { value: "severity" } });
+    expect(rows()).toEqual(["ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-001"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move ALPH-T9-001 up" }));
+    expect(rows()).toEqual(["ALPH-T9-002", "ALPH-T9-001", "ALPH-T9-003"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy 2 in this order" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(batchPacket(TEMPLATES[0] as PromptTemplate, [OPEN[0], OPEN[2]] as Issue[], PROJECTS)));
+  });
+
+  it("keeps the Issues list's filters: a status filter that hides an open issue leaves it out", async () => {
+    server(OPEN);
+    open("/review/issues?project=alpha&severity=major,minor");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    expect(rows()).toEqual(["ALPH-T9-003", "ALPH-T9-001"]);
+  });
+
+  it("sortBatch keeps the present order among equals", () => {
+    const byId = new Map((OPEN as Issue[]).map((i) => [i.id, i]));
+    expect(sortBatch(["ALPH-T9-001", "ALPH-T9-003", "ALPH-T9-002"], byId, "severity")).toEqual(["ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-001"]);
+    expect(sortBatch(["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003"], byId, "reported")).toEqual(["ALPH-T9-003", "ALPH-T9-002", "ALPH-T9-001"]);
+    const same = new Map([["A", issue("A", { created_at: "2026-10-01 09:00:00" })], ["B", issue("B", { created_at: "2026-10-01 09:00:00" })]]);
+    expect(sortBatch(["B", "A"], same, "reported")).toEqual(["B", "A"]);
+  });
+
+  it("keeps the list's order within a severity (batchOrder)", () => {
+    expect(batchOrder([OPEN[0] as Issue, OPEN[2] as Issue, OPEN[1] as Issue, issue("X-1", { severity: null }), issue("X-2", { severity: "minor" })]))
+      .toEqual(["ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-001", "X-2", "X-1"]);
+  });
+});
+
+describe("the pinned copy (R-D24)", () => {
+  interface FakeCtx { calls: string[]; [k: string]: unknown }
+  let ctx: FakeCtx;
+  let canvases: HTMLCanvasElement[];
+  beforeEach(() => {
+    ctx = { calls: [] };
+    for (const m of ["beginPath", "arc", "fill", "stroke", "drawImage"]) ctx[m] = (...a: unknown[]) => { ctx.calls.push(m + "(" + a.map((x) => (typeof x === "number" ? Math.round(x) : typeof x === "object" ? "img" : x)).join(",") + ")"); };
+    ctx.fillText = (t: string) => { ctx.calls.push("fillText(" + t + ")"); };
+    canvases = [];
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) { canvases.push(this); return ctx as unknown as CanvasRenderingContext2D; } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb: BlobCallback) => { cb(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" })); });
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1000, height: 500, close: vi.fn() })));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const puts = (srv: Server) => srv.calls.filter((c) => c.method === "PUT");
+
+  it("after a pin save draws the screenshot at its natural size with the pins numbered, PUTs the PNG, and the packet names it", async () => {
+    const pinned = issue("ALPH-T9-001", { capture: "c000000000001", capture_path: "/d/c1.png", pins: [{ x: 10, y: 20, note: "first" }] });
+    const srv = server([pinned], [cap("c000000000001", "shot.png", "ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    const shot = await screen.findByTestId("shot");
+    fireEvent.click(screen.getByRole("button", { name: "Add pin" }));
+    for (const [k, v] of Object.entries({ clientLeft: 0, clientTop: 0, clientWidth: 100, clientHeight: 100 })) Object.defineProperty(shot, k, { value: v, configurable: true });
+    fireEvent.click(shot, { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(puts(srv)).toHaveLength(1));
+    // the PUT follows the save that changed the pins
+    const order = srv.calls.filter((c) => c.method !== "GET" || c.path.endsWith("/image")).map((c) => c.method + " " + c.path);
+    expect(order.slice(-3)).toEqual(["PATCH /api/issues/ALPH-T9-001", "GET /api/captures/c000000000001/image", "PUT /api/issues/ALPH-T9-001/pinned-image"]);
+    const body = puts(srv)[0]?.body as Blob;
+    expect(body.type).toBe("image/png");
+    // it says what it was drawn for: the screenshot and the pins of the save answer
+    const saved = srv.issues[0] as Issue;
+    expect(puts(srv)[0]?.headers?.get("X-Pinned-For")).toBe("c000000000001:" + saved.pins_fingerprint);
+    expect(canvases[0]?.width).toBe(1000);
+    expect(canvases[0]?.height).toBe(500);
+    expect(ctx.calls[0]).toBe("drawImage(img,0,0)");
+    expect(ctx.calls.filter((c) => c.startsWith("fillText"))).toEqual(["fillText(1)", "fillText(2)"]);
+    // pin 2 at 50%, 50% of 1000 x 500, radius 14 (1000 * 0.014), with its rings
+    expect(ctx.calls).toContain("arc(500,250,14,0,6)");
+    expect(ctx.calls.filter((c) => c.startsWith("arc(500,250,"))).toHaveLength(3);
+    await waitFor(() => expect(screen.getByTestId("packet").textContent).toContain("Pinned copy: /d/data/issues/ALPH-T9-001-pins.png"));
+    expect(screen.getByTestId("save-badge").textContent).toBe("Saved");
+  });
+
+  it("a failed upload is a warn toast and leaves the save SAVED; an issue left with no pins uploads nothing", async () => {
+    const pinned = issue("ALPH-T9-001", { capture: "c000000000001", capture_path: "/d/c1.png", pins: [{ x: 10, y: 20, note: "a" }, { x: 30, y: 40, note: "b" }] });
+    const srv = server([pinned], [cap("c000000000001", "shot.png", "ALPH-T9-001")]);
+    srv.pin = () => json({ error: "not a PNG image" }, 415);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("shot");
+    fireEvent.click(screen.getByRole("button", { name: "Remove pin 2" }));
+    expect(await screen.findByText("Pinned copy not saved for ALPH-T9-001: not a PNG image")).toBeTruthy();
+    expect(screen.getByTestId("save-badge").textContent).toBe("Saved");
+    expect(screen.getByTestId("packet").textContent).not.toContain("Pinned copy");
+    srv.pin = undefined;
+    fireEvent.click(screen.getByRole("button", { name: "Remove pin 1" }));
+    await waitFor(() => expect(patches(srv)).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(puts(srv)).toHaveLength(1);
+  });
+
+  it("an upload drawn for pins a later save changed is refused (409) and dropped without a word (6c review)", async () => {
+    const pinned = issue("ALPH-T9-001", { capture: "c000000000001", capture_path: "/d/c1.png", pins: [{ x: 10, y: 20, note: "a" }] });
+    const srv = server([pinned], [cap("c000000000001", "shot.png", "ALPH-T9-001")]);
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      // while the screenshot is being drawn, another tab removes every pin
+      if (path.endsWith("/image")) srv.issues = srv.issues.map((i) => ({ ...i, pins: [], pins_fingerprint: "fp2:[]", pinned_image_path: null, updated_at: "2026-10-17 13:00:00" }));
+      return inner(path, init);
+    }));
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("shot");
+    fireEvent.change(screen.getByLabelText("Pin 1 note"), { target: { value: "moved" } });
+    fireEvent.focus(screen.getByLabelText("Pin 1 note"));
+    fireEvent.change(screen.getByLabelText("Pin 1 note"), { target: { value: "moved" } });
+    fireEvent.blur(screen.getByLabelText("Pin 1 note"));
+    await waitFor(() => expect(puts(srv)).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.querySelector(".spx-toast")).toBeNull();
+    expect(srv.issues[0]?.pinned_image_path).toBeNull();
+    expect(screen.getByTestId("packet").textContent).not.toContain("Pinned copy");
+  });
+
+  it("a new issue created with a screenshot and pins gets its pinned copy", async () => {
+    const srv = server([], [cap("c000000000002", "free.png")]);
+    srv.write = (method, _path, body) => {
+      if (method !== "POST") return undefined;
+      const made = issue("ALPH-T9-020", { ...(body as Partial<Issue>), project: "alpha", capture_path: "/d/c2.png" });
+      srv.issues = [made];
+      return json(made, 201);
+    };
+    open("/review/issues?project=alpha&id=new");
+    await screen.findByTestId("issue-editor");
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Pinned" } });
+    const select = field("Screenshot") as HTMLSelectElement;
+    await waitFor(() => expect(select.options.length).toBe(2));
+    fireEvent.change(select, { target: { value: "c000000000002" } });
+    const shot = await screen.findByTestId("shot");
+    fireEvent.click(screen.getByRole("button", { name: "Add pin" }));
+    for (const [k, v] of Object.entries({ clientLeft: 0, clientTop: 0, clientWidth: 100, clientHeight: 100 })) Object.defineProperty(shot, k, { value: v, configurable: true });
+    fireEvent.click(shot, { clientX: 25, clientY: 75 });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(puts(srv)).toHaveLength(1));
+    expect(puts(srv)[0]?.path).toBe("/api/issues/ALPH-T9-020/pinned-image");
+  });
+});
+
+describe("the save path, continued (DASH-D1-009 F15-F18)", () => {
+  it("F18: leaving a text field without typing takes the poll's value and sends nothing", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const srv = server([issue("ALPH-T9-001", { actual: "mine", title: "Old" })]);
+    open("/review/issues?id=ALPH-T9-001");
+    const actual = await screen.findByLabelText("Actual") as HTMLTextAreaElement;
+    const title = field("Title") as HTMLInputElement;
+    fireEvent.focus(actual);
+    fireEvent.focus(title);
+    srv.issues = [issue("ALPH-T9-001", { actual: "changed by the CLI", title: "Renamed elsewhere", updated_at: "2026-10-17 13:00:00" })];
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    // both held while focused (title is the focused one now; actual took the poll when focus moved)
+    fireEvent.blur(title);
+    fireEvent.focus(actual);
+    fireEvent.blur(actual);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(patches(srv)).toHaveLength(0);
+    expect(actual.value).toBe("changed by the CLI");
+    expect(title.value).toBe("Renamed elsewhere");
+    expect(srv.issues[0]?.actual).toBe("changed by the CLI");
+  });
+
+  it("F18: a pin note left without typing does not undo a remote pin change", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const pinned = issue("ALPH-T9-001", { capture: "c000000000001", capture_path: "/d/c1.png", pins: [{ x: 10, y: 10, note: "a" }] });
+    const srv = server([pinned], [cap("c000000000001", "s.png", "ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    const note = await screen.findByLabelText("Pin 1 note");
+    fireEvent.focus(note);
+    srv.issues = [{ ...pinned, pins: [{ x: 10, y: 10, note: "a" }, { x: 50, y: 50, note: "from another tab" }], updated_at: "2026-10-17 13:00:00" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    fireEvent.blur(note);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(patches(srv)).toHaveLength(0);
+    expect(screen.getAllByTestId("pin")).toHaveLength(2);
+  });
+
+  it("F18: leaving the issue sends the focused field only when the user typed in it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const srv = server([issue("ALPH-T9-001", { expected: "mine" })]);
+    open("/review/issues");
+    fireEvent.click(await screen.findByTestId("issue-row-ALPH-T9-001"));
+    const expected = await screen.findByLabelText("Expected");
+    fireEvent.focus(expected);
+    srv.issues = [issue("ALPH-T9-001", { expected: "remote", updated_at: "2026-10-17 13:00:00" })];
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close" })); await vi.advanceTimersByTimeAsync(400); });
+    await waitFor(() => expect(query().get("id")).toBeNull());
+    expect(patches(srv)).toHaveLength(0);
+    expect(srv.issues[0]?.expected).toBe("remote");
+  });
+
+  it("F15: a step being edited is kept when the issue is left with keyboard Back (no blur)", async () => {
+    const srv = server([issue("ALPH-T9-001", { repro: ["One", "Two"] })]);
+    open("/review/issues");
+    fireEvent.click(await screen.findByTestId("issue-row-ALPH-T9-001"));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit step 2" }));
+    fireEvent.change(screen.getByLabelText("Step 2"), { target: { value: "Two, edited " } });
+    // Alt+Left: the browser goes back; no blur reaches the field
+    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 50)); });
+    await waitFor(() => expect(query().get("id")).toBeNull());
+    await waitFor(() => expect(srv.issues[0]?.repro).toEqual(["One", "Two, edited"]));
+    expect(patches(srv).at(-1)?.body).toEqual({ repro: ["One", "Two, edited"] });
+  });
+
+  it("F15: Escape still drops the edit, and leaving afterwards sends nothing", async () => {
+    const srv = server([issue("ALPH-T9-001", { repro: ["One"] })]);
+    open("/review/issues");
+    fireEvent.click(await screen.findByTestId("issue-row-ALPH-T9-001"));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit step 1" }));
+    fireEvent.change(screen.getByLabelText("Step 1"), { target: { value: "Changed" } });
+    fireEvent.keyDown(screen.getByLabelText("Step 1"), { key: "Escape" });
+    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 50)); });
+    await waitFor(() => expect(query().get("id")).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(patches(srv)).toHaveLength(0);
+  });
+
+  it("F15: on the new issue form the step as typed is in the draft, and Escape puts the old one back", async () => {
+    server([]);
+    open("/review/issues?project=alpha&id=new");
+    const input = await screen.findByLabelText("New step");
+    fireEvent.change(input, { target: { value: "First" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit step 1" }));
+    fireEvent.change(screen.getByLabelText("Step 1"), { target: { value: "First, typed" } });
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}").repro).toEqual(["First, typed"]);
+    fireEvent.keyDown(screen.getByLabelText("Step 1"), { key: "Escape" });
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}").repro).toEqual(["First"]);
+  });
+
+  it("F16: Retry with only a blank title unsaved says the title is needed", async () => {
+    const srv = server([issue("ALPH-T9-001", { title: "Old title" })]);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    const title = field("Title");
+    fireEvent.focus(title);
+    fireEvent.change(title, { target: { value: " " } });
+    fireEvent.blur(title);
+    await waitFor(() => expect(screen.getAllByText(TITLE_BLANK)).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getAllByText(TITLE_BLANK)).toHaveLength(2));
+    expect(patches(srv)).toHaveLength(0);
+    expect(screen.getByTestId("save-badge").textContent).toBe("Not saved");
+  });
+
+  /** fetch that holds the first PATCH until release() is called. */
+  function holdFirstPatch(): () => void {
+    let release: () => void = () => undefined;
+    const inner = globalThis.fetch;
+    let held = true;
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === "PATCH" && held) {
+        held = false;
+        await new Promise<void>((r) => { release = r; });
+      }
+      return inner(path, init);
+    }));
+    return () => release();
+  }
+
+  it("F17: a doc change never shares a request with another change; a refused doc shows once, under the doc field", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    srv.write = (_m, _p, body) => ((body.docs as string[] | undefined)?.includes("nope.md") ? json({ error: "doc nope.md is not a file inside the project's folder /home/u/Alpha" }, 400) : undefined);
+    const release = holdFirstPatch();
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    fireEvent.change(field("Severity"), { target: { value: "major" } });
+    await new Promise((r) => setTimeout(r, 400));   // the first request is in flight, held
+    fireEvent.change(field("Severity"), { target: { value: "blocker" } });
+    fireEvent.click(screen.getByRole("button", { name: "+ Attach doc" }));
+    fireEvent.change(screen.getByLabelText("Doc path"), { target: { value: "nope.md" } });
+    fireEvent.keyDown(screen.getByLabelText("Doc path"), { key: "Enter" });
+    await act(async () => { release(); });
+    const message = "doc nope.md is not a file inside the project's folder /home/u/Alpha";
+    await waitFor(() => expect(screen.getAllByText(message).some((e) => e.closest(".spx-field__hint--error"))).toBe(true));
+    // the user's severity and the doc went in requests of their own, in order
+    expect(patches(srv).map((c) => c.body)).toEqual([{ severity: "major" }, { severity: "blocker" }, { docs: ["nope.md"] }]);
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(document.querySelector(".spx-toast")).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("save-badge").textContent).toBe("Saved"));
+    expect(srv.issues[0]?.severity).toBe("blocker");
+    expect(screen.queryAllByTestId("doc")).toHaveLength(0);
+  });
+
+  it("F17: a refused status change waiting beside a doc is toasted, never shown under the doc field", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    const refusal = "ALPH-T9-001 has open findings: F1";
+    srv.write = (_m, _p, body) => ("status" in body ? json({ error: refusal }, 409) : undefined);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    // a status choice inside its 300 ms delay, then a doc attached at once
+    fireEvent.change(field("Status"), { target: { value: "blocked" } });
+    fireEvent.click(screen.getByRole("button", { name: "+ Attach doc" }));
+    fireEvent.change(screen.getByLabelText("Doc path"), { target: { value: "docs/spec.md" } });
+    fireEvent.keyDown(screen.getByLabelText("Doc path"), { key: "Enter" });
+    expect(await screen.findByText(refusal)).toBeTruthy();
+    expect(screen.getByText(refusal).closest(".spx-toast")).not.toBeNull();
+    expect(screen.getAllByText(refusal)).toHaveLength(1);
+    await waitFor(() => expect(screen.getAllByTestId("doc").map((d) => d.textContent)).toEqual(["docs/spec.md×"]));
+    expect(document.querySelector(".spx-field__hint--error")).toBeNull();
+    expect(patches(srv).map((c) => c.body)).toEqual([{ status: "blocked" }, { docs: ["docs/spec.md"] }]);
+    // a refused choice goes back to the server's value (6b's rule)
+    await waitFor(() => expect((field("Status") as HTMLSelectElement).value).toBe("open"));
   });
 });

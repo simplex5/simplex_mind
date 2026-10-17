@@ -10,13 +10,15 @@ export interface DialogProps {
   footer?: React.ReactNode;
   /** Render without the fixed scrim (for previews). @default false */
   inline?: boolean;
+  /** The panel's width (a CSS length); the stylesheet's min(440px, 90vw) when left out. */
+  width?: string;
   children?: React.ReactNode;
 }
 
-export function Dialog({ open, title, onClose, footer, children, inline = false }: DialogProps) {
+export function Dialog({ open, title, onClose, footer, children, inline = false, width }: DialogProps) {
   if (!open) return null;
   const panel = (
-    <div className="spx-dialog" role="dialog" aria-label={typeof title === "string" ? title : undefined}>
+    <div className="spx-dialog" role="dialog" aria-label={typeof title === "string" ? title : undefined} style={width ? { width } : undefined}>
       <div className="spx-dialog__head"><span className="spx-dialog__title">{title}</span><button className="spx-dialog__x" aria-label="Close" onClick={onClose}>×</button></div>
       <div className="spx-dialog__body">{children}</div>
       {footer && <div className="spx-dialog__foot">{footer}</div>}
