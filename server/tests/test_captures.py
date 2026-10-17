@@ -294,8 +294,9 @@ def test_the_image_is_served_with_its_type_and_needs_the_token(live):
 # -- /api/settings
 
 @pytest.fixture
-def no_real_default(tmp_path, monkeypatch):
-    """The default folder is a tmp one, so no test looks at the user's own Pictures folder."""
+def no_real_default(tmp_path, monkeypatch, tmp_brain):
+    """The default folder is a tmp one, so no test looks at the user's own Pictures folder; the answer's
+    circle limits name the projects of a temporary brain (only simplex_mind), never the live ones."""
     default = tmp_path / "default-shots"
     monkeypatch.setattr(settings, "default_watch_folder", lambda: default)
     return default
@@ -305,7 +306,8 @@ def test_settings_answers_the_default_folder_before_anything_is_saved(live, no_r
     res = live.request("GET", "/api/settings")
     assert res.status == 200
     assert json.loads(res.body) == {"watch_folder": str(no_real_default), "watch_folder_display": str(no_real_default),
-                                    "watch_folder_exists": False}
+                                    "watch_folder_exists": False,
+                                    "circle_limit": {"simplex_mind": {"attempts": 3, "tokens_k": 80}}}
     assert not (live.data_dir / "settings.json").exists()
 
 

@@ -10,6 +10,13 @@ its own (the user's ruling, memory #382; rulings R-D18 to R-D21, memories #388, 
     GET   /api/templates                 [PromptTemplate]   [{id, name, intro, outro}]
     PUT   /api/issues/:id/pinned-image   the PNG's own bytes as the body, header
                                          X-Pinned-For: <capture id>:<pins_fingerprint> -> {path}
+    GET   /api/issues?...&spend=1        the list, each Issue adding {tokens, main_tokens, subagent_tokens,
+                                          attempts, sessions, circling}
+    GET   /api/issues/:id/spend          {tokens, main_tokens, subagent_tokens, attempts, sessions, circling,
+                                          limit: {attempts, tokens_k},
+                                          history: [{session, when, tokens, result, summary, files}]}
+    POST  /api/issues/:id/verify         body {result: "verified" | "still broken", note?} -> Issue
+    GET   /api/issues/:id/after          {capture: Capture | null, since: <ISO time> | null}
 
 Issue = {id, project, title, severity, priority, status, area, expected, actual, repro, capture,
          capture_path, pins, pins_fingerprint, docs, pinned_image_path, created_at, updated_at, notes}
@@ -76,6 +83,56 @@ write.
   copy of pins that were removed, or of another screenshot. The check and the write hold the same
   lock as a PATCH's write and its removal of the old copy, so the two cannot interleave.
 
+Spend and history (DASH-D1-010, rulings R-D30 as amended and R-D32, memory #398 and on), read
+through server/spend.py, which reads the brain's conversation_history.db read-only and caches each
+ticket's figures for 60 s (the list asks for every row every 5 s).
+- tokens = main_tokens + subagent_tokens, fresh tokens (input, cache creation, output; never cache
+  reads). main_tokens: each session whose user prompts or agent text mention the ticket (tool calls
+  and tool output do not count) gives it an even share of its fresh main tokens, split among every
+  ticket it mentions so, a ticket being an id whose prefix is a registered project's ticket_prefix
+  or SIMP (registered_prefixes). subagent_tokens: the fresh tokens of the subagents whose brief
+  names the ticket.
+- sessions: the number of those sessions (the row's "N sessions").
+- attempts: the fix rounds the user saw (fix_rounds): 0 while the issue was never handed over
+  for a check (it is not at pending_user_verification and has no Verify note), else 1 + its
+  Still broken notes.
+- circling: attempts >= limit.attempts or main_tokens >= limit.tokens_k * 1000 (subagent work is
+  how fixes are built, not a sign of circling: R-D32), limit being the
+  project's circle limit (data/settings.json, routes/settings.py; default 3 attempts, 80k tokens).
+No conversation database is zero tokens and zero sessions; one written before the token measure is
+503 with the brain's text.
+history, newest first (by `when`, ISO 8601 UTC): one entry per session that mentions the ticket
+{session: its id, when: its first message, tokens: the ticket's share of its fresh main tokens,
+result "worked on", summary: its header's first prompt cut to 200 characters, files: its header's
+edited files}, and one per dashboard Verify note in the ticket's notes {session null, when: the note's time, tokens 0, result
+"verified" or "still broken", summary: the note's text ("" for a Still broken without one), files
+[]}: `Verified in the dashboard (<YYYY-MM-DD HH:MM>): <text>` and `Still broken (<YYYY-MM-DD
+HH:MM>)[: <text>]`, the time UTC. The brain's own CLOSURE CONFIRMED audit note is never read: it does
+not say which status it closed to, so a Won't fix confirmed from the CLI would read as verified.
+
+Verify (DASH-D1-010, ruling R-D29) only from status pending_user_verification: any other is 409
+naming the status. The body is {result, note?}, note text or null (an unknown key, another result
+or a non-text note is 400).
+- verified: ticket_db.update_ticket(status "done", user_confirmed = the note, trimmed, or
+  VERIFIED_DEFAULT when blank), then ticket_db.append_note(`Verified in the dashboard (<YYYY-MM-DD
+  HH:MM>): <the same text>`), the history's Verified entry (the brain's audit note also keeps the
+  text: it appears twice, by ruling).
+- still broken: update_ticket(status "open"), with a note the description too: the note at the top
+  of Actual, a blank line before the old Actual, formatted again; then
+  ticket_db.append_note(`Still broken (<YYYY-MM-DD HH:MM>): <note>`, or `Still broken (<YYYY-MM-DD
+  HH:MM>)` with Actual left as it is when the note is blank), the time UTC.
+- The status is written first. The note is then tried twice (NOTE_TRIES, NOTE_RETRY_S apart); when
+  both fail (a locked tickets.db, say) the answer is still 200, the Issue with a `warning` saying the
+  status changed but its history entry could not be written.
+- A brain refusal (the closure guard: open findings, a user-facing ticket with no checklist) is 409
+  with the brain's own text, and then nothing changed.
+
+After (ruling R-D31 as amended): `since` is the time of the issue's before screenshot (its
+write-up's capture), or the ticket's created_at when it has none (or that capture is gone);
+`capture` is the newest capture (by its time) taken after `since` that is not attached to another
+issue (one attached to this issue may be picked) and is not the before screenshot; null when there
+is none. No session time is read.
+
 Templates: data/templates.json, edited by hand (no route writes it). When it is missing the four
 defaults are answered and no file is written; a file that is not a list of {id, name, intro, outro}
 is 500 naming the file (server/issues.py load_templates).
@@ -83,12 +140,14 @@ is 500 naming the file (server/issues.py load_templates).
 
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
-from server import captures, issues
+from server import captures, issues, settings, spend
 from server.app import Request, raw_body, register
 from server.routes.common import (Fail, answers, checked, fresh_resolver, has_tickets_db, project_or_404,
                                   projects_in_order, ticket_db)
@@ -105,6 +164,18 @@ GIT_CACHE_S = 60   # a folder's branch and commit are read again only this often
 CREATE_KEYS = {"project", "title", "severity", *issues.FIELDS}
 PATCH_KEYS = {"title", "severity", "status", "reason", *issues.FIELDS}
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
+VERIFY_KEYS = {"result", "note"}
+VERIFY_FROM = "pending_user_verification"
+VERIFIED_DEFAULT = "Verified by the user in the dashboard after comparing before and after"
+STILL_BROKEN = "Still broken"
+VERIFIED_NOTE = "Verified in the dashboard"
+NOTE_TRIES = 2        # the Verify note: one retry after the status is written
+NOTE_RETRY_S = 0.25
+# the brain's notes: `[YYYY-MM-DD HH:MM:SS] text`, one after another with a blank line between
+_NOTE_RE = re.compile(r"(?:^|\n\n)\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] ")
+_STAMP = r"\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\)"
+_STILL_BROKEN_RE = re.compile(rf"{STILL_BROKEN} {_STAMP}(?:: (.*))?", re.S)
+_VERIFIED_RE = re.compile(rf"{VERIFIED_NOTE} {_STAMP}: (.*)", re.S)
 # held by a PATCH while it writes and drops the pinned copy, and by a pinned-image PUT while it checks
 # what the image was drawn for and writes it
 _pinned_lock = threading.Lock()
@@ -343,6 +414,15 @@ def list_issues(req: Request) -> tuple[int, dict]:
             continue
         rows.extend(issue_view(project["name"], t, store, data_dir) for t in result["tickets"] if is_issue(t))
     rows.sort(key=lambda r: (tdb.PRIORITY_ORDER.get(r["priority"], 4), r["created_at"] or ""))
+    if req.query.get("spend") == "1":
+        prefixes = registered_prefixes(pr)
+        for row in rows:
+            got = _spend(row["id"], prefixes)
+            attempts = fix_rounds(row["status"], row["notes"])
+            limit = settings.circle_limit(data_dir, row["project"])
+            row.update(tokens=got["tokens"], main_tokens=got["main_tokens"], subagent_tokens=got["subagent_tokens"],
+                       attempts=attempts, sessions=len(got["sessions"]),
+                       circling=circling(attempts, got["main_tokens"], limit))
     return 200, {"issues": rows, "projects": heads}
 
 
@@ -472,9 +552,173 @@ def put_pinned_image(req: Request) -> tuple[int, dict]:
     return 200, {"path": str(path.resolve())}
 
 
+# -- spend, history, verify, the after screenshot (DASH-D1-010)
+
+def registered_prefixes(pr) -> frozenset:
+    """The ticket prefixes of every registered project, and SIMP (the brain's own)."""
+    return frozenset({"SIMP", *(p.get("ticket_prefix") for p in pr.get_all_projects() if p.get("ticket_prefix"))})
+
+
+def _spend(ticket_id: str, prefixes: frozenset) -> dict:
+    try:
+        return spend.of_ticket(ticket_id, prefixes)
+    except spend.NotReady as exc:
+        raise Fail(503, str(exc)) from None
+
+
+def circling(attempts: int, main_tokens: int, limit: dict) -> bool:
+    return attempts >= limit["attempts"] or main_tokens >= limit["tokens_k"] * 1000
+
+
+def fix_rounds(status: str | None, notes: str | None) -> int:
+    """The fix rounds the user saw (R-D32): 0 while the issue was never handed over for a check (not
+    at pending_user_verification, no Verify note), else 1 + its Still broken notes."""
+    outcomes = [e["result"] for e in note_entries(notes)]
+    if status != VERIFY_FROM and not outcomes:
+        return 0
+    return 1 + outcomes.count("still broken")
+
+
+def _when(text) -> str | None:
+    dt = spend.instant(text)
+    return spend.iso(dt) if dt else text
+
+
+def note_entries(notes: str | None) -> list[dict]:
+    """The history entries of the dashboard's Verify notes in a ticket's notes, oldest first:
+    `Still broken (<date>)[: <text>]` and `Verified in the dashboard (<date>): <text>`."""
+    text = notes or ""
+    starts = list(_NOTE_RE.finditer(text))
+    out = []
+    for k, m in enumerate(starts):
+        body = text[m.end():starts[k + 1].start() if k + 1 < len(starts) else len(text)]
+        broken, verified = _STILL_BROKEN_RE.fullmatch(body), _VERIFIED_RE.fullmatch(body)
+        if broken:
+            result, summary = "still broken", broken.group(1) or ""
+        elif verified:
+            result, summary = "verified", verified.group(1)
+        else:
+            continue
+        out.append({"session": None, "when": _when(m.group(1)), "tokens": 0, "result": result,
+                    "summary": summary, "files": []})
+    return out
+
+
+def history(got: dict, ticket: dict) -> list[dict]:
+    """Newest first: a `worked on` entry per session that mentions the ticket, and the Verify notes."""
+    entries = [{"session": s["session"], "when": _when(s["first_at"]), "tokens": s["tokens"],
+                "result": "worked on", "summary": s["prompt"], "files": list(s["files"])}
+               for s in got["sessions"]]
+    entries.extend(note_entries(ticket.get("notes")))
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    entries.sort(key=lambda e: spend.instant(e["when"]) or oldest, reverse=True)
+    return entries
+
+
+@answers
+def get_spend(req: Request) -> tuple[int, dict]:
+    pr = fresh_resolver()
+    name, ticket = load_issue(pr, req.params["id"])
+    got = _spend(ticket["id"], registered_prefixes(pr))
+    attempts = fix_rounds(ticket.get("status"), ticket.get("notes"))
+    limit = settings.circle_limit(_data_dir(req), name)
+    return 200, {"tokens": got["tokens"], "main_tokens": got["main_tokens"], "subagent_tokens": got["subagent_tokens"],
+                 "attempts": attempts, "sessions": len(got["sessions"]),
+                 "circling": circling(attempts, got["main_tokens"], limit), "limit": limit,
+                 "history": history(got, ticket)}
+
+
+def _taken(store: captures.CaptureStore, ticket: dict) -> datetime | None:
+    """When the issue's before screenshot was taken, else when the ticket was created (R-D31)."""
+    before = issues.parse_writeup(ticket.get("description"))["capture"]
+    capture = store.get(before) if before else None
+    return spend.instant(capture.get("time")) if capture else spend.instant(ticket.get("created_at"))
+
+
+@answers
+def get_after(req: Request) -> tuple[int, dict]:
+    _, ticket = load_issue(fresh_resolver(), req.params["id"])
+    store = _store(req)
+    since = _taken(store, ticket)
+    if since is None:
+        return 200, {"capture": None, "since": None}
+    before = issues.parse_writeup(ticket.get("description"))["capture"]
+    after = []
+    for capture in store.list():
+        taken = spend.instant(capture.get("time"))
+        if taken is None or taken <= since or capture["id"] == before:
+            continue
+        if capture.get("issue") and capture["issue"] != ticket["id"]:
+            continue   # attached to another issue (ruling R-D23)
+        after.append((taken, capture["id"], capture))
+    return 200, {"capture": max(after, key=lambda a: a[:2])[2] if after else None, "since": spend.iso(since)}
+
+
+def _stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def _append_note(tdb, ticket_id: str, note: str, target: str) -> dict | None:
+    """ticket_db.append_note, tried NOTE_TRIES times (a locked tickets.db, say); None when every try failed."""
+    for attempt in range(NOTE_TRIES):
+        if attempt:
+            time.sleep(NOTE_RETRY_S)
+        try:
+            got = tdb.append_note(ticket_id, note, target=target)
+        except (sqlite3.Error, OSError):
+            continue
+        if got.get("success"):
+            return got
+    return None
+
+
+@answers
+def verify_issue(req: Request) -> tuple[int, dict]:
+    body = _body(req, VERIFY_KEYS)
+    result, note = body.get("result"), body.get("note")
+    if result not in ("verified", "still broken"):
+        raise Fail(400, 'result must be "verified" or "still broken"')
+    text = "" if note is None else _text("note", note)
+    name, ticket = load_issue(fresh_resolver(), req.params["id"])
+    if ticket.get("status") != VERIFY_FROM:
+        raise Fail(409, f"{ticket['id']} is {ticket.get('status')}: only an issue at {VERIFY_FROM} "
+                        f"(fixed, waiting for your check) is verified")
+    store, tdb = _store(req), ticket_db()
+    if result == "verified":
+        confirmed = text or VERIFIED_DEFAULT
+        got = tdb.update_ticket(ticket["id"], target=name, user_confirmed=confirmed, status="done")
+        if not got.get("success"):
+            raise Fail(409, str(got.get("error") or "the brain refused the change"))
+        # the brain's CLOSURE CONFIRMED note does not say it closed to done: this note does
+        note = f"{VERIFIED_NOTE} ({_stamp()}): {confirmed}"
+    else:
+        fields: dict = {"status": "open"}
+        if text:
+            w = issues.parse_writeup(ticket.get("description"))
+            w["actual"] = f"{text}\n\n{w['actual']}" if w["actual"] else text
+            error = issues.writeup_error(w)
+            if error:
+                raise Fail(400, error)
+            fields["description"] = description(w, store)
+        got = tdb.update_ticket(ticket["id"], target=name, **fields)
+        if not got.get("success"):
+            raise Fail(409, str(got.get("error") or "the brain refused the change"))
+        note = f"{STILL_BROKEN} ({_stamp()})" + (f": {text}" if text else "")
+    noted = _append_note(tdb, ticket["id"], note, name)
+    if noted is None:
+        return 200, {**issue_view(name, got["ticket"], store, _data_dir(req)),
+                     "warning": f"{ticket['id']} is {got['ticket'].get('status')}, but its "
+                                f"{'Verified' if result == 'verified' else 'Still broken'} history entry "
+                                f"could not be written to the ticket's notes"}
+    return 200, issue_view(name, noted["ticket"], store, _data_dir(req))
+
+
 register("GET", "/api/issues", list_issues)
 register("POST", "/api/issues", create_issue)
 register("GET", "/api/issues/:id", get_issue)
 register("PATCH", "/api/issues/:id", patch_issue)
 register("PUT", "/api/issues/:id/pinned-image", put_pinned_image)
+register("GET", "/api/issues/:id/spend", get_spend)
+register("GET", "/api/issues/:id/after", get_after)
+register("POST", "/api/issues/:id/verify", verify_issue)
 register("GET", "/api/templates", list_templates)
