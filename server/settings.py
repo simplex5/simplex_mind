@@ -7,6 +7,7 @@
     circle_limit(data_dir, project) {attempts, tokens_k}: the project's circle limit, or CIRCLE_LIMIT_DEFAULT
     check_circle_limits(raw)        {project: {attempts, tokens_k} | None} checked, or BadLimit
     save_circle_limits(data_dir, l) the checked limits merged into the stored ones (None: back to the default)
+    doc_globs(data_dir, project)    the project's docs-index globs (`doc_globs`), or None for the defaults
 
 Two settings: the screenshot folder, and each project's circle limit (ruling R-D31): an issue is
 "circling" once it has had `attempts` fix rounds (routes/issues.py fix_rounds: the rounds handed to the
@@ -18,6 +19,11 @@ save_watch_folder raises BadFolder for a path that is not absolute (after ~ is e
 existing folder, or the dashboard's own capture store (data/captures/) or a folder inside it (real
 paths compared): the watcher would import its own copies forever. It then writes nothing. A folder that holds the store (~, say) is accepted: the
 watcher reads only the files directly in its folder, never a subfolder.
+
+doc_globs (DASH-D1-032) is read only, from {"doc_globs": {"<project>": ["docs/**/*.md", ...]}}, which the
+user writes into the file by hand: a project's entry is used when it is a non-empty list of globs, each
+relative (no leading `/`, no `..` folder, no backslash); any other entry reads as not set, and the
+project is indexed by server/docs.py DEFAULT_GLOBS.
 """
 
 import json
@@ -151,3 +157,19 @@ def save_circle_limits(data_dir: Path, limits: dict) -> dict:
 def display_path(path: str) -> str:
     home = str(Path.home())
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def _glob_ok(glob) -> bool:
+    return (isinstance(glob, str) and glob.strip() == glob and glob != "" and not glob.startswith("/")
+            and "\\" not in glob and ".." not in glob.split("/") and "\0" not in glob)
+
+
+def doc_globs(data_dir: Path | None, project: str) -> list[str] | None:
+    """The project's own docs-index globs from data/settings.json, or None when it has none (or a bad entry)."""
+    if data_dir is None:
+        return None
+    raw = _stored(data_dir).get("doc_globs")
+    value = raw.get(project) if isinstance(raw, dict) else None
+    if isinstance(value, list) and value and all(_glob_ok(g) for g in value):
+        return list(value)
+    return None

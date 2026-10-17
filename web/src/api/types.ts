@@ -513,3 +513,28 @@ export interface FailedStep {
   /** The issue logged from the step, or null. */
   issue: string | null;
 }
+
+/** The docs index's groups (server/docs.py GROUPS), in the list's order. */
+export type DocGroup = "Specs" | "Notes" | "Records" | "Session logs";
+
+/** GET /api/docs?project=&q=: one doc of a project's docs index (DASH-D1-032). */
+export interface Doc {
+  /** `<project>:<path_rel>`. */
+  id: string;
+  project: string;
+  group: DocGroup;
+  /** The first `# ` heading, else the file name. */
+  title: string;
+  /** Relative to the project's folder, `/`-separated: the path an issue's Context names. */
+  path_rel: string;
+  /** The file's mtime, UTC ISO 8601 to the second. */
+  updated: string;
+  /** With `q`: where every word was found, the server's rank (title hits first). */
+  match?: "title" | "path" | "text";
+}
+
+/** GET /api/docs/:project/:path: the doc with its text as stored and the hex SHA-256 of its bytes. */
+export interface DocDetail extends Doc {
+  sha256: string;
+  text: string;
+}

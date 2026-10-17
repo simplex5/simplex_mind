@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Plus, Send } from "lucide-react";
 import { ApiError, apiGet, usePoll } from "../api";
-import type { ChecklistSummary, Issue, IssueList, IssueProject } from "../api/types";
+import type { ChecklistSummary, Doc, Issue, IssueList, IssueProject } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
@@ -36,8 +36,8 @@ export const NEW_ID = "new";
 export const LIST_BESIDE_MIN_WIDTH = 1100;
 export const ALL_PROJECTS = "All projects";
 export const PICK_ISSUE = "Pick an issue from the list, or start a new one";
-/** The Docs tab waits for the docs index. */
-export const DOCS_LATER = "Docs and notes come with the docs index (DASH-D1-032)";
+/** The docs index the Docs tab counts (DASH-D1-032). */
+export const DOCS_INDEX_PATH = "/api/docs";
 /** The list with each issue's spend (routes/issues.py `spend=1`); the bare list when the server cannot read spend (503). */
 export const ISSUES_SPEND_PATH = "/api/issues?spend=1";
 export const ISSUES_PATH = "/api/issues";
@@ -162,6 +162,7 @@ export function IssuesScreen() {
   const listError = poll.error?.status === 503 ? null : poll.error;
   const captures = useCaptures();
   const checklists = usePoll<ChecklistSummary[]>("/api/checklists", ISSUES_POLL_MS).data;
+  const docsIndex = usePoll<Doc[]>(DOCS_INDEX_PATH, ISSUES_POLL_MS).data;
   const [saved, setSaved] = React.useState<Record<string, SavedIssue>>({});
   const toast = useToast();
   // a switch of the spend state changes the list's address, and usePoll empties its data until the new one answers:
@@ -274,6 +275,13 @@ export function IssuesScreen() {
     if (tab === "checklist") navigate("/checklists" + (single ? "?project=" + encodeURIComponent(single) : ""));
     else if (tab === "verify") navigate("/review/verify" + (chosen.length ? queryString(new URLSearchParams({ project: chosen.join(",") })) : ""));
     else if (tab === "captures") navigate("/review/captures");
+    // the open issue goes with it as the current issue, which the reader's Attach adds a doc to
+    else if (tab === "docs") {
+      const keys: Record<string, string> = {};
+      if (chosen.length) keys.project = chosen.join(",");
+      if (current) keys.issue = current.id;
+      navigate("/review/docs" + queryString(new URLSearchParams(keys)));
+    }
   };
 
   return (
@@ -301,7 +309,7 @@ export function IssuesScreen() {
             { value: "checklist", label: "Checklist", count: pendingChecklists.length },
             { value: "verify", label: "Verify", count: inProjects.filter((i) => i.status === "pending_user_verification").length },
             { value: "captures", label: "Captures", count: (captures.captures ?? []).length },
-            { value: "docs", label: "Docs", disabled: true, title: DOCS_LATER },
+            { value: "docs", label: "Docs", count: Array.isArray(docsIndex) ? docsIndex.filter((d) => chosen.length === 0 || chosen.includes(d.project)).length : undefined },
           ]} />
         </div>
       </div>

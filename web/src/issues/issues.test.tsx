@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
-import type { Capture, Issue, IssueList, IssuePin, IssueProject, IssueSpend, PromptTemplate } from "../api/types";
+import type { Capture, Doc, Issue, IssueList, IssuePin, IssueProject, IssueSpend, PromptTemplate } from "../api/types";
 import { parentOf } from "../shell/back";
 import { DICTATION_UNAVAILABLE } from "./ReproSteps";
 import { NO_SCREENSHOT, SCREENSHOT_MISSING, statusOptions, TITLE_BLANK, WONT_FIX_LINE } from "./IssueEditor";
@@ -31,6 +31,11 @@ function issue(id: string, over: Partial<Issue> = {}): Issue {
   };
 }
 
+function doc(project: string, pathRel: string, over: Partial<Doc> = {}): Doc {
+  const group = pathRel.startsWith("docs/") ? "Specs" : pathRel.startsWith("notes/") ? "Notes" : "Records";
+  return { id: project + ":" + pathRel, project, group, title: "Title of " + pathRel, path_rel: pathRel, updated: "2026-10-16T10:00:00Z", ...over };
+}
+
 function cap(id: string, name: string, issueId: string | null = null): Capture {
   return { id, name, path: "/d/data/captures/" + id + ".png", w: 1000, h: 500, time: "2026-10-17T14:21:07.000Z", issue: issueId, source: null };
 }
@@ -56,6 +61,8 @@ interface Server {
   spendDown?: string;
   /** Set: only the /spend route answers 503 with this text (spend=1 still answers). */
   issueSpendDown?: string;
+  /** The docs index GET /api/docs answers (DASH-D1-032); `?project=` keeps that project's. */
+  docs?: Doc[];
 }
 
 /** An issue less its spend fields: what GET /api/issues without spend=1 answers. */
@@ -126,6 +133,10 @@ function stub(srv: Server): void {
       return json(srv.spends?.[id] ?? spendOf());
     }
     if (path === "/api/templates") return json(TEMPLATES);
+    if (method === "GET" && (path === "/api/docs" || path.startsWith("/api/docs?"))) {
+      const project = new URLSearchParams(path.split("?")[1] ?? "").get("project");
+      return json((srv.docs ?? []).filter((d) => !project || d.project === project));
+    }
     if (method === "PUT" && path.endsWith("/pinned-image")) {
       const own = srv.pin?.(path);
       if (own) return own;
@@ -230,17 +241,38 @@ describe("Issues route and shell", () => {
     expect(stats).toContain("Checklist-");
   });
 
-  it("has tabs Issues, Checklist, Verify and Captures with counts, and Docs disabled", async () => {
-    server(LIST, [cap("c000000000001", "a.png", "ALPH-T9-002"), cap("c000000000002", "b.png")]);
+  it("has tabs Issues, Checklist, Verify, Captures and Docs with counts", async () => {
+    const srv = server(LIST, [cap("c000000000001", "a.png", "ALPH-T9-002"), cap("c000000000002", "b.png")]);
+    srv.docs = [doc("alpha", "docs/a.md"), doc("alpha", "notes/b.md"), doc("simplex_mind", "README.md")];
     open("/review/issues");
     await screen.findByTestId("issue-row-ALPH-T9-001");
-    const tabs = screen.getAllByRole("tab");
-    // Verify counts the issues fixed and waiting for the user (pending_user_verification: SIMP-T9-003)
-    expect(tabs.map((t) => t.textContent)).toEqual(["Issues3", "Checklist0", "Verify1", "Captures2", "Docs"]);
-    expect((tabs[4] as HTMLButtonElement).disabled).toBe(true);
+    // Verify counts the issues fixed and waiting for the user (pending_user_verification: SIMP-T9-003); Docs the docs index
+    await waitFor(() => expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Issues3", "Checklist0", "Verify1", "Captures2", "Docs3"]));
+    expect((screen.getAllByRole("tab")[4] as HTMLButtonElement).disabled).toBe(false);
     await waitFor(() => expect(screen.getByTestId("issues-stats").textContent).toContain("Inbox1new"));
-    fireEvent.click(tabs[3] as HTMLElement);
+    // the Docs count follows the Project chips
+    fireEvent.click(screen.getByRole("button", { name: "Add Project alpha" }));
+    await waitFor(() => expect(screen.getAllByRole("tab")[4]?.textContent).toBe("Docs2"));
+    fireEvent.click(screen.getAllByRole("tab")[3] as HTMLElement);
     expect(window.location.pathname).toBe("/review/captures");
+  });
+
+  it("the Docs tab opens Docs & notes with the projects chosen and the open issue as the current issue", async () => {
+    const srv = server(LIST);
+    srv.docs = [doc("alpha", "docs/a.md")];
+    open("/review/issues?project=alpha&id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    fireEvent.click(screen.getAllByRole("tab")[4] as HTMLElement);
+    expect(window.location.pathname).toBe("/review/docs");
+    expect(Object.fromEntries(query())).toEqual({ project: "alpha", issue: "ALPH-T9-001" });
+    // no issue open: no current issue
+    window.history.back();
+    await waitFor(() => expect(window.location.pathname).toBe("/review/issues"));
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    await waitFor(() => expect(query().get("id")).toBeNull());
+    fireEvent.click(screen.getAllByRole("tab")[4] as HTMLElement);
+    expect(window.location.pathname).toBe("/review/docs");
+    expect(Object.fromEntries(query())).toEqual({ project: "alpha" });
   });
 
   it("Back from an open issue goes to the list with its filters (parentOf)", () => {
@@ -746,6 +778,36 @@ describe("saving", () => {
       { status: "wont_fix", reason: "Works as designed" }, { status: "wont_fix", reason: "Works as designed" },
     ]);
     await waitFor(() => expect((field("Status") as HTMLSelectElement).value).toBe("wont_fix"));
+  });
+
+  it("+ Attach doc is a select over this project's docs not attached yet, by group; choosing one attaches it (DASH-D1-032)", async () => {
+    const srv = server([issue("ALPH-T9-001", { docs: ["./docs/old.md"] })]);
+    srv.docs = [doc("alpha", "docs/old.md"), doc("alpha", "docs/spec.md", { title: "Pass panel" }), doc("alpha", "notes/n.md"), doc("simplex_mind", "README.md")];
+    open("/review/issues?id=ALPH-T9-001");
+    fireEvent.click(await screen.findByRole("button", { name: "+ Attach doc" }));
+    // the typed path stays, as the fallback
+    expect(screen.getByLabelText("Doc path")).toBeTruthy();
+    const select = await screen.findByLabelText("Doc") as HTMLSelectElement;
+    expect(srv.calls.some((c) => c.path === "/api/docs?project=alpha")).toBe(true);
+    // docs/old.md is attached already (written ./docs/old.md); README.md is another project's
+    expect(Array.from(select.querySelectorAll("optgroup")).map((g) => g.label)).toEqual(["Specs", "Notes"]);
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(["", "docs/spec.md", "notes/n.md"]);
+    expect(select.options[1]?.textContent).toBe("Pass panel · docs/spec.md");
+    fireEvent.change(select, { target: { value: "docs/spec.md" } });
+    await waitFor(() => expect(patches(srv).at(-1)?.body).toEqual({ docs: ["./docs/old.md", "docs/spec.md"] }));
+    await waitFor(() => expect(screen.getAllByTestId("doc").map((d) => d.textContent)).toEqual(["./docs/old.md×", "docs/spec.md×"]));
+    expect(screen.queryByLabelText("Doc")).toBeNull();
+  });
+
+  it("+ Attach doc without a docs index for the project shows the path field alone", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    srv.docs = [doc("simplex_mind", "README.md")];
+    open("/review/issues?id=ALPH-T9-001");
+    fireEvent.click(await screen.findByRole("button", { name: "+ Attach doc" }));
+    await waitFor(() => expect(srv.calls.some((c) => c.path === "/api/docs?project=alpha")).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByLabelText("Doc")).toBeNull();
+    expect(screen.getByLabelText("Doc path")).toBeTruthy();
   });
 
   it("attaches a doc; a refused path shows the server's message in its own case and adds no tag", async () => {

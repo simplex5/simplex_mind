@@ -1,7 +1,7 @@
 import * as React from "react";
 import { MapPin, Save, X } from "lucide-react";
 import { ApiError, apiPost } from "../api";
-import type { Capture, CaptureContext, Issue, IssuePatch, IssuePin, TicketStatus } from "../api/types";
+import type { Capture, CaptureContext, Doc, Issue, IssuePatch, IssuePin, TicketStatus } from "../api/types";
 import { useCaptureImage } from "../captures/useCaptureImage";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
@@ -11,6 +11,8 @@ import { Dialog } from "../components/feedback/Dialog";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
+import { DOC_GROUPS, normDocPath } from "../docs/model";
+import { useGet } from "../screens/useGet";
 import { kitMono } from "../shell/kit";
 import { keepOwnCase, keepProductName } from "../shell/productName";
 import { useToast } from "../shell/toast";
@@ -171,14 +173,22 @@ function Screenshot({ form, issueId, captures, issues, missing, on, belowPins }:
   );
 }
 
-/** Context: the docs as purple tags with remove, and + Attach doc, a path relative to the project's folder until the docs index (DASH-D1-032). */
-function ContextDocs({ docs, onRemove, onAdd }: { docs: readonly string[]; onRemove: (i: number) => void; onAdd: (path: string) => Promise<string | null> }) {
+/** The doc select's first option: nothing chosen yet. */
+export const CHOOSE_DOC = "Choose a doc of this project";
+
+/**
+ * Context: the docs as purple tags with remove, and + Attach doc: a select over the project's docs
+ * index (DASH-D1-032), those not attached yet, by group; choosing one attaches it. A path relative to
+ * the project's folder can still be typed, for a file the index does not list.
+ */
+function ContextDocs({ project, docs, onRemove, onAdd }: { project: string; docs: readonly string[]; onRemove: (i: number) => void; onAdd: (path: string) => Promise<string | null> }) {
   const [adding, setAdding] = React.useState(false);
   const [path, setPath] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const add = async () => {
-    const p = path.trim();
+  const index = useGet<Doc[]>(adding && project ? "/api/docs?" + new URLSearchParams({ project }).toString() : null);
+  const choices = Array.isArray(index.data) ? index.data.filter((d) => !docs.some((x) => normDocPath(x) === d.path_rel)) : [];
+  const attach = async (p: string) => {
     if (!p || busy) return;
     setBusy(true);
     const refused = await onAdd(p);
@@ -189,6 +199,9 @@ function ContextDocs({ docs, onRemove, onAdd }: { docs: readonly string[]; onRem
       setError(null);
     } else setError(refused);
   };
+  const add = () => attach(path.trim());
+  const groups = DOC_GROUPS.map((g) => ({ group: g.heading, options: choices.filter((d) => d.group === g.group).map((d) => ({ value: d.path_rel, label: d.title + " · " + d.path_rel })) }))
+    .filter((g) => g.options.length > 0);
   return (
     <div data-testid="context" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -196,10 +209,16 @@ function ContextDocs({ docs, onRemove, onAdd }: { docs: readonly string[]; onRem
         {docs.map((d, i) => <Tag key={d + i} data-testid="doc" removeLabel={"Remove " + d} onRemove={() => onRemove(i)}>{d}</Tag>)}
         {!adding && <button type="button" onClick={() => setAdding(true)} style={{ all: "unset", cursor: "pointer", ...kitMono, color: "var(--text-faint)" }}>+ Attach doc</button>}
       </div>
+      {adding && groups.length > 0 && (
+        <div style={{ maxWidth: 520 }}>
+          <Select aria-label="Doc" data-testid="doc-select" value="" disabled={busy} onChange={(e) => void attach(e.target.value)}
+            options={[{ value: "", label: CHOOSE_DOC }, ...groups]} />
+        </div>
+      )}
       {adding && (
         <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
           <div style={{ flex: 1 }}>
-            <Input aria-label="Doc path" placeholder="Path relative to the project folder, e.g. docs/spec.md" value={path} autoFocus disabled={busy}
+            <Input aria-label="Doc path" placeholder="Or type a path relative to the project folder, e.g. docs/spec.md" value={path} autoFocus disabled={busy}
               error={error === null ? undefined : keepOwnCase(error)}
               onChange={(e) => { setPath(e.target.value); setError(null); }}
               onKeyDown={(e) => { if (e.key === "Enter") void add(); if (e.key === "Escape") { setAdding(false); setError(null); } }} />
@@ -252,8 +271,8 @@ export function statusOptions(current: TicketStatus): { value: string; label: st
  * The editor's fields (README §1 and §1b), shared by an existing issue and a new one; `capturedContext`
  * follows the pins (CapturedContext.tsx), `after` the Context line (an existing issue's spend).
  */
-function Fields({ form, issueId, areas, captures, issues, missing, statusLocked, on, after, capturedContext }: {
-  form: IssueForm; issueId: string | null; areas: readonly string[]; captures: Capture[] | null; issues: readonly Issue[]; missing: boolean; statusLocked: boolean; on: Handlers;
+function Fields({ form, issueId, project, areas, captures, issues, missing, statusLocked, on, after, capturedContext }: {
+  form: IssueForm; issueId: string | null; project: string; areas: readonly string[]; captures: Capture[] | null; issues: readonly Issue[]; missing: boolean; statusLocked: boolean; on: Handlers;
   after?: React.ReactNode; capturedContext?: React.ReactNode;
 }) {
   const listId = "issue-areas-" + (issueId ?? "new");
@@ -276,7 +295,7 @@ function Fields({ form, issueId, areas, captures, issues, missing, statusLocked,
         <TextArea label="Actual" value={form.actual} placeholder="What happens instead" onChange={(v) => on.type("actual", v)} onFocus={() => on.focus("actual")} onBlur={() => on.blur("actual")} />
       </div>
       <ReproSteps steps={form.repro} onChange={(next) => on.choose({ repro: next })} onAppend={on.appendSteps} onEditing={on.editingSteps} onEditDraft={on.editStep} />
-      <ContextDocs docs={form.docs} onRemove={(i) => on.choose({ docs: form.docs.filter((_, j) => j !== i) })} onAdd={on.addDoc} />
+      <ContextDocs project={project} docs={form.docs} onRemove={(i) => on.choose({ docs: form.docs.filter((_, j) => j !== i) })} onAdd={on.addDoc} />
       {after}
     </>
   );
@@ -547,7 +566,7 @@ export function ExistingIssueEditor({ issue, areas, captures, issues = [], onSav
       <EditorHead label={keepProductName(issue.id + " · " + issue.project)} onClose={onClose}>
         <SaveBadge state={state} onRetry={retry} />
       </EditorHead>
-      <Fields form={form} issueId={issue.id} areas={areas} captures={captures} issues={issues} missing={missing} statusLocked={false} on={on} after={spend}
+      <Fields form={form} issueId={issue.id} project={issue.project} areas={areas} captures={captures} issues={issues} missing={missing} statusLocked={false} on={on} after={spend}
         capturedContext={shown && <CapturedContextSection state={captured} include={include} onInclude={setInclude} />} />
       {askWontFix && (
         <WontFixDialog id={issue.id} onClose={() => setAskWontFix(false)}
@@ -662,7 +681,7 @@ export function NewIssueEditor({ initial, projects, areasOf, captures, issues = 
             options={[{ value: "", label: "Choose a project" }, ...projects.map((p) => ({ value: p, label: p }))]} />
         </div>
       </EditorHead>
-      <Fields form={form} issueId={null} areas={areasOf(form.project)} captures={captures} issues={issues} missing={missing} statusLocked on={on}
+      <Fields form={form} issueId={null} project={form.project} areas={areasOf(form.project)} captures={captures} issues={issues} missing={missing} statusLocked on={on}
         capturedContext={shown && <CapturedContextSection state={captured} />} />
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", borderTop: "1px solid var(--border-soft)", paddingTop: 12 }}>
         <Button size="sm" icon={<Icon icon={Save} size={14} />} disabled={!ready || saving} onClick={() => void save()}>Save</Button>
