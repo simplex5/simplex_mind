@@ -144,6 +144,12 @@ export interface PollState<T> {
   error: ApiError | null;
   /** Poll now instead of waiting for the next tick. */
   refresh: () => void;
+  /**
+   * When the request `data` answers was sent (Date.now()), or null before the first answer: a
+   * screen holding its own newer copy of a row can tell an answer sent after its write from an
+   * older one.
+   */
+  startedAt: number | null;
 }
 
 /**
@@ -153,6 +159,7 @@ export interface PollState<T> {
  */
 export function usePoll<T>(path: string | null, ms = 5000): PollState<T> {
   const [data, setData] = useState<T | null>(null);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((n) => n + 1), []);
@@ -162,6 +169,7 @@ export function usePoll<T>(path: string | null, ms = 5000): PollState<T> {
     if (pathRef.current !== path) {
       pathRef.current = path;
       setData(null);
+      setStartedAt(null);
       setError(null);
     }
     if (path === null) return undefined;
@@ -169,9 +177,11 @@ export function usePoll<T>(path: string | null, ms = 5000): PollState<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {
       try {
+        const sent = Date.now();
         const next = await apiGet<T>(path);
         if (cancelled) return;
         setData(next);
+        setStartedAt(sent);
         setError(null);
       } catch (err) {
         if (cancelled) return;
@@ -186,5 +196,5 @@ export function usePoll<T>(path: string | null, ms = 5000): PollState<T> {
     };
   }, [path, ms, tick]);
 
-  return { data, error, refresh };
+  return { data, error, refresh, startedAt };
 }

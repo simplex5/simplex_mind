@@ -1,0 +1,220 @@
+import * as React from "react";
+import { Plus } from "lucide-react";
+import { usePoll } from "../api";
+import type { ChecklistSummary, Issue, IssueList, IssueProject } from "../api/types";
+import { useCaptures } from "../captures/CapturesProvider";
+import { Badge } from "../components/core/Badge";
+import { Button } from "../components/core/Button";
+import { StatReadout } from "../components/data/StatReadout";
+import { Tabs } from "../components/navigation/Tabs";
+import { Icon } from "../components/Icon";
+import { closeItem, navigate, openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
+import { applyFilters, FilterRow } from "../screens/filters";
+import { sortItems, SortControls } from "../screens/sort";
+import { DashedNote, ListState } from "../screens/states";
+import { TopBar } from "../shell/TopBar";
+import { kitMono } from "../shell/kit";
+import { keepOwnCase, keepProductName } from "../shell/productName";
+import { useToast } from "../shell/toast";
+import { useWidth } from "../shell/useWidth";
+import { useChecklistProgress } from "./checklistProgress";
+import { ExistingIssueEditor, NewIssueEditor, NewIssueRow } from "./IssueEditor";
+import {
+  areasOf, chosenProjects, emptyDraft, ISSUE_SORTS, issueFilters, readIssueDraft, SEVERITY_TONE, statusLabel, STATUS_TONE,
+} from "./model";
+
+/** The issues poll, like the other screens (CLAUDE.md.ref: live updates poll every 5 seconds). */
+export const ISSUES_POLL_MS = 5000;
+/** `?id=new`: the new issue's form, before Save creates its ticket. */
+export const NEW_ID = "new";
+/** The list stacks above the editor below this width (README §1). */
+export const LIST_BESIDE_MIN_WIDTH = 1100;
+export const ALL_PROJECTS = "All projects";
+export const PICK_ISSUE = "Pick an issue from the list, or start a new one";
+/** The Docs tab waits for the docs index. */
+export const DOCS_LATER = "Docs and notes come with the docs index (DASH-D1-032)";
+
+/** A save answer of this page and when it arrived (Date.now()). */
+export interface SavedIssue {
+  issue: Issue;
+  at: number;
+}
+
+/**
+ * The poll's issues with this page's own save answers laid over them, for the gap until a poll sent
+ * after the save answers (pruneSaved then drops them, and the poll wins: an issue merged or re-typed
+ * elsewhere leaves the list). Meanwhile an answer at least as new as the poll's row shows, and one the
+ * poll does not have yet (a just-created issue) is added.
+ */
+export function withSaved(rows: readonly Issue[], saved: Readonly<Record<string, SavedIssue>>): Issue[] {
+  const out = rows.map((r) => {
+    const s = saved[r.id]?.issue;
+    return s && (s.updated_at ?? "") >= (r.updated_at ?? "") ? s : r;
+  });
+  for (const { issue } of Object.values(saved)) if (!rows.some((r) => r.id === issue.id)) out.push(issue);
+  return out;
+}
+
+/** The saved answers a poll sent at `startedAt` does not yet cover (it was sent before they arrived). */
+export function pruneSaved(saved: Readonly<Record<string, SavedIssue>>, startedAt: number | null): Record<string, SavedIssue> {
+  if (startedAt === null) return { ...saved };
+  return Object.fromEntries(Object.entries(saved).filter(([, s]) => s.at > startedAt));
+}
+
+/** `<project> · <branch> @ <commit>` for one project, the names for several, ALL PROJECTS for none. */
+export function headerLabel(chosen: readonly string[], projects: readonly IssueProject[]): string {
+  if (chosen.length === 0) return ALL_PROJECTS;
+  if (chosen.length > 1) return chosen.join(", ");
+  const name = chosen[0] as string;
+  const p = projects.find((x) => x.name === name);
+  return name + " · " + (p?.branch ?? "-") + " @ " + (p?.commit ?? "-");
+}
+
+function IssueRow({ issue, chosen }: { issue: Issue; chosen: boolean }) {
+  const closed = issue.status === "done" || issue.status === "wont_fix";
+  return (
+    <button type="button" data-testid={"issue-row-" + issue.id} aria-current={chosen ? "true" : undefined} onClick={() => openItem("id", issue.id)}
+      style={{ all: "unset", boxSizing: "border-box", width: "100%", display: "block", padding: "11px 16px", cursor: "pointer", borderLeft: "3px solid " + (chosen ? "var(--accent)" : "transparent"), background: chosen ? "var(--surface-hover)" : "transparent", borderBottom: "1px solid var(--border-hair)" }}>
+      <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", whiteSpace: "nowrap" }}>{issue.id}</span>
+        {issue.severity && <Badge tone={SEVERITY_TONE[issue.severity]}>{issue.severity}</Badge>}
+        <span style={{ marginLeft: "auto", flex: "none" }}><Badge tone={STATUS_TONE[issue.status]} dot data-status={issue.status}>{statusLabel(issue.status)}</Badge></span>
+      </span>
+      <span style={{ display: "block", fontSize: 13.5, fontWeight: 500, marginTop: 6, color: closed ? "var(--text-faint)" : "var(--text-body)", overflowWrap: "anywhere" }}>{issue.title || "Untitled issue"}</span>
+    </button>
+  );
+}
+
+function newIssue(): void {
+  openItem("id", NEW_ID);
+}
+
+/**
+ * Review › Issues (README §1, §1b; DASH-D1-009, DASH-D1-019): the user's reported bug tickets of every
+ * project, with the list's sort and filters and the editor of the open one. The view is the URL
+ * (memory #381): `?project=` (the Project chips, and the header's project), `status=`, `severity=`,
+ * `area=`, `shot=`, `sort=`, `dir=`, and `id=` for the open issue (`new` for the new issue's form).
+ * Opening an issue is a history step from the list; Back or Close returns to the list as it is now (R-D17).
+ */
+export function IssuesScreen() {
+  const query = useSearchParams();
+  const width = useWidth();
+  const beside = width >= LIST_BESIDE_MIN_WIDTH;
+  const poll = usePoll<IssueList>("/api/issues", ISSUES_POLL_MS);
+  const { refresh } = poll;
+  const captures = useCaptures();
+  const checklists = usePoll<ChecklistSummary[]>("/api/checklists", ISSUES_POLL_MS).data;
+  const [saved, setSaved] = React.useState<Record<string, SavedIssue>>({});
+  const toast = useToast();
+  const data = poll.data && Array.isArray(poll.data.issues) ? poll.data : null;
+  const projects = data && Array.isArray(data.projects) ? data.projects : [];
+  const all = withSaved(data?.issues ?? [], saved);
+  const chosen = chosenProjects(query);
+  const filters = issueFilters(all, projects);
+  const list = sortItems(applyFilters(all, filters, query), query, ISSUE_SORTS);
+  const inProjects = all.filter((i) => chosen.length === 0 || chosen.includes(i.project));
+  const pendingChecklists = (checklists ?? []).filter((c) => c.pending && (chosen.length === 0 || chosen.includes(c.project)));
+  const progress = useChecklistProgress(Array.isArray(checklists) ? checklists : null, chosen);
+  const inbox = (captures.captures ?? []).filter((c) => !c.issue).length;
+  const id = query.get("id");
+  const current = id && id !== NEW_ID ? all.find((i) => i.id === id) ?? null : null;
+  const projectNames = projects.map((p) => p.name);
+  const listRef = useScrollMemory<HTMLDivElement>("issues", data !== null);
+
+  // a poll sent after a save answered covers it: from then on the poll's row (or its absence) wins
+  const { startedAt } = poll;
+  React.useEffect(() => {
+    setSaved((s) => {
+      const kept = pruneSaved(s, startedAt);
+      return Object.keys(kept).length === Object.keys(s).length ? s : kept;
+    });
+  }, [startedAt]);
+  const onSaved = React.useCallback((issue: Issue, captureChanged: boolean) => {
+    setSaved((s) => ({ ...s, [issue.id]: { issue, at: Date.now() } }));
+    refresh();
+    if (captureChanged) captures.refresh();
+  }, [refresh, captures]);
+  // a save answered 404: the issue was merged, re-typed or removed elsewhere
+  const onGone = React.useCallback((gone: string, message: string) => {
+    setSaved((s) => {
+      const { [gone]: _dropped, ...rest } = s;
+      void _dropped;
+      return rest;
+    });
+    toast(keepOwnCase(gone + " is gone, nothing more is saved to it: " + message), "danger");
+    refresh();
+    if (new URLSearchParams(window.location.search).get("id") === gone) closeItem("id");
+  }, [refresh, toast]);
+  const onCreated = (issue: Issue) => {
+    onSaved(issue, issue.capture !== null);
+    setQuery({ id: issue.id });
+  };
+  const close = () => closeItem("id");
+  const areasIn = (project: string) => areasOf(all.filter((i) => i.project === project));
+  const single = chosen.length === 1 ? chosen[0] as string : "";
+
+  let editor: React.ReactNode;
+  if (id === NEW_ID) {
+    const draft = readIssueDraft();
+    const initial = draft ? { ...draft, project: draft.project || single } : emptyDraft(single);
+    editor = <NewIssueEditor key={NEW_ID} initial={initial} projects={projectNames} areasOf={areasIn} captures={captures.captures} onCreated={onCreated} onClose={close} />;
+  } else if (current) {
+    editor = <ExistingIssueEditor key={current.id} issue={current} areas={areasIn(current.project)} captures={captures.captures} onSaved={onSaved} onGone={onGone} onClose={close} />;
+  } else if (id && data !== null) {
+    editor = <DashedNote testId="issue-not-found">{"No issue " + id}</DashedNote>;
+  } else if (id) {
+    editor = <DashedNote testId="loading">{"Loading " + id + "…"}</DashedNote>;
+  } else {
+    editor = <DashedNote testId="no-issue">{PICK_ISSUE}</DashedNote>;
+  }
+
+  const pickTab = (tab: string) => {
+    if (tab === "checklist") navigate("/checklists" + (single ? "?project=" + encodeURIComponent(single) : ""));
+    else if (tab === "captures") navigate("/review/captures");
+  };
+
+  return (
+    <>
+      <TopBar crumbs={["simplex_mind", "Review", "Issues", ...(single ? [single] : [])]}
+        actions={<Button size="sm" variant="secondary" icon={<Icon icon={Plus} size={14} />} onClick={newIssue}>New issue</Button>} />
+      <div style={{ padding: "18px 20px 0", display: "flex", flexWrap: "wrap", gap: "16px 32px", alignItems: "flex-end" }}>
+        <div style={{ minWidth: 0 }}>
+          <div data-testid="issues-head" style={kitMono}>{keepProductName(headerLabel(chosen, projects))}</div>
+          <h1 style={{ margin: "6px 0 0", fontFamily: "var(--font-display)", fontSize: "var(--display-lg)", fontWeight: 400, lineHeight: 1, textTransform: "uppercase", color: "var(--phosphor)" }}>Issues</h1>
+        </div>
+        <div data-testid="issues-stats" style={{ display: "flex", gap: 28, marginLeft: "auto" }}>
+          <StatReadout label="Open issues" value={inProjects.filter((i) => i.status === "open").length} />
+          <StatReadout label="Checklist" value={progress} />
+          <StatReadout label="Inbox" value={inbox} unit="new" />
+        </div>
+      </div>
+      <div style={{ padding: "14px 20px 0" }}>
+        <div style={{ overflowX: "auto", overflowY: "hidden", paddingBottom: 2, scrollbarWidth: "none" }}>
+          <Tabs style={{ minWidth: "max-content" }} value="issues" onChange={pickTab} tabs={[
+            { value: "issues", label: "Issues", count: inProjects.length },
+            { value: "checklist", label: "Checklist", count: pendingChecklists.length },
+            { value: "captures", label: "Captures", count: (captures.captures ?? []).length },
+            { value: "docs", label: "Docs", disabled: true, title: DOCS_LATER },
+          ]} />
+        </div>
+      </div>
+      <div data-testid="issues-toolbar" style={{ padding: "12px 20px", display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
+        <SortControls options={ISSUE_SORTS} query={query} />
+        <FilterRow variables={filters} query={query} />
+        <div style={{ ...kitMono, paddingBottom: 8 }}>{list.length + " of " + all.length + " issues"}</div>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: beside ? "260px minmax(0,1fr)" : "minmax(0,1fr)", gridTemplateRows: beside ? "minmax(0,1fr)" : "auto", overflow: beside ? "hidden" : "auto", alignContent: "start" }}>
+        <div ref={listRef} data-testid="issue-list" style={{ borderRight: beside ? "1px solid var(--border-soft)" : 0, borderBottom: beside ? 0 : "1px solid var(--border-soft)", maxHeight: beside ? "none" : 220, overflow: "auto", minHeight: 0 }}>
+          {(list.length === 0 || poll.error) && (
+            <div style={{ padding: 12 }}>
+              <ListState what="issues" data={data} error={poll.error} count={list.length} empty={all.length ? "No issues match these filters" : "No issues"} />
+            </div>
+          )}
+          {list.map((i) => <IssueRow key={i.id} issue={i} chosen={i.id === id} />)}
+          <NewIssueRow onClick={newIssue} />
+        </div>
+        <main data-testid="issue-pane" style={{ padding: 20, overflow: beside ? "auto" : "visible", minWidth: 0, minHeight: 0 }}>{editor}</main>
+      </div>
+    </>
+  );
+}
