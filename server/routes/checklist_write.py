@@ -1,7 +1,7 @@
 """The checklist runner's routes: marks in progress, and Send back (the one file the dashboard writes).
 
-    GET  /api/checklists/:project/:date/:name/marks     {marks: {stepId: {state, seen, fp}} | null, sha256, saved_at}
-    PUT  /api/checklists/:project/:date/:name/marks     body {marks: {stepId: {state, seen, fp}}, sha256, saved_at}
+    GET  /api/checklists/:project/:date/:name/marks     {marks: {stepId: {state, seen, fp, issue?}} | null, sha256, saved_at}
+    PUT  /api/checklists/:project/:date/:name/marks     body {marks: {stepId: {state, seen, fp, issue?}}, sha256, saved_at}
                                                         -> the same
     POST /api/checklists/:project/:date/:name/reviewed  body {text, overwrite, sha256}
                                                         -> {path_abs, path_rel, line_for_claude}
@@ -15,7 +15,10 @@
   change the marks hold (ms since the epoch); the browser compares it with a draft it kept for a
   save that may not have landed, and takes the newer. fp is the fingerprint of the step's own text
   the mark was made on, sha256 the checklist's; the browser applies a mark only to a step with
-  the same fingerprint (ruling R-D10, memory #373). GET answers marks null when no marks file
+  the same fingerprint (ruling R-D10, memory #373). issue is the ticket id of the issue logged
+  from a failed step (DASH-D1-009): kept only when given, a ticket-id-shaped string (TICKET_ID_RE,
+  400 otherwise; null is no link). It is never written into the reviewed twin (R-D6), which holds
+  the original with marks only. GET answers marks null when no marks file
   exists yet, so the browser can take the marks from a reviewed twin instead. A PUT whose
   saved_at is older than the stored one gets 409 {"error": "newer marks already saved",
   "saved_at"} and changes nothing (two saves crossed on the threaded server); the check and the
@@ -50,7 +53,10 @@ NOT_MARKS_ONLY = "reviewed text is not the checklist with marks"
 CHANGED_ON_DISK = "checklist changed on disk"
 NEWER_SAVED = "newer marks already saved"
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-MARK_SHAPE = '{"state": "pass" | "fail" | null, "seen": "...", "fp": "<step fingerprint>"}' 
+# A brain ticket id: PREFIX-MACHINE-NNN (DASH-D1-009), or PREFIX-NNN from before machine ids.
+TICKET_ID_RE = re.compile(r"[A-Z][A-Z0-9]{0,15}-(?:[A-Z0-9]{1,8}-)?[0-9]{1,9}", re.ASCII)
+MARK_SHAPE = ('{"state": "pass" | "fail" | null, "seen": "...", "fp": "<step fingerprint>", '
+              '"issue"?: "<ticket id>" | null}')
 
 
 def _original(req: Request) -> tuple[dict, Path, bool]:
@@ -93,7 +99,12 @@ def _clean_marks(body) -> tuple[dict, str, int]:
         if not isinstance(mark, dict) or mark.get("state") not in MARK_STATES \
                 or not isinstance(mark.get("seen", ""), str) or not isinstance(mark.get("fp"), str) or not mark["fp"]:
             raise Fail(400, f"mark {step!r} must be {MARK_SHAPE}")
+        issue = mark.get("issue")
+        if issue is not None and not (isinstance(issue, str) and TICKET_ID_RE.fullmatch(issue)):
+            raise Fail(400, f"mark {step!r}: issue must be a ticket id (e.g. DASH-D1-009) or null")
         marks[step] = {"state": mark.get("state"), "seen": mark.get("seen", ""), "fp": mark["fp"]}
+        if issue is not None:
+            marks[step]["issue"] = issue
     return marks, sha, saved_at
 
 

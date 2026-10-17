@@ -1,16 +1,18 @@
 import * as React from "react";
 import { Copy, Download, Send } from "lucide-react";
 import { ApiError, apiGet, apiPost, apiPut, apiPutKeepalive } from "../api";
-import type { ChecklistFile, ChecklistMarks, ReviewedWritten } from "../api/types";
+import type { ChecklistFile, ChecklistMarks, Issue, ReviewedWritten } from "../api/types";
+import { useCaptures } from "../captures/CapturesProvider";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
 import { Meter } from "../components/data/Meter";
 import { Dialog } from "../components/feedback/Dialog";
 import { Icon } from "../components/Icon";
+import { navigate } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
-import { keepProductName } from "../shell/productName";
+import { keepOwnCase, keepProductName } from "../shell/productName";
 import { useCopy } from "../shell/copy";
 import { useToast } from "../shell/toast";
 import { useWidth } from "../shell/useWidth";
@@ -18,9 +20,9 @@ import { ClBlock, Inline, plain } from "./blocks";
 import { exportReviewed, type Mark, type Marks } from "./export";
 import { clearDraft, draftKey, readDraft, writeDraft } from "./draft";
 import { applySavedMarks, marksFromReviewed, stepFingerprints, withFingerprints } from "./marks";
-import { type ChecklistDoc, parseChecklist } from "./parse";
+import { type ChecklistDoc, type ChecklistItem, parseChecklist } from "./parse";
 import { checklistApiPath } from "./route";
-import { StepCard } from "./StepCard";
+import { issueHref, type LogIssue, StepCard } from "./StepCard";
 
 /** How long after the last change the marks are saved. */
 export const SAVE_DELAY_MS = 600;
@@ -53,6 +55,22 @@ interface Loaded {
 /** `<stem>_reviewed.md`, the twin's name. */
 export function reviewedName(name: string): string {
   return name.replace(/(_reviewed)?\.md$/i, "_reviewed.md");
+}
+
+/**
+ * The issue Log issue with screenshot creates from a failed step (README §2): title `<id> failed:
+ * <title>`, severity major, expected the step's Pass criteria, actual what the user saw, the
+ * checklist's path (relative to its project) as its context, and the chosen capture. A checklist
+ * whose testing folder lies outside its project has a full path the server takes as no context
+ * path (a doc is relative to the project), so it is left out rather than have the issue refused.
+ */
+export function issueFromStep(project: string, pathRel: string, item: ChecklistItem, seen: string, capture: string | null) {
+  const pass = item.blocks.flatMap((b) => (b.type === "pass" ? [plain(b.text)] : [])).join("\n");
+  const relative = !/^(\/|[A-Za-z]:[\\/])/.test(pathRel);
+  return {
+    project, title: (item.id + " failed: " + plain(item.title)).trim(), severity: "major" as const,
+    expected: pass, actual: seen, docs: relative ? [pathRel] : [], capture,
+  };
 }
 
 /** A keepalive request body may be at most 64 KiB; keep a margin. */
@@ -174,6 +192,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   const toast = useToast();
   const copy = useCopy();
   const w = useWidth();
+  const { captures, refresh: refreshCaptures } = useCaptures();
   const [loaded, setLoaded] = React.useState<Loaded | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [marks, setMarks] = React.useState<Marks>({});
@@ -241,6 +260,8 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     const fp = fps?.get(id);
     setMarks((prev) => ({ ...prev, [id]: { ...(prev[id] ?? { state: null, seen: "" }), ...patch, ...(fp ? { fp } : {}) } }));
   }, [fps]);
+  const marksRef = React.useRef(marks);
+  marksRef.current = marks;
   const reload = async () => {
     await saver.flushNow();   // the last change lands before the marks are read again
     changed.current = false;
@@ -311,6 +332,29 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     const main = el?.closest("main");
     if (el && main) main.scrollTo({ top: main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - 72, behavior: "smooth" });
   };
+  // Log issue with screenshot: create the bug ticket, keep its id on the mark (saved before the page
+  // is left, so the link survives), then open it on the Issues screen
+  const logIssue: LogIssue = {
+    project, captures,
+    onLog: async (item, capture) => {
+      let created: Issue;
+      try {
+        created = await apiPost<Issue>("/api/issues", issueFromStep(project, file.path_rel, item, marksRef.current[item.id]?.seen ?? "", capture));
+      } catch (err) {
+        toast(keepOwnCase(err instanceof ApiError ? err.message : String(err)), "danger");
+        return;
+      }
+      if (capture) refreshCaptures();
+      const fp = loaded.fps.get(item.id);
+      const prev = marksRef.current;
+      const next: Marks = { ...prev, [item.id]: { ...(prev[item.id] ?? { state: null, seen: "" }), issue: created.id, ...(fp ? { fp } : {}) } };
+      changed.current = true;
+      setMarks(next);
+      saver.save(next);
+      await saver.flushNow();
+      navigate(issueHref(project, created.id));
+    },
+  };
   const sections = doc.sections.filter((s) => s.content.some((c) => c.kind === "item"));
   const saveBadge = SAVE_BADGE[saver.state];
 
@@ -377,7 +421,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
               <section key={si} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {s.title && <div style={{ ...kitMono, color: "var(--text-body)", fontSize: 11.5, paddingBottom: 6, borderBottom: "2px solid var(--border-default)" }}>{keepProductName(s.title)}</div>}
                 {s.content.map((c, ci) => c.kind === "item"
-                  ? <StepCard key={ci} item={c.item} mark={marks[c.item.id]} setMark={setMark} readOnly={readOnly} />
+                  ? <StepCard key={ci} item={c.item} mark={marks[c.item.id]} setMark={setMark} readOnly={readOnly} logIssue={logIssue} />
                   : <div key={ci} style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: "70ch" }}>{c.blocks.map((b, bi) => <ClBlock key={bi} b={b} />)}</div>)}
               </section>
             ))}

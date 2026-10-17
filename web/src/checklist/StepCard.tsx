@@ -1,8 +1,72 @@
 import * as React from "react";
+import { Plus } from "lucide-react";
+import type { Capture } from "../api/types";
+import { Badge } from "../components/core/Badge";
+import { Button } from "../components/core/Button";
+import { Select } from "../components/forms/Select";
+import { Icon } from "../components/Icon";
+import { navigate } from "../router";
 import { kitMono } from "../shell/kit";
 import { ClBlock, Inline } from "./blocks";
 import type { Mark, MarkState } from "./export";
 import type { ChecklistItem } from "./parse";
+
+export const LOG_ISSUE = "Log issue with screenshot";
+export const NO_SHOT = "No screenshot";
+
+/** Log issue with screenshot on a failed step (README §2): where the issue is created and with what. */
+export interface LogIssue {
+  /** The checklist's project: the issue's ticket is created there. */
+  project: string;
+  /** Every capture, newest first (the unassigned ones are offered); null while unknown. */
+  captures: Capture[] | null;
+  /** Create the issue from the step, with the chosen capture or none. */
+  onLog: (item: ChecklistItem, capture: string | null) => Promise<void>;
+}
+
+/** The Issues screen with `id` open, in `project`. */
+export function issueHref(project: string, id: string): string {
+  return "/review/issues?project=" + encodeURIComponent(project) + "&id=" + encodeURIComponent(id);
+}
+
+/**
+ * The failed step's issue: a link chip to it once logged (the mark's `issue`), else the capture select
+ * (the unassigned captures, the newest by default) and Log issue with screenshot.
+ */
+function StepIssue({ item, issue, log }: { item: ChecklistItem; issue: string | undefined; log: LogIssue | undefined }) {
+  const [picked, setPicked] = React.useState<string | null | undefined>(undefined);
+  const [busy, setBusy] = React.useState(false);
+  if (issue) {
+    const href = log ? issueHref(log.project, issue) : null;
+    const chip = <Badge tone="accent" dot data-testid="step-issue">{issue}</Badge>;
+    return href
+      ? <a href={href} aria-label={"Open issue " + issue} onClick={(e) => { e.preventDefault(); navigate(href); }} style={{ all: "unset", cursor: "pointer", alignSelf: "flex-start" }}>{chip}</a>
+      : <span style={{ alignSelf: "flex-start" }}>{chip}</span>;
+  }
+  if (!log) return null;
+  const free = (log.captures ?? []).filter((c) => !c.issue);
+  // the newest unassigned capture until the user picks; a pick that left the inbox falls back to it
+  const shot = picked === null ? null : free.some((c) => c.id === picked) ? picked as string : free[0]?.id ?? null;
+  const go = async () => {
+    setBusy(true);
+    try {
+      await log.onLog(item, shot);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+      {free.length > 0 && (
+        <div style={{ flex: "0 1 auto", minWidth: 0 }}>
+          <Select aria-label={"Screenshot for " + item.id} value={shot ?? ""} disabled={busy} onChange={(e) => setPicked(e.target.value || null)}
+            options={[{ value: "", label: NO_SHOT }, ...free.map((c) => ({ value: c.id, label: c.name }))]} />
+        </div>
+      )}
+      <Button size="sm" variant="secondary" icon={<Icon icon={Plus} size={14} />} disabled={busy} onClick={() => void go()}>{LOG_ISSUE}</Button>
+    </div>
+  );
+}
 
 export interface StepCardProps {
   item: ChecklistItem;
@@ -11,6 +75,8 @@ export interface StepCardProps {
   setMark: (id: string, patch: Partial<Mark>) => void;
   /** A completed checklist: the toggle and the evidence cannot change. */
   readOnly?: boolean;
+  /** Log issue with screenshot on a failed step; absent where no issue can be logged (read only). */
+  logIssue?: LogIssue;
 }
 
 const OPTIONS: { v: Exclude<MarkState, null>; label: string; bg: string }[] = [
@@ -21,9 +87,10 @@ const OPTIONS: { v: Exclude<MarkState, null>; label: string; bg: string }[] = [
 /**
  * A step card (ClItem in ReviewChecklist.jsx): id chip, title, the tri-state PASS / FAIL toggle
  * (click the lit one again to clear), the step's blocks, and the evidence textarea. On FAIL it is
- * open and labelled WHAT YOU SAW; on PASS a collapsed ADD EVIDENCE opens the same textarea.
+ * open and labelled WHAT YOU SAW, with Log issue with screenshot or, once logged, the issue's chip;
+ * on PASS a collapsed ADD EVIDENCE opens the same textarea.
  */
-export function StepCard({ item, mark, setMark, readOnly = false }: StepCardProps) {
+export function StepCard({ item, mark, setMark, readOnly = false, logIssue }: StepCardProps) {
   const st = mark?.state ?? null;
   const seen = mark?.seen ?? "";
   const [evidenceOpen, setEvidenceOpen] = React.useState(false);
@@ -52,6 +119,7 @@ export function StepCard({ item, mark, setMark, readOnly = false }: StepCardProp
         <div style={{ borderTop: "1px solid var(--border-soft)", padding: "12px 14px 14px 56px", display: "flex", flexDirection: "column", gap: 8, background: st === "fail" ? "var(--danger-soft)" : "transparent" }}>
           <label htmlFor={"seen-" + item.id} style={{ ...kitMono, color: st === "fail" ? "var(--danger)" : "var(--text-label)" }}>{st === "fail" ? "What you saw" : "Evidence"}</label>
           <textarea id={"seen-" + item.id} value={seen} readOnly={readOnly} onChange={(e) => setMark(item.id, { seen: e.target.value })} placeholder="Paste the output or describe it" style={{ width: "100%", boxSizing: "border-box", minHeight: 64, resize: "vertical", padding: "8px 12px", background: "var(--surface-card)", border: "1px solid " + tone, fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.5, color: "var(--text-body)", outline: "none" }}></textarea>
+          {st === "fail" && <StepIssue item={item} issue={mark?.issue} log={readOnly ? undefined : logIssue} />}
         </div>
       )}
     </div>

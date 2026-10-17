@@ -30,8 +30,12 @@ export function speechRecognition(): RecognizerClass | null {
 
 const iconBtn: React.CSSProperties = { all: "unset", cursor: "pointer", display: "grid" };
 
-/** One step being edited in place: Enter or leaving the field keeps the text, Escape puts the old one back. */
-function StepEdit({ index, text, onDone }: { index: number; text: string; onDone: (value: string | null) => void }) {
+/**
+ * One step being edited in place: Enter or leaving the field keeps the text, Escape puts the old one
+ * back. `onDraft` hears every keystroke, so the editor can keep an edit it is left with and no blur
+ * comes (keyboard Back unmounts the field without one).
+ */
+function StepEdit({ index, text, onDone, onDraft }: { index: number; text: string; onDone: (value: string | null) => void; onDraft?: (value: string) => void }) {
   const [value, setValue] = React.useState(text);
   const finished = React.useRef(false);
   const finish = (v: string | null) => {
@@ -40,7 +44,7 @@ function StepEdit({ index, text, onDone }: { index: number; text: string; onDone
     onDone(v);
   };
   return (
-    <Input aria-label={"Step " + (index + 1)} value={value} autoFocus onChange={(e) => setValue(e.target.value)}
+    <Input aria-label={"Step " + (index + 1)} value={value} autoFocus onChange={(e) => { setValue(e.target.value); onDraft?.(e.target.value); }}
       onKeyDown={(e) => {
         if (e.key === "Enter") finish(value);
         if (e.key === "Escape") finish(null);
@@ -53,10 +57,12 @@ function StepEdit({ index, text, onDone }: { index: number; text: string; onDone
  * Repro steps (README §1b): the numbered list with up, down and remove, each step's text editable in
  * place (click it), an input with Add, and Dictate, which splits what is said into steps
  * (splitDictation, ruling R-D26). `onChange` gets the whole new list; `onAppend` gets dictated steps
- * to add to the list as it is when they arrive; `onEditing` says while a step is being edited.
+ * to add to the list as it is when they arrive; `onEditing` says while a step is being edited, and
+ * `onEditDraft` gives that step's index and text as typed (DASH-D1-009 F15).
  */
-export function ReproSteps({ steps, onChange, onAppend, onEditing }: {
+export function ReproSteps({ steps, onChange, onAppend, onEditing, onEditDraft }: {
   steps: readonly string[]; onChange: (next: string[]) => void; onAppend: (added: string[]) => void; onEditing?: (editing: boolean) => void;
+  onEditDraft?: (index: number, text: string) => void;
 }) {
   const toast = useToast();
   const [draft, setDraft] = React.useState("");
@@ -135,7 +141,7 @@ export function ReproSteps({ steps, onChange, onAppend, onEditing }: {
             <li key={i} data-testid="repro-step" style={{ display: "grid", gridTemplateColumns: "28px minmax(0,1fr) auto", gap: 10, alignItems: "center", padding: "6px 10px", borderTop: i ? "1px solid var(--border-hair)" : 0 }}>
               <span style={{ fontFamily: "var(--font-display)", fontSize: 20, color: "var(--phosphor)", lineHeight: 1 }}>{i + 1}.</span>
               {editing === i
-                ? <StepEdit index={i} text={s} onDone={(v) => endEdit(i, v)} />
+                ? <StepEdit index={i} text={s} onDone={(v) => endEdit(i, v)} onDraft={onEditDraft ? (v) => onEditDraft(i, v) : undefined} />
                 : <span role="button" tabIndex={0} aria-label={"Edit step " + (i + 1)} title="Click to edit" onClick={() => startEdit(i)}
                   onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startEdit(i); } }}
                   style={{ fontSize: 13.5, overflowWrap: "anywhere", cursor: "text" }}>{s}</span>}

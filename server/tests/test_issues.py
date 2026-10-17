@@ -419,11 +419,17 @@ def test_a_ticket_that_is_not_an_issue_is_404(world):
     assert world.call("GET", "/api/issues/NOPE-T9-001")[0] == 404
 
 
+def drawn_for(world: World, tid: str) -> dict:
+    """The X-Pinned-For header for the issue as it is now: what a browser drawing it would send."""
+    issue = world.call("GET", f"/api/issues/{tid}")[1]
+    return {"X-Pinned-For": f"{issue['capture']}:{issue['pins_fingerprint']}"}
+
+
 def test_the_pinned_image_is_written_and_shown(world):
-    _, issue = create(world)
+    _, issue = create(world, capture=world.capture(), pins=[{"x": 10, "y": 20, "note": "here"}])
     url = f"/api/issues/{issue['id']}/pinned-image"
     data = png(30, 20)
-    res = world.live.request("PUT", url, body=data, headers={"Content-Type": "image/png"})
+    res = world.live.request("PUT", url, body=data, headers={"Content-Type": "image/png", **drawn_for(world, issue["id"])})
     assert res.status == 200, res.text
     path = Path(json.loads(res.body)["path"])
     assert path == (world.data / "issues" / f"{issue['id']}-pins.png").resolve() and path.read_bytes() == data
@@ -503,7 +509,7 @@ def test_a_change_of_capture_or_pins_drops_the_pinned_image(world):
     image = world.data / "issues" / f"{tid}-pins.png"
 
     def put():
-        assert world.live.request("PUT", f"{url}/pinned-image", body=png()).status == 200
+        assert world.live.request("PUT", f"{url}/pinned-image", body=png(), headers=drawn_for(world, tid)).status == 200
         assert image.is_file()
 
     put()
@@ -515,10 +521,91 @@ def test_a_change_of_capture_or_pins_drops_the_pinned_image(world):
         put()
         code, got = world.call("PATCH", url, change)
         assert code == 200 and got["pinned_image_path"] is None and not image.exists(), change
+    assert world.call("PATCH", url, {"capture": c1, "pins": [{"x": 1, "y": 2, "note": "a"}]})[0] == 200
     put()
     assert world.tdb.add_finding(tid, "open finding", target="alpha")["success"]
     code, _ = world.call("PATCH", url, {"capture": c1, "status": "wont_fix", "reason": "r"})
     assert code == 409 and image.is_file()                                         # a refused PATCH keeps it
+
+
+def test_a_pinned_image_says_what_it_was_drawn_for_and_a_stale_one_is_409(world):
+    """6c review, finding 1: an upload drawn before a later save changed the pins or the screenshot
+    is refused and writes nothing, so the packet never names a copy of pins that are gone."""
+    c1, c2 = world.capture(), world.capture()
+    pins = [{"x": 74, "y": 16, "note": "clipped"}, {"x": 28.5, "y": 16, "note": ""}]
+    _, issue = create(world, capture=c1, pins=pins)
+    tid = issue["id"]
+    url = f"/api/issues/{tid}"
+    image = world.data / "issues" / f"{tid}-pins.png"
+    # the fingerprint is of the pins as stored, and the same on the list, the detail and the save answer
+    assert issue["pins_fingerprint"] == issues.pins_fingerprint(issue["pins"])
+    assert len(issue["pins_fingerprint"]) == 16
+    listed = next(i for i in world.call("GET", "/api/issues")[1]["issues"] if i["id"] == tid)
+    assert listed["pins_fingerprint"] == world.call("GET", url)[1]["pins_fingerprint"] == issue["pins_fingerprint"]
+
+    def put(headers):
+        return world.live.request("PUT", f"{url}/pinned-image", body=png(), headers=headers)
+
+    # a match is written
+    match = drawn_for(world, tid)
+    assert match == {"X-Pinned-For": f"{c1}:{issue['pins_fingerprint']}"}
+    assert put(match).status == 200 and image.is_file()
+    # no header, or one not naming what the issue has
+    image.unlink()
+    assert put({}).status == 400 and not image.exists()
+    assert put({"X-Pinned-For": "nonsense"}).status == 409 and not image.exists()
+    # drawn before a pin change
+    code, moved = world.call("PATCH", url, {"pins": [{"x": 75, "y": 16, "note": "clipped"}]})
+    assert code == 200 and moved["pins_fingerprint"] != issue["pins_fingerprint"]
+    res = put(match)
+    assert res.status == 409 and not image.exists()
+    assert json.loads(res.body) == {"error": f"the image was drawn for {c1}:{issue['pins_fingerprint']}; "
+                                             f"the issue now has {c1}:{moved['pins_fingerprint']}"}
+    # drawn before a screenshot change (the same pins on another capture)
+    before = drawn_for(world, tid)
+    assert world.call("PATCH", url, {"capture": c2})[0] == 200
+    assert put(before).status == 409 and not image.exists()
+    assert put(drawn_for(world, tid)).status == 200 and image.is_file()
+    # the last pin removed: no pinned copy, whatever the header says
+    before = drawn_for(world, tid)
+    code, got = world.call("PATCH", url, {"pins": []})
+    assert code == 200 and got["pinned_image_path"] is None and not image.exists()
+    for headers in (before, drawn_for(world, tid)):
+        res = put(headers)
+        assert res.status == 409 and not image.exists(), headers
+    assert json.loads(res.body) == {"error": "the issue has no screenshot or no pins, so it has no pinned copy"}
+    # and no screenshot at all
+    assert world.call("PATCH", url, {"capture": None})[0] == 200
+    assert put(drawn_for(world, tid)).status == 409 and not image.exists()
+
+
+def test_a_pin_save_during_a_pinned_image_write_still_drops_the_copy(world, monkeypatch):
+    """The PUT's check and write and the PATCH's write and removal hold one lock: a PATCH arriving
+    while an upload is being written removes the copy after it, never before it."""
+    import threading
+    import time
+    _, issue = create(world, capture=world.capture(), pins=[{"x": 1, "y": 2, "note": "a"}])
+    tid = issue["id"]
+    image = world.data / "issues" / f"{tid}-pins.png"
+    header = drawn_for(world, tid)
+    real = captures._write_atomic
+    writing = threading.Event()
+
+    def slow_write(path, data):
+        writing.set()
+        time.sleep(0.4)
+        real(path, data)
+
+    monkeypatch.setattr(captures, "_write_atomic", slow_write)
+    got = {}
+    upload = threading.Thread(target=lambda: got.setdefault(
+        "put", world.live.request("PUT", f"/api/issues/{tid}/pinned-image", body=png(), headers=header).status))
+    upload.start()
+    assert writing.wait(5)
+    code, after = world.call("PATCH", f"/api/issues/{tid}", {"pins": []})
+    upload.join(5)
+    assert got["put"] == 200 and code == 200
+    assert after["pinned_image_path"] is None and not image.exists()
 
 
 def test_a_capture_attached_to_another_issue_is_409_and_nothing_changes(world):

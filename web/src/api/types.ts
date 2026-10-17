@@ -139,6 +139,8 @@ export interface StepMark {
   seen: string;
   /** Fingerprint of the step's own text the mark was made on (ruling R-D10). */
   fp?: string;
+  /** The ticket id of the issue logged from this failed step (DASH-D1-009); never written into the twin. */
+  issue?: string;
 }
 
 /** GET /api/checklists/:project/:date/:name/marks; PUT takes and answers the same shape. */
@@ -310,6 +312,8 @@ export interface Issue {
   /** The stored capture's path; null when there is no capture or it is gone (deleted from Captures). */
   capture_path: string | null;
   pins: IssuePin[];
+  /** What the pins are, as the server fingerprints them: sent back with a pinned image drawn from this issue (X-Pinned-For). */
+  pins_fingerprint: string;
   /** Paths relative to the project's folder. */
   docs: string[];
   pinned_image_path: string | null;
@@ -348,4 +352,18 @@ export interface IssuePatch {
   status?: TicketStatus;
   /** Only with status wont_fix: the user's reason (R-D20). */
   reason?: string;
+}
+
+/** GET /api/templates: a prompt template the packet is wrapped in (data/templates.json, or the four defaults). */
+export interface PromptTemplate {
+  id: string;
+  name: string;
+  intro: string;
+  /** Empty when the template has no closing line. */
+  outro: string;
+}
+
+/** PUT /api/issues/:id/pinned-image: where the screenshot with its pins burned in was written. */
+export interface PinnedImage {
+  path: string;
 }

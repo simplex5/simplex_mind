@@ -405,6 +405,30 @@ def test_a_marks_file_from_before_fingerprints_reads_with_no_hash(tree, live):
                                                                "saved_at": None})
 
 
+def test_a_mark_keeps_the_issue_logged_from_its_step(tree, live):
+    """DASH-D1-009: a failed step's mark carries the ticket id of the issue logged from it; a null
+    issue is no link and is not stored, so a mark without one reads back exactly as before."""
+    marks = {"A1": {"state": "fail", "seen": "it broke", "fp": "f1", "issue": "DASH-D1-009"},
+             "A2": {"state": "fail", "seen": "", "fp": "f2", "issue": "SHOP-122"},
+             "A3": {"state": "fail", "seen": "", "fp": "f3", "issue": None},
+             "A4": {"state": "pass", "seen": "", "fp": "f4"}}
+    body = {"marks": marks, "sha256": sha(BATTERY), "saved_at": 1000}
+    stored = {**body, "marks": {**marks, "A3": {"state": "fail", "seen": "", "fp": "f3"}}}
+    assert call(live, "PUT", url(BATTERY, "/marks"), body) == (200, stored)
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, stored)
+    file = live.data_dir / "marks" / "alpha" / DAY / (BATTERY + ".json")
+    assert json.loads(file.read_text(encoding="utf-8"))["marks"]["A1"]["issue"] == "DASH-D1-009"
+
+
+@pytest.mark.parametrize("issue", ["", "dash-d1-009", "DASH", "DASH-D1-", "DASH-D1-009 ", "../x", "DASH-D1-009\n", 9,
+                                   ["DASH-D1-009"], {"id": "DASH-D1-009"}, True])
+def test_a_mark_issue_that_is_not_a_ticket_id_is_400_and_writes_nothing(tree, live, issue):
+    body = {"marks": {"A1": {"state": "fail", "seen": "", "fp": "f1", "issue": issue}}, "sha256": sha(BATTERY), "saved_at": 1000}
+    status, answer = call(live, "PUT", url(BATTERY, "/marks"), body)
+    assert (status, answer) == (400, {"error": "mark 'A1': issue must be a ticket id (e.g. DASH-D1-009) or null"})
+    assert not (live.data_dir / "marks").exists()
+
+
 def test_marks_keep_the_time_of_their_change_so_a_newer_draft_can_win(tree, live):
     """F6: the saved_at the browser sent is stored and read back; the browser compares it with its
     local draft of a save that may not have landed."""

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Plus } from "lucide-react";
+import { Plus, Send } from "lucide-react";
 import { usePoll } from "../api";
 import type { ChecklistSummary, Issue, IssueList, IssueProject } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
@@ -17,11 +17,14 @@ import { kitMono } from "../shell/kit";
 import { keepOwnCase, keepProductName } from "../shell/productName";
 import { useToast } from "../shell/toast";
 import { useWidth } from "../shell/useWidth";
+import { BatchDialog } from "./BatchDialog";
 import { useChecklistProgress } from "./checklistProgress";
 import { ExistingIssueEditor, NewIssueEditor, NewIssueRow } from "./IssueEditor";
 import {
   areasOf, chosenProjects, emptyDraft, ISSUE_SORTS, issueFilters, readIssueDraft, SEVERITY_TONE, statusLabel, STATUS_TONE,
 } from "./model";
+import { PACKET_BESIDE_MIN_WIDTH, PacketCard, useTemplates } from "./PacketCard";
+import { usePinnedImages, wantsPinnedImage } from "./pinnedImage";
 
 /** The issues poll, like the other screens (CLAUDE.md.ref: live updates poll every 5 seconds). */
 export const ISSUES_POLL_MS = 5000;
@@ -100,6 +103,9 @@ export function IssuesScreen() {
   const query = useSearchParams();
   const width = useWidth();
   const beside = width >= LIST_BESIDE_MIN_WIDTH;
+  const templates = useTemplates();
+  const [templateId, setTemplateId] = React.useState("");
+  const [batchOpen, setBatchOpen] = React.useState(false);
   const poll = usePoll<IssueList>("/api/issues", ISSUES_POLL_MS);
   const { refresh } = poll;
   const captures = useCaptures();
@@ -145,8 +151,19 @@ export function IssuesScreen() {
     refresh();
     if (new URLSearchParams(window.location.search).get("id") === gone) closeItem("id");
   }, [refresh, toast]);
+  // a pinned copy written: shown at once on this page's own answer when it still has the pins drawn, then the poll has it
+  const onPinned = React.useCallback((drawn: Issue, path: string) => {
+    setSaved((s) => {
+      const mine = s[drawn.id];
+      if (!mine || mine.issue.capture !== drawn.capture || JSON.stringify(mine.issue.pins) !== JSON.stringify(drawn.pins)) return s;
+      return { ...s, [drawn.id]: { ...mine, issue: { ...mine.issue, pinned_image_path: path } } };
+    });
+    refresh();
+  }, [refresh]);
+  const pinImage = usePinnedImages(onPinned);
   const onCreated = (issue: Issue) => {
     onSaved(issue, issue.capture !== null);
+    if (wantsPinnedImage(issue, null)) pinImage(issue);
     setQuery({ id: issue.id });
   };
   const close = () => closeItem("id");
@@ -159,7 +176,10 @@ export function IssuesScreen() {
     const initial = draft ? { ...draft, project: draft.project || single } : emptyDraft(single);
     editor = <NewIssueEditor key={NEW_ID} initial={initial} projects={projectNames} areasOf={areasIn} captures={captures.captures} onCreated={onCreated} onClose={close} />;
   } else if (current) {
-    editor = <ExistingIssueEditor key={current.id} issue={current} areas={areasIn(current.project)} captures={captures.captures} onSaved={onSaved} onGone={onGone} onClose={close} />;
+    const project = projects.find((p) => p.name === current.project);
+    editor = <ExistingIssueEditor key={current.id} issue={current} areas={areasIn(current.project)} captures={captures.captures} onSaved={onSaved} onGone={onGone} onClose={close}
+      onPinImage={pinImage} packetBeside={width >= PACKET_BESIDE_MIN_WIDTH}
+      renderPacket={(live) => <PacketCard issue={live} project={project} templates={templates} templateId={templateId} onTemplate={setTemplateId} />} />;
   } else if (id && data !== null) {
     editor = <DashedNote testId="issue-not-found">{"No issue " + id}</DashedNote>;
   } else if (id) {
@@ -176,7 +196,10 @@ export function IssuesScreen() {
   return (
     <>
       <TopBar crumbs={["simplex_mind", "Review", "Issues", ...(single ? [single] : [])]}
-        actions={<Button size="sm" variant="secondary" icon={<Icon icon={Plus} size={14} />} onClick={newIssue}>New issue</Button>} />
+        actions={<>
+          <Button size="sm" variant="secondary" icon={<Icon icon={Plus} size={14} />} onClick={newIssue}>New issue</Button>
+          <Button size="sm" icon={<Icon icon={Send} size={14} />} onClick={() => setBatchOpen(true)}>Send open to Claude</Button>
+        </>} />
       <div style={{ padding: "18px 20px 0", display: "flex", flexWrap: "wrap", gap: "16px 32px", alignItems: "flex-end" }}>
         <div style={{ minWidth: 0 }}>
           <div data-testid="issues-head" style={kitMono}>{keepProductName(headerLabel(chosen, projects))}</div>
@@ -215,6 +238,7 @@ export function IssuesScreen() {
         </div>
         <main data-testid="issue-pane" style={{ padding: 20, overflow: beside ? "auto" : "visible", minWidth: 0, minHeight: 0 }}>{editor}</main>
       </div>
+      {batchOpen && <BatchDialog shown={list} projects={projects} templates={templates} templateId={templateId} onClose={() => setBatchOpen(false)} />}
     </>
   );
 }

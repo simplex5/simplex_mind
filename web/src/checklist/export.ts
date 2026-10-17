@@ -25,6 +25,8 @@ export interface Mark {
   seen: string;
   /** Fingerprint of the step's text the mark was made on (marks.ts stepFingerprints). */
   fp?: string;
+  /** The ticket id of the issue logged from this step; not exported (R-D6: the twin is the original with marks only). */
+  issue?: string;
 }
 export type Marks = Record<string, Mark>;
 

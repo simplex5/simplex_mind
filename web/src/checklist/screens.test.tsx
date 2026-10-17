@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import type { ChecklistSummary } from "../api/types";
-import { CHANGED_TEXT, REPLACE_QUESTION, SAVE_DELAY_MS } from "./ChecklistRunner";
+import { CHANGED_TEXT, issueFromStep, REPLACE_QUESTION, SAVE_DELAY_MS } from "./ChecklistRunner";
+import { issueHref, LOG_ISSUE, NO_SHOT } from "./StepCard";
 import { CHECKLIST_SORTS } from "./ChecklistList";
 import { sortItems } from "../screens/sort";
 import { exportReviewed, SEEN_LINE } from "./export";
 import { stepFingerprints } from "./marks";
-import { parseChecklist } from "./parse";
+import { type ChecklistItem, parseChecklist } from "./parse";
 
 const NAME = "03-2026-10-16_runner-manual-tests.md";
 const PATH = `/checklists/alpha/2026-10-16/${NAME}`;
@@ -585,5 +586,97 @@ describe("checklist list: the view in the URL (DASH-D1-005 F13) and the sorts (D
     expect(within(screen.getByTestId("group-alpha")).getAllByTestId("checklist-row")).toHaveLength(7);   // the done one too
     expect(screen.queryByTestId("group-simplex_mind")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("checklist-list").scrollTop).toBe(180));
+  });
+});
+
+describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
+  const capture = (id: string, name: string, issue: string | null = null) => ({ id, name, path: "/d/data/captures/" + id + ".png", w: 10, h: 10, time: "2026-10-17T10:00:00.000Z", issue, source: null });
+  // newest first, as /api/captures answers; the newest one is held by an issue already
+  const CAPTURES = [capture("c00000000000a", "held.png", "ALPH-T9-001"), capture("c00000000000b", "newest free.png"), capture("c00000000000c", "older free.png")];
+
+  function runner(over: { marks?: Record<string, unknown> | null; post?: (body: unknown) => unknown } = {}) {
+    let stored: unknown = over.marks === undefined ? null : over.marks;
+    const calls = stubFetch((method, path, body) => {
+      if (method === "GET" && path === API) return file();
+      if (method === "GET" && path === API + "/marks") return { marks: stored, sha256: SHA, saved_at: 1 };
+      if (method === "PUT" && path === API + "/marks") {
+        stored = (body as { marks: unknown }).marks;
+        return body;
+      }
+      if (method === "GET" && path === "/api/captures") return CAPTURES;
+      if (method === "POST" && path === "/api/issues") return over.post ? over.post(body) : json({ id: "ALPH-T9-050", project: "alpha" }, 201);
+      // the Issues screen the new issue opens on
+      if (path === "/api/issues") return { issues: [], projects: [] };
+      if (path === "/api/checklists" || path === "/api/templates") return [];
+      return {};
+    });
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    return calls;
+  }
+
+  it("creates the issue from the step, links the newest unassigned capture, keeps the id on the mark, and opens it", async () => {
+    const calls = runner();
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect(within(step("A2")).queryByRole("button", { name: LOG_ISSUE })).toBeNull();   // not before a fail
+    fireEvent.click(toggle("A2", "Fail"));
+    fireEvent.change(within(step("A2")).getByLabelText("What you saw"), { target: { value: "it broke" } });
+    const shot = await within(step("A2")).findByLabelText("Screenshot for A2") as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(shot.options).map((o) => o.textContent)).toEqual([NO_SHOT, "newest free.png", "older free.png"]));
+    expect(shot.value).toBe("c00000000000b");
+    await act(async () => { fireEvent.click(within(step("A2")).getByRole("button", { name: LOG_ISSUE })); });
+    await waitFor(() => expect(window.location.pathname).toBe("/review/issues"));
+    expect(window.location.search).toBe("?project=alpha&id=ALPH-T9-050");
+    const post = calls.find((c) => c.method === "POST");
+    expect(post?.body).toEqual({
+      project: "alpha", title: "A2 failed: The second step.", severity: "major", expected: "it works too.", actual: "it broke",
+      docs: [`testing/2026-10-16/${NAME}`], capture: "c00000000000b",
+    });
+    // the mark keeps the link, saved before the runner was left
+    const put = calls.filter((c) => c.method === "PUT").at(-1);
+    expect((put?.body as { marks: Record<string, unknown> }).marks.A2).toEqual({ state: "fail", seen: "it broke", fp: fp("A2"), issue: "ALPH-T9-050" });
+    expect(calls.findIndex((c) => c.method === "PUT")).toBeGreaterThan(calls.findIndex((c) => c.method === "POST"));
+  });
+
+  it("No screenshot sends no capture; a refused create toasts and keeps the button", async () => {
+    const calls = runner({ post: () => json({ error: "project alpha's folder /x does not exist" }, 409) });
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Fail"));
+    const shot = await within(step("A1")).findByLabelText("Screenshot for A1");
+    await waitFor(() => expect((shot as HTMLSelectElement).options.length).toBe(3));
+    fireEvent.change(shot, { target: { value: "" } });
+    await act(async () => { fireEvent.click(within(step("A1")).getByRole("button", { name: LOG_ISSUE })); });
+    expect(await screen.findByText("project alpha's folder /x does not exist")).toBeTruthy();
+    expect((calls.find((c) => c.method === "POST")?.body as { capture: unknown; expected: string }).capture).toBeNull();
+    expect(window.location.pathname).toBe(PATH);
+    expect(within(step("A1")).getByRole("button", { name: LOG_ISSUE })).toBeTruthy();
+  });
+
+  it("shows a link chip to the logged issue in place of the button", async () => {
+    runner({ marks: { A2: { state: "fail", seen: "x", fp: fp("A2"), issue: "ALPH-T9-050" } } });
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    const chip = within(step("A2")).getByRole("link", { name: "Open issue ALPH-T9-050" });
+    expect(chip.getAttribute("href")).toBe(issueHref("alpha", "ALPH-T9-050"));
+    expect(issueHref("alpha", "ALPH-T9-050")).toBe("/review/issues?project=alpha&id=ALPH-T9-050");
+    expect(within(step("A2")).queryByRole("button", { name: LOG_ISSUE })).toBeNull();
+    fireEvent.click(chip);
+    expect(window.location.pathname + window.location.search).toBe("/review/issues?project=alpha&id=ALPH-T9-050");
+  });
+
+  it("builds the issue from the step's text without its inline marks (issueFromStep)", () => {
+    const doc = parseChecklist("- [ ] **B1. Run `simplex doctor`**\n      Pass: prints **ok**.\n      Pass: and `exit 0`.\n");
+    expect(issueFromStep("alpha", "testing/x.md", doc.items[0] as ChecklistItem, "seen", null)).toEqual({
+      project: "alpha", title: "B1 failed: Run simplex doctor", severity: "major", expected: "prints ok.\nand exit 0.", actual: "seen", docs: ["testing/x.md"], capture: null,
+    });
+    // a testing folder outside the project has a full path: no context rather than a refused issue
+    expect(issueFromStep("alpha", "/elsewhere/testing/x.md", doc.items[0] as ChecklistItem, "", null).docs).toEqual([]);
+  });
+
+  it("the twin export is byte-identical with and without issue on a mark (R-D6)", () => {
+    const doc = parseChecklist(TEXT);
+    const marks = { A1: { state: "pass" as const, seen: "", fp: fp("A1") }, A2: { state: "fail" as const, seen: "it broke", fp: fp("A2") } };
+    const linked = { ...marks, A2: { ...marks.A2, issue: "ALPH-T9-050" } };
+    expect(exportReviewed(TEXT, doc, linked)).toBe(exportReviewed(TEXT, doc, marks));
+    expect(exportReviewed(TEXT, doc, linked)).not.toContain("ALPH-T9-050");
   });
 });

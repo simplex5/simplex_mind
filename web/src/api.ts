@@ -116,6 +116,12 @@ export async function apiPostBytes<T>(path: string, body: Blob, headers: Record<
   return parsed<T>(res, "POST", path);
 }
 
+/** PUT a file's own bytes as the body, like apiPostBytes; PUT /api/issues/:id/pinned-image takes a PNG this way. */
+export async function apiPutBytes<T>(path: string, body: Blob, headers: Record<string, string> = {}): Promise<T> {
+  const res = await send("PUT", path, { Accept: "application/json", "Content-Type": body.type || "application/octet-stream", ...headers }, body);
+  return parsed<T>(res, "PUT", path);
+}
+
 /** GET an answer that is not JSON (an image) as a Blob, with the token header like every /api read. */
 export async function apiGetBlob(path: string): Promise<Blob> {
   const res = await send("GET", path, {});

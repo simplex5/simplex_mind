@@ -4,6 +4,7 @@ templates (DASH-D1-009).
     format_writeup(w, capture_path=None) -> str   the description text for a write-up
     parse_writeup(text) -> w                      the write-up a description holds
     writeup_error(w) -> str | None                why `w` is not a valid write-up, or None
+    pins_fingerprint(pins) -> str                 what a pinned image was drawn for (X-Pinned-For)
     load_templates(data_dir) -> [PromptTemplate]  data/templates.json, or the four defaults
 
 A write-up is w = {area, expected, actual, repro: [str], capture: str | None, pins: [{x, y, note}],
@@ -52,6 +53,7 @@ missing the four defaults below (the hand-off's featureData.js wording) are answ
 is written; a file that is not such a list raises BadTemplates naming the file.
 """
 
+import hashlib
 import json
 import math
 import re
@@ -135,6 +137,15 @@ def writeup_error(w) -> str | None:
     if w["pins"] and capture is None:
         return "pins need a screenshot: set capture, or send pins []"
     return None
+
+
+def pins_fingerprint(pins: list) -> str:
+    """16 hex digits of the SHA-256 of `pins` as the description stores them (parse_writeup's
+    output: [{x, y, note}], a whole coordinate an int), as compact JSON with sorted keys. The Issue
+    carries it; the browser sends it back with a pinned image it drew, so a PUT drawn for pins that
+    have changed since can be told apart (routes/issues.py put_pinned_image)."""
+    text = json.dumps(pins, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 # -- format
