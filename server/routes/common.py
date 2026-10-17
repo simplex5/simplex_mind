@@ -2,8 +2,9 @@
 
 Brain modules are imported inside the handler, after brain.ensure_importable(), each under the
 one spelling every route uses: `project_resolver`, `checklist_audit`, `tickets.ticket_db`,
-`memory.memory_db`, `memory.memory_tree`, `memory.memory_recall`, `memory.session_digest`, and
-`agent_usage` (server/spend.py, which loads `conversation.conversation_db` with it).
+`memory.memory_db`, `memory.memory_tree`, `memory.memory_recall`, `memory.session_digest`,
+`memory.memory_write` and `memory.distiller` (the memory writes and the distiller's queue, DASH-D1-034),
+and `agent_usage` (server/spend.py, which loads `conversation.conversation_db` with it).
 (The brain loads some of them twice under a second, bare name; a test that redirects a
 database path redirects every loaded copy.)
 
@@ -106,6 +107,18 @@ def session_digest():
     brain.ensure_importable()
     from memory import session_digest
     return session_digest
+
+
+def memory_write():
+    brain.ensure_importable()
+    from memory import memory_write
+    return memory_write
+
+
+def distiller():
+    brain.ensure_importable()
+    from memory import distiller
+    return distiller
 
 
 # -- projects

@@ -544,7 +544,8 @@ describe("Memory", () => {
     expect(await screen.findByText("Seven is here")).toBeTruthy();
     expect(screen.getByText("global/ui")).toBeTruthy();
     expect(screen.getByText("Embedding").nextElementSibling?.textContent).toBe("no");   // no has_embedding key: none stored
-    expect(calls.filter((c) => c.path.startsWith("/api/memory/")).map((c) => c.path)).toEqual(["/api/memory/5", "/api/memory/7"]);
+    // Needs review's count (DASH-D1-034) is read on its own path; the details are read once each
+    expect(calls.filter((c) => c.path.startsWith("/api/memory/") && c.path !== "/api/memory/review").map((c) => c.path)).toEqual(["/api/memory/5", "/api/memory/7"]);
     expect(api.apiPost).not.toHaveBeenCalled();
   });
 

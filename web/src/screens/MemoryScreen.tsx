@@ -1,28 +1,32 @@
 import * as React from "react";
-import { Archive, ArchiveRestore } from "lucide-react";
-import { ApiError, apiGet, apiPost, usePoll } from "../api";
-import type { MemoryDetail, MemoryEntry, MemoryEntryFull, MemoryList, MemoryType, MemoryWritten, Project } from "../api/types";
+import { Archive, ArchiveRestore, Plus } from "lucide-react";
+import { ApiError, apiDelete, apiGet, apiPost, usePoll } from "../api";
+import type { CandidateApproved, MemoryCorrected, MemoryDetail, MemoryEntry, MemoryEntryFull, MemoryList, MemoryReview, MemoryWritten, Project } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
 import { Tag } from "../components/core/Tag";
 import { SpecTable } from "../components/data/SpecTable";
-import { Dialog } from "../components/feedback/Dialog";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
 import { Tabs } from "../components/navigation/Tabs";
-import { entryValue, openItem, setEntryValue, setQuery, useScrollMemory, useSearchParams } from "../router";
+import { closeItem, entryValue, openItem, setEntryValue, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { useToast } from "../shell/toast";
-import { applyFilters, chosenValues, FilterRow, type FilterVariable } from "./filters";
+import { applyFilters, chosenValues, FilterRow, valueCounts, type FilterVariable } from "./filters";
+import { NewMemoryDialog, ReasonDialog } from "./memoryDialogs";
+import { archiveLine, band, IMPORTANCE_BANDS, MEMORY_TYPES, restoreLine } from "./memoryModel";
+import {
+  CANDIDATE_PREFIX, CandidateCard, FixEditor, itemKey, MemoryReviewActions, REVIEW_PREFIX, REVIEW_SORTS, REVIEW_VIEW, ReviewBox, reviewFilters,
+  ReviewRow, reviewRows, WRONG_REASON,
+} from "./memoryReview";
 import { sortState, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
 import { useGet } from "./useGet";
 
-/** The brain's seven memory types (CLAUDE.md.ref, Rules of the data 6). */
-export const MEMORY_TYPES: readonly MemoryType[] = ["fact", "preference", "event", "insight", "task", "relationship", "decision"];
+export { archiveLine, IMPORTANCE_BANDS, MEMORY_TYPES, restoreLine } from "./memoryModel";
 export const PAGE_SIZE = 50;
 /** `limit=0`: as many rows as one /api/memory answer carries (the server's LIMIT_MAX, 2000). */
 const ALL_ROWS = 0;
@@ -30,23 +34,13 @@ const ALL_ROWS = 0;
 const ROWS_VALUE = "memoryRows";
 export const SEARCH_DEBOUNCE_MS = 300;
 const ALL_SCOPES = "*";
-/** `?view=archived` shows the retired entries (DASH-D1-012); no `view` is the active ones. */
+/**
+ * `?view=archived` shows the retired entries (DASH-D1-012), `?view=review` Needs review (DASH-D1-034);
+ * no `view` is All entries, the active ones.
+ */
 const ARCHIVED_VIEW = "archived";
-export const ARCHIVE_LINE = "It stops being recalled into Claude's sessions. Nothing is deleted; you can restore it from Archived.";
-export const RESTORE_LINE = "It is recalled into Claude's sessions again.";
-
-/** The importance bands a chip chooses (DASH-D1-014), as `?imp=7-8,9-10`. */
-export const IMPORTANCE_BANDS = [
-  { value: "1-3", min: 1, max: 3 },
-  { value: "4-6", min: 4, max: 6 },
-  { value: "7-8", min: 7, max: 8 },
-  { value: "9-10", min: 9, max: 10 },
-] as const;
-
-function band(raw: unknown): string | null {
-  const n = Number(raw);
-  return IMPORTANCE_BANDS.find((b) => n >= b.min && n <= b.max)?.value ?? null;
-}
+/** Needs review's list is read again this often, like every live list (CLAUDE.md.ref). */
+const REVIEW_POLL_MS = 5000;
 
 const TYPE_FILTER: FilterVariable<MemoryEntry> = { key: "type", label: "Type", field: "type", values: MEMORY_TYPES.map((t) => ({ value: t, label: t })) };
 const IMPORTANCE_FILTER: FilterVariable<MemoryEntry> = { key: "imp", label: "Importance", field: "importance", values: IMPORTANCE_BANDS.map((b) => ({ value: b.value, label: b.value })), bucket: band };
@@ -86,6 +80,8 @@ export function memorySort(query: URLSearchParams, archived: boolean): { sort: s
 }
 
 const monoSmall: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" };
+/** A row's scope, at the end of its head line: cut with an ellipsis, so a long project name never widens the list. */
+export const scopeEnd: React.CSSProperties = { marginLeft: "auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 
 /**
  * /api/memory for a filter and page; `scope=` is left out for every scope (the server's default).
@@ -197,8 +193,9 @@ function MemoryRow({ m, chosen, onOpen, byUpdated }: { m: MemoryEntry; chosen: b
       <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <span style={monoSmall}>{"#" + m.id}</span>
         <Badge>{m.type}</Badge>
-        <span style={monoSmall} title="Importance">{"imp " + m.importance}</span>
-        <span style={{ ...monoSmall, marginLeft: "auto" }}>{m.scope}</span>
+        {m.needs_review === true && <Badge tone="warn" dot data-testid={"review-badge-" + m.id}>Review</Badge>}
+        <span style={{ ...monoSmall, whiteSpace: "nowrap" }} title="Importance">{"imp " + m.importance}</span>
+        <span style={{ ...monoSmall, ...scopeEnd }} title={m.scope}>{m.scope}</span>
       </span>
       <span style={{ fontSize: 13, color: "var(--text-body)", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" }}>{m.content}</span>
       <span style={{ display: "flex", gap: 10, flexWrap: "wrap", ...monoSmall }}>
@@ -216,36 +213,6 @@ function MemoryRow({ m, chosen, onOpen, byUpdated }: { m: MemoryEntry; chosen: b
 /** `Archived 2026-10-17 · <reason>`, for an entry of the Archived view or an archived detail. */
 function retiredLine(m: MemoryEntry): string {
   return "Archived " + (m.retired_at ?? "—") + " · " + (m.retired_reason ?? "no reason recorded");
-}
-
-/**
- * The Archive or Restore confirmation: a plain line, an optional Reason, then the action and Cancel.
- * `run` gets the reason as typed; the dialog stays open, its buttons off, until `run` settles.
- */
-function ReasonDialog({ open, title, line, action, danger, onClose, run }: {
-  open: boolean; title: string; line: string; action: string; danger?: boolean; onClose: () => void; run: (reason: string) => Promise<void>;
-}) {
-  const [reason, setReason] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  React.useEffect(() => { if (open) setReason(""); }, [open]);
-  const go = async () => {
-    setBusy(true);
-    try {
-      await run(reason);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog open={open} title={title} onClose={busy ? undefined : onClose}
-      footer={<><Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button><Button size="sm" variant={danger ? "danger" : "primary"} disabled={busy} onClick={() => void go()}>{action}</Button></>}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <span>{line}</span>
-        <Input label="Reason" aria-label="Reason" placeholder="optional" value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !busy) void go(); }} />
-      </div>
-    </Dialog>
-  );
 }
 
 /**
@@ -268,7 +235,7 @@ function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onAr
     return (
       <>
         <div><Button size="sm" variant="secondary" icon={<Icon icon={Archive} />} style={{ color: "var(--danger)", borderColor: "var(--danger)" }} onClick={() => setAsking(true)}>Archive</Button></div>
-        <ReasonDialog open={asking} title={"Archive memory #" + e.id + "?"} line={ARCHIVE_LINE} action="Archive" danger onClose={close}
+        <ReasonDialog open={asking} title={"Archive memory #" + e.id + "?"} line={archiveLine(e)} action="Archive" danger onClose={close}
           run={async (reason) => { await onArchive(e.id, reason); close(); }} />
       </>
     );
@@ -276,7 +243,7 @@ function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onAr
   return (
     <>
       <div><Button size="sm" variant="secondary" icon={<Icon icon={ArchiveRestore} />} onClick={() => setAsking(true)}>Restore</Button></div>
-      <ReasonDialog open={asking} title={"Restore memory #" + e.id + "?"} line={RESTORE_LINE} action="Restore" onClose={close}
+      <ReasonDialog open={asking} title={"Restore memory #" + e.id + "?"} line={restoreLine(e)} action="Restore" onClose={close}
         run={async (reason) => { await onRestore(e.id, reason); close(); }} />
     </>
   );
@@ -298,10 +265,19 @@ function ChainRows({ label, entries, onOpen }: { label: string; entries: MemoryE
   );
 }
 
-function MemoryDetailCard({ id, onOpen, onArchive, onRestore }: {
+/**
+ * One entry's detail. An entry Needs review lists (needs_review) opens with the hand-off's dashed box:
+ * Correct (`onCorrect`), Fix it (the inline editor; `onFix` answers the brain's refusal or null) and
+ * Wrong (Archive with its reason dialog, WRONG_REASON when none is given).
+ */
+function MemoryDetailCard({ id, onOpen, onArchive, onRestore, onCorrect, onFix }: {
   id: string; onOpen: (id: number) => void; onArchive: (id: number, reason: string) => Promise<void>; onRestore: (id: number, reason: string) => Promise<void>;
+  onCorrect: (id: number) => Promise<void>; onFix: (id: number, text: string) => Promise<string | null>;
 }) {
   const { data, error } = useGet<MemoryDetail>("/api/memory/" + encodeURIComponent(id));
+  const [editing, setEditing] = React.useState(false);
+  const [wrong, setWrong] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
   if (error) return <ErrorNote what={"memory #" + id} error={error} />;
   if (!data) return <DashedNote testId="loading">{"Loading #" + id + "…"}</DashedNote>;
   const e = data.entry;
@@ -311,7 +287,17 @@ function MemoryDetailCard({ id, onOpen, onArchive, onRestore }: {
   return (
     <Card data-testid="memory-detail" label={"#" + e.id + " · " + e.type} labelRight={state}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div data-testid="memory-content" style={{ fontSize: 13.5, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{e.content}</div>
+        {e.needs_review === true && !editing && (
+          <ReviewBox sessionId={e.session_id} entry={e}>
+            <MemoryReviewActions busy={busy} onFix={() => setEditing(true)} onWrong={() => setWrong(true)}
+              onCorrect={() => { setBusy(true); void onCorrect(e.id).finally(() => setBusy(false)); }} />
+          </ReviewBox>
+        )}
+        <ReasonDialog open={wrong} title={"Archive memory #" + e.id + "?"} line={archiveLine(e)} action="Archive" danger onClose={() => setWrong(false)}
+          run={async (reason) => { await onArchive(e.id, reason.trim() || WRONG_REASON); setWrong(false); }} />
+        {editing
+          ? <FixEditor content={e.content} onCancel={() => setEditing(false)} save={(text) => onFix(e.id, text)} />
+          : <div data-testid="memory-content" style={{ fontSize: 13.5, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{e.content}</div>}
         {!e.is_active && !e.superseded_by && <span data-testid="retired-detail" style={{ ...monoSmall, fontSize: 12, color: "var(--text-muted)" }}>{retiredLine(e)}</span>}
         <EntryActions data={data} onArchive={onArchive} onRestore={onRestore} />
         <SpecTable rows={[
@@ -354,23 +340,32 @@ function MemoryDetailCard({ id, onOpen, onArchive, onRestore }: {
 }
 
 /**
- * Workspace › Memory: the active entries, or the archived ones (`?view=archived`), with search,
- * scope, type and importance filters, a sort over the whole list, and one entry's detail and chain.
- * The view is the URL (`?view=&q=&scope=&type=&imp=&sort=&dir=&id=`, memory #381); opening an
- * entry is a history step, so Back clears the selection. The one write is archive and restore (DASH-D1-012): the brain's retire and
- * restore, through POST /api/memory/:id/retire and /restore. A toast after an archive has Undo.
+ * Workspace › Memory: All entries (the active ones), Needs review (`?view=review`, DASH-D1-034) or the
+ * archived ones (`?view=archived`), with search, scope, type and importance filters, a sort over the
+ * whole list, and one entry's detail and chain. The view is the URL
+ * (`?view=&q=&scope=&type=&imp=&sort=&dir=&id=`, Needs review's chips and sort under `r.`, memory
+ * #381); opening an entry is a history step, so Back clears the selection.
+ *
+ * The writes, each through the brain (CLAUDE.md.ref rule 1): archive and restore (DASH-D1-012, the
+ * brain's retire and restore; a toast after an archive has Undo); Correct, which only adds the id to
+ * the dashboard's reviewed list (Undo takes it out); Fix it, the brain's supersede; New memory; and a
+ * distiller candidate's Approve or Reject, the distiller's own resolve.
  */
 export function MemoryScreen() {
   const query = useSearchParams();
   const q = query.get("q") ?? "";
   const scope = query.get("scope") ?? ALL_SCOPES;
   const id = query.get("id");
-  const archived = query.get("view") === ARCHIVED_VIEW;
+  const view = query.get("view");
+  const archived = view === ARCHIVED_VIEW;
+  const reviewing = view === REVIEW_VIEW;
   const [text, setText] = React.useState(q);
+  const [writing, setWriting] = React.useState(false);
   const toast = useToast();
   // bumped after a write, so the open detail is read again
   const [written, setWritten] = React.useState(0);
   const projects = usePoll<Project[]>("/api/projects").data ?? [];
+  const review = usePoll<MemoryReview>("/api/memory/review", REVIEW_POLL_MS);
 
   // The box keeps its text as typed (a trailing space included); only the value sent is trimmed.
   // A ?q= that no longer matches the box (back, a link) replaces it.
@@ -384,7 +379,7 @@ export function MemoryScreen() {
   // Opening an entry first writes a search still waiting on its debounce, so the list entry Back
   // returns to has it.
   // A list row swaps an open entry; a chain row, followed from inside the entry, is a step of its own.
-  const openEntry = (entry: number, follow = false) => {
+  const openEntry = (entry: number | string, follow = false) => {
     if (text.trim() !== q) setQuery({ q: text.trim() });
     openItem("id", String(entry), { follow });
   };
@@ -392,6 +387,14 @@ export function MemoryScreen() {
   const { pages, entries, loaded, loadMore, reload } = useMemoryPages(q, scope, query, archived);
   const reloadRef = React.useRef(reload);
   reloadRef.current = reload;
+  const refreshReview = review.refresh;
+  // after any write: the open detail, the list and Needs review are read again
+  const reread = () => {
+    setWritten((n) => n + 1);
+    reloadRef.current();
+    refreshReview();
+  };
+  const failed = (err: unknown) => toast(err instanceof Error ? err.message : String(err), "danger");
 
   // An answer refused (a 409: archived or restored meanwhile, elsewhere) is a danger toast, and the
   // list and detail are read again either way, so they show what the brain now holds.
@@ -401,11 +404,10 @@ export function MemoryScreen() {
       await apiPost<MemoryWritten>("/api/memory/" + entry + "/" + action, why ? { reason: why } : {});
       return true;
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), "danger");
+      failed(err);
       return false;
     } finally {
-      setWritten((n) => n + 1);
-      reloadRef.current();
+      reread();
     }
   };
   const restore = async (entry: number, reason: string) => {
@@ -414,41 +416,133 @@ export function MemoryScreen() {
   const archive = async (entry: number, reason: string) => {
     if (await write("retire", entry, reason)) toast("#" + entry + " archived", "ok", { label: "Undo", onAction: () => void restore(entry, "") });
   };
-  const list = useScrollMemory<HTMLDivElement>("memory", loaded);
+  // Correct and its Undo: the id into and out of the dashboard's reviewed list
+  const unmark = async (entry: number) => {
+    try {
+      await apiDelete("/api/memory/" + entry + "/reviewed");
+      toast("#" + entry + " back in Needs review");
+    } catch (err) {
+      failed(err);
+    } finally {
+      reread();
+    }
+  };
+  const correct = async (entry: number) => {
+    try {
+      await apiPost("/api/memory/" + entry + "/reviewed", {});
+      toast("#" + entry + " marked correct", "ok", { label: "Undo", onAction: () => void unmark(entry) });
+    } catch (err) {
+      failed(err);
+    } finally {
+      reread();
+    }
+  };
+  // Fix it: the brain's refusal (409) stays in the editor; a correction opens the entry that replaced it
+  const fix = async (entry: number, content: string): Promise<string | null> => {
+    try {
+      const res = await apiPost<MemoryCorrected>("/api/memory/" + entry + "/correct", { content });
+      toast("#" + entry + " corrected: now #" + res.entry.id);
+      setQuery({ id: String(res.entry.id) });
+      reread();
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
+  const approve = async (cid: string) => {
+    try {
+      const res = await apiPost<CandidateApproved>("/api/memory/candidates/" + encodeURIComponent(cid) + "/approve", {});
+      toast("Candidate " + cid + " approved" + (res.memory_id ? " as #" + res.memory_id : ""));
+      if (res.memory_id) setQuery({ id: String(res.memory_id) });
+      else closeItem("id");
+    } catch (err) {
+      failed(err);
+    } finally {
+      reread();
+    }
+  };
+  const reject = async (cid: string) => {
+    try {
+      await apiPost("/api/memory/candidates/" + encodeURIComponent(cid) + "/reject", {});
+      toast("Candidate " + cid + " rejected");
+      closeItem("id");
+    } catch (err) {
+      failed(err);
+    } finally {
+      reread();
+    }
+  };
+  const wroteEntry = (entry: MemoryEntryFull) => {
+    setWriting(false);
+    toast("#" + entry.id + " written to memory");
+    openEntry(entry.id);
+    reread();
+  };
+
+  const list = useScrollMemory<HTMLDivElement>("memory", loaded && !reviewing);
+  const reviewList = useScrollMemory<HTMLDivElement>("memory-review", review.data !== null && reviewing);
   const sorts = archived ? ARCHIVED_SORTS : MEMORY_SORTS;
   const byUpdated = sortState(query, sorts).option.value === "updated";
-  const scopes = [{ value: ALL_SCOPES, label: "All scopes" }, { value: "global", label: "global" }, ...projects.map((p) => ({ value: p.name, label: p.name }))];
+  const projectNames = projects.map((p) => p.name);
+  const scopes = [{ value: ALL_SCOPES, label: "All scopes" }, { value: "global", label: "global" }, ...projectNames.map((n) => ({ value: n, label: n }))];
   if (!scopes.some((s) => s.value === scope)) scopes.push({ value: scope, label: scope });
+  const items = review.data?.items ?? [];
+  const now = new Date();
+  const variables = reviewFilters(items, query, now);
+  const rows = reviewRows(items, query, variables);
+  const counts = Object.fromEntries(variables.map((v) => [v.key, valueCounts(items, v)]));
+  const candidate = id && id.startsWith(CANDIDATE_PREFIX) ? id.slice(CANDIDATE_PREFIX.length) : null;
+  const pendingCandidate = candidate === null ? null : items.find((i) => i.kind === "candidate" && String(i.id) === candidate) ?? null;
+  const tab = archived ? ARCHIVED_VIEW : reviewing ? REVIEW_VIEW : "all";
   return (
     <>
-      <TopBar crumbs={["simplex_mind", "Memory", ...(id ? ["#" + id] : [])]} />
+      <TopBar crumbs={["simplex_mind", "Memory", ...(id ? [candidate !== null ? "candidate " + candidate : "#" + id] : [])]}
+        actions={<Button size="sm" icon={<Icon icon={Plus} />} onClick={() => setWriting(true)}>New memory</Button>} />
       <div style={{ padding: "14px 20px", display: "flex", gap: 14, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
         <div style={{ width: 280 }}><Input label="Search" aria-label="Search" placeholder="dashboard, recall…" value={text} onChange={(e) => setText(e.target.value)} /></div>
-        <div style={{ width: 200 }}><Select label="Scope" aria-label="Scope" value={scope} onChange={(e) => setQuery({ scope: e.target.value === ALL_SCOPES ? null : e.target.value })} options={scopes} /></div>
-        <FilterRow variables={MEMORY_FILTERS} query={query} />
-        <SortControls options={sorts} query={query} />
-        <Tabs value={archived ? ARCHIVED_VIEW : "active"} onChange={(v) => setQuery({ view: v === ARCHIVED_VIEW ? ARCHIVED_VIEW : null })} tabs={[
-          { value: "active", label: "Active" },
+        {!reviewing && <div style={{ width: 200 }}><Select label="Scope" aria-label="Scope" value={scope} onChange={(e) => setQuery({ scope: e.target.value === ALL_SCOPES ? null : e.target.value })} options={scopes} /></div>}
+        {reviewing ? <FilterRow variables={variables} query={query} counts={counts} /> : <FilterRow variables={MEMORY_FILTERS} query={query} />}
+        {reviewing ? <SortControls options={REVIEW_SORTS} query={query} prefix={REVIEW_PREFIX} /> : <SortControls options={sorts} query={query} />}
+        <Tabs value={tab} onChange={(v) => setQuery({ view: v === "all" ? null : v })} tabs={[
+          { value: "all", label: "All entries" },
+          { value: REVIEW_VIEW, label: "Needs review", ...(review.data ? { count: review.data.items.length } : {}) },
           { value: ARCHIVED_VIEW, label: "Archived" },
         ]} />
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: "380px minmax(0,1fr)" }}>
-        <div ref={list} data-testid="memory-list" style={{ overflow: "auto", borderRight: "1px solid var(--border-soft)" }}>
-          <div style={{ ...kitMono, padding: "12px 20px" }}>{(pages && loaded ? pages.total + " " : "") + (archived ? "archived " : "") + (pages && loaded && pages.total === 1 ? "entry" : "entries")}</div>
-          <div style={{ padding: "0 20px" }}>
-            <ListState what="memories" data={loaded ? pages : null} error={pages?.error ?? null} empty={(archived ? "No archived memories" : "No memories") + (q ? " match" : "")} count={entries.length} />
-          </div>
-          {entries.map((m) => <MemoryRow key={m.id} m={m} chosen={id === String(m.id)} onOpen={openEntry} byUpdated={byUpdated} />)}
-          {pages && entries.length < pages.total && (
-            <div style={{ padding: "12px 20px" }}>
-              <Button size="sm" variant="secondary" disabled={pages.loading} onClick={loadMore}>{pages.loading ? "Loading…" : "Load more"}</Button>
+        {reviewing ? (
+          <div ref={reviewList} data-testid="review-list" style={{ overflow: "auto", borderRight: "1px solid var(--border-soft)" }}>
+            <div style={{ ...kitMono, padding: "12px 20px" }}>{(review.data ? rows.length + " " : "") + "to review"}</div>
+            <div style={{ padding: "0 20px", display: "flex", flexDirection: "column", gap: 8 }}>
+              <ListState what="Needs review" data={review.data} error={review.error} empty={items.length ? "Nothing matches" : "Nothing to review"} count={rows.length} />
+              {review.data?.candidates_error && <span data-testid="candidates-error" style={{ ...kitMono, textTransform: "none", color: "var(--warn)", overflowWrap: "anywhere" }}>{"Distiller candidates not shown: " + review.data.candidates_error}</span>}
             </div>
-          )}
-        </div>
+            {rows.map((item) => <ReviewRow key={itemKey(item)} item={item} chosen={id === itemKey(item)} onOpen={openEntry} />)}
+          </div>
+        ) : (
+          <div ref={list} data-testid="memory-list" style={{ overflow: "auto", borderRight: "1px solid var(--border-soft)" }}>
+            <div style={{ ...kitMono, padding: "12px 20px" }}>{(pages && loaded ? pages.total + " " : "") + (archived ? "archived " : "") + (pages && loaded && pages.total === 1 ? "entry" : "entries")}</div>
+            <div style={{ padding: "0 20px" }}>
+              <ListState what="memories" data={loaded ? pages : null} error={pages?.error ?? null} empty={(archived ? "No archived memories" : "No memories") + (q ? " match" : "")} count={entries.length} />
+            </div>
+            {entries.map((m) => <MemoryRow key={m.id} m={m} chosen={id === String(m.id)} onOpen={openEntry} byUpdated={byUpdated} />)}
+            {pages && entries.length < pages.total && (
+              <div style={{ padding: "12px 20px" }}>
+                <Button size="sm" variant="secondary" disabled={pages.loading} onClick={loadMore}>{pages.loading ? "Loading…" : "Load more"}</Button>
+              </div>
+            )}
+          </div>
+        )}
         <div style={{ overflow: "auto", padding: 24, backgroundImage: "var(--bg-dots)", backgroundSize: "var(--bg-dots-size)" }}>
-          {id ? <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} /> : <DashedNote testId="no-selection">Select an entry</DashedNote>}
+          {!id ? <DashedNote testId="no-selection">Select an entry</DashedNote>
+            : candidate !== null ? (pendingCandidate
+              ? <CandidateCard key={candidate} item={pendingCandidate} onApprove={approve} onReject={reject} />
+              : <DashedNote testId={review.data ? "candidate-gone" : "loading"}>{review.data ? "Candidate " + candidate + " is no longer pending" : "Loading…"}</DashedNote>)
+            : <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} onCorrect={correct} onFix={fix} />}
         </div>
       </div>
+      <NewMemoryDialog open={writing} scopes={["global", ...projectNames]} defaultScope={scope !== ALL_SCOPES ? scope : "global"} floor={review.data?.recall_limits?.min_importance ?? null}
+        onClose={() => setWriting(false)} onWritten={wroteEntry} />
     </>
   );
 }

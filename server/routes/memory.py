@@ -2,13 +2,13 @@
 access bookkeeping (ruling R-D3, memory #369).
 
     /api/memory?q=&scope=&type=&sort=&dir=&limit=&offset=
-        {entries: [{id, type, importance, scope, content, tags, created_at, updated_at,
-                    superseded_by, ticket_ids}], total}
+        {entries: [{id, type, importance, scope, source, content, tags, created_at, updated_at,
+                    superseded_by, ticket_ids, needs_review}], total}
     /api/memory?archived=1&q=&scope=&type=&sort=&dir=&limit=&offset=
         the same, for the retired entries (inactive, no successor), each with retired_at and
         retired_reason
     /api/memory/:id
-        {entry, predecessors, successors, tree_paths}
+        {entry, predecessors, successors, tree_paths}; the entry with needs_review and session_id
     POST /api/memory/:id/retire    body {reason?}  -> {entry}
     POST /api/memory/:id/restore   body {reason?}  -> {entry}
 
@@ -27,6 +27,15 @@ access bookkeeping (ruling R-D3, memory #369).
   comes after every entry with one, in either direction.
 - scope: `*` (the default) every scope, `global` global only, a project name that project plus
   global: exactly memory_db.scope_predicate()'s values. Any other name is an unknown project.
+- recall and recall_limits (DASH-D1-034, ruling memory #409) on the detail entry and every entry a
+  write answers: whether memory_recall can bring the entry into a session by itself, judged by
+  recall_state() with recall's own constants (memory_recall.MIN_IMPORTANCE, EVENT_MAX_AGE_DAYS,
+  read from the brain module, never copied here): "below_importance", "old_event" or "eligible"
+  (it may come in when a prompt matches it); recall_limits is {min_importance, event_max_age_days},
+  the two numbers the page's wording names.
+- needs_review (DASH-D1-034): whether Needs review lists the entry (server/memory_reviewed.py: active,
+  source not 'user', not in data/memory-reviewed.json); null when that file cannot be read. The
+  detail's session_id is the session the brain recorded for the entry (a distiller entry's), or null.
 - ticket_ids are the ticket ids among the entry's tags, where `memory_write.py --ticket` puts
   them (memory_recall._tickets_in_tags, a pure helper).
 - The chain is memory_db.entry_chain(); tree_paths is memory_tree.links_of(), the active tree
@@ -47,14 +56,16 @@ access bookkeeping (ruling R-D3, memory #369).
 import json
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from server import memory_reviewed
 from server.app import Request, register
 from server.routes.common import (LIMIT_MAX, Fail, answers, capped_limit, checked, fresh_resolver, int_param,
                                   memory_db, memory_recall, memory_tree, project_or_404, ticket_db)
 
 LIST_DEFAULT = 100   # list_entries()'s own default
-LIST_FIELDS = ("id", "type", "importance", "scope", "content", "created_at", "updated_at", "superseded_by")
+LIST_FIELDS = ("id", "type", "importance", "scope", "source", "content", "created_at", "updated_at", "superseded_by")
 RETIRE_REASON = "archived by the user in the dashboard"
 RESTORE_REASON = "restored by the user in the dashboard"
 RETIRED_NOTE = re.compile(r"(?:^|; )retired (\d{4}-\d{2}-\d{2}): ")   # retire_entry()'s note
@@ -208,7 +219,22 @@ def list_memory(req: Request) -> tuple[int, dict]:
         rows = every_entry(entry_type=entry_type, project_scope=scope)
     page = sorted_rows(rows, sort, direction)[offset:offset + limit]
     shape = archived_row if archived_view else list_row
-    return 200, {"entries": [shape(e) for e in page], "total": len(rows)}
+    reviewed = reviewed_or_none(req)
+    return 200, {"entries": [{**shape(e), "needs_review": review_flag(e, reviewed)} for e in page], "total": len(rows)}
+
+
+def reviewed_or_none(req: Request) -> set | None:
+    """The reviewed ids (data/memory-reviewed.json), or None when the file cannot be read."""
+    if req.data_dir is None:
+        return set()
+    try:
+        return memory_reviewed.load(req.data_dir)
+    except memory_reviewed.Unreadable:
+        return None
+
+
+def review_flag(row: dict, reviewed: set | None) -> bool | None:
+    return None if reviewed is None else memory_reviewed.needs_review(row, reviewed)
 
 
 def entry_id_param(req: Request) -> int:
@@ -218,17 +244,47 @@ def entry_id_param(req: Request) -> int:
     return int(raw)
 
 
+def recall_limits() -> dict:
+    """memory_recall's own floor and event age, the numbers the page's recall wording names."""
+    recall = memory_recall()
+    return {"min_importance": recall.MIN_IMPORTANCE, "event_max_age_days": recall.EVENT_MAX_AGE_DAYS}
+
+
+def recall_state(row: dict, now: datetime | None = None) -> str:
+    """Whether memory_recall brings the entry in by itself, by the two rules of its candidates() and
+    with its own constants: "below_importance" under MIN_IMPORTANCE, "old_event" for an event decided
+    (memory_recall._decided_at: authored_at, else created_at) more than EVENT_MAX_AGE_DAYS before
+    `now`, compared as candidates() compares, otherwise "eligible": a prompt that matches may bring it
+    in. Neither the scope nor the active state is judged: the wording names the entry's own scope,
+    and an archived entry is judged as it would stand once restored."""
+    recall = memory_recall()
+    if (row.get("importance") or 0) < recall.MIN_IMPORTANCE:
+        return "below_importance"
+    now = datetime.now(timezone.utc) if now is None else now
+    stale_before = (now - timedelta(days=recall.EVENT_MAX_AGE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    if row.get("type") == "event" and recall._decided_at(row) < stale_before:
+        return "old_event"
+    return "eligible"
+
+
+def with_recall(row: dict, out: dict) -> dict:
+    return {**out, "recall": recall_state(row), "recall_limits": recall_limits()}
+
+
 def detail_entry(row: dict) -> dict:
-    """An entry as the detail and the writes answer it: tags, and its retirement when archived."""
-    return {**with_tags(row), **(retirement(row) if is_archived(row) else {})}
+    """An entry as the detail and the writes answer it: tags, its retirement when archived, and what
+    recall does with it (recall_state)."""
+    return with_recall(row, {**with_tags(row), **(retirement(row) if is_archived(row) else {})})
 
 
 @answers
 def get_memory(req: Request) -> tuple[int, dict]:
     entry_id = entry_id_param(req)
     chain = checked(memory_db().entry_chain(entry_id), status=404)
+    entry = chain["entry"]
     return 200, {
-        "entry": detail_entry(chain["entry"]),
+        "entry": {**detail_entry(entry), "needs_review": review_flag(entry, reviewed_or_none(req)),
+                  "session_id": memory_reviewed.session_of(entry)},
         "predecessors": [with_tags(e) for e in chain["predecessors"]],
         "successors": [with_tags(e) for e in chain["successors"]],
         "tree_paths": memory_tree().links_of(entry_id),

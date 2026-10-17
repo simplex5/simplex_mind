@@ -493,7 +493,7 @@ def test_memory_entries_carry_tags_and_ticket_ids(world, live):
     _, body = get(live, "/api/memory?scope=global&sort=importance")
     first = body["entries"][0]
     assert set(first) == {"id", "type", "importance", "scope", "content", "tags", "created_at", "updated_at",
-                          "superseded_by", "ticket_ids"}
+                          "superseded_by", "ticket_ids", "source", "needs_review"}
     assert first["tags"] == ["ALPH-T9-001", "ui"]
     assert first["ticket_ids"] == ["ALPH-T9-001"]
     assert first["scope"] == "global" and first["importance"] == 9
