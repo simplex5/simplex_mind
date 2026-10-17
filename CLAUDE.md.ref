@@ -57,6 +57,17 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    pending_user_verification, done, wont_fix, merged; types fact, preference, event, insight,
    task, relationship, decision), not the hand-off's.
 
+## Lists: sort and filter on every one (standing rule, user decision 2026-10-17)
+
+Every list the dashboard shows (cards, rows, columns, a queue, the steps of a checklist, findings,
+notes) ships with sort and filter controls built from the shared filters-by-variables row and sort
+control (DASH-D1-013): a chip group per variable (OR within a group, AND across groups) and a sort
+select with a direction toggle, over the fields that list actually holds (dates, priority or
+severity, type, status, project). Their state lives in the URL, so Back and reload keep it (memory
+#381). A piece that adds a list names its sort and filter variables in its brief and tests them; a
+list without them is not done. (Memory #384; the user's words: 'file all of them and add the
+standing rule'.)
+
 ## Design reference
 
 `design/` is the user's design hand-off, copied from `simplex_mind/design/simplex_mind Design
