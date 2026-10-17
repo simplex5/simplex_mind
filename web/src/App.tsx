@@ -10,6 +10,7 @@ import { OverviewScreen } from "./screens/OverviewScreen";
 import { OverviewProvider } from "./shell/overview";
 import { Shell } from "./shell/Shell";
 import { ToastProvider } from "./shell/toast";
+import { VerifyScreen } from "./verify/VerifyScreen";
 import { type Params, useRoutes } from "./router";
 
 export interface AppRoute {
@@ -33,6 +34,7 @@ export const ROUTES: readonly AppRoute[] = [
   } },
   { pattern: "/review/issues", nav: "/review/issues", review: true, render: () => <IssuesScreen /> },
   { pattern: "/review/captures", nav: "/review/captures", review: true, render: () => <CapturesScreen /> },
+  { pattern: "/review/verify", nav: "/review/verify", review: true, render: () => <VerifyScreen /> },
   { pattern: "/board", nav: "/board", render: () => <BoardScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },
 ];

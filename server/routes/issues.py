@@ -124,8 +124,12 @@ or a non-text note is 400).
 - The status is written first. The note is then tried twice (NOTE_TRIES, NOTE_RETRY_S apart); when
   both fail (a locked tickets.db, say) the answer is still 200, the Issue with a `warning` saying the
   status changed but its history entry could not be written.
-- A brain refusal (the closure guard: open findings, a user-facing ticket with no checklist) is 409
-  with the brain's own text, and then nothing changed.
+- A brain refusal (the closure guard: open findings, a user-facing ticket with no checklist) is 409,
+  and then nothing changed. The guard's open-findings refusal is answered as a sentence the
+  dashboard user can act on, {"error": "<id> has open findings F3, F5: resolve them first: fixed,
+  accepted as a limit, or moved to their own ticket (ask Claude), then verify again", "detail": <the
+  brain's full text, with the ticket tool's exits>} (open_findings_refusal); any other refusal is
+  {"error": <the brain's own text>}.
 
 After (ruling R-D31 as amended): `since` is the time of the issue's before screenshot (its
 write-up's capture), or the ticket's created_at when it has none (or that capture is gone);
@@ -168,6 +172,8 @@ VERIFY_KEYS = {"result", "note"}
 VERIFY_FROM = "pending_user_verification"
 VERIFIED_DEFAULT = "Verified by the user in the dashboard after comparing before and after"
 STILL_BROKEN = "Still broken"
+GUARD_PREFIX = "[closure-guard]"   # the brain's closure guard opens its refusals with this
+OPEN_FINDINGS = "open finding(s)"
 VERIFIED_NOTE = "Verified in the dashboard"
 NOTE_TRIES = 2        # the Verify note: one retry after the status is written
 NOTE_RETRY_S = 0.25
@@ -654,6 +660,23 @@ def get_after(req: Request) -> tuple[int, dict]:
     return 200, {"capture": max(after, key=lambda a: a[:2])[2] if after else None, "since": spend.iso(since)}
 
 
+def open_findings_refusal(tdb, ticket_id: str, target: str, error: str) -> dict | None:
+    """The 409 body for the closure guard's open-findings refusal: a sentence naming the open findings
+    (read from the ticket, not the text) and the brain's text as `detail`; None for any other refusal."""
+    if not (error.startswith(GUARD_PREFIX) and OPEN_FINDINGS in error):
+        return None
+    got = tdb.get_ticket(ticket_id, target=target)
+    findings = (got.get("ticket") or {}).get("findings") if got.get("success") else None
+    seqs = [f"F{f['seq']}" for f in findings or [] if f.get("state") == "open"]
+    if not seqs:
+        return None
+    one = len(seqs) == 1
+    return {"error": f"{ticket_id} has {'an open finding' if one else 'open findings'} {', '.join(seqs)}: "
+                     f"resolve {'it' if one else 'them'} first: fixed, accepted as a limit, or moved to "
+                     f"{'its' if one else 'their'} own ticket (ask Claude), then verify again",
+            "detail": error}
+
+
 def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
 
@@ -688,7 +711,8 @@ def verify_issue(req: Request) -> tuple[int, dict]:
         confirmed = text or VERIFIED_DEFAULT
         got = tdb.update_ticket(ticket["id"], target=name, user_confirmed=confirmed, status="done")
         if not got.get("success"):
-            raise Fail(409, str(got.get("error") or "the brain refused the change"))
+            error = str(got.get("error") or "the brain refused the change")
+            return 409, open_findings_refusal(tdb, ticket["id"], name, error) or {"error": error}
         # the brain's CLOSURE CONFIRMED note does not say it closed to done: this note does
         note = f"{VERIFIED_NOTE} ({_stamp()}): {confirmed}"
     else:

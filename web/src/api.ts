@@ -35,22 +35,27 @@ function storedToken(): string | null {
 
 export class ApiError extends Error {
   readonly status: number;
+  /** The answer's `detail`, when it has one: the brain's full text behind a shorter `error` (Verify's 409). */
+  readonly detail: string | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, detail: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.detail = detail;
   }
 }
 
-function errorMessage(text: string, res: Response): string {
+function errorParts(text: string, res: Response): { message: string; detail: string | null } {
   try {
     const body: unknown = JSON.parse(text);
-    if (body && typeof body === "object" && "error" in body && typeof body.error === "string") return body.error;
+    if (body && typeof body === "object" && "error" in body && typeof body.error === "string") {
+      return { message: body.error, detail: "detail" in body && typeof body.detail === "string" ? body.detail : null };
+    }
   } catch {
     // not JSON: the server's plain-text answers (403, 503) are one line
   }
-  return text.trim() || `${res.status} ${res.statusText}`.trim();
+  return { message: text.trim() || `${res.status} ${res.statusText}`.trim(), detail: null };
 }
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -67,7 +72,10 @@ async function send(method: Method, path: string, headers: Record<string, string
   } catch (err) {
     throw new ApiError(0, `server unreachable: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!res.ok) throw new ApiError(res.status, errorMessage(await res.text(), res));
+  if (!res.ok) {
+    const { message, detail } = errorParts(await res.text(), res);
+    throw new ApiError(res.status, message, detail);
+  }
   return res;
 }
 

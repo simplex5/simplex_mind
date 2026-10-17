@@ -175,15 +175,16 @@ describe("Issues route and shell", () => {
     expect(stats).toContain("Checklist-");
   });
 
-  it("has tabs Issues, Checklist and Captures with counts, and Docs disabled", async () => {
+  it("has tabs Issues, Checklist, Verify and Captures with counts, and Docs disabled", async () => {
     server(LIST, [cap("c000000000001", "a.png", "ALPH-T9-002"), cap("c000000000002", "b.png")]);
     open("/review/issues");
     await screen.findByTestId("issue-row-ALPH-T9-001");
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Issues3", "Checklist0", "Captures2", "Docs"]);
-    expect((tabs[3] as HTMLButtonElement).disabled).toBe(true);
+    // Verify counts the issues fixed and waiting for the user (pending_user_verification: SIMP-T9-003)
+    expect(tabs.map((t) => t.textContent)).toEqual(["Issues3", "Checklist0", "Verify1", "Captures2", "Docs"]);
+    expect((tabs[4] as HTMLButtonElement).disabled).toBe(true);
     await waitFor(() => expect(screen.getByTestId("issues-stats").textContent).toContain("Inbox1new"));
-    fireEvent.click(tabs[2] as HTMLElement);
+    fireEvent.click(tabs[3] as HTMLElement);
     expect(window.location.pathname).toBe("/review/captures");
   });
 

@@ -378,3 +378,66 @@ export interface PromptTemplate {
 export interface PinnedImage {
   path: string;
 }
+
+/**
+ * One entry of an issue's session history (GET /api/issues/:id/spend, DASH-D1-010), newest first.
+ * Same name and shape as piece 7c's SpendEntry: at the merge one of the two declarations goes.
+ */
+export interface SpendEntry {
+  /** The session's id; null for the dashboard's own Verified and Still broken notes. */
+  session: string | null;
+  /** ISO 8601 UTC: the session's first message, or the note's time. */
+  when: string | null;
+  /** The ticket's share of the session's fresh main tokens; 0 for a note. */
+  tokens: number;
+  result: "worked on" | "verified" | "still broken";
+  /** The session's first prompt (200 characters at most), or the note's text. */
+  summary: string;
+  /** The session's edited files; [] for a note. */
+  files: string[];
+}
+
+/** GET /api/issues/:id/spend (rulings R-D30 as amended, R-D32). Same name and shape as piece 7c's IssueSpend. */
+export interface IssueSpend {
+  tokens: number;
+  main_tokens: number;
+  subagent_tokens: number;
+  attempts: number;
+  sessions: number;
+  circling: boolean;
+  limit: { attempts: number; tokens_k: number };
+  history: SpendEntry[];
+}
+
+/** GET /api/issues/:id/after: the auto-picked after screenshot (ruling R-D31 as amended). */
+export interface IssueAfter {
+  capture: Capture | null;
+  /** The before screenshot's time, or the ticket's creation; null when neither is known. */
+  since: string | null;
+}
+
+/** POST /api/issues/:id/verify body (ruling R-D29); the answer is the Issue, with `warning` when its note could not be written. */
+export interface IssueVerify {
+  result: "verified" | "still broken";
+  note?: string | null;
+}
+
+export type VerifiedIssue = Issue & { warning?: string };
+
+/** GET /api/verify/failed-steps: a checklist step marked fail, to run again (newest checklist first, then step order). */
+export interface FailedStep {
+  project: string;
+  /** The checklist's day folder. */
+  date: string;
+  /** The checklist's file name. */
+  name: string;
+  /** Relative to the project's folder, as the checklist list gives it. */
+  path_rel: string;
+  step_id: string;
+  /** As the runner shows it (bold markup kept). */
+  title: string;
+  /** The evidence the user typed. */
+  seen: string;
+  /** The issue logged from the step, or null. */
+  issue: string | null;
+}
