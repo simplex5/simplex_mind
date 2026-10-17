@@ -97,6 +97,7 @@ cd ~/projects/simplex_dashboard/web && npx vitest run   # web tests
 cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m server   # start, prints the URL with token
 cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m pytest server/tests
 cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/ruff check server
+cd ~/projects/simplex_dashboard/extension && node --test   # the capture extension's tests (no dependencies; load it unpacked in Chrome, extension/README.md)
 ```
 
 ## Testing
@@ -115,6 +116,7 @@ simplex_dashboard/
 ├── CLAUDE.md.ref          <- this file
 ├── design/                <- the user's design hand-off (reference, read-only)
 ├── web/                   <- Vite + React + TS front end
+├── extension/             <- Chrome MV3 console/network capture extension, loaded unpacked (DASH-D1-011)
 ├── server/                <- Python stdlib server over the brain
 ├── testing/               <- manual-test checklists
 ├── data/                  <- local state: checklist marks (git-ignored)
