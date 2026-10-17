@@ -1,16 +1,21 @@
 import * as React from "react";
-import { ApiError, apiGet, usePoll } from "../api";
-import type { MemoryDetail, MemoryEntry, MemoryEntryFull, MemoryList, MemoryType, Project } from "../api/types";
+import { Archive, ArchiveRestore } from "lucide-react";
+import { ApiError, apiGet, apiPost, usePoll } from "../api";
+import type { MemoryDetail, MemoryEntry, MemoryEntryFull, MemoryList, MemoryType, MemoryWritten, Project } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
 import { Tag } from "../components/core/Tag";
 import { SpecTable } from "../components/data/SpecTable";
+import { Dialog } from "../components/feedback/Dialog";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
+import { Icon } from "../components/Icon";
+import { Tabs } from "../components/navigation/Tabs";
 import { entryValue, openItem, setEntryValue, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
+import { useToast } from "../shell/toast";
 import { applyFilters, chosenValues, FilterRow, type FilterVariable } from "./filters";
 import { DashedNote, ErrorNote, ListState } from "./states";
 import { useGet } from "./useGet";
@@ -23,8 +28,11 @@ const ALL_ROWS = 0;
 /** The entry value (router setEntryValue) holding how many rows of which list were shown. */
 const ROWS_VALUE = "memoryRows";
 export const SEARCH_DEBOUNCE_MS = 300;
-export const READ_ONLY_LINE = "Read only · memory changes go through Claude";
 const ALL_SCOPES = "*";
+/** `?view=archived` shows the retired entries (DASH-D1-012); no `view` is the active ones. */
+const ARCHIVED_VIEW = "archived";
+export const ARCHIVE_LINE = "It stops being recalled into Claude's sessions. Nothing is deleted; you can restore it from Archived.";
+export const RESTORE_LINE = "It is recalled into Claude's sessions again.";
 
 /** The importance bands a chip chooses (DASH-D1-014), as `?imp=7-8,9-10`. */
 export const IMPORTANCE_BANDS = [
@@ -49,9 +57,13 @@ export const MEMORY_FILTERS: readonly FilterVariable<MemoryEntry>[] = [TYPE_FILT
 
 const monoSmall: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" };
 
-/** /api/memory for a filter and page; `scope=` is left out for every scope (the server's default). */
-export function memoryListPath(q: string, scope: string, type: string, offset: number, limit: number = PAGE_SIZE): string {
+/**
+ * /api/memory for a filter and page; `scope=` is left out for every scope (the server's default).
+ * `archived` asks for the retired entries (`archived=1`).
+ */
+export function memoryListPath(q: string, scope: string, type: string, offset: number, limit: number = PAGE_SIZE, archived = false): string {
   const params = new URLSearchParams();
+  if (archived) params.set("archived", "1");
   if (q) params.set("q", q);
   if (scope && scope !== ALL_SCOPES) params.set("scope", scope);
   if (type) params.set("type", type);
@@ -82,14 +94,15 @@ interface Pages {
  *
  * How many rows are shown is kept with the history entry (`memoryRows`), so a return to this list
  * (Back from another screen, a reload) loads that many again before its scroll is put back.
+ * `reload()` reads the list again as far down as it is shown (after an archive or a restore).
  */
-function useMemoryPages(q: string, scope: string, query: URLSearchParams) {
+function useMemoryPages(q: string, scope: string, query: URLSearchParams, archived: boolean) {
   const types = chosenValues(query, TYPE_FILTER);
   const bands = chosenValues(query, IMPORTANCE_FILTER);
   const here = types.length > 1 || bands.length > 0;
   const type = types.length === 1 ? (types[0] as string) : "";
   const chips = "type=" + types.join(",") + "&imp=" + bands.join(",");
-  const key = memoryListPath(q, scope, type, 0) + (here ? " " + chips : "");
+  const key = memoryListPath(q, scope, type, 0, PAGE_SIZE, archived) + (here ? " " + chips : "");
   const [pages, setPages] = React.useState<Pages | null>(null);
   const [visible, setVisible] = React.useState(PAGE_SIZE);
   const current = React.useRef(key);
@@ -97,23 +110,23 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams) {
   const saved = entryValue<{ key: string; rows: number }>(ROWS_VALUE);
   const savedRows = saved && saved.key === key && saved.rows > PAGE_SIZE ? saved.rows : PAGE_SIZE;
 
-  const load = React.useCallback((offset: number) => {
+  const load = React.useCallback((offset: number, rows?: number) => {
     const forKey = key;
     // the first page of a list this entry showed further down is that many rows at once
-    const limit = offset === 0 ? savedRows : PAGE_SIZE;
+    const limit = rows ?? (offset === 0 ? savedRows : PAGE_SIZE);
     setPages((p) => (p && p.key === forKey ? { ...p, loading: true } : { key: forKey, entries: [], total: 0, error: null, loading: true }));
     const fetched: Promise<MemoryList> = here
       ? (async () => {
         const all: MemoryEntry[] = [];
         for (;;) {
-          const res = await apiGet<MemoryList>(memoryListPath(q, scope, type, all.length, ALL_ROWS));
+          const res = await apiGet<MemoryList>(memoryListPath(q, scope, type, all.length, ALL_ROWS, archived));
           all.push(...res.entries);
           if (res.entries.length === 0 || all.length >= res.total) break;
         }
         const kept = applyFilters(all, MEMORY_FILTERS, new URLSearchParams(chips));
         return { entries: kept, total: kept.length };
       })()
-      : apiGet<MemoryList>(memoryListPath(q, scope, type, offset, limit));
+      : apiGet<MemoryList>(memoryListPath(q, scope, type, offset, limit, archived));
     fetched.then(
       (res) => {
         if (current.current !== forKey) return;
@@ -126,7 +139,7 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams) {
     );
     // savedRows is left out on purpose: it is read for the list's first load, and the save of a new
     // count (after Load more) must not reload the list
-  }, [key, q, scope, type, here, chips]);
+  }, [key, q, scope, type, here, chips, archived]);
 
   React.useEffect(() => { setVisible(savedRows); load(0); }, [load]);
   const mine = pages && pages.key === key ? pages : null;
@@ -134,12 +147,13 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams) {
   const entries = mine ? (here ? mine.entries.slice(0, visible) : mine.entries) : [];
   const loadMore = () => (here ? setVisible((v) => v + PAGE_SIZE) : load(mine?.entries.length ?? 0));
   const shown = entries.length;
+  const reload = () => load(0, Math.max(PAGE_SIZE, shown));
   React.useEffect(() => {
     if (!loaded || shown === 0) return;
     const now = entryValue<{ key: string; rows: number }>(ROWS_VALUE);
     if (!now || now.key !== key || now.rows !== shown) setEntryValue(ROWS_VALUE, { key, rows: shown });
   }, [key, shown, loaded]);
-  return { pages: mine, entries, loaded, loadMore };
+  return { pages: mine, entries, loaded, loadMore, reload };
 }
 
 function MemoryRow({ m, chosen, onOpen }: { m: MemoryEntry; chosen: boolean; onOpen: (id: number) => void }) {
@@ -157,7 +171,76 @@ function MemoryRow({ m, chosen, onOpen }: { m: MemoryEntry; chosen: boolean; onO
         <span>{m.created_at.slice(0, 10)}</span>
         {m.ticket_ids.length > 0 && <span>{m.ticket_ids.join(" · ")}</span>}
       </span>
+      {m.retired_reason !== undefined && (
+        <span data-testid={"retired-" + m.id} style={{ ...monoSmall, color: "var(--text-muted)", overflowWrap: "anywhere" }}>{retiredLine(m)}</span>
+      )}
     </button>
+  );
+}
+
+/** `Archived 2026-10-17 · <reason>`, for an entry of the Archived view or an archived detail. */
+function retiredLine(m: MemoryEntry): string {
+  return "Archived " + (m.retired_at ?? "—") + " · " + (m.retired_reason ?? "no reason recorded");
+}
+
+/**
+ * The Archive or Restore confirmation: a plain line, an optional Reason, then the action and Cancel.
+ * `run` gets the reason as typed; the dialog stays open, its buttons off, until `run` settles.
+ */
+function ReasonDialog({ open, title, line, action, danger, onClose, run }: {
+  open: boolean; title: string; line: string; action: string; danger?: boolean; onClose: () => void; run: (reason: string) => Promise<void>;
+}) {
+  const [reason, setReason] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => { if (open) setReason(""); }, [open]);
+  const go = async () => {
+    setBusy(true);
+    try {
+      await run(reason);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open={open} title={title} onClose={busy ? undefined : onClose}
+      footer={<><Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button><Button size="sm" variant={danger ? "danger" : "primary"} disabled={busy} onClick={() => void go()}>{action}</Button></>}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <span>{line}</span>
+        <Input label="Reason" aria-label="Reason" placeholder="optional" value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !busy) void go(); }} />
+      </div>
+    </Dialog>
+  );
+}
+
+/**
+ * The detail's archive actions: Archive on an active entry, Restore on an archived one, and on a
+ * superseded entry neither, with the entry that replaced it named instead.
+ */
+function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onArchive: (id: number, reason: string) => Promise<void>; onRestore: (id: number, reason: string) => Promise<void> }) {
+  const [asking, setAsking] = React.useState(false);
+  const e = data.entry;
+  const close = () => setAsking(false);
+  if (e.superseded_by) {
+    // the newest entry of the chain is the current truth; an older successor is superseded itself
+    const head = data.successors.at(-1)?.id ?? e.superseded_by;
+    return <span data-testid="replaced-by" style={{ ...monoSmall, fontSize: 12 }}>{"Replaced by #" + head + ": archive that one instead"}</span>;
+  }
+  if (e.is_active) {
+    return (
+      <>
+        <div><Button size="sm" variant="secondary" icon={<Icon icon={Archive} />} style={{ color: "var(--danger)", borderColor: "var(--danger)" }} onClick={() => setAsking(true)}>Archive</Button></div>
+        <ReasonDialog open={asking} title={"Archive memory #" + e.id + "?"} line={ARCHIVE_LINE} action="Archive" danger onClose={close}
+          run={async (reason) => { await onArchive(e.id, reason); close(); }} />
+      </>
+    );
+  }
+  return (
+    <>
+      <div><Button size="sm" variant="secondary" icon={<Icon icon={ArchiveRestore} />} onClick={() => setAsking(true)}>Restore</Button></div>
+      <ReasonDialog open={asking} title={"Restore memory #" + e.id + "?"} line={RESTORE_LINE} action="Restore" onClose={close}
+        run={async (reason) => { await onRestore(e.id, reason); close(); }} />
+    </>
   );
 }
 
@@ -177,17 +260,22 @@ function ChainRows({ label, entries, onOpen }: { label: string; entries: MemoryE
   );
 }
 
-function MemoryDetailCard({ id, onOpen }: { id: string; onOpen: (id: number) => void }) {
+function MemoryDetailCard({ id, onOpen, onArchive, onRestore }: {
+  id: string; onOpen: (id: number) => void; onArchive: (id: number, reason: string) => Promise<void>; onRestore: (id: number, reason: string) => Promise<void>;
+}) {
   const { data, error } = useGet<MemoryDetail>("/api/memory/" + encodeURIComponent(id));
   if (error) return <ErrorNote what={"memory #" + id} error={error} />;
   if (!data) return <DashedNote testId="loading">{"Loading #" + id + "…"}</DashedNote>;
   const e = data.entry;
   // memory_db.row_to_dict sets has_embedding only when a blob is stored; without one the key is absent.
   const yesNo = e.has_embedding ? "yes" : "no";
+  const state = e.is_active ? <Badge tone="ok" dot>Active</Badge> : e.superseded_by ? <Badge tone="warn" dot>Superseded</Badge> : <Badge tone="neutral" dot>Archived</Badge>;
   return (
-    <Card data-testid="memory-detail" label={"#" + e.id + " · " + e.type} labelRight={e.is_active ? <Badge tone="ok" dot>Active</Badge> : <Badge tone="warn" dot>Superseded</Badge>}>
+    <Card data-testid="memory-detail" label={"#" + e.id + " · " + e.type} labelRight={state}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div data-testid="memory-content" style={{ fontSize: 13.5, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{e.content}</div>
+        {!e.is_active && !e.superseded_by && <span data-testid="retired-detail" style={{ ...monoSmall, fontSize: 12, color: "var(--text-muted)" }}>{retiredLine(e)}</span>}
+        <EntryActions data={data} onArchive={onArchive} onRestore={onRestore} />
         <SpecTable rows={[
           { label: "Type", value: e.type },
           { label: "Importance", value: e.importance },
@@ -228,16 +316,22 @@ function MemoryDetailCard({ id, onOpen }: { id: string; onOpen: (id: number) => 
 }
 
 /**
- * Workspace › Memory: the active entries with search, scope, type and importance filters, and one
- * entry's detail and chain. Read only. The view is the URL (`?q=&scope=&type=&imp=&id=`, memory
- * #381); opening an entry is a history step, so Back clears the selection.
+ * Workspace › Memory: the active entries, or the archived ones (`?view=archived`), with search,
+ * scope, type and importance filters, and one entry's detail and chain. The view is the URL
+ * (`?view=&q=&scope=&type=&imp=&id=`, memory #381); opening an entry is a history step, so Back
+ * clears the selection. The one write is archive and restore (DASH-D1-012): the brain's retire and
+ * restore, through POST /api/memory/:id/retire and /restore. A toast after an archive has Undo.
  */
 export function MemoryScreen() {
   const query = useSearchParams();
   const q = query.get("q") ?? "";
   const scope = query.get("scope") ?? ALL_SCOPES;
   const id = query.get("id");
+  const archived = query.get("view") === ARCHIVED_VIEW;
   const [text, setText] = React.useState(q);
+  const toast = useToast();
+  // bumped after a write, so the open detail is read again
+  const [written, setWritten] = React.useState(0);
   const projects = usePoll<Project[]>("/api/projects").data ?? [];
 
   // The box keeps its text as typed (a trailing space included); only the value sent is trimmed.
@@ -257,7 +351,31 @@ export function MemoryScreen() {
     openItem("id", String(entry), { follow });
   };
   const followEntry = (entry: number) => openEntry(entry, true);
-  const { pages, entries, loaded, loadMore } = useMemoryPages(q, scope, query);
+  const { pages, entries, loaded, loadMore, reload } = useMemoryPages(q, scope, query, archived);
+  const reloadRef = React.useRef(reload);
+  reloadRef.current = reload;
+
+  // An answer refused (a 409: archived or restored meanwhile, elsewhere) is a danger toast, and the
+  // list and detail are read again either way, so they show what the brain now holds.
+  const write = async (action: "retire" | "restore", entry: number, reason: string): Promise<boolean> => {
+    const why = reason.trim();
+    try {
+      await apiPost<MemoryWritten>("/api/memory/" + entry + "/" + action, why ? { reason: why } : {});
+      return true;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "danger");
+      return false;
+    } finally {
+      setWritten((n) => n + 1);
+      reloadRef.current();
+    }
+  };
+  const restore = async (entry: number, reason: string) => {
+    if (await write("restore", entry, reason)) toast("#" + entry + " restored");
+  };
+  const archive = async (entry: number, reason: string) => {
+    if (await write("retire", entry, reason)) toast("#" + entry + " archived", "ok", { label: "Undo", onAction: () => void restore(entry, "") });
+  };
   const list = useScrollMemory<HTMLDivElement>("memory", loaded);
   const scopes = [{ value: ALL_SCOPES, label: "All scopes" }, { value: "global", label: "global" }, ...projects.map((p) => ({ value: p.name, label: p.name }))];
   if (!scopes.some((s) => s.value === scope)) scopes.push({ value: scope, label: scope });
@@ -268,13 +386,16 @@ export function MemoryScreen() {
         <div style={{ width: 280 }}><Input label="Search" aria-label="Search" placeholder="dashboard, recall…" value={text} onChange={(e) => setText(e.target.value)} /></div>
         <div style={{ width: 200 }}><Select label="Scope" aria-label="Scope" value={scope} onChange={(e) => setQuery({ scope: e.target.value === ALL_SCOPES ? null : e.target.value })} options={scopes} /></div>
         <FilterRow variables={MEMORY_FILTERS} query={query} />
-        <div style={{ ...kitMono, color: "var(--text-faint)", paddingBottom: 8 }}>{READ_ONLY_LINE}</div>
+        <Tabs value={archived ? ARCHIVED_VIEW : "active"} onChange={(v) => setQuery({ view: v === ARCHIVED_VIEW ? ARCHIVED_VIEW : null })} tabs={[
+          { value: "active", label: "Active" },
+          { value: ARCHIVED_VIEW, label: "Archived" },
+        ]} />
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: "380px minmax(0,1fr)" }}>
         <div ref={list} data-testid="memory-list" style={{ overflow: "auto", borderRight: "1px solid var(--border-soft)" }}>
-          <div style={{ ...kitMono, padding: "12px 20px" }}>{pages && loaded ? pages.total + " entries" : "Entries"}</div>
+          <div style={{ ...kitMono, padding: "12px 20px" }}>{(pages && loaded ? pages.total + " " : "") + (archived ? "archived entries" : "entries")}</div>
           <div style={{ padding: "0 20px" }}>
-            <ListState what="memories" data={loaded ? pages : null} error={pages?.error ?? null} empty={q ? "No memories match" : "No memories"} count={entries.length} />
+            <ListState what="memories" data={loaded ? pages : null} error={pages?.error ?? null} empty={(archived ? "No archived memories" : "No memories") + (q ? " match" : "")} count={entries.length} />
           </div>
           {entries.map((m) => <MemoryRow key={m.id} m={m} chosen={id === String(m.id)} onOpen={openEntry} />)}
           {pages && entries.length < pages.total && (
@@ -284,7 +405,7 @@ export function MemoryScreen() {
           )}
         </div>
         <div style={{ overflow: "auto", padding: 24, backgroundImage: "var(--bg-dots)", backgroundSize: "var(--bg-dots-size)" }}>
-          {id ? <MemoryDetailCard key={id} id={id} onOpen={followEntry} /> : <DashedNote testId="no-selection">Select an entry</DashedNote>}
+          {id ? <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} /> : <DashedNote testId="no-selection">Select an entry</DashedNote>}
         </div>
       </div>
     </>

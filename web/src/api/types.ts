@@ -173,6 +173,12 @@ export interface MemoryEntry {
   created_at: string;
   superseded_by: number | null;
   ticket_ids: string[];
+  /**
+   * An archived entry (inactive, no successor) only: the date and reason of the last
+   * `retired <date>: <reason>` note, null without one (DASH-D1-012).
+   */
+  retired_at?: string | null;
+  retired_reason?: string | null;
 }
 
 /** An entry of /api/memory/:id: every stored column but the embedding. */
@@ -186,7 +192,7 @@ export interface MemoryEntryFull extends MemoryEntry {
   [column: string]: unknown;
 }
 
-/** GET /api/memory?q=&scope=&type=&limit=&offset= */
+/** GET /api/memory?[archived=1&]q=&scope=&type=&limit=&offset= */
 export interface MemoryList {
   entries: MemoryEntry[];
   total: number;
@@ -201,6 +207,11 @@ export interface MemoryDetail {
   successors: MemoryEntryFull[];
   /** The active memory-tree nodes it hangs under. */
   tree_paths: string[];
+}
+
+/** POST /api/memory/:id/retire and /restore, body {reason?} */
+export interface MemoryWritten {
+  entry: MemoryEntryFull;
 }
 
 export interface ProjectCounts {
