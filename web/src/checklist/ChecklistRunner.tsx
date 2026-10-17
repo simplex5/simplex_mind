@@ -1,12 +1,10 @@
 import * as React from "react";
-import { Copy, Download, Send } from "lucide-react";
+import { Copy } from "lucide-react";
 import { ApiError, apiGet, apiPost, apiPut, apiPutKeepalive } from "../api";
 import type { ChecklistFile, ChecklistMarks, Issue, ReviewedWritten } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
-import { Card } from "../components/core/Card";
-import { Meter } from "../components/data/Meter";
 import { Dialog } from "../components/feedback/Dialog";
 import { Icon } from "../components/Icon";
 import { navigate } from "../router";
@@ -16,18 +14,22 @@ import { keepOwnCase, keepProductName } from "../shell/productName";
 import { useCopy } from "../shell/copy";
 import { useToast } from "../shell/toast";
 import { useWidth } from "../shell/useWidth";
-import { ClBlock, Inline, plain } from "./blocks";
+import { plain } from "./blocks";
 import { exportReviewed, type Mark, type Marks } from "./export";
 import { clearDraft, draftKey, readDraft, writeDraft } from "./draft";
 import { applySavedMarks, marksFromReviewed, stepFingerprints, withFingerprints } from "./marks";
 import { type ChecklistDoc, type ChecklistItem, parseChecklist } from "./parse";
+import { LocalChecklist, type LocalFile, readLocal } from "./local";
+import { PreviewDialog } from "./preview";
 import { checklistApiPath } from "./route";
-import { issueHref, type LogIssue, StepCard } from "./StepCard";
+import { issueHref, type LogIssue } from "./StepCard";
+import { useStepFilter } from "./stepFilter";
+import { ChecklistBody, downloadText, INDEX_MIN_WIDTH, markCounts, reviewedName, RunnerToolbar, useToolbarHeight } from "./view";
+
+export { INDEX_MIN_WIDTH, reviewedName };
 
 /** How long after the last change the marks are saved. */
 export const SAVE_DELAY_MS = 600;
-/** The width from which the step index is shown beside the steps. */
-export const INDEX_MIN_WIDTH = 1200;
 export const REPLACE_QUESTION = "Replace the reviewed file you sent before?";
 export const REPLACE_TITLE = "Reviewed file exists";
 export const CHANGED_TITLE = "Checklist changed on disk";
@@ -50,11 +52,6 @@ interface Loaded {
   fps: Map<string, string>;
   /** Saved marks dropped because their step changed or vanished. */
   dropped: string[];
-}
-
-/** `<stem>_reviewed.md`, the twin's name. */
-export function reviewedName(name: string): string {
-  return name.replace(/(_reviewed)?\.md$/i, "_reviewed.md");
 }
 
 /**
@@ -206,6 +203,10 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   const key = draftKey(project, date, name);
   const saver = useMarksSaver(filePath + "/marks", loaded !== null && !readOnly ? loaded.file.sha256 : null, key);
   const [restore, setRestore] = React.useState<Pending | null>(null);
+  const [preview, setPreview] = React.useState(false);
+  // A file picked with Open .md, shown in place of this checklist until closed (local.tsx).
+  const [local, setLocal] = React.useState<{ file: LocalFile; n: number } | null>(null);
+  const [barHeight, onBarHeight] = useToolbarHeight();
 
   React.useEffect(() => {
     let cancelled = false;
@@ -255,11 +256,14 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   // Only a change the user made is saved, never the marks as loaded.
   const changed = React.useRef(false);
   const fps = loaded?.fps;
+  const filter = useStepFilter(loaded?.doc ?? null, marks);
+  const { keep } = filter;
   const setMark = React.useCallback((id: string, patch: Partial<Mark>) => {
+    keep(id);
     changed.current = true;
     const fp = fps?.get(id);
     setMarks((prev) => ({ ...prev, [id]: { ...(prev[id] ?? { state: null, seen: "" }), ...patch, ...(fp ? { fp } : {}) } }));
-  }, [fps]);
+  }, [fps, keep]);
   const marksRef = React.useRef(marks);
   marksRef.current = marks;
   const reload = async () => {
@@ -280,6 +284,14 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     if (written) well.current?.closest("main")?.scrollTo?.({ top: 0, behavior: "smooth" });
   }, [written]);
 
+  const openLocal = (f: File) => {
+    readLocal(f).then((file) => {
+      setLocal((cur) => ({ file, n: (cur?.n ?? 0) + 1 }));
+      toast(file.name + " opened", "info");
+    }, (err: unknown) => toast("Cannot read " + f.name + " · " + String(err), "danger"));
+  };
+  if (local) return <LocalChecklist key={local.n} file={local.file} onOpenFile={openLocal} onClose={() => setLocal(null)} />;
+
   const crumbs = ["simplex_mind", "Checklists", project, name];
   if (!loaded) {
     return (
@@ -293,21 +305,9 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   }
 
   const { doc, file } = loaded;
-  const total = doc.items.length;
-  const marked = doc.items.filter((i) => marks[i.id]?.state).length;
-  const failed = doc.items.filter((i) => marks[i.id]?.state === "fail").length;
+  const { total, marked, failed } = markCounts(doc, marks);
   const twinName = reviewedName(name);
-  const ticket = ((doc.intro.map((b) => ("text" in b ? b.text : "")).join(" ") + doc.title).match(/[A-Z]+-[A-Z]\d+-\d+/) || [""])[0];
-  const fm = /^(\d+)-(\d{4}-\d{2}-\d{2})_/.exec(name);
-  const mid = w >= INDEX_MIN_WIDTH;
   const exported = () => exportReviewed(file.text, doc, marks);
-  const download = () => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([exported()], { type: "text/markdown" }));
-    a.download = twinName;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 0);
-  };
   const sendBack = async (overwrite: boolean) => {
     setConfirmReplace(false);
     setSending(true);
@@ -326,11 +326,6 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     } finally {
       setSending(false);
     }
-  };
-  const jump = (id: string) => {
-    const el = document.getElementById("cl-" + id);
-    const main = el?.closest("main");
-    if (el && main) main.scrollTo({ top: main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - 72, behavior: "smooth" });
   };
   // Log issue with screenshot: create the bug ticket, keep its id on the mark (saved before the page
   // is left, so the link survives), then open it on the Issues screen
@@ -355,79 +350,32 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
       navigate(issueHref(project, created.id));
     },
   };
-  const sections = doc.sections.filter((s) => s.content.some((c) => c.kind === "item"));
   const saveBadge = SAVE_BADGE[saver.state];
 
   return (
     <>
       <TopBar crumbs={crumbs} />
       <main style={{ flex: 1, overflow: "auto" }}>
-        <div style={{ position: "sticky", top: 0, zIndex: 5, background: "var(--surface-page)", borderBottom: "1px solid var(--border-soft)", padding: "10px 20px", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
-          <div style={{ flex: "1 1 220px", minWidth: 0 }}><Meter label={marked + " of " + total + " marked" + (failed ? " · " + failed + " failed" : "")} value={marked} max={Math.max(total, 1)} /></div>
-          {readOnly ? <Badge tone="neutral">Done · read only</Badge> : <Badge tone={saveBadge.tone} data-testid="save-state">{saveBadge.text}</Badge>}
-          <Button size="sm" variant="secondary" icon={<Icon icon={Download} />} onClick={download}>Download</Button>
-          {!readOnly && <Button size="sm" icon={<Icon icon={Send} />} disabled={sending} onClick={() => void sendBack(false)}>Send back</Button>}
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: mid ? "220px minmax(0,1fr)" : "minmax(0,1fr)", gap: 24, padding: 20, alignItems: "start" }}>
-          {mid && (
-            <nav aria-label="Steps" style={{ position: "sticky", top: 76, display: "flex", flexDirection: "column", gap: 2 }}>
-              {sections.map((s, si) => (
-                <div key={si} style={{ display: "flex", flexDirection: "column", gap: 2, marginBottom: 10 }}>
-                  <div style={{ ...kitMono, fontSize: 10, color: "var(--text-faint)", padding: "0 0 4px" }}>{keepProductName(s.title)}</div>
-                  {s.content.map((c) => {
-                    if (c.kind !== "item") return null;
-                    const st = marks[c.item.id]?.state;
-                    const dot = st === "pass" ? "var(--ok)" : st === "fail" ? "var(--danger)" : null;
-                    return (
-                      <button key={c.item.id} onClick={() => jump(c.item.id)} style={{ all: "unset", cursor: "pointer", display: "flex", gap: 8, alignItems: "center", padding: "4px 0", fontSize: 12.5, color: "var(--text-muted)" }}>
-                        <span style={{ width: 8, height: 8, borderRadius: "50%", flex: "none", background: dot ?? "transparent", boxShadow: "0 0 0 1.5px " + (dot ?? "var(--ink-3)") }}></span>
-                        <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-body)", flex: "none" }}>{c.item.id}</span>
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{plain(c.item.title)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
+        <RunnerToolbar marked={marked} total={total} failed={failed}
+          status={readOnly ? <Badge tone="neutral">Done · read only</Badge> : <Badge tone={saveBadge.tone} data-testid="save-state">{saveBadge.text}</Badge>}
+          onOpenFile={openLocal} onPreview={() => setPreview(true)} onDownload={() => downloadText(exported(), twinName)}
+          send={readOnly ? undefined : { disabled: sending, onClick: () => void sendBack(false) }} filter={filter.row} onHeight={onBarHeight} />
+        <ChecklistBody name={name} doc={doc} marks={marks} setMark={setMark} readOnly={readOnly} logIssue={logIssue} index={w >= INDEX_MIN_WIDTH} shown={filter.shown} toolbarHeight={barHeight} banners={<>
+          {loaded.dropped.length > 0 && (
+            <div role="status" data-testid="marks-dropped" style={{ ...kitMono, color: "var(--warn)", border: "2px dashed var(--warn)", background: "var(--warn-soft)", padding: "10px 12px" }}>
+              {`Checklist changed · ${loaded.dropped.length} ${loaded.dropped.length === 1 ? "mark" : "marks"} dropped: ${loaded.dropped.join(", ")}`}
+            </div>
           )}
-          <div style={{ display: "flex", flexDirection: "column", gap: 22, maxWidth: 820, minWidth: 0 }}>
-            {loaded.dropped.length > 0 && (
-              <div role="status" data-testid="marks-dropped" style={{ ...kitMono, color: "var(--warn)", border: "2px dashed var(--warn)", background: "var(--warn-soft)", padding: "10px 12px" }}>
-                {`Checklist changed · ${loaded.dropped.length} ${loaded.dropped.length === 1 ? "mark" : "marks"} dropped: ${loaded.dropped.join(", ")}`}
-              </div>
-            )}
-            {written && (
-              <div ref={well} data-testid="line-for-claude" style={{ display: "flex", gap: 10, alignItems: "center", background: "var(--surface-sunken)", border: "2px solid var(--border-default)", padding: "10px 12px" }}>
-                <span style={{ ...kitMono, flex: "none" }}>Paste to Claude</span>
-                <code style={{ flex: 1, minWidth: 0, fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--inverse-text)", wordBreak: "break-all" }}>{written.line_for_claude}</code>
-                <Button size="sm" variant="ghost" icon={<Icon icon={Copy} />} onClick={() => { void copy(written.line_for_claude, "Line copied"); }}>Copy</Button>
-              </div>
-            )}
-            <Card label={name} labelRight={fm ? <Badge tone="ink">Round {fm[1]}</Badge> : null} titleBlock={{ left: ticket || "—", right: (fm ? fm[2] + " · " : "") + marked + "/" + total + " MARKED" }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--display-lg)", fontWeight: 400, lineHeight: 1, letterSpacing: 0, textTransform: "uppercase", color: "var(--phosphor)" }}>{doc.title}</h1>
-                {doc.intro.map((b, i) => <ClBlock key={i} b={b} />)}
-                {doc.meta.length > 0 && (
-                  <div style={{ display: "grid", gridTemplateColumns: "140px minmax(0,1fr)", borderTop: "1px solid var(--border-soft)" }}>
-                    {doc.meta.map((m, i) => <React.Fragment key={i}>
-                      <span style={{ ...kitMono, fontSize: 10, padding: "8px 0", borderBottom: "1px solid var(--border-hair)" }}>{keepProductName(m.key)}</span>
-                      <span style={{ fontSize: 13, padding: "6px 0", borderBottom: "1px solid var(--border-hair)", textWrap: "pretty" }}><Inline text={m.value} /></span>
-                    </React.Fragment>)}
-                  </div>
-                )}
-              </div>
-            </Card>
-            {doc.sections.map((s, si) => (
-              <section key={si} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                {s.title && <div style={{ ...kitMono, color: "var(--text-body)", fontSize: 11.5, paddingBottom: 6, borderBottom: "2px solid var(--border-default)" }}>{keepProductName(s.title)}</div>}
-                {s.content.map((c, ci) => c.kind === "item"
-                  ? <StepCard key={ci} item={c.item} mark={marks[c.item.id]} setMark={setMark} readOnly={readOnly} logIssue={logIssue} />
-                  : <div key={ci} style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: "70ch" }}>{c.blocks.map((b, bi) => <ClBlock key={bi} b={b} />)}</div>)}
-              </section>
-            ))}
-          </div>
-        </div>
+          {written && (
+            <div ref={well} data-testid="line-for-claude" style={{ display: "flex", gap: 10, alignItems: "center", background: "var(--surface-sunken)", border: "2px solid var(--border-default)", padding: "10px 12px" }}>
+              <span style={{ ...kitMono, flex: "none" }}>Paste to Claude</span>
+              <code style={{ flex: 1, minWidth: 0, fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--inverse-text)", wordBreak: "break-all" }}>{written.line_for_claude}</code>
+              <Button size="sm" variant="ghost" icon={<Icon icon={Copy} />} onClick={() => { void copy(written.line_for_claude, "Line copied"); }}>Copy</Button>
+            </div>
+          )}
+        </>} />
       </main>
+      {preview && <PreviewDialog twinName={twinName} text={file.text} doc={doc} marks={marks} onClose={() => setPreview(false)} />}
       <Dialog open={changedOnDisk} title={CHANGED_TITLE} onClose={() => setChangedOnDisk(false)}
         footer={<><Button size="sm" variant="ghost" onClick={() => setChangedOnDisk(false)}>Cancel</Button><Button size="sm" onClick={() => void reload()}>Reload</Button></>}>
         <span>{CHANGED_TEXT}</span>

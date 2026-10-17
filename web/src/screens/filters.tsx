@@ -29,6 +29,11 @@ export interface FilterVariable<T> {
    * filters nor counts as set. Its URL value is kept for when the values arrive.
    */
   pending?: string;
+  /**
+   * The label of an All chip shown before the values ("All"): lit while none of the group's values
+   * is chosen, and a click on it clears the group. Its count is FilterRow's `totals` for the key.
+   */
+  all?: string;
 }
 
 /** The variables with their URL keys under `prefix` (`open.` -> `?open.priority=high`), for a list that shares its screen. */
@@ -87,9 +92,12 @@ const addChip: React.CSSProperties = { all: "unset", cursor: "pointer", ...kitMo
  * The filter row: a chip group per variable, as the hand-off's Memory filter (MemoryScreen.jsx): a
  * chosen value is a Tag with a remove x, the others are `+ value` buttons, each in the table's
  * place. A chip writes the URL with replaceState, so a filter change is not a history step, and
- * Back and a reload keep it. `counts` (by variable key, then value) adds ` · N` to each chip.
+ * Back and a reload keep it. `counts` (by variable key, then value) adds ` · N` to each chip, and
+ * `totals` (by variable key) to a group's All chip.
  */
-export function FilterRow<T>({ variables, query, counts }: { variables: readonly FilterVariable<T>[]; query: URLSearchParams; counts?: Record<string, Record<string, number>> }) {
+export function FilterRow<T>({ variables, query, counts, totals }: {
+  variables: readonly FilterVariable<T>[]; query: URLSearchParams; counts?: Record<string, Record<string, number>>; totals?: Record<string, number>;
+}) {
   return (
     <div data-testid="filter-row" style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center", paddingBottom: 4 }}>
       {variables.map((v) => {
@@ -98,10 +106,14 @@ export function FilterRow<T>({ variables, query, counts }: { variables: readonly
         const flip = (value: string) => setQuery({ [v.key]: toggledValue(new URLSearchParams(window.location.search), v, value) });
         const name = (o: { label: string }) => (v.hideLabel ? o.label : v.label + " " + o.label);
         const text = (o: { value: string; label: string }) => (counts ? o.label + " · " + (counts[v.key]?.[o.value] ?? 0) : o.label);
+        const allText = v.all === undefined ? "" : totals?.[v.key] !== undefined ? v.all + " · " + totals[v.key] : v.all;
         return (
           <div key={v.key} role="group" aria-label={v.label} data-testid={"filter-" + v.key} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
             {!v.hideLabel && <span style={kitMono}>{v.label}</span>}
             {v.pending !== undefined && <span data-testid={"filter-pending-" + v.key} style={{ ...kitMono, fontSize: 10, color: "var(--text-faint)", textTransform: "none" }}>{v.pending}</span>}
+            {v.pending === undefined && v.all !== undefined && (chosen.length === 0
+              ? <Tag data-chosen="" data-testid={"filter-all-" + v.key}>{allText}</Tag>
+              : <button type="button" aria-label={"Show " + name({ label: v.all })} data-testid={"filter-all-" + v.key} onClick={() => setQuery({ [v.key]: null })} style={addChip}>{allText}</button>)}
             {v.pending === undefined && v.values.map((o) => (chosen.includes(o.value)
               ? <Tag key={o.value} data-chosen="" removeLabel={"Remove " + name(o)} onRemove={() => flip(o.value)}>{text(o)}</Tag>
               : <button key={o.value} type="button" aria-label={"Add " + name(o)} onClick={() => flip(o.value)} style={addChip}>{"+ " + text(o)}</button>))}

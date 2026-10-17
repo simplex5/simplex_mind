@@ -192,6 +192,29 @@ describe("Captures screen", () => {
     expect(span.style.textTransform).toBe("none");
   });
 
+  it("cuts a long watched folder with an ellipsis inside the banner and keeps the full path, in its case, in the title (DASH-D1-042)", async () => {
+    stubFetch(() => []);
+    const inner = globalThis.fetch;
+    const long = "/home/u/" + "Very-Long-Folder-Name/".repeat(20) + "Shots";
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => path === "/api/settings"
+      ? json({ watch_folder: long, watch_folder_display: "~" + long.slice(7), watch_folder_exists: true }) : inner(path, init)));
+    open("/review/captures");
+    const badge = await screen.findByTestId("watch-badge");
+    await waitFor(() => expect(badge.textContent).toBe("Watching ~" + long.slice(7)));
+    expect(badge.getAttribute("title")).toBe("Watching " + long + "\nChange the watched folder");
+    // the button and the badge never grow past the banner; the text shrinks and ends in an ellipsis
+    expect(badge.style.maxWidth).toBe("100%");
+    expect(badge.style.minWidth).toBe("0px");
+    const plate = badge.querySelector(".spx-badge") as HTMLElement;
+    expect(plate.style.maxWidth).toBe("100%");
+    expect(plate.style.minWidth).toBe("0px");
+    const text = screen.getByTestId("watch-badge-text");
+    expect([text.style.overflow, text.style.textOverflow, text.style.whiteSpace, text.style.minWidth]).toEqual(["hidden", "ellipsis", "nowrap", "0px"]);
+    expect((plate.querySelector(".spx-badge__dot") as HTMLElement).style.flex).toBe("0 0 auto");
+    expect((text.querySelector("[data-own-case]") as HTMLElement).style.textTransform).toBe("none");
+    expect(screen.getByTestId("drop-banner").style.flexWrap).toBe("wrap");
+  });
+
   it("keeps the case of a path in the dialog's error line", async () => {
     stubFetch(() => []);
     const inner = globalThis.fetch;
