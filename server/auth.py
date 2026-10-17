@@ -8,11 +8,15 @@
   request needs that header. No cookie: browsers send cookies to every port of 127.0.0.1
   (ruling R-D8). Static files hold no data and need no token.
 - Host must be 127.0.0.1:<port> or localhost:<port> (blocks DNS rebinding).
-- A POST's Origin, when present, must be http://<one of those hosts>.
+- A POST's Origin, when present, must be http://<one of those hosts>. One route, marked
+  @extension_origin in server/app.py (POST /api/captures/:id/context), also accepts the Origin of a
+  Chrome extension, `chrome-extension://` + 32 lowercase letters (ruling R-D36): a web page cannot
+  send that Origin, and the token header is still required, so the token stays the authority.
 """
 
 import hmac
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -20,6 +24,7 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 4317
 TOKEN_HEADER = "X-SM-Token"
 TOKEN_FILE = "token"
+EXTENSION_ORIGIN = re.compile(r"chrome-extension://[a-z]{32}", re.ASCII)
 
 
 def load_or_create_token(data_dir: Path, rotate: bool = False) -> str:
@@ -54,6 +59,11 @@ def origin_ok(origin_header: str | None, port: int) -> bool:
     if origin_header is None:
         return True
     return origin_header.strip().lower() in tuple("http://" + h for h in allowed_hosts(port))
+
+
+def extension_origin_ok(origin_header: str | None) -> bool:
+    """Whether the Origin is a Chrome extension's own: `chrome-extension://` + 32 lowercase letters."""
+    return origin_header is not None and EXTENSION_ORIGIN.fullmatch(origin_header.strip()) is not None
 
 
 def token_matches(candidate: str | None, token: str) -> bool:

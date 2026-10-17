@@ -234,7 +234,7 @@ export function IssuesScreen() {
     const project = projects.find((p) => p.name === current.project);
     editor = <ExistingIssueEditor key={current.id} issue={current} areas={areasIn(current.project)} captures={captures.captures} onSaved={onSaved} onGone={onGone} onClose={close}
       onPinImage={pinImage} packetBeside={width >= PACKET_BESIDE_MIN_WIDTH}
-      renderPacket={(live) => <PacketCard issue={live} project={project} templates={templates} templateId={templateId} onTemplate={setTemplateId} />}
+      renderPacket={(live, context) => <PacketCard issue={live} project={project} context={context} templates={templates} templateId={templateId} onTemplate={setTemplateId} />}
       spend={<IssueSpendPanel key={current.id} issue={current} templates={templates} onTemplate={setTemplateId} onLimitSaved={refresh}
         spendRefused={spendRefused} onSpendRefused={setSpendRefused} />} />;
   } else if (id && data !== null) {
@@ -298,7 +298,7 @@ export function IssuesScreen() {
         </div>
         <main data-testid="issue-pane" style={{ padding: 20, overflow: beside ? "auto" : "visible", minWidth: 0, minHeight: 0 }}>{editor}</main>
       </div>
-      {batchOpen && <BatchDialog shown={list} projects={projects} templates={templates} templateId={templateId} onClose={() => setBatchOpen(false)} />}
+      {batchOpen && <BatchDialog shown={list} projects={projects} captures={captures.captures} templates={templates} templateId={templateId} onClose={() => setBatchOpen(false)} />}
     </>
   );
 }

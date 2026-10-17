@@ -10,8 +10,10 @@
     memory      GET /api/memory, /api/memory/:id
                 POST /api/memory/:id/retire, /api/memory/:id/restore (archive and restore, DASH-D1-012)
     overview    GET /api/overview
-    captures    GET, POST /api/captures, PATCH /api/captures/:id, GET /api/captures/:id/image
-                (data/captures/, this repo's own state; DASH-D1-008)
+    captures    GET, POST /api/captures, PATCH, DELETE /api/captures/:id, GET /api/captures/:id/image,
+                POST /api/captures/:id/duplicate (data/captures/, this repo's own state; DASH-D1-008),
+                GET, POST /api/captures/:id/context (the browser extension's console and network
+                capture beside it; the one write that also takes a Chrome extension's Origin, DASH-D1-011)
     settings    GET, PUT /api/settings (data/settings.json: the screenshot folder, the circle limits)
     issues      GET, POST /api/issues, GET, PATCH /api/issues/:id, PUT /api/issues/:id/pinned-image,
                 GET /api/templates (an issue is a user-reported bug ticket; DASH-D1-009),
@@ -22,7 +24,7 @@ Every read goes through the brain's own functions (server/brain.py, routes/commo
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
 function that writes access bookkeeping (ruling R-D3, memory #369). The only writes are
 checklist_write's (marks under data/marks/, and a checklist's `_reviewed.md` twin), the
-dashboard's own data/ files: captures under data/captures/ and data/settings.json (ruling R-D16),
+dashboard's own data/ files: captures and their contexts under data/captures/ and data/settings.json (ruling R-D16),
 an issue's pinned image under data/issues/, a memory's archive and restore, only through
 memory_db.retire_entry() and restore_entry(), and an issue's bug ticket, only through
 ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's

@@ -1,6 +1,6 @@
 import * as React from "react";
 import { ChevronDown, ChevronUp, Copy, Send } from "lucide-react";
-import type { Issue, IssueProject } from "../api/types";
+import type { Capture, Issue, IssueProject } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Dialog } from "../components/feedback/Dialog";
@@ -9,12 +9,16 @@ import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
 import { kitMono } from "../shell/kit";
 import { useCopy } from "../shell/copy";
+import { useBatchContexts } from "./CapturedContext";
 import { SEVERITIES, SEVERITY_TONE } from "./model";
 import { batchBody, BATCH_LINE, SEND_LATER } from "./packet";
 import { chosenTemplate, type Templates, TemplateSelect, wrapped } from "./PacketCard";
 
 export const BATCH_TITLE = "Send open issues to Claude Code";
 export const NO_OPEN_ISSUES = "No open issues in this list";
+export const BATCH_CONTEXT_LOADING = "Reading captured context…";
+/** Opens the line naming the issues whose captured context could not be read; their packets go without it. */
+export const BATCH_CONTEXT_FAILED = "Captured context could not be read for ";
 /** Wide enough for Cancel, Copy N in this order and Send N in this order side by side (ruling R-D28). */
 export const BATCH_WIDTH = "min(640px, 94vw)";
 
@@ -51,10 +55,12 @@ const arrow: React.CSSProperties = { all: "unset", cursor: "pointer", display: "
  * numbered in send order; a Sort select (Severity, Date reported) that re-sorts once when changed,
  * after which up and down reorder by hand (ruling R-D28); the Template select; Cancel, Copy N in this
  * order, which copies the batch packet, and Send N in this order, disabled until the Claude runner
- * exists (ruling R-D19). Opening it again starts from the list as it is then.
+ * exists (ruling R-D19). Opening it again starts from the list as it is then. Each packet carries its
+ * screenshot's captured context when that issue's Include in packet switch is on (useBatchContexts);
+ * Copy waits until those are read.
  */
-export function BatchDialog({ shown, projects, templates, templateId, onClose }: {
-  shown: readonly Issue[]; projects: readonly IssueProject[]; templates: Templates; templateId: string; onClose: () => void;
+export function BatchDialog({ shown, projects, captures = null, templates, templateId, onClose }: {
+  shown: readonly Issue[]; projects: readonly IssueProject[]; captures?: readonly Capture[] | null; templates: Templates; templateId: string; onClose: () => void;
 }) {
   const copy = useCopy();
   const [order, setOrder] = React.useState<string[]>(() => batchOrder(shown));
@@ -66,6 +72,7 @@ export function BatchDialog({ shown, projects, templates, templateId, onClose }:
   const rows = order.map((id) => byId.get(id)).filter((i): i is Issue => i !== undefined && i.status === "open");
   const chosen = rows.filter((i) => !left.has(i.id));
   const n = chosen.length;
+  const contexts = useBatchContexts(rows, captures);
   const move = (k: number, d: number) => {
     const j = k + d;
     if (j < 0 || j >= rows.length) return;
@@ -79,7 +86,7 @@ export function BatchDialog({ shown, projects, templates, templateId, onClose }:
     else next.add(id);
     setLeft(next);
   };
-  const text = () => wrapped(chosenTemplate(templates, tpl), batchBody(chosen, projects));
+  const text = () => wrapped(chosenTemplate(templates, tpl), batchBody(chosen, projects, contexts.included));
   const resort = (next: BatchSort) => {
     setSort(next);
     setOrder(sortBatch(rows.map((i) => i.id), byId, next));
@@ -87,7 +94,7 @@ export function BatchDialog({ shown, projects, templates, templateId, onClose }:
   return (
     <Dialog open title={BATCH_TITLE} onClose={onClose} width={BATCH_WIDTH} footer={<>
       <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
-      <Button size="sm" variant="secondary" icon={<Icon icon={Copy} size={14} />} disabled={n === 0}
+      <Button size="sm" variant="secondary" icon={<Icon icon={Copy} size={14} />} disabled={n === 0 || contexts.loading}
         onClick={() => { void copy(text(), n === 1 ? "Packet of 1 issue copied" : `Packet of ${n} issues copied`); }}>{`Copy ${n} in this order`}</Button>
       <Button size="sm" icon={<Icon icon={Send} size={14} />} disabled title={SEND_LATER}>{`Send ${n} in this order`}</Button>
     </>}>
@@ -119,6 +126,8 @@ export function BatchDialog({ shown, projects, templates, templateId, onClose }:
             })}
           </ol>
         )}
+        {contexts.loading && <div data-testid="batch-context-loading" style={{ ...kitMono, color: "var(--text-faint)" }}>{BATCH_CONTEXT_LOADING}</div>}
+        {contexts.failed.length > 0 && <div data-testid="batch-context-failed" style={{ ...kitMono, color: "var(--warn)" }}>{BATCH_CONTEXT_FAILED + contexts.failed.join(", ")}</div>}
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>{"Sent as one prompt: \"" + BATCH_LINE + "\""}</div>
       </div>
     </Dialog>

@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
 import type { Capture, CaptureDeletion } from "../api/types";
-import { BANNER, BANNER_SUB, DELETE_ACTION, DELETE_TITLE } from "./CapturesScreen";
+import { BANNER, BANNER_SUB, CONTEXT_REMOVED, DELETE_ACTION, DELETE_TITLE } from "./CapturesScreen";
 import { uploadName } from "./CapturesProvider";
 import { captureImagePath, useCaptureImage } from "./useCaptureImage";
 
@@ -494,8 +494,8 @@ describe("a drag inside the page (F9)", () => {
 
 describe("Delete a capture (F10, Amendment 1: to the system trash)", () => {
   const WATCHED = { ...cap("c000000000001", "Screenshot From 2026-10-17.png"), source: "/home/u/Pictures/Screenshots/Screenshot From 2026-10-17.png" };
-  const BELONGS: CaptureDeletion = { trash: [WATCHED.source], remove: [WATCHED.path], original: WATCHED.source, original_kept: null, issue: null };
-  const KEPT: CaptureDeletion = { trash: [WATCHED.path], remove: [], original: null, original_kept: WATCHED.source + " changed since it was captured", issue: "DASH-D1-042" };
+  const BELONGS: CaptureDeletion = { trash: [WATCHED.source], remove: [WATCHED.path], original: WATCHED.source, original_kept: null, issue: null, context: null };
+  const KEPT: CaptureDeletion = { trash: [WATCHED.path], remove: [], original: null, original_kept: WATCHED.source + " changed since it was captured", issue: "DASH-D1-042", context: null };
 
   /** The inbox answers `inbox()`; DELETE ?dry_run=1 answers `plan`, DELETE answers `done()`. */
   function stubDelete(inbox: () => Capture[], plan: CaptureDeletion, done: () => Response | Promise<Response>) {
@@ -522,6 +522,7 @@ describe("Delete a capture (F10, Amendment 1: to the system trash)", () => {
     expect(plan.textContent).toContain("Moved to the trash: " + WATCHED.source);
     expect(plan.textContent).toContain("Removed (the trash keeps the same image): " + WATCHED.path);
     expect(plan.textContent).not.toContain("The original stays");
+    expect(within(plan).queryByTestId("delete-context")).toBeNull();   // no captured context: no line
     const own = Array.from(plan.querySelectorAll("[data-own-case]")).map((e) => e.textContent);
     expect(own).toEqual([WATCHED.name, WATCHED.source, WATCHED.path]);
     expect(Array.from(plan.querySelectorAll<HTMLElement>("[data-own-case]")).every((e) => e.style.textTransform === "none")).toBe(true);
@@ -529,6 +530,19 @@ describe("Delete a capture (F10, Amendment 1: to the system trash)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("says on its own line that the captured context is removed with it, apart from the image paths", async () => {
+    const WITH = { ...BELONGS, context: "/d/data/captures/c000000000001.context.json" };
+    stubDelete(() => [WATCHED], WITH, () => json(WITH));
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    fireEvent.click(screen.getByRole("button", { name: "Delete " + WATCHED.name }));
+    const plan = await screen.findByTestId("delete-plan");
+    expect(within(plan).getByTestId("delete-context").textContent).toBe(CONTEXT_REMOVED);
+    expect(CONTEXT_REMOVED).toBe("Captured context removed");
+    expect(plan.textContent).not.toContain("Removed (the trash keeps the same image): " + WITH.context);
+    expect(plan.textContent).not.toContain("Moved to the trash: " + WITH.context);
   });
 
   it("says why an original stays and names the issue", async () => {
