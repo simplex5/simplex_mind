@@ -15,6 +15,31 @@ export interface FilterVariable<T> {
   values: readonly { value: string; label: string }[];
   /** The value a raw field reads as, when it is not the field itself (an importance band). */
   bucket?: (raw: unknown) => string | null;
+  /**
+   * A one-chip group whose chip says it all ("Hide missing folders"): the row shows the chip alone,
+   * and the chip's name is its own label.
+   */
+  hideLabel?: boolean;
+}
+
+/** The variables with their URL keys under `prefix` (`open.` -> `?open.priority=high`), for a list that shares its screen. */
+export function prefixed<T>(variables: readonly FilterVariable<T>[], prefix: string): FilterVariable<T>[] {
+  return variables.map((v) => ({ ...v, key: prefix + v.key }));
+}
+
+/** How many of `items` carry each value of `variable`, by value. */
+export function valueCounts<T>(items: readonly T[], variable: FilterVariable<T>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of items) {
+    const value = valueOf(item, variable);
+    if (value !== null) counts[value] = (counts[value] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/** How many chips are set over `variables` in the URL. */
+export function chosenCount<T>(query: URLSearchParams, variables: readonly FilterVariable<T>[]): number {
+  return variables.reduce((n, v) => n + chosenValues(query, v).length, 0);
 }
 
 /** The values chosen for a variable in the URL, in the table's order; unknown values are ignored. */
@@ -54,21 +79,23 @@ const addChip: React.CSSProperties = { all: "unset", cursor: "pointer", ...kitMo
  * The filter row: a chip group per variable, as the hand-off's Memory filter (MemoryScreen.jsx): a
  * chosen value is a Tag with a remove x, the others are `+ value` buttons, each in the table's
  * place. A chip writes the URL with replaceState, so a filter change is not a history step, and
- * Back and a reload keep it.
+ * Back and a reload keep it. `counts` (by variable key, then value) adds ` · N` to each chip.
  */
-export function FilterRow<T>({ variables, query }: { variables: readonly FilterVariable<T>[]; query: URLSearchParams }) {
+export function FilterRow<T>({ variables, query, counts }: { variables: readonly FilterVariable<T>[]; query: URLSearchParams; counts?: Record<string, Record<string, number>> }) {
   return (
     <div data-testid="filter-row" style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center", paddingBottom: 4 }}>
       {variables.map((v) => {
         const chosen = chosenValues(query, v);
         // read at the click, not at the render: the URL is the state
         const flip = (value: string) => setQuery({ [v.key]: toggledValue(new URLSearchParams(window.location.search), v, value) });
+        const name = (o: { label: string }) => (v.hideLabel ? o.label : v.label + " " + o.label);
+        const text = (o: { value: string; label: string }) => (counts ? o.label + " · " + (counts[v.key]?.[o.value] ?? 0) : o.label);
         return (
           <div key={v.key} role="group" aria-label={v.label} data-testid={"filter-" + v.key} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            <span style={kitMono}>{v.label}</span>
+            {!v.hideLabel && <span style={kitMono}>{v.label}</span>}
             {v.values.map((o) => (chosen.includes(o.value)
-              ? <Tag key={o.value} data-chosen="" removeLabel={"Remove " + v.label + " " + o.label} onRemove={() => flip(o.value)}>{o.label}</Tag>
-              : <button key={o.value} type="button" aria-label={"Add " + v.label + " " + o.label} onClick={() => flip(o.value)} style={addChip}>{"+ " + o.label}</button>))}
+              ? <Tag key={o.value} data-chosen="" removeLabel={"Remove " + name(o)} onRemove={() => flip(o.value)}>{text(o)}</Tag>
+              : <button key={o.value} type="button" aria-label={"Add " + name(o)} onClick={() => flip(o.value)} style={addChip}>{"+ " + text(o)}</button>))}
           </div>
         );
       })}

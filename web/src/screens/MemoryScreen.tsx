@@ -17,6 +17,7 @@ import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { useToast } from "../shell/toast";
 import { applyFilters, chosenValues, FilterRow, type FilterVariable } from "./filters";
+import { sortState, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
 import { useGet } from "./useGet";
 
@@ -55,18 +56,50 @@ const IMPORTANCE_FILTER: FilterVariable<MemoryEntry> = { key: "imp", label: "Imp
  */
 export const MEMORY_FILTERS: readonly FilterVariable<MemoryEntry>[] = [TYPE_FILTER, IMPORTANCE_FILTER];
 
+/** The server sorts the whole list (DASH-D1-021); the page keeps the order the answers come in. */
+const SERVER_SORTED = (): number => 0;
+const sortBy = (value: string, label: string, asc: string, desc: string): SortOption<MemoryEntry> => ({ value, label, asc, desc, defaultDir: "desc", compare: SERVER_SORTED });
+const DATE_SORTS = { asc: "Oldest first", desc: "Newest first" };
+
+/**
+ * Memory's sorts (DASH-D1-021), as `?sort=updated&dir=asc`: Date created (the default, newest
+ * first), Last updated, and Importance, the brain's own order. They are sent to the server, which
+ * sorts the whole list (`sort=` and `dir=` of /api/memory) before it pages it.
+ */
+export const MEMORY_SORTS: readonly SortOption<MemoryEntry>[] = [
+  sortBy("created", "Date created", DATE_SORTS.asc, DATE_SORTS.desc),
+  sortBy("updated", "Last updated", DATE_SORTS.asc, DATE_SORTS.desc),
+  sortBy("importance", "Importance", "Least first", "Most first"),
+];
+/** The Archived view's sorts (DASH-D1-027): the date archived first and by default, then Memory's own. */
+export const ARCHIVED_SORTS: readonly SortOption<MemoryEntry>[] = [sortBy("archived", "Date archived", DATE_SORTS.asc, DATE_SORTS.desc), ...MEMORY_SORTS];
+
+/**
+ * The `sort=` and `dir=` a list sends: the URL's sort for this view, each left out when it is the
+ * view's default (the server's own: the first sort, newest first), so the default list's path is
+ * the one it always was.
+ */
+export function memorySort(query: URLSearchParams, archived: boolean): { sort: string; dir: string } {
+  const options = archived ? ARCHIVED_SORTS : MEMORY_SORTS;
+  const { option, dir } = sortState(query, options);
+  return { sort: option === options[0] ? "" : option.value, dir: dir === option.defaultDir ? "" : dir };
+}
+
 const monoSmall: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" };
 
 /**
  * /api/memory for a filter and page; `scope=` is left out for every scope (the server's default).
- * `archived` asks for the retired entries (`archived=1`).
+ * `archived` asks for the retired entries (`archived=1`); `sort` and `dir` (memorySort) order the
+ * whole list on the server, and are left out when empty.
  */
-export function memoryListPath(q: string, scope: string, type: string, offset: number, limit: number = PAGE_SIZE, archived = false): string {
+export function memoryListPath(q: string, scope: string, type: string, offset: number, limit: number = PAGE_SIZE, archived = false, sort = "", dir = ""): string {
   const params = new URLSearchParams();
   if (archived) params.set("archived", "1");
   if (q) params.set("q", q);
   if (scope && scope !== ALL_SCOPES) params.set("scope", scope);
   if (type) params.set("type", type);
+  if (sort) params.set("sort", sort);
+  if (dir) params.set("dir", dir);
   params.set("limit", String(limit));
   params.set("offset", String(offset));
   return "/api/memory?" + params.toString();
@@ -102,7 +135,8 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams, archiv
   const here = types.length > 1 || bands.length > 0;
   const type = types.length === 1 ? (types[0] as string) : "";
   const chips = "type=" + types.join(",") + "&imp=" + bands.join(",");
-  const key = memoryListPath(q, scope, type, 0, PAGE_SIZE, archived) + (here ? " " + chips : "");
+  const { sort, dir } = memorySort(query, archived);
+  const key = memoryListPath(q, scope, type, 0, PAGE_SIZE, archived, sort, dir) + (here ? " " + chips : "");
   const [pages, setPages] = React.useState<Pages | null>(null);
   const [visible, setVisible] = React.useState(PAGE_SIZE);
   const current = React.useRef(key);
@@ -119,14 +153,14 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams, archiv
       ? (async () => {
         const all: MemoryEntry[] = [];
         for (;;) {
-          const res = await apiGet<MemoryList>(memoryListPath(q, scope, type, all.length, ALL_ROWS, archived));
+          const res = await apiGet<MemoryList>(memoryListPath(q, scope, type, all.length, ALL_ROWS, archived, sort, dir));
           all.push(...res.entries);
           if (res.entries.length === 0 || all.length >= res.total) break;
         }
         const kept = applyFilters(all, MEMORY_FILTERS, new URLSearchParams(chips));
         return { entries: kept, total: kept.length };
       })()
-      : apiGet<MemoryList>(memoryListPath(q, scope, type, offset, limit, archived));
+      : apiGet<MemoryList>(memoryListPath(q, scope, type, offset, limit, archived, sort, dir));
     fetched.then(
       (res) => {
         if (current.current !== forKey) return;
@@ -139,7 +173,7 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams, archiv
     );
     // savedRows is left out on purpose: it is read for the list's first load, and the save of a new
     // count (after Load more) must not reload the list
-  }, [key, q, scope, type, here, chips, archived]);
+  }, [key, q, scope, type, here, chips, archived, sort, dir]);
 
   React.useEffect(() => { setVisible(savedRows); load(0); }, [load]);
   const mine = pages && pages.key === key ? pages : null;
@@ -156,7 +190,7 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams, archiv
   return { pages: mine, entries, loaded, loadMore, reload };
 }
 
-function MemoryRow({ m, chosen, onOpen }: { m: MemoryEntry; chosen: boolean; onOpen: (id: number) => void }) {
+function MemoryRow({ m, chosen, onOpen, byUpdated }: { m: MemoryEntry; chosen: boolean; onOpen: (id: number) => void; byUpdated: boolean }) {
   return (
     <button data-testid={"memory-row-" + m.id} onClick={() => onOpen(m.id)}
       style={{ all: "unset", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: 6, padding: "12px 20px", cursor: "pointer", borderLeft: "3px solid " + (chosen ? "var(--accent)" : "transparent"), background: chosen ? "var(--surface-hover)" : "transparent", borderTop: "1px solid var(--border-hair)" }}>
@@ -169,6 +203,7 @@ function MemoryRow({ m, chosen, onOpen }: { m: MemoryEntry; chosen: boolean; onO
       <span style={{ fontSize: 13, color: "var(--text-body)", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" }}>{m.content}</span>
       <span style={{ display: "flex", gap: 10, flexWrap: "wrap", ...monoSmall }}>
         <span>{m.created_at.slice(0, 10)}</span>
+        {byUpdated && <span data-testid={"updated-" + m.id}>{"updated " + (m.updated_at ? m.updated_at.slice(0, 10) : "—")}</span>}
         {m.ticket_ids.length > 0 && <span>{m.ticket_ids.join(" · ")}</span>}
       </span>
       {m.retired_reason !== undefined && (
@@ -317,9 +352,9 @@ function MemoryDetailCard({ id, onOpen, onArchive, onRestore }: {
 
 /**
  * Workspace › Memory: the active entries, or the archived ones (`?view=archived`), with search,
- * scope, type and importance filters, and one entry's detail and chain. The view is the URL
- * (`?view=&q=&scope=&type=&imp=&id=`, memory #381); opening an entry is a history step, so Back
- * clears the selection. The one write is archive and restore (DASH-D1-012): the brain's retire and
+ * scope, type and importance filters, a sort over the whole list, and one entry's detail and chain.
+ * The view is the URL (`?view=&q=&scope=&type=&imp=&sort=&dir=&id=`, memory #381); opening an
+ * entry is a history step, so Back clears the selection. The one write is archive and restore (DASH-D1-012): the brain's retire and
  * restore, through POST /api/memory/:id/retire and /restore. A toast after an archive has Undo.
  */
 export function MemoryScreen() {
@@ -377,6 +412,8 @@ export function MemoryScreen() {
     if (await write("retire", entry, reason)) toast("#" + entry + " archived", "ok", { label: "Undo", onAction: () => void restore(entry, "") });
   };
   const list = useScrollMemory<HTMLDivElement>("memory", loaded);
+  const sorts = archived ? ARCHIVED_SORTS : MEMORY_SORTS;
+  const byUpdated = sortState(query, sorts).option.value === "updated";
   const scopes = [{ value: ALL_SCOPES, label: "All scopes" }, { value: "global", label: "global" }, ...projects.map((p) => ({ value: p.name, label: p.name }))];
   if (!scopes.some((s) => s.value === scope)) scopes.push({ value: scope, label: scope });
   return (
@@ -386,6 +423,7 @@ export function MemoryScreen() {
         <div style={{ width: 280 }}><Input label="Search" aria-label="Search" placeholder="dashboard, recall…" value={text} onChange={(e) => setText(e.target.value)} /></div>
         <div style={{ width: 200 }}><Select label="Scope" aria-label="Scope" value={scope} onChange={(e) => setQuery({ scope: e.target.value === ALL_SCOPES ? null : e.target.value })} options={scopes} /></div>
         <FilterRow variables={MEMORY_FILTERS} query={query} />
+        <SortControls options={sorts} query={query} />
         <Tabs value={archived ? ARCHIVED_VIEW : "active"} onChange={(v) => setQuery({ view: v === ARCHIVED_VIEW ? ARCHIVED_VIEW : null })} tabs={[
           { value: "active", label: "Active" },
           { value: ARCHIVED_VIEW, label: "Archived" },
@@ -397,7 +435,7 @@ export function MemoryScreen() {
           <div style={{ padding: "0 20px" }}>
             <ListState what="memories" data={loaded ? pages : null} error={pages?.error ?? null} empty={(archived ? "No archived memories" : "No memories") + (q ? " match" : "")} count={entries.length} />
           </div>
-          {entries.map((m) => <MemoryRow key={m.id} m={m} chosen={id === String(m.id)} onOpen={openEntry} />)}
+          {entries.map((m) => <MemoryRow key={m.id} m={m} chosen={id === String(m.id)} onOpen={openEntry} byUpdated={byUpdated} />)}
           {pages && entries.length < pages.total && (
             <div style={{ padding: "12px 20px" }}>
               <Button size="sm" variant="secondary" disabled={pages.loading} onClick={loadMore}>{pages.loading ? "Loading…" : "Load more"}</Button>

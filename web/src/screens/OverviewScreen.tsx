@@ -13,6 +13,7 @@ import { kitMono } from "../shell/kit";
 import { useOverview } from "../shell/overview";
 import { keepProductName } from "../shell/productName";
 import { useCopy } from "../shell/copy";
+import { applyFilters, FilterRow, type FilterVariable } from "./filters";
 import { compareBy, sortItems, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
 
@@ -39,6 +40,25 @@ export const PROJECT_SORTS: readonly SortOption<Project>[] = [
   { value: "name", label: "Name (A–Z)", asc: "A–Z", desc: "Z–A", defaultDir: "asc", compare: compareBy(byName) },
   { value: "created", label: "Date created", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((p) => at(p.created_at), byName) },
   { value: "modified", label: "Last modified", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((p) => at(p.modified_at), byName) },
+];
+
+/** A project card's row: the project with its /api/overview counts (null when it has none: its folder is gone). */
+export type ProjectRow = Project & { awaiting_you: number | null; pending_checklists: number | null };
+
+const hasSome = (raw: unknown): string | null => (typeof raw === "number" && raw > 0 ? "yes" : null);
+
+/**
+ * The project cards' chips (DASH-D1-026), each a one-chip group, so two chips mean both:
+ * `?awaiting=yes` has tickets awaiting you, `pending=yes` has pending checklists (both from
+ * /api/overview per_project), `active=yes` is the active project only (/api/projects `active`: the
+ * project whose `branch:` the simplex_mind checkout is on, project_resolver.get_active_project()),
+ * and `missing=hide` hides the projects whose folder is gone (`path_exists`).
+ */
+export const PROJECT_FILTERS: readonly FilterVariable<ProjectRow>[] = [
+  { key: "awaiting", label: "Has tickets awaiting you", hideLabel: true, field: "awaiting_you", values: [{ value: "yes", label: "Has tickets awaiting you" }], bucket: hasSome },
+  { key: "pending", label: "Has pending checklists", hideLabel: true, field: "pending_checklists", values: [{ value: "yes", label: "Has pending checklists" }], bucket: hasSome },
+  { key: "active", label: "Active project only", hideLabel: true, field: "active", values: [{ value: "yes", label: "Active project only" }], bucket: (raw) => (raw === true ? "yes" : null) },
+  { key: "missing", label: "Hide missing folders", hideLabel: true, field: "path_exists", values: [{ value: "hide", label: "Hide missing folders" }], bucket: (raw) => (raw === true ? "hide" : null) },
 ];
 
 /** A same-origin link that moves through the router instead of reloading the page. */
@@ -103,7 +123,8 @@ function OverviewBody({ data, projects }: { data: Overview; projects: PollState<
   const perProject = Array.isArray(data.per_project) ? data.per_project : [];   // a malformed answer reads as no counts, not a crash
   const counts = new Map(perProject.map((c) => [c.name, c]));
   const query = useSearchParams();
-  const registered = sortItems(projects.data ?? [], query, PROJECT_SORTS);
+  const rows: ProjectRow[] = (projects.data ?? []).map((p) => ({ ...p, awaiting_you: counts.get(p.name)?.awaiting_you ?? null, pending_checklists: counts.get(p.name)?.pending_checklists ?? null }));
+  const registered = sortItems(applyFilters(rows, PROJECT_FILTERS, query), query, PROJECT_SORTS);
   const queues = QUEUES.map((q) => ({ ...q, count: data[q.key] })).filter((q): q is typeof q & { count: number } => q.count !== null && q.count > 0);
   return (
     <>
@@ -129,9 +150,12 @@ function OverviewBody({ data, projects }: { data: Overview; projects: PollState<
       <div>
         <div style={{ display: "flex", gap: 16, alignItems: "flex-end", justifyContent: "space-between", flexWrap: "wrap", marginBottom: 10 }}>
           <div style={{ ...kitMono, paddingBottom: 8 }}>{projects.data === null ? "Projects" : "Projects · " + registered.length}</div>
-          <SortControls options={PROJECT_SORTS} query={query} />
+          <div style={{ display: "flex", gap: 16, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <FilterRow variables={PROJECT_FILTERS} query={query} />
+            <SortControls options={PROJECT_SORTS} query={query} />
+          </div>
         </div>
-        <ListState what="projects" data={projects.data} error={projects.error} empty="No projects registered" count={registered.length} />
+        <ListState what="projects" data={projects.data} error={projects.error} empty={rows.length ? "No projects match the filters" : "No projects registered"} count={registered.length} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(260px,1fr))", gap: 20 }}>
           {registered.map((p) => <ProjectCard key={p.name} project={p} counts={counts.get(p.name)} />)}
         </div>

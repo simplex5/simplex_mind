@@ -1,7 +1,7 @@
 import * as React from "react";
-import { ListChecks, X } from "lucide-react";
+import { ListChecks, ListFilter, X } from "lucide-react";
 import { usePoll } from "../api";
-import type { FindingState, Project, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus, TicketType } from "../api/types";
+import type { Finding, FindingState, Project, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus, TicketType } from "../api/types";
 import { checklistRoute } from "../checklist/route";
 import { Badge, type BadgeProps } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
@@ -12,7 +12,8 @@ import { Icon } from "../components/Icon";
 import { closeItem, navigate, openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
-import { applyFilters, chosenValues, FilterRow, type FilterVariable } from "./filters";
+import { applyFilters, chosenCount, chosenValues, FilterRow, prefixed, valueCounts, type FilterVariable } from "./filters";
+import { compareBy, DirButton, sortItems, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
 import { useGet } from "./useGet";
 
@@ -42,6 +43,8 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
   { key: "done", label: "Done · 14 days", tone: "ok", statuses: ["done", "wont_fix"] },
 ];
 
+const OPEN_COLUMN = BOARD_COLUMNS[0] as BoardColumn;
+
 const PRIORITIES: readonly TicketPriority[] = ["critical", "high", "medium", "low"];
 const TYPES: readonly TicketType[] = ["bug", "feature", "task", "improvement", "documentation", "consideration"];
 const capital = (v: string) => v.charAt(0).toUpperCase() + v.slice(1);
@@ -55,6 +58,44 @@ export const BOARD_FILTERS: readonly FilterVariable<Ticket>[] = [
   { key: "priority", label: "Priority", field: "priority", values: PRIORITIES.map((v) => ({ value: v, label: capital(v) })) },
   TYPE_FILTER,
 ];
+
+/** critical first: the brain's order (CLAUDE.md, Ticket Protocol). */
+const PRIORITY_RANK: Record<TicketPriority, number> = { critical: 3, high: 2, medium: 1, low: 0 };
+const dbKey = (ts: string | null): number | null => {
+  const t = dbTime(ts);
+  return Number.isNaN(t) ? null : t;
+};
+
+const byCreated = compareBy<Ticket>((t) => dbKey(t.created_at));
+
+/**
+ * Each column's own sorts (DASH-D1-020), as `?open.sort=updated&open.dir=desc`. The default is the
+ * brain's order, priority then oldest; the oldest-first tie holds in either direction. A ticket with
+ * no updated_at sorts last either way. Tickets equal on every key keep the API's order.
+ */
+export const COLUMN_SORTS: readonly SortOption<Ticket>[] = [
+  { value: "priority", label: "Priority", asc: "Low first", desc: "Critical first", defaultDir: "desc",
+    compare: (a, b, dir) => (PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]) * dir || byCreated(a, b, 1) },
+  { value: "created", label: "Date created", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: byCreated },
+  { value: "updated", label: "Last updated", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((t) => dbKey(t.updated_at), (t) => dbKey(t.created_at)) },
+];
+
+/** A column's URL key prefix: its key and a dot (`open.`, `awaiting.`). */
+export const columnPrefix = (col: Pick<BoardColumn, "key">): string => col.key + ".";
+
+/** A column's own filter chips (priority, type), keyed under its prefix: `?awaiting.priority=high`. */
+export function columnFilters(col: Pick<BoardColumn, "key">): FilterVariable<Ticket>[] {
+  return prefixed(BOARD_FILTERS, columnPrefix(col));
+}
+
+const FINDING_STATES: readonly { value: FindingState; label: string }[] = [
+  { value: "open", label: "Open" }, { value: "fixed", label: "Fixed" }, { value: "accepted_limit", label: "Accepted limit" },
+  { value: "wont_fix", label: "Won't fix" }, { value: "moved", label: "Moved" },
+];
+/** The ticket panel's findings chips (DASH-D1-024), namespaced off the Board's own keys: `?f.state=open,fixed`. */
+export const FINDING_FILTERS: readonly FilterVariable<Finding>[] = [{ key: "f.state", label: "State", field: "state", values: FINDING_STATES }];
+/** `?notes=oldest` turns the panel's notes oldest first; newest first is the default. */
+export const NOTES_KEY = "notes";
 
 const STATUS_TONE: Record<TicketStatus, Tone> = {
   open: "accent", in_progress: "purple", blocked: "warn", pending_user_verification: "info", done: "ok", wont_fix: "ok", merged: "neutral",
@@ -155,18 +196,26 @@ function TicketCard({ ticket, onOpen, chosen }: { ticket: Ticket; onOpen: (id: s
   );
 }
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
+function Section({ label, right, children }: { label: string; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid var(--border-hair)", paddingTop: 12 }}>
-      <span style={kitMono}>{label}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={kitMono}>{label}</span>
+        {right && <span style={{ marginLeft: "auto" }}>{right}</span>}
+      </div>
       {children}
     </section>
   );
 }
 
-function TicketPanel({ id, onClose }: { id: string; onClose: () => void }) {
+function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; query: URLSearchParams }) {
   const { data, error } = useGet<TicketDetail>("/api/tickets/" + encodeURIComponent(id));
-  const notes = data ? splitNotes(data.notes) : [];
+  const oldest = query.get(NOTES_KEY) === "oldest";
+  const newestFirst = data ? splitNotes(data.notes) : [];
+  const notes = oldest ? [...newestFirst].reverse() : newestFirst;
+  const allFindings = data && Array.isArray(data.findings) ? data.findings : [];
+  const findings = applyFilters(allFindings, FINDING_FILTERS, query);
+  const findingCounts = Object.fromEntries(FINDING_FILTERS.map((v) => [v.key, valueCounts(allFindings, v)]));
   return (
     <aside data-testid="ticket-panel" aria-label={"Ticket " + id} style={{ width: 440, flex: "none", borderLeft: "2px solid var(--border-default)", overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -190,9 +239,11 @@ function TicketPanel({ id, onClose }: { id: string; onClose: () => void }) {
               {ticketChecklistRoute(data) && <div><OpenChecklist to={ticketChecklistRoute(data)} path={data.checklist} /></div>}
             </Section>
           )}
-          <Section label={"Findings · " + data.findings.length}>
-            {data.findings.length === 0 && <span style={{ ...kitMono, ...FAINT }}>None</span>}
-            {data.findings.map((f) => (
+          <Section label={"Findings · " + (findings.length === allFindings.length ? allFindings.length : findings.length + " of " + allFindings.length)}>
+            {allFindings.length > 0 && <FilterRow variables={FINDING_FILTERS} query={query} counts={findingCounts} />}
+            {allFindings.length === 0 && <span style={{ ...kitMono, ...FAINT }}>None</span>}
+            {allFindings.length > 0 && findings.length === 0 && <span data-testid="findings-none-match" style={{ ...kitMono, ...FAINT }}>None in this state</span>}
+            {findings.map((f) => (
               <div key={f.seq} data-testid="finding" style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 0", borderBottom: "1px solid var(--border-hair)" }}>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--lavender)" }}>{"F" + f.seq}</span>
@@ -203,7 +254,10 @@ function TicketPanel({ id, onClose }: { id: string; onClose: () => void }) {
               </div>
             ))}
           </Section>
-          <Section label={"Notes · " + notes.length}>
+          <Section label={"Notes · " + notes.length} right={notes.length > 0 && (
+            <DirButton dir={oldest ? "asc" : "desc"} text={oldest ? "Oldest first" : "Newest first"} otherText={oldest ? "Newest first" : "Oldest first"} testId="notes-dir"
+              onToggle={() => setQuery({ [NOTES_KEY]: oldest ? null : "oldest" })} />
+          )}>
             {notes.length === 0 && <span style={{ ...kitMono, ...FAINT }}>None</span>}
             {notes.map((n, i) => (
               <div key={i} data-testid="note" style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 0", borderBottom: "1px solid var(--border-hair)" }}>
@@ -219,10 +273,34 @@ function TicketPanel({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 /**
+ * A column head's own sort and filter (DASH-D1-020): the sort select and its arrow, and a filter
+ * button naming how many chips are set, which opens the column's chip row under the head. Whether
+ * the row is open is the head's own; the chips and the sort are in the URL under the column's prefix.
+ */
+function ColumnControls({ col, query }: { col: BoardColumn; query: URLSearchParams }) {
+  const [open, setOpen] = React.useState(false);
+  const variables = columnFilters(col);
+  const set = chosenCount(query, variables);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--border-hair)" }}>
+      <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+        <SortControls options={COLUMN_SORTS} query={query} prefix={columnPrefix(col)} compact name={col.label} />
+        <Button size="sm" variant="ghost" icon={<Icon icon={ListFilter} size={14} />} aria-expanded={open} aria-label={"Filter " + col.label + (set ? " · " + set + " set" : "")}
+          data-testid={"column-filter-" + col.key} title={open ? "Hide this column's filters" : "Filter this column"}
+          style={set ? { color: "var(--phosphor)" } : undefined} onClick={() => setOpen((o) => !o)}>{set ? String(set) : null}</Button>
+      </div>
+      {open && <FilterRow variables={variables} query={query} />}
+    </div>
+  );
+}
+
+/**
  * Workspace › Board: every ticket in the brain's statuses, read only. The view is the URL (memory
  * #381): `?project=` filters through the API; `q=` (the text filter), `priority=`, `type=` and
- * `considerations=1` filter here, and `ticket=` is the open panel. Opening a ticket is a history
- * step, so Back closes it; the rest swap the entry.
+ * `considerations=1` filter here, and `ticket=` is the open panel. Each column has its own sort and
+ * chips under its prefix (`open.sort=`, `awaiting.priority=`, DASH-D1-020), applied after the
+ * board-wide filters; the open panel's findings chips and notes order are `f.state=` and `notes=`
+ * (DASH-D1-024). Opening a ticket is a history step, so Back closes it; the rest swap the entry.
  */
 export function BoardScreen() {
   const query = useSearchParams();
@@ -232,13 +310,20 @@ export function BoardScreen() {
   const path = "/api/tickets" + (project ? "?project=" + encodeURIComponent(project) : "");
   const { data, error } = usePoll<TicketList>(path, BOARD_POLL_MS);
   const projects = usePoll<Project[]>("/api/projects").data ?? [];
-  // Choosing type Consideration shows them: the toggle is not needed then (DASH-D1-013).
+  // Choosing type Consideration shows them: the toggle is not needed then (DASH-D1-013). The Open
+  // column's own Type chip shows them in that column the same way.
   const typeConsideration = chosenValues(query, TYPE_FILTER).includes("consideration");
-  const considerations = query.get("considerations") === "1" || typeConsideration;
+  const openTypeConsideration = prefixed([TYPE_FILTER], columnPrefix(OPEN_COLUMN)).some((v) => chosenValues(query, v).includes("consideration"));
+  const considerations = query.get("considerations") === "1" || typeConsideration || openTypeConsideration;
   const needle = q.trim().toLowerCase();
   const all = data && Array.isArray(data.tickets) ? data.tickets : [];   // a malformed answer reads as no tickets, not a crash
   const tickets = applyFilters(all.filter((t) => !needle || t.id.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle)), BOARD_FILTERS, query);
-  const columns = boardColumns(tickets, Date.now(), considerations);
+  // the board-wide filters first, then each column's own chips and sort
+  const columns = boardColumns(tickets, Date.now(), considerations)
+    .map((list, i) => {
+      const col = BOARD_COLUMNS[i] as BoardColumn;
+      return sortItems(applyFilters(list, columnFilters(col), query), query, COLUMN_SORTS, columnPrefix(col));
+    });
   const considerationCount = tickets.filter(isOpenConsideration).length;
   const shown = columns.reduce((n, c) => n + c.length, 0);
   const options = [{ value: "", label: "All projects" }, ...projects.map((p) => ({ value: p.name, label: p.name }))];
@@ -278,6 +363,7 @@ export function BoardScreen() {
                       <span style={{ fontFamily: "var(--font-display)", fontSize: 21, lineHeight: 1, textTransform: "uppercase", color: "var(--phosphor)" }}>{col.label}</span>
                       <span style={{ marginLeft: "auto" }}><Badge tone={col.tone} data-testid={"count-" + col.key}>{list.length}</Badge></span>
                     </div>
+                    <ColumnControls col={col} query={query} />
                     <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 10 }}>
                       {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={openTicket} chosen={chosen === t.id} />)}
                       {!list.length && <div style={{ ...kitMono, ...FAINT, padding: "8px 2px" }}>Empty</div>}
@@ -288,7 +374,7 @@ export function BoardScreen() {
             </div>
           )}
         </main>
-        {chosen && <TicketPanel key={chosen} id={chosen} onClose={() => closeItem("ticket")} />}
+        {chosen && <TicketPanel key={chosen} id={chosen} query={query} onClose={() => closeItem("ticket")} />}
       </div>
     </>
   );

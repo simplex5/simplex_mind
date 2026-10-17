@@ -167,21 +167,21 @@ def test_archived_lists_retired_entries_and_not_superseded_ones(mem, live):
     assert get(live, "/api/memory?archived=1")[1] == {"entries": [], "total": 0}
     for entry_id in (g, a, b):
         assert post(live, f"/api/memory/{entry_id}/retire", {"reason": f"reason {entry_id}"})[0] == 200
-    status, body = get(live, "/api/memory?archived=1")
+    status, body = get(live, "/api/memory?archived=1&sort=importance")
     assert status == 200
     assert ids(body) == [g, a, b] and body["total"] == 3          # importance, then newest, as the list
     assert mem.ids["old"] not in ids(body)                         # superseded: inactive, not archived
     first = body["entries"][0]
     assert first["retired_reason"] == f"reason {g}" and len(first["retired_at"]) == 10
-    assert set(first) == {"id", "type", "importance", "scope", "content", "tags", "created_at", "superseded_by",
-                          "ticket_ids", "retired_at", "retired_reason"}
+    assert set(first) == {"id", "type", "importance", "scope", "content", "tags", "created_at", "updated_at",
+                          "superseded_by", "ticket_ids", "retired_at", "retired_reason"}
     # the same scope, type and search filters as the active list, and its paging
-    assert ids(get(live, "/api/memory?archived=1&scope=alpha")[1]) == [g, a]
+    assert ids(get(live, "/api/memory?archived=1&scope=alpha&sort=importance")[1]) == [g, a]
     assert ids(get(live, "/api/memory?archived=1&scope=global")[1]) == [g]
-    assert ids(get(live, "/api/memory?archived=1&scope=*")[1]) == [g, a, b]
+    assert ids(get(live, "/api/memory?archived=1&scope=*&sort=importance")[1]) == [g, a, b]
     assert ids(get(live, "/api/memory?archived=1&type=decision")[1]) == [a]
     assert ids(get(live, "/api/memory?archived=1&q=DEPLOYMENT")[1]) == [b]
-    _, body = get(live, "/api/memory?archived=1&limit=1&offset=1")
+    _, body = get(live, "/api/memory?archived=1&limit=1&offset=1&sort=importance")
     assert ids(body) == [a] and body["total"] == 3
     assert get(live, "/api/memory?archived=1&scope=nope")[0] == 404
     assert get(live, "/api/memory?archived=1&type=note")[0] == 400

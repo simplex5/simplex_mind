@@ -171,6 +171,8 @@ export interface MemoryEntry {
   content: string;
   tags: unknown[];
   created_at: string;
+  /** The last write to the row (a retire or restore included); null when the brain stored none. */
+  updated_at: string | null;
   superseded_by: number | null;
   ticket_ids: string[];
   /**
@@ -192,7 +194,7 @@ export interface MemoryEntryFull extends MemoryEntry {
   [column: string]: unknown;
 }
 
-/** GET /api/memory?[archived=1&]q=&scope=&type=&limit=&offset= */
+/** GET /api/memory?[archived=1&]q=&scope=&type=&sort=&dir=&limit=&offset= (sorted whole on the server, then paged) */
 export interface MemoryList {
   entries: MemoryEntry[];
   total: number;

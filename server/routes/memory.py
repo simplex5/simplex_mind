@@ -1,10 +1,10 @@
 """GET /api/memory and /api/memory/:id, and archive and restore (DASH-D1-012). The reads never write
 access bookkeeping (ruling R-D3, memory #369).
 
-    /api/memory?q=&scope=&type=&limit=&offset=
-        {entries: [{id, type, importance, scope, content, tags, created_at, superseded_by,
-                    ticket_ids}], total}
-    /api/memory?archived=1&q=&scope=&type=&limit=&offset=
+    /api/memory?q=&scope=&type=&sort=&dir=&limit=&offset=
+        {entries: [{id, type, importance, scope, content, tags, created_at, updated_at,
+                    superseded_by, ticket_ids}], total}
+    /api/memory?archived=1&q=&scope=&type=&sort=&dir=&limit=&offset=
         the same, for the retired entries (inactive, no successor), each with retired_at and
         retired_reason
     /api/memory/:id
@@ -14,9 +14,17 @@ access bookkeeping (ruling R-D3, memory #369).
 
 - memory_db.get_entry() and search_entries() both write memory_access_log (get_entry also bumps
   access_count), and memory_recall's hook functions log; none of them is called here.
-- A list is memory_db.list_entries(). A search (`q` not empty) is this server's own query on a
-  read-only connection to memory_db.DB_PATH: `scope_predicate AND content LIKE ? ESCAPE '\\'`,
-  the text escaped, newest-important first like list_entries.
+- A list is memory_db.list_entries(), read whole (LIMIT_MAX rows a call) and sorted and paged
+  here, so a sort orders the whole list and not one page (DASH-D1-021). A search (`q` not empty)
+  is this server's own query on a read-only connection to memory_db.DB_PATH:
+  `scope_predicate AND content LIKE ? ESCAPE '\\'`, the text escaped, every hit read and sorted
+  the same way.
+- sort (DASH-D1-021, 027): `created` (the default), `updated` or `importance`, and in the archived
+  list also `archived`, the retired_at date (its default); dir `desc` (the default) or `asc`. Ties
+  fall to the next key in the same direction: updated -> created -> id, importance -> created ->
+  id, archived -> updated_at (the retire's own time) -> id, created -> id; importance desc is
+  list_entries' own order. An entry with no value for the sort (no updated_at, no retire note)
+  comes after every entry with one, in either direction.
 - scope: `*` (the default) every scope, `global` global only, a project name that project plus
   global: exactly memory_db.scope_predicate()'s values. Any other name is an unknown project.
 - ticket_ids are the ticket ids among the entry's tags, where `memory_write.py --ticket` puts
@@ -46,7 +54,7 @@ from server.routes.common import (LIMIT_MAX, Fail, answers, capped_limit, checke
                                   memory_db, memory_recall, memory_tree, project_or_404, ticket_db)
 
 LIST_DEFAULT = 100   # list_entries()'s own default
-LIST_FIELDS = ("id", "type", "importance", "scope", "content", "created_at", "superseded_by")
+LIST_FIELDS = ("id", "type", "importance", "scope", "content", "created_at", "updated_at", "superseded_by")
 RETIRE_REASON = "archived by the user in the dashboard"
 RESTORE_REASON = "restored by the user in the dashboard"
 RETIRED_NOTE = re.compile(r"(?:^|; )retired (\d{4}-\d{2}-\d{2}): ")   # retire_entry()'s note
@@ -103,23 +111,64 @@ def in_scope(row: dict, scope: str) -> bool:
     return row.get("scope") in (scope, "global")
 
 
-def archived(text: str, scope: str, entry_type: str | None, limit: int, offset: int) -> tuple[list, int]:
-    """The retired entries, read through list_entries(active_only=False) in whole pages."""
+SORTS = ("created", "updated", "importance")
+ARCHIVED_SORTS = ("archived", *SORTS)   # the first of each is its list's default
+DIRS = ("desc", "asc")                  # desc is the default
+
+
+def _sort_key(sort: str):
+    """The row's keys for `sort`, the first None when the row has no value for it."""
+    if sort == "archived":
+        return lambda r: (retirement(r)["retired_at"], r.get("updated_at") or "", r["id"])
+    if sort == "updated":
+        return lambda r: (r.get("updated_at") or None, r.get("created_at") or "", r["id"])
+    if sort == "importance":
+        return lambda r: (r.get("importance"), r.get("created_at") or "", r["id"])
+    return lambda r: (r.get("created_at") or None, r["id"])
+
+
+def sorted_rows(rows: list, sort: str, direction: str) -> list:
+    """The rows in `sort` order, `direction` desc or asc; rows without a value for it last either way."""
+    key = _sort_key(sort)
+    keyed = [(key(r), r) for r in rows]
+    desc = direction == "desc"
+    have = sorted((kr for kr in keyed if kr[0][0] is not None), key=lambda kr: kr[0], reverse=desc)
+    lack = sorted((kr for kr in keyed if kr[0][0] is None), key=lambda kr: kr[0][1:], reverse=desc)
+    return [r for _, r in have + lack]
+
+
+def sort_params(q: dict, archived_view: bool) -> tuple[str, str]:
+    allowed = ARCHIVED_SORTS if archived_view else SORTS
+    sort = q.get("sort") or allowed[0]
+    if sort not in allowed:
+        raise Fail(400, f"invalid sort '{sort}': one of {', '.join(allowed)}")
+    direction = q.get("dir") or DIRS[0]
+    if direction not in DIRS:
+        raise Fail(400, f"invalid dir '{direction}': one of {', '.join(DIRS)}")
+    return sort, direction
+
+
+def every_entry(**filters) -> list:
+    """Every row list_entries() gives for the filters, read LIMIT_MAX at a time (it writes nothing)."""
     mdb = memory_db()
     rows: list = []
     while True:
-        page = checked(mdb.list_entries(entry_type=entry_type, active_only=False, limit=LIMIT_MAX,
-                                        offset=len(rows), project_scope="*"))
+        page = checked(mdb.list_entries(limit=LIMIT_MAX, offset=len(rows), **filters))
         rows.extend(page["entries"])
         if not page["entries"] or len(rows) >= page["total"]:
-            break
+            return rows
+
+
+def archived(text: str, scope: str, entry_type: str | None) -> list:
+    """The retired entries, read through list_entries(active_only=False)."""
+    rows = every_entry(entry_type=entry_type, active_only=False, project_scope="*")
     needle = text.lower()
-    kept = [r for r in rows if is_archived(r) and in_scope(r, scope)
+    return [r for r in rows if is_archived(r) and in_scope(r, scope)
             and (not needle or needle in (r.get("content") or "").lower())]
-    return kept[offset:offset + limit], len(kept)
 
 
-def search(text: str, scope: str, entry_type: str | None, limit: int, offset: int) -> tuple[list, int]:
+def search(text: str, scope: str, entry_type: str | None) -> list:
+    """Every active entry in scope whose content holds `text`, case-blind for ASCII."""
     mdb = memory_db()
     pred_sql, params = mdb.scope_predicate(scope)
     where = f"{pred_sql} AND content LIKE ? ESCAPE '\\'"
@@ -130,13 +179,10 @@ def search(text: str, scope: str, entry_type: str | None, limit: int, offset: in
     conn = sqlite3.connect(f"file:{Path(mdb.DB_PATH).as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
-        rows = conn.execute(f"SELECT * FROM memory_entries WHERE {where} "
-                            "ORDER BY importance DESC, created_at DESC LIMIT ? OFFSET ?",
-                            [*params, limit, offset]).fetchall()
-        total = conn.execute(f"SELECT COUNT(*) FROM memory_entries WHERE {where}", params).fetchone()[0]
+        rows = conn.execute(f"SELECT * FROM memory_entries WHERE {where}", params).fetchall()
     finally:
         conn.close()
-    return [mdb.row_to_dict(r) for r in rows], total
+    return [mdb.row_to_dict(r) for r in rows]
 
 
 @answers
@@ -152,15 +198,17 @@ def list_memory(req: Request) -> tuple[int, dict]:
     limit = capped_limit(q, LIST_DEFAULT)
     offset = int_param(q, "offset", 0)
     text = (q.get("q") or "").strip()
-    if q.get("archived") == "1":
-        entries, total = archived(text, scope, entry_type, limit, offset)
-        return 200, {"entries": [archived_row(e) for e in entries], "total": total}
-    if text:
-        entries, total = search(text, scope, entry_type, limit, offset)
+    archived_view = q.get("archived") == "1"
+    sort, direction = sort_params(q, archived_view)
+    if archived_view:
+        rows = archived(text, scope, entry_type)
+    elif text:
+        rows = search(text, scope, entry_type)
     else:
-        result = checked(mdb.list_entries(entry_type=entry_type, limit=limit, offset=offset, project_scope=scope))
-        entries, total = result["entries"], result["total"]
-    return 200, {"entries": [list_row(e) for e in entries], "total": total}
+        rows = every_entry(entry_type=entry_type, project_scope=scope)
+    page = sorted_rows(rows, sort, direction)[offset:offset + limit]
+    shape = archived_row if archived_view else list_row
+    return 200, {"entries": [shape(e) for e in page], "total": len(rows)}
 
 
 def entry_id_param(req: Request) -> int:

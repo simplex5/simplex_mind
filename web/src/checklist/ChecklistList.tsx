@@ -1,9 +1,11 @@
 import { usePoll } from "../api";
 import type { ChecklistSummary } from "../api/types";
 import { Badge } from "../components/core/Badge";
+import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Tabs } from "../components/navigation/Tabs";
 import { navigate, setQuery, useScrollMemory, useSearchParams } from "../router";
+import { applyFilters, FilterRow, type FilterVariable } from "../screens/filters";
 import { compareBy, sortItems, SortControls, type SortOption } from "../screens/sort";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
@@ -33,6 +35,26 @@ export const CHECKLIST_SORTS: readonly SortOption<ChecklistSummary>[] = [
   { value: "date", label: "Date", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((r) => r.date, roundOf) },
   { value: "round", label: "Round", asc: "Lowest first", desc: "Highest first", defaultDir: "desc", compare: compareBy(roundOf, (r) => r.date) },
 ];
+
+const YES = [{ value: "yes", label: "Yes" }] as const;
+
+/**
+ * The list's chips (DASH-D1-025), as `?stale=yes&closed=yes&reviewed=no`: Stale (commits under its
+ * Covers paths since verification), Cites closed (a cited ticket is done or wont_fix), and whether
+ * the reviewed twin has come back. A completed checklist is not audited (commits_since and
+ * cites_closed null), so it is never Stale or Cites closed.
+ */
+export const CHECKLIST_FILTERS: readonly FilterVariable<ChecklistSummary>[] = [
+  { key: "stale", label: "Stale", hideLabel: true, field: "commits_since", values: [{ ...YES[0], label: "Stale" }], bucket: (raw) => (typeof raw === "number" && raw > 0 ? "yes" : null) },
+  { key: "closed", label: "Cites closed", hideLabel: true, field: "cites_closed", values: [{ ...YES[0], label: "Cites closed" }], bucket: (raw) => (raw === true ? "yes" : null) },
+  { key: "reviewed", label: "Reviewed returned", field: "reviewed_exists", values: [...YES, { value: "no", label: "No" }], bucket: (raw) => (raw ? "yes" : "no") },
+];
+
+/** The rows whose ticket ids hold `needle`, case-blind (`?ticket=alph-d1`); every row when it is blank. */
+export function matchTicket(rows: readonly ChecklistSummary[], needle: string): ChecklistSummary[] {
+  const n = needle.trim().toLowerCase();
+  return n ? rows.filter((r) => r.ticket_ids.some((id) => id.toLowerCase().includes(n))) : [...rows];
+}
 
 /** Rows grouped by project in the order they come in (sorted), pending before done within each group. */
 export function groupChecklists(rows: readonly ChecklistSummary[]): { project: string; rows: ChecklistSummary[] }[] {
@@ -71,16 +93,19 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
 /**
  * Review › Checklists: every project's manual-test checklists, polled every 5 s. The view is the URL
  * (memory #381): `?project=` (the Overview's project cards link here with it), `show=all` (Pending
- * is the default), `sort=` and `dir=`, so leaving a checklist with Back finds the list as it was.
+ * is the default), the chips `stale=`, `closed=`, `reviewed=`, the ticket-id filter `ticket=`, and
+ * `sort=` and `dir=`, so leaving a checklist with Back finds the list as it was. The Pending and
+ * All counts follow the chips and the ticket filter.
  */
 export function ChecklistList() {
   const { data, error } = usePoll<ChecklistSummary[]>("/api/checklists", 5000);
   const query = useSearchParams();
   const project = query.get("project") ?? ALL;
   const show = query.get("show") === "all" ? "all" : "pending";
+  const ticket = query.get("ticket") ?? "";
   const rows = data ?? [];
   const projects = [...new Set(rows.map((r) => r.project))];
-  const inProject = rows.filter((r) => project === ALL || r.project === project);
+  const inProject = applyFilters(matchTicket(rows.filter((r) => project === ALL || r.project === project), ticket), CHECKLIST_FILTERS, query);
   const shown = show === "pending" ? inProject.filter((r) => r.pending) : inProject;
   // the groups keep the server's project order; the sort orders the rows within each
   const groups = groupChecklists(sortItems(shown, query, CHECKLIST_SORTS)).sort((a, b) => projects.indexOf(a.project) - projects.indexOf(b.project));
@@ -96,7 +121,9 @@ export function ChecklistList() {
             { value: "pending", label: "Pending", count: inProject.filter((r) => r.pending).length },
             { value: "all", label: "All", count: inProject.length },
           ]} />
+          <div style={{ width: 200 }}><Input label="Ticket" aria-label="Ticket" placeholder="ticket id" value={ticket} onChange={(e) => setQuery({ ticket: e.target.value })} /></div>
           <SortControls options={CHECKLIST_SORTS} query={query} />
+          <FilterRow variables={CHECKLIST_FILTERS} query={query} />
         </div>
         {error && <div style={{ ...kitMono, color: "var(--danger)" }}>{keepProductName("Cannot load checklists · " + error.message)}</div>}
         {data === null && !error && <div style={kitMono}>Loading checklists…</div>}
