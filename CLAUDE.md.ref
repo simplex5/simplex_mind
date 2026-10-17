@@ -78,6 +78,7 @@ that exists only in that sample data is placeholder-only (simplex_mind Ticket Pr
 ## Commands
 
 ```bash
+simplex-dashboard                                        # the one command: builds if needed, starts the server, opens the browser linked (bin/simplex-dashboard, symlinked in ~/.local/bin)
 cd ~/projects/simplex_dashboard/web && npm install      # once
 cd ~/projects/simplex_dashboard/web && npm run dev      # Vite dev server (proxies /api to 4317)
 cd ~/projects/simplex_dashboard/web && npm run build    # -> web/dist, served by the server
