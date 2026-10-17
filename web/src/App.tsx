@@ -4,6 +4,7 @@ import { CapturesScreen } from "./captures/CapturesScreen";
 import { ChecklistList } from "./checklist/ChecklistList";
 import { ChecklistRunner } from "./checklist/ChecklistRunner";
 import { IssuesScreen } from "./issues/IssuesScreen";
+import { NotesScreen } from "./notes/NotesScreen";
 import { BoardScreen } from "./screens/BoardScreen";
 import { MemoryScreen } from "./screens/MemoryScreen";
 import { OverviewScreen } from "./screens/OverviewScreen";
@@ -37,6 +38,7 @@ export const ROUTES: readonly AppRoute[] = [
   { pattern: "/review/verify", nav: "/review/verify", review: true, render: () => <VerifyScreen /> },
   { pattern: "/board", nav: "/board", render: () => <BoardScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },
+  { pattern: "/notes", nav: "/notes", render: () => <NotesScreen /> },
 ];
 
 export function App() {

@@ -171,6 +171,26 @@ export function openingDraft(draft: IssueDraft | null, single: string, capture: 
   return { ...base, capture, pins: base.capture === capture ? base.pins : [] };
 }
 
+/**
+ * `?id=new&from_note=<note id>`: the new issue's form opened by a note's Make issue (DASH-D1-029). The
+ * key stays in the URL until the issue is created; then the note is promoted to the new ticket (one
+ * PATCH /api/notes/<id>) and the key leaves with the form.
+ */
+export const FROM_NOTE_KEY = "from_note";
+/** The longest title a note's first line gives. */
+export const NOTE_TITLE_MAX = 80;
+
+/**
+ * The new issue's form from a note (Make issue): a fresh draft in the note's project, the title its
+ * first non-blank line (at most NOTE_TITLE_MAX characters), Actual its whole text. It replaces the
+ * stored draft.
+ */
+export function noteDraft(note: { project: string; text: string }): IssueDraft {
+  const first = note.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  // code points, not UTF-16 units: a cut through an emoji would leave half of it, which the brain cannot store
+  return { ...emptyDraft(note.project), title: Array.from(first).slice(0, NOTE_TITLE_MAX).join("").trim(), actual: note.text };
+}
+
 /** An issue in these statuses no longer holds the screenshot its write-up names (routes/issues.py CLOSED_STATUSES). */
 export const CLOSED_STATUSES: readonly TicketStatus[] = ["done", "wont_fix"];
 

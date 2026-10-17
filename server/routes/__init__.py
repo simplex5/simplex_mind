@@ -19,6 +19,9 @@
                 GET /api/templates (an issue is a user-reported bug ticket; DASH-D1-009),
                 GET /api/issues/:id/spend, /api/issues/:id/after, POST /api/issues/:id/verify (DASH-D1-010)
     verify      GET /api/verify/failed-steps (fail marks of pending checklists, read from data/marks/)
+    notes       GET, POST /api/notes, PATCH, DELETE /api/notes/:id, POST /api/notes/:id/restore,
+                POST /api/notes/:id/memory (data/notes/, this repo's own state; Save to memory through
+                memory_write.write_to_memory with an explicit scope; DASH-D1-029)
 
 Every read goes through the brain's own functions (server/brain.py, routes/common.py) and writes
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
@@ -26,12 +29,13 @@ function that writes access bookkeeping (ruling R-D3, memory #369). The only wri
 checklist_write's (marks under data/marks/, and a checklist's `_reviewed.md` twin), the
 dashboard's own data/ files: captures and their contexts under data/captures/ and data/settings.json (ruling R-D16),
 an issue's pinned image and the file naming what it was drawn for under data/issues/, a memory's archive and restore, only through
-memory_db.retire_entry() and restore_entry(), and an issue's bug ticket, only through
+memory_db.retire_entry() and restore_entry(), a note under data/notes/ and its Save to memory, only through
+memory_write.write_to_memory(), and an issue's bug ticket, only through
 ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
 spend is read from conversation_history.db only through agent_usage's read-only functions
 (server/spend.py).
 """
 
 from server.routes import (  # noqa: F401
-    captures, checklist_write, checklists, health, issues, memory, overview, projects, settings, tickets, verify,
+    captures, checklist_write, checklists, health, issues, memory, notes, overview, projects, settings, tickets, verify,
 )

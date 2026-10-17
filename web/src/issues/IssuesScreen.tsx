@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Plus, Send } from "lucide-react";
-import { ApiError, apiGet, usePoll } from "../api";
+import { ApiError, apiGet, apiPatch, usePoll } from "../api";
 import type { ChecklistSummary, Issue, IssueList, IssueProject } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
 import { Badge } from "../components/core/Badge";
@@ -22,7 +22,7 @@ import { useChecklistProgress } from "./checklistProgress";
 import { ExistingIssueEditor, NewIssueEditor, NewIssueRow } from "./IssueEditor";
 import { IssueSpendPanel, SpendRefusedLine } from "./IssueSpend";
 import {
-  areasOf, chosenProjects, ISSUE_SORTS, issueFilters, kTokens, heldBy, openingDraft, plural, PRESELECT_KEY, preselectRefusal, readIssueDraft, SEVERITY_TONE, SPEND_TITLE, statusLabel,
+  areasOf, chosenProjects, FROM_NOTE_KEY, ISSUE_SORTS, issueFilters, kTokens, heldBy, openingDraft, plural, PRESELECT_KEY, preselectRefusal, readIssueDraft, SEVERITY_TONE, SPEND_TITLE, statusLabel,
   STATUS_TONE, writeIssueDraft,
 } from "./model";
 import { PACKET_BESIDE_MIN_WIDTH, PacketCard, useTemplates } from "./PacketCard";
@@ -111,7 +111,8 @@ function newIssue(): void {
  * project, with the list's sort and filters and the editor of the open one. The view is the URL
  * (memory #381): `?project=` (the Project chips, and the header's project), `status=`, `severity=`,
  * `area=`, `shot=`, `circling=`, `sort=`, `dir=`, the open issue's session history `hist.order=asc` and
- * `hist.result=` (its own keys, prefixed: IssueSpend.tsx), and `id=` for the open issue (`new` for the new issue's form).
+ * `hist.result=` (its own keys, prefixed: IssueSpend.tsx), and `id=` for the open issue (`new` for the new issue's form,
+ * with `from_note=` when a note's Make issue opened it: DASH-D1-029).
  * Opening an issue is a history step from the list; Back or Close returns to the list as it is now (R-D17).
  * The list is read with its spend (DASH-D1-010); while the server cannot read spend (503) the screen reads
  * the bare list, the open issue shows no spend, one line gives the brain's reason, and spend is asked again
@@ -220,7 +221,14 @@ export function IssuesScreen() {
   const onCreated = (issue: Issue) => {
     onSaved(issue, issue.capture !== null);
     if (wantsPinnedImage(issue, null)) pinImage(issue);
-    setQuery({ id: issue.id });
+    // opened by a note's Make issue (DASH-D1-029): the note becomes this issue, once, after the first save
+    const fromNote = new URLSearchParams(window.location.search).get(FROM_NOTE_KEY);
+    if (fromNote) {
+      apiPatch("/api/notes/" + encodeURIComponent(fromNote), { promoted: { kind: "issue", id: issue.id } }).catch((err: unknown) => {
+        toast(keepOwnCase(issue.id + " is created, but its note is not marked: " + (err instanceof Error ? err.message : String(err))), "danger");
+      });
+    }
+    setQuery({ id: issue.id, [FROM_NOTE_KEY]: null });
   };
   const close = () => closeItem("id");
   const areasIn = (project: string) => areasOf(all.filter((i) => i.project === project));
@@ -244,6 +252,11 @@ export function IssuesScreen() {
   React.useEffect(() => {
     if (id !== NEW_ID) setPreselectNote(null);
   }, [id]);
+  // a note's Make issue belongs to the new form it opened: closed unsaved, the key leaves, so a later new issue never marks that note
+  const fromNote = query.get(FROM_NOTE_KEY);
+  React.useEffect(() => {
+    if (fromNote !== null && id !== NEW_ID) setQuery({ [FROM_NOTE_KEY]: null });
+  }, [fromNote, id]);
 
   let editor: React.ReactNode;
   if (id === NEW_ID && deciding) {
