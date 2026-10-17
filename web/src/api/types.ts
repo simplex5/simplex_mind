@@ -57,8 +57,24 @@ export interface TicketColumns {
   [column: string]: unknown;
 }
 
+/**
+ * The Board's card meta (DASH-D1-035), added to each row by GET /api/tickets?meta=1; absent without it.
+ * tokens are null when the conversation history predates the token measure (the list's spend_error).
+ */
+export interface TicketMeta {
+  /** Captures under data/captures/ linked to the ticket. */
+  captures?: number;
+  /** The fix rounds the user saw (routes/issues.py fix_rounds). */
+  attempts?: number;
+  tokens?: number | null;
+  main_tokens?: number | null;
+  subagent_tokens?: number | null;
+  /** attempts or main tokens at the project's circle limit. */
+  circling?: boolean;
+}
+
 /** A ticket row as ticket_db.list_tickets returns it. */
-export interface Ticket extends TicketColumns {
+export interface Ticket extends TicketColumns, TicketMeta {
   findings_total: number;
   findings_open: number;
 }
@@ -98,6 +114,8 @@ export interface TicketList {
   /** Uncapped count; `tickets` stops at the limit (2000 at most). */
   total: number;
   findings_summary: FindingsSummary;
+  /** With meta=1: null, or the brain's text when the conversation history cannot give tokens. */
+  spend_error?: string | null;
 }
 
 /** GET /api/checklists?project= : one checklist file. */

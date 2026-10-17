@@ -277,7 +277,7 @@ describe("Board", () => {
     expect(screen.queryByTestId("card-SIMP-D1-007")).toBeNull();
     expect(screen.queryByTestId("card-SIMP-D1-009")).toBeNull();
     expect(within(column("awaiting")).getByTestId("count-awaiting").textContent).toBe("4");
-    expect(screen.getByText(/^9 tickets · Read only · status changes go through Claude$/)).toBeTruthy();
+    expect(screen.getByText(/^9 tickets · 0k tokens · drag cards between columns$/)).toBeTruthy();
   });
 
   it("shows the findings meta in warn only when a finding is open, and the UF and subject meta", async () => {
@@ -322,7 +322,7 @@ describe("Board", () => {
   });
 
   it("says SHOWING N OF M when the answer stops short of its total, and nothing when it does not (F11)", async () => {
-    stubFetch((path) => (path === "/api/tickets" ? { tickets: TICKETS, total: 2312, findings_summary: { open: 0, tickets: 0, top: [], closed_looking: [] } } : undefined));
+    stubFetch((path) => (path === "/api/tickets?meta=1" ? { tickets: TICKETS, total: 2312, findings_summary: { open: 0, tickets: 0, top: [], closed_looking: [] } } : undefined));
     window.history.replaceState(null, "", "/board");
     const { unmount } = render(<App />);
     expect((await screen.findByTestId("capped")).textContent).toBe("Showing " + TICKETS.length + " of 2312");
@@ -424,8 +424,8 @@ describe("Router", () => {
     const calls = stubFetch(tickets);
     window.history.replaceState(null, "", "/board?project=x");
     render(<App />);
-    await waitFor(() => expect(calls.some((c) => c.path === "/api/tickets?project=x")).toBe(true));
-    expect(calls.some((c) => c.path === "/api/tickets")).toBe(false);
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/tickets?project=x&meta=1")).toBe(true));
+    expect(calls.some((c) => c.path === "/api/tickets?meta=1")).toBe(false);
   });
 
   it("the project select and a PROJECTS nav item both set ?project= and the API call follows", async () => {
@@ -435,13 +435,13 @@ describe("Router", () => {
     await screen.findByTestId("card-SIMP-D1-001");
     await act(async () => { fireEvent.change(screen.getByLabelText("Project"), { target: { value: "alpha" } }); });
     expect(window.location.search).toBe("?project=alpha");
-    await waitFor(() => expect(calls.some((c) => c.path === "/api/tickets?project=alpha")).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/tickets?project=alpha&meta=1")).toBe(true));
     window.history.replaceState(null, "", "/overview");
     await act(async () => { window.dispatchEvent(new PopStateEvent("popstate")); });
     const item = await screen.findByRole("button", { name: /^simplex_mind/ });
     await act(async () => { fireEvent.click(item); });
     expect(window.location.pathname + window.location.search).toBe("/board?project=simplex_mind");
-    await waitFor(() => expect(calls.some((c) => c.path === "/api/tickets?project=simplex_mind")).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/tickets?project=simplex_mind&meta=1")).toBe(true));
   });
 
   it("an Overview card's Checklists link opens the list filtered to that project", async () => {
@@ -574,7 +574,7 @@ describe("list states", () => {
     let fail = false;
     vi.stubGlobal("fetch", vi.fn(async (path: string) => {
       if (path === "/api/projects") return json(PROJECTS);
-      if (path === "/api/tickets") return fail ? json({ error: "tickets.db is locked" }, 500) : new Promise<Response>(() => undefined);
+      if (path === "/api/tickets?meta=1") return fail ? json({ error: "tickets.db is locked" }, 500) : new Promise<Response>(() => undefined);
       if (path.startsWith("/api/memory")) return json({ error: "not linked: open the URL the server printed at start" }, 401);
       return json(overview());
     }));
@@ -778,7 +778,7 @@ describe("Board filters by variables (DASH-D1-013)", () => {
   });
 
   it("OR within a group, AND across groups; the column counts follow", async () => {
-    stubFetch((path) => (path === "/api/tickets" ? { tickets: [
+    stubFetch((path) => (path === "/api/tickets?meta=1" ? { tickets: [
       ticket("T-1", "open", { priority: "critical", ticket_type: "bug" }),
       ticket("T-2", "open", { priority: "high", ticket_type: "feature" }),
       ticket("T-3", "in_progress", { priority: "high", ticket_type: "bug" }),

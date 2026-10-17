@@ -1,6 +1,6 @@
 import * as React from "react";
-import { History, ListChecks, ListFilter, X } from "lucide-react";
-import { usePoll } from "../api";
+import { History, Image, ListChecks, ListFilter, RefreshCw, X } from "lucide-react";
+import { ApiError, apiPatch, usePoll } from "../api";
 import type { Finding, FindingState, Project, RoundsAnswer, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus, TicketType } from "../api/types";
 import { checklistRoute } from "../checklist/route";
 import { Badge, type BadgeProps } from "../components/core/Badge";
@@ -9,10 +9,14 @@ import { IconButton } from "../components/core/IconButton";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
+import { kTokens } from "../issues/model";
 import { closeItem, navigate, openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { roundsPath } from "../rounds/model";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
+import { keepOwnCase } from "../shell/productName";
+import { useToast } from "../shell/toast";
+import { BoardDnd, ConfirmMoveDialog, DoneColumn, DRAG_LINE, DROP_LABEL, DropColumn, needsWords, useCardDrag, type DropStatus } from "./boardDrag";
 import { applyFilters, chosenCount, chosenValues, FilterRow, prefixed, valueCounts, type FilterVariable } from "./filters";
 import { compareBy, DirButton, sortItems, SortControls, type SortOption } from "./sort";
 import { DashedNote, ErrorNote, ListState } from "./states";
@@ -24,7 +28,6 @@ type Tone = NonNullable<BadgeProps["tone"]>;
 export const BOARD_POLL_MS = 15000;
 /** How far back the Done column reaches. */
 export const DONE_DAYS = 14;
-export const READ_ONLY_LINE = "Read only · status changes go through Claude";
 /** Five columns at 200 px fit a 1440 px window beside the SideNav (ruling R-D14). */
 export const COLUMN_MIN_PX = 200;
 
@@ -45,19 +48,31 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
 ];
 
 const OPEN_COLUMN = BOARD_COLUMNS[0] as BoardColumn;
+/** The status a column takes as a drop target; the Done column takes two, through its halves (boardDrag.tsx). */
+const COLUMN_DROP: Record<string, DropStatus | null> = { open: "open", in_progress: "in_progress", blocked: "blocked", awaiting: "pending_user_verification", done: null };
 
 const PRIORITIES: readonly TicketPriority[] = ["critical", "high", "medium", "low"];
 const TYPES: readonly TicketType[] = ["bug", "feature", "task", "improvement", "documentation", "consideration"];
 const capital = (v: string) => v.charAt(0).toUpperCase() + v.slice(1);
 
+/** The brain's origins (ticket_db.VALID_ORIGINS), and `none` for a ticket without one. */
+export const ORIGINS = ["user_report", "agent_found", "checklist_review", "automated", "none"] as const;
+
 /**
  * The Board's filter variables (DASH-D1-013): one chip group each, in the URL as
  * `?priority=critical,high&type=bug`. Another variable (subject, origin, user-facing) is one entry.
+ * A column's own chips are Priority and Type (COLUMN_FILTERS); the toolbar's row adds Origin, in the
+ * brain's own values, and the Going in circles chip (DASH-D1-035): `?origin=user_report,none&circling=yes`.
  */
 const TYPE_FILTER: FilterVariable<Ticket> = { key: "type", label: "Type", field: "ticket_type", values: TYPES.map((v) => ({ value: v, label: capital(v) })) };
-export const BOARD_FILTERS: readonly FilterVariable<Ticket>[] = [
+const COLUMN_FILTERS: readonly FilterVariable<Ticket>[] = [
   { key: "priority", label: "Priority", field: "priority", values: PRIORITIES.map((v) => ({ value: v, label: capital(v) })) },
   TYPE_FILTER,
+];
+export const BOARD_FILTERS: readonly FilterVariable<Ticket>[] = [
+  ...COLUMN_FILTERS,
+  { key: "origin", label: "Origin", field: "origin", values: ORIGINS.map((v) => ({ value: v, label: v })), bucket: (raw) => (raw == null ? "none" : String(raw)) },
+  { key: "circling", label: "Going in circles", field: "circling", hideLabel: true, values: [{ value: "yes", label: "Going in circles" }], bucket: (raw) => (raw === true ? "yes" : null) },
 ];
 
 /** critical first: the brain's order (CLAUDE.md, Ticket Protocol). */
@@ -68,6 +83,11 @@ const dbKey = (ts: string | null): number | null => {
 };
 
 const byCreated = compareBy<Ticket>((t) => dbKey(t.created_at));
+/** A card meta count, most first by default; a ticket without the figure sorts last, ties oldest first. */
+const byMeta = (key: (t: Ticket) => number | null | undefined) => {
+  const by = compareBy<Ticket>((t) => key(t) ?? null);
+  return (a: Ticket, b: Ticket, dir: 1 | -1) => by(a, b, dir) || byCreated(a, b, 1);
+};
 
 /**
  * Each column's own sorts (DASH-D1-020), as `?open.sort=updated&open.dir=desc`. The default is the
@@ -79,6 +99,8 @@ export const COLUMN_SORTS: readonly SortOption<Ticket>[] = [
     compare: (a, b, dir) => (PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]) * dir || byCreated(a, b, 1) },
   { value: "created", label: "Date created", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: byCreated },
   { value: "updated", label: "Last updated", asc: "Oldest first", desc: "Newest first", defaultDir: "desc", compare: compareBy((t) => dbKey(t.updated_at), (t) => dbKey(t.created_at)) },
+  { value: "attempts", label: "Attempts", asc: "Fewest first", desc: "Most first", defaultDir: "desc", compare: byMeta((t) => t.attempts) },
+  { value: "tokens", label: "Tokens", asc: "Fewest first", desc: "Most first", defaultDir: "desc", compare: byMeta((t) => t.tokens) },
 ];
 
 /** A column's URL key prefix: its key and a dot (`open.`, `awaiting.`). */
@@ -86,7 +108,7 @@ export const columnPrefix = (col: Pick<BoardColumn, "key">): string => col.key +
 
 /** A column's own filter chips (priority, type), keyed under its prefix: `?awaiting.priority=high`. */
 export function columnFilters(col: Pick<BoardColumn, "key">): FilterVariable<Ticket>[] {
-  return prefixed(BOARD_FILTERS, columnPrefix(col));
+  return prefixed(COLUMN_FILTERS, columnPrefix(col));
 }
 
 const FINDING_STATES: readonly { value: FindingState; label: string }[] = [
@@ -165,12 +187,20 @@ function OpenChecklist({ to, path }: { to: string | null; path: string }) {
   );
 }
 
-function TicketCard({ ticket, onOpen, chosen }: { ticket: Ticket; onOpen: (id: string) => void; chosen: boolean }) {
-  const open = () => onOpen(ticket.id);
+/** The card meta's line style: mono 11px, faint. */
+const META_ROW: React.CSSProperties = { display: "flex", gap: 10, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", flexWrap: "wrap" };
+
+/**
+ * A card's face (README §8): id and badges, title, the hand-off's meta row (project · captures · attempts ·
+ * tokens, warn when circling · origin, the brain's own value), the Board's own row (type, findings, UF,
+ * subject), and the Going in circles? badge while circling and not closed (done or wont_fix). Drawn in the column and, while
+ * dragged, under the pointer.
+ */
+function CardFace({ ticket }: { ticket: Ticket }) {
   const findingsWarn = ticket.findings_open > 0;
+  const circling = ticket.circling === true;
   return (
-    <div role="button" tabIndex={0} data-testid={"card-" + ticket.id} onClick={open} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}
-      style={{ border: "2px solid " + (chosen ? "var(--border-chosen)" : "var(--border-default)"), background: "var(--surface-card)", padding: "10px 12px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
+    <>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--lavender)" }}>{ticket.id}</span>
         <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
@@ -179,9 +209,17 @@ function TicketCard({ ticket, onOpen, chosen }: { ticket: Ticket; onOpen: (id: s
         </span>
       </div>
       <div style={{ fontSize: 13.5, fontWeight: 500, textWrap: "pretty", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{ticket.title}</div>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", flexWrap: "wrap" }}>
-        <span>{ticket.ticket_type}</span>
+      <div data-testid="meta-row" style={META_ROW}>
         {ticket.project && <span>{ticket.project}</span>}
+        {ticket.captures !== undefined && <span data-testid="meta-captures" title="Captures" style={{ display: "inline-flex", gap: 4, alignItems: "center" }}><Icon icon={Image} size={12} />{ticket.captures}</span>}
+        {ticket.attempts !== undefined && <span data-testid="meta-attempts" title="Attempts" style={{ display: "inline-flex", gap: 4, alignItems: "center" }}><Icon icon={RefreshCw} size={12} />{ticket.attempts}</span>}
+        {typeof ticket.tokens === "number" && (
+          <span data-testid="meta-tokens" data-tone={circling ? "warn" : "faint"} title="Tokens" style={circling ? { color: "var(--warn)" } : undefined}>{kTokens(ticket.tokens) + "k"}</span>
+        )}
+        <span data-testid="meta-origin" title="Origin" style={{ marginLeft: "auto" }}>{ticket.origin == null ? "none" : String(ticket.origin)}</span>
+      </div>
+      <div style={META_ROW}>
+        <span>{ticket.ticket_type}</span>
         {ticket.findings_total > 0 && (
           <span data-testid="findings-meta" data-tone={findingsWarn ? "warn" : "faint"} title="Findings open / total" style={findingsWarn ? { color: "var(--warn)" } : undefined}>
             {ticket.findings_open + "/" + ticket.findings_total + " findings"}
@@ -190,9 +228,41 @@ function TicketCard({ ticket, onOpen, chosen }: { ticket: Ticket; onOpen: (id: s
         {Boolean(ticket.user_facing) && <span title="User-facing">UF</span>}
         {ticket.subject && <span>{ticket.subject}</span>}
       </div>
+      {circling && ticket.status !== "done" && ticket.status !== "wont_fix" && <div><Badge tone="warn" dot data-testid="circling-badge">Going in circles?</Badge></div>}
+    </>
+  );
+}
+
+/**
+ * A card in its column: a click or Enter opens its panel; it drags with the pointer, or with Space and
+ * the arrow keys (boardDrag.tsx). While dragged it stays dimmed in place with a phosphor border.
+ */
+function TicketCard({ ticket, onOpen, chosen }: { ticket: Ticket; onOpen: (id: string) => void; chosen: boolean }) {
+  const { attributes, listeners, setNodeRef, isDragging } = useCardDrag(ticket);
+  const open = () => onOpen(ticket.id);
+  return (
+    <div ref={setNodeRef} {...attributes} {...listeners} role="button" tabIndex={0} data-testid={"card-" + ticket.id}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !isDragging) { e.preventDefault(); open(); return; }
+        // Space picks the card up only from the card itself, not from its Open checklist button
+        if (e.target === e.currentTarget) listeners?.onKeyDown?.(e);
+      }}
+      style={{ border: "2px solid " + (chosen || isDragging ? "var(--border-chosen)" : "var(--border-default)"), background: "var(--surface-card)", padding: "10px 12px",
+        cursor: ticket.status === "merged" ? "pointer" : "grab", display: "flex", flexDirection: "column", gap: 8, opacity: isDragging ? 0.6 : 1, touchAction: "none" }}>
+      <CardFace ticket={ticket} />
       {ticket.status === "pending_user_verification" && ticket.checklist && (
         <div><OpenChecklist to={ticketChecklistRoute(ticket)} path={ticket.checklist} /></div>
       )}
+    </div>
+  );
+}
+
+/** The card under the pointer while it is dragged. */
+function DraggedCard({ ticket }: { ticket: Ticket }) {
+  return (
+    <div style={{ border: "2px solid var(--border-chosen)", background: "var(--surface-card)", padding: "10px 12px", cursor: "grabbing", display: "flex", flexDirection: "column", gap: 8 }}>
+      <CardFace ticket={ticket} />
     </div>
   );
 }
@@ -302,29 +372,128 @@ function ColumnControls({ col, query }: { col: BoardColumn; query: URLSearchPara
   );
 }
 
+/** A move the Board shows before the poll does: the PATCH's answer, or the drop's own guess while it is out. */
+interface Move {
+  fields: Pick<Ticket, "status" | "resolved_at" | "updated_at">;
+  /** When the PATCH answered (Date.now()); Infinity while it is out. A poll sent later shows the stored row. */
+  at: number;
+  /** Which drop it is (useMoves counts them), so an older answer never overwrites a newer drop. */
+  seq: number;
+  /** While it is out: the last move of this ticket the server answered, which a refusal goes back to. */
+  prev?: Move;
+}
+
+/** The last refusal (fix round 1 ruling): kept under the toolbar until dismissed or the next move succeeds. */
+export interface Refusal { id: string; from: TicketStatus; to: DropStatus; text: string }
+
+/** Now as a tickets.db timestamp (`YYYY-MM-DD HH:MM:SS`, UTC). */
+const dbNow = (): string => new Date().toISOString().slice(0, 19).replace("T", " ");
+
+const statusLabel = (s: TicketStatus): string => (s === "merged" ? "Merged" : DROP_LABEL[s]);
+
 /**
- * Workspace › Board: every ticket in the brain's statuses, read only. The view is the URL (memory
- * #381): `?project=` filters through the API; `q=` (the text filter), `priority=`, `type=` and
- * `considerations=1` filter here, and `ticket=` is the open panel. Each column has its own sort and
- * chips under its prefix (`open.sort=`, `awaiting.priority=`, DASH-D1-020), applied after the
+ * Moves (DASH-D1-035): a drop shows the card in its new column at once and PATCHes /api/tickets/:id. A
+ * refusal (the closure guard's 409, with the brain's own text) puts the card back where the server last
+ * had it (the last answered move, else the poll) and keeps the text in the refusal line under the
+ * toolbar; a short toast points to it. A guarded close (needsWords) first asks the user's words in a
+ * Dialog; Cancel sends nothing.
+ */
+function useMoves(refresh: () => void, startedAt: number | null) {
+  const toast = useToast();
+  const [moves, setMoves] = React.useState<Record<string, Move>>({});
+  const [asking, setAsking] = React.useState<{ ticket: Ticket; status: DropStatus } | null>(null);
+  const [refusal, setRefusal] = React.useState<Refusal | null>(null);
+  const seq = React.useRef(0);
+  const send = (ticket: Ticket, status: DropStatus, words?: string) => {
+    const n = ++seq.current;
+    const closed = status === "done" || status === "wont_fix";
+    const from = ticket.status;
+    setMoves((m) => {
+      const cur = m[ticket.id];
+      const prev = cur && cur.at !== Infinity ? cur : cur?.prev;
+      return { ...m, [ticket.id]: { fields: { status, resolved_at: closed ? dbNow() : null, updated_at: dbNow() }, at: Infinity, seq: n, prev } };
+    });
+    apiPatch<Ticket>("/api/tickets/" + encodeURIComponent(ticket.id), words === undefined ? { status } : { status, confirmed: words }).then(
+      (got) => {
+        const answered: Move = { fields: { status: got.status, resolved_at: got.resolved_at, updated_at: got.updated_at }, at: Date.now(), seq: n };
+        setMoves((m) => {
+          const cur = m[ticket.id];
+          // a later drop still out keeps its place; this answer becomes what it falls back to
+          return { ...m, [ticket.id]: cur && cur.seq > n ? { ...cur, prev: answered } : answered };
+        });
+        setRefusal(null);
+        toast(ticket.id + " → " + DROP_LABEL[status], "ok");
+        refresh();
+      },
+      (err: unknown) => {
+        setMoves((m) => {
+          const cur = m[ticket.id];
+          if (!cur || cur.seq !== n) return m;   // a later drop owns the card now
+          const { [ticket.id]: _, ...rest } = m;
+          return cur.prev ? { ...rest, [ticket.id]: cur.prev } : rest;
+        });
+        const text = err instanceof ApiError ? err.detail ?? err.message : String(err);
+        setRefusal({ id: ticket.id, from, to: status, text });
+        toast(ticket.id + " → " + DROP_LABEL[status] + " refused: the reason is under the toolbar", "danger");
+      },
+    );
+  };
+  const drop = (ticket: Ticket, status: DropStatus) => {
+    if (needsWords(ticket, status)) setAsking({ ticket, status });
+    else send(ticket, status);
+  };
+  /** The tickets with each move still newer than the poll's answer applied. */
+  const apply = (tickets: readonly Ticket[]): Ticket[] => tickets.map((t) => {
+    const move = moves[t.id];
+    return move && !(startedAt !== null && startedAt > move.at) ? { ...t, ...move.fields } : t;
+  });
+  const dialog = asking && (
+    <ConfirmMoveDialog key={asking.ticket.id + asking.status} ticket={asking.ticket} status={asking.status} onCancel={() => setAsking(null)}
+      onConfirm={(words) => { setAsking(null); send(asking.ticket, asking.status, words); }} />
+  );
+  const refused = refusal && <RefusalLine refusal={refusal} onDismiss={() => setRefusal(null)} />;
+  return { drop, apply, dialog, refused };
+}
+
+/** The last refused move under the toolbar: the ticket, the move, and the brain's text with its line breaks. */
+function RefusalLine({ refusal, onDismiss }: { refusal: Refusal; onDismiss: () => void }) {
+  return (
+    <div role="status" data-testid="move-refused" style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "10px 20px", borderBottom: "1px solid var(--border-soft)", background: "var(--surface-sunken)" }}>
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+        <span data-testid="move-refused-head" style={{ ...kitMono, color: "var(--danger)" }}>{refusal.id + " · " + statusLabel(refusal.from) + " → " + DROP_LABEL[refusal.to] + " refused"}</span>
+        <div data-testid="move-refused-text" style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.6, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{keepOwnCase(refusal.text)}</div>
+      </div>
+      <IconButton size="sm" variant="ghost" label="Dismiss the refusal" onClick={onDismiss}><Icon icon={X} size={14} /></IconButton>
+    </div>
+  );
+}
+
+/**
+ * Workspace › Board: every ticket in the brain's statuses. The view is the URL (memory
+ * #381): `?project=` filters through the API; `q=` (the text filter), `priority=`, `type=`, `origin=`,
+ * `circling=yes` and `considerations=1` filter here, and `ticket=` is the open panel. Each column has its
+ * own sort and chips under its prefix (`open.sort=`, `awaiting.priority=`, DASH-D1-020), applied after the
  * board-wide filters; the open panel's findings chips and notes order are `f.state=` and `notes=`
  * (DASH-D1-024). Opening a ticket is a history step, so Back closes it; the rest swap the entry.
+ * Cards drag between the columns to change their status (DASH-D1-035, boardDrag.tsx, useMoves); the list
+ * is read with its card meta (`meta=1`).
  */
 export function BoardScreen() {
   const query = useSearchParams();
   const project = query.get("project") ?? "";
   const q = query.get("q") ?? "";
   const chosen = query.get("ticket");
-  const path = "/api/tickets" + (project ? "?project=" + encodeURIComponent(project) : "");
-  const { data, error } = usePoll<TicketList>(path, BOARD_POLL_MS);
+  const path = "/api/tickets?" + (project ? "project=" + encodeURIComponent(project) + "&" : "") + "meta=1";
+  const { data, error, refresh, startedAt } = usePoll<TicketList>(path, BOARD_POLL_MS);
   const projects = usePoll<Project[]>("/api/projects").data ?? [];
+  const moves = useMoves(refresh, startedAt);
   // Choosing type Consideration shows them: the toggle is not needed then (DASH-D1-013). The Open
   // column's own Type chip shows them in that column the same way.
   const typeConsideration = chosenValues(query, TYPE_FILTER).includes("consideration");
   const openTypeConsideration = prefixed([TYPE_FILTER], columnPrefix(OPEN_COLUMN)).some((v) => chosenValues(query, v).includes("consideration"));
   const considerations = query.get("considerations") === "1" || typeConsideration || openTypeConsideration;
   const needle = q.trim().toLowerCase();
-  const all = data && Array.isArray(data.tickets) ? data.tickets : [];   // a malformed answer reads as no tickets, not a crash
+  const all = moves.apply(data && Array.isArray(data.tickets) ? data.tickets : []);   // a malformed answer reads as no tickets, not a crash
   const tickets = applyFilters(all.filter((t) => !needle || t.id.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle)), BOARD_FILTERS, query);
   // the board-wide filters first, then each column's own chips and sort
   const columns = boardColumns(tickets, Date.now(), considerations)
@@ -333,7 +502,10 @@ export function BoardScreen() {
       return sortItems(applyFilters(list, columnFilters(col), query), query, COLUMN_SORTS, columnPrefix(col));
     });
   const considerationCount = tickets.filter(isOpenConsideration).length;
-  const shown = columns.reduce((n, c) => n + c.length, 0);
+  const shownCards = columns.flat();
+  const shown = shownCards.length;
+  const spendError = data?.spend_error ?? null;
+  const tokens = shownCards.reduce((n, t) => n + (typeof t.tokens === "number" ? t.tokens : 0), 0);
   const options = [{ value: "", label: "All projects" }, ...projects.map((p) => ({ value: p.name, label: p.name }))];
   if (project && !projects.some((p) => p.name === project)) options.push({ value: project, label: project });
   const board = useScrollMemory<HTMLElement>("board", data !== null);
@@ -352,38 +524,51 @@ export function BoardScreen() {
               onClick={() => setQuery({ considerations: considerations ? null : "1" })}>{"Considerations · " + considerationCount + (considerations ? " shown" : " hidden")}</Button>
           </div>
         )}
-        <div style={{ ...kitMono, paddingBottom: 8 }}>{shown + " tickets · " + READ_ONLY_LINE}</div>
+        {/* README §8: N tickets · Nk tokens · drag cards between columns; no tokens part while the history cannot give them */}
+        <div data-testid="board-count" style={{ ...kitMono, paddingBottom: 8 }}>{shown + " tickets · " + (spendError === null ? kTokens(tokens) + "k tokens · " : "") + DRAG_LINE}</div>
       </div>
+      {moves.refused}
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <main ref={board} data-testid="board" style={{ flex: 1, minWidth: 0, overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
           {data !== null && typeof data.total === "number" && data.total > all.length && (
             // /api/tickets stops at 2000 rows in the brain's order (priority, then oldest): the rest are not on the board.
             <div role="status" data-testid="capped" style={{ ...kitMono, color: "var(--warn)" }}>{"Showing " + all.length + " of " + data.total}</div>
           )}
+          {spendError !== null && (
+            // a conversation history from before the token measure: the cards show no tokens, the brain says why
+            <div role="status" data-testid="spend-error" style={{ ...kitMono, color: "var(--warn)" }}>{keepOwnCase(spendError)}</div>
+          )}
           <ListState what="tickets" data={data} error={error} empty={project ? "No tickets in " + project : "No tickets"} count={all.length} />
           {data !== null && (
-            <div style={{ display: "grid", gridTemplateColumns: `repeat(${BOARD_COLUMNS.length},minmax(${COLUMN_MIN_PX}px,1fr))`, gap: 16, alignItems: "start" }}>
-              {BOARD_COLUMNS.map((col, i) => {
-                const list = columns[i] ?? [];
-                return (
-                  <div key={col.key} data-testid={"column-" + col.key} style={{ border: "2px solid var(--border-hair)", minHeight: 320, display: "flex", flexDirection: "column", minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", borderBottom: "2px solid var(--border-default)" }}>
-                      <span style={{ fontFamily: "var(--font-display)", fontSize: 21, lineHeight: 1, textTransform: "uppercase", color: "var(--phosphor)" }}>{col.label}</span>
-                      <span style={{ marginLeft: "auto" }}><Badge tone={col.tone} data-testid={"count-" + col.key}>{list.length}</Badge></span>
-                    </div>
-                    <ColumnControls col={col} query={query} />
-                    <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 10 }}>
-                      {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={openTicket} chosen={chosen === t.id} />)}
-                      {!list.length && <div style={{ ...kitMono, ...FAINT, padding: "8px 2px" }}>Empty</div>}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <BoardDnd tickets={all} onDrop={moves.drop} overlay={(t) => <DraggedCard ticket={t} />}>
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${BOARD_COLUMNS.length},minmax(${COLUMN_MIN_PX}px,1fr))`, gap: 16, alignItems: "start" }}>
+                {BOARD_COLUMNS.map((col, i) => {
+                  const list = columns[i] ?? [];
+                  const body = (
+                    <>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", borderBottom: "2px solid var(--border-default)" }}>
+                        <span style={{ fontFamily: "var(--font-display)", fontSize: 21, lineHeight: 1, textTransform: "uppercase", color: "var(--phosphor)" }}>{col.label}</span>
+                        <span style={{ marginLeft: "auto" }}><Badge tone={col.tone} data-testid={"count-" + col.key}>{list.length}</Badge></span>
+                      </div>
+                      <ColumnControls col={col} query={query} />
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 10 }}>
+                        {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={openTicket} chosen={chosen === t.id} />)}
+                        {!list.length && <div style={{ ...kitMono, ...FAINT, padding: "8px 2px" }}>Empty</div>}
+                      </div>
+                    </>
+                  );
+                  const drop = COLUMN_DROP[col.key];
+                  return drop
+                    ? <DropColumn key={col.key} status={drop} testId={"column-" + col.key}>{body}</DropColumn>
+                    : <DoneColumn key={col.key} testId={"column-" + col.key}>{body}</DoneColumn>;
+                })}
+              </div>
+            </BoardDnd>
           )}
         </main>
         {chosen && <TicketPanel key={chosen} id={chosen} query={query} onClose={() => closeItem("ticket")} />}
       </div>
+      {moves.dialog}
     </>
   );
 }

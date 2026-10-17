@@ -72,7 +72,7 @@ describe("App routing", () => {
       screen.getByRole("button", { name: "Board" }).click();
     });
     expect(window.location.pathname).toBe("/board");
-    expect(screen.getByText(/Read only · status changes go through Claude/)).toBeTruthy();
+    expect(screen.getByText(/ · drag cards between columns$/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Board" }).className).toContain("spx-sidenav__item--active");
   });
 

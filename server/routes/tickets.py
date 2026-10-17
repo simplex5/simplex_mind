@@ -1,7 +1,12 @@
-"""GET /api/tickets and /api/tickets/:id, read only through ticket_db (ruling R-D4, memory #369).
+"""GET /api/tickets and /api/tickets/:id, read through ticket_db (ruling R-D4, memory #369), and PATCH
+/api/tickets/:id, the Board's status change through ticket_db.update_ticket (DASH-D1-035, memory #408).
 
     /api/tickets?project=&status=&type=&q=&limit=   {tickets, total, findings_summary}
+    /api/tickets?...&meta=1                         the same, each ticket adding the Board's card meta
+                                                    {captures, attempts, tokens, main_tokens,
+                                                     subagent_tokens, circling}, and spend_error
     /api/tickets/:id                                the ticket with its notes and findings
+    PATCH /api/tickets/:id   body {status, confirmed?}  -> the ticket
 
 - No `project`: every project's tickets.db, merged in the brain's order (priority, then oldest)
   by ticket_db.list_tickets_all(), as `simplex ticket list --all-projects` lists them.
@@ -14,14 +19,43 @@
   #376): the project whose testing tree holds its `checklist` file, and the file's path relative to
   that project's folder; both null when there is no checklist or no testing tree holds it. See
   checklist_location().
+
+Card meta (`meta=1`; the Board asks for it, the other readers do not pay for it):
+- captures: how many captures under data/captures/ are linked to the ticket (their `issue` field).
+- attempts: routes/issues.py fix_rounds(status, notes), the fix rounds the user saw.
+- tokens, main_tokens, subagent_tokens: server/spend.py of_board, every ticket in one pass over the
+  conversation history, cached 60 s (zero for a ticket the history never names). It matches the
+  uppercase hyphenated id only, so a figure can read below the Issues spend of the same ticket.
+- circling: routes/issues.py circling(attempts, main_tokens, limit), the limit being the circle limit
+  (routes/settings.py) of the project the id's prefix names, the default for none.
+- origin is the brain's own column of the row (user_report, agent_found, checklist_review, automated or
+  null), so it is not added.
+- spend_error: null, or, for a conversation database written before the token measure, the brain's
+  text; then every ticket's tokens are null and circling counts attempts alone. The list still answers.
+
+PATCH (CLAUDE.md.ref rule 1; the Origin check and the token as every write): only `status` changes.
+- The body is {status, confirmed?}; any other key is 400, and so is a status that is not the brain's
+  or a confirmed that is not non-blank text. An unknown id is 404.
+- merged is neither set nor left here (the brain's merge tool owns it): 409 with a sentence saying so,
+  and update_ticket is never called.
+- A status equal to the ticket's own writes nothing and answers the ticket.
+- The one write: ticket_db.update_ticket(id, target <the project the prefix names>, status, and, only
+  with `confirmed`, user_confirmed "<the words, trimmed> (moved to <status> by the user on the dashboard
+  Board)"). A refusal (the closure guard: open findings, a park without a checklist, a closure without
+  the user's words) is 409 {"error": <the brain's own text>}, and the ticket is unchanged.
 """
 
+from collections import Counter
 from pathlib import Path
 
-from server import paths
+from server import captures, paths, settings, spend
 from server.app import Request, register
 from server.routes.common import (Fail, answers, capped_limit, checked, fresh_resolver, has_tickets_db,
                                   project_or_404, projects_in_order, ticket_db)
+from server.routes.issues import circling, fix_rounds, registered_prefixes
+
+PATCH_KEYS = {"status", "confirmed"}
+BOARD_SUFFIX = " (moved to {status} by the user on the dashboard Board)"
 
 def _bases(pr, routed: str | None) -> list[tuple[str, Path]]:
     """The folders a relative checklist path is tried against, in ticket_db._validate_checklist_path's
@@ -92,6 +126,34 @@ def with_checklist(pr, ticket: dict) -> dict:
     return {**ticket, **checklist_location(pr, ticket)}
 
 
+def card_meta(req: Request, pr, tickets: list[dict]) -> tuple[list[dict], str | None]:
+    """The tickets with the Board's card meta added, and spend_error (see the module docstring)."""
+    if req.data_dir is None:
+        raise Fail(500, "the server has no data folder")
+    linked = Counter(c["issue"] for c in captures.CaptureStore(req.data_dir).list() if c.get("issue"))
+    limits = settings.circle_limits(req.data_dir)
+    try:
+        spent, error = spend.of_board(registered_prefixes(pr)), None
+    except spend.NotReady as exc:
+        spent, error = None, str(exc)
+    projects: dict[str, str | None] = {}
+    out = []
+    for t in tickets:
+        prefix = spend.prefix(t["id"])
+        if prefix not in projects:
+            projects[prefix] = pr.infer_project_from_prefix(t["id"])
+        name = projects[prefix]
+        limit = (limits.get(name) if name else None) or dict(settings.CIRCLE_LIMIT_DEFAULT)
+        attempts = fix_rounds(t.get("status"), t.get("notes"))
+        if spent is None:
+            tokens = {"tokens": None, "main_tokens": None, "subagent_tokens": None}
+        else:
+            tokens = spent.get(t["id"]) or {"tokens": 0, "main_tokens": 0, "subagent_tokens": 0}
+        out.append({**t, "captures": linked.get(t["id"], 0), "attempts": attempts, **tokens,
+                    "circling": circling(attempts, tokens["main_tokens"] or 0, limit)})
+    return out, error
+
+
 # ticket_db.list_tickets_all()'s empty summary: a project with no tickets.db has no findings.
 NO_FINDINGS = {"open": 0, "tickets": 0, "top": [], "closed_looking": []}
 
@@ -113,15 +175,20 @@ def list_tickets(req: Request) -> tuple[int, dict]:
         raise Fail(400, f"invalid type '{ticket_type}': one of {', '.join(tdb.VALID_TYPES)}")
     filters = dict(status=status, ticket_type=ticket_type, query=text, limit=limit, show_all=status is None)
     name = q.get("project") or None
+    meta = q.get("meta") == "1"
     if name:
         project = project_or_404(pr, name)
         if not has_tickets_db(pr, project):
-            return 200, {"tickets": [], "total": 0, "findings_summary": dict(NO_FINDINGS)}
+            empty = {"tickets": [], "total": 0, "findings_summary": dict(NO_FINDINGS)}
+            return 200, {**empty, "spend_error": None} if meta else empty
         result = checked(tdb.list_tickets(target=name, **filters))
     else:
         result = checked(tdb.list_tickets_all(**filters))
-    return 200, {"tickets": [with_checklist(pr, t) for t in result["tickets"]], "total": result["total"],
-                 "findings_summary": result["findings_summary"]}
+    rows = [with_checklist(pr, t) for t in result["tickets"]]
+    answer = {"tickets": rows, "total": result["total"], "findings_summary": result["findings_summary"]}
+    if meta:
+        answer["tickets"], answer["spend_error"] = card_meta(req, pr, rows)
+    return 200, answer
 
 
 @answers
@@ -137,5 +204,46 @@ def get_ticket(req: Request) -> tuple[int, dict]:
     return 200, with_checklist(pr, result["ticket"])
 
 
+@answers
+def patch_ticket(req: Request) -> tuple[int, dict]:
+    body = req.body
+    if not isinstance(body, dict):
+        raise Fail(400, "body must be a JSON object")
+    unknown = sorted(set(body) - PATCH_KEYS)
+    if unknown:
+        raise Fail(400, f"only the status changes here; unknown field(s): {', '.join(unknown)}")
+    tdb = ticket_db()
+    status = body.get("status")
+    if not isinstance(status, str) or status not in tdb.LIST_STATUSES:
+        raise Fail(400, f"status must be one of {', '.join(tdb.LIST_STATUSES)}")
+    words = None
+    if "confirmed" in body:
+        confirmed = body["confirmed"]
+        if not isinstance(confirmed, str) or not confirmed.strip():
+            raise Fail(400, "confirmed must be the user's own words, not blank")
+        words = confirmed.strip()
+    ticket_id = req.params["id"]
+    if status == tdb.MERGED_STATUS:
+        raise Fail(409, f"{ticket_id} cannot be moved to merged from the Board: merging is done with the "
+                        f"brain's merge tool (ask Claude)")
+    pr = fresh_resolver()
+    name = pr.infer_project_from_prefix(ticket_id)
+    # as get_ticket: an unknown prefix, or a project with no tickets.db, is simply not found
+    if not name or not has_tickets_db(pr, pr.get_project(name)):
+        raise Fail(404, f"Ticket {ticket_id} not found")
+    ticket = checked(tdb.get_ticket(ticket_id, target=name), status=404)["ticket"]
+    if ticket.get("status") == tdb.MERGED_STATUS:
+        raise Fail(409, f"{ticket_id} is merged into {ticket.get('merged_into')}: a merged ticket does not "
+                        f"move on the Board (undoing a merge is the brain's merge tool's, ask Claude)")
+    if ticket.get("status") == status:
+        return 200, with_checklist(pr, ticket)
+    confirmed = words + BOARD_SUFFIX.format(status=status) if words else None
+    result = tdb.update_ticket(ticket_id, target=name, user_confirmed=confirmed, status=status)
+    if not result.get("success"):
+        raise Fail(409, str(result.get("error") or "the brain refused the change"))
+    return 200, with_checklist(pr, result["ticket"])
+
+
 register("GET", "/api/tickets", list_tickets)
 register("GET", "/api/tickets/:id", get_ticket)
+register("PATCH", "/api/tickets/:id", patch_ticket)
