@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Copy, Send } from "lucide-react";
 import { ApiError, apiGet } from "../api";
-import type { Issue, IssueProject, PromptTemplate } from "../api/types";
+import type { CaptureContext, Issue, IssueProject, PromptTemplate } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
@@ -68,13 +68,14 @@ export function PacketText({ text, testId }: { text: string; testId: string }) {
 /**
  * PACKET FOR CLAUDE CODE (README §1, §1b): the Template select, the packet of `issue` wrapped in it,
  * Send to Claude Code shown disabled until the Claude runner exists (ruling R-D19) and Copy. The
- * badge reads Draft: nothing is sent from the dashboard yet.
+ * badge reads Draft: nothing is sent from the dashboard yet. `context` is the screenshot's captured
+ * context while the editor's Include in packet switch is on (its Console and Failed requests sections).
  */
-export function PacketCard({ issue, project, templates, templateId, onTemplate }: {
-  issue: Issue; project: IssueProject | undefined; templates: Templates; templateId: string; onTemplate: (id: string) => void;
+export function PacketCard({ issue, project, context = null, templates, templateId, onTemplate }: {
+  issue: Issue; project: IssueProject | undefined; context?: CaptureContext | null; templates: Templates; templateId: string; onTemplate: (id: string) => void;
 }) {
   const copy = useCopy();
-  const text = wrapped(chosenTemplate(templates, templateId), issuePacket(issue, project));
+  const text = wrapped(chosenTemplate(templates, templateId), issuePacket(issue, project, context));
   return (
     <Card label="Packet for Claude Code" labelRight={<Badge>Draft</Badge>} padded={false} data-testid="packet-card">
       <div style={{ padding: 12, borderBottom: "1px solid var(--border-soft)" }}>

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { MapPin, Save, X } from "lucide-react";
 import { ApiError, apiPost } from "../api";
-import type { Capture, Issue, IssuePatch, IssuePin, TicketStatus } from "../api/types";
+import type { Capture, CaptureContext, Issue, IssuePatch, IssuePin, TicketStatus } from "../api/types";
 import { useCaptureImage } from "../captures/useCaptureImage";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
@@ -18,6 +18,7 @@ import {
   clearIssueDraft, EDITOR_STATUSES, FORM_KEYS, type FormKey, formOf, type IssueDraft, type IssueForm, pinAt, removePin, SEVERITIES,
   STATUS_LABEL, writeIssueDraft,
 } from "./model";
+import { CapturedContextSection, useCapturedContext, useIncludeContext } from "./CapturedContext";
 import { wantsPinnedImage } from "./pinnedImage";
 import { ReproSteps } from "./ReproSteps";
 import { useIssueSaver } from "./saver";
@@ -99,8 +100,10 @@ function Shot({ captureId, capture, pins, activePin, onPin, onPlace }: {
   );
 }
 
-/** Screenshot select, Add pin, the viewer and the pins with their notes. */
-function Screenshot({ form, issueId, captures, missing, on }: { form: IssueForm; issueId: string | null; captures: Capture[] | null; missing: boolean; on: Handlers }) {
+/** Screenshot select, Add pin, the viewer, the pins with their notes, and `belowPins` (the captured context). */
+function Screenshot({ form, issueId, captures, missing, on, belowPins }: {
+  form: IssueForm; issueId: string | null; captures: Capture[] | null; missing: boolean; on: Handlers; belowPins?: React.ReactNode;
+}) {
   const [pinMode, setPinMode] = React.useState(false);
   const [activePin, setActivePin] = React.useState<number | null>(null);
   const [focusPin, setFocusPin] = React.useState<number | null>(null);
@@ -158,6 +161,7 @@ function Screenshot({ form, issueId, captures, missing, on }: { form: IssueForm;
           <IconButton size="sm" variant="ghost" label={"Remove pin " + (i + 1)} onClick={() => remove(i)}><Icon icon={X} size={14} /></IconButton>
         </div>
       ))}
+      {belowPins}
     </div>
   );
 }
@@ -239,9 +243,13 @@ export function statusOptions(current: TicketStatus): { value: string; label: st
   return out;
 }
 
-/** The editor's fields (README §1 and §1b), shared by an existing issue and a new one; `after` follows the Context line (an existing issue's spend). */
-function Fields({ form, issueId, areas, captures, missing, statusLocked, on, after }: {
-  form: IssueForm; issueId: string | null; areas: readonly string[]; captures: Capture[] | null; missing: boolean; statusLocked: boolean; on: Handlers; after?: React.ReactNode;
+/**
+ * The editor's fields (README §1 and §1b), shared by an existing issue and a new one; `capturedContext`
+ * follows the pins (CapturedContext.tsx), `after` the Context line (an existing issue's spend).
+ */
+function Fields({ form, issueId, areas, captures, missing, statusLocked, on, after, capturedContext }: {
+  form: IssueForm; issueId: string | null; areas: readonly string[]; captures: Capture[] | null; missing: boolean; statusLocked: boolean; on: Handlers;
+  after?: React.ReactNode; capturedContext?: React.ReactNode;
 }) {
   const listId = "issue-areas-" + (issueId ?? "new");
   return (
@@ -257,7 +265,7 @@ function Fields({ form, issueId, areas, captures, missing, statusLocked, on, aft
         <Select label="Status" aria-label="Status" value={form.status} disabled={statusLocked} options={statusOptions(form.status)}
           onChange={(e) => on.status(e.target.value as TicketStatus)} />
       </div>
-      <Screenshot form={form} issueId={issueId} captures={captures} missing={missing} on={on} />
+      <Screenshot form={form} issueId={issueId} captures={captures} missing={missing} on={on} belowPins={capturedContext} />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 12 }}>
         <TextArea label="Expected" value={form.expected} placeholder="What should happen" onChange={(v) => on.type("expected", v)} onFocus={() => on.focus("expected")} onBlur={() => on.blur("expected")} />
         <TextArea label="Actual" value={form.actual} placeholder="What happens instead" onChange={(v) => on.type("actual", v)} onFocus={() => on.focus("actual")} onBlur={() => on.blur("actual")} />
@@ -303,8 +311,11 @@ export interface ExistingIssueProps {
   onClose: () => void;
   /** Draw and upload the issue's pinned copy after a save of its screenshot or pins (pinnedImage.ts). */
   onPinImage?: (issue: Issue) => void;
-  /** The packet card for the issue as the form shows it now (PacketCard.tsx). */
-  renderPacket?: (live: Issue) => React.ReactNode;
+  /**
+   * The packet card for the issue as the form shows it now (PacketCard.tsx), with its screenshot's
+   * captured context while Include in packet is on (else null).
+   */
+  renderPacket?: (live: Issue, context: CaptureContext | null) => React.ReactNode;
   /** The packet is a sticky column beside the editor (from PACKET_BESIDE_MIN_WIDTH), else under it. */
   packetBeside?: boolean;
   /** Spend and session history (IssueSpend.tsx), after the Context line (README §1b). */
@@ -520,13 +531,17 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
     },
   };
   const missing = Boolean(base.capture) && base.capture_path === null && form.capture === base.capture;
+  const shown = form.capture && !missing ? form.capture : null;
+  const captured = useCapturedContext(shown, hasContext(captures, shown), captures !== null);
+  const [include, setInclude] = useIncludeContext(issue.id, captured.context);
   const state = saver.busy ? "saving" : unsavedCount > 0 ? "failed" : "saved";
   const editor = (
     <div data-testid="issue-editor" style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
       <EditorHead label={keepProductName(issue.id + " · " + issue.project)} onClose={onClose}>
         <SaveBadge state={state} onRetry={retry} />
       </EditorHead>
-      <Fields form={form} issueId={issue.id} areas={areas} captures={captures} missing={missing} statusLocked={false} on={on} after={spend} />
+      <Fields form={form} issueId={issue.id} areas={areas} captures={captures} missing={missing} statusLocked={false} on={on} after={spend}
+        capturedContext={shown && <CapturedContextSection state={captured} include={include} onInclude={setInclude} />} />
       {askWontFix && (
         <WontFixDialog id={issue.id} onClose={() => setAskWontFix(false)}
           onConfirm={async (reason) => {
@@ -542,7 +557,7 @@ export function ExistingIssueEditor({ issue, areas, captures, onSaved, onGone, o
     <div style={{ display: "grid", gridTemplateColumns: packetBeside ? "minmax(0,1fr) 360px" : "minmax(0,1fr)", gap: 20, alignItems: "start" }}>
       {editor}
       <div data-testid="packet-column" style={{ minWidth: 0, position: packetBeside ? "sticky" : "static", top: 0 }}>
-        {renderPacket(liveIssue(base, form, captures))}
+        {renderPacket(liveIssue(base, form, captures), include && shown ? captured.context : null)}
       </div>
     </div>
   );
@@ -560,6 +575,11 @@ export function liveIssue(base: Issue, form: IssueForm, captures: readonly Captu
     capture_path: sameShot ? base.capture_path : (captures ?? []).find((c) => c.id === form.capture)?.path ?? null,
     pinned_image_path: sameShot && same(form.pins, base.pins) ? base.pinned_image_path : null,
   };
+}
+
+/** Whether the capture list says the screenshot `id` has a captured context. */
+function hasContext(captures: readonly Capture[] | null, id: string | null): boolean {
+  return id !== null && (captures ?? []).some((c) => c.id === id && c.has_context === true);
 }
 
 export interface NewIssueProps {
@@ -622,6 +642,9 @@ export function NewIssueEditor({ initial, projects, areasOf, captures, onCreated
     }
   };
   const missing = form.capture !== null && captures !== null && !captures.some((c) => c.id === form.capture);
+  const shown = form.capture && !missing ? form.capture : null;
+  // a new issue has no packet yet: the section shows without its Include in packet switch
+  const captured = useCapturedContext(shown, hasContext(captures, shown), captures !== null);
   return (
     <div data-testid="issue-editor" data-new="" style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
       <EditorHead label="New issue" onClose={onClose}>
@@ -630,7 +653,8 @@ export function NewIssueEditor({ initial, projects, areasOf, captures, onCreated
             options={[{ value: "", label: "Choose a project" }, ...projects.map((p) => ({ value: p, label: p }))]} />
         </div>
       </EditorHead>
-      <Fields form={form} issueId={null} areas={areasOf(form.project)} captures={captures} missing={missing} statusLocked on={on} />
+      <Fields form={form} issueId={null} areas={areasOf(form.project)} captures={captures} missing={missing} statusLocked on={on}
+        capturedContext={shown && <CapturedContextSection state={captured} />} />
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", borderTop: "1px solid var(--border-soft)", paddingTop: 12 }}>
         <Button size="sm" icon={<Icon icon={Save} size={14} />} disabled={!ready || saving} onClick={() => void save()}>Save</Button>
         <span style={{ ...kitMono, color: "var(--text-faint)" }}>

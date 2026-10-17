@@ -24,6 +24,9 @@ Routes are added only through register():
   A handler marked @raw_body(limit) gets the body's bytes instead, unparsed: 400 without a
   Content-Length or with an empty body, 413 when it is over `limit` bytes.
 - req.data_dir is the server's data/ folder (the token, checklist marks under data/marks/).
+- A handler marked @extension_origin also takes a write whose Origin is a Chrome extension's own
+  (auth.extension_origin_ok; ruling R-D36): only POST /api/captures/:id/context is marked. Every other
+  write keeps the plain Origin check, and the token is required either way.
 
 Every request passes the Host check, then (POST, PUT, PATCH, DELETE) the Origin check (server/auth.py). A GET
 outside /api is a static file (server/static.py) and needs no token; everything else needs a
@@ -73,6 +76,12 @@ def raw_body(limit: int) -> Callable[[Handler], Handler]:
         handler.raw_body_limit = limit  # type: ignore[attr-defined]
         return handler
     return mark
+
+
+def extension_origin(handler: Handler) -> Handler:
+    """Mark a write handler as also taking a Chrome extension's Origin (the token is still required)."""
+    handler.extension_origin = True  # type: ignore[attr-defined]
+    return handler
 
 
 _ROUTES: list[tuple[str, str, list[str], Handler]] = []
@@ -202,7 +211,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if not auth.host_ok(self.headers.get("Host"), port):
             return self._send(403, "forbidden: Host must be 127.0.0.1:%d or localhost:%d" % (port, port))
-        if self.command in WRITE_METHODS and not auth.origin_ok(self.headers.get("Origin"), port):
+        origin = self.headers.get("Origin")
+        if self.command in WRITE_METHODS and not auth.origin_ok(origin, port) and not (
+                auth.extension_origin_ok(origin) and self._takes_extension_origin(url.path)):
             return self._send(403, "forbidden: Origin does not match this server")
         is_api = url.path == "/api" or url.path.startswith("/api/")
         if self.command == "GET" and not is_api:
@@ -212,6 +223,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self._send(401, {"error": auth.unauthorized_message(port)})
         query = dict(parse_qsl(url.query, keep_blank_values=True))
         self._route(url.path, query)
+
+    def _takes_extension_origin(self, path: str) -> bool:
+        """Whether the route this write reaches is marked @extension_origin."""
+        hit = match(self.command, path)
+        return hit is not None and getattr(hit[0], "extension_origin", False) is True
 
     def _route(self, path: str, query: dict[str, str]) -> None:
         hit = match(self.command, path)

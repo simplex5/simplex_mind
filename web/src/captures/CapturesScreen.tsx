@@ -32,6 +32,8 @@ export const NEW_ISSUE = { value: "__new", label: "+ New issue from this" };
 export const DELETE_TITLE = "Delete capture";
 export const DELETE_ACTION = "Move to trash";
 export const MOVED_TO_TRASH = "Moved to the trash: ";
+/** The delete dialog's line for a capture with a captured context: its file is removed with it, never to the trash (DASH-D1-011). */
+export const CONTEXT_REMOVED = "Captured context removed";
 export const NONE_MATCH = "No captures match these filters";
 /** The settings read: the folder changes only from this screen, which reads it again after a save. */
 const SETTINGS_POLL_MS = 60000;
@@ -78,6 +80,7 @@ function CaptureCard({ capture, onAssign, onDelete, onDuplicate }: {
       <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span style={{ ...mono, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title={capture.name}>{capture.name}</span>
+          {capture.has_context && <Badge tone="info" data-testid="context-badge" title="Console and network captured with this screenshot">Context</Badge>}
           {!capture.issue && <Badge tone="accent">New</Badge>}
           <IconButton size="sm" variant="ghost" label={"Duplicate " + capture.name} onClick={() => onDuplicate(capture)}><Icon icon={Copy} size={14} /></IconButton>
           <IconButton size="sm" variant="ghost" label={"Delete " + capture.name} onClick={() => onDelete(capture)}><Icon icon={Trash2} size={14} /></IconButton>
@@ -163,6 +166,7 @@ function DeleteCaptureDialog({ capture, plan, onClose, onDeleted }: {
         {plan.remove.map((p) => <span key={"r" + p} style={line}>{"Removed (the trash keeps the same image): "}{keepOwnCase(p)}</span>)}
         {plan.original_kept !== null && <span style={line}>{"The original stays: "}{keepOwnCase(plan.original_kept)}</span>}
         {plan.issue !== null && <span style={line}>{"Attached to " + plan.issue + ": the attachment goes with it."}</span>}
+        {plan.context != null && <span data-testid="delete-context" style={line}>{CONTEXT_REMOVED}</span>}
         {error !== null && <span role="alert" style={{ ...line, color: "var(--danger)" }}>{keepOwnCase(error)}</span>}
       </div>
     </Dialog>

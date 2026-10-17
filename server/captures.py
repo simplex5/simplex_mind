@@ -2,7 +2,9 @@
 
     image_info(data)              (ext, content_type, w, h) of a PNG, JPEG or WebP, or None
     CaptureStore(data_dir)        <data>/captures/: add(), list(), get(), set_issue(), image(),
-                                  original(), delete(), duplicate()
+                                  original(), delete(), duplicate(), has_context(), get_context(),
+                                  set_context()
+    clean_context(body)           a posted console and network capture, checked, stripped and capped
     move_to_trash(path, name, as_path)   `path` into the system trash as `name`; its new path
     Watcher(store, folder)        polls `folder`; poll_once() is one look, start() a daemon thread
     start_watcher(data_dir)       the server's watcher over the folder data/settings.json names
@@ -50,10 +52,26 @@
   (TRASH_SUPPORTED); elsewhere delete() raises TrashUnsupported and moves nothing.
 - A duplicate is a new capture of the stored bytes named `<stem> (copy)<suffix>`, with the
   original capture's time, no issue, no source and via `duplicate`.
+- A capture's console and network context (DASH-D1-011, rulings R-D36, R-D37), posted by the browser
+  extension, is `<id>.context.json` beside it: {capture, received, page, window_s, console, network}.
+  clean_context() checks every field (BadContext names the one that is wrong), cuts every request
+  URL, and page.url, at its first `?` or `#` (no query string, no fragment) and drops its credentials
+  (`user:pass@`; R-D37 as extended by the coordinator's rulings), reduces every http, https, file,
+  ws, wss and chrome-extension URL inside a console text (a stack trace's too), and every relative one
+  (`/`, `./`, `../`) carrying a `?` or `#`: its credentials go, and its query and fragment run from the
+  first `?` or `#` after its host to the next white space, whatever they hold, and go too, keeping a
+  trailing `:line:col` (and its `)`). page.origin is kept only as scheme://host[:port], else null. Then
+  it cuts each console text
+  to CONSOLE_TEXT_MAX characters and keeps the newest CONSOLE_LINES_MAX lines (the last ones posted).
+  A second post for the same capture replaces the first; it is written atomically, under the lock
+  delete() holds, so it is never left behind a capture deleted meanwhile. Delete unlinks it with the
+  json, after the image's move to the trash succeeded, and names it in the answer's `context`: it is
+  the dashboard's own record, not an image of the user's, so it never goes to the trash. Its name is no capture id, so list() never reads it.
 """
 
 import errno
 import json
+import math
 import os
 import re
 import stat
@@ -75,6 +93,11 @@ ID_RE = re.compile(r"c[0-9a-f]{12}", re.ASCII)
 CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 NOT_AN_IMAGE = "not a PNG, JPEG or WebP image"
 VIAS = ("watched", "pasted", "dropped", "duplicate")   # how a capture came in: its json's `via`
+CONTEXT_SUFFIX = ".context.json"   # <id>.context.json: the capture's console and network context
+CONTEXT_MAX_BYTES = 1024 * 1024    # the largest context body the route takes
+CONSOLE_KINDS = ("error", "warn", "log", "info")
+CONSOLE_TEXT_MAX = 2000            # characters kept of one console line (R-D37)
+CONSOLE_LINES_MAX = 200            # console lines kept, the newest (R-D37)
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # JPEG start-of-frame markers carry the size; C4 (DHT), C8 (JPG) and CC (DAC) share the range but do not
@@ -418,11 +441,12 @@ class CaptureStore:
         return raw is not None and "source" not in raw
 
     def delete(self, cid: str, watch_folder: Path | None, dry_run: bool = False) -> dict | None:
-        """{trash, remove, original, original_kept, issue}: the paths moved (or, dry_run, to be
+        """{trash, remove, original, original_kept, issue, context}: the paths moved (or, dry_run, to be
         moved) to the trash and unlinked; None when there is no such capture. Exactly one copy of the
         image goes to the trash: the original when it belongs, else the stored copy under the
-        capture's name. TrashFailed (nothing deleted) when the move fails; TrashUnsupported (nothing
-        deleted) where there is no system trash."""
+        capture's name. `context` is the capture's context file, unlinked (dry_run: to be unlinked) with
+        the json, or None when it has none; it is never in `remove`, which lists image copies. TrashFailed (nothing deleted) when the move fails; TrashUnsupported (nothing deleted) where
+        there is no system trash."""
         with _issue_lock:
             capture = self.get(cid)
             if capture is None:
@@ -437,8 +461,10 @@ class CaptureStore:
             # a stored copy renamed aside by an earlier delete whose last unlink failed (its original is in the trash)
             left = [f for ext in CONTENT_TYPES if (f := self.root / f".{cid}.{ext}.deleting").is_file()]
             remove += [str(f.resolve()) for f in left]
+            context = self._context_file(cid)
             answer = {"trash": trash, "remove": remove, "original": None if original is None else str(original),
-                      "original_kept": kept, "issue": capture.get("issue")}
+                      "original_kept": kept, "issue": capture.get("issue"),
+                      "context": str(context.resolve()) if context.is_file() else None}
             if dry_run:
                 return answer
             if not TRASH_SUPPORTED:
@@ -476,8 +502,35 @@ class CaptureStore:
                 move_to_trash(stored[0], name, str(self.root.resolve() / name))
             for f in left:
                 f.unlink(missing_ok=True)
+            context.unlink(missing_ok=True)   # the dashboard's own record: not to the trash
             (self.root / f"{cid}.json").unlink(missing_ok=True)
             return answer
+
+    def _context_file(self, cid: str) -> Path:
+        return self.root / (cid + CONTEXT_SUFFIX)
+
+    def has_context(self, cid: str) -> bool:
+        return bool(ID_RE.fullmatch(cid or "")) and self._context_file(cid).is_file()
+
+    def get_context(self, cid: str) -> dict | None:
+        """The capture's stored context, or None (no such capture, no context, or a file that cannot be read)."""
+        if self.get(cid) is None:
+            return None
+        try:
+            got = json.loads(self._context_file(cid).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return got if isinstance(got, dict) else None
+
+    def set_context(self, cid: str, context: dict) -> dict | None:
+        """Store (or replace) the capture's context, from clean_context(); None when there is no such capture."""
+        if not ID_RE.fullmatch(cid or ""):
+            return None
+        with _issue_lock:
+            if self.get(cid) is None:
+                return None
+            _write_atomic(self._context_file(cid), (json.dumps(context, ensure_ascii=False) + "\n").encode("utf-8"))
+            return context
 
     def duplicate(self, cid: str) -> dict | None:
         """A new capture of `cid`'s stored bytes: `<stem> (copy)<suffix>`, its time, no issue, no source,
@@ -490,6 +543,120 @@ class CaptureStore:
         when = capture.get("time")
         return self._new(got[0], f"{name.stem} (copy){name.suffix}",
                          when if isinstance(when, str) and when else utc_iso(time.time()), None, "duplicate")
+
+
+class BadContext(ValueError):
+    """A posted context with a field of the wrong shape; the message names the field."""
+
+
+_USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*:)?//[^/]*@")
+
+
+def strip_url(url: str) -> str:
+    """`url` without its query string and fragment (cut at the first `?` or `#`) and without the
+    credentials of its authority (`user:pass@`, up to the last `@` before the path)."""
+    cut = re.split(r"[?#]", url, maxsplit=1)[0]
+    return _USERINFO.sub(lambda m: (m.group(1) or "") + "//", cut, count=1)
+
+
+# A URL inside console text (a message, a stack trace): an absolute one by its scheme, or a relative one
+# (`/`, `./`, `../`, `//`) where a reference can start (after white space, a bracket, a quote, `=`, `,`,
+# `:`, `@` or the start). Either runs to the next white space character: a query or fragment may hold
+# anything, parens, brackets, braces and quotes included. \S* and the one-character lookbehind are linear.
+_TEXT_URL = re.compile(r"""\b(?:https?|file|wss?|chrome-extension)://\S*|(?<![^\s(\[{"'`=,:@<])\.{0,2}/\S*""", re.IGNORECASE)
+# a stack frame's `:line` or `:line:col`, with the frame's closing paren, kept from the end of a removed run
+_LINE_COL = re.compile(r"(?::\d+){1,2}\)?\Z")
+_LINE_COL_MAX = 32   # characters of a removed run looked at for it, so the search stays linear
+
+
+def _reduce_text_url(token: str) -> str:
+    """One URL of console text without its credentials, and without its query and fragment: from the
+    first `?` or `#` after its host to its end, but a trailing `:line:col` (and `)`) is kept."""
+    start = token.find("//")
+    if 0 <= start <= len(token) - 2 and (start == 0 or token[start - 1] == ":"):   # it has an authority
+        head, rest = token[:start + 2], token[start + 2:]
+        end = min([i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i >= 0], default=len(rest))
+        at = rest.rfind("@", 0, end)
+        token = head + rest[at + 1:] if at >= 0 else token
+        after = len(head) + (end - at - 1 if at >= 0 else end)
+    else:
+        after = 0
+    cut = min([i for i in (token.find("?", after), token.find("#", after)) if i >= 0], default=-1)
+    if cut < 0:
+        return token
+    run = token[cut:]
+    keep = _LINE_COL.search(run[-_LINE_COL_MAX:])
+    return token[:cut] + (keep.group(0) if keep else "")
+
+
+def strip_text_urls(text: str) -> str:
+    """`text` with every http, https, file, ws, wss and chrome-extension URL in it, and every relative one
+    (`/`, `./`, `../`) that carries a `?` or `#`, reduced (_reduce_text_url); linear in the text's length."""
+    return _TEXT_URL.sub(lambda m: _reduce_text_url(m.group(0)), text)
+
+
+# page.origin: scheme://host[:port] and nothing else (no path, query, fragment or credentials); else null
+_ORIGIN = re.compile(r"[a-z][a-z0-9+.-]*://(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?", re.IGNORECASE | re.ASCII)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _string(item: dict, key: str, where: str, blank: bool = True) -> str:
+    value = item.get(key)
+    if not isinstance(value, str) or (not blank and not value.strip()):
+        raise BadContext(f"{where}.{key} must be a {'' if blank else 'non-blank '}string")
+    return value
+
+
+def _items(body: dict, key: str) -> list:
+    value = body.get(key)
+    if not isinstance(value, list):
+        raise BadContext(f"{key} must be a list")
+    for i, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise BadContext(f"{key}[{i}] must be an object")
+    return value
+
+
+def clean_context(body: object, cid: str, now: float) -> dict:
+    """The context to store for capture `cid` from a posted body {console: [{time, kind, text}],
+    network: [{method, url, status, ms}], page?: {origin, url}, window_s?}; BadContext when a field
+    has the wrong shape. Only those keys are kept; every url is stripped (strip_url), page.origin kept
+    only as scheme://host[:port] (else None), and every URL inside a console text reduced (strip_text_urls) before the text is cut to CONSOLE_TEXT_MAX characters;
+    the newest CONSOLE_LINES_MAX lines are kept."""
+    if not isinstance(body, dict):
+        raise BadContext("body must be a JSON object {console, network, page?, window_s?}")
+    console = []
+    for i, line in enumerate(_items(body, "console")):
+        where = f"console[{i}]"
+        kind = line.get("kind")
+        if kind not in CONSOLE_KINDS:
+            raise BadContext(f"{where}.kind must be one of {', '.join(CONSOLE_KINDS)}")
+        console.append({"time": _string(line, "time", where), "kind": kind,
+                        "text": strip_text_urls(_string(line, "text", where))[:CONSOLE_TEXT_MAX]})
+    network = []
+    for i, req in enumerate(_items(body, "network")):
+        where = f"network[{i}]"
+        status, ms = req.get("status"), req.get("ms")
+        if not isinstance(status, int) or isinstance(status, bool) or not 0 <= status <= 999:
+            raise BadContext(f"{where}.status must be a whole number from 0 to 999 (0 for a failed request)")
+        if not _is_number(ms) or ms < 0:
+            raise BadContext(f"{where}.ms must be a number of 0 or more")
+        network.append({"method": _string(req, "method", where, blank=False),
+                        "url": strip_url(_string(req, "url", where)), "status": status, "ms": ms})
+    page = body.get("page")
+    if page is not None:
+        if not isinstance(page, dict):
+            raise BadContext("page must be an object {origin, url}")
+        origin = _string(page, "origin", "page")
+        page = {"origin": origin if _ORIGIN.fullmatch(origin) else None, "url": strip_url(_string(page, "url", "page"))}
+    window_s = body.get("window_s")
+    if window_s is not None and (not _is_number(window_s) or window_s < 0):
+        raise BadContext("window_s must be a number of 0 or more")
+    return {"capture": cid, "received": utc_iso(now), "page": page, "window_s": window_s,
+            "console": console[-CONSOLE_LINES_MAX:], "network": network}
 
 
 def _filled(raw: dict) -> dict:

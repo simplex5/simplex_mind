@@ -266,6 +266,42 @@ export interface Capture {
    * Optional only for a fixture or answer without it: the page then reads it from `source`.
    */
   via?: CaptureVia;
+  /** Whether the browser extension posted a console and network context for it (list rows only, DASH-D1-011). */
+  has_context?: boolean;
+}
+
+/** A console line of a capture's context; its kind as the page logged it. */
+export type ConsoleKind = "error" | "warn" | "log" | "info";
+
+export interface ConsoleLine {
+  /** When it was logged: an ISO 8601 time from the extension (shown as it is when it does not parse). */
+  time: string;
+  kind: ConsoleKind;
+  /** At most 2,000 characters (ruling R-D37). */
+  text: string;
+}
+
+export interface NetworkRequest {
+  method: string;
+  /** Without query string or fragment (ruling R-D37). */
+  url: string;
+  /** The HTTP status; 0 for a request that failed without one. */
+  status: number;
+  ms: number;
+}
+
+/**
+ * GET, POST /api/captures/:id/context (server/captures.py clean_context, DASH-D1-011): the console and
+ * network the browser extension captured with the screenshot. At most the newest 200 console lines.
+ */
+export interface CaptureContext {
+  capture: string;
+  /** UTC, ISO 8601: when the server stored it. */
+  received: string;
+  page: { origin: string; url: string } | null;
+  window_s: number | null;
+  console: ConsoleLine[];
+  network: NetworkRequest[];
 }
 
 /** A capture's way in: the watched folder, a paste, a drop, or Duplicate. */
@@ -281,6 +317,8 @@ export interface CaptureDeletion {
   /** Why an original was found and kept, or null. */
   original_kept: string | null;
   issue: string | null;
+  /** The capture's captured-context file, unlinked with it (never to the trash), or null when it has none (DASH-D1-011). */
+  context: string | null;
 }
 
 /** A project's circle limit (server/settings.py): an issue is circling at `attempts` fix rounds or `tokens_k` thousand main-session tokens. */

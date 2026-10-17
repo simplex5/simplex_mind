@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from server import captures, settings
+from server import auth, captures, settings
 
 ORIGIN_EVIL = "http://evil.example"
 REAL_MOUNT_POINT = captures._mount_point   # before the autouse fixture points it into tmp
@@ -496,7 +496,7 @@ def test_a_watched_import_is_deleted_with_its_original_moved_to_the_trash(live, 
     data = png(12, 9)
     c = watched_import(live, shots, data=data)
     original, copy = shots / c["name"], Path(c["path"])
-    want = {"trash": [str(original)], "remove": [str(copy)], "original": str(original), "original_kept": None, "issue": None}
+    want = {"trash": [str(original)], "remove": [str(copy)], "original": str(original), "original_kept": None, "issue": None, "context": None}
     res = delete(live, c["id"], dry_run=True)
     assert res.status == 200, res.text
     assert json.loads(res.body) == want
@@ -528,7 +528,7 @@ def test_an_original_changed_since_import_is_kept_and_the_stored_copy_goes_to_th
     original.write_bytes(png(30, 30))                                  # a new file renamed over it
     got = json.loads(delete(live, c["id"], dry_run=True).body)
     assert got == {"trash": [c["path"]], "remove": [], "original": None,
-                   "original_kept": f"{original} changed since it was captured", "issue": None}
+                   "original_kept": f"{original} changed since it was captured", "issue": None, "context": None}
     assert json.loads(delete(live, c["id"]).body) == got
     assert original.read_bytes() == png(30, 30)                        # untouched
     assert trashed(tmp_trash) == [c["name"]]
@@ -583,7 +583,7 @@ def test_a_paste_moves_only_its_stored_copy_to_the_trash(live, shots, tmp_trash)
     c = json.loads(post_image(live, data, name="Pasted%2012%3A00%3A00.png").body)
     assert c["source"] is None
     got = json.loads(delete(live, c["id"], dry_run=True).body)
-    assert got == {"trash": [c["path"]], "remove": [], "original": None, "original_kept": None, "issue": None}
+    assert got == {"trash": [c["path"]], "remove": [], "original": None, "original_kept": None, "issue": None, "context": None}
     assert delete(live, c["id"]).status == 200
     assert trashed(tmp_trash) == ["Pasted 12:00:00.png"]
     assert (tmp_trash / "files" / "Pasted 12:00:00.png").read_bytes() == data
@@ -773,7 +773,7 @@ def test_deleting_a_duplicate_leaves_the_original_capture_and_its_file_alone(liv
     c = watched_import(live, shots, name="shot.png", data=data)
     d = json.loads(duplicate(live, c["id"]).body)
     got = json.loads(delete(live, d["id"], dry_run=True).body)
-    assert got == {"trash": [d["path"]], "remove": [], "original": None, "original_kept": None, "issue": None}
+    assert got == {"trash": [d["path"]], "remove": [], "original": None, "original_kept": None, "issue": None, "context": None}
     assert delete(live, d["id"]).status == 200
     assert trashed(tmp_trash) == ["shot (copy).png"]
     assert (shots / "shot.png").read_bytes() == data
@@ -1036,3 +1036,342 @@ def test_a_capture_stored_before_via_reads_as_watched_or_pasted_and_its_json_is_
     assert res.status == 200 and json.loads(res.body)["via"] == "watched"
     raw = json.loads(files["c0000000000a1"].read_text())
     assert raw["issue"] == "I-09" and "via" not in raw and "source" not in raw
+
+
+# -- the console and network context beside a capture (DASH-D1-011, rulings R-D36, R-D37)
+
+EXTENSION = "chrome-extension://" + "abcdefghijklmnopabcdefghijklmnop"   # 32 lowercase letters
+
+CONTEXT_BODY = {
+    "console": [{"time": "2026-10-17T14:21:05.120Z", "kind": "error", "text": "TypeError: x is undefined"},
+                {"time": "2026-10-17T14:21:06.000Z", "kind": "warn", "text": "ResizeObserver loop"},
+                {"time": "2026-10-17T14:21:07.000Z", "kind": "log", "text": "ready"},
+                {"time": "2026-10-17T14:21:08.000Z", "kind": "info", "text": "polling"}],
+    "network": [{"method": "GET", "url": "http://app.test/api/passes?window=24h&token=s3cret#top", "status": 200, "ms": 182},
+                {"method": "PUT", "url": "/api/prefs/filters#frag?not-a-query", "status": 409, "ms": 88.5},
+                {"method": "POST", "url": "http://app.test/api/save", "status": 0, "ms": 3001},
+                {"method": "GET", "url": "https://bob:hunter2@app.test:8443/api/me?x=1", "status": 401, "ms": 12}],
+    "page": {"origin": "http://app.test", "url": "http://ann:pw@app.test/passes?station=svalbard#map"},
+    "window_s": 30,
+}
+
+
+def post_context(live, cid: str, body, headers: dict | None = None):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+    return live.request("POST", f"/api/captures/{cid}/context", body=raw,
+                        headers={"Content-Type": "application/json", **(headers or {})})
+
+
+def context_file(live, cid: str) -> Path:
+    return live.data_dir / "captures" / (cid + ".context.json")
+
+
+def a_capture(live) -> dict:
+    res = post_image(live, png(4, 3), name="shot.png")
+    assert res.status == 200, res.text
+    return json.loads(res.body)
+
+
+def test_a_context_is_stored_beside_its_capture_stripped_and_read_back(live):
+    c = a_capture(live)
+    res = post_context(live, c["id"], {**CONTEXT_BODY, "extra": "dropped"}, headers={"Origin": EXTENSION})
+    assert res.status == 200, res.text
+    got = json.loads(res.body)
+    assert set(got) == {"capture", "received", "page", "window_s", "console", "network"}
+    assert got["capture"] == c["id"] and got["received"].endswith("Z") and got["window_s"] == 30
+    assert got["console"] == CONTEXT_BODY["console"]
+    # no query string, no fragment, in any url; status 0 kept for a failed request
+    assert got["network"] == [{"method": "GET", "url": "http://app.test/api/passes", "status": 200, "ms": 182},
+                              {"method": "PUT", "url": "/api/prefs/filters", "status": 409, "ms": 88.5},
+                              {"method": "POST", "url": "http://app.test/api/save", "status": 0, "ms": 3001},
+                              {"method": "GET", "url": "https://app.test:8443/api/me", "status": 401, "ms": 12}]
+    assert got["page"] == {"origin": "http://app.test", "url": "http://app.test/passes"}
+    stored_text = context_file(live, c["id"]).read_text()
+    assert not any(secret in stored_text for secret in ("s3cret", "hunter2", "bob", "ann:pw"))
+    assert json.loads(context_file(live, c["id"]).read_text()) == got
+    res = live.request("GET", f"/api/captures/{c['id']}/context")
+    assert res.status == 200 and json.loads(res.body) == got
+    # the capture's own json is untouched, and the list still shows the one capture
+    assert json.loads((live.data_dir / "captures" / (c["id"] + ".json")).read_text()) == c
+    assert [x["id"] for x in capture_list(live)] == [c["id"]]
+
+
+def test_page_and_window_are_optional(live):
+    c = a_capture(live)
+    res = post_context(live, c["id"], {"console": [], "network": []})
+    assert res.status == 200, res.text
+    got = json.loads(res.body)
+    assert (got["page"], got["window_s"], got["console"], got["network"]) == (None, None, [], [])
+
+
+@pytest.mark.parametrize("body, field", [
+    ([], "body must be a JSON object"),
+    ({"network": []}, "console must be a list"),
+    ({"console": [], "network": {}}, "network must be a list"),
+    ({"console": ["x"], "network": []}, "console[0] must be an object"),
+    ({"console": [{"time": "t", "kind": "debug", "text": "x"}], "network": []}, "console[0].kind must be one of error, warn, log, info"),
+    ({"console": [{"time": 5, "kind": "log", "text": "x"}], "network": []}, "console[0].time must be a string"),
+    ({"console": [{"time": "t", "kind": "log"}], "network": []}, "console[0].text must be a string"),
+    ({"console": [], "network": [{"method": "GET", "url": "/a", "status": "200", "ms": 1}]}, "network[0].status must be a whole number"),
+    ({"console": [], "network": [{"method": "GET", "url": "/a", "status": True, "ms": 1}]}, "network[0].status must be a whole number"),
+    ({"console": [], "network": [{"method": "GET", "url": "/a", "status": -1, "ms": 1}]}, "network[0].status must be a whole number"),
+    ({"console": [], "network": [{"method": "GET", "url": "/a", "status": 200, "ms": -1}]}, "network[0].ms must be a number"),
+    ({"console": [], "network": [{"method": "GET", "url": "/a", "status": 200}]}, "network[0].ms must be a number"),
+    ({"console": [], "network": [{"method": " ", "url": "/a", "status": 200, "ms": 1}]}, "network[0].method must be a non-blank string"),
+    ({"console": [], "network": [{"method": "GET", "url": None, "status": 200, "ms": 1}]}, "network[0].url must be a string"),
+    ({"console": [], "network": [], "page": "http://x"}, "page must be an object"),
+    ({"console": [], "network": [], "page": {"origin": "http://x"}}, "page.url must be a string"),
+    ({"console": [], "network": [], "window_s": "30"}, "window_s must be a number"),
+])
+def test_a_context_of_the_wrong_shape_is_400_naming_the_field_and_stores_nothing(live, body, field):
+    c = a_capture(live)
+    res = post_context(live, c["id"], body)
+    assert res.status == 400, res.text
+    assert json.loads(res.body)["error"].startswith(field)
+    assert not context_file(live, c["id"]).exists()
+
+
+def test_a_body_that_is_not_json_or_empty_is_400(live):
+    c = a_capture(live)
+    res = post_context(live, c["id"], b"{nope")
+    assert res.status == 400 and json.loads(res.body)["error"].startswith("body is not JSON")
+    assert post_context(live, c["id"], b"").status == 400
+    assert not context_file(live, c["id"]).exists()
+
+
+def test_console_text_is_capped_per_line_and_the_newest_200_lines_are_kept(live):
+    c = a_capture(live)
+    lines = [{"time": f"t{i}", "kind": "log", "text": f"line {i}"} for i in range(250)]
+    lines[-1]["text"] = "y" * 2500
+    res = post_context(live, c["id"], {"console": lines, "network": []})
+    assert res.status == 200, res.text
+    got = json.loads(res.body)["console"]
+    assert len(got) == 200
+    assert got[0]["time"] == "t50" and got[-2]["text"] == "line 248"
+    assert got[-1]["text"] == "y" * 2000
+
+
+def test_a_second_post_replaces_the_first(live):
+    c = a_capture(live)
+    assert post_context(live, c["id"], CONTEXT_BODY).status == 200
+    second = {"console": [{"time": "t", "kind": "info", "text": "second"}], "network": []}
+    assert post_context(live, c["id"], second).status == 200
+    got = json.loads(live.request("GET", f"/api/captures/{c['id']}/context").body)
+    assert got["console"] == second["console"] and got["network"] == [] and got["page"] is None
+    assert sorted(p.name for p in (live.data_dir / "captures").iterdir() if "context" in p.name) == [c["id"] + ".context.json"]
+
+
+def test_an_unknown_capture_is_404_and_a_capture_without_a_context_is_404_on_get(live):
+    assert post_context(live, "c000000000000", CONTEXT_BODY).status == 404
+    assert post_context(live, "..%2F..%2Ftoken", CONTEXT_BODY).status == 404
+    assert live.request("GET", "/api/captures/c000000000000/context").status == 404
+    c = a_capture(live)
+    res = live.request("GET", f"/api/captures/{c['id']}/context")
+    assert res.status == 404 and json.loads(res.body) == {"error": "no context for this capture"}
+    assert sorted(p.name for p in (live.data_dir / "captures").iterdir()) == sorted([c["id"] + ".json", c["id"] + ".png"])
+
+
+def test_a_context_over_1_mb_is_413_and_stores_nothing(live):
+    c = a_capture(live)
+    big = {"console": [{"time": "t", "kind": "log", "text": "x" * (captures.CONTEXT_MAX_BYTES + 1)}], "network": []}
+    res = post_context(live, c["id"], big)
+    assert res.status == 413
+    assert json.loads(res.body)["error"] == "the body is over 1 MB"
+    assert not context_file(live, c["id"]).exists()
+
+
+def test_the_list_rows_say_whether_a_capture_has_a_context(live):
+    a, b = a_capture(live), a_capture(live)
+    assert {x["id"]: x["has_context"] for x in capture_list(live)} == {a["id"]: False, b["id"]: False}
+    assert post_context(live, b["id"], CONTEXT_BODY).status == 200
+    assert {x["id"]: x["has_context"] for x in capture_list(live)} == {a["id"]: False, b["id"]: True}
+    assert [x["has_context"] for x in capture_list(live, "?unassigned=1") if x["id"] == b["id"]] == [True]
+
+
+# -- the Origin rule: a Chrome extension's Origin on the context route only
+
+@pytest.mark.parametrize("origin", [EXTENSION, "chrome-extension://" + "p" * 32, None, "http://127.0.0.1:{port}"])
+def test_the_context_route_takes_the_extension_origin_and_the_dashboards_own(live, origin):
+    c = a_capture(live)
+    headers = {} if origin is None else {"Origin": origin.format(port=live.port)}
+    res = post_context(live, c["id"], CONTEXT_BODY, headers=headers)
+    assert res.status == 200, res.text
+
+
+@pytest.mark.parametrize("origin", ["http://evil.example", "null", "chrome-extension://" + "a" * 31,
+                                    "chrome-extension://" + "A" * 32, "chrome-extension://" + "a" * 31 + "1",
+                                    "chrome-extension://" + "a" * 33, "chrome-extension://" + "a" * 32 + "/x",
+                                    "moz-extension://" + "a" * 32, "https://" + "a" * 32])
+def test_the_context_route_refuses_a_web_origin_and_anything_short_of_an_extension_id(live, origin):
+    c = a_capture(live)
+    res = post_context(live, c["id"], CONTEXT_BODY, headers={"Origin": origin})
+    assert res.status == 403, origin
+    assert not context_file(live, c["id"]).exists()
+
+
+def test_the_extension_origin_still_needs_the_token(live):
+    c = a_capture(live)
+    res = live.request("POST", f"/api/captures/{c['id']}/context", body=json.dumps(CONTEXT_BODY).encode(),
+                       headers={"Origin": EXTENSION, "Content-Type": "application/json"}, token=False)
+    assert res.status == 401
+    res = live.request("POST", f"/api/captures/{c['id']}/context", body=json.dumps(CONTEXT_BODY).encode(),
+                       headers={"Origin": EXTENSION, "Content-Type": "application/json", "X-SM-Token": "wrong"})
+    assert res.status == 401
+    assert not context_file(live, c["id"]).exists()
+
+
+def test_the_extension_origin_is_refused_on_every_other_write(live, no_real_default, tmp_path):
+    c = a_capture(live)
+    ext = {"Origin": EXTENSION}
+    assert post_image(live, png(2, 2), headers=ext).status == 403
+    assert patch(live, c["id"], b'{"issue": "I-01"}', headers=ext).status == 403
+    assert delete(live, c["id"], headers=ext).status == 403
+    assert delete(live, c["id"], dry_run=True, headers=ext).status == 403
+    assert duplicate(live, c["id"], headers=ext).status == 403
+    assert put_settings(live, {"watch_folder": str(tmp_path)}, headers=ext).status == 403
+    assert live.request("POST", "/api/issues", body=b"{}", headers={"Content-Type": "application/json", **ext}).status == 403
+    assert live.request("PUT", f"/api/captures/{c['id']}/context", body=b"{}", headers=ext).status == 403
+    assert [x["id"] for x in capture_list(live)] == [c["id"]] and capture_list(live)[0]["issue"] is None
+
+
+def test_the_extension_origin_check_by_itself():
+    assert auth.extension_origin_ok(EXTENSION) and auth.extension_origin_ok(" " + EXTENSION + " ")
+    for no in (None, "", "chrome-extension://", "chrome-extension://" + "a" * 31, "Chrome-Extension://" + "a" * 32,
+               "chrome-extension://" + "á" * 32):
+        assert not auth.extension_origin_ok(no), no
+
+
+# -- Delete takes the context with the capture, never to the trash
+
+def test_delete_removes_the_context_file_and_never_trashes_it(live, shots, tmp_trash):
+    c = watched_import(live, shots)
+    assert post_context(live, c["id"], CONTEXT_BODY).status == 200
+    path = str(context_file(live, c["id"]).resolve())
+    res = delete(live, c["id"], dry_run=True)
+    assert res.status == 200 and context_file(live, c["id"]).is_file()   # a dry run removes nothing
+    plan = json.loads(res.body)
+    assert plan["context"] == path and path not in plan["remove"] and path not in plan["trash"]
+    res = delete(live, c["id"])
+    assert res.status == 200, res.text
+    done = json.loads(res.body)
+    assert done["context"] == path and path not in done["remove"] and path not in done["trash"]
+    assert not context_file(live, c["id"]).exists()
+    assert trashed(tmp_trash) == [c["name"]]                             # the image only
+    assert sorted(p.name for p in (live.data_dir / "captures").iterdir()) == []
+    assert live.request("GET", f"/api/captures/{c['id']}/context").status == 404
+
+
+def test_a_failed_delete_keeps_the_context(live, shots, tmp_trash, monkeypatch):
+    c = a_capture(live)
+    assert post_context(live, c["id"], CONTEXT_BODY).status == 200
+
+    def refuse_all(src, dst):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(os, "rename", refuse_all)
+    assert delete(live, c["id"]).status == 500
+    assert context_file(live, c["id"]).is_file()
+    assert live.request("GET", f"/api/captures/{c['id']}/context").status == 200
+
+
+def test_a_context_posted_for_a_capture_deleted_meanwhile_is_not_left_behind(tmp_path):
+    store = captures.CaptureStore(tmp_path)
+    c = store.add(png(2, 2), "x.png", time.time())
+    (store.root / (c["id"] + ".json")).unlink()
+    assert store.set_context(c["id"], captures.clean_context({"console": [], "network": []}, c["id"], time.time())) is None
+    assert not (store.root / (c["id"] + ".context.json")).exists()
+
+
+def test_urls_inside_console_text_are_reduced_before_the_cap_keeping_line_and_column():
+    t = captures.strip_text_urls
+    assert t("at f (http://localhost:5173/index.html?session=s1:10:33)") == "at f (http://localhost:5173/index.html:10:33)"
+    assert t("at g (https://u:p@app.test/a.js#frag:7:2)") == "at g (https://app.test/a.js:7:2)"
+    assert t("f@http://a.test/x.js?v=1:10:3") == "f@http://a.test/x.js:10:3"          # Firefox's frame form
+    assert t("GET wss://app.test/live?token=abc failed") == "GET wss://app.test/live failed"
+    assert t("ws://h/s?k=1 file:///home/u/x.html?y=2 chrome-extension://abcdefghijklmnopabcdefghijklmnop/p.js?z=3:1")\
+        == "ws://h/s file:///home/u/x.html chrome-extension://abcdefghijklmnopabcdefghijklmnop/p.js:1"
+    assert t("HTTPS://APP.TEST/x?Secret=1") == "HTTPS://APP.TEST/x"
+    assert t("http://u@x@a.test/p?k=1") == "http://a.test/p"
+    assert t("no url here?x=1 and/or?y stay") == "no url here?x=1 and/or?y stay"
+    # another scheme's URL is reduced too: its `//...` after the `:` is a reference by the relative rule
+    assert t("ftp://u:p@a.test/f?x=1 stay") == "ftp://a.test/f stay"
+    assert t("http://localhost:5173") == "http://localhost:5173"   # a port alone is kept as it was
+    assert t("at f (http://localhost:5173/index.html:10:33)") == "at f (http://localhost:5173/index.html:10:33)"
+
+
+@pytest.mark.parametrize("text, stored", [
+    # the query and fragment run to the next white space, whatever they hold (the review's three, then more)
+    ("GET https://api.test/search?q=(x)&api_key=SECRET 500", "GET https://api.test/search 500"),
+    ("https://api.test/gql?query={me{id}}&token=SECRET", "https://api.test/gql"),
+    ("query https://api.test/graphql?query=query%20{viewer{login}}&variables={\"k\":\"SECRET\"} sent",
+     "query https://api.test/graphql sent"),
+    ("https://api.test/a?ids=[1,2]&key=SECRET", "https://api.test/a"),
+    ("see (https://api.test/p?f=(a)&key=SECRET) now", "see (https://api.test/p now"),
+    ("\"https://api.test/x?key=SECRET\" and 'https://b.test/y#tok=SECRET'", "\"https://api.test/x and 'https://b.test/y"),
+    ("https://api.test/p?path=C:\\x\\y&key=SECRET end", "https://api.test/p end"),
+    ("https://api.test/a\\b?key=SECRET", "https://api.test/a\\b"),
+    ("at h (https://api.test/a.js?k=(SECRET):12:4)", "at h (https://api.test/a.js:12:4)"),
+    # relative URLs that carry a ? or # (minor 1); prose and plain paths stay
+    ("fetch /api/passes?key=SECRET failed", "fetch /api/passes failed"),
+    ("at f (./src/a.js?t=SECRET:3:4)", "at f (./src/a.js:3:4)"),
+    ("load=../a/b?k=SECRET#x done", "load=../a/b done"),
+    ("//u:p@cdn.test/x.js?k=SECRET", "//cdn.test/x.js"),
+    ("[/api/x#SECRET]", "[/api/x"),
+    ("/home/u/file.txt and a/b?c and here?x=1", "/home/u/file.txt and a/b?c and here?x=1"),
+])
+def test_a_query_or_fragment_inside_console_text_goes_whatever_it_holds(text, stored):
+    assert captures.strip_text_urls(text) == stored
+    assert "SECRET" not in captures.strip_text_urls(text)
+
+
+@pytest.mark.parametrize("line", [
+    "http://a.test/?" + "(" * 40000, "http://" + "@" * 40000, "/" * 40000, "http://a.test/x?" + ":1" * 20000,
+    "?" * 40000, "a" * 40000, " /?" * 13333, "http://a.test/x " * 2500, "(" * 20000 + "/" * 20000, "@/" * 20000,
+])
+def test_a_40000_character_line_is_reduced_in_under_50_ms(line):
+    captures.strip_text_urls(line[:1000])   # warm up
+    began = time.perf_counter()
+    captures.strip_text_urls(line)
+    assert time.perf_counter() - began < 0.05, line[:20]
+
+
+@pytest.mark.parametrize("origin, stored", [
+    ("http://app.test", "http://app.test"), ("https://app.test:8443", "https://app.test:8443"),
+    ("http://127.0.0.1:5173", "http://127.0.0.1:5173"), ("http://[::1]:3000", "http://[::1]:3000"),
+    ("chrome-extension://abcdefghijklmnopabcdefghijklmnop", "chrome-extension://abcdefghijklmnopabcdefghijklmnop"),
+    ("http://app.test/passes?key=SECRET", None), ("http://app.test/", None), ("http://u:p@app.test", None),
+    ("null", None), ("", None), ("app.test", None), ("http://app.test:99999999", None), ("http://app.test#x", None),
+])
+def test_page_origin_is_kept_only_as_scheme_host_and_port(live, origin, stored):
+    c = a_capture(live)
+    res = post_context(live, c["id"], {"console": [], "network": [], "page": {"origin": origin, "url": "http://app.test/p?k=1"}})
+    assert res.status == 200, res.text
+    assert json.loads(res.body)["page"] == {"origin": stored, "url": "http://app.test/p"}
+
+
+def test_a_posted_stack_trace_is_stored_clean_and_the_cap_counts_the_clean_text(live):
+    c = a_capture(live)
+    frame = "at f (http://localhost:5173/index.html?session=s1:10:33)"
+    long = "x" * 1950 + " http://a.test/p?" + "q" * 100 + " end"   # 2,071 characters; 1,970 once its query is gone
+    res = post_context(live, c["id"], {"console": [{"time": "t", "kind": "error", "text": "TypeError: boom\n    " + frame},
+                                                   {"time": "t", "kind": "log", "text": long}], "network": []})
+    assert res.status == 200, res.text
+    got = json.loads(res.body)["console"]
+    assert got[0]["text"] == "TypeError: boom\n    at f (http://localhost:5173/index.html:10:33)"
+    assert got[1]["text"] == "x" * 1950 + " http://a.test/p end"   # reduced first, so nothing is cut
+    assert "session=s1" not in context_file(live, c["id"]).read_text()
+
+
+def test_strip_url_cuts_at_the_first_query_or_fragment_mark():
+    assert captures.strip_url("https://a.test/p?q=1#f") == "https://a.test/p"
+    assert captures.strip_url("/p#f?x") == "/p"
+    assert captures.strip_url("/p?") == "/p"
+    assert captures.strip_url("http://[::1") == "http://[::1"
+    assert captures.strip_url("") == ""
+    # credentials go too, up to the last @ of the authority; an @ in the path or a bare host stays
+    assert captures.strip_url("https://u:p@a.test:8443/p?q#f") == "https://a.test:8443/p"
+    assert captures.strip_url("http://u@x@a.test/p") == "http://a.test/p"
+    assert captures.strip_url("//u:p@a.test/p") == "//a.test/p"
+    assert captures.strip_url("https://a.test/users/@me") == "https://a.test/users/@me"
+    assert captures.strip_url("/api/@me?t=1") == "/api/@me"
+    assert captures.strip_url("mailto:u@a.test") == "mailto:u@a.test"
