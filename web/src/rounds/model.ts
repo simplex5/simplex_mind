@@ -8,7 +8,7 @@
 import type { Round, RoundResult, RoundsTicket } from "../api/types";
 import { checklistRoute } from "../checklist/route";
 import { queryString } from "../router";
-import type { FilterVariable } from "../screens/filters";
+import { projectValues, type FilterVariable } from "../screens/filters";
 import { compareBy, type SortOption } from "../screens/sort";
 
 /** A step in one round: its result, unmarked, or absent (the round's checklist has no such step). */
@@ -130,7 +130,7 @@ export function roundFilters(rounds: readonly RoundView[]): FilterVariable<Round
   const projects = [...new Set(rounds.map((r) => r.project))].sort();
   return [
     { key: "result", label: "Result", field: "outcome", values: [{ value: "failures", label: "Has failures" }, { value: "passed", label: "All passed" }] },
-    { key: "repo", label: "Project", field: "project", values: projects.map((p) => ({ value: p, label: p })) },
+    { key: "repo", label: "Project", field: "project", values: projectValues(projects) },
   ];
 }
 
@@ -153,5 +153,5 @@ export const PICKER_SORTS: readonly SortOption<RoundsTicket>[] = [
 /** The picker's Project chips (`?picker.project=a,b`), over the projects the tickets name. */
 export function pickerFilters(tickets: readonly RoundsTicket[]): FilterVariable<RoundsTicket>[] {
   const projects = [...new Set(tickets.map((t) => t.project))].sort();
-  return [{ key: PICKER_PREFIX + "project", label: "Project", field: "project", values: projects.map((p) => ({ value: p, label: p })) }];
+  return [{ key: PICKER_PREFIX + "project", label: "Project", field: "project", values: projectValues(projects) }];
 }

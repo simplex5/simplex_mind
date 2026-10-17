@@ -3,7 +3,7 @@
 // (memory #382); its statuses are the brain's own (CLAUDE.md.ref, Rules of the data 6).
 import type { Capture, Issue, IssuePin, IssueProject, IssueSeverity, TicketStatus } from "../api/types";
 import type { BadgeProps } from "../components/core/Badge";
-import type { FilterVariable } from "../screens/filters";
+import { projectValues, type FilterVariable } from "../screens/filters";
 import { compareBy, type SortOption } from "../screens/sort";
 
 type Tone = NonNullable<BadgeProps["tone"]>;
@@ -83,7 +83,7 @@ export function issueFilters(issues: readonly Issue[], projects: readonly IssueP
     { key: "status", label: "Status", field: "status", values: Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label })) },
     { key: "severity", label: "Severity", field: "severity", values: SEVERITIES.map((s) => ({ value: s, label: s })) },
     { key: "area", label: "Area", field: "area", values: areasOf(issues).map((a) => ({ value: a, label: a })) },
-    { key: PROJECT_KEY, label: "Project", field: "project", values: names.map((n) => ({ value: n, label: n })) },
+    { key: PROJECT_KEY, label: "Project", field: "project", values: projectValues(names) },
     { key: "shot", label: "Has screenshot", field: "capture_path", values: [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }], bucket: (raw) => (raw ? "yes" : "no") },
     {
       key: "circling", label: "Circling", field: "circling", values: [{ value: "yes", label: "Circling" }, { value: "no", label: "Not circling" }],

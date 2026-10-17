@@ -8,7 +8,7 @@ import type { Capture, ChecklistFile, ChecklistMarks, FailedStep, Issue, SpendEn
 import { checklistApiPath } from "../checklist/route";
 import { heldBy, SEVERITIES } from "../issues/model";
 import { dbTime } from "../screens/BoardScreen";
-import { prefixed, type FilterVariable } from "../screens/filters";
+import { prefixed, projectValues, type FilterVariable } from "../screens/filters";
 import { compareBy, type SortOption } from "../screens/sort";
 
 /** The status of an issue Claude marked fixed, waiting for the user's check. */
@@ -46,7 +46,7 @@ export const QUEUE_SORTS: readonly SortOption<Issue>[] = [
 export function queueFilters(issues: readonly Issue[], projects: readonly IssueProject[]): FilterVariable<Issue>[] {
   const names = [...new Set([...projects.map((p) => p.name), ...issues.map((i) => i.project)])];
   return [
-    { key: "project", label: "Project", field: "project", values: names.map((n) => ({ value: n, label: n })) },
+    { key: "project", label: "Project", field: "project", values: projectValues(names) },
     { key: "severity", label: "Severity", field: "severity", values: SEVERITIES.map((s) => ({ value: s, label: s })) },
   ];
 }
@@ -71,7 +71,7 @@ export const STEP_SORTS: readonly SortOption<FailedStepRow>[] = [
 /** The failed steps' chips: Project, keyed `steps.project`. */
 export function stepFilters(steps: readonly FailedStep[], projects: readonly IssueProject[]): FilterVariable<FailedStepRow>[] {
   const names = [...new Set([...projects.map((p) => p.name), ...steps.map((s) => s.project)])];
-  return prefixed<FailedStepRow>([{ key: "project", label: "Project", field: "project", values: names.map((n) => ({ value: n, label: n })) }], STEPS_PREFIX);
+  return prefixed<FailedStepRow>([{ key: "project", label: "Project", field: "project", values: projectValues(names) }], STEPS_PREFIX);
 }
 
 /** How long ago a time was: `12m`, `5h` (under two days), `3d`; null without a date. The row reads `updated <it> ago` (R-D34). */

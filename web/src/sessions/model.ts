@@ -2,7 +2,7 @@
 // the list's sort and filters, the open session, its tab, the transcript's kind chips and the chosen
 // tool call (DASH-D1-030, DASH-D1-033).
 import type { Session, SessionEvent, SessionEventKind, SessionList, SessionMemory } from "../api/types";
-import { chosenValues, type FilterVariable } from "../screens/filters";
+import { chosenValues, type FilterValue, type FilterVariable } from "../screens/filters";
 import { compareBy, sortState, type SortOption } from "../screens/sort";
 import { TAKEN } from "../captures/model";
 
@@ -83,9 +83,9 @@ export const projectValue = (name: string | null): string => name ?? NO_PROJECT;
  * removed. `pending` until the first answer.
  */
 export function projectFilter(list: SessionList | null, query: URLSearchParams, key = "project"): FilterVariable<Session> {
-  const values = (list?.projects ?? []).map((p) => ({ value: projectValue(p.name), label: p.name ?? "No project" }));
+  const values: FilterValue[] = (list?.projects ?? []).map((p) => ({ value: projectValue(p.name), label: p.name ?? "No project", ownCase: p.name !== null }));
   for (const v of (query.get(key) ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
-    if (!values.some((o) => o.value === v)) values.push({ value: v, label: v === NO_PROJECT ? "No project" : v });
+    if (!values.some((o) => o.value === v)) values.push({ value: v, label: v === NO_PROJECT ? "No project" : v, ownCase: v !== NO_PROJECT });
   }
   return {
     key, label: "Project", field: "project", values, bucket: (raw) => projectValue(typeof raw === "string" ? raw : null),

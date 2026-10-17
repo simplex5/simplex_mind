@@ -18,8 +18,9 @@
   your marks" sentence names (server/rounds.py named_ids), then every ticket that records this file
   as its checklist (recorded_checklists).
 - date is the day folder, or null for a checklist outside <testing>/<YYYY-MM-DD>/ (it cannot be
-  opened by the file route). path_rel is relative to the project's folder, or the full path when
-  the testing tree lies outside it.
+  opened by the file route). path_rel is relative to the project's folder as registered (not
+  resolved), or the full path when the testing tree lies outside it; the file route gives the same
+  path_rel as the list for the same file (as_registered), also through a symlinked folder.
 - No `project`: every project whose folder exists, in /api/projects order. Rows run newest day
   first, then by name, highest first.
 - The file route resolves through server/paths.py: 403 {"error": "path refused"} for anything
@@ -59,6 +60,17 @@ def path_rel(path: Path, project_dir: Path) -> str:
     """`path` relative to the project's folder, or in full when the testing tree lies outside it
     (an absolute testing_dir in projects.yaml)."""
     return path.relative_to(project_dir).as_posix() if path.is_relative_to(project_dir) else path.as_posix()
+
+
+def as_registered(project: dict, real: Path) -> Path:
+    """A real path in the project's testing tree (paths.resolve_checklist's, or a twin beside it) as it
+    reads under the testing root as registered, the form the checklist list holds: path_rel of it
+    against the registered project folder is the list's path_rel, also when the project folder, its
+    testing folder or an absolute testing_dir is reached through a symlink. Anything else is returned
+    as is."""
+    root = paths.testing_root(project["name"])
+    real_root = root.resolve()
+    return root / real.relative_to(real_root) if real.is_relative_to(real_root) else real
 
 
 def _date_of(root: Path, path: Path, pending: bool) -> str | None:
@@ -203,7 +215,7 @@ def get_checklist(req: Request) -> tuple[int, dict]:
     data = file.read_bytes()   # one read: the hash and the text are of the same bytes
     return 200, {
         "project": project["name"],
-        "path_rel": path_rel(file, Path(project["path"]).resolve()),
+        "path_rel": path_rel(as_registered(project, file), Path(project["path"])),   # as the list gives it
         "pending": not paths.is_completed(project["name"], p["date"], file),
         "sha256": hashlib.sha256(data).hexdigest(),
         "text": decode_exact(data),

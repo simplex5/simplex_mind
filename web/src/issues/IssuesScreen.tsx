@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Plus, Send } from "lucide-react";
+import { ListFilter, Plus, Send } from "lucide-react";
 import { ApiError, apiGet, usePoll } from "../api";
 import type { ChecklistSummary, Issue, IssueList, IssueProject } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
@@ -9,7 +9,7 @@ import { StatReadout } from "../components/data/StatReadout";
 import { Tabs } from "../components/navigation/Tabs";
 import { Icon } from "../components/Icon";
 import { closeItem, navigate, openItem, queryString, setQuery, useScrollMemory, useSearchParams } from "../router";
-import { applyFilters, FilterRow } from "../screens/filters";
+import { applyFilters, ChosenTags, chosenCount, FilterRow } from "../screens/filters";
 import { sortItems, SortControls } from "../screens/sort";
 import { DashedNote, ListState } from "../screens/states";
 import { TopBar } from "../shell/TopBar";
@@ -115,7 +115,9 @@ function newIssue(): void {
  * Opening an issue is a history step from the list; Back or Close returns to the list as it is now (R-D17).
  * The list is read with its spend (DASH-D1-010); while the server cannot read spend (503) the screen reads
  * the bare list, the open issue shows no spend, one line gives the brain's reason, and spend is asked again
- * every SPEND_RETRY_MS until it answers.
+ * every SPEND_RETRY_MS until it answers. The toolbar is one row (DASH-D1-043): the sort, a Filters button
+ * naming how many chips are set, which opens the chip groups under it (as the Captures banner's), and
+ * the set chips as removable tags beside it while the groups are closed.
  */
 export function IssuesScreen() {
   const query = useSearchParams();
@@ -124,6 +126,7 @@ export function IssuesScreen() {
   const templates = useTemplates();
   const [templateId, setTemplateId] = React.useState("");
   const [batchOpen, setBatchOpen] = React.useState(false);
+  const [filtering, setFiltering] = React.useState(false);
   // The screen's one spend state: null while spend can be read. A 503 (a conversation database not yet
   // migrated), from the list or from the open issue's spend, sets it to the brain's message: the list reads the
   // bare path, the open issue's panel shows the same line and stops polling, and spend=1 is asked again every
@@ -174,6 +177,7 @@ export function IssuesScreen() {
   const chosen = chosenProjects(query);
   const filters = issueFilters(all, projects, spendRefused === null ? null : "Needs spend");
   const list = sortItems(applyFilters(all, filters, query), query, ISSUE_SORTS);
+  const set = chosenCount(query, filters);
   const inProjects = all.filter((i) => chosen.length === 0 || chosen.includes(i.project));
   const pendingChecklists = (checklists ?? []).filter((c) => c.pending && (chosen.length === 0 || chosen.includes(c.project)));
   const progress = useChecklistProgress(Array.isArray(checklists) ? checklists : null, chosen);
@@ -307,8 +311,13 @@ export function IssuesScreen() {
       </div>
       <div data-testid="issues-toolbar" style={{ padding: "12px 20px", display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
         <SortControls options={ISSUE_SORTS} query={query} />
-        <FilterRow variables={filters} query={query} />
+        <Button size="sm" variant="secondary" icon={<Icon icon={ListFilter} size={14} />} aria-expanded={filtering} aria-label={"Filters" + (set ? " · " + set + " set" : "")}
+          data-testid="issues-filter" title={filtering ? "Hide the filters" : "Filter the issues"}
+          style={{ marginBottom: 4, ...(set ? { color: "var(--phosphor)" } : {}) }} onClick={() => setFiltering((o) => !o)}>{"Filters" + (set ? " · " + set : "")}</Button>
+        {/* the tags take the room left on the line and wrap inside it; under 280 px left they move to a second row */}
+        {!filtering && set > 0 && <div style={{ flex: "1 1 280px", minWidth: 0, paddingBottom: 7 }}><ChosenTags variables={filters} query={query} /></div>}
         <div style={{ ...kitMono, paddingBottom: 8 }}>{list.length + " of " + all.length + " issues"}</div>
+        {filtering && <div style={{ flexBasis: "100%" }}><FilterRow variables={filters} query={query} /></div>}
         {spendRefused !== null && <SpendRefusedLine message={spendRefused} testId="spend-refused" style={{ paddingBottom: 8, flexBasis: "100%" }} />}
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: beside ? "260px minmax(0,1fr)" : "minmax(0,1fr)", gridTemplateRows: beside ? "minmax(0,1fr)" : "auto", overflow: beside ? "hidden" : "auto", alignContent: "start" }}>

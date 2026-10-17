@@ -245,6 +245,33 @@ def test_an_existing_twin_is_409_without_overwrite_and_replaced_with_it(tree, li
     assert twin(tree).read_text() == second
 
 
+@pytest.mark.parametrize("shared_testing", [False, True], ids=["project-link", "project-and-testing-link"])
+def test_the_file_route_and_send_back_name_the_path_as_the_list_does_through_a_symlinked_project(
+        tree, live, exports, tmp_brain, tmp_path, shared_testing):
+    """DASH-D1-044: a project registered through a symlink, its testing folder a symlink to a tree
+    elsewhere too in the second case: the file route's and Send back's path_rel are the list's, which
+    is relative to the folder as registered (as verify.py's). Computed from the resolved folder they
+    were the full real path of the shared tree in the second case."""
+    if shared_testing:
+        shared = tmp_path / "shared-testing"
+        tree.testing.rename(shared)
+        tree.testing.symlink_to(shared, target_is_directory=True)
+    link = tmp_path / "alpha-link"
+    link.symlink_to(tree.alpha, target_is_directory=True)
+    text = tmp_brain.projects_yaml.read_text().replace(f"path: {tree.alpha}\n", f"path: {link}\n")
+    tmp_brain.projects_yaml.write_text(text)
+    want = f"testing/{DAY}/{BATTERY}"
+    status, rows = call(live, "GET", "/api/checklists?project=alpha")
+    assert status == 200
+    assert next(r for r in rows if r["name"] == BATTERY)["path_rel"] == want
+    status, body = call(live, "GET", url(BATTERY))
+    assert (status, body["path_rel"]) == (200, want)
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "sha256": sha(BATTERY)})
+    assert (status, body["path_rel"]) == (200, want.replace(".md", "_reviewed.md"))
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "sha256": sha(BATTERY)})
+    assert (status, body) == (409, {"error": "reviewed twin exists", "path_rel": want.replace(".md", "_reviewed.md")})
+
+
 def test_text_that_is_not_the_checklist_with_marks_is_422_and_writes_nothing(tree, live, exports):
     bad = exports[BATTERY]["text"].replace("scratch folder", "scratch drawer", 1)
     status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": bad, "sha256": sha(BATTERY)})

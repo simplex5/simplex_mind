@@ -432,7 +432,7 @@ def test_a_testing_tree_outside_the_project_folder_lists_and_opens(world, live):
                                                                                  ["DELT-T9-001"])
     status, body = get(live, "/api/checklists/delta/2026-10-16/01-2026-10-16_far-manual-tests.md")
     assert status == 200
-    assert body["path_rel"] == Path(full).resolve().as_posix() and body["text"] == "# far\n- [ ] DELT-T9-001\n"
+    assert body["path_rel"] == full and body["text"] == "# far\n- [ ] DELT-T9-001\n"
 
 
 def test_the_file_route_sees_a_project_added_since_the_last_request(world, live):
