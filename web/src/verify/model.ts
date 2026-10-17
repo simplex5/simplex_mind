@@ -6,7 +6,7 @@ import { apiGet, apiPut } from "../api";
 import { localTime } from "../shell/time";
 import type { Capture, ChecklistFile, ChecklistMarks, FailedStep, Issue, SpendEntry, IssueProject } from "../api/types";
 import { checklistApiPath } from "../checklist/route";
-import { SEVERITIES } from "../issues/model";
+import { heldBy, SEVERITIES } from "../issues/model";
 import { dbTime } from "../screens/BoardScreen";
 import { prefixed, type FilterVariable } from "../screens/filters";
 import { compareBy, type SortOption } from "../screens/sort";
@@ -109,12 +109,13 @@ export const NO_AFTER = "";
 
 /**
  * The After screenshot select's options: none, then every capture but the issue's before screenshot,
- * newest first as the inbox lists them, each `<time> · <name>`, an unassigned one with ` · new`.
+ * newest first as the inbox lists them, each `<time> · <name>`, one no issue holds (heldBy over
+ * `issues`: its link, else an open issue's write-up) with ` · new`.
  */
-export function afterOptions(captures: readonly Capture[], before: string | null): { value: string; label: string }[] {
+export function afterOptions(captures: readonly Capture[], before: string | null, issues: readonly Issue[] = []): { value: string; label: string }[] {
   return [
     { value: NO_AFTER, label: "None yet" },
-    ...captures.filter((c) => c.id !== before).map((c) => ({ value: c.id, label: localTime(c.time) + " · " + c.name + (c.issue ? "" : " · new") })),
+    ...captures.filter((c) => c.id !== before).map((c) => ({ value: c.id, label: localTime(c.time) + " · " + c.name + (heldBy(c, issues) ? "" : " · new") })),
   ];
 }
 

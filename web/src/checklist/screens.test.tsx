@@ -615,7 +615,7 @@ describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
   // newest first, as /api/captures answers; the newest one is held by an issue already
   const CAPTURES = [capture("c00000000000a", "held.png", "ALPH-T9-001"), capture("c00000000000b", "newest free.png"), capture("c00000000000c", "older free.png")];
 
-  function runner(over: { marks?: Record<string, unknown> | null; post?: (body: unknown) => unknown } = {}) {
+  function runner(over: { marks?: Record<string, unknown> | null; post?: (body: unknown) => unknown; issues?: unknown[] } = {}) {
     let stored: unknown = over.marks === undefined ? null : over.marks;
     const calls = stubFetch((method, path, body) => {
       if (method === "GET" && path === API) return file();
@@ -627,7 +627,7 @@ describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
       if (method === "GET" && path === "/api/captures") return CAPTURES;
       if (method === "POST" && path === "/api/issues") return over.post ? over.post(body) : json({ id: "ALPH-T9-050", project: "alpha" }, 201);
       // the Issues screen the new issue opens on
-      if (path === "/api/issues") return { issues: [], projects: [] };
+      if (path === "/api/issues") return { issues: over.issues ?? [], projects: [] };
       if (path === "/api/checklists" || path === "/api/templates") return [];
       return {};
     });
@@ -657,6 +657,16 @@ describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
     const put = calls.filter((c) => c.method === "PUT").at(-1);
     expect((put?.body as { marks: Record<string, unknown> }).marks.A2).toEqual({ state: "fail", seen: "it broke", fp: fp("A2"), issue: "ALPH-T9-050", saved_at: expect.any(Number) });
     expect(calls.findIndex((c) => c.method === "PUT")).toBeGreaterThan(calls.findIndex((c) => c.method === "POST"));
+  });
+
+  it("does not offer a capture an open issue's write-up holds with no link, and offers one a done issue's names (heldBy)", async () => {
+    const writeup = (id: string, captureId: string, status: string) => ({ id, project: "alpha", status, capture: captureId });
+    runner({ issues: [writeup("ALPH-T9-002", "c00000000000b", "blocked"), writeup("ALPH-T9-003", "c00000000000c", "done")] });
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A2", "Fail"));
+    const shot = await within(step("A2")).findByLabelText("Screenshot for A2") as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(shot.options).map((o) => o.textContent)).toEqual([NO_SHOT, "older free.png"]));
+    expect(shot.value).toBe("c00000000000c");
   });
 
   it("No screenshot sends no capture; a refused create toasts and keeps the button", async () => {

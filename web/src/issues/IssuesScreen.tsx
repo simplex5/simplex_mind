@@ -22,7 +22,8 @@ import { useChecklistProgress } from "./checklistProgress";
 import { ExistingIssueEditor, NewIssueEditor, NewIssueRow } from "./IssueEditor";
 import { IssueSpendPanel, SpendRefusedLine } from "./IssueSpend";
 import {
-  areasOf, chosenProjects, emptyDraft, ISSUE_SORTS, issueFilters, kTokens, plural, readIssueDraft, SEVERITY_TONE, SPEND_TITLE, statusLabel, STATUS_TONE,
+  areasOf, chosenProjects, ISSUE_SORTS, issueFilters, kTokens, heldBy, openingDraft, plural, PRESELECT_KEY, preselectRefusal, readIssueDraft, SEVERITY_TONE, SPEND_TITLE, statusLabel,
+  STATUS_TONE, writeIssueDraft,
 } from "./model";
 import { PACKET_BESIDE_MIN_WIDTH, PacketCard, useTemplates } from "./PacketCard";
 import { usePinnedImages, wantsPinnedImage } from "./pinnedImage";
@@ -176,7 +177,7 @@ export function IssuesScreen() {
   const inProjects = all.filter((i) => chosen.length === 0 || chosen.includes(i.project));
   const pendingChecklists = (checklists ?? []).filter((c) => c.pending && (chosen.length === 0 || chosen.includes(c.project)));
   const progress = useChecklistProgress(Array.isArray(checklists) ? checklists : null, chosen);
-  const inbox = (captures.captures ?? []).filter((c) => !c.issue).length;
+  const inbox = (captures.captures ?? []).filter((c) => heldBy(c, all) === null).length;
   const id = query.get("id");
   const current = id && id !== NEW_ID ? all.find((i) => i.id === id) ?? null : null;
   const projectNames = projects.map((p) => p.name);
@@ -224,15 +225,39 @@ export function IssuesScreen() {
   const close = () => closeItem("id");
   const areasIn = (project: string) => areasOf(all.filter((i) => i.project === project));
   const single = chosen.length === 1 ? chosen[0] as string : "";
+  // `?id=new&capture=` (Captures' "+ New issue from this") is read once, when the inbox and the issues
+  // have answered (an answer that is not an issue list counts: then only the capture's own link is checked): a capture that can be chosen goes into the draft; one not in the inbox, or one that
+  // belongs to an issue, is not chosen and a note says why (preselectRefusal). Either way the key leaves
+  // the URL, so a reload or Back opens the draft as the user left it
+  const preselect = id === NEW_ID ? query.get(PRESELECT_KEY) || null : null;
+  const deciding = preselect !== null && ((captures.captures === null && captures.error === null) || (data === null && poll.data === null && listError === null));
+  const refusal = preselect !== null && !deciding ? preselectRefusal(preselect, captures.captures, all) : null;
+  const preselected = preselect !== null && !deciding && refusal === null ? preselect : null;
+  const [preselectNote, setPreselectNote] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (preselect === null || deciding) return;
+    if (refusal === null) writeIssueDraft(openingDraft(readIssueDraft(), single, preselect));
+    setPreselectNote(refusal);
+    setQuery({ [PRESELECT_KEY]: null });
+  }, [preselect, deciding, refusal, single]);
+  // the note belongs to the new form it was shown on
+  React.useEffect(() => {
+    if (id !== NEW_ID) setPreselectNote(null);
+  }, [id]);
 
   let editor: React.ReactNode;
-  if (id === NEW_ID) {
-    const draft = readIssueDraft();
-    const initial = draft ? { ...draft, project: draft.project || single } : emptyDraft(single);
-    editor = <NewIssueEditor key={NEW_ID} initial={initial} projects={projectNames} areasOf={areasIn} captures={captures.captures} onCreated={onCreated} onClose={close} />;
+  if (id === NEW_ID && deciding) {
+    editor = <DashedNote testId="loading">{"Loading the inbox…"}</DashedNote>;
+  } else if (id === NEW_ID) {
+    const initial = openingDraft(readIssueDraft(), single, preselected);
+    const note = refusal ?? preselectNote;
+    editor = <>
+      {note !== null && <div role="status" data-testid="preselect-note" style={{ ...kitMono, color: "var(--warn)", marginBottom: 12, overflowWrap: "anywhere" }}>{keepOwnCase(note)}</div>}
+      <NewIssueEditor key={NEW_ID} initial={initial} projects={projectNames} areasOf={areasIn} captures={captures.captures} issues={all} onCreated={onCreated} onClose={close} />
+    </>;
   } else if (current) {
     const project = projects.find((p) => p.name === current.project);
-    editor = <ExistingIssueEditor key={current.id} issue={current} areas={areasIn(current.project)} captures={captures.captures} onSaved={onSaved} onGone={onGone} onClose={close}
+    editor = <ExistingIssueEditor key={current.id} issue={current} areas={areasIn(current.project)} captures={captures.captures} issues={all} onSaved={onSaved} onGone={onGone} onClose={close}
       onPinImage={pinImage} packetBeside={width >= PACKET_BESIDE_MIN_WIDTH}
       renderPacket={(live, context) => <PacketCard issue={live} project={project} context={context} templates={templates} templateId={templateId} onTemplate={setTemplateId} />}
       spend={<IssueSpendPanel key={current.id} issue={current} templates={templates} onTemplate={setTemplateId} onLimitSaved={refresh}

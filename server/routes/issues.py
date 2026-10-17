@@ -66,11 +66,17 @@ write.
   (a whole-form save echoing it) is accepted whatever it is and not sent; only a change is checked
   against these rules. A brain refusal (the closure guard: open findings, say) is 409 with the
   brain's own text, and then nothing changed.
-- The capture link is the capture's own `issue` field (server/captures.py set_issue). Attaching a
-  capture whose issue names another ticket is 409 {"error": "capture is attached to <ticket id>"}
-  and changes nothing (ruling R-D23); one naming this ticket is fine. After the ticket is written, a
-  capture that changed is relinked: the old capture's issue is cleared when it still names this
-  ticket (a link to another ticket is left alone), the new one is set to the ticket.
+- The capture link is the capture's own `issue` field (server/captures.py set_issue). A capture
+  belongs to its link, else to an open issue (not done or won't fix) whose write-up names it: a
+  capture unassigned on its own (the bare captures PATCH) leaves the write-up naming it. Naming a
+  capture that belongs to another ticket either way is 409 {"error": "capture is attached to <ticket
+  id>"} and changes nothing (ruling R-D23); one linked to this ticket is fine. The write-ups are read
+  only for a request that names a capture, not linked to this ticket: one pass over the projects'
+  bug tickets, the read GET /api/issues makes every 5 s, with a substring test before any parse.
+- Every request that names `capture` (null included) relinks once the ticket is written, even when
+  the write-up did not change: the named capture's issue is set to this ticket, and every other
+  capture whose issue names this ticket is cleared (a link to another ticket is left alone). So a
+  link left out of step with the write-up is put right by naming the capture again.
 - A PATCH that changes the capture or the pins deletes data/issues/<id>-pins.png (ruling R-D24), so
   pinned_image_path is null until the browser PUTs a fresh one after the save.
 - PUT pinned-image: the screenshot with its pins burned in, rendered by the browser. Only a PNG (by
@@ -133,9 +139,11 @@ or a non-text note is 400).
 
 After (ruling R-D31 as amended): `since` is the time of the issue's before screenshot (its
 write-up's capture), or the ticket's created_at when it has none (or that capture is gone);
-`capture` is the newest capture (by its time) taken after `since` that is not attached to another
-issue (one attached to this issue may be picked) and is not the before screenshot; null when there
-is none. No session time is read.
+`capture` is the newest capture (by its time) taken after `since` that does not belong to another
+issue, by its link or, with no link, by another open issue's write-up naming it (one belonging to
+this issue may be picked), and is not the before screenshot; null when there is none. No session
+time is read. The write-ups are read in one pass (open_writeups) only when some capture is taken
+after `since` and has no link.
 
 Templates: data/templates.json, edited by hand (no route writes it). When it is missing the four
 defaults are answered and no file is written; a file that is not a list of {id, name, intro, outro}
@@ -375,24 +383,64 @@ def description(w: dict, store: captures.CaptureStore) -> str:
     return issues.format_writeup(w, capture["path"] if capture else None)
 
 
-def check_free(store: captures.CaptureStore, ticket_id: str | None, old: str | None, new: str | None) -> None:
-    """Fail 409 when the capture being attached is attached to another issue (ruling R-D23)."""
-    if not new or new == old:
+CLOSED_STATUSES = ("done", "wont_fix")
+
+
+def open_writeups(pr, needle: str = "Screenshot: "):
+    """(ticket id, description) of every open issue (not done or won't fix) whose description holds
+    `needle`: one pass over every project's bug tickets."""
+    tdb = ticket_db()
+    for project in projects_in_order(pr):
+        if not has_tickets_db(pr, project):
+            continue
+        result = tdb.list_tickets(target=project["name"], ticket_type="bug", show_all=True, limit=0)
+        if not result.get("success"):
+            continue
+        for t in result.get("tickets") or []:
+            text = t.get("description") or ""
+            if needle in text and is_issue(t) and t.get("status") not in CLOSED_STATUSES:
+                yield t["id"], text
+
+
+def writeup_holder(pr, capture_id: str, ticket_id: str | None) -> str | None:
+    """The id of another open issue whose write-up names `capture_id`, or None. A description is
+    parsed only when it holds the id."""
+    for tid, text in open_writeups(pr, capture_id):
+        if tid != ticket_id and issues.parse_writeup(text)["capture"] == capture_id:
+            return tid
+    return None
+
+
+def writeup_holders(pr, ticket_id: str) -> dict[str, str]:
+    """{capture id: ticket id} of the screenshots other open issues' write-ups name."""
+    out: dict[str, str] = {}
+    for tid, text in open_writeups(pr):
+        named = issues.parse_writeup(text)["capture"] if tid != ticket_id else None
+        if named:
+            out.setdefault(named, tid)
+    return out
+
+
+def check_free(pr, store: captures.CaptureStore, ticket_id: str | None, new: str | None) -> None:
+    """Fail 409 when the capture being named belongs to another issue (ruling R-D23): its link names
+    another ticket, or, with no link, another open issue's write-up names it."""
+    if not new:
         return
     holder = (store.get(new) or {}).get("issue")
-    if holder and holder != ticket_id:
+    if holder == ticket_id and ticket_id is not None:
+        return
+    holder = holder or writeup_holder(pr, new, ticket_id)
+    if holder:
         raise Fail(409, f"capture is attached to {holder}")
 
 
-def relink(store: captures.CaptureStore, ticket_id: str, old: str | None, new: str | None) -> None:
-    """Move the capture link from `old` to `new`; `old` is cleared only while it names this ticket."""
-    if old == new:
-        return
-    if old:
-        capture = store.get(old)
-        if capture is not None and capture.get("issue") == ticket_id:
-            store.set_issue(old, None)
-    if new:
+def relink(store: captures.CaptureStore, ticket_id: str, new: str | None) -> None:
+    """Make `new` the one capture linked to the ticket: every other capture whose link names the ticket
+    is cleared (a link to another ticket is left alone), and `new`'s link is set when it is not yet."""
+    for capture in store.list():
+        if capture.get("issue") == ticket_id and capture["id"] != new:
+            store.set_issue(capture["id"], None)
+    if new and (store.get(new) or {}).get("issue") != ticket_id:
         store.set_issue(new, ticket_id)
 
 
@@ -452,12 +500,12 @@ def create_issue(req: Request) -> tuple[int, dict]:
         raise Fail(409, f"project {name}'s folder {folder} does not exist")
     store = _store(req)
     w = apply_writeup(issues.empty_writeup(), body, folder, store)
-    check_free(store, None, None, w["capture"])
+    check_free(pr, store, None, w["capture"])
     result = checked(ticket_db().create_ticket(
         ticket_type="bug", origin="user_report", target=name, priority=priority, title=title,
         description=description(w, store), how_discovered=HOW_DISCOVERED), status=409)
     ticket = result["ticket"]
-    relink(store, ticket["id"], None, w["capture"])
+    relink(store, ticket["id"], w["capture"])
     return 201, issue_view(name, ticket, store, _data_dir(req))
 
 
@@ -510,16 +558,22 @@ def patch_issue(req: Request) -> tuple[int, dict]:
     if status:
         fields["status"] = status
     fields = {k: v for k, v in fields.items() if k == "description" or v != ticket.get(k)}
+    names_capture = "capture" in body
+    if names_capture:
+        check_free(pr, store, ticket["id"], w["capture"])
     if not fields:
+        # nothing to write; a named capture is still relinked (a link out of step with the write-up)
+        if names_capture:
+            relink(store, ticket["id"], w["capture"])
         return 200, issue_view(name, ticket, store, data_dir)
-    check_free(store, ticket["id"], stored["capture"], w["capture"])
     with _pinned_lock:
         result = ticket_db().update_ticket(ticket["id"], target=name, user_confirmed=confirmed, **fields)
         if not result.get("success"):
             raise Fail(409, str(result.get("error") or "the brain refused the change"))
         if (w["capture"], w["pins"]) != (stored["capture"], stored["pins"]):
             pinned_image(data_dir, ticket["id"]).unlink(missing_ok=True)   # stale: the browser uploads a fresh one
-    relink(store, ticket["id"], stored["capture"], w["capture"])
+    if names_capture:
+        relink(store, ticket["id"], w["capture"])
     return 200, issue_view(name, result["ticket"], store, data_dir)
 
 
@@ -643,19 +697,27 @@ def _taken(store: captures.CaptureStore, ticket: dict) -> datetime | None:
 
 @answers
 def get_after(req: Request) -> tuple[int, dict]:
-    _, ticket = load_issue(fresh_resolver(), req.params["id"])
+    pr = fresh_resolver()
+    _, ticket = load_issue(pr, req.params["id"])
     store = _store(req)
     since = _taken(store, ticket)
     if since is None:
         return 200, {"capture": None, "since": None}
     before = issues.parse_writeup(ticket.get("description"))["capture"]
     after = []
+    held: dict[str, str] | None = None   # read once, and only when a capture with no link is a candidate
     for capture in store.list():
         taken = spend.instant(capture.get("time"))
         if taken is None or taken <= since or capture["id"] == before:
             continue
-        if capture.get("issue") and capture["issue"] != ticket["id"]:
-            continue   # attached to another issue (ruling R-D23)
+        if capture.get("issue"):
+            if capture["issue"] != ticket["id"]:
+                continue   # linked to another issue (ruling R-D23)
+        else:
+            if held is None:
+                held = writeup_holders(pr, ticket["id"])
+            if capture["id"] in held:
+                continue   # another open issue's write-up names it
         after.append((taken, capture["id"], capture))
     return 200, {"capture": max(after, key=lambda a: a[:2])[2] if after else None, "since": spend.iso(since)}
 

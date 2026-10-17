@@ -117,7 +117,7 @@ export interface Verdict {
  * now and what Claude changed; and the footer's Verified and Still broken (ruling R-D29). A refusal
  * (409: the closure guard, open findings) shows its text here and changes nothing.
  */
-function Detail({ issue, captures, onVerdict }: { issue: Issue; captures: readonly Capture[] | null; onVerdict: (v: Verdict) => void }) {
+function Detail({ issue, captures, issues, onVerdict }: { issue: Issue; captures: readonly Capture[] | null; issues: readonly Issue[]; onVerdict: (v: Verdict) => void }) {
   const base = "/api/issues/" + encodeURIComponent(issue.id);
   const spend = useGet<IssueSpend>(base + "/spend");
   const auto = usePoll<IssueAfter>(base + "/after", VERIFY_POLL_MS);
@@ -131,7 +131,7 @@ function Detail({ issue, captures, onVerdict }: { issue: Issue; captures: readon
   const afterCapture = afterId ? list.find((c) => c.id === afterId) ?? (autoCapture?.id === afterId ? autoCapture : null) : null;
   const beforeId = issue.capture && issue.capture_path ? issue.capture : null;
   const beforeCapture = beforeId ? list.find((c) => c.id === beforeId) ?? null : null;
-  const options = afterOptions(list, issue.capture);
+  const options = afterOptions(list, issue.capture, issues);
   if (afterId && !options.some((o) => o.value === afterId)) options.push({ value: afterId, label: afterCapture ? afterCapture.name : afterId });
   const history = Array.isArray(spend.data?.history) ? spend.data.history : null;
   const fix = fixingSession(history);
@@ -281,7 +281,7 @@ export function VerifyScreen() {
 
   let detail: React.ReactNode;
   if (current) {
-    detail = <Detail key={current.id} issue={current} captures={captures.captures} onVerdict={onVerdict} />;
+    detail = <Detail key={current.id} issue={current} captures={captures.captures} issues={data?.issues ?? []} onVerdict={onVerdict} />;
   } else if (poll.error && data === null) {
     detail = <ErrorNote what="issues" error={poll.error} />;
   } else if (data === null) {

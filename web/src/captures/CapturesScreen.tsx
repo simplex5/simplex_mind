@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Copy, ImagePlus, ListFilter, Trash2 } from "lucide-react";
-import { ApiError, apiDelete, apiPatch, apiPost, apiPut, usePoll } from "../api";
-import type { Capture, CaptureDeletion, IssueList, Settings } from "../api/types";
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, usePoll } from "../api";
+import type { Capture, CaptureDeletion, Issue, IssueList, IssuePatch, Settings } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
@@ -16,18 +16,25 @@ import { ListState } from "../screens/states";
 import { TopBar } from "../shell/TopBar";
 import { keepOwnCase } from "../shell/productName";
 import { useToast } from "../shell/toast";
+import { heldBy, heldMessage } from "../issues/model";
 import { useCaptures } from "./CapturesProvider";
-import { captureFilters, FILTER_KEYS, joinIssues, mapLegacyFilter } from "./model";
+import {
+  assignChoices, captureFilters, type CaptureRow, FILTER_KEYS, joinIssues, mapLegacyFilter, NEW_ISSUE,
+} from "./model";
 import { useCaptureImage } from "./useCaptureImage";
 
 /** The banner's line: Ctrl+V on this machine, where the hand-off's prototype says the Mac's ⌘V. */
 export const BANNER = "Paste (Ctrl+V) or drop screenshots anywhere on this page";
 export const BANNER_SUB = "New OS screenshots land here unassigned. Attach them to an issue or start a new one.";
-export const UNASSIGNED = "Unassigned";
 export const NEWEST_FIRST = "Newest first";
 export const OLDEST_FIRST = "Oldest first";
-/** The assign select's last option; P6 enables it. */
-export const NEW_ISSUE = { value: "__new", label: "+ New issue from this" };
+/** The replace dialog's title and action: the chosen issue has a screenshot already (DASH-D1-009). */
+export const REPLACE_TITLE = "Replace screenshot";
+export const REPLACE_ACTION = "Replace";
+/** "+ New issue from this": the Issues screen's new-issue form with the screenshot chosen, read once (IssuesScreen). */
+export function newIssuePath(captureId: string): string {
+  return "/review/issues?id=new&capture=" + encodeURIComponent(captureId);
+}
 /** The delete dialog's title, its action, and the line before each path that goes to the system trash. */
 export const DELETE_TITLE = "Delete capture";
 export const DELETE_ACTION = "Move to trash";
@@ -69,24 +76,33 @@ function Shot({ capture }: { capture: Capture }) {
   );
 }
 
-function CaptureCard({ capture, onAssign, onDelete, onDuplicate }: {
-  capture: Capture; onAssign: (c: Capture, issue: string | null) => void; onDelete: (c: Capture) => void; onDuplicate: (c: Capture) => void;
+/** The assign select's one value while the issues are not known (`pending`). */
+export const ASSIGN_PENDING = "__pending";
+
+/**
+ * A capture's card; `capture.owner` (heldBy) is the issue it belongs to, for its select, its NEW badge
+ * and its quiet face. While the issues are not known (`pending`: loading, or why they cannot be read)
+ * the select shows that line, disabled, instead of a guess from the link alone.
+ */
+function CaptureCard({ capture, choices, pending, busy, onAssign, onDelete, onDuplicate }: {
+  capture: CaptureRow; choices: ReturnType<typeof assignChoices>; pending: string | null; busy: boolean; onAssign: (c: Capture, value: string) => void; onDelete: (c: Capture) => void; onDuplicate: (c: Capture) => void;
 }) {
-  // Only Unassigned can be chosen in this piece; an issue set through the API is shown as it is.
-  const options = [{ value: "", label: UNASSIGNED }, ...(capture.issue ? [{ value: capture.issue, label: capture.issue }] : []), { ...NEW_ISSUE, disabled: true }];
   return (
-    <Card padded={false} quiet={!capture.issue} data-testid="capture-card">
+    <Card padded={false} quiet={!capture.owner} data-testid="capture-card">
       <Shot capture={capture} />
       <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span style={{ ...mono, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title={capture.name}>{capture.name}</span>
           {capture.has_context && <Badge tone="info" data-testid="context-badge" title="Console and network captured with this screenshot">Context</Badge>}
-          {!capture.issue && <Badge tone="accent">New</Badge>}
+          {!capture.owner && <Badge tone="accent">New</Badge>}
           <IconButton size="sm" variant="ghost" label={"Duplicate " + capture.name} onClick={() => onDuplicate(capture)}><Icon icon={Copy} size={14} /></IconButton>
           <IconButton size="sm" variant="ghost" label={"Delete " + capture.name} onClick={() => onDelete(capture)}><Icon icon={Trash2} size={14} /></IconButton>
         </div>
-        <Select aria-label={"Assign " + capture.name} value={capture.issue ?? ""} options={options}
-          onChange={(e) => { if (e.target.value !== NEW_ISSUE.value) onAssign(capture, e.target.value || null); }} />
+        {/* the issues not yet fixed, one optgroup per project (assignChoices); disabled while this capture's change is being saved */}
+        {pending !== null
+          ? <Select aria-label={"Assign " + capture.name} aria-busy value={ASSIGN_PENDING} options={[{ value: ASSIGN_PENDING, label: pending }]} disabled />
+          : <Select aria-label={"Assign " + capture.name} aria-busy={busy || undefined} value={capture.owner ?? ""} options={choices} disabled={busy}
+            onChange={(e) => onAssign(capture, e.target.value)} />}
       </div>
     </Card>
   );
@@ -173,6 +189,56 @@ function DeleteCaptureDialog({ capture, plan, onClose, onDeleted }: {
   );
 }
 
+/** "Its 2 pins are removed with it." for a screenshot with pins, else null. */
+export function pinsLine(count: number): string | null {
+  if (count <= 0) return null;
+  return count === 1 ? "Its 1 pin is removed with it." : "Its " + count + " pins are removed with it.";
+}
+
+/**
+ * Attach `capture` to `issue`, which has another screenshot (`oldName`): asked first, since the old
+ * one and its pins leave the issue's write-up (R-D18, R-D24). Replace sends the issue's PATCH with the
+ * new capture and no pins; it is guarded against a double press, and a refusal (409: the capture is
+ * held by another issue) stays in the dialog, as Delete's does.
+ */
+function ReplaceDialog({ capture, issue, oldName, onClose, onReplaced }: {
+  capture: Capture; issue: Issue; oldName: string; onClose: () => void; onReplaced: () => void;
+}) {
+  const toast = useToast();
+  const [error, setError] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const inFlight = React.useRef(false);
+  const run = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      await apiPatch<Issue>("/api/issues/" + encodeURIComponent(issue.id), { capture: capture.id, pins: [] } satisfies IssuePatch);
+      onReplaced();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setError(message);
+      toast(keepOwnCase(message), "danger");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+  const pins = pinsLine(issue.pins.length);
+  return (
+    <Dialog open title={REPLACE_TITLE} onClose={busy ? undefined : onClose} footer={<>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button size="sm" disabled={busy} onClick={() => void run()}>{REPLACE_ACTION}</Button>
+    </>}>
+      <div data-testid="replace-plan" style={{ display: "flex", flexDirection: "column", gap: 8, overflowWrap: "anywhere" }}>
+        <span>{"Replace "}{keepOwnCase(oldName)}{" on " + issue.id + "?"}</span>
+        {pins !== null && <span style={{ ...mono, fontSize: 12, color: "var(--text-body)" }}>{pins}</span>}
+        {error !== null && <span role="alert" style={{ ...mono, fontSize: 12, color: "var(--danger)" }}>{keepOwnCase(error)}</span>}
+      </div>
+    </Dialog>
+  );
+}
+
 export const CHANGE_FOLDER = "Change the watched folder";
 
 /**
@@ -235,17 +301,81 @@ export function CapturesScreen() {
   // Until the issues are known (the first answer, or after a failed or malformed one) no capture has a
   // project or a ticket status yet, so those two groups wait instead of filtering (issuesPending).
   const all = joinIssues(captures ?? [], issues?.issues ?? []);
-  const variables = captureFilters(all, issues && Array.isArray(issues.projects) ? issues.projects : [], new Date(), issuesPending(issuesPoll.data, issues, issuesPoll.error));
+  const pending = issuesPending(issuesPoll.data, issues, issuesPoll.error);
+  const variables = captureFilters(all, issues && Array.isArray(issues.projects) ? issues.projects : [], new Date(), pending);
   const counts = Object.fromEntries(variables.map((v) => [v.key, valueCounts(all, v)]));
   const set = chosenCount(query, variables);
   const list = sortCaptures(applyFilters(all, variables, query), oldest);
-  const assign = async (c: Capture, issue: string | null) => {
+  const issueList = issues?.issues ?? [];
+  const issueProjects = issues && Array.isArray(issues.projects) ? issues.projects : [];
+  const [replacing, setReplacing] = React.useState<{ capture: Capture; issue: Issue } | null>(null);
+  // the captures whose attachment is being saved: their select is disabled until it answers (a ref as
+  // well, as Save's guard: a second choice can come before the re-render)
+  const savingRef = React.useRef(new Set<string>());
+  const [saving, setSaving] = React.useState<readonly string[]>([]);
+  const reread = () => {
+    refresh();
+    issuesPoll.refresh();
+  };
+  const busyWith = async (c: Capture, work: () => Promise<void>) => {
+    if (savingRef.current.has(c.id)) return;
+    savingRef.current.add(c.id);
+    setSaving([...savingRef.current]);
     try {
-      await apiPatch<Capture>("/api/captures/" + encodeURIComponent(c.id), { issue });
-      refresh();
+      await work();
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), "danger");
+      toast(keepOwnCase(err instanceof Error ? err.message : String(err)), "danger");
+    } finally {
+      savingRef.current.delete(c.id);
+      setSaving([...savingRef.current]);
+      reread();
     }
+  };
+  const issuePath = (id: string) => "/api/issues/" + encodeURIComponent(id);
+  /**
+   * The card's select (DASH-D1-009). The capture belongs to `heldBy`: its link, else an issue whose
+   * write-up names it. Choosing another issue for a capture that belongs to one is refused at once, in
+   * the server's words (R-D23), before any dialog. Otherwise an issue is attached through the Issues
+   * API, so its write-up names the screenshot (R-D18), and the server sets the capture's link even when
+   * the write-up names it already; the issue is read first, as the list may be 15 s old, and one with
+   * another screenshot asks before it is replaced. A server refusal (409) toasts. Unassigned clears the screenshot and its pins
+   * from the write-up of the issue that holds it; a link to an issue that is gone, or whose write-up
+   * names another screenshot, is cleared on the capture alone. "+ New issue from this" opens the
+   * new-issue form with the screenshot chosen.
+   */
+  const assign = (c: Capture, value: string) => {
+    if (value === NEW_ISSUE.value) {
+      navigate(newIssuePath(c.id));
+      return;
+    }
+    const held = heldBy(c, issueList);
+    if (value !== "" && held !== null && held !== value) {
+      toast(heldMessage(held), "danger");
+      return;
+    }
+    const link = (issue: string | null) => apiPatch<Capture>("/api/captures/" + encodeURIComponent(c.id), { issue });
+    void busyWith(c, async () => {
+      if (value === "") {
+        let holder: Issue | null = null;
+        if (held !== null) {
+          try {
+            holder = await apiGet<Issue>(issuePath(held));
+          } catch (err) {
+            if (!(err instanceof ApiError && err.status === 404)) throw err;
+          }
+        }
+        if (holder !== null && holder.capture === c.id) await apiPatch<Issue>(issuePath(holder.id), { capture: null, pins: [] } satisfies IssuePatch);
+        else if (c.issue) await link(null);
+        return;
+      }
+      const target = await apiGet<Issue>(issuePath(value));
+      if (target.capture && target.capture !== c.id) setReplacing({ capture: c, issue: target });
+      else await apiPatch<Issue>(issuePath(value), { capture: c.id } satisfies IssuePatch);
+    });
+  };
+  const replaced = () => {
+    setReplacing(null);
+    reread();
   };
   const askDelete = async (c: Capture) => {
     try {
@@ -295,12 +425,14 @@ export function CapturesScreen() {
           empty={all.length > 0 ? NONE_MATCH : "No captures yet"} />
         {list.length > 0 && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(220px,1fr))", gap: 20 }}>
-            {list.map((c) => <CaptureCard key={c.id} capture={c} onAssign={(cap, issue) => void assign(cap, issue)}
+            {list.map((c) => <CaptureCard key={c.id} capture={c} pending={pending} choices={assignChoices(c, issueList, issueProjects)} busy={saving.includes(c.id)} onAssign={assign}
               onDelete={(cap) => void askDelete(cap)} onDuplicate={(cap) => void duplicate(cap)} />)}
           </div>
         )}
       </main>
       {editing && <WatchFolderDialog settings={settings.data} onClose={() => setEditing(false)} onSaved={saved} />}
+      {replacing && <ReplaceDialog capture={replacing.capture} issue={replacing.issue} onClose={() => setReplacing(null)} onReplaced={replaced}
+        oldName={(captures ?? []).find((x) => x.id === replacing.issue.capture)?.name ?? replacing.issue.capture ?? ""} />}
       {deleting && <DeleteCaptureDialog capture={deleting.capture} plan={deleting.plan} onClose={() => setDeleting(null)} onDeleted={deleted} />}
     </>
   );

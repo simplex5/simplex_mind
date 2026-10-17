@@ -1,8 +1,9 @@
 import * as React from "react";
 import { Copy } from "lucide-react";
-import { ApiError, apiGet, apiPost, apiPut, apiPutKeepalive } from "../api";
-import type { ChecklistFile, ChecklistMarks, Issue, ReviewedWritten } from "../api/types";
+import { ApiError, apiGet, apiPost, apiPut, apiPutKeepalive, usePoll } from "../api";
+import type { ChecklistFile, ChecklistMarks, Issue, IssueList, ReviewedWritten } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
+import { ISSUES_JOIN_POLL_MS } from "../captures/CapturesScreen";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Dialog } from "../components/feedback/Dialog";
@@ -279,6 +280,9 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   const copy = useCopy();
   const w = useWidth();
   const { captures, refresh: refreshCaptures } = useCaptures();
+  // who holds each capture, for Log issue's screenshot select (heldBy); the Captures screen's interval
+  const issuesPoll = usePoll<IssueList>("/api/issues", ISSUES_JOIN_POLL_MS);
+  const issues = issuesPoll.data && Array.isArray(issuesPoll.data.issues) ? issuesPoll.data.issues : [];
   const [loaded, setLoaded] = React.useState<Loaded | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [marks, setMarks] = React.useState<Marks>({});
@@ -503,7 +507,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   // Log issue with screenshot: create the bug ticket, keep its id on the mark (saved before the page
   // is left, so the link survives), then open it on the Issues screen
   const logIssue: LogIssue = {
-    project, captures,
+    project, captures, issues,
     onLog: async (item, capture) => {
       let created: Issue;
       try {
