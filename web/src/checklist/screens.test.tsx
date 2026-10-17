@@ -47,7 +47,7 @@ function stubFetch(answer: (method: string, path: string, body: unknown) => unkn
     calls.push({ method, path, body, init });
     if (path === "/api/health") return json({ ok: true, version: "0.1.0", brain_root: "/b", brain_found: true });
     if (path === "/api/projects") return json([]);
-    const got = answer(method, path, body);
+    const got = await answer(method, path, body);
     return got instanceof Response ? got : json(got);
   }));
   return calls;
@@ -394,7 +394,7 @@ describe("checklist runner", () => {
     expect(draftIn()).toBeNull();
   });
 
-  it("a successful Send back removes the draft (F9)", async () => {
+  it("a Send back after a failed save keeps the draft, so the change survives a reload (F11)", async () => {
     stubFetch((method, path) => (method === "POST" ? { path_abs: "/p/r_reviewed.md", path_rel: "r", line_for_claude: "reviewed: /p/r_reviewed.md" }
       : method === "PUT" ? json({ error: "server down" }, 500) : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
     window.history.replaceState(null, "", PATH);
@@ -407,10 +407,27 @@ describe("checklist runner", () => {
     expect(draftIn()).not.toBeNull();                                          // the failed save left a draft
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
     expect(await screen.findByText("reviewed: /p/r_reviewed.md")).toBeTruthy();
+    expect(draftIn()).toMatchObject({ sha256: SHA, marks: { A1: { state: "pass" } } });   // still the only copy of A1's mark
+  });
+
+  it("a Send back after the last save landed removes the draft (F9)", async () => {
+    stubFetch((method, path, body) => (method === "POST" ? { path_abs: "/p/r_reviewed.md", path_rel: "r", line_for_claude: "reviewed: /p/r_reviewed.md" }
+      : method === "PUT" ? body : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    setVisibility("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"));
+    // a draft left by an earlier unload, not cleared since: Send back removes it once the marks file holds everything
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ sha256: SHA, saved_at: 1, marks: {} }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
+    expect(await screen.findByText("reviewed: /p/r_reviewed.md")).toBeTruthy();
     expect(draftIn()).toBeNull();
   });
 
-  it("a save refused because newer marks already landed (409) counts as SAVED (F10)", async () => {
+  it("the newest save refused with 409 shows NOT SAVED and keeps the draft (F12)", async () => {
     stubFetch((method, path) => (method === "PUT" ? json({ error: "newer marks already saved", saved_at: 9_999_999_999_999 }, 409)
       : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
     window.history.replaceState(null, "", PATH);
@@ -419,6 +436,33 @@ describe("checklist runner", () => {
     fireEvent.click(toggle("A1", "Pass"));
     setVisibility("hidden");
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Not saved"));
+    expect(draftIn()).toMatchObject({ marks: { A1: { state: "pass" } } });
+  });
+
+  it("an older save overtaken by a newer one of this page is moot on its 409: SAVED, draft cleared (F10)", async () => {
+    let answerFirst: (r: Response) => void = () => undefined;
+    let puts = 0;
+    stubFetch((method, path, body) => {
+      if (method === "PUT") {
+        puts += 1;
+        if (puts === 1) return new Promise<Response>((r) => { answerFirst = r; });   // held until the second has landed
+        return body;
+      }
+      return path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {};
+    });
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Pass"));
+    setVisibility("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });   // save 1, in flight
+    setVisibility("visible");
+    fireEvent.click(toggle("A2", "Pass"));
+    setVisibility("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });   // save 2, lands
+    expect(puts).toBe(2);
+    await act(async () => { answerFirst(json({ error: "newer marks already saved", saved_at: Date.now() }, 409)); });
     await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"));
     expect(draftIn()).toBeNull();
   });

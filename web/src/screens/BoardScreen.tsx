@@ -81,17 +81,14 @@ export function boardColumns(tickets: readonly Ticket[], now: number, considerat
   }));
 }
 
-/** The project whose ticket prefix the id carries (`SIMP-D1-001` is simplex_mind's); the ticket's own `project` column is metadata. */
-export function projectOfId(id: string, projects: readonly Project[]): Project | undefined {
-  const prefix = id.split("-")[0];
-  return projects.find((p) => p.prefix === prefix);
-}
-
-/** The runner URL of a ticket's checklist, or null when it has none or the path has no day folder. */
-export function ticketChecklistRoute(ticket: Pick<Ticket, "id" | "checklist">, projects: readonly Project[]): string | null {
-  if (!ticket.checklist) return null;
-  const project = projectOfId(ticket.id, projects);
-  return project ? checklistRoute(project.name, ticket.checklist) : null;
+/**
+ * The runner URL of a ticket's checklist, or null. The server names the project whose testing tree
+ * holds the file and the path within it (checklist_project, checklist_path_rel; ruling R-D15): a
+ * project ticket's checklist may live in the brain's testing/, which neither the id prefix nor the
+ * ticket's `project` column says. Null when the server found no such file, or it has no day folder.
+ */
+export function ticketChecklistRoute(ticket: Pick<Ticket, "checklist_project" | "checklist_path_rel">): string | null {
+  return ticket.checklist_project && ticket.checklist_path_rel ? checklistRoute(ticket.checklist_project, ticket.checklist_path_rel) : null;
 }
 
 /** The notes field split back into the notes ticket_db.append_note joined (`\n\n[<UTC>] <note>`), newest first. */
@@ -111,7 +108,7 @@ function OpenChecklist({ to, path }: { to: string | null; path: string }) {
   );
 }
 
-function TicketCard({ ticket, projects, onOpen, chosen }: { ticket: Ticket; projects: readonly Project[]; onOpen: (id: string) => void; chosen: boolean }) {
+function TicketCard({ ticket, onOpen, chosen }: { ticket: Ticket; onOpen: (id: string) => void; chosen: boolean }) {
   const open = () => onOpen(ticket.id);
   const findingsWarn = ticket.findings_open > 0;
   return (
@@ -137,7 +134,7 @@ function TicketCard({ ticket, projects, onOpen, chosen }: { ticket: Ticket; proj
         {ticket.subject && <span>{ticket.subject}</span>}
       </div>
       {ticket.status === "pending_user_verification" && ticket.checklist && (
-        <div><OpenChecklist to={ticketChecklistRoute(ticket, projects)} path={ticket.checklist} /></div>
+        <div><OpenChecklist to={ticketChecklistRoute(ticket)} path={ticket.checklist} /></div>
       )}
     </div>
   );
@@ -152,7 +149,7 @@ function Section({ label, children }: { label: string; children: React.ReactNode
   );
 }
 
-function TicketPanel({ id, projects, onClose }: { id: string; projects: readonly Project[]; onClose: () => void }) {
+function TicketPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const { data, error } = useGet<TicketDetail>("/api/tickets/" + encodeURIComponent(id));
   const notes = data ? splitNotes(data.notes) : [];
   return (
@@ -175,7 +172,7 @@ function TicketPanel({ id, projects, onClose }: { id: string; projects: readonly
           {data.checklist && (
             <Section label="Checklist">
               <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--text-muted)", wordBreak: "break-all" }}>{data.checklist}</span>
-              {ticketChecklistRoute(data, projects) && <div><OpenChecklist to={ticketChecklistRoute(data, projects)} path={data.checklist} /></div>}
+              {ticketChecklistRoute(data) && <div><OpenChecklist to={ticketChecklistRoute(data)} path={data.checklist} /></div>}
             </Section>
           )}
           <Section label={"Findings · " + data.findings.length}>
@@ -234,7 +231,7 @@ export function BoardScreen() {
         <div style={{ width: 240 }}><Input label="Filter" aria-label="Filter" placeholder="id or title" value={text} onChange={(e) => setText(e.target.value)} /></div>
         {considerationCount > 0 && (
           <div style={{ paddingBottom: 4 }}>
-            <Button size="sm" variant={considerations ? "secondary" : "ghost"} aria-pressed={considerations} data-testid="considerations-toggle"
+            <Button size="sm" variant="secondary" aria-pressed={considerations} style={considerations ? { borderColor: "var(--border-chosen)", color: "var(--phosphor)" } : undefined} data-testid="considerations-toggle"
               title={considerations ? "Hide the open considerations" : "Show the open considerations in the Open column"}
               onClick={() => setConsiderations((v) => !v)}>{"Considerations · " + considerationCount + (considerations ? " shown" : " hidden")}</Button>
           </div>
@@ -243,6 +240,10 @@ export function BoardScreen() {
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
         <main style={{ flex: 1, minWidth: 0, overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
+          {data !== null && typeof data.total === "number" && data.total > all.length && (
+            // /api/tickets stops at 2000 rows in the brain's order (priority, then oldest): the rest are not on the board.
+            <div role="status" data-testid="capped" style={{ ...kitMono, color: "var(--warn)" }}>{"Showing " + all.length + " of " + data.total}</div>
+          )}
           <ListState what="tickets" data={data} error={error} empty={project ? "No tickets in " + project : "No tickets"} count={all.length} />
           {data !== null && (
             <div style={{ display: "grid", gridTemplateColumns: `repeat(${BOARD_COLUMNS.length},minmax(${COLUMN_MIN_PX}px,1fr))`, gap: 16, alignItems: "start" }}>
@@ -255,7 +256,7 @@ export function BoardScreen() {
                       <span style={{ marginLeft: "auto" }}><Badge tone={col.tone} data-testid={"count-" + col.key}>{list.length}</Badge></span>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 10 }}>
-                      {list.map((t) => <TicketCard key={t.id} ticket={t} projects={projects} onOpen={setChosen} chosen={chosen === t.id} />)}
+                      {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={setChosen} chosen={chosen === t.id} />)}
                       {!list.length && <div style={{ ...kitMono, ...FAINT, padding: "8px 2px" }}>Empty</div>}
                     </div>
                   </div>
@@ -264,7 +265,7 @@ export function BoardScreen() {
             </div>
           )}
         </main>
-        {chosen && <TicketPanel key={chosen} id={chosen} projects={projects} onClose={() => setChosen(null)} />}
+        {chosen && <TicketPanel key={chosen} id={chosen} onClose={() => setChosen(null)} />}
       </div>
     </>
   );

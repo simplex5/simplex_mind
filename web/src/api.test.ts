@@ -72,4 +72,16 @@ describe("captureToken", () => {
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe("kept");
     expect(window.location.hash).toBe("#other");
   });
+
+  it("does not throw when the browser blocks site data (DASH-D1-002 F8)", () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });
+    try {
+      window.history.replaceState(null, "", "/overview#token=abc");
+      expect(() => captureToken()).not.toThrow();
+      expect(setItem).toHaveBeenCalledWith(TOKEN_KEY, "abc");
+      expect(window.location.hash).toBe("#token=abc");   // the link is left as printed
+    } finally {
+      setItem.mockRestore();
+    }
+  });
 });

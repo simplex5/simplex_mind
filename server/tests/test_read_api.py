@@ -6,7 +6,6 @@ the merge order has distinct times to sort by.
 """
 
 import json
-import os
 import sqlite3
 import textwrap
 from dataclasses import dataclass
@@ -244,6 +243,61 @@ def test_a_ticket_comes_with_its_notes_and_findings(world, live):
         (1, "open", "the board needs a column per status")]
 
 
+def test_a_tickets_checklist_is_found_where_the_brain_accepted_it(world, live, monkeypatch):
+    """R-D15: a project ticket may record a checklist that lives under the brain root (the brain's
+    _validate_checklist_path tries the writer's cwd, the simplex_mind checkout, before the routed
+    project). /api/tickets and /api/tickets/:id name the project whose testing tree holds the file."""
+    m = world.brain.modules
+    tdb = m["tickets.ticket_db"]
+    root = world.brain.root
+    shared = "testing/2026-10-15/01-2026-10-15_shared-manual-tests.md"
+    _write(root / shared, "# shared\n- [ ] SIMP and ALPH\n")
+    both = "testing/2026-10-16/01-2026-10-16_both-manual-tests.md"
+    _write(root / both, "# both, brain copy\n")
+    _write(world.alpha / both, "# both, alpha copy\n")
+    cases = {
+        "in brain": shared,                                          # SHOP-D1-363's case
+        "in alpha": "testing/2026-10-15/02-2026-10-15_bar-manual-tests.md",
+        "in both": both,
+        "absolute": str(world.alpha / "testing/2026-10-15/02-2026-10-15_bar-manual-tests.md"),
+    }
+    ids = {}
+    monkeypatch.chdir(root)   # brain tools run from the simplex_mind checkout, as the brain's cwd base assumes
+    for label, path in cases.items():
+        tid = _ticket(tdb, "alpha", "2026-02-01 00:00:00", ticket_type="task", title="checklist " + label)
+        assert tdb.update_ticket(tid, target="alpha", checklist=path)["success"], label
+        ids[label] = tid
+    # moved under completed/ since it was recorded, and one whose file is gone: test rig, set directly
+    for label, path in (("completed", "testing/2026-10-14/01-2026-10-14_old-manual-tests.md"),
+                        ("missing", "testing/2026-10-15/09-2026-10-15_gone-manual-tests.md")):
+        tid = _ticket(tdb, "alpha", "2026-02-01 00:00:00", ticket_type="task", title="checklist " + label)
+        con = sqlite3.connect(tdb.get_ticket_db_path("alpha"))
+        con.execute("UPDATE tickets SET checklist = ? WHERE id = ?", (path, tid))
+        con.commit()
+        con.close()
+        ids[label] = tid
+    monkeypatch.chdir(world.tmp)
+    want = {
+        "in brain": ("simplex_mind", shared),
+        "in alpha": ("alpha", "testing/2026-10-15/02-2026-10-15_bar-manual-tests.md"),
+        "in both": ("simplex_mind", both),                           # the brain's order: the brain root first
+        "absolute": ("alpha", "testing/2026-10-15/02-2026-10-15_bar-manual-tests.md"),
+        "completed": ("alpha", "testing/2026-10-14/completed/01-2026-10-14_old-manual-tests.md"),
+        "missing": (None, None),
+    }
+    status, body = get(live, "/api/tickets?project=alpha")
+    assert status == 200
+    rows = {t["id"]: t for t in body["tickets"]}
+    for label, tid in ids.items():
+        assert (rows[tid]["checklist_project"], rows[tid]["checklist_path_rel"]) == want[label], label
+        status, one = get(live, f"/api/tickets/{tid}")
+        assert status == 200 and (one["checklist_project"], one["checklist_path_rel"]) == want[label], label
+    no_checklist = rows["ALPH-T9-001"]
+    assert (no_checklist["checklist_project"], no_checklist["checklist_path_rel"]) == (None, None)
+    status, body = get(live, "/api/tickets")
+    assert {t["id"]: t["checklist_project"] for t in body["tickets"]}[ids["in brain"]] == "simplex_mind"
+
+
 def test_an_unknown_ticket_is_404(world, live):
     for tid in ("ALPH-T9-999", "ZZZZ-T9-001", "nonsense"):
         status, body = get(live, f"/api/tickets/{tid}")
@@ -390,34 +444,15 @@ def test_the_file_route_sees_a_project_added_since_the_last_request(world, live)
 
 # -- the tmp brain itself
 
-def _live_hooks_files() -> list:
-    from server import brain
-    base = brain.BRAIN_ROOT / "database" / "hooks.db"
-    return [base, base.with_name("hooks.db-wal")]
-
-
-def _stat(files: list) -> list:
-    """(mtime_ns, size) per file, os.stat only: the live database is never opened."""
-    out = []
-    for f in files:
-        try:
-            st = os.stat(f)
-            out.append((st.st_mtime_ns, st.st_size))
-        except FileNotFoundError:
-            out.append(None)
-    return out
-
-
 def test_a_closure_guard_log_lands_in_the_tmp_hooks_db(world):
     """ticket_db._log_closure_guard imports the bare `hook_state` lazily; the fixture has loaded and
-    redirected it, so the denied close is logged in tmp and the live hooks.db is not touched."""
+    redirected it, so the denied close is logged in tmp. The row in the tmp hooks.db is the proof: a
+    leak would put it in the live one instead. (The live hooks.db is not stat-compared: every live
+    session's hooks write it, so such a check fails for reasons that are not this test's.)"""
     import sys
     tdb = world.brain.modules["tickets.ticket_db"]
     assert Path(sys.modules["hook_state"].DB_PATH) == world.brain.root / "database" / "hooks.db"
-    live_files = _live_hooks_files()
-    before = _stat(live_files)
     result = tdb.update_ticket("ALPH-T9-001", target="alpha", status="done")   # F1 is still open
-    after = _stat(live_files)
     assert not result["success"] and "F1" in result["error"]
     con = sqlite3.connect(f"file:{(world.brain.root / 'database' / 'hooks.db').as_posix()}?mode=ro", uri=True)
     try:
@@ -425,7 +460,6 @@ def test_a_closure_guard_log_lands_in_the_tmp_hooks_db(world):
     finally:
         con.close()
     assert ("closure_guard", "ALPH-T9-001", "denied", "findings:open") in rows
-    assert after == before
 
 
 # -- memory

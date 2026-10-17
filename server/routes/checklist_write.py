@@ -27,7 +27,9 @@
   text is not the checklist with marks"}. sha256 is the checklist's SHA-256 as the page loaded it
   (the file route's sha256); when the file on disk has changed since, 409 {"error": "checklist
   changed on disk", "sha256": <now>} comes first. An existing twin needs overwrite true, else 409
-  {"error": "reviewed twin exists", "path_rel"}. A completed checklist is read only: 403 for
+  {"error": "reviewed twin exists", "path_rel"}; without overwrite the twin is created exclusively
+  (reviewed.write_atomic exclusive), so of two Send backs racing for a new twin the second also
+  gets that 409 instead of replacing the first. A completed checklist is read only: 403 for
   Send back. Nothing else is written and no git command is run.
 """
 
@@ -174,9 +176,15 @@ def post_reviewed(req: Request) -> tuple[int, dict]:
     except paths.PathRefused:
         raise Fail(403, "path refused") from None
     rel = path_rel(twin, Path(project["path"]).resolve())
-    if twin.exists() and not body.get("overwrite", False):
+    overwrite = body.get("overwrite", False)
+    if twin.exists() and not overwrite:
         return 409, {"error": "reviewed twin exists", "path_rel": rel}
-    reviewed.write_atomic(twin, body["text"], file.stat().st_mode & 0o777)
+    try:
+        # Without overwrite the twin is created exclusively: two Send backs that both passed the
+        # check above race here, and the loser gets the same 409 instead of replacing the winner.
+        reviewed.write_atomic(twin, body["text"], file.stat().st_mode & 0o777, exclusive=not overwrite)
+    except FileExistsError:
+        return 409, {"error": "reviewed twin exists", "path_rel": rel}
     return 200, {"path_abs": str(twin), "path_rel": rel, "line_for_claude": f"reviewed: {twin}"}
 
 

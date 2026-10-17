@@ -10,11 +10,17 @@ export const TOKEN_HEADER = "X-SM-Token";
 /**
  * Move `#token=<token>` from the URL (the link the server prints) into localStorage and drop
  * the hash, so the token is not left in the address bar or history. Call once before rendering.
+ * A browser that blocks site data refuses the write; the page still renders (and shows Not
+ * linked, since no token can be kept), instead of stopping blank on the throw.
  */
 export function captureToken(): void {
   const token = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("token");
   if (!token) return;
-  window.localStorage.setItem(TOKEN_KEY, token);
+  try {
+    window.localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    return;   // storage blocked: leave the link as it is, so the token is not lost from the address bar
+  }
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
 }
 
@@ -41,7 +47,7 @@ function errorMessage(text: string, res: Response): string {
     const body: unknown = JSON.parse(text);
     if (body && typeof body === "object" && "error" in body && typeof body.error === "string") return body.error;
   } catch {
-    // not JSON: the server's plain-text answers (401, 403, 503) are one line
+    // not JSON: the server's plain-text answers (403, 503) are one line
   }
   return text.trim() || `${res.status} ${res.statusText}`.trim();
 }

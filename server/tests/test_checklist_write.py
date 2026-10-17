@@ -286,14 +286,43 @@ def test_a_path_out_of_the_testing_tree_is_refused_by_the_post_route(tree, live,
 
 
 def test_the_write_is_atomic_when_the_replace_fails(tree, live, exports, monkeypatch):
-    def broken_replace(src, dst):
+    def broken(src, dst):
         raise OSError("disk full")
-    monkeypatch.setattr(os, "replace", broken_replace)
+    monkeypatch.setattr(os, "replace", broken)
+    monkeypatch.setattr(os, "link", broken)       # a new twin is linked into place (exclusive create)
     status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "sha256": sha(BATTERY)})
     assert status == 500 and "disk full" in body["error"]
     assert not twin(tree).exists()
     assert sorted(p.name for p in (tree.testing / DAY).iterdir()) == sorted(
         n for n in fixture_names() if "_reviewed" not in n)                          # no temp file left either
+
+
+def test_two_send_backs_racing_for_a_new_twin_the_second_gets_409(tree, live, exports, monkeypatch):
+    """F13: both requests pass the existing-twin check; the first to create the file wins, and the
+    second must not replace it. The race is made deterministic: the other Send back's twin lands
+    between this request's check and its write."""
+    winner = raw(BATTERY).replace("- [ ] **A1.", "- [x] **A1.", 1)
+    real = reviewed.write_atomic
+
+    def other_send_back_lands_first(path, text, mode, exclusive=False):
+        real(path, winner, mode, exclusive=True)
+        real(path, text, mode, exclusive=exclusive)
+    monkeypatch.setattr(reviewed, "write_atomic", other_send_back_lands_first)
+    status, body = call(live, "POST", url(BATTERY, "/reviewed"), {"text": exports[BATTERY]["text"], "overwrite": False, "sha256": sha(BATTERY)})
+    assert (status, body) == (409, {"error": "reviewed twin exists", "path_rel": f"testing/{DAY}/{twin(tree).name}"})
+    assert twin(tree).read_text() == winner
+    assert [p.name for p in (tree.testing / DAY).iterdir() if p.name.startswith(".")] == []   # the loser's temp file is gone
+
+
+def test_write_atomic_exclusive_refuses_an_existing_file(tmp_path):
+    target = tmp_path / "x_reviewed.md"
+    target.write_text("first")
+    with pytest.raises(FileExistsError):
+        reviewed.write_atomic(target, "second", 0o644, exclusive=True)
+    assert target.read_text() == "first"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x_reviewed.md"]
+    reviewed.write_atomic(tmp_path / "y_reviewed.md", "new", 0o644, exclusive=True)
+    assert (tmp_path / "y_reviewed.md").read_text() == "new"
 
 
 def test_a_bad_body_is_400(tree, live):

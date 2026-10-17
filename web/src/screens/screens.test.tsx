@@ -144,6 +144,58 @@ describe("Overview", () => {
     expect(screen.queryByTestId("queues")).toBeNull();
   });
 
+  it("copies a queue command and says Command copied only once the clipboard confirms; a refused write says Copy failed (F12)", async () => {
+    const writeText = vi.fn<(t: string) => Promise<void>>();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      stubFetch(() => undefined, overview({ distill_pending: 2 }));
+      window.history.replaceState(null, "", "/overview");
+      render(<App />);
+      const button = await screen.findByRole("button", { name: "Copy simplex distill --review" });
+      writeText.mockRejectedValueOnce(new DOMException("Document is not focused.", "NotAllowedError"));
+      await act(async () => { fireEvent.click(button); });
+      expect(writeText).toHaveBeenLastCalledWith("simplex distill --review");
+      expect(await screen.findByText("Copy failed")).toBeTruthy();
+      expect(screen.queryByText("Command copied")).toBeNull();
+      writeText.mockResolvedValueOnce(undefined);
+      await act(async () => { fireEvent.click(button); });
+      expect(await screen.findByText("Command copied")).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("says Copy failed when the page has no clipboard API (an insecure origin)", async () => {
+    expect("clipboard" in navigator && navigator.clipboard).toBeFalsy();
+    stubFetch(() => undefined, overview({ sweep_pending: 1 }));
+    window.history.replaceState(null, "", "/overview");
+    render(<App />);
+    const button = await screen.findByRole("button", { name: "Copy simplex memory sweep --review" });
+    await act(async () => { fireEvent.click(button); });
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+  });
+
+  it("the Projects header shows no count while /api/projects loads or fails (F7)", async () => {
+    let fail = false;
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path === "/api/projects") return fail ? json({ error: "projects.yaml unreadable" }, 500) : new Promise<Response>(() => undefined);
+      if (path === "/api/overview") return json(overview());
+      return json({ ok: true });
+    }));
+    window.history.replaceState(null, "", "/overview");
+    const { unmount } = render(<App />);
+    await screen.findByText("Open tickets");
+    expect(within(screen.getByRole("main")).getByText("Projects")).toBeTruthy();
+    expect(screen.queryByText(/^Projects · /)).toBeNull();
+    expect(screen.getByText("Loading projects…")).toBeTruthy();
+    unmount();
+    fail = true;
+    render(<App />);
+    await screen.findByText("projects.yaml unreadable");
+    expect(within(screen.getByRole("main")).getByText("Projects")).toBeTruthy();
+    expect(screen.queryByText(/^Projects · /)).toBeNull();
+  });
+
   it("shows the API error on a danger badge", async () => {
     vi.stubGlobal("fetch", vi.fn(async (path: string) => (path === "/api/overview" ? json({ error: "database is locked" }, 500) : json(path === "/api/projects" ? [] : { ok: true }))));
     window.history.replaceState(null, "", "/overview");
@@ -163,17 +215,22 @@ function ticket(id: string, status: TicketStatus, over: Partial<Ticket> = {}): T
   return {
     id, ticket_type: "bug", status, priority: "medium", title: "Title of " + id, description: null, project: "simplex_mind", how_discovered: null,
     created_at: ago(30), updated_at: ago(1), resolved_at: null, notes: null, origin: null, split_from: null, user_facing: 0, checklist: null,
-    subject: null, epic: null, merged_into: null, findings_total: 0, findings_open: 0, ...over,
+    subject: null, epic: null, merged_into: null, checklist_project: null, checklist_path_rel: null, findings_total: 0, findings_open: 0, ...over,
   };
 }
 
 const CHECKLIST = "testing/2026-10-16/01-2026-10-16_x-manual-tests.md";
+const SHARED = "testing/2026-10-15/01-2026-10-15_scratch-folder-in-repo-manual-tests.md";
 const TICKETS: Ticket[] = [
   ticket("SIMP-D1-001", "open", { priority: "critical", findings_total: 2, findings_open: 1 }),
   ticket("ALPH-D1-002", "in_progress", { priority: "high", findings_total: 2, findings_open: 0, user_facing: 1, subject: "mob-combat" }),
   ticket("SIMP-D1-003", "blocked", { priority: "low" }),
-  ticket("SIMP-D1-004", "pending_user_verification", { checklist: CHECKLIST, project: "alpha" }),   // the project column is metadata
-  ticket("ALPH-D1-005", "pending_user_verification", { checklist: "testing/x-manual-tests.md", project: "simplex_mind" }),
+  ticket("SIMP-D1-004", "pending_user_verification", { checklist: CHECKLIST, project: "alpha", checklist_project: "simplex_mind", checklist_path_rel: CHECKLIST }),
+  ticket("ALPH-D1-005", "pending_user_verification", { checklist: "testing/x-manual-tests.md", project: "simplex_mind", checklist_project: "alpha", checklist_path_rel: "testing/x-manual-tests.md" }),
+  // a project ticket whose checklist the brain accepted under its own root (SHOP-D1-363's case, R-D15)
+  ticket("ALPH-D1-011", "pending_user_verification", { checklist: SHARED, project: "alpha", checklist_project: "simplex_mind", checklist_path_rel: SHARED }),
+  // a recorded checklist the server found in no testing tree
+  ticket("ALPH-D1-012", "pending_user_verification", { checklist: "testing/2026-10-15/02-2026-10-15_gone-manual-tests.md" }),
   ticket("SIMP-D1-006", "done", { resolved_at: ago(3) }),
   ticket("SIMP-D1-007", "done", { resolved_at: ago(20), updated_at: ago(20) }),
   ticket("SIMP-D1-008", "wont_fix", { resolved_at: null, updated_at: ago(2) }),
@@ -204,12 +261,12 @@ describe("Board", () => {
     expect(ids("open")).toEqual(["SIMP-D1-001"]);
     expect(ids("in_progress")).toEqual(["ALPH-D1-002"]);
     expect(ids("blocked")).toEqual(["SIMP-D1-003"]);
-    expect(ids("awaiting")).toEqual(["SIMP-D1-004", "ALPH-D1-005"]);
+    expect(ids("awaiting")).toEqual(["SIMP-D1-004", "ALPH-D1-005", "ALPH-D1-011", "ALPH-D1-012"]);
     expect(ids("done")).toEqual(["SIMP-D1-006", "SIMP-D1-008"]);
     expect(screen.queryByTestId("card-SIMP-D1-007")).toBeNull();
     expect(screen.queryByTestId("card-SIMP-D1-009")).toBeNull();
-    expect(within(column("awaiting")).getByTestId("count-awaiting").textContent).toBe("2");
-    expect(screen.getByText(/^7 tickets · Read only · status changes go through Claude$/)).toBeTruthy();
+    expect(within(column("awaiting")).getByTestId("count-awaiting").textContent).toBe("4");
+    expect(screen.getByText(/^9 tickets · Read only · status changes go through Claude$/)).toBeTruthy();
   });
 
   it("shows the findings meta in warn only when a finding is open, and the UF and subject meta", async () => {
@@ -226,7 +283,7 @@ describe("Board", () => {
     expect(within(screen.getByTestId("card-SIMP-D1-001")).queryByText("UF")).toBeNull();
   });
 
-  it("links an awaiting card's checklist through the project of the id's prefix; a path without a day folder has no button", async () => {
+  it("links an awaiting card's checklist through the project the server found it in; a path without a day folder or a file found nowhere has no button", async () => {
     stubFetch(tickets);
     window.history.replaceState(null, "", "/board");
     render(<App />);
@@ -236,9 +293,34 @@ describe("Board", () => {
     expect(within(noDay).queryByRole("button", { name: "Open checklist" })).toBeNull();
     expect(within(noDay).getByTestId("checklist-path").textContent).toBe("testing/x-manual-tests.md");
     expect(within(screen.getByTestId("card-SIMP-D1-001")).queryByRole("button", { name: "Open checklist" })).toBeNull();
+    const nowhere = screen.getByTestId("card-ALPH-D1-012");
+    expect(within(nowhere).queryByRole("button", { name: "Open checklist" })).toBeNull();
+    expect(within(nowhere).getByTestId("checklist-path").textContent).toBe("testing/2026-10-15/02-2026-10-15_gone-manual-tests.md");
     await act(async () => { fireEvent.click(within(card).getByRole("button", { name: "Open checklist" })); });
     expect(window.location.pathname).toBe("/checklists/simplex_mind/2026-10-16/01-2026-10-16_x-manual-tests.md");
     expect(screen.queryByTestId("ticket-panel")).toBeNull();   // the button does not also open the card
+  });
+
+  it("a project ticket whose checklist lives under the brain root links to the brain's runner (R-D15)", async () => {
+    stubFetch(tickets);
+    window.history.replaceState(null, "", "/board");
+    render(<App />);
+    const card = await screen.findByTestId("card-ALPH-D1-011");
+    await act(async () => { fireEvent.click(within(card).getByRole("button", { name: "Open checklist" })); });
+    expect(window.location.pathname).toBe("/checklists/simplex_mind/2026-10-15/01-2026-10-15_scratch-folder-in-repo-manual-tests.md");
+  });
+
+  it("says SHOWING N OF M when the answer stops short of its total, and nothing when it does not (F11)", async () => {
+    stubFetch((path) => (path === "/api/tickets" ? { tickets: TICKETS, total: 2312, findings_summary: { open: 0, tickets: 0, top: [], closed_looking: [] } } : undefined));
+    window.history.replaceState(null, "", "/board");
+    const { unmount } = render(<App />);
+    expect((await screen.findByTestId("capped")).textContent).toBe("Showing " + TICKETS.length + " of 2312");
+    unmount();
+    vi.unstubAllGlobals();
+    stubFetch(tickets);
+    render(<App />);
+    await screen.findByTestId("card-SIMP-D1-001");
+    expect(screen.queryByTestId("capped")).toBeNull();
   });
 
   it("opens the detail panel with findings and the notes newest first", async () => {
@@ -278,15 +360,18 @@ describe("Board", () => {
     await screen.findByTestId("card-SIMP-D1-001");
     const toggle = screen.getByTestId("considerations-toggle");
     expect([toggle.textContent, toggle.getAttribute("aria-pressed")]).toEqual(["Considerations · 1 hidden", "false"]);
+    expect(toggle.className).toContain("spx-btn--secondary");          // looks like a button before it is pressed (F8)
     expect(screen.queryByTestId("card-SIMP-D1-010")).toBeNull();
     expect(screen.getByTestId("count-open").textContent).toBe("1");
     fireEvent.click(toggle);
     expect([toggle.textContent, toggle.getAttribute("aria-pressed")]).toEqual(["Considerations · 1 shown", "true"]);
+    expect(toggle.className).toContain("spx-btn--secondary");
+    expect(toggle.style.borderColor).toBe("var(--border-chosen)");
     const card = within(column("open")).getByTestId("card-SIMP-D1-010");
     expect(within(card).getByText("Consideration")).toBeTruthy();
     expect(within(screen.getByTestId("card-SIMP-D1-001")).queryByText("Consideration")).toBeNull();
     expect(screen.getByTestId("count-open").textContent).toBe("2");
-    expect(screen.getByText(/^8 tickets · /)).toBeTruthy();
+    expect(screen.getByText(/^10 tickets · /)).toBeTruthy();
     fireEvent.click(toggle);
     expect(screen.queryByTestId("card-SIMP-D1-010")).toBeNull();
   });
@@ -317,7 +402,7 @@ describe("Board", () => {
     render(<App />);
     await screen.findByTestId("card-SIMP-D1-001");
     fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "alph-d1" } });
-    expect(screen.queryAllByTestId(/^card-/).map((n) => n.dataset.testid)).toEqual(["card-ALPH-D1-002", "card-ALPH-D1-005"]);
+    expect(screen.queryAllByTestId(/^card-/).map((n) => n.dataset.testid)).toEqual(["card-ALPH-D1-002", "card-ALPH-D1-005", "card-ALPH-D1-011", "card-ALPH-D1-012"]);
     fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "title of simp-d1-003" } });
     expect(screen.queryAllByTestId(/^card-/).map((n) => n.dataset.testid)).toEqual(["card-SIMP-D1-003"]);
   });

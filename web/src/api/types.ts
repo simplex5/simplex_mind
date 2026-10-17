@@ -41,6 +41,11 @@ export interface TicketColumns {
   subject: string | null;
   epic: string | null;
   merged_into: string | null;
+  /** The project whose testing tree holds `checklist`, found the way the brain accepted the path
+   * (ruling R-D15); null when there is no checklist or no testing tree holds it. Added by the server. */
+  checklist_project: string | null;
+  /** The checklist file relative to `checklist_project`'s folder; null with it. */
+  checklist_path_rel: string | null;
   [column: string]: unknown;
 }
 

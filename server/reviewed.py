@@ -2,7 +2,9 @@
 
     marks_only(original, reviewed)   True when `reviewed` is `original` with marks only
     step_ends(lines)                 the index of each step's last line, as the web parser finds it
-    write_atomic(path, text, mode)   temp file in the same folder, then os.replace
+    write_atomic(path, text, mode, exclusive=False)
+                                     temp file in the same folder, then os.replace; exclusive: os.link,
+                                     so an existing file raises FileExistsError and is left alone
 
 A reviewed text is the original with marks only (CLAUDE.md.ref, Rules of the data 2) when,
 after two undo steps, it equals the original byte for byte:
@@ -116,9 +118,12 @@ def marks_only(original: str, reviewed: str) -> bool:
     return r == len(R)
 
 
-def write_atomic(path: Path, text: str, mode: int) -> None:
+def write_atomic(path: Path, text: str, mode: int, exclusive: bool = False) -> None:
     """Write `text` as UTF-8 (no BOM is added) to a temp file beside `path`, then os.replace it
-    over `path`. On any failure the temp file is removed and `path` is left as it was."""
+    over `path`. With `exclusive`, the temp file is hard-linked to `path` instead, which the OS
+    refuses with FileExistsError when `path` exists, so of two writers racing for a new file only
+    one wins and the other's text never replaces it. On any failure the temp file is removed and
+    `path` is left as it was."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -126,7 +131,11 @@ def write_atomic(path: Path, text: str, mode: int) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        if exclusive:
+            os.link(tmp, path)
+            os.unlink(tmp)
+        else:
+            os.replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

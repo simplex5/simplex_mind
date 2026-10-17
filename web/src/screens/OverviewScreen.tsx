@@ -2,7 +2,6 @@ import * as React from "react";
 import { Copy, GitBranch } from "lucide-react";
 import { type PollState, usePoll } from "../api";
 import type { Overview, Project, ProjectCounts } from "../api/types";
-import { copyText } from "../checklist/blocks";
 import { Badge } from "../components/core/Badge";
 import { Card } from "../components/core/Card";
 import { IconButton } from "../components/core/IconButton";
@@ -13,7 +12,7 @@ import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { useOverview } from "../shell/overview";
 import { keepProductName } from "../shell/productName";
-import { useToast } from "../shell/toast";
+import { useCopy } from "../shell/copy";
 import { DashedNote, ErrorNote, ListState } from "./states";
 
 /** The review queues the digest names, with the command that reviews each. Nothing runs from the browser. */
@@ -32,12 +31,12 @@ function NavLink({ to, children }: { to: string; children: React.ReactNode }) {
 }
 
 function QueueLine({ label, count, command }: { label: string; count: number; command: string }) {
-  const toast = useToast();
+  const copy = useCopy();
   return (
     <div data-testid="queue" style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
       <Badge tone="warn" dot>{label + " · " + count}</Badge>
       <code style={{ ...mono, color: "var(--text-bright)" }}>{command}</code>
-      <IconButton size="sm" variant="ghost" label={"Copy " + command} onClick={() => { copyText(command); toast("Command copied", "info"); }}><Icon icon={Copy} size={14} /></IconButton>
+      <IconButton size="sm" variant="ghost" label={"Copy " + command} onClick={() => { void copy(command, "Command copied"); }}><Icon icon={Copy} size={14} /></IconButton>
     </div>
   );
 }
@@ -109,7 +108,7 @@ function OverviewBody({ data, projects }: { data: Overview; projects: PollState<
         </div>
       )}
       <div>
-        <div style={{ ...kitMono, marginBottom: 10 }}>{"Projects · " + registered.length}</div>
+        <div style={{ ...kitMono, marginBottom: 10 }}>{projects.data === null ? "Projects" : "Projects · " + registered.length}</div>
         <ListState what="projects" data={projects.data} error={projects.error} empty="No projects registered" count={registered.length} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(260px,1fr))", gap: 20 }}>
           {registered.map((p) => <ProjectCard key={p.name} project={p} counts={counts.get(p.name)} />)}

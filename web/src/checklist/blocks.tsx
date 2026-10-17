@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Copy } from "lucide-react";
 import { Icon } from "../components/Icon";
-import { useToast } from "../shell/toast";
+import { useCopy } from "../shell/copy";
 import { type Block, clInline } from "./parse";
 
 const clCodeStyle: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: "0.9em", background: "var(--paper-2)", border: "1px solid var(--border-hair)", padding: "0 4px" };
@@ -22,13 +22,9 @@ export function plain(text: string): string {
   return text.replace(/\*\*|`/g, "");
 }
 
-export function copyText(text: string): void {
-  if (navigator.clipboard) void navigator.clipboard.writeText(text).catch(() => undefined);
-}
-
 /** One prose block of a checklist (ClBlock in ReviewChecklist.jsx). */
 export function ClBlock({ b }: { b: Block }) {
-  const toast = useToast();
+  const copy = useCopy();
   if (b.type === "p") return <p style={{ margin: 0, fontSize: 13.5, color: "var(--text-muted)", textWrap: "pretty" }}><Inline text={b.text} /></p>;
   if (b.type === "li") return <div style={{ display: "flex", gap: 10, fontSize: 13.5, color: "var(--text-muted)" }}><span style={{ fontFamily: "var(--font-mono)", color: "var(--text-faint)" }}>–</span><span style={{ textWrap: "pretty" }}><Inline text={b.text} /></span></div>;
   if (b.type === "quote") return <div style={{ border: "1px dashed var(--border-soft)", background: "var(--surface-sunken)", padding: "10px 12px", fontSize: 13, color: "var(--text-muted)", textWrap: "pretty" }}><Inline text={b.text} /></div>;
@@ -41,7 +37,7 @@ export function ClBlock({ b }: { b: Block }) {
   if (b.type === "code") return (
     <div style={{ position: "relative", background: "var(--inverse-surface)" }}>
       <pre style={{ margin: 0, padding: "10px 44px 10px 14px", color: "var(--inverse-text)", fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{b.text}</pre>
-      <button aria-label="Copy command" onClick={() => { copyText(b.text); toast("Command copied", "info"); }} style={{ all: "unset", cursor: "pointer", position: "absolute", top: 8, right: 10, color: "var(--inverse-muted)", display: "grid" }}><Icon icon={Copy} /></button>
+      <button aria-label="Copy command" onClick={() => { void copy(b.text, "Command copied"); }} style={{ all: "unset", cursor: "pointer", position: "absolute", top: 8, right: 10, color: "var(--inverse-muted)", display: "grid" }}><Icon icon={Copy} /></button>
     </div>
   );
   if (b.type !== "table") return null;

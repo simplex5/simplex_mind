@@ -11,8 +11,9 @@ import { Icon } from "../components/Icon";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepProductName } from "../shell/productName";
+import { useCopy } from "../shell/copy";
 import { useToast } from "../shell/toast";
-import { ClBlock, Inline, copyText, plain } from "./blocks";
+import { ClBlock, Inline, plain } from "./blocks";
 import { exportReviewed, type Mark, type Marks } from "./export";
 import { clearDraft, draftKey, readDraft, writeDraft } from "./draft";
 import { applySavedMarks, marksFromReviewed, stepFingerprints, withFingerprints } from "./marks";
@@ -82,7 +83,9 @@ interface Pending {
  *   KEEPALIVE_MAX_BYTES; the draft is written either way.
  */
 function useMarksSaver(path: string, sha256: string | null, key: string) {
-  const [state, setState] = React.useState<SaveState>("saved");
+  const [state, setStateNow] = React.useState<SaveState>("saved");
+  // The badge's state, also readable after an await (Send back reads it once the twin is written).
+  const stateRef = React.useRef<SaveState>("saved");
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const waiting = React.useRef<Pending | null>(null);
   const seq = React.useRef(0);
@@ -91,6 +94,10 @@ function useMarksSaver(path: string, sha256: string | null, key: string) {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  const setState = (next: SaveState) => {
+    stateRef.current = next;
+    if (mounted.current) setStateNow(next);
+  };
   const stopTimer = () => {
     if (timer.current !== undefined) clearTimeout(timer.current);
     timer.current = undefined;
@@ -98,18 +105,21 @@ function useMarksSaver(path: string, sha256: string | null, key: string) {
   const send = React.useCallback((p: Pending): Promise<void> => {
     if (sha256 === null) return Promise.resolve();
     const n = ++seq.current;
-    if (mounted.current) setState("saving");
+    setState("saving");
     writeDraft(key, { sha256, saved_at: p.savedAt, marks: p.marks });
     return apiPut<ChecklistMarks>(path, { marks: p.marks, sha256, saved_at: p.savedAt }).then(
       () => {
         clearDraft(key, p.savedAt);
-        if (mounted.current && n === seq.current) setState("saved");
+        if (n === seq.current) setState("saved");
       },
       (err: unknown) => {
-        // 409: the server already holds marks of a newer change (two saves crossed); this one is moot.
-        const moot = err instanceof ApiError && err.status === 409;
-        if (moot) clearDraft(key, p.savedAt);
-        if (mounted.current && n === seq.current) setState(moot ? "saved" : "failed");
+        // 409: the server holds marks with a later saved_at. For an older save that a newer one of
+        // this page overtook, that is the newer save, so this one is moot. For the newest save it
+        // is not: a browser clock that stepped back, or another tab, left marks this change did not
+        // replace. Then the badge says NOT SAVED and the draft is kept (DASH-D1-004 F12).
+        const overtaken = err instanceof ApiError && err.status === 409 && n !== seq.current;
+        if (overtaken) clearDraft(key, p.savedAt);
+        if (n === seq.current) setState("failed");
       },
     );
   }, [path, sha256, key]);
@@ -157,7 +167,9 @@ function useMarksSaver(path: string, sha256: string | null, key: string) {
       void flushNow();
     };
   }, [flushNow, unload]);
-  return { save, flushNow, push, state };
+  /** Whether the last save the server answered was confirmed (the badge reads SAVED). */
+  const isSaved = React.useCallback(() => stateRef.current === "saved", []);
+  return { save, flushNow, push, state, isSaved };
 }
 
 export interface ChecklistRunnerProps {
@@ -169,6 +181,7 @@ export interface ChecklistRunnerProps {
 /** Review › Checklist (design_handoff_review_dashboard/README.md §2) for one checklist file. */
 export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   const toast = useToast();
+  const copy = useCopy();
   const w = useWidth();
   const [loaded, setLoaded] = React.useState<Loaded | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -289,7 +302,9 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     try {
       const res = await apiPost<ReviewedWritten>(filePath + "/reviewed", { text: exported(), overwrite, sha256: file.sha256 });
       setWritten(res);
-      clearDraft(key);   // the round's marks are in the twin now
+      // The round's marks are in the twin now, but the draft is the only copy of a change whose
+      // save failed (or is still on its way); it goes only once the marks file holds everything.
+      if (saver.isSaved()) clearDraft(key);
       toast("Reviewed file written");
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.message === CHANGED_ON_DISK) setChangedOnDisk(true);
@@ -350,7 +365,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
               <div ref={well} data-testid="line-for-claude" style={{ display: "flex", gap: 10, alignItems: "center", background: "var(--surface-sunken)", border: "2px solid var(--border-default)", padding: "10px 12px" }}>
                 <span style={{ ...kitMono, flex: "none" }}>Paste to Claude</span>
                 <code style={{ flex: 1, minWidth: 0, fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--inverse-text)", wordBreak: "break-all" }}>{written.line_for_claude}</code>
-                <Button size="sm" variant="ghost" icon={<Icon icon={Copy} />} onClick={() => { copyText(written.line_for_claude); toast("Line copied", "info"); }}>Copy</Button>
+                <Button size="sm" variant="ghost" icon={<Icon icon={Copy} />} onClick={() => { void copy(written.line_for_claude, "Line copied"); }}>Copy</Button>
               </div>
             )}
             <Card label={name} labelRight={fm ? <Badge tone="ink">Round {fm[1]}</Badge> : null} titleBlock={{ left: ticket || "—", right: (fm ? fm[2] + " · " : "") + marked + "/" + total + " MARKED" }}>
