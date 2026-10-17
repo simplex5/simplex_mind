@@ -80,6 +80,8 @@ function setVisibility(v: "visible" | "hidden"): void {
 }
 
 const DRAFT_KEY = `sm_marks_draft:alpha/2026-10-16/${NAME}`;
+/** The marks with any per-step time (DASH-D1-010), for comparing a save's body. */
+const timed = (marks: Record<string, object>) => Object.fromEntries(Object.entries(marks).map(([k, m]) => [k, { ...m, saved_at: expect.any(Number) }]));
 const draftIn = () => { const raw = window.localStorage.getItem(DRAFT_KEY); return raw ? JSON.parse(raw) : null; };
 
 describe("checklist runner", () => {
@@ -115,7 +117,9 @@ describe("checklist runner", () => {
     const puts = calls.filter((c) => c.method === "PUT");
     expect(puts).toHaveLength(1);       // one save for the four changes
     const marks = { A1: { state: "pass", seen: "", fp: fp("A1") }, PRE1: { state: "pass", seen: "", fp: fp("PRE1") }, A2: { state: "fail", seen: "it broke", fp: fp("A2") } };
-    expect(puts[0]?.body).toEqual({ marks, sha256: SHA, saved_at: expect.any(Number) });
+    // the steps this tab changed, each with the time of its change, merged on the server (DASH-D1-010)
+    const sentMarks = (puts[0]?.body as { marks: Record<string, { saved_at: number }> }).marks;
+    expect(puts[0]?.body).toEqual({ marks: timed(marks), sha256: SHA, saved_at: Math.max(...Object.values(sentMarks).map((m) => m.saved_at)), merge: true });
     expect(draftIn()).toBeNull();            // the confirmed save cleared its draft
 
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
@@ -250,8 +254,9 @@ describe("checklist runner", () => {
     expect(puts[0]?.init?.keepalive).toBe(true);
     expect((puts[0]?.init?.headers as Record<string, string>)["X-SM-Token"]).toBe("tok-123");
     const marks = { A1: { state: "pass", seen: "", fp: fp("A1") } };
-    expect(puts[0]?.body).toEqual({ marks, sha256: SHA, saved_at: expect.any(Number) });
-    expect(draftIn()).toEqual({ sha256: SHA, saved_at: (puts[0]?.body as { saved_at: number }).saved_at, marks });
+    expect(puts[0]?.body).toEqual({ marks: timed(marks), sha256: SHA, saved_at: expect.any(Number), merge: true });
+    const sent = puts[0]?.body as { saved_at: number; marks: unknown };
+    expect(draftIn()).toEqual({ sha256: SHA, saved_at: sent.saved_at, marks: sent.marks });
     await new Promise((r) => setTimeout(r, SAVE_DELAY_MS + 100));
     expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);      // the timer was cancelled, not sent twice
   });
@@ -319,10 +324,11 @@ describe("checklist runner", () => {
     render(<App />);
     await screen.findByText("Runner - manual tests (DASH-D1-004)");
     expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
-    expect(toggle("PRE1", "Pass").getAttribute("aria-pressed")).toBe("false");   // the draft is the newer whole
+    // step by step (DASH-D1-010): the server's PRE1, which the draft has no newer change for, is kept
+    expect(toggle("PRE1", "Pass").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("marks-dropped").textContent).toBe("Checklist changed · 1 mark dropped: A2");
     await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
-    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ marks: { A1: { state: "pass", seen: "from the draft", fp: fp("A1") } }, sha256: SHA, saved_at: 2000 });
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ marks: { A1: { state: "pass", seen: "from the draft", fp: fp("A1"), saved_at: 2000 } }, sha256: SHA, saved_at: 2000, merge: true });
     await waitFor(() => expect(draftIn()).toBeNull());
   });
 
@@ -344,7 +350,7 @@ describe("checklist runner", () => {
     expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByTestId("marks-dropped")).toBeNull();
     await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
-    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ marks: { A1: { state: "pass", seen: log, fp: fp("A1") } }, sha256: NEW_SHA, saved_at: 2000 });
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ marks: { A1: { state: "pass", seen: log, fp: fp("A1"), saved_at: 2000 } }, sha256: NEW_SHA, saved_at: 2000, merge: true });
     await waitFor(() => expect(draftIn()).toBeNull());             // cleared by the save's success, not before
   });
 
@@ -430,8 +436,10 @@ describe("checklist runner", () => {
     expect(draftIn()).toBeNull();
   });
 
-  it("the newest save refused with 409 shows NOT SAVED and keeps the draft (F12)", async () => {
-    stubFetch((method, path) => (method === "PUT" ? json({ error: "newer marks already saved", saved_at: 9_999_999_999_999 }, 409)
+  it("a step that lost the merge to a newer change elsewhere is taken from the save's answer: SAVED, toast, draft cleared (F12, DASH-D1-010)", async () => {
+    // the server's merge kept another window's newer A1; its answer is the whole file (no 409 since the merge)
+    const theirs = { state: "fail", seen: "their newer evidence", fp: fp("A1"), saved_at: Date.now() + 60_000 };
+    stubFetch((method, path) => (method === "PUT" ? { marks: { A1: theirs }, sha256: SHA, saved_at: theirs.saved_at }
       : path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {}));
     window.history.replaceState(null, "", PATH);
     render(<App />);
@@ -439,17 +447,24 @@ describe("checklist runner", () => {
     fireEvent.click(toggle("A1", "Pass"));
     setVisibility("hidden");
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
-    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Not saved"));
-    expect(draftIn()).toMatchObject({ marks: { A1: { state: "pass" } } });
+    await waitFor(() => expect(toggle("A1", "Fail").getAttribute("aria-pressed")).toBe("true"));
+    expect((within(step("A1")).getByLabelText("What you saw") as HTMLTextAreaElement).value).toBe("their newer evidence");
+    expect(screen.getByText("A1 updated from another window")).toBeTruthy();
+    expect(screen.getByTestId("save-state").textContent).toBe("Saved");
+    expect(draftIn()).toBeNull();
   });
 
-  it("an older save overtaken by a newer one of this page is moot on its 409: SAVED, draft cleared (F10)", async () => {
+  it("an older save answered after a newer one of this page reverts nothing: SAVED, draft cleared (F10, DASH-D1-010)", async () => {
     let answerFirst: (r: Response) => void = () => undefined;
     let puts = 0;
+    let firstBody: { marks: Record<string, unknown>; saved_at: number } | undefined;
     stubFetch((method, path, body) => {
       if (method === "PUT") {
         puts += 1;
-        if (puts === 1) return new Promise<Response>((r) => { answerFirst = r; });   // held until the second has landed
+        if (puts === 1) {
+          firstBody = body as typeof firstBody;
+          return new Promise<Response>((r) => { answerFirst = r; });   // held until the second has landed
+        }
         return body;
       }
       return path === API ? file() : path === API + "/marks" ? { marks: null, sha256: null, saved_at: null } : {};
@@ -459,14 +474,19 @@ describe("checklist runner", () => {
     await screen.findByText("Runner - manual tests (DASH-D1-004)");
     fireEvent.click(toggle("A1", "Pass"));
     setVisibility("hidden");
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });   // save 1, in flight
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });   // save 1 (A1 pass), in flight
     setVisibility("visible");
+    fireEvent.click(toggle("A1", "Fail"));
     fireEvent.click(toggle("A2", "Pass"));
     setVisibility("hidden");
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });   // save 2, lands
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });   // save 2 (A1 fail, A2 pass), lands
     expect(puts).toBe(2);
-    await act(async () => { answerFirst(json({ error: "newer marks already saved", saved_at: Date.now() }, 409)); });
+    // the first answer is the file as it stood then: A1 pass at save 1's time, no A2
+    await act(async () => { answerFirst(json({ marks: firstBody?.marks, sha256: SHA, saved_at: firstBody?.saved_at })); });
     await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"));
+    expect(toggle("A1", "Fail").getAttribute("aria-pressed")).toBe("true");
+    expect(toggle("A2", "Pass").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText(/updated from another window/)).toBeNull();
     expect(draftIn()).toBeNull();
   });
 
@@ -601,8 +621,8 @@ describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
       if (method === "GET" && path === API) return file();
       if (method === "GET" && path === API + "/marks") return { marks: stored, sha256: SHA, saved_at: 1 };
       if (method === "PUT" && path === API + "/marks") {
-        stored = (body as { marks: unknown }).marks;
-        return body;
+        stored = { ...(stored as object | null), ...(body as { marks: object }).marks };   // the merge, step by step
+        return { marks: stored, sha256: SHA, saved_at: (body as { saved_at: number }).saved_at };
       }
       if (method === "GET" && path === "/api/captures") return CAPTURES;
       if (method === "POST" && path === "/api/issues") return over.post ? over.post(body) : json({ id: "ALPH-T9-050", project: "alpha" }, 201);
@@ -635,7 +655,7 @@ describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
     });
     // the mark keeps the link, saved before the runner was left
     const put = calls.filter((c) => c.method === "PUT").at(-1);
-    expect((put?.body as { marks: Record<string, unknown> }).marks.A2).toEqual({ state: "fail", seen: "it broke", fp: fp("A2"), issue: "ALPH-T9-050" });
+    expect((put?.body as { marks: Record<string, unknown> }).marks.A2).toEqual({ state: "fail", seen: "it broke", fp: fp("A2"), issue: "ALPH-T9-050", saved_at: expect.any(Number) });
     expect(calls.findIndex((c) => c.method === "PUT")).toBeGreaterThan(calls.findIndex((c) => c.method === "POST"));
   });
 

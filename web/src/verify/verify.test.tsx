@@ -87,10 +87,12 @@ function stub(srv: Server): void {
       const key = m.slice(1, 4).map((p) => decodeURIComponent(p as string)).join("/");
       if (!m[4]) return json({ project: m[1], path_rel: "t", pending: true, sha256: FILE_SHA, text: "x", reviewed_text: null });
       if (method === "PUT") {
-        srv.marks[key] = body as unknown as ChecklistMarks;
+        // the server's merge (DASH-D1-010): the sent steps laid over the stored ones
+        const sent = body as unknown as ChecklistMarks;
+        srv.marks[key] = { ...sent, marks: { ...srv.marks[key]?.marks, ...sent.marks } };
         // the step passes now: the server lists it no more
         srv.steps = srv.steps.filter((s) => !(s.project + "/" + s.date + "/" + s.name === key && (body as unknown as ChecklistMarks).marks?.[s.step_id]?.state === "pass"));
-        return json(body);
+        return json(srv.marks[key]);
       }
       return json(srv.marks[key] ?? { marks: null, sha256: null, saved_at: null });
     }
@@ -306,10 +308,13 @@ describe("the failed steps queue", () => {
     await act(async () => { within(row).getByRole("button", { name: "Passes now" }).click(); });
     const put = srv.calls.find((c) => c.method === "PUT");
     expect(put?.path).toBe("/api/checklists/alpha/2026-10-16/02-2026-10-16_b-manual-tests.md/marks");
-    const body = put?.body as ChecklistMarks;
-    expect(body.marks).toEqual({ ...stored.marks, A2: { state: "pass", seen: "it broke", fp: "f2", issue: "ALPH-T9-001" } });
+    const body = put?.body as ChecklistMarks & { merge: boolean };
+    // that one step alone, merged on the server (DASH-D1-010): no other step's mark is written
+    expect(body.marks).toEqual({ A2: { state: "pass", seen: "it broke", fp: "f2", issue: "ALPH-T9-001", saved_at: body.saved_at } });
+    expect(body.merge).toBe(true);
     expect(body.sha256).toBe(FILE_SHA);
     expect(body.saved_at).toBeGreaterThan(5000);
+    expect(srv.marks[marksKey]?.marks).toEqual({ ...stored.marks, A2: body.marks?.A2 });
     await waitFor(() => expect(screen.queryByTestId("step-row-" + key(s))).toBeNull());
     expect(srv.calls.filter((c) => c.path === "/api/verify/failed-steps").length).toBeGreaterThan(before);
     expect(screen.getByText("A2 now passes")).toBeTruthy();

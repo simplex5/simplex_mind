@@ -124,17 +124,19 @@ export function sliderClip(pos: number): string {
 }
 
 /**
- * Passes now: the step's mark set to pass through the runner's marks PUT, as the runner saves it: the
- * mark's evidence, fingerprint and issue link kept, the checklist's SHA-256 as the file route gives it,
- * and saved_at the time of the change (later than the stored one, so it is never taken for an older
- * save). A step no longer marked fail is an Error saying so.
+ * Passes now: the step's mark set to pass through the runner's marks PUT, as the runner saves a
+ * change: that one step alone, merged on the server step by step (DASH-D1-010), so no other step's
+ * mark is written and a runner tab open on the checklist adopts it on its next poll. The mark's
+ * evidence, fingerprint and issue link are kept, the checklist's SHA-256 as the file route gives
+ * it, and saved_at the time of the change (later than the step's stored one, so the merge never
+ * takes it for an older change). A step no longer marked fail is an Error saying so.
  */
 export async function passNow(step: Pick<FailedStep, "project" | "date" | "name" | "step_id">): Promise<ChecklistMarks> {
   const path = checklistApiPath(step.project, step.date, step.name);
   const [file, saved] = await Promise.all([apiGet<ChecklistFile>(path), apiGet<ChecklistMarks>(path + "/marks")]);
   const mark = saved.marks?.[step.step_id];
   if (!saved.marks || !mark || mark.state !== "fail") throw new Error("not marked fail any more");
-  const marks = { ...saved.marks, [step.step_id]: { ...mark, state: "pass" as const } };
-  const savedAt = Math.max(Date.now(), (saved.saved_at ?? 0) + 1);
-  return apiPut<ChecklistMarks>(path + "/marks", { marks, sha256: file.sha256, saved_at: savedAt });
+  const savedAt = Math.max(Date.now(), (mark.saved_at ?? saved.saved_at ?? 0) + 1);
+  const marks = { [step.step_id]: { ...mark, state: "pass" as const, saved_at: savedAt } };
+  return apiPut<ChecklistMarks>(path + "/marks", { marks, sha256: file.sha256, saved_at: savedAt, merge: true });
 }

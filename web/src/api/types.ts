@@ -141,9 +141,18 @@ export interface StepMark {
   fp?: string;
   /** The ticket id of the issue logged from this failed step (DASH-D1-009); never written into the twin. */
   issue?: string;
+  /**
+   * When this step's change was made (ms since the epoch, the writer's clock; DASH-D1-010). GET
+   * gives the file's saved_at for a mark from before per-step times.
+   */
+  saved_at?: number;
 }
 
-/** GET /api/checklists/:project/:date/:name/marks; PUT takes and answers the same shape. */
+/**
+ * GET /api/checklists/:project/:date/:name/marks; PUT takes the same shape, with `merge: true` for
+ * only the steps the writer changed (laid over the stored marks step by step, the newer of each
+ * kept), and answers the marks file as stored.
+ */
 export interface ChecklistMarks {
   /** By step id; null when no marks file exists yet. */
   marks: Record<string, StepMark> | null;

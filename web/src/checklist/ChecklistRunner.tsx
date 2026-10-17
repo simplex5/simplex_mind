@@ -17,7 +17,7 @@ import { useWidth } from "../shell/useWidth";
 import { plain } from "./blocks";
 import { exportReviewed, type Mark, type Marks } from "./export";
 import { clearDraft, draftKey, readDraft, writeDraft } from "./draft";
-import { applySavedMarks, marksFromReviewed, stepFingerprints, withFingerprints } from "./marks";
+import { adoptNewer, applySavedMarks, marksFromReviewed, newerDraftSteps, sameMark, stepFingerprints, stepTime, withFingerprints, withStepTimes } from "./marks";
 import { type ChecklistDoc, type ChecklistItem, parseChecklist } from "./parse";
 import { LocalChecklist, type LocalFile, readLocal } from "./local";
 import { PreviewDialog } from "./preview";
@@ -76,27 +76,83 @@ export function issueFromStep(project: string, pathRel: string, item: ChecklistI
 /** A keepalive request body may be at most 64 KiB; keep a margin. */
 export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 
-interface Pending {
-  marks: Marks;
-  /** When the change was made (ms since the epoch). */
-  savedAt: number;
+/** How often an open runner reads its checklist's marks again, as the other screens poll (CLAUDE.md.ref). */
+export const MARKS_POLL_MS = 5000;
+/** The quiet toast when a poll (or a save's answer) brings steps saved in another window. */
+export const updatedElsewhere = (ids: readonly string[]) => ids.join(", ") + " updated from another window";
+
+/** Per marks file and step, the marks this page sent (newest few): an answer or poll that brings one back is not news from another window. */
+const sentHere = new Map<string, Map<number, Mark>>();
+const SENT_KEPT = 20;
+function recordSent(path: string, marks: Marks): void {
+  for (const [id, m] of Object.entries(marks)) {
+    const k = path + "#" + id;
+    const times = sentHere.get(k) ?? new Map<number, Mark>();
+    times.set(stepTime(m), m);
+    if (times.size > SENT_KEPT) times.delete(times.keys().next().value as number);
+    sentHere.set(k, times);
+  }
+}
+/** Whether this page sent exactly this mark of the step (its time and what it says). */
+export function sentFromHere(path: string, id: string, m: Mark): boolean {
+  return sameMark(sentHere.get(path + "#" + id)?.get(stepTime(m)), m);
 }
 
 /**
- * Saves marks SAVE_DELAY_MS after the last change, with the checklist's SHA-256 and the time of
- * the change. Every save is first kept as a local draft (draft.ts), cleared once the server
- * confirms it, so a save that never landed is restored on the next load.
+ * The time given to marks read from a returned twin (DASH-D1-010): before any change, so it is no
+ * later than the twin file itself, and any real change made in any window wins the merge over them.
+ */
+export const TWIN_TIME = 0;
+
+let lastStamp = 0;
+/**
+ * The time of a change (ms since the epoch): later than this page's last one, and than `after`,
+ * the time of the mark it changes. A change made to the mark on screen is newer than that mark
+ * even when the window that saved it has a clock ahead of this one.
+ */
+export function stamp(after = 0): number {
+  lastStamp = Math.max(Date.now(), lastStamp + 1, after + 1);
+  return lastStamp;
+}
+
+interface Pending {
+  /** The tab's marks at the change; only the steps changed and not yet confirmed are sent. */
+  marks: Marks;
+}
+
+/** A save's body: the steps changed and not yet confirmed, merged step by step on the server (DASH-D1-010). */
+interface MergeBody {
+  marks: Marks;
+  sha256: string;
+  /** The newest of the sent steps' times. */
+  saved_at: number;
+  merge: true;
+}
+
+/**
+ * Saves marks SAVE_DELAY_MS after the last change. A save sends only the steps this tab changed
+ * and the server has not confirmed (touch), each with the time of its change, as a merge (the
+ * server keeps the newer of each step, DASH-D1-010), with the checklist's SHA-256. A step stays
+ * unconfirmed until a save carrying its latest change succeeds, so a failed save's steps go again
+ * with the next one. The server's answer is the whole marks file, handed to `onAnswer` so the tab
+ * adopts what won. Every save is first kept as a local draft (draft.ts) of the steps it sends,
+ * cleared once the server confirms it, so a save that never landed is restored on the next load.
  * - A tab switch (visibilitychange to hidden) and leaving the runner inside the app (unmount)
  *   send a waiting change at once with the normal save; the badge shows its result.
  * - Only a real unload (pagehide) uses fetch keepalive, and only for a body of at most
  *   KEEPALIVE_MAX_BYTES; the draft is written either way.
  */
-function useMarksSaver(path: string, sha256: string | null, key: string) {
+function useMarksSaver(path: string, sha256: string | null, key: string, onAnswer: React.MutableRefObject<(got: ChecklistMarks) => void>) {
   const [state, setStateNow] = React.useState<SaveState>("saved");
   // The badge's state, also readable after an await (Send back reads it once the twin is written).
   const stateRef = React.useRef<SaveState>("saved");
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const waiting = React.useRef<Pending | null>(null);
+  // Step id -> the time of its latest change the server has not confirmed yet.
+  const dirty = React.useRef(new Map<string, number>());
+  // Steps read from a returned twin, not in the marks file yet: the next save carries them (at
+  // TWIN_TIME) but they are no change of this tab's, so they are never held against adoption.
+  const carry = React.useRef(new Set<string>());
   const seq = React.useRef(0);
   const mounted = React.useRef(true);
   React.useEffect(() => {
@@ -111,31 +167,59 @@ function useMarksSaver(path: string, sha256: string | null, key: string) {
     if (timer.current !== undefined) clearTimeout(timer.current);
     timer.current = undefined;
   };
+  const bodyOf = React.useCallback((marks: Marks): MergeBody | null => {
+    if (sha256 === null) return null;
+    const sent: Marks = {};
+    let at = 0;
+    for (const id of new Set([...dirty.current.keys(), ...carry.current])) {
+      const m = marks[id];
+      if (m === undefined) continue;
+      sent[id] = m;
+      at = Math.max(at, stepTime(m));
+    }
+    return { marks: sent, sha256, saved_at: at, merge: true };
+  }, [sha256]);
   const send = React.useCallback((p: Pending): Promise<void> => {
-    if (sha256 === null) return Promise.resolve();
+    const body = bodyOf(p.marks);
+    if (body === null) return Promise.resolve();
     const n = ++seq.current;
+    if (Object.keys(body.marks).length === 0) {
+      setState("saved");   // every change is confirmed already
+      return Promise.resolve();
+    }
     setState("saving");
-    writeDraft(key, { sha256, saved_at: p.savedAt, marks: p.marks });
-    return apiPut<ChecklistMarks>(path, { marks: p.marks, sha256, saved_at: p.savedAt }).then(
-      () => {
-        clearDraft(key, p.savedAt);
+    writeDraft(key, { sha256: body.sha256, saved_at: body.saved_at, marks: body.marks });
+    recordSent(path, body.marks);
+    return apiPut<ChecklistMarks>(path, body).then(
+      (got) => {
+        clearDraft(key, body.saved_at);
+        // a step is confirmed when this save carried its latest change
+        for (const [id, m] of Object.entries(body.marks)) {
+          if (dirty.current.get(id) === stepTime(m)) dirty.current.delete(id);
+          carry.current.delete(id);   // in the file now, or beaten there by a newer change
+        }
         if (n === seq.current) setState("saved");
+        if (mounted.current) onAnswer.current(got);
       },
-      (err: unknown) => {
-        // 409: the server holds marks with a later saved_at. For an older save that a newer one of
-        // this page overtook, that is the newer save, so this one is moot. For the newest save it
-        // is not: a browser clock that stepped back, or another tab, left marks this change did not
-        // replace. Then the badge says NOT SAVED and the draft is kept (DASH-D1-004 F12).
-        const overtaken = err instanceof ApiError && err.status === 409 && n !== seq.current;
-        if (overtaken) clearDraft(key, p.savedAt);
+      () => {
+        // The steps stay unconfirmed and go again with the next save; the draft keeps them. A
+        // newer save of this page that landed has confirmed them already (and cleared the draft).
         if (n === seq.current) setState("failed");
       },
     );
-  }, [path, sha256, key]);
+  }, [path, key, bodyOf, onAnswer]);
+  /** A step changed at `at` (stamp()): it is sent with the next save. */
+  const touch = React.useCallback((id: string, at: number) => { dirty.current.set(id, at); }, []);
+  /** Whether a step has a change the server has not confirmed (waiting, on its way, or failed). */
+  const isDirty = React.useCallback((id: string) => dirty.current.has(id), []);
+  /** Forget every unconfirmed change (a reload: the draft holds what did not land). */
+  const reset = React.useCallback(() => { dirty.current.clear(); carry.current.clear(); }, []);
+  /** Steps read from a returned twin: carried by the next save, never held against adoption. */
+  const carryTwin = React.useCallback((steps: readonly string[]) => { for (const id of steps) carry.current.add(id); }, []);
   const save = React.useCallback((marks: Marks) => {
     if (sha256 === null) return;
     setState("saving");
-    waiting.current = { marks, savedAt: Date.now() };
+    waiting.current = { marks };
     stopTimer();
     timer.current = setTimeout(() => {
       timer.current = undefined;
@@ -151,21 +235,23 @@ function useMarksSaver(path: string, sha256: string | null, key: string) {
     waiting.current = null;
     return p ? send(p) : Promise.resolve();
   }, [send]);
-  /** Save marks restored from a draft at once, keeping the time of their change. */
-  const push = React.useCallback((marks: Marks, savedAt: number) => {
+  /** Save steps restored from a draft at once, keeping the time of their change. */
+  const push = React.useCallback((marks: Marks, steps: readonly string[]) => {
     stopTimer();
     waiting.current = null;
-    void send({ marks, savedAt });
+    for (const id of steps) dirty.current.set(id, stepTime(marks[id]));
+    void send({ marks });
   }, [send]);
   const unload = React.useCallback(() => {
     stopTimer();
     const p = waiting.current;
     waiting.current = null;
-    if (!p || sha256 === null) return;
-    writeDraft(key, { sha256, saved_at: p.savedAt, marks: p.marks });
-    const body = { marks: p.marks, sha256, saved_at: p.savedAt };
+    const body = p ? bodyOf(p.marks) : null;
+    if (body === null || Object.keys(body.marks).length === 0) return;
+    writeDraft(key, { sha256: body.sha256, saved_at: body.saved_at, marks: body.marks });
+    recordSent(path, body.marks);
     if (new TextEncoder().encode(JSON.stringify(body)).length <= KEEPALIVE_MAX_BYTES) apiPutKeepalive(path, body);
-  }, [path, sha256, key]);
+  }, [path, key, bodyOf]);
   React.useEffect(() => {
     const onHide = () => { if (document.visibilityState === "hidden") void flushNow(); };
     window.addEventListener("pagehide", unload);
@@ -178,7 +264,7 @@ function useMarksSaver(path: string, sha256: string | null, key: string) {
   }, [flushNow, unload]);
   /** Whether the last save the server answered was confirmed (the badge reads SAVED). */
   const isSaved = React.useCallback(() => stateRef.current === "saved", []);
-  return { save, flushNow, push, state, isSaved };
+  return { save, flushNow, push, touch, carryTwin, isDirty, reset, state, isSaved };
 }
 
 export interface ChecklistRunnerProps {
@@ -204,8 +290,11 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   const filePath = checklistApiPath(project, date, name);
   const readOnly = loaded !== null && !loaded.file.pending;
   const key = draftKey(project, date, name);
-  const saver = useMarksSaver(filePath + "/marks", loaded !== null && !readOnly ? loaded.file.sha256 : null, key);
-  const [restore, setRestore] = React.useState<Pending | null>(null);
+  // set below, once the marks and fingerprints it reads are known: what a save's answer and a poll bring
+  const adoptRef = React.useRef<(got: ChecklistMarks) => void>(() => undefined);
+  const saver = useMarksSaver(filePath + "/marks", loaded !== null && !readOnly ? loaded.file.sha256 : null, key, adoptRef);
+  const [restore, setRestore] = React.useState<{ marks: Marks; steps: string[] } | null>(null);
+  const { touch, carryTwin } = saver;
   const [preview, setPreview] = React.useState(false);
   // A file picked with Open .md, shown in place of this checklist until closed (local.tsx).
   const [local, setLocal] = React.useState<{ file: LocalFile; n: number } | null>(null);
@@ -222,24 +311,40 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
       // never read (it may hold evidence the twin had scrubbed). A pending one keeps only the
       // saved marks whose step is unchanged (ruling R-D10).
       let got: { marks: Marks; dropped: string[] } = { marks: fromTwin(), dropped: [] };
-      let restored: Pending | null = null;
+      let restored: { marks: Marks; steps: string[] } | null = null;
       let supersededDraft = false;
+      let twinSteps: string[] = [];
       if (file.pending) {
         const saved = await apiGet<ChecklistMarks>(filePath + "/marks");
-        if (saved.marks) got = applySavedMarks(saved.marks, fps);
-        // A draft holds a save that may not have reached the server. When it is newer than the
-        // server's marks it is taken under the same R-D10 fingerprint rule as the server's marks
-        // (a mark on a changed or vanished step is dropped and named, whatever the checklist's
-        // sha256), then saved normally; that save's success clears it. A draft no newer than the
-        // server's marks was superseded by a save that landed.
+        const server = saved.marks ? withStepTimes(saved.marks, saved.saved_at) : {};
+        if (saved.marks) got = applySavedMarks(server, fps);
+        else if (Object.keys(got.marks).length > 0) {
+          // Marks read from a returned twin, with no marks file yet, are in no file the runner
+          // reads back: the first save carries them all (a save sends only this tab's changes
+          // otherwise), at TWIN_TIME, so a real change from any window wins over them. They are
+          // not this tab's changes: never saved on load, never held against adopting another
+          // window's newer value of their step.
+          got = { ...got, marks: Object.fromEntries(Object.entries(got.marks).map(([id, m]) => [id, { ...m, saved_at: TWIN_TIME }])) };
+          twinSteps = Object.keys(got.marks);
+        }
+        // A draft holds steps whose save may not have reached the server. Each draft step changed
+        // later than the server's mark of that step is taken under the same R-D10 fingerprint rule
+        // as the server's marks (a mark on a changed or vanished step is dropped and named, whatever
+        // the checklist's sha256), then saved normally; that save's success clears the draft. A
+        // draft with no newer step was superseded by saves that landed.
         const draft = readDraft(key);
-        if (draft && saved.saved_at !== null && draft.saved_at <= saved.saved_at) supersededDraft = true;
+        const newer = draft ? newerDraftSteps(draft, server) : {};
+        if (draft && Object.keys(newer).length === 0) supersededDraft = true;
         else if (draft) {
-          got = applySavedMarks(draft.marks, fps);
-          restored = { marks: got.marks, savedAt: draft.saved_at };
+          const taken = applySavedMarks(newer, fps);
+          const steps = Object.keys(taken.marks);
+          got = { marks: { ...got.marks, ...taken.marks }, dropped: [...new Set([...got.dropped, ...taken.dropped])] };
+          if (steps.length > 0) restored = { marks: got.marks, steps };
+          else supersededDraft = true;   // every newer step was dropped (and is named): nothing to save
         }
       }
       if (cancelled) return;   // a superseded load changes nothing, the draft included
+      carryTwin(twinSteps);
       // A completed checklist keeps no draft: evidence of a closed round is not left in the browser.
       if (supersededDraft || !file.pending) clearDraft(key);
       setMarks(got.marks);
@@ -247,17 +352,19 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
       setRestore(restored);
     })().catch((err: unknown) => { if (!cancelled) setLoadError(err instanceof ApiError ? err.message : String(err)); });
     return () => { cancelled = true; };
-  }, [filePath, key, loadKey]);
+  }, [filePath, key, loadKey, carryTwin]);
   const { push } = saver;
   React.useEffect(() => {
     if (loaded && restore) {
-      push(restore.marks, restore.savedAt);
+      push(restore.marks, restore.steps);
       setRestore(null);
     }
   }, [loaded, restore, push]);
 
-  // Only a change the user made is saved, never the marks as loaded.
+  // Only a change the user made is saved, never the marks as loaded or adopted.
   const changed = React.useRef(false);
+  const marksRef = React.useRef(marks);
+  marksRef.current = marks;
   const fps = loaded?.fps;
   const filter = useStepFilter(loaded?.doc ?? null, marks);
   const { keep } = filter;
@@ -265,8 +372,10 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     keep(id);
     changed.current = true;
     const fp = fps?.get(id);
-    setMarks((prev) => ({ ...prev, [id]: { ...(prev[id] ?? { state: null, seen: "" }), ...patch, ...(fp ? { fp } : {}) } }));
-  }, [fps, keep]);
+    const at = stamp(stepTime(marksRef.current[id]));
+    touch(id, at);
+    setMarks((prev) => ({ ...prev, [id]: { ...(prev[id] ?? { state: null, seen: "" }), ...patch, ...(fp ? { fp } : {}), saved_at: at } }));
+  }, [fps, keep, touch]);
   // Open step (Review › Verify): `?step=<id>` scrolls to that step once the checklist has rendered,
   // with the jump of the step index, below the toolbar's measured height. A step filter that hides
   // the step is cleared first. The key is then dropped, so Back and a reload keep where the user
@@ -292,11 +401,10 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     });
     return () => cancelAnimationFrame(frame);
   }, [loaded, target, hidden]);
-  const marksRef = React.useRef(marks);
-  marksRef.current = marks;
   const reload = async () => {
     await saver.flushNow();   // the last change lands before the marks are read again
     changed.current = false;
+    saver.reset();            // what did not land is in the draft, which the load reads
     setChangedOnDisk(false);
     setWritten(null);
     setLoaded(null);
@@ -304,8 +412,45 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   };
   const { save } = saver;
   React.useEffect(() => {
-    if (changed.current) save(marks);
+    if (!changed.current) return;
+    changed.current = false;
+    save(marks);
   }, [marks, save]);
+
+  // Marks saved elsewhere (another tab, Verify's Passes now; DASH-D1-010): a save's answer and a poll
+  // every MARKS_POLL_MS bring the marks file, and each step saved there later than this tab's mark
+  // of it is adopted under the R-D10 fingerprint rule, except the step being edited (its evidence
+  // field focused) or with a change not yet confirmed, which keeps the local value. A quiet toast
+  // names the steps whose state, evidence or issue changed.
+  const mainRef = React.useRef<HTMLElement>(null);
+  const { isDirty } = saver;
+  adoptRef.current = (got: ChecklistMarks) => {
+    if (!got.marks || !fps) return;
+    const server = withStepTimes(got.marks, got.saved_at);
+    const active = document.activeElement;
+    const editing = active instanceof HTMLTextAreaElement && mainRef.current?.contains(active) && active.id.startsWith("seen-") ? active.id.slice(5) : null;
+    const hold = (id: string) => id === editing || isDirty(id);
+    const { changed } = adoptNewer(marksRef.current, server, fps, hold);
+    setMarks((prev) => adoptNewer(prev, server, fps, hold).marks);
+    // a value this page sent itself (an answer or poll that brings it back late) is adopted quietly
+    const names = changed.filter((id) => !sentFromHere(filePath + "/marks", id, server[id] as Mark));
+    if (names.length > 0) toast(updatedElsewhere(names), "info");
+  };
+  const pollPath = loaded !== null && !readOnly ? filePath + "/marks" : null;
+  React.useEffect(() => {
+    if (pollPath === null) return undefined;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = () => {
+      apiGet<ChecklistMarks>(pollPath).then((got) => { if (!cancelled) adoptRef.current(got); }, () => undefined)
+        .finally(() => { if (!cancelled) timer = setTimeout(run, MARKS_POLL_MS); });
+    };
+    timer = setTimeout(run, MARKS_POLL_MS);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [pollPath]);
   // The line for Claude sits above the steps; Send back is often pressed at the end of the list.
   const well = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
@@ -370,8 +515,10 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
       if (capture) refreshCaptures();
       const fp = loaded.fps.get(item.id);
       const prev = marksRef.current;
-      const next: Marks = { ...prev, [item.id]: { ...(prev[item.id] ?? { state: null, seen: "" }), issue: created.id, ...(fp ? { fp } : {}) } };
-      changed.current = true;
+      const at = stamp(stepTime(prev[item.id]));
+      saver.touch(item.id, at);
+      const next: Marks = { ...prev, [item.id]: { ...(prev[item.id] ?? { state: null, seen: "" }), issue: created.id, ...(fp ? { fp } : {}), saved_at: at } };
+      // saved here at once, not by the change effect
       setMarks(next);
       saver.save(next);
       await saver.flushNow();
@@ -383,7 +530,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   return (
     <>
       <TopBar crumbs={crumbs} />
-      <main style={{ flex: 1, overflow: "auto" }}>
+      <main ref={mainRef} style={{ flex: 1, overflow: "auto" }}>
         <RunnerToolbar marked={marked} total={total} failed={failed}
           status={readOnly ? <Badge tone="neutral">Done · read only</Badge> : <Badge tone={saveBadge.tone} data-testid="save-state">{saveBadge.text}</Badge>}
           onOpenFile={openLocal} onPreview={() => setPreview(true)} onDownload={() => downloadText(exported(), twinName)}

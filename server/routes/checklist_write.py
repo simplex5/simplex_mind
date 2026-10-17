@@ -1,8 +1,9 @@
 """The checklist runner's routes: marks in progress, and Send back (the one file the dashboard writes).
 
-    GET  /api/checklists/:project/:date/:name/marks     {marks: {stepId: {state, seen, fp, issue?}} | null, sha256, saved_at}
-    PUT  /api/checklists/:project/:date/:name/marks     body {marks: {stepId: {state, seen, fp, issue?}}, sha256, saved_at}
-                                                        -> the same
+    GET  /api/checklists/:project/:date/:name/marks     {marks: {stepId: {state, seen, fp, issue?, saved_at}} | null, sha256, saved_at}
+    PUT  /api/checklists/:project/:date/:name/marks     body {marks: {stepId: {state, seen, fp, issue?, saved_at?}}, sha256, saved_at,
+                                                              merge?}
+                                                        -> the marks file as stored
     POST /api/checklists/:project/:date/:name/reviewed  body {text, overwrite, sha256}
                                                         -> {path_abs, path_rel, line_for_claude}
 
@@ -19,10 +20,21 @@
   from a failed step (DASH-D1-009): kept only when given, a ticket-id-shaped string (TICKET_ID_RE,
   400 otherwise; null is no link). It is never written into the reviewed twin (R-D6), which holds
   the original with marks only. GET answers marks null when no marks file
-  exists yet, so the browser can take the marks from a reviewed twin instead. A PUT whose
-  saved_at is older than the stored one gets 409 {"error": "newer marks already saved",
-  "saved_at"} and changes nothing (two saves crossed on the threaded server); the check and the
-  write run under one lock per marks file.
+  exists yet, so the browser can take the marks from a reviewed twin instead.
+- Each mark has its own saved_at, the time of the change to that step (DASH-D1-010), so two
+  writers of one checklist (two runner tabs, the runner and Verify's Passes now) can be merged
+  step by step; the file's saved_at is its newest. A mark sent without one takes the body's. A
+  file written before per-step times reads as the file's saved_at for every step: GET fills it in
+  the answer only, and the file is never rewritten just to add it.
+- PUT with merge true sends only the steps the writer changed. Under the file's lock each sent
+  mark is laid over the stored marks when it is no older than the stored mark of that step (equal
+  is allowed, a save sent again); an older one is left out and the stored one kept, with no
+  error. Every other stored mark is kept as it is, and the file's saved_at is the newest of the
+  stored and sent times. The answer is the whole file as stored, so the writer sees what won.
+- PUT without merge replaces the whole map: one whose saved_at is older than the stored one gets
+  409 {"error": "newer marks already saved", "saved_at"} and changes nothing (two saves crossed
+  on the threaded server). The check and the write of either kind run under one lock per marks
+  file.
 - A completed checklist is shown from its returned twin: its marks file is never read or
   written (403 for GET and PUT), and is left where it is.
 - Send back writes `<stem>_reviewed.md` beside the original (paths.reviewed_twin), only when the
@@ -56,7 +68,12 @@ SHA256_RE = re.compile(r"[0-9a-f]{64}")
 # A brain ticket id: PREFIX-MACHINE-NNN (DASH-D1-009), or PREFIX-NNN from before machine ids.
 TICKET_ID_RE = re.compile(r"[A-Z][A-Z0-9]{0,15}-(?:[A-Z0-9]{1,8}-)?[0-9]{1,9}", re.ASCII)
 MARK_SHAPE = ('{"state": "pass" | "fail" | null, "seen": "...", "fp": "<step fingerprint>", '
-              '"issue"?: "<ticket id>" | null}')
+              '"issue"?: "<ticket id>" | null, "saved_at"?: <ms since the epoch>}')
+
+
+def _ms(value) -> bool:
+    """A time in ms since the epoch as JSON gives it: an int, not a bool, not negative."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _original(req: Request) -> tuple[dict, Path, bool]:
@@ -87,17 +104,18 @@ def _marks_file(req: Request, project: dict) -> Path:
     return file
 
 
-def _clean_marks(body) -> tuple[dict, str, int]:
+def _clean_marks(body) -> tuple[dict, str, int, bool]:
     get = body.get if isinstance(body, dict) else (lambda _key: None)
-    raw, sha, saved_at = get("marks"), get("sha256"), get("saved_at")
+    raw, sha, saved_at, merge = get("marks"), get("sha256"), get("saved_at"), get("merge")
     if not isinstance(raw, dict) or not isinstance(sha, str) or not SHA256_RE.fullmatch(sha) \
-            or not isinstance(saved_at, int) or isinstance(saved_at, bool) or saved_at < 0:
+            or not _ms(saved_at) or not isinstance(merge, (bool, type(None))):
         raise Fail(400, f'body must be {{"marks": {{stepId: {MARK_SHAPE}}}, "sha256": "<checklist sha256>", '
-                        f'"saved_at": <ms since the epoch>}}')
+                        f'"saved_at": <ms since the epoch>, "merge"?: true | false}}')
     marks = {}
     for step, mark in raw.items():
         if not isinstance(mark, dict) or mark.get("state") not in MARK_STATES \
-                or not isinstance(mark.get("seen", ""), str) or not isinstance(mark.get("fp"), str) or not mark["fp"]:
+                or not isinstance(mark.get("seen", ""), str) or not isinstance(mark.get("fp"), str) or not mark["fp"] \
+                or not _ms(mark.get("saved_at", 0)):
             raise Fail(400, f"mark {step!r} must be {MARK_SHAPE}")
         issue = mark.get("issue")
         if issue is not None and not (isinstance(issue, str) and TICKET_ID_RE.fullmatch(issue)):
@@ -105,7 +123,16 @@ def _clean_marks(body) -> tuple[dict, str, int]:
         marks[step] = {"state": mark.get("state"), "seen": mark.get("seen", ""), "fp": mark["fp"]}
         if issue is not None:
             marks[step]["issue"] = issue
-    return marks, sha, saved_at
+        marks[step]["saved_at"] = mark.get("saved_at", saved_at)
+    return marks, sha, saved_at, bool(merge)
+
+
+def _with_step_times(marks: dict, saved_at) -> dict:
+    """The marks with each one's saved_at, the file's own for a mark written before per-step times
+    (0 when the file has none either); anything that is not a mark is left out."""
+    default = saved_at if _ms(saved_at) else 0
+    return {step: mark if _ms(mark.get("saved_at")) else {**mark, "saved_at": default}
+            for step, mark in marks.items() if isinstance(mark, dict)}
 
 
 @answers
@@ -121,7 +148,9 @@ def get_marks(req: Request) -> tuple[int, dict]:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise Fail(500, f"marks file unreadable: {exc}") from None
     if isinstance(stored, dict) and isinstance(stored.get("marks"), dict):
-        return 200, {"marks": stored["marks"], "sha256": stored.get("sha256"), "saved_at": stored.get("saved_at")}
+        # a file from before per-step times reads as the file's saved_at for every step; not rewritten
+        marks = _with_step_times(stored["marks"], stored.get("saved_at"))
+        return 200, {"marks": marks, "sha256": stored.get("sha256"), "saved_at": stored.get("saved_at")}
     # a file from before fingerprints: its marks carry no fp, so the browser drops them all
     return 200, {"marks": stored if isinstance(stored, dict) else {}, "sha256": None, "saved_at": None}
 
@@ -136,29 +165,45 @@ def _lock_for(file: Path) -> threading.Lock:
         return _locks.setdefault(file, threading.Lock())
 
 
-def _stored_saved_at(file: Path):
+def _stored(file: Path) -> tuple[dict, int | None]:
+    """(the stored marks, the file's saved_at); ({}, None) for no file, an unreadable one, or one from
+    before fingerprints (its marks carry no fp and the browser drops them all)."""
     try:
         stored = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    got = stored.get("saved_at") if isinstance(stored, dict) else None
-    return got if isinstance(got, int) and not isinstance(got, bool) else None
+        return {}, None
+    if not isinstance(stored, dict):
+        return {}, None
+    got = stored.get("saved_at")
+    marks = stored.get("marks")
+    return (marks if isinstance(marks, dict) else {}), (got if _ms(got) else None)
 
 
 @answers
 def put_marks(req: Request) -> tuple[int, dict]:
-    marks, sha, saved_at = _clean_marks(req.body)
+    marks, sha, saved_at, merge = _clean_marks(req.body)
     project, _, completed = _original(req)
     if completed:
         raise Fail(403, READ_ONLY)
     file = _marks_file(req, project)
     file.parent.mkdir(parents=True, exist_ok=True)
     with _lock_for(file):
-        # Two saves can cross on the way here; the marks of the older change never overwrite newer ones.
-        newer = _stored_saved_at(file)
-        if newer is not None and saved_at < newer:
-            return 409, {"error": NEWER_SAVED, "saved_at": newer}
-        stored = {"sha256": sha, "saved_at": saved_at, "marks": marks}
+        old_marks, newer = _stored(file)
+        if merge:
+            # Step by step: a sent mark replaces the stored one of its step unless that is newer.
+            # The stored marks are written with their times, the file's own for an older file's.
+            merged = _with_step_times(old_marks, newer)
+            for step, mark in marks.items():
+                have = merged.get(step)
+                if have is None or mark["saved_at"] >= have["saved_at"]:
+                    merged[step] = mark
+            newest = max([saved_at, newer or 0, *(m["saved_at"] for m in marks.values())])
+            stored = {"sha256": sha, "saved_at": newest, "marks": merged}
+        else:
+            # Two saves can cross on the way here; the marks of the older change never overwrite newer ones.
+            if newer is not None and saved_at < newer:
+                return 409, {"error": NEWER_SAVED, "saved_at": newer}
+            stored = {"sha256": sha, "saved_at": saved_at, "marks": marks}
         reviewed.write_atomic(file, json.dumps(stored, ensure_ascii=False, indent=1) + "\n", 0o600)
     return 200, stored
 
