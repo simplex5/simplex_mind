@@ -1,13 +1,15 @@
 // A local draft of marks whose save may not have reached the server: written when a save is sent
-// and on page unload, cleared when the server confirms that save. The next load takes it when it
-// is newer than the server's marks (and made against the same checklist text). Every
-// localStorage access is wrapped: storage may be full, disabled or blocked.
+// and on page unload, cleared when the server confirms that save. It holds the steps that save
+// sent, each with the time of its change (DASH-D1-010); a draft from before per-step times holds
+// the whole map. The next load takes each draft step changed later than the server's mark of that
+// step, under the R-D10 fingerprint rule. Every localStorage access is wrapped: storage may be
+// full, disabled or blocked.
 import type { Marks } from "./export";
 
 export interface MarksDraft {
   /** The checklist's SHA-256 the marks were made against. */
   sha256: string;
-  /** When the change the marks hold was made (ms since the epoch, the browser's clock). */
+  /** The newest change the marks hold (ms since the epoch, the browser's clock); a step without its own saved_at has this one. */
   saved_at: number;
   marks: Marks;
 }

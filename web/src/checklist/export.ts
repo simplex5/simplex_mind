@@ -27,6 +27,8 @@ export interface Mark {
   fp?: string;
   /** The ticket id of the issue logged from this step; not exported (R-D6: the twin is the original with marks only). */
   issue?: string;
+  /** When this step's change was made (ms since the epoch); the server merges marks step by step on it. Not exported. */
+  saved_at?: number;
 }
 export type Marks = Record<string, Mark>;
 

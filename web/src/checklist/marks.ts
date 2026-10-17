@@ -5,7 +5,8 @@
 // - A Seen block under the step (export.ts's format) gives its text as the evidence.
 // - A step with a Seen block and no x gives fail; `(nothing pasted)` is a fail without evidence.
 // Steps are named as parseChecklist names them: the id in the box line, or PRE1..PREn in order.
-import { NOTHING_PASTED, SEEN_INDENT, SEEN_LINE, type Marks } from "./export";
+import type { MarksDraft } from "./draft";
+import { type Mark, NOTHING_PASTED, SEEN_INDENT, SEEN_LINE, type Marks } from "./export";
 import { type ChecklistDoc, bare, splitLines, stepHead, stepNamer } from "./parse";
 
 const BOX_RE = /^- \[(?: |( ?[xX] ?))\]\s*([\s\S]*)$/;
@@ -103,4 +104,61 @@ export function applySavedMarks(saved: Marks, fps: ReadonlyMap<string, string>):
     else if (m.state || (m.seen || "").trim()) dropped.push(id);
   }
   return { marks, dropped };
+}
+
+// -- two writers of one checklist's marks (DASH-D1-010): two runner tabs, or a runner and Verify's
+// Passes now. Each mark carries the time of its own change; the server keeps the newer of each
+// step, a tab adopts a step saved elsewhere later than what it holds, and a save sends only the
+// steps the tab changed.
+
+/** A step's time: its own saved_at, or `fallback` (the file's or the draft's) for a mark without one. */
+export function stepTime(m: Mark | undefined, fallback = 0): number {
+  return typeof m?.saved_at === "number" ? m.saved_at : fallback;
+}
+
+/** The marks with each one's saved_at set: `fallback` for a mark from before per-step times. */
+export function withStepTimes(marks: Marks, fallback: number | null | undefined): Marks {
+  const out: Marks = {};
+  for (const [id, m] of Object.entries(marks)) out[id] = typeof m.saved_at === "number" ? m : { ...m, saved_at: fallback ?? 0 };
+  return out;
+}
+
+/**
+ * The draft's steps changed later than the server's mark of the same step (or that the server has
+ * no mark for), each with its time; a draft written before per-step times gives its own saved_at
+ * to every step. `server` carries its step times (withStepTimes).
+ */
+export function newerDraftSteps(draft: MarksDraft, server: Marks): Marks {
+  const out: Marks = {};
+  for (const [id, m] of Object.entries(withStepTimes(draft.marks, draft.saved_at))) {
+    const have = server[id];
+    if (have === undefined || stepTime(m) > stepTime(have)) out[id] = m;
+  }
+  return out;
+}
+
+/** Whether two marks say the same thing: state, evidence and issue link (not the time or fingerprint). */
+export function sameMark(a: Mark | undefined, b: Mark | undefined): boolean {
+  return (a?.state ?? null) === (b?.state ?? null) && (a?.seen ?? "") === (b?.seen ?? "") && a?.issue === b?.issue;
+}
+
+/**
+ * The tab's marks with each server mark adopted that is newer than the tab's own mark of its step,
+ * in checklist order (`fps`): only onto the step with the mark's fingerprint (R-D10), and never
+ * onto a step `keep` names (being edited, or with a change not yet saved). `changed` names the
+ * adopted steps whose state, evidence or issue differs; a mark that only has a newer time is taken
+ * quietly. The same `local` object comes back when nothing is adopted. `server` carries its step
+ * times (withStepTimes).
+ */
+export function adoptNewer(local: Marks, server: Marks, fps: ReadonlyMap<string, string>, keep: (id: string) => boolean): { marks: Marks; changed: string[] } {
+  let out = local;
+  const changed: string[] = [];
+  for (const [id, fp] of fps) {
+    const m = server[id];
+    if (!m || m.fp !== fp || stepTime(m) <= stepTime(local[id]) || keep(id)) continue;
+    if (out === local) out = { ...local };
+    out[id] = m;
+    if (!sameMark(m, local[id])) changed.push(id);
+  }
+  return { marks: out, changed };
 }

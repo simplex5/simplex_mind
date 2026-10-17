@@ -347,8 +347,10 @@ def test_marks_put_then_get_round_trip_under_the_tmp_data_folder(tree, live):
     assert call(live, "GET", url(BATTERY, "/marks")) == (200, {"marks": None, "sha256": None, "saved_at": None})
     marks = {"PRE1": {"state": "pass", "seen": "", "fp": "0a1b2c3d4e5f60"}, "A1": {"state": "fail", "seen": "saw ü\nthis", "fp": "f1"},
              "B1": {"state": None, "seen": "kept", "fp": "b1"}}
-    stored = {"sha256": sha(BATTERY), "saved_at": 1792204000123, "marks": marks}
-    assert call(live, "PUT", url(BATTERY, "/marks"), stored) == (200, stored)
+    sent = {"sha256": sha(BATTERY), "saved_at": 1792204000123, "marks": marks}
+    # a whole save gives every mark sent without its own time the body's (DASH-D1-010)
+    stored = {**sent, "marks": {k: {**m, "saved_at": 1792204000123} for k, m in marks.items()}}
+    assert call(live, "PUT", url(BATTERY, "/marks"), sent) == (200, stored)
     assert call(live, "GET", url(BATTERY, "/marks")) == (200, stored)
     file = live.data_dir / "marks" / "alpha" / DAY / (BATTERY + ".json")
     assert json.loads(file.read_text(encoding="utf-8")) == stored
@@ -413,7 +415,7 @@ def test_a_mark_keeps_the_issue_logged_from_its_step(tree, live):
              "A3": {"state": "fail", "seen": "", "fp": "f3", "issue": None},
              "A4": {"state": "pass", "seen": "", "fp": "f4"}}
     body = {"marks": marks, "sha256": sha(BATTERY), "saved_at": 1000}
-    stored = {**body, "marks": {**marks, "A3": {"state": "fail", "seen": "", "fp": "f3"}}}
+    stored = {**body, "marks": {k: {**m, "saved_at": 1000} for k, m in {**marks, "A3": {"state": "fail", "seen": "", "fp": "f3"}}.items()}}
     assert call(live, "PUT", url(BATTERY, "/marks"), body) == (200, stored)
     assert call(live, "GET", url(BATTERY, "/marks")) == (200, stored)
     file = live.data_dir / "marks" / "alpha" / DAY / (BATTERY + ".json")
@@ -436,8 +438,9 @@ def test_marks_keep_the_time_of_their_change_so_a_newer_draft_can_win(tree, live
     assert call(live, "PUT", url(BATTERY, "/marks"), first)[0] == 200
     assert call(live, "GET", url(BATTERY, "/marks"))[1]["saved_at"] == 1000
     later = {**first, "saved_at": 2500}
-    assert call(live, "PUT", url(BATTERY, "/marks"), later) == (200, later)
-    assert call(live, "GET", url(BATTERY, "/marks")) == (200, later)
+    stored = {**later, "marks": {"A1": {"state": "pass", "seen": "", "fp": "f1", "saved_at": 2500}}}
+    assert call(live, "PUT", url(BATTERY, "/marks"), later) == (200, stored)
+    assert call(live, "GET", url(BATTERY, "/marks")) == (200, stored)
 
 
 def test_the_file_route_hashes_the_same_bytes_it_serves(tree, live, monkeypatch):
@@ -467,7 +470,8 @@ def test_an_older_save_never_overwrites_newer_marks(tree, live):
     assert call(live, "PUT", url(BATTERY, "/marks"), body(2000, "newer"))[0] == 200
     assert call(live, "PUT", url(BATTERY, "/marks"), body(1500, "older")) == (409, {"error": "newer marks already saved",
                                                                                    "saved_at": 2000})
-    assert call(live, "GET", url(BATTERY, "/marks")) == (200, body(2000, "newer"))
+    got = call(live, "GET", url(BATTERY, "/marks"))
+    assert (got[0], got[1]["saved_at"], got[1]["marks"]["A1"]["seen"]) == (200, 2000, "newer")
     assert call(live, "PUT", url(BATTERY, "/marks"), body(2000, "same change, sent again"))[0] == 200   # equal time is allowed
     assert call(live, "PUT", url(BATTERY, "/marks"), body(2001, "later"))[0] == 200
     assert call(live, "GET", url(BATTERY, "/marks"))[1]["saved_at"] == 2001
@@ -495,3 +499,125 @@ def test_concurrent_saves_leave_the_newest_marks(tree, live):
     assert len(results) == 40 and set(results) <= {200, 409} and 409 in results
     got = call(live, "GET", url(BATTERY, "/marks"))[1]
     assert (got["saved_at"], got["marks"]["A1"]["seen"]) == (1039, "1039")
+
+
+# -- the per-step merge (DASH-D1-010): two writers of one checklist's marks never overwrite each
+# other's steps; each step keeps its newest change
+
+def marks_file(live) -> Path:
+    return live.data_dir / "marks" / "alpha" / DAY / (BATTERY + ".json")
+
+
+def merge(live, at, **steps):
+    """A merge PUT of `steps` ({id: (state, seen, saved_at)}) with body saved_at `at`."""
+    marks = {k: {"state": st, "seen": seen, "fp": "f" + k, "saved_at": t} for k, (st, seen, t) in steps.items()}
+    return call(live, "PUT", url(BATTERY, "/marks"), {"marks": marks, "sha256": sha(BATTERY), "saved_at": at, "merge": True})
+
+
+def stored_marks(live) -> dict:
+    return json.loads(marks_file(live).read_text(encoding="utf-8"))
+
+
+def test_passes_now_survives_a_later_save_of_another_step_by_a_tab_opened_before_it(tree, live):
+    """The finding: tab A loaded A2 as fail; Verify's Passes now sends A2 alone; tab A then saves A1.
+    A2 stays pass in the file, and the answer tab A gets shows it, so the tab can adopt it."""
+    assert merge(live, 1000, A1=(None, "", 1000), A2=("fail", "it broke", 1000))[0] == 200
+    status, body = merge(live, 2000, A2=("pass", "it broke", 2000))            # Passes now
+    assert status == 200 and body["marks"]["A1"]["saved_at"] == 1000
+    status, body = merge(live, 3000, A1=("pass", "", 3000))                    # tab A's next save
+    assert status == 200
+    assert body["marks"]["A2"] == {"state": "pass", "seen": "it broke", "fp": "fA2", "saved_at": 2000}
+    assert body["marks"]["A1"] == {"state": "pass", "seen": "", "fp": "fA1", "saved_at": 3000}
+    assert stored_marks(live) == body and body["saved_at"] == 3000
+    # tab A still holding A2 as fail from before, sent again with its old time, does not undo it
+    status, body = merge(live, 3500, A1=("pass", "", 3000), A2=("fail", "it broke", 1000))
+    assert status == 200 and stored_marks(live)["marks"]["A2"]["state"] == "pass"
+
+
+def test_two_writers_of_different_steps_keep_both(tree, live):
+    assert merge(live, 1000, A1=("pass", "tab one", 1000))[0] == 200
+    assert merge(live, 900, B1=("fail", "tab two", 900))[0] == 200             # an earlier clock: still kept
+    got = call(live, "GET", url(BATTERY, "/marks"))[1]
+    assert {k: (m["state"], m["seen"], m["saved_at"]) for k, m in got["marks"].items()} == {
+        "A1": ("pass", "tab one", 1000), "B1": ("fail", "tab two", 900)}
+    assert got["saved_at"] == 1000                                             # the file's newest
+
+
+@pytest.mark.parametrize("order", ["older first", "newer first"])
+def test_the_same_step_written_by_two_writers_keeps_the_newer(tree, live, order):
+    older, newer = ("fail", "older", 1000), ("pass", "newer", 2000)
+    for at, step in ((1000, older), (2000, newer)) if order == "older first" else ((2000, newer), (1000, older)):
+        status, body = merge(live, at, A1=step)
+        assert status == 200                                                    # an older step is left out, not an error
+    assert body["marks"]["A1"]["seen"] == "newer" and stored_marks(live)["marks"]["A1"]["seen"] == "newer"
+    assert merge(live, 2000, A1=("pass", "sent again", 2000))[0] == 200          # equal time is allowed
+    assert stored_marks(live)["marks"]["A1"]["seen"] == "sent again"
+
+
+def test_an_old_file_without_per_step_times_reads_as_the_files_saved_at_and_is_not_rewritten(tree, live):
+    file = marks_file(live)
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps({"sha256": sha(BATTERY), "saved_at": 5000, "marks": {
+        "A1": {"state": "fail", "seen": "x", "fp": "fA1"}, "A2": {"state": "pass", "seen": "", "fp": "fA2"}}}))
+    before = file.read_bytes()
+    status, got = call(live, "GET", url(BATTERY, "/marks"))
+    assert status == 200 and {k: m["saved_at"] for k, m in got["marks"].items()} == {"A1": 5000, "A2": 5000}
+    assert file.read_bytes() == before                                          # reading never adds the field
+    # a merge onto it: a step older than the file's time loses, the untouched step keeps the file's time
+    assert merge(live, 6000, A1=("pass", "", 4000), B1=("pass", "", 6000))[0] == 200
+    after = stored_marks(live)
+    assert {k: (m["state"], m["saved_at"]) for k, m in after["marks"].items()} == {
+        "A1": ("fail", 5000), "A2": ("pass", 5000), "B1": ("pass", 6000)}
+    assert after["saved_at"] == 6000
+
+
+def test_a_merge_onto_a_file_without_any_saved_at_or_from_before_fingerprints(tree, live):
+    file = marks_file(live)
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps({"sha256": None, "marks": {"A2": {"state": "pass", "seen": "", "fp": "fA2"}}}))
+    assert call(live, "GET", url(BATTERY, "/marks"))[1]["marks"]["A2"]["saved_at"] == 0
+    assert merge(live, 10, A1=("pass", "", 10))[0] == 200
+    assert {k: m["saved_at"] for k, m in stored_marks(live)["marks"].items()} == {"A2": 0, "A1": 10}
+    file.write_text('{"A1": {"state": "pass", "seen": ""}}')                   # before fingerprints: no fp, dropped anyway
+    status, body = merge(live, 20, B1=("fail", "", 20))
+    assert status == 200 and list(body["marks"]) == ["B1"]
+
+
+def test_a_whole_save_older_than_the_files_newest_is_still_refused_after_merges(tree, live):
+    assert merge(live, 3000, A1=("pass", "", 3000))[0] == 200
+    whole = {"marks": {"A1": {"state": "fail", "seen": "stale tab", "fp": "fA1"}}, "sha256": sha(BATTERY), "saved_at": 2000}
+    assert call(live, "PUT", url(BATTERY, "/marks"), whole) == (409, {"error": "newer marks already saved", "saved_at": 3000})
+    assert stored_marks(live)["marks"]["A1"]["state"] == "pass"
+
+
+def test_a_merge_refuses_a_bad_flag_or_step_time_and_a_completed_checklist(tree, live):
+    h = sha(BATTERY)
+    good = {"A1": {"state": "pass", "seen": "", "fp": "f1", "saved_at": 5}}
+    for body in ({"marks": good, "sha256": h, "saved_at": 5, "merge": "yes"},
+                 {"marks": good, "sha256": h, "saved_at": 5, "merge": 1},
+                 {"marks": {"A1": {**good["A1"], "saved_at": -1}}, "sha256": h, "saved_at": 5, "merge": True},
+                 {"marks": {"A1": {**good["A1"], "saved_at": "now"}}, "sha256": h, "saved_at": 5, "merge": True},
+                 {"marks": {"A1": {**good["A1"], "saved_at": True}}, "sha256": h, "saved_at": 5, "merge": True},
+                 {"marks": {"A1": {**good["A1"], "saved_at": None}}, "sha256": h, "saved_at": 5, "merge": True}):
+        assert call(live, "PUT", url(BATTERY, "/marks"), body)[0] == 400, body
+    assert not (live.data_dir / "marks").exists()
+    status, _ = call(live, "PUT", url(COMPLETED, "/marks", day=DONE_DAY), {"marks": {}, "sha256": sha(COMPLETED), "saved_at": 1, "merge": True})
+    assert status == 403
+
+
+def test_concurrent_merges_of_different_steps_all_land(tree, live):
+    import threading
+    start = threading.Barrier(4)
+    results = []
+
+    def worker(k):
+        start.wait()
+        for n in range(5):
+            results.append(merge(live, 1000 + n, **{f"S{k}{n}": ("pass", "", 1000 + n)})[0])
+    threads = [threading.Thread(target=worker, args=(k,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [200] * 20
+    assert sorted(stored_marks(live)["marks"]) == sorted(f"S{k}{n}" for k in range(4) for n in range(5))
