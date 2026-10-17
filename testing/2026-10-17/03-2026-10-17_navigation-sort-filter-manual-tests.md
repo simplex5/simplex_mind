@@ -14,7 +14,8 @@ marks.
 Every step only reads. Nothing creates, archives or edits a ticket, memory, checklist or capture;
 the only thing that changes is the page's address.
 
-**Verified against:** 40e70e75fbf0613a2d2c54be25f61835af3c5826
+**Verified against:** 1b54c56ca981f796d8a7d3dcf73203594f1abad6
+**Corrected:** F3, F4 and G6 re-stamped for the Assignment chips that replaced the Show select (DASH-D1-022); `?filter=unassigned` is now `?assignment=unassigned`.
 **Covers:** web/src/screens, web/src/shell/back.tsx, web/src/router.tsx, web/src/checklist/ChecklistList.tsx, web/src/captures/CapturesScreen.tsx, server/routes/memory.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -359,12 +360,17 @@ so there is nothing to pull.
       Pass: the address ends `/review/captures?sort=oldest`; the first card is the one you wrote
       as last, and the last card is the one you wrote as first.
       Fail: the order does not change. Paste the address.
-- [ ] **F3. Unassigned.** In the Show select, choose `Unassigned`.
-      Pass: the address ends `?sort=oldest&filter=unassigned`, and every card's select reads
-      `Unassigned`.
-      Fail: an assigned card remains. Paste its name.
+- [ ] **F3. Unassigned.** Click `FILTERS` in the banner, then in the ASSIGNMENT group click
+      `+ UNASSIGNED`.
+      Pass: the address ends `?sort=oldest&assignment=unassigned`; the chip is now a purple tag
+      `Unassigned · N ×`; every card's select reads `Unassigned`.
+      <!-- src: web/src/captures/model.ts captureFilters ASSIGNMENT_KEY; web/src/screens/filters.tsx FilterRow, toggledValue; web/src/router.tsx setQuery appends a new key -->
+      Fail: an assigned card remains, or the address has no `assignment=unassigned`. Paste its
+      name or the address.
 - [ ] **F4. A reload keeps both.** Press F5.
-      Pass: the same address; the selects read `Unassigned` and `Oldest first`.
+      Pass: the same address; the chip row is open with the `Unassigned · N ×` tag, and the Sort
+      select reads `Oldest first`.
+      <!-- src: web/src/captures/CapturesScreen.tsx useState(() => FILTER_KEYS.some((k) => query.has(k))) -->
       Fail: either back at its default. Paste the address.
 
 ## G. Back and reload across screens (DASH-D1-005 F13 to F19)
@@ -393,7 +399,7 @@ so there is nothing to pull.
 - [ ] **G6. Close leaves no dead Back press (F15).** Click any card, press the panel's `×`, then
       press Back once.
       Pass: that one Back leaves the Board for the Captures screen you came from, at
-      `/review/captures?sort=oldest&filter=unassigned`.
+      `/review/captures?sort=oldest&assignment=unassigned`.
       <!-- src: web/src/router.tsx closeItem: history.back() when the item was opened from the list -->
       Fail: Back first shows the Board again, or a press does nothing. Paste the address.
 - [ ] **G7. Changes made while a panel is open are kept when Back closes it (F16).** Click
