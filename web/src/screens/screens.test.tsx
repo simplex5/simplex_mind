@@ -8,6 +8,13 @@ import { splitNotes } from "./BoardScreen";
 import { PROJECT_SORTS } from "./OverviewScreen";
 import { IMPORTANCE_BANDS } from "./MemoryScreen";
 import { keepProductName } from "../shell/productName";
+import type { IssueProject, RoundsTicket, SessionList } from "../api/types";
+import { FilterRow, type FilterVariable } from "./filters";
+import { issueFilters } from "../issues/model";
+import { queueFilters, stepFilters } from "../verify/model";
+import { captureFilters } from "../captures/model";
+import { pickerFilters, roundFilters, type RoundView } from "../rounds/model";
+import { projectFilter } from "../sessions/model";
 
 // The write calls of api.ts are spies, so a test can prove a screen never makes one; the reads go
 // through the real apiGet/usePoll to the fetch stub below.
@@ -609,6 +616,41 @@ describe("keepProductName", () => {
     expect(spans.map((s) => [s.textContent, s.style.textTransform, getComputedStyle(s).textTransform])).toEqual([["simplex_mind", "none", "none"], ["simplex_mind", "none", "none"]]);
     expect(container.textContent).toBe("simplex_mind · cannot load simplex_mind/x");
     expect(keepProductName("no name here")).toBe("no name here");
+  });
+});
+
+describe("Project chips keep the project's own case (DASH-D1-045, R-D12)", () => {
+  const projects: IssueProject[] = [{ name: "simplex_mind", branch: null, commit: null }];
+  const tables: [string, readonly FilterVariable<never>[]][] = [
+    ["Issues", issueFilters([], projects) as FilterVariable<never>[]],
+    ["Verify queue", queueFilters([], projects) as FilterVariable<never>[]],
+    ["Verify steps", stepFilters([], projects) as FilterVariable<never>[]],
+    ["Captures", captureFilters([], projects, new Date()) as FilterVariable<never>[]],
+    ["Rounds", roundFilters([{ project: "simplex_mind" } as RoundView]) as FilterVariable<never>[]],
+    ["Rounds picker", pickerFilters([{ project: "simplex_mind" } as RoundsTicket]) as FilterVariable<never>[]],
+    ["Sessions", [projectFilter({ projects: [{ name: "simplex_mind" }, { name: null }] } as SessionList, new URLSearchParams())] as FilterVariable<never>[]],
+  ];
+  it.each(tables)("%s: the chip reads simplex_mind inside the uppercase chip style, chosen or not", (_screen, variables) => {
+    const key = variables.find((v) => v.label === "Project")?.key as string;
+    const { container, unmount } = render(<FilterRow variables={variables} query={new URLSearchParams()} />);
+    const add = screen.getByRole("button", { name: "Add Project simplex_mind" });
+    const own = add.querySelector("[data-own-case]") as HTMLElement | null;
+    // The `+ value` chip is kitMono, an inline uppercase that jsdom inherits: without the own-case
+    // span the chip's text node takes it and this reads "uppercase".
+    expect(getComputedStyle(add).textTransform).toBe("uppercase");
+    expect(own?.textContent).toBe("+ simplex_mind");
+    expect(getComputedStyle(own as HTMLElement).textTransform).toBe("none");
+    unmount();
+    render(<FilterRow variables={variables} query={new URLSearchParams({ [key]: "simplex_mind" })} />);
+    const tag = container.ownerDocument.querySelector("[data-chosen] [data-own-case]") as HTMLElement | null;
+    expect(tag?.textContent).toBe("simplex_mind");
+  });
+
+  it("leaves a chip that is not a name in the uppercase style (Sessions' No project, an Issues severity)", () => {
+    render(<FilterRow variables={[projectFilter({ projects: [{ name: null }] } as SessionList, new URLSearchParams())]} query={new URLSearchParams()} />);
+    expect(screen.getByRole("button", { name: "Add Project No project" }).querySelector("[data-own-case]")).toBeNull();
+    render(<FilterRow variables={issueFilters([], projects)} query={new URLSearchParams()} />);
+    expect(screen.getByRole("button", { name: "Add Severity blocker" }).querySelector("[data-own-case]")).toBeNull();
   });
 });
 

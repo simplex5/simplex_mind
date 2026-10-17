@@ -182,6 +182,8 @@ const field = (label: string) => within(screen.getByTestId("issue-editor")).getB
 const rowIds = () => screen.queryAllByTestId(/^issue-row-/).map((r) => r.getAttribute("data-testid")?.slice("issue-row-".length));
 const patches = (srv: Server) => srv.calls.filter((c) => c.method === "PATCH");
 const query = () => new URLSearchParams(window.location.search);
+/** Opens the toolbar's chip groups, folded behind its Filters button (DASH-D1-043). */
+const openFilters = () => fireEvent.click(screen.getByTestId("issues-filter"));
 
 beforeEach(() => {
   clock = 0;
@@ -220,6 +222,7 @@ describe("Issues route and shell", () => {
     open("/review/issues");
     await screen.findByTestId("issue-row-ALPH-T9-001");
     expect(screen.getByTestId("issues-head").textContent).toBe("All projects");
+    openFilters();
     fireEvent.click(screen.getByRole("button", { name: "Add Project alpha" }));
     await waitFor(() => expect(screen.getByTestId("issues-head").textContent).toBe("alpha · feat/pass-panel @ a41c9e2"));
     expect(headerLabel(["simplex_mind"], PROJECTS)).toBe("simplex_mind · develop @ aaa1111");
@@ -272,6 +275,7 @@ describe("the list: sort and filters in the URL", () => {
     open("/review/issues");
     await screen.findByTestId("issue-row-ALPH-T9-001");
     const add = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    openFilters();
     add("Add Status Open");
     expect(query().get("status")).toBe("open");
     expect(rowIds()).toEqual(["ALPH-T9-001"]);
@@ -303,6 +307,42 @@ describe("the list: sort and filters in the URL", () => {
     expect(screen.getByTestId("issues-toolbar").textContent).toContain("2 of 3 issues");
   });
 
+  it("folds the chip groups behind a Filters button naming how many are set, the set chips staying as removable tags (DASH-D1-043)", async () => {
+    server(LIST);
+    open("/review/issues?severity=blocker&project=alpha,simplex_mind");
+    await screen.findByTestId("issue-row-ALPH-T9-002");
+    const toolbar = screen.getByTestId("issues-toolbar");
+    const button = screen.getByTestId("issues-filter");
+    // folded: no chip group in the toolbar, the button counts the chips set, the tags name them
+    expect(within(toolbar).queryByTestId("filter-row")).toBeNull();
+    expect([button.textContent, button.getAttribute("aria-label"), button.getAttribute("aria-expanded")]).toEqual(["Filters · 3", "Filters · 3 set", "false"]);
+    const tags = within(toolbar).getByTestId("chosen-tags");
+    // in the table's order (the projects as the server lists them), each with its x
+    expect([...tags.querySelectorAll(".spx-tag")].map((t) => t.textContent)).toEqual(["Severity: blocker×", "Project: simplex_mind×", "Project: alpha×"]);
+    // a project name keeps its case in the tag as in the chip (R-D12)
+    expect(tags.querySelectorAll("[data-own-case]").length).toBe(2);
+    expect(rowIds()).toEqual(["ALPH-T9-002"]);
+    // a tag's x removes that chip from the URL, as the chip's own x does
+    fireEvent.click(within(tags).getByRole("button", { name: "Remove Severity blocker" }));
+    expect(query().get("severity")).toBeNull();
+    expect(query().get("project")).toBe("alpha,simplex_mind");
+    expect(button.textContent).toBe("Filters · 2");
+    expect(rowIds()).toEqual(["SIMP-T9-003", "ALPH-T9-002", "ALPH-T9-001"]);
+    // open: the groups, with the set chips in them, and no second set of tags
+    openFilters();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(within(toolbar).getByTestId("filter-row")).toBeTruthy();
+    expect(within(toolbar).queryByTestId("chosen-tags")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Remove Project alpha" })).toHaveLength(1);
+    openFilters();
+    expect(within(toolbar).queryByTestId("filter-row")).toBeNull();
+    // none set: the bare button and no tag row
+    fireEvent.click(screen.getByRole("button", { name: "Remove Project alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Project simplex_mind" }));
+    expect([button.textContent, button.getAttribute("aria-label")]).toEqual(["Filters", "Filters"]);
+    expect(within(toolbar).queryByTestId("chosen-tags")).toBeNull();
+  });
+
   it("reads sort and filters from the URL it opens with, and shows readable status labels", async () => {
     server(LIST);
     open("/review/issues?status=pending_user_verification,blocked&sort=severity&dir=asc");
@@ -320,6 +360,7 @@ describe("the list: sort and filters in the URL", () => {
     fireEvent.click(screen.getByTestId("issue-row-ALPH-T9-001"));
     expect(query().get("id")).toBe("ALPH-T9-001");
     expect(screen.getByTestId("issue-row-ALPH-T9-001").getAttribute("aria-current")).toBe("true");
+    openFilters();
     fireEvent.click(screen.getByRole("button", { name: "Add Status Open" }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close" })); await new Promise((r) => setTimeout(r, 20)); });
     await waitFor(() => expect(query().get("id")).toBeNull());
@@ -1532,6 +1573,7 @@ describe("spend, circling and session history (DASH-D1-010, DASH-D1-019)", () =>
     fireEvent.click(screen.getByTestId("sort-dir"));
     expect(screen.getByTestId("sort-dir").textContent).toBe("Fewest first");
     expect(rowIds()).toEqual(["ALPH-T9-001", "ALPH-T9-003", "ALPH-T9-002"]);
+    openFilters();
     fireEvent.click(screen.getByRole("button", { name: "Add Circling Circling" }));
     expect(query().get("circling")).toBe("yes");
     expect(rowIds()).toEqual(["ALPH-T9-002"]);
@@ -1559,6 +1601,7 @@ describe("spend, circling and session history (DASH-D1-010, DASH-D1-019)", () =>
     expect(srv.calls.some((c) => c.path === "/api/issues")).toBe(true);
     expect(screen.getByTestId("spend-refused").textContent).toBe(SPEND_REFUSED + brain);
     expect(screen.queryByTestId("issue-spend-line")).toBeNull();
+    openFilters();
     expect(screen.getByTestId("filter-pending-circling").textContent).toBe("Needs spend");
     expect(screen.queryByTestId("error-note")).toBeNull();
   });

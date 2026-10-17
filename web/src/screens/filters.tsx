@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Tag } from "../components/core/Tag";
 import { setQuery } from "../router";
+import { keepOwnCase } from "../shell/productName";
 import { kitMono } from "../shell/kit";
 
 /**
@@ -12,7 +13,11 @@ export interface FilterVariable<T> {
   key: string;
   label: string;
   field: keyof T & string;
-  values: readonly { value: string; label: string }[];
+  /**
+   * The chips. `ownCase` marks a label that is a name and keeps its own case in the uppercase chip
+   * (a project's name: simplex_mind stays lowercase, R-D12); other labels follow the mono uppercase.
+   */
+  values: readonly FilterValue[];
   /**
    * The value a raw field reads as, when it is not the field itself (an importance band); a list
    * when the item counts under several values (taken today is also taken in the last 7 days).
@@ -34,6 +39,18 @@ export interface FilterVariable<T> {
    * is chosen, and a click on it clears the group. Its count is FilterRow's `totals` for the key.
    */
   all?: string;
+}
+
+/** One chip of a variable: its URL value and its label. */
+export interface FilterValue {
+  value: string;
+  label: string;
+  ownCase?: boolean;
+}
+
+/** A Project group's chips: each project name keeps its own case (R-D12). */
+export function projectValues(names: readonly string[]): FilterValue[] {
+  return names.map((n) => ({ value: n, label: n, ownCase: true }));
 }
 
 /** The variables with their URL keys under `prefix` (`open.` -> `?open.priority=high`), for a list that shares its screen. */
@@ -86,6 +103,16 @@ export function toggledValue<T>(query: URLSearchParams, variable: FilterVariable
   return next.length ? next.join(",") : null;
 }
 
+/** A chip's accessible name: the group's label and the value's ("Severity blocker"), or the value's alone for a hideLabel group. */
+function chipName<T>(variable: FilterVariable<T>, value: { label: string }): string {
+  return variable.hideLabel ? value.label : variable.label + " " + value.label;
+}
+
+/** A chip's value written to the URL, switched on or off; read at the click, not at the render: the URL is the state. */
+function flipChip<T>(variable: FilterVariable<T>, value: string): void {
+  setQuery({ [variable.key]: toggledValue(new URLSearchParams(window.location.search), variable, value) });
+}
+
 const addChip: React.CSSProperties = { all: "unset", cursor: "pointer", ...kitMono, fontSize: 10, color: "var(--text-faint)", padding: "3px 6px" };
 
 /**
@@ -102,10 +129,10 @@ export function FilterRow<T>({ variables, query, counts, totals }: {
     <div data-testid="filter-row" style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center", paddingBottom: 4 }}>
       {variables.map((v) => {
         const chosen = chosenValues(query, v);
-        // read at the click, not at the render: the URL is the state
-        const flip = (value: string) => setQuery({ [v.key]: toggledValue(new URLSearchParams(window.location.search), v, value) });
-        const name = (o: { label: string }) => (v.hideLabel ? o.label : v.label + " " + o.label);
-        const text = (o: { value: string; label: string }) => (counts ? o.label + " · " + (counts[v.key]?.[o.value] ?? 0) : o.label);
+        const flip = (value: string) => flipChip(v, value);
+        const name = (o: { label: string }) => chipName(v, o);
+        const text = (o: FilterValue) => (counts ? o.label + " · " + (counts[v.key]?.[o.value] ?? 0) : o.label);
+        const shown = (o: FilterValue, prefix = "") => (o.ownCase ? keepOwnCase(prefix + text(o)) : prefix + text(o));
         const allText = v.all === undefined ? "" : totals?.[v.key] !== undefined ? v.all + " · " + totals[v.key] : v.all;
         return (
           <div key={v.key} role="group" aria-label={v.label} data-testid={"filter-" + v.key} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -115,11 +142,35 @@ export function FilterRow<T>({ variables, query, counts, totals }: {
               ? <Tag data-chosen="" data-testid={"filter-all-" + v.key}>{allText}</Tag>
               : <button type="button" aria-label={"Show " + name({ label: v.all })} data-testid={"filter-all-" + v.key} onClick={() => setQuery({ [v.key]: null })} style={addChip}>{allText}</button>)}
             {v.pending === undefined && v.values.map((o) => (chosen.includes(o.value)
-              ? <Tag key={o.value} data-chosen="" removeLabel={"Remove " + name(o)} onRemove={() => flip(o.value)}>{text(o)}</Tag>
-              : <button key={o.value} type="button" aria-label={"Add " + name(o)} onClick={() => flip(o.value)} style={addChip}>{"+ " + text(o)}</button>))}
+              ? <Tag key={o.value} data-chosen="" removeLabel={"Remove " + name(o)} onRemove={() => flip(o.value)}>{shown(o)}</Tag>
+              : <button key={o.value} type="button" aria-label={"Add " + name(o)} onClick={() => flip(o.value)} style={addChip}>{shown(o, "+ ")}</button>))}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * The chosen chips alone, each a Tag with its remove x, for a toolbar that folds its chip groups behind
+ * a Filters button (the Issues toolbar, DASH-D1-043): a set filter stays in sight and one click from
+ * gone while the groups are closed. Each reads `<group>: <value>` (the value alone for a hideLabel
+ * group), with the same remove name as in the FilterRow. A pending group shows none, as it counts as
+ * none set (chosenCount). Nothing is drawn when no chip is set.
+ */
+export function ChosenTags<T>({ variables, query }: { variables: readonly FilterVariable<T>[]; query: URLSearchParams }) {
+  const chosen = variables.filter((v) => v.pending === undefined).flatMap((v) => chosenValues(query, v).flatMap((value) => {
+    const o = v.values.find((x) => x.value === value);
+    return o ? [{ v, o }] : [];
+  }));
+  if (chosen.length === 0) return null;
+  return (
+    <div data-testid="chosen-tags" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+      {chosen.map(({ v, o }) => (
+        <Tag key={v.key + "=" + o.value} data-chosen="" removeLabel={"Remove " + chipName(v, o)} onRemove={() => flipChip(v, o.value)}>
+          {!v.hideLabel && v.label + ": "}{o.ownCase ? keepOwnCase(o.label) : o.label}
+        </Tag>
+      ))}
     </div>
   );
 }

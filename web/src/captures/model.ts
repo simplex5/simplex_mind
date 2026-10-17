@@ -4,7 +4,7 @@
 import type { Capture, CaptureVia, Issue, IssueProject, TicketStatus } from "../api/types";
 import { heldBy, STATUS_LABEL } from "../issues/model";
 import type { SelectGroup, SelectOption } from "../components/forms/Select";
-import type { FilterVariable } from "../screens/filters";
+import { projectValues, type FilterVariable } from "../screens/filters";
 
 /**
  * A capture with the issue it belongs to (`owner`, heldBy: its link, else an open issue's write-up) and
@@ -85,7 +85,7 @@ export function captureFilters(rows: readonly CaptureRow[], projects: readonly I
       { value: "watched", label: "Watched folder" }, { value: "pasted", label: "Pasted" }, { value: "dropped", label: "Dropped" }, { value: "duplicate", label: "Duplicate" },
     ] },
     { key: "type", label: "File type", field: "path", values: [{ value: "png", label: "PNG" }, { value: "jpeg", label: "JPEG" }, { value: "webp", label: "WebP" }], bucket: fileTypeOf },
-    { key: "project", label: "Project", field: "issue_project", values: names.map((n) => ({ value: n, label: n })), ...pending },
+    { key: "project", label: "Project", field: "issue_project", values: projectValues(names), ...pending },
     { key: "status", label: "Ticket status", field: "issue_status", values: Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label })), ...pending },
   ];
 }

@@ -56,7 +56,7 @@ from pathlib import Path
 
 from server import paths, reviewed
 from server.app import Request, register
-from server.routes.checklists import path_rel
+from server.routes.checklists import as_registered, path_rel
 from server.routes.common import Fail, answers, fresh_resolver
 
 MARK_STATES = ("pass", "fail", None)
@@ -231,7 +231,7 @@ def post_reviewed(req: Request) -> tuple[int, dict]:
         twin = paths.reviewed_twin(project["name"], file)
     except paths.PathRefused:
         raise Fail(403, "path refused") from None
-    rel = path_rel(twin, Path(project["path"]).resolve())
+    rel = path_rel(as_registered(project, twin), Path(project["path"]))   # as the checklist list gives it
     overwrite = body.get("overwrite", False)
     if twin.exists() and not overwrite:
         return 409, {"error": "reviewed twin exists", "path_rel": rel}
