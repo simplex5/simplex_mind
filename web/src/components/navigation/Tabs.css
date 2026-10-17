@@ -4,3 +4,5 @@
 .spx-tab:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
 .spx-tab--active{color:var(--phosphor);border-bottom-color:var(--phosphor);border-bottom-width:3px}
 .spx-tab__count{color:var(--text-faint);margin-left:6px}
+.spx-tab:disabled{cursor:default;color:var(--text-faint);opacity:.6}
+.spx-tab:disabled:hover{color:var(--text-faint)}

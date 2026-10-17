@@ -277,3 +277,75 @@ export interface Settings {
   watch_folder_display: string;
   watch_folder_exists: boolean;
 }
+
+/** An issue's severity (the hand-off's); the server maps it to the ticket's priority both ways. */
+export type IssueSeverity = "blocker" | "major" | "minor" | "polish";
+
+/** A numbered pin on an issue's screenshot: x and y are percentages of the image, one decimal at most. */
+export interface IssuePin {
+  x: number;
+  y: number;
+  note: string;
+}
+
+/**
+ * GET /api/issues, /api/issues/:id (server/routes/issues.py, DASH-D1-009): a view of a bug ticket
+ * the user reported (memory #382). The write-up fields live in the ticket's description (R-D18).
+ */
+export interface Issue {
+  id: string;
+  /** The project whose tickets.db holds the ticket. */
+  project: string;
+  title: string;
+  /** Null when the ticket's priority is not one the server maps. */
+  severity: IssueSeverity | null;
+  priority: TicketPriority;
+  status: TicketStatus;
+  area: string;
+  expected: string;
+  actual: string;
+  repro: string[];
+  /** The capture id, or null. */
+  capture: string | null;
+  /** The stored capture's path; null when there is no capture or it is gone (deleted from Captures). */
+  capture_path: string | null;
+  pins: IssuePin[];
+  /** Paths relative to the project's folder. */
+  docs: string[];
+  pinned_image_path: string | null;
+  /** tickets.db timestamps, `YYYY-MM-DD HH:MM:SS` UTC. */
+  created_at: string;
+  updated_at: string | null;
+  notes: string | null;
+}
+
+/** A project of GET /api/issues: its git branch and short commit (null when git cannot say). */
+export interface IssueProject {
+  name: string;
+  branch: string | null;
+  commit: string | null;
+  /** Present when the project's issues could not be read (they are left out). */
+  error?: string;
+}
+
+/** GET /api/issues[?project=] */
+export interface IssueList {
+  issues: Issue[];
+  projects: IssueProject[];
+}
+
+/** The write-up fields and the ticket fields an issue's PATCH takes; POST takes them less status and reason, plus project. */
+export interface IssuePatch {
+  title?: string;
+  severity?: IssueSeverity;
+  area?: string;
+  expected?: string;
+  actual?: string;
+  repro?: string[];
+  capture?: string | null;
+  pins?: IssuePin[];
+  docs?: string[];
+  status?: TicketStatus;
+  /** Only with status wont_fix: the user's reason (R-D20). */
+  reason?: string;
+}

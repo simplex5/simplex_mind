@@ -3,6 +3,7 @@ import { CapturesProvider } from "./captures/CapturesProvider";
 import { CapturesScreen } from "./captures/CapturesScreen";
 import { ChecklistList } from "./checklist/ChecklistList";
 import { ChecklistRunner } from "./checklist/ChecklistRunner";
+import { IssuesScreen } from "./issues/IssuesScreen";
 import { BoardScreen } from "./screens/BoardScreen";
 import { MemoryScreen } from "./screens/MemoryScreen";
 import { OverviewScreen } from "./screens/OverviewScreen";
@@ -30,6 +31,7 @@ export const ROUTES: readonly AppRoute[] = [
     const project = p.project ?? "", date = p.date ?? "", name = p.name ?? "";
     return <ChecklistRunner key={`${project}/${date}/${name}`} project={project} date={date} name={name} />;
   } },
+  { pattern: "/review/issues", nav: "/review/issues", review: true, render: () => <IssuesScreen /> },
   { pattern: "/review/captures", nav: "/review/captures", review: true, render: () => <CapturesScreen /> },
   { pattern: "/board", nav: "/board", render: () => <BoardScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },

@@ -13,6 +13,7 @@ import { kitMono } from "../shell/kit";
 import { keepProductName } from "../shell/productName";
 import { useCopy } from "../shell/copy";
 import { useToast } from "../shell/toast";
+import { useWidth } from "../shell/useWidth";
 import { ClBlock, Inline, plain } from "./blocks";
 import { exportReviewed, type Mark, type Marks } from "./export";
 import { clearDraft, draftKey, readDraft, writeDraft } from "./draft";
@@ -47,16 +48,6 @@ interface Loaded {
   fps: Map<string, string>;
   /** Saved marks dropped because their step changed or vanished. */
   dropped: string[];
-}
-
-function useWidth(): number {
-  const [w, setW] = React.useState(window.innerWidth);
-  React.useEffect(() => {
-    const f = () => setW(window.innerWidth);
-    window.addEventListener("resize", f);
-    return () => window.removeEventListener("resize", f);
-  }, []);
-  return w;
 }
 
 /** `<stem>_reviewed.md`, the twin's name. */

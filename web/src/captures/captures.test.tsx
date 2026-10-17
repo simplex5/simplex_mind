@@ -66,14 +66,14 @@ function paste(files: File[]) {
 }
 
 describe("Captures screen", () => {
-  it("is in the SideNav's REVIEW group under Checklists and lights up at /review/captures", async () => {
+  it("is in the SideNav's REVIEW group under Issues and Checklists and lights up at /review/captures", async () => {
     stubFetch(() => []);
     open("/overview");
     await act(async () => { screen.getByRole("button", { name: "Captures" }).click(); });
     expect(window.location.pathname).toBe("/review/captures");
     expect(screen.getByRole("button", { name: "Captures" }).className).toContain("spx-sidenav__item--active");
     const labels = Array.from(screen.getByRole("navigation").querySelectorAll("button")).map((b) => b.textContent);
-    expect(labels.slice(0, 3)).toEqual(["Overview", "Checklists", "Captures"]);
+    expect(labels.slice(0, 4)).toEqual(["Overview", "Issues", "Checklists", "Captures"]);
   });
 
   it("shows the Linux banner, its sub-line and the watched folder", async () => {
