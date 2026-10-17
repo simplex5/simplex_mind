@@ -192,7 +192,7 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams, archiv
 
 function MemoryRow({ m, chosen, onOpen, byUpdated }: { m: MemoryEntry; chosen: boolean; onOpen: (id: number) => void; byUpdated: boolean }) {
   return (
-    <button data-testid={"memory-row-" + m.id} onClick={() => onOpen(m.id)}
+    <button data-testid={"memory-row-" + m.id} data-focus="inset" onClick={() => onOpen(m.id)}
       style={{ all: "unset", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: 6, padding: "12px 20px", cursor: "pointer", borderLeft: "3px solid " + (chosen ? "var(--accent)" : "transparent"), background: chosen ? "var(--surface-hover)" : "transparent", borderTop: "1px solid var(--border-hair)" }}>
       <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <span style={monoSmall}>{"#" + m.id}</span>

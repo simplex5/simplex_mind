@@ -1,6 +1,6 @@
 import * as React from "react";
 import { ApiError, apiPostBytes, usePoll } from "../api";
-import type { Capture } from "../api/types";
+import type { Capture, CaptureVia } from "../api/types";
 import { useToast } from "../shell/toast";
 
 /** How often the inbox is read: the hand-off's capture.added event, polled (ruling R-D2). */
@@ -11,11 +11,17 @@ export interface CapturesState {
   captures: Capture[] | null;
   error: ApiError | null;
   refresh: () => void;
-  /** Upload each file's own bytes to POST /api/captures; the server decides by its bytes whether it is an image. */
-  upload: (files: readonly File[]) => Promise<void>;
+  /**
+   * Upload each file's own bytes to POST /api/captures, saying how the page took them (X-Capture-Via,
+   * DASH-D1-022); the server decides by its bytes whether it is an image.
+   */
+  upload: (files: readonly File[], via: UploadVia) => Promise<void>;
   /** Count a capture this page made itself (a duplicate) as known, so the poll does not toast it as captured. */
   remember: (id: string) => void;
 }
+
+/** How the page took an upload: the X-Capture-Via the server records as the capture's via. */
+export type UploadVia = Extract<CaptureVia, "pasted" | "dropped">;
 
 const CapturesContext = React.createContext<CapturesState | null>(null);
 
@@ -80,11 +86,11 @@ export function CapturesProvider({ active, children }: { active: boolean; childr
     known.current = new Set([...(before ?? []), ...data.map((c) => c.id)]);
   }, [data, announce]);
 
-  const upload = React.useCallback(async (files: readonly File[]) => {
+  const upload = React.useCallback(async (files: readonly File[], via: UploadVia) => {
     for (const file of files) {
       const name = uploadName(file);
       try {
-        const got = await apiPostBytes<Capture>("/api/captures", file, { "X-Filename": encodeURIComponent(name) });
+        const got = await apiPostBytes<Capture>("/api/captures", file, { "X-Filename": encodeURIComponent(name), "X-Capture-Via": via });
         known.current?.add(got.id);
         announce(got);
       } catch (err) {
@@ -108,7 +114,7 @@ export function CapturesProvider({ active, children }: { active: boolean; childr
       // carry a picture of themselves too); only an image without text, or a paste elsewhere, uploads.
       if (isTextField(e.target) && Array.from(e.clipboardData?.types ?? []).includes("text/plain")) return;
       e.preventDefault();
-      void upload(files);
+      void upload(files, "pasted");
     };
     const onStart = () => { dragInPage.current = true; };
     const onEnd = () => { dragInPage.current = false; };
@@ -122,7 +128,7 @@ export function CapturesProvider({ active, children }: { active: boolean; childr
       }
       if (!carriesFiles(e.dataTransfer)) return;
       e.preventDefault();
-      void upload(Array.from(e.dataTransfer?.files ?? []));
+      void upload(Array.from(e.dataTransfer?.files ?? []), "dropped");
     };
     window.addEventListener("paste", onPaste);
     window.addEventListener("dragstart", onStart);

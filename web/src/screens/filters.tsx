@@ -13,13 +13,22 @@ export interface FilterVariable<T> {
   label: string;
   field: keyof T & string;
   values: readonly { value: string; label: string }[];
-  /** The value a raw field reads as, when it is not the field itself (an importance band). */
-  bucket?: (raw: unknown) => string | null;
+  /**
+   * The value a raw field reads as, when it is not the field itself (an importance band); a list
+   * when the item counts under several values (taken today is also taken in the last 7 days).
+   */
+  bucket?: (raw: unknown) => string | readonly string[] | null;
   /**
    * A one-chip group whose chip says it all ("Hide missing folders"): the row shows the chip alone,
    * and the chip's name is its own label.
    */
   hideLabel?: boolean;
+  /**
+   * Set while the group's values cannot be known yet (they come from another read that has not
+   * answered, or failed): the row shows this line in place of the chips, and the group neither
+   * filters nor counts as set. Its URL value is kept for when the values arrive.
+   */
+  pending?: string;
 }
 
 /** The variables with their URL keys under `prefix` (`open.` -> `?open.priority=high`), for a list that shares its screen. */
@@ -31,15 +40,14 @@ export function prefixed<T>(variables: readonly FilterVariable<T>[], prefix: str
 export function valueCounts<T>(items: readonly T[], variable: FilterVariable<T>): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const item of items) {
-    const value = valueOf(item, variable);
-    if (value !== null) counts[value] = (counts[value] ?? 0) + 1;
+    for (const value of valuesOf(item, variable)) counts[value] = (counts[value] ?? 0) + 1;
   }
   return counts;
 }
 
 /** How many chips are set over `variables` in the URL. */
 export function chosenCount<T>(query: URLSearchParams, variables: readonly FilterVariable<T>[]): number {
-  return variables.reduce((n, v) => n + chosenValues(query, v).length, 0);
+  return variables.reduce((n, v) => n + (v.pending === undefined ? chosenValues(query, v).length : 0), 0);
 }
 
 /** The values chosen for a variable in the URL, in the table's order; unknown values are ignored. */
@@ -48,20 +56,20 @@ export function chosenValues<T>(query: URLSearchParams, variable: FilterVariable
   return variable.values.map((v) => v.value).filter((v) => raw.has(v));
 }
 
-function valueOf<T>(item: T, variable: FilterVariable<T>): string | null {
+function valuesOf<T>(item: T, variable: FilterVariable<T>): readonly string[] {
   const raw = item[variable.field];
-  if (variable.bucket) return variable.bucket(raw);
-  return raw === null || raw === undefined ? null : String(raw);
+  const value = variable.bucket ? variable.bucket(raw) : raw === null || raw === undefined ? null : String(raw);
+  return value === null ? [] : typeof value === "string" ? [value] : value;
 }
 
-/** The items every variable lets through: none chosen in a group is all; OR within a group, AND across groups. */
+/**
+ * The items every variable lets through: none chosen in a group is all; OR within a group, AND across
+ * groups. A pending group lets everything through.
+ */
 export function applyFilters<T>(items: readonly T[], variables: readonly FilterVariable<T>[], query: URLSearchParams): T[] {
-  const active = variables.map((v) => ({ v, chosen: new Set(chosenValues(query, v)) })).filter((a) => a.chosen.size > 0);
+  const active = variables.filter((v) => v.pending === undefined).map((v) => ({ v, chosen: new Set(chosenValues(query, v)) })).filter((a) => a.chosen.size > 0);
   if (active.length === 0) return [...items];
-  return items.filter((item) => active.every(({ v, chosen }) => {
-    const value = valueOf(item, v);
-    return value !== null && chosen.has(value);
-  }));
+  return items.filter((item) => active.every(({ v, chosen }) => valuesOf(item, v).some((value) => chosen.has(value))));
 }
 
 /** The query value for a variable with `value` switched on or off (null clears the key). */
@@ -93,7 +101,8 @@ export function FilterRow<T>({ variables, query, counts }: { variables: readonly
         return (
           <div key={v.key} role="group" aria-label={v.label} data-testid={"filter-" + v.key} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
             {!v.hideLabel && <span style={kitMono}>{v.label}</span>}
-            {v.values.map((o) => (chosen.includes(o.value)
+            {v.pending !== undefined && <span data-testid={"filter-pending-" + v.key} style={{ ...kitMono, fontSize: 10, color: "var(--text-faint)", textTransform: "none" }}>{v.pending}</span>}
+            {v.pending === undefined && v.values.map((o) => (chosen.includes(o.value)
               ? <Tag key={o.value} data-chosen="" removeLabel={"Remove " + name(o)} onRemove={() => flip(o.value)}>{text(o)}</Tag>
               : <button key={o.value} type="button" aria-label={"Add " + name(o)} onClick={() => flip(o.value)} style={addChip}>{"+ " + text(o)}</button>))}
           </div>

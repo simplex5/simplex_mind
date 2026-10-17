@@ -36,5 +36,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     exclude: [".work/**", "node_modules/**"],
+    // a stylesheet imported with ?raw is read as its text (styles.test.ts); every other one stays empty
+    css: { include: [/\.css\?raw$/] },
   },
 });

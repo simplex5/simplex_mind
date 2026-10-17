@@ -19,8 +19,8 @@ function cap(id: string, name: string, issue: string | null = null): Capture {
 
 const SETTINGS = { watch_folder: "/home/u/Pictures/Screenshots", watch_folder_display: "~/Pictures/Screenshots", watch_folder_exists: true };
 
-/** A fetch stub: `captures()` is the inbox each GET /api/captures answers; every call is recorded. */
-function stubFetch(captures: () => Capture[], post?: (init?: RequestInit) => Response): Call[] {
+/** A fetch stub: `captures()` is the inbox each GET /api/captures answers, `issues` GET /api/issues; every call is recorded. */
+function stubFetch(captures: () => Capture[], post?: (init?: RequestInit) => Response, issues?: () => unknown): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -29,6 +29,10 @@ function stubFetch(captures: () => Capture[], post?: (init?: RequestInit) => Res
     if (path === "/api/captures" && method === "POST") return post ? post(init) : json(cap("cnew00000000", "x.png"));
     if (path === "/api/captures") return json(captures());
     if (path === "/api/settings") return json(SETTINGS);
+    if (path === "/api/issues" && issues) {
+      const got = issues();
+      return got instanceof Promise ? got : json(got);
+    }
     if (path.endsWith("/image")) return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { "Content-Type": "image/png" } });
     if (path.endsWith("/marks")) return json({ marks: null });
     if (path.startsWith("/api/checklists/")) return json({ project: "alpha", path_rel: "t", pending: true, sha256: "a".repeat(64), text: "# Runner\n", reviewed_text: null });
@@ -89,7 +93,7 @@ describe("Captures screen", () => {
     expect(await screen.findByTestId("empty")).toBeTruthy();
   });
 
-  it("renders a card per capture, NEW on the unassigned ones, and filters All / Unassigned", async () => {
+  it("renders a card per capture, NEW on the unassigned ones, and filters Unassigned / Assigned", async () => {
     stubFetch(() => INBOX);
     open("/review/captures");
     const cards = await screen.findAllByTestId("capture-card");
@@ -98,9 +102,11 @@ describe("Captures screen", () => {
     expect(cards.map((c) => c.className.includes("spx-card--quiet"))).toEqual([true, false, true]);
     // each thumbnail is the stored image through an object URL
     await waitFor(() => expect(cards[0]?.querySelector("img")?.getAttribute("src")).toMatch(/^blob:capture-/));
-    fireEvent.change(screen.getByLabelText("Show"), { target: { value: "Unassigned" } });
+    fireEvent.click(screen.getByTestId("captures-filter"));
+    fireEvent.click(screen.getByRole("button", { name: "Add Assignment Unassigned" }));
+    expect(window.location.search).toBe("?assignment=unassigned");
     expect(screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent)).toEqual([INBOX[0]?.name, INBOX[2]?.name]);
-    fireEvent.change(screen.getByLabelText("Show"), { target: { value: "All" } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove Assignment Unassigned" }));
     expect(screen.getAllByTestId("capture-card")).toHaveLength(3);
   });
 
@@ -375,7 +381,7 @@ describe("Captures sort (DASH-D1-018)", () => {
   ];
   const names = () => screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent);
 
-  it("lists newest first by default and oldest first with ?sort=oldest, combined with Unassigned", async () => {
+  it("lists newest first by default and oldest first with ?sort=oldest, combined with the Unassigned chip", async () => {
     stubFetch(() => TIMED);
     open("/review/captures");
     await screen.findAllByTestId("capture-card");
@@ -383,24 +389,28 @@ describe("Captures sort (DASH-D1-018)", () => {
     fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "Oldest first" } });
     expect(window.location.search).toBe("?sort=oldest");
     expect(names()).toEqual(["c.png", "b.png", "a.png"]);
-    fireEvent.change(screen.getByLabelText("Show"), { target: { value: "Unassigned" } });
-    expect(window.location.search).toBe("?sort=oldest&filter=unassigned");
+    fireEvent.click(screen.getByTestId("captures-filter"));
+    fireEvent.click(screen.getByRole("button", { name: "Add Assignment Unassigned" }));
+    expect(window.location.search).toBe("?sort=oldest&assignment=unassigned");
     expect(names()).toEqual(["c.png", "b.png"]);
     fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "Newest first" } });
-    expect(window.location.search).toBe("?filter=unassigned");
+    expect(window.location.search).toBe("?assignment=unassigned");
     expect(names()).toEqual(["b.png", "c.png"]);
   });
 
-  it("keeps the sort and the filter through Back", async () => {
+  it("keeps the sort and the filter through Back, an old ?filter=unassigned link opening as the Unassigned chip", async () => {
     stubFetch(() => TIMED);
     open("/review/captures?filter=unassigned&sort=oldest");
     await screen.findAllByTestId("capture-card");
     expect(names()).toEqual(["c.png", "b.png"]);
-    expect((screen.getByLabelText("Show") as HTMLSelectElement).value).toBe("Unassigned");
+    // mapped once, in place: the old key is gone and the chip is set (and shown, since a chip is set)
+    await waitFor(() => expect(window.location.search).toBe("?sort=oldest&assignment=unassigned"));
+    expect(screen.getByRole("button", { name: "Remove Assignment Unassigned" })).toBeTruthy();
+    expect(screen.getByTestId("captures-filter").getAttribute("aria-label")).toBe("Filters · 1 set");
     await act(async () => { screen.getByRole("button", { name: "Checklists" }).click(); });
     expect(window.location.pathname).toBe("/checklists");
     await act(async () => { screen.getByTestId("back").click(); });
-    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/review/captures?filter=unassigned&sort=oldest"));
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/review/captures?sort=oldest&assignment=unassigned"));
     await waitFor(() => expect(names()).toEqual(["c.png", "b.png"]));
     expect((screen.getByLabelText("Sort") as HTMLSelectElement).value).toBe("Oldest first");
   });
@@ -585,5 +595,108 @@ describe("Duplicate a capture (DASH-D1-038)", () => {
     expect(screen.queryByText("shot (copy).png captured")).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(screen.queryByText("shot (copy).png captured")).toBeNull();
+  });
+});
+
+describe("Captures filters (DASH-D1-022)", () => {
+  const now = Date.now();
+  const ROWS: Capture[] = [
+    { ...cap("c0000000000f1", "watched.png", "ALPH-T9-001"), time: new Date(now).toISOString(), source: "/home/u/Pictures/Screenshots/watched.png", via: "watched" },
+    { ...cap("c0000000000f2", "dropped.jpg", "SIMP-T9-004"), path: "/d/data/captures/c0000000000f2.jpg", time: new Date(now - 40 * 86400000).toISOString(), via: "dropped" },
+    { ...cap("c0000000000f3", "pasted.png"), time: new Date(now).toISOString(), via: "pasted" },
+  ];
+  const ISSUES = {
+    issues: [{ id: "ALPH-T9-001", project: "alpha", status: "in_progress" }, { id: "SIMP-T9-004", project: "simplex_mind", status: "pending_user_verification" }],
+    projects: [{ name: "simplex_mind", branch: null, commit: null }, { name: "alpha", branch: null, commit: null }],
+  };
+  const names = () => screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent);
+  const chip = (name: string) => screen.getByRole("button", { name });
+
+  it("reads all projects' issues, shows every group with counts, and ANDs the groups in the URL", async () => {
+    const calls = stubFetch(() => ROWS, undefined, () => ISSUES);
+    open("/review/captures");
+    await screen.findAllByTestId("capture-card");
+    expect(calls.some((c) => c.method === "GET" && c.path === "/api/issues")).toBe(true);
+    expect(screen.queryByTestId("filter-row")).toBeNull();                       // folded until asked for
+    fireEvent.click(screen.getByTestId("captures-filter"));
+    await waitFor(() => expect(screen.getByRole("group", { name: "Project" }).textContent).toContain("alpha · 1"));
+    const groups = Array.from(screen.getByTestId("filter-row").querySelectorAll('[role="group"]')).map((g) => g.getAttribute("aria-label"));
+    expect(groups).toEqual(["Assignment", "Taken", "Source", "File type", "Project", "Ticket status"]);
+    expect(within(screen.getByRole("group", { name: "Taken" })).getAllByRole("button").map((b) => b.textContent))
+      .toEqual(["+ Today · 2", "+ Last 7 days · 2", "+ Last 30 days · 2", "+ Older · 1"]);
+    expect(within(screen.getByRole("group", { name: "Source" })).getAllByRole("button").map((b) => b.textContent))
+      .toEqual(["+ Watched folder · 1", "+ Pasted · 1", "+ Dropped · 1", "+ Duplicate · 0"]);
+    expect(within(screen.getByRole("group", { name: "File type" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["+ PNG · 2", "+ JPEG · 1", "+ WebP · 0"]);
+    expect(screen.getByRole("group", { name: "Ticket status" }).textContent).toContain("+ Awaiting you · 1");
+
+    fireEvent.click(chip("Add Source Watched folder"));
+    fireEvent.click(chip("Add Source Dropped"));
+    expect(window.location.search).toBe("?via=watched,dropped");
+    expect(names()).toEqual(["watched.png", "dropped.jpg"]);
+    fireEvent.click(chip("Add Taken Today"));
+    expect(window.location.search).toBe("?via=watched,dropped&taken=today");
+    expect(names()).toEqual(["watched.png"]);
+    fireEvent.click(chip("Remove Taken Today"));
+    fireEvent.click(chip("Add Project simplex_mind"));
+    expect(names()).toEqual(["dropped.jpg"]);
+    fireEvent.click(chip("Add Ticket status In progress"));
+    expect(window.location.search).toBe("?via=watched,dropped&project=simplex_mind&status=in_progress");
+    expect(screen.queryAllByTestId("capture-card")).toHaveLength(0);
+    expect(screen.getByTestId("empty").textContent).toBe("No captures match these filters");
+    expect(screen.getByTestId("captures-filter").getAttribute("aria-label")).toBe("Filters · 4 set");
+  });
+
+  it("opens with the URL's chips set and the row shown; a capture with no issue matches no Project or Ticket status", async () => {
+    stubFetch(() => ROWS, undefined, () => ISSUES);
+    open("/review/captures?type=png&status=in_progress,pending_user_verification");
+    await waitFor(() => expect(names()).toEqual(["watched.png"]));
+    expect(screen.getByTestId("filter-row")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove File type PNG" })).toBeTruthy();
+  });
+
+  it("while the issues are loading, Project and Ticket status wait: they say so, filter nothing and count as unset", async () => {
+    let answer: (r: Response) => void = () => {};
+    stubFetch(() => ROWS, undefined, () => new Promise<Response>((r) => { answer = r; }));
+    open("/review/captures?project=alpha&status=in_progress&via=watched,pasted");
+    await waitFor(() => expect(names()).toEqual(["watched.png", "pasted.png"]));   // only Source applies
+    expect(screen.getByTestId("filter-pending-project").textContent).toBe("Loading issues…");
+    expect(screen.getByTestId("filter-pending-status").textContent).toBe("Loading issues…");
+    expect(screen.getByTestId("captures-filter").getAttribute("aria-label")).toBe("Filters · 2 set");
+    expect(window.location.search).toBe("?project=alpha&status=in_progress&via=watched,pasted");   // kept for when they arrive
+    await act(async () => { answer(json(ISSUES)); });
+    await waitFor(() => expect(names()).toEqual(["watched.png"]));                  // alpha AND in progress AND watched/pasted
+    expect(screen.queryByTestId("filter-pending-project")).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove Project alpha" })).toBeTruthy();
+    expect(screen.getByTestId("captures-filter").getAttribute("aria-label")).toBe("Filters · 4 set");
+  });
+
+  it("when the issues cannot be read, both issue groups show why and filter nothing, a project as a status", async () => {
+    stubFetch(() => ROWS, undefined, () => Promise.resolve(json({ error: "brain unreachable" }, 500)));
+    open("/review/captures?status=in_progress");
+    await waitFor(() => expect(screen.getByTestId("filter-pending-status").textContent).toBe("Cannot load issues: brain unreachable"));
+    expect(names()).toHaveLength(3);
+    expect(screen.getByTestId("filter-pending-project").textContent).toBe("Cannot load issues: brain unreachable");
+  });
+
+  it("an answer that is not an issue list counts as unreadable, not as loading", async () => {
+    stubFetch(() => ROWS, undefined, () => ({ surprise: true }));
+    open("/review/captures?project=alpha");
+    await waitFor(() => expect(screen.getByTestId("filter-pending-project").textContent).toBe("Cannot load issues: the answer is not an issue list"));
+    expect(names()).toHaveLength(3);
+  });
+});
+
+describe("how an upload came in (X-Capture-Via, DASH-D1-022)", () => {
+  it("sends pasted for a paste and dropped for a drop", async () => {
+    const calls = stubFetch(() => []);
+    open("/review/captures");
+    await screen.findByTestId("empty");
+    paste([new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "image.png", { type: "image/png" })]);
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: { types: ["Files"], files: [new File(["x"], "d.png", { type: "image/png" })] } });
+    act(() => { window.dispatchEvent(ev); });
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(2));
+    const vias = calls.filter((c) => c.method === "POST").map((c) => (c.init?.headers as Record<string, string>)["X-Capture-Via"]);
+    expect(vias).toEqual(["pasted", "dropped"]);
   });
 });

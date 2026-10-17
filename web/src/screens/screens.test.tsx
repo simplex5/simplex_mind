@@ -531,6 +531,7 @@ describe("Memory", () => {
     window.history.replaceState(null, "", "/memory");
     render(<App />);
     const row = await screen.findByTestId("memory-row-5");
+    expect(row.getAttribute("data-focus")).toBe("inset");   // a full-width row in a scrolling list: its focus ring is drawn inside (DASH-D1-041)
     await act(async () => { fireEvent.click(row); });
     expect(window.location.search).toBe("?id=5");
     const detail = await screen.findByTestId("memory-detail");

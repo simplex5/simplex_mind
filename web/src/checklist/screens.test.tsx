@@ -512,6 +512,7 @@ describe("checklist list", () => {
     const brain = await screen.findByTestId("group-simplex_mind");
     expect(within(brain).getAllByTestId("checklist-row")).toHaveLength(1);       // Pending: the done one is hidden
     const r = within(brain).getByTestId("checklist-row");
+    expect(r.getAttribute("data-focus")).toBe("inset");     // a full-width row in a scrolling list: its focus ring is drawn inside (DASH-D1-041)
     for (const t of ["2026-10-16", "Round 02", "new", "ALPH-T9-001", "Stale · 3 commits", "Cites closed", "Reviewed", "Pending"]) expect(within(r).getByText(t)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /All/ }));
     const all = within(screen.getByTestId("group-simplex_mind")).getAllByTestId("checklist-row");

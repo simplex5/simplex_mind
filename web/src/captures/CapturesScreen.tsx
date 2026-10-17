@@ -1,7 +1,7 @@
 import * as React from "react";
-import { Copy, ImagePlus, Trash2 } from "lucide-react";
+import { Copy, ImagePlus, ListFilter, Trash2 } from "lucide-react";
 import { ApiError, apiDelete, apiPatch, apiPost, apiPut, usePoll } from "../api";
-import type { Capture, CaptureDeletion, Settings } from "../api/types";
+import type { Capture, CaptureDeletion, IssueList, Settings } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
@@ -10,12 +10,14 @@ import { Dialog } from "../components/feedback/Dialog";
 import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
-import { setQuery, useSearchParams } from "../router";
+import { navigate, queryString, setQuery, useSearchParams } from "../router";
+import { applyFilters, chosenCount, FilterRow, valueCounts } from "../screens/filters";
 import { ListState } from "../screens/states";
 import { TopBar } from "../shell/TopBar";
 import { keepOwnCase } from "../shell/productName";
 import { useToast } from "../shell/toast";
 import { useCaptures } from "./CapturesProvider";
+import { captureFilters, FILTER_KEYS, joinIssues, mapLegacyFilter } from "./model";
 import { useCaptureImage } from "./useCaptureImage";
 
 /** The banner's line: Ctrl+V on this machine, where the hand-off's prototype says the Mac's ⌘V. */
@@ -30,8 +32,26 @@ export const NEW_ISSUE = { value: "__new", label: "+ New issue from this" };
 export const DELETE_TITLE = "Delete capture";
 export const DELETE_ACTION = "Move to trash";
 export const MOVED_TO_TRASH = "Moved to the trash: ";
+export const NONE_MATCH = "No captures match these filters";
 /** The settings read: the folder changes only from this screen, which reads it again after a save. */
 const SETTINGS_POLL_MS = 60000;
+/** The issues read for the Project and Ticket status chips: an issue's status changes elsewhere, and rarely. */
+export const ISSUES_JOIN_POLL_MS = 15000;
+export const ISSUES_LOADING = "Loading issues…";
+export const ISSUES_UNAVAILABLE = "Cannot load issues: ";
+
+export const NOT_AN_ISSUE_LIST = "the answer is not an issue list";
+
+/**
+ * The line the Project and Ticket status groups show while the issues are not known, or null once
+ * they are: loading before the first answer, else why they cannot be read (its own case: the line is
+ * not uppercased).
+ */
+function issuesPending(answer: unknown, issues: IssueList | null, error: ApiError | null): string | null {
+  if (issues !== null) return null;
+  if (error !== null) return ISSUES_UNAVAILABLE + error.message;
+  return answer === null ? ISSUES_LOADING : ISSUES_UNAVAILABLE + NOT_AN_ISSUE_LIST;
+}
 
 const mono: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" };
 
@@ -157,8 +177,8 @@ function WatchBadge({ settings, onOpen }: { settings: Settings | null; onOpen: (
 }
 
 /** Captures by `time` (UTC ISO 8601), newest first or oldest first; one with an unreadable time goes last. */
-export function sortCaptures(list: readonly Capture[], oldest: boolean): Capture[] {
-  const at = (c: Capture) => {
+export function sortCaptures<T extends Capture>(list: readonly T[], oldest: boolean): T[] {
+  const at = (c: T) => {
     const t = Date.parse(c.time);
     return Number.isNaN(t) ? null : t;
   };
@@ -173,20 +193,36 @@ export function sortCaptures(list: readonly Capture[], oldest: boolean): Capture
 
 /**
  * Review › Captures: the screenshot inbox, as the hand-off's Captures tab (README §3). The view is
- * the URL (memory #381): `?filter=unassigned` and `?sort=oldest` (DASH-D1-018); newest first and all
- * captures are the defaults.
+ * the URL (memory #381): `?sort=oldest` (DASH-D1-018) and the filter chips (DASH-D1-022, model.ts
+ * captureFilters), OR within a group and AND across groups, each chip counting every capture; newest
+ * first and all captures are the defaults. An old `?filter=unassigned` link opens as the Unassigned
+ * chip and the URL is rewritten once. The chips sit under the banner behind its Filters button,
+ * open from the start when the URL sets any.
  */
 export function CapturesScreen() {
   const toast = useToast();
   const { captures, error, refresh, remember } = useCaptures();
   const settings = usePoll<Settings>("/api/settings", SETTINGS_POLL_MS);
-  const query = useSearchParams();
-  const show = query.get("filter") === "unassigned" ? UNASSIGNED : "All";
+  const issuesPoll = usePoll<IssueList>("/api/issues", ISSUES_JOIN_POLL_MS);
+  const issues = issuesPoll.data && Array.isArray(issuesPoll.data.issues) ? issuesPoll.data : null;
+  const raw = useSearchParams();
+  const legacy = mapLegacyFilter(raw);
+  const query = legacy ?? raw;
+  const mapped = legacy === null ? null : queryString(legacy);
+  React.useEffect(() => {
+    if (mapped !== null) navigate(window.location.pathname + mapped, { replace: true });
+  }, [mapped]);
   const oldest = query.get("sort") === "oldest";
   const [editing, setEditing] = React.useState(false);
+  const [filtering, setFiltering] = React.useState(() => FILTER_KEYS.some((k) => query.has(k)));
   const [deleting, setDeleting] = React.useState<{ capture: Capture; plan: CaptureDeletion } | null>(null);
-  const all = captures ?? [];
-  const list = sortCaptures(show === UNASSIGNED ? all.filter((c) => !c.issue) : all, oldest);
+  // Until the issues are known (the first answer, or after a failed or malformed one) no capture has a
+  // project or a ticket status yet, so those two groups wait instead of filtering (issuesPending).
+  const all = joinIssues(captures ?? [], issues?.issues ?? []);
+  const variables = captureFilters(all, issues && Array.isArray(issues.projects) ? issues.projects : [], new Date(), issuesPending(issuesPoll.data, issues, issuesPoll.error));
+  const counts = Object.fromEntries(variables.map((v) => [v.key, valueCounts(all, v)]));
+  const set = chosenCount(query, variables);
+  const list = sortCaptures(applyFilters(all, variables, query), oldest);
   const assign = async (c: Capture, issue: string | null) => {
     try {
       await apiPatch<Capture>("/api/captures/" + encodeURIComponent(c.id), { issue });
@@ -233,11 +269,14 @@ export function CapturesScreen() {
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>{BANNER_SUB}</div>
           </div>
           <WatchBadge settings={settings.data} onOpen={() => setEditing(true)} />
-          <div style={{ width: 150 }}><Select aria-label="Show" value={show} onChange={(e) => setQuery({ filter: e.target.value === UNASSIGNED ? "unassigned" : null })} options={["All", UNASSIGNED]} /></div>
+          <Button size="sm" variant="secondary" icon={<Icon icon={ListFilter} size={14} />} aria-expanded={filtering} aria-label={"Filters" + (set ? " · " + set + " set" : "")}
+            data-testid="captures-filter" title={filtering ? "Hide the filters" : "Filter the captures"}
+            style={set ? { color: "var(--phosphor)" } : undefined} onClick={() => setFiltering((o) => !o)}>{"Filters" + (set ? " · " + set : "")}</Button>
           <div style={{ width: 150 }}><Select aria-label="Sort" value={oldest ? OLDEST_FIRST : NEWEST_FIRST} onChange={(e) => setQuery({ sort: e.target.value === OLDEST_FIRST ? "oldest" : null })} options={[NEWEST_FIRST, OLDEST_FIRST]} /></div>
         </div>
+        {filtering && <FilterRow variables={variables} query={query} counts={counts} />}
         <ListState what="captures" data={captures} error={error} count={list.length}
-          empty={show === UNASSIGNED && all.length > 0 ? "No unassigned captures" : "No captures yet"} />
+          empty={all.length > 0 ? NONE_MATCH : "No captures yet"} />
         {list.length > 0 && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(220px,1fr))", gap: 20 }}>
             {list.map((c) => <CaptureCard key={c.id} capture={c} onAssign={(cap, issue) => void assign(cap, issue)}

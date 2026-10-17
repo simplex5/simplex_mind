@@ -8,6 +8,13 @@ export type ShowToast = (text: React.ReactNode, kind?: ToastKind, action?: Toast
 
 /** How long a toast stays up. */
 export const TOAST_MS = 3200;
+/** The stack's distance from the window's left edge: just right of the SideNav. */
+export const TOAST_LEFT_PX = 264;
+/**
+ * A toast's widest (DASH-D1-039): 480px, or the window less the stack's left offset and a 16px
+ * margin when that is narrower. A longer message wraps, anywhere if it must (a path has no spaces).
+ */
+export const TOAST_MAX_WIDTH = `min(480px, calc(100vw - ${TOAST_LEFT_PX + 16}px))`;
 
 const ToastContext = React.createContext<ShowToast | null>(null);
 
@@ -32,7 +39,7 @@ export function ToastProvider({ children }: { children?: React.ReactNode }) {
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div style={{ position: "fixed", left: 264, bottom: 28, display: "flex", flexDirection: "column", gap: 8, zIndex: 50 }}>
+      <div data-testid="toasts" style={{ position: "fixed", left: TOAST_LEFT_PX, bottom: 28, maxWidth: TOAST_MAX_WIDTH, overflowWrap: "anywhere", display: "flex", flexDirection: "column", gap: 8, zIndex: 50 }}>
         {toasts.map((t) => (
           <Toast key={t.id} kind={t.kind} onDismiss={() => dismiss(t.id)}>
             {t.text}

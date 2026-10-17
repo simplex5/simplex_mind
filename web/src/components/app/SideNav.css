@@ -7,7 +7,7 @@
 .spx-sidenav__item{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;height:32px;padding:0 16px;cursor:pointer;font-size:13px;color:var(--text-body);border-left:3px solid transparent;transition:color var(--dur-fast),background var(--dur-fast)}
 .spx-sidenav__item svg{flex:none;color:var(--lavender)}
 .spx-sidenav__item:hover{color:var(--text-bright);background:var(--surface-hover)}
-.spx-sidenav__item:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
+.spx-sidenav__item:focus-visible{outline:2px solid var(--focus-ring)!important;outline-offset:-2px!important}
 .spx-sidenav__item--active{color:var(--phosphor);font-weight:500;border-left-color:var(--phosphor);background:var(--surface-hover)}
 .spx-sidenav__item--active svg{color:var(--phosphor)}
 .spx-sidenav__count{margin-left:auto;font-family:var(--font-mono);font-size:10.5px;color:var(--text-faint)}
