@@ -1,7 +1,7 @@
 import * as React from "react";
-import { Brain, CopyCheck, Folder, Images, LayoutGrid, ListChecks, MessageSquareWarning, SquareKanban } from "lucide-react";
+import { Brain, CopyCheck, Folder, Images, LayoutGrid, ListChecks, MessageSquareWarning, SquareKanban, SquareTerminal } from "lucide-react";
 import { usePoll } from "../api";
-import type { Project } from "../api/types";
+import type { Project, SessionList } from "../api/types";
 import { Badge } from "../components/core/Badge";
 import { Pictogram } from "../components/core/Pictogram";
 import { SideNav, type SideNavProps } from "../components/app/SideNav";
@@ -39,6 +39,8 @@ export interface NavCounts {
   board?: number;
   /** Memory: active memories. */
   memory?: number;
+  /** Sessions: the sessions in the brain's conversation history. */
+  sessions?: number;
 }
 
 /** Nav values are route paths; a project item's value is `project:<name>`. */
@@ -52,6 +54,7 @@ export function navSections(projects: readonly Pick<Project, "name" | "branch">[
       { value: "/review/verify", label: "Verify", icon: <Icon icon={CopyCheck} /> },
     ] },
     { title: "Workspace", items: [
+      { value: "/sessions", label: "Sessions", icon: <Icon icon={SquareTerminal} />, count: counts.sessions },
       { value: "/board", label: "Board", icon: <Icon icon={SquareKanban} />, count: counts.board },
       { value: "/memory", label: "Memory", icon: <Icon icon={Brain} />, count: counts.memory },
     ] },
@@ -90,11 +93,16 @@ function NavFooter() {
   );
 }
 
+/** The Sessions count: one row of /api/sessions carries the total (DASH-D1-030). */
+export const SESSIONS_COUNT_PATH = "/api/sessions?limit=1";
+const SESSIONS_COUNT_MS = 15000;
+
 /** The bezel frame, the SideNav and the screen column. `active` is the nav value to highlight. */
 export function Shell({ active, children }: { active?: string; children?: React.ReactNode }) {
   const projects = usePoll<Project[]>("/api/projects");
   const overview = useOverview();
-  const counts = { board: overviewCount(overview.data, "awaiting_you"), memory: overviewCount(overview.data, "memories_active") };
+  const sessions = usePoll<SessionList>(SESSIONS_COUNT_PATH, SESSIONS_COUNT_MS);
+  const counts = { board: overviewCount(overview.data, "awaiting_you"), memory: overviewCount(overview.data, "memories_active"), sessions: sessions.data?.total };
   return (
     <div style={{ height: "100vh", boxSizing: "border-box", padding: 12, background: "var(--surface-bezel)" }}>
       <div style={{ display: "flex", height: "100%", background: "var(--surface-page)", overflow: "hidden" }}>

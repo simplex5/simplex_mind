@@ -7,6 +7,7 @@ import { IssuesScreen } from "./issues/IssuesScreen";
 import { BoardScreen } from "./screens/BoardScreen";
 import { MemoryScreen } from "./screens/MemoryScreen";
 import { OverviewScreen } from "./screens/OverviewScreen";
+import { SessionsScreen } from "./sessions/SessionsScreen";
 import { OverviewProvider } from "./shell/overview";
 import { Shell } from "./shell/Shell";
 import { ToastProvider } from "./shell/toast";
@@ -37,6 +38,7 @@ export const ROUTES: readonly AppRoute[] = [
   { pattern: "/review/verify", nav: "/review/verify", review: true, render: () => <VerifyScreen /> },
   { pattern: "/board", nav: "/board", render: () => <BoardScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },
+  { pattern: "/sessions", nav: "/sessions", render: () => <SessionsScreen /> },
 ];
 
 export function App() {

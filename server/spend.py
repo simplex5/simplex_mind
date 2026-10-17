@@ -41,8 +41,8 @@ Session = {session, first_at, tokens, shared_with, prompt, files}, oldest first.
                AND session_id IN (...) GROUP BY session_id
     TEXTS      SELECT session_id, role, content FROM messages WHERE kind = 'text' AND session_id IN (...)
                (only for the sessions whose VERSIONS key changed)
-  prompt is the header's first prompt (conversation_db.build_session_header: `<first prompt>[ ·
-  tickets: ...][ · edited: a, b]`), cut to HEADER_PROMPT_CHARS; files are its edited files (base
+  prompt is the header's first prompt (header_parts, the one parse of
+  conversation_db.build_session_header's `<first prompt>[ · tickets: ...][ · edited: a, b]`), cut to HEADER_PROMPT_CHARS; files are its edited files (base
   names, as the header keeps them). first_at is the session's first message, else its first usage
   time.
 - An absent conversation database is zero spend: no tokens, no sessions. A database written before
@@ -104,18 +104,28 @@ def iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def split_header(header: str | None) -> tuple[str, list[str]]:
-    """(first prompt, edited files) of a sessions.header."""
+def header_parts(header: str | None) -> tuple[str, list[str], list[str]]:
+    """(first prompt, tickets, edited files) of a sessions.header, the one parse of the brain's header format
+    (conversation_db.build_session_header: `<first prompt>[ · tickets: a, b][ · edited: x, y]`); the
+    Sessions page reads it too (server/sessions.py)."""
     head = header or ""
     files: list[str] = []
+    tickets: list[str] = []
     i = head.rfind(EDITED_PART)
     if i >= 0:
         files = [f for f in head[i + len(EDITED_PART):].split(", ") if f]
         head = head[:i]
     j = head.rfind(TICKETS_PART)
     if j >= 0:
+        tickets = [t for t in head[j + len(TICKETS_PART):].split(", ") if t]
         head = head[:j]
-    return head[:HEADER_PROMPT_CHARS], files
+    return head, tickets, files
+
+
+def split_header(header: str | None) -> tuple[str, list[str]]:
+    """(first prompt cut to HEADER_PROMPT_CHARS, edited files) of a sessions.header (header_parts)."""
+    prompt, _, files = header_parts(header)
+    return prompt[:HEADER_PROMPT_CHARS], files
 
 
 def _in(ids: list[str], sql: str, params: tuple = ()) -> list[dict]:
