@@ -1,6 +1,6 @@
 // The runner's step filter (DASH-D1-023) and its Open .md and Preview reviewed.md actions (DASH-D1-036).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { exportReviewed, type Marks } from "./export";
 import { LOCAL_SEND_TITLE, KNOWN_LINE } from "./local";
@@ -8,6 +8,7 @@ import { marksFromReviewed, stepFingerprints } from "./marks";
 import { parseChecklist } from "./parse";
 import { PREVIEW_RAW } from "./preview";
 import { STEP_FILTER, stepRows } from "./stepFilter";
+import { STEP_KEY } from "./ChecklistRunner";
 import { INDEX_GAP_PX, JUMP_GAP_PX, markCounts, OPEN_MD, PREVIEW_MD, reviewedName } from "./view";
 
 const NAME = "05-2026-10-17_toolbar-manual-tests.md";
@@ -263,6 +264,60 @@ describe("step filter (DASH-D1-023)", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send back" })); });
     await screen.findByText("reviewed: /p/r_reviewed.md");
     expect(calls.filter((c) => c.method === "POST").map((c) => (c.body as { text: string }).text)).toEqual([want]);
+  });
+});
+
+describe("?step= from Review › Verify's Open step (DASH-D1-010)", () => {
+  const TOOLBAR_H = 150;
+  let scrollTo: ReturnType<typeof vi.fn>;
+  let restore: () => void;
+  beforeEach(() => {
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const h = this.getAttribute("data-testid") === "runner-toolbar" ? TOOLBAR_H : 0;
+      const top = this.id === "cl-A2" ? 400 : this.id === "cl-B1" ? 700 : 0;
+      return { x: 0, y: top, top, left: 0, right: 0, bottom: top + h, width: 0, height: h, toJSON: () => ({}) } as DOMRect;
+    });
+    scrollTo = vi.fn();
+    const had = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTo");
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, writable: true, value: scrollTo });
+    restore = () => {
+      rect.mockRestore();
+      if (had) Object.defineProperty(HTMLElement.prototype, "scrollTo", had);
+      else delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+    };
+  });
+  afterEach(() => restore());
+  const q = () => new URLSearchParams(window.location.search);
+
+  it("scrolls to the step below the toolbar's measured height once it has rendered, then drops the key", async () => {
+    stubRunner();
+    await openRunner("?step=B1");
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 700 - TOOLBAR_H - JUMP_GAP_PX, behavior: "smooth" }));
+    expect(q().get(STEP_KEY)).toBeNull();
+    expect(window.location.pathname).toBe(PATH);
+  });
+
+  it("clears a step filter that hides the step, and keeps one that shows it", async () => {
+    stubRunner();
+    await openRunner("?steps=pass&step=A2");   // A2 failed: Passed hides it
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 400 - TOOLBAR_H - JUMP_GAP_PX, behavior: "smooth" }));
+    expect(q().get("steps")).toBeNull();
+    expect(q().get(STEP_KEY)).toBeNull();
+    expect(shownSteps()).toContain("A2");
+    cleanup();
+    scrollTo.mockClear();
+    await openRunner("?steps=fail&step=A2");
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 400 - TOOLBAR_H - JUMP_GAP_PX, behavior: "smooth" }));
+    expect(q().get("steps")).toBe("fail");
+    expect(shownSteps()).toEqual(["A2"]);
+  });
+
+  it("a step the checklist does not have drops the key and scrolls nowhere", async () => {
+    stubRunner();
+    await openRunner("?steps=fail&step=Z9");
+    await waitFor(() => expect(q().get(STEP_KEY)).toBeNull());
+    expect(q().get("steps")).toBe("fail");
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 });
 

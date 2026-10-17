@@ -7,7 +7,7 @@ import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Dialog } from "../components/feedback/Dialog";
 import { Icon } from "../components/Icon";
-import { navigate } from "../router";
+import { navigate, setQuery, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepOwnCase, keepProductName } from "../shell/productName";
@@ -23,10 +23,13 @@ import { LocalChecklist, type LocalFile, readLocal } from "./local";
 import { PreviewDialog } from "./preview";
 import { checklistApiPath } from "./route";
 import { issueHref, type LogIssue } from "./StepCard";
-import { useStepFilter } from "./stepFilter";
-import { ChecklistBody, downloadText, INDEX_MIN_WIDTH, markCounts, reviewedName, RunnerToolbar, useToolbarHeight } from "./view";
+import { STEP_FILTER, useStepFilter } from "./stepFilter";
+import { ChecklistBody, downloadText, INDEX_MIN_WIDTH, jump, JUMP_GAP_PX, markCounts, reviewedName, RunnerToolbar, useToolbarHeight } from "./view";
 
 export { INDEX_MIN_WIDTH, reviewedName };
+
+/** `?step=<id>`: the step to scroll to once the checklist has rendered (Review › Verify's Open step). */
+export const STEP_KEY = "step";
 
 /** How long after the last change the marks are saved. */
 export const SAVE_DELAY_MS = 600;
@@ -264,6 +267,31 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
     const fp = fps?.get(id);
     setMarks((prev) => ({ ...prev, [id]: { ...(prev[id] ?? { state: null, seen: "" }), ...patch, ...(fp ? { fp } : {}) } }));
   }, [fps, keep]);
+  // Open step (Review › Verify): `?step=<id>` scrolls to that step once the checklist has rendered,
+  // with the jump of the step index, below the toolbar's measured height. A step filter that hides
+  // the step is cleared first. The key is then dropped, so Back and a reload keep where the user
+  // scrolled since; a step the checklist does not have drops it too.
+  const target = useSearchParams().get(STEP_KEY);
+  const barRef = React.useRef(barHeight);
+  barRef.current = barHeight;
+  const hidden = target !== null && filter.shown !== null && !filter.shown(target);
+  React.useEffect(() => {
+    if (!loaded || target === null) return undefined;
+    if (!loaded.doc.items.some((i) => i.id === target)) {
+      setQuery({ [STEP_KEY]: null });
+      return undefined;
+    }
+    if (hidden) {
+      setQuery({ [STEP_FILTER.key]: null });   // the next render shows every step, and this runs again
+      return undefined;
+    }
+    // a frame later: the toolbar has reported its measured height by then
+    const frame = requestAnimationFrame(() => {
+      jump(target, barRef.current + JUMP_GAP_PX);
+      setQuery({ [STEP_KEY]: null });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [loaded, target, hidden]);
   const marksRef = React.useRef(marks);
   marksRef.current = marks;
   const reload = async () => {

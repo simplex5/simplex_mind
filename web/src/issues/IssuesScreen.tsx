@@ -8,7 +8,7 @@ import { Button } from "../components/core/Button";
 import { StatReadout } from "../components/data/StatReadout";
 import { Tabs } from "../components/navigation/Tabs";
 import { Icon } from "../components/Icon";
-import { closeItem, navigate, openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
+import { closeItem, navigate, openItem, queryString, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { applyFilters, FilterRow } from "../screens/filters";
 import { sortItems, SortControls } from "../screens/sort";
 import { DashedNote, ListState } from "../screens/states";
@@ -190,6 +190,7 @@ export function IssuesScreen() {
 
   const pickTab = (tab: string) => {
     if (tab === "checklist") navigate("/checklists" + (single ? "?project=" + encodeURIComponent(single) : ""));
+    else if (tab === "verify") navigate("/review/verify" + (chosen.length ? queryString(new URLSearchParams({ project: chosen.join(",") })) : ""));
     else if (tab === "captures") navigate("/review/captures");
   };
 
@@ -216,6 +217,7 @@ export function IssuesScreen() {
           <Tabs style={{ minWidth: "max-content" }} value="issues" onChange={pickTab} tabs={[
             { value: "issues", label: "Issues", count: inProjects.length },
             { value: "checklist", label: "Checklist", count: pendingChecklists.length },
+            { value: "verify", label: "Verify", count: inProjects.filter((i) => i.status === "pending_user_verification").length },
             { value: "captures", label: "Captures", count: (captures.captures ?? []).length },
             { value: "docs", label: "Docs", disabled: true, title: DOCS_LATER },
           ]} />

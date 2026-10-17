@@ -116,7 +116,7 @@ export function RunnerToolbar({ marked, total, failed, status, onOpenFile, onPre
 }
 
 /** Scroll the runner's main so a step's card lands `offset` px below its top (under the sticky toolbar). */
-function jump(id: string, offset: number): void {
+export function jump(id: string, offset: number): void {
   const el = document.getElementById("cl-" + id);
   const main = el?.closest("main");
   if (el && main) main.scrollTo({ top: main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - offset, behavior: "smooth" });
