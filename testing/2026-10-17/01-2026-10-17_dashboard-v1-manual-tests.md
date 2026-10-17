@@ -7,11 +7,22 @@ If the runner fails you, mark this file by hand instead and send it back as
 `01-2026-10-17_dashboard-v1-manual-tests_reviewed.md`. DASH-D1-004 and DASH-D1-005 close only on
 your marks, and so does DASH-D1-006 (the `simplex-dashboard` command).
 
-**Verified against:** 4a1fdc6d90ae776d1c6c359416429456df26e51f
+**Verified against:** 3c29d40af304faa2d5d8b262593b1ec1e2db0ca8
 **Covers:** server/, web/src/, bin/simplex-dashboard
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code. simplex_mind itself is on its
 `simplex_dashboard` branch, and the server imports that branch's brain code.
+**Corrected:** re-stamped against 3c29d40 (DASH-D1-046, commit 492188f); every step re-checked
+against that code. D1's Pass line quoted the opening of an HTML comment in backticks and said none
+appeared on the page; since the fix the runner shows a marker written in backticks, so that line
+contradicted its own text (and before the fix the same unclosed marker hid D2, D3 and D4's title).
+D1 now checks that D4's real source note stays hidden. A2 and A3 no longer quote the test counts of
+4a1fdc6 (115 and 142): they pass on a summary with no failure, the counts of 3c29d40 given as an
+example. A1 cites the build script as it is now and names the large-chunk notice. B1 says to stop a
+dashboard that is already running. C6 checked a read-only Board; the Board moves tickets by drag
+since DASH-D1-035, so C6 now reads the toolbar line only and moves nothing. Known limits no longer
+call the Board and Memory read only or list built screens as not built. The prerequisite asks for
+`3c29d40`.
 
 ## Prerequisites
 
@@ -24,7 +35,7 @@ path, so nothing has to be activated.
       cd /home/simplex/projects/simplex_dashboard
       ```
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git log -1 --format=%h` prints `4a1fdc6` or a later commit.
+- [ ] `git log -1 --format=%h` prints `3c29d40` or a later commit.
 - [ ] `node --version` prints `v22.` followed by more digits.
 
 ---
@@ -36,23 +47,31 @@ path, so nothing has to be activated.
       cd /home/simplex/projects/simplex_dashboard/web && npm install && npm run build
       ```
       Pass: the last line reads `✓ built in` followed by a time.
-      <!-- src: web/package.json scripts.build (tsc -b && vite build) -->
+      <!-- src: web/package.json scripts.build (npm run typecheck && vite build), scripts.typecheck (tsc --noEmit) -->
       Fail: any `error TS` line, or `npm ERR!`. Paste the last 20 lines.
       > `npm install` downloads packages the first time (no cost). A few `npm warn` lines about
       > funding or deprecated packages are expected — do not report.
+
+      > Expected, do not report: a notice `Some chunks are larger than 500 kB` before the last
+      > line. It is a warning, not an error, and has its own ticket (DASH-D1-052).
 
 - [ ] **A2. The web tests pass.**
       ```
       cd /home/simplex/projects/simplex_dashboard/web && npm test
       ```
-      Pass: a line reads `Tests  115 passed (115)`.
-      Fail: any `failed` count. Paste the summary lines.
+      Pass: a line reads `Tests  N passed (N)`, the same number twice, with no `failed` on it. On
+      3c29d40 it read `Tests  633 passed (633)`; a later commit may have more tests.
+      <!-- src: web/package.json scripts.test (vitest run); the 633 is the run recorded at the 3c29d40 merge (DASH-D1-046 note) -->
+      Fail: a `failed` count on the `Tests` line, for example `Tests  1 failed | 632 passed (633)`.
+      Paste the summary lines.
 
 - [ ] **A3. The server tests pass.**
       ```
       cd /home/simplex/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m pytest
       ```
-      Pass: the last line reads `142 passed in` followed by a time.
+      Pass: the last line reads `N passed in` followed by a time, with no `failed` or `error` on it.
+      On 3c29d40 it read `673 passed in` and a time; a later commit may have more tests.
+      <!-- src: pyproject.toml [tool.pytest.ini_options] testpaths = ["server/tests"]; the 673 is the run recorded at the 3c29d40 merge (DASH-D1-046 note) -->
       Fail: any `failed` or `error` in the last line. Paste the last 20 lines.
       > The tests build a temporary brain; none of them reads or writes your real databases or
       > checklists.
@@ -60,6 +79,7 @@ path, so nothing has to be activated.
 ## B. The server answers only you
 
 - [ ] **B1. In terminal 1, start the dashboard with its one command.** It works from any folder.
+      If the dashboard is already running in some terminal, press Ctrl-C there first.
       ```
       simplex-dashboard
       ```
@@ -149,17 +169,29 @@ path, so nothing has to be activated.
       Fail: `checklist not found`, or no Open checklist button. Paste what you see.
       If SHOP-D1-363 is no longer in Awaiting you, use any other card with the button and say which.
 
-- [ ] **C6. The Board cannot change anything.** Try dragging a card to another column.
-      Pass: nothing moves, and the toolbar reads `READ ONLY · STATUS CHANGES GO THROUGH CLAUDE`.
-      Fail: a card changes column.
+- [ ] **C6. The Board says its cards drag between columns. Do not drag one.** Look at the last line
+      of text in the Board's toolbar.
+      Pass: it reads `<n> TICKETS · <k>K TOKENS · DRAG CARDS BETWEEN COLUMNS`. Pointing at a card
+      shows a grab cursor. Do not drag: a drop changes that ticket's status in the brain.
+      <!-- src: web/src/screens/BoardScreen.tsx board-count (shown + " tickets · " + kTokens + "k tokens · " + DRAG_LINE), card cursor "grab"; web/src/screens/boardDrag.tsx DRAG_LINE = "drag cards between columns" -->
+      Fail: the line reads `READ ONLY · STATUS CHANGES GO THROUGH CLAUDE` (an old build: restart the
+      dashboard and reload), or the Board does not load. Paste the line.
+      > Expected, do not report: the line may lack the `<k>K TOKENS ·` part, with a warn line above
+      > the columns saying why: the conversation history cannot give token counts yet.
+
+      > Moving a ticket on the Board (and the Still broken / Just move it dialog) has its own
+      > checklist, `15-2026-10-17_board-drag-manual-tests.md` (DASH-D1-035).
 
 ## D. Run this checklist in the runner
 
 - [ ] **D1. Open this checklist from its ticket.** On the Board, find **DASH-D1-004** in Awaiting
       you and click **Open checklist**.
-      Pass: this checklist renders with a `ROUND 01` header, its sections and step cards, and no
-      `<!-- src:` text appears anywhere on the page.
-      Fail: raw `<!--` comments visible, or `checklist not found`. Paste what you see.
+      Pass: this checklist renders with a `ROUND 01` header, its sections and step cards. In D4's
+      card, the `PASS` row ends `with a Copy button. Then, in terminal 2:`, with nothing between
+      `Copy button.` and `Then`: the source note written on that line stays hidden.
+      <!-- src: web/src/checklist/parse.ts visibleLines (a comment closed on its own line is removed; a code span is copied as written), parseChecklist; web/src/checklist/blocks.tsx ClBlock (PASS row) -->
+      Fail: text between `Copy button.` and `Then` in D4, D2 or D3 with no title, or
+      `checklist not found`. Paste what you see.
 
 - [ ] **D2. Mark what you have done so far.** In the runner, mark the prerequisite boxes and the
       A, B and C steps the way they went: PASS, or FAIL with what you saw in the box that opens. On
@@ -221,10 +253,12 @@ a memory recall and change the count.
 
 ## Known limits
 
-- **Read-only screens:** the Board and Memory change nothing. Ticket status changes, memory
-  edits and the distiller and retire-sweep queues still go through Claude.
-- **One file written:** the only file the dashboard writes is a checklist's `_reviewed.md` twin.
-  In-progress marks are kept under `data/marks/` in the dashboard folder (git-ignored).
+- **What this checklist writes:** only a checklist's `_reviewed.md` twin (D4, D5) and its
+  in-progress marks under `data/marks/` in the dashboard folder (git-ignored). Since it was written
+  the dashboard gained other writes, each through the brain's own functions or into its own `data/`
+  (CLAUDE.md.ref, Rules of the data 2): a ticket's status moved on the Board (DASH-D1-035), issue
+  tickets, a memory's archive and restore, a new memory, notes and captures. None of them is used
+  here; each has its own checklist under `testing/2026-10-17/`.
 - **Evidence in the browser:** a safety copy of unsaved marks sits in that browser's storage until
   the next save or until the checklist is sent back.
 - **Brain database upgrades:** reading tickets and memory goes through simplex_mind's own code.
@@ -234,7 +268,10 @@ a memory recall and change the count.
   the board scrolls sideways.
 - **Renumbered prerequisite boxes:** if a box is inserted at the top of a checklist, the marks on
   the boxes below it are dropped and named in a warning, never moved to another box.
-- **Not built yet:** screenshots and issues, Claude sessions, notes, rounds and an MCP server.
+- **Not covered here:** the screens built since (Captures and Issues, Verify, Sessions, Docs and
+  notes, Rounds, Memory review), each with its own checklist under `testing/2026-10-17/`.
+- **Not built yet:** an MCP server, and starting or steering Claude sessions from the dashboard
+  (DASH-D1-037).
 - **Two brain bugs found during the build, ticketed and not fixed:** SIMP-D1-100 (an empty
   `projects:` line in projects.yaml crashes the brain) and SIMP-D1-101 (a checklist path check
   that only works from simplex_mind's folder).

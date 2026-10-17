@@ -20,7 +20,7 @@ this check are:
 - your marks on this checklist, which the runner saves as it always does;
 - the one message you send Claude in A2, which the brain records as it does every message.
 
-**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Verified against:** 3c29d40af304faa2d5d8b262593b1ec1e2db0ca8
 **Covers:** server/sessions.py, server/routes/sessions.py, web/src/sessions, web/src/screens/OverviewScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -30,6 +30,12 @@ case), and Load more's race with the live refresh is partly fixed (`web/src/sess
 What is left of the race has its own ticket, DASH-D1-049: C8's callout and Known limits now say so
 in plain words. No Pass line quotes the changed code. B3's title now fits on its box line, so the
 runner shows it as a title.
+**Corrected:** re-stamped against 3c29d40, the three-bugs fix (DASH-D1-049, commit 492188f). The
+rest of the Load more race is fixed: a live refresh that starts while Load more is loading is now
+dropped, so the rows Load more added stay. C8's callout and Fail line and the Known limits entry
+now describe the fixed behaviour, and P1 asks for 3c29d40. Since e7c3eb9 no other code this file
+covers changed (only `web/src/sessions/usePages.ts` and its test). Checklist
+`16-2026-10-17_runner-comments-sessions-paging-manual-tests.md` (C2, C3) tests the race on purpose.
 
 **Numbers in this file are from 2026-10-17.** Every count here (sessions, tokens, rows) is from
 your history on 2026-10-17, and it grows with every session. Where a step quotes a number, it says
@@ -45,7 +51,7 @@ terminal commands only read.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
+      Pass: the first line is `develop`, the second `3c29d40` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -239,11 +245,13 @@ terminal commands only read.
       - The list ends after 50 rows with a `LOAD MORE` button.
       - Click it: 50 more rows are added below.
       - The rows above stay where they were, and the address bar does not change.
-      <!-- src: web/src/sessions/model.ts PAGE_SIZE = 50; web/src/sessions/usePages.ts loadMore (offset = rows loaded) -->
-      Fail: the button does nothing, or the list starts over. Paste what you saw.
-      > Known limit DASH-D1-049, report only if it happens: if a live refresh lands while Load
-      > more is loading, the extra rows can vanish until you click `LOAD MORE` again. Note it
-      > under the box and click `LOAD MORE` again.
+      <!-- src: web/src/sessions/model.ts PAGE_SIZE = 50; web/src/sessions/usePages.ts loadMore (offset = rows loaded), live re-read (dropped when it read fewer pages than are now shown) -->
+      Fail: the button does nothing, the list starts over, or the 50 added rows vanish a few
+      seconds later. Paste what you saw.
+      > Fixed in DASH-D1-049: a live refresh that lands while Load more is loading used to make the
+      > added rows vanish until the next click. Such a refresh is now dropped, so the rows stay. If
+      > they vanish, that is a failure of this step. Here the race only happens by chance;
+      > checklist 16 (C2, C3) makes it likely on purpose.
 
 ## D. One session: the tabs
 
@@ -436,11 +444,11 @@ terminal commands only read.
 
 ## Known limits
 
-- **DASH-D1-049 (its own ticket, once DASH-D1-030 F6):** if a live refresh lands while Load more
-  is loading, the extra rows can vanish until you click Load more again. It can happen on a live
-  list: the session list, or a running session's transcript or tool calls. A refresh that began
-  before the click no longer overwrites them (fixed in the slice 3 branch fix); one that begins
-  while the click's page is still loading still can. C8 says what to do if you see it.
+- **Load more during a live refresh (DASH-D1-049, fixed in 492188f):** on a live list (the session
+  list, or a running session's transcript or tool calls), a refresh that began before the click or
+  while the click's page was loading is dropped, so the rows Load more added stay. The race depends
+  on timing, so C8 meets it only by chance and a pass there is evidence, not proof. Checklist 16
+  (C2, C3) slows the requests to make it likely.
 - A session of more than 2000 rows, the size at which an earlier version stopped reaching the
   newest rows, does not exist in the history today (the longest held 1118 on 2026-10-17). F1 runs
   on the longest one there is. The over-2000 case is covered by the automated tests only.

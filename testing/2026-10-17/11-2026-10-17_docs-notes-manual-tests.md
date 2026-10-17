@@ -27,10 +27,17 @@ This checklist covers the new **Docs & notes** page (Review > Docs & notes), on 
 
 The docs themselves are never written: the page only reads them.
 
-**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Verified against:** 3c29d40af304faa2d5d8b262593b1ec1e2db0ca8
 **Covers:** server/docs.py, server/routes/docs.py, server/settings.py, server/routes/settings.py, web/src/docs, web/src/screens/states.tsx, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
+**Corrected:** re-stamped against 3c29d40, the three-bugs fix (DASH-D1-046, commit 492188f). The
+paragraph on why this file names the comment marker in words no longer calls DASH-D1-046 open. Of
+this file's code, `server/docs.py` and `web/src/docs/markdown.ts` changed: each now takes the
+comment rule from the checklist runner's one copy (`server/checklist_steps.py visible_lines`;
+`hideComments` is now `visibleLines` from `web/src/checklist/parse.ts`). The rule is the one C2,
+C3 and C5 test, and the fix's comparison over 3630 docs found no reader change, so no step changed.
+P1 asks for `3c29d40`.
 **Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048): an HTML comment
 that starts a line now runs to its closing whatever the blank lines, in the reader and in the doc's
 title (F3). No indexed doc on this machine has such a comment, so the new step C5 makes a probe doc
@@ -53,10 +60,11 @@ the behaviour (a count that follows a chip, an order), not that number.
 - The dashboard shows labels, buttons, chips and badges in capitals. The Pass lines quote them as
   you see them.
 
-**Why this file never writes out an HTML comment marker.** The runner hides an HTML comment marker
-written in inline code (DASH-D1-046, open). So where a step is about such a comment, it describes
-the marker in words: "less-than, exclamation mark, two hyphens" for the opening and "two hyphens,
-greater-than" for the closing.
+**Why this file never writes out an HTML comment marker.** When it was written, the runner hid an
+HTML comment marker written in inline code. That is fixed (DASH-D1-046, commit 492188f; its
+accepted limits are recorded on that ticket), and the runner now shows such a marker as written.
+The steps still describe the marker in words: "less-than, exclamation mark, two hyphens" for the
+opening and "two hyphens, greater-than" for the closing.
 
 ## Prerequisites
 
@@ -64,7 +72,7 @@ greater-than" for the closing.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
+      Pass: the first line is `develop`, the second `3c29d40` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
