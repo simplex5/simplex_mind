@@ -24,6 +24,9 @@
                 history, read only through server/sessions.py; DASH-D1-030)
     docs        GET /api/docs, /api/docs/:project/:path, POST /api/docs/open (each project's docs index,
                 read only; open in editor runs xdg-open on this machine; DASH-D1-032)
+    notes       GET, POST /api/notes, PATCH, DELETE /api/notes/:id, POST /api/notes/:id/restore,
+                POST /api/notes/:id/memory (data/notes/, this repo's own state; Save to memory through
+                memory_write.write_to_memory with an explicit scope; DASH-D1-029)
 
 Every read goes through the brain's own functions (server/brain.py, routes/common.py) and writes
 nothing: ticket reads only through ticket_db (ruling R-D4), memory reads never through a
@@ -31,7 +34,8 @@ function that writes access bookkeeping (ruling R-D3, memory #369). The only wri
 checklist_write's (marks under data/marks/, and a checklist's `_reviewed.md` twin), the
 dashboard's own data/ files: captures and their contexts under data/captures/ and data/settings.json (ruling R-D16),
 an issue's pinned image and the file naming what it was drawn for under data/issues/, a memory's archive and restore, only through
-memory_db.retire_entry() and restore_entry(), and an issue's bug ticket, only through
+memory_db.retire_entry() and restore_entry(), a note under data/notes/ and its Save to memory, only through
+memory_write.write_to_memory(), and an issue's bug ticket, only through
 ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
 spend is read from conversation_history.db only through agent_usage's read-only functions
 (server/spend.py), and so are the sessions (server/sessions.py), whose memory in context is read
@@ -39,6 +43,6 @@ from hooks.db on a read-only connection.
 """
 
 from server.routes import (  # noqa: F401
-    captures, checklist_write, checklists, docs, health, issues, memory, overview, projects, rounds,
-    sessions, settings, tickets, verify,
+    captures, checklist_write, checklists, docs, health, issues, memory, notes, overview, projects,
+    rounds, sessions, settings, tickets, verify,
 )

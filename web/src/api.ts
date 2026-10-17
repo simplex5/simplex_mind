@@ -37,25 +37,28 @@ export class ApiError extends Error {
   readonly status: number;
   /** The answer's `detail`, when it has one: the brain's full text behind a shorter `error` (Verify's 409). */
   readonly detail: string | null;
+  /** The answer's whole JSON object, when it was one: a refusal's other fields (Notes' 409 `ids`). */
+  readonly body: Record<string, unknown> | null;
 
-  constructor(status: number, message: string, detail: string | null = null) {
+  constructor(status: number, message: string, detail: string | null = null, body: Record<string, unknown> | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.body = body;
   }
 }
 
-function errorParts(text: string, res: Response): { message: string; detail: string | null } {
+function errorParts(text: string, res: Response): { message: string; detail: string | null; body: Record<string, unknown> | null } {
   try {
     const body: unknown = JSON.parse(text);
     if (body && typeof body === "object" && "error" in body && typeof body.error === "string") {
-      return { message: body.error, detail: "detail" in body && typeof body.detail === "string" ? body.detail : null };
+      return { message: body.error, detail: "detail" in body && typeof body.detail === "string" ? body.detail : null, body: body as Record<string, unknown> };
     }
   } catch {
     // not JSON: the server's plain-text answers (403, 503) are one line
   }
-  return { message: text.trim() || `${res.status} ${res.statusText}`.trim(), detail: null };
+  return { message: text.trim() || `${res.status} ${res.statusText}`.trim(), detail: null, body: null };
 }
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -73,8 +76,8 @@ async function send(method: Method, path: string, headers: Record<string, string
     throw new ApiError(0, `server unreachable: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (!res.ok) {
-    const { message, detail } = errorParts(await res.text(), res);
-    throw new ApiError(res.status, message, detail);
+    const { message, detail, body: answer } = errorParts(await res.text(), res);
+    throw new ApiError(res.status, message, detail, answer);
   }
   return res;
 }

@@ -15,6 +15,7 @@ import { queueFilters, stepFilters } from "../verify/model";
 import { captureFilters } from "../captures/model";
 import { pickerFilters, roundFilters, type RoundView } from "../rounds/model";
 import { projectFilter } from "../sessions/model";
+import { projectFilter as notesProjectFilter } from "../notes/model";
 
 // The write calls of api.ts are spies, so a test can prove a screen never makes one; the reads go
 // through the real apiGet/usePoll to the fetch stub below.
@@ -629,6 +630,7 @@ describe("Project chips keep the project's own case (DASH-D1-045, R-D12)", () =>
     ["Rounds", roundFilters([{ project: "simplex_mind" } as RoundView]) as FilterVariable<never>[]],
     ["Rounds picker", pickerFilters([{ project: "simplex_mind" } as RoundsTicket]) as FilterVariable<never>[]],
     ["Sessions", [projectFilter({ projects: [{ name: "simplex_mind" }, { name: null }] } as SessionList, new URLSearchParams())] as FilterVariable<never>[]],
+    ["Notes", [notesProjectFilter(["simplex_mind"])] as FilterVariable<never>[]],
   ];
   it.each(tables)("%s: the chip reads simplex_mind inside the uppercase chip style, chosen or not", (_screen, variables) => {
     const key = variables.find((v) => v.label === "Project")?.key as string;

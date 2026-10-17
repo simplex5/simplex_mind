@@ -6,6 +6,7 @@ import { ChecklistRunner } from "./checklist/ChecklistRunner";
 import { DocsScreen } from "./docs/DocsScreen";
 import { IssuesScreen } from "./issues/IssuesScreen";
 import { RoundsScreen } from "./rounds/RoundsScreen";
+import { NotesScreen } from "./notes/NotesScreen";
 import { BoardScreen } from "./screens/BoardScreen";
 import { MemoryScreen } from "./screens/MemoryScreen";
 import { OverviewScreen } from "./screens/OverviewScreen";
@@ -43,6 +44,7 @@ export const ROUTES: readonly AppRoute[] = [
   { pattern: "/rounds", nav: "/rounds", render: () => <RoundsScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },
   { pattern: "/sessions", nav: "/sessions", render: () => <SessionsScreen /> },
+  { pattern: "/notes", nav: "/notes", render: () => <NotesScreen /> },
 ];
 
 export function App() {

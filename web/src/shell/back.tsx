@@ -10,7 +10,8 @@ import { historyDepth, matchPath, navigate, queryString, useHistoryDepth, usePat
  * (`/review/issues?id=`) to the issue list with the same filters, a ticket's or a slug's rounds
  * (`/rounds?ticket=`, `/rounds?project=&slug=`) to the Rounds picker with its sort and chips, a session
  * (`/sessions?id=`) to the session list with the same filters, a doc (`/review/docs?doc=`) to the
- * docs list with the same search and filters, and the checklist runner to the
+ * docs list with the same search and filters, a note open for editing (`/notes?id=`) to the notes
+ * with the same filters, and the checklist runner to the
  * checklist list of its project. Verify is no subsection: every Verify URL carries `?id=` (the open
  * issue is picked from the queue), so its queues without the id would only pick the first issue again.
  */
@@ -32,6 +33,7 @@ export function parentOf(pathname: string, search: string): string | null {
     return without("id");
   }
   if (pathname === "/review/docs" && query.get("doc")) return without("doc");
+  if (pathname === "/notes" && query.get("id")) return without("id");
   const runner = matchPath("/checklists/:project/:date/:name", pathname);
   if (runner) return "/checklists" + queryString(new URLSearchParams({ project: runner.project ?? "" }));
   return null;
