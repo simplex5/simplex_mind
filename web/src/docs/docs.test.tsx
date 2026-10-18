@@ -346,6 +346,18 @@ describe("Docs & notes: the list", () => {
     await waitFor(() => expect(rowIds()).toEqual(["alpha:docs/specs/pass-panel.md", "alpha:sessions/2026-10-17.md"]));
   });
 
+  it("Clear all wins over a search still waiting in its debounce (DASH-D1-064)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    server();
+    open("/review/docs?attached=no&sort=updated");
+    await screen.findByTestId("doc-list");
+    fireEvent.change(screen.getByLabelText("Search docs"), { target: { value: "countdown" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear all filters" })); });
+    await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 100); });
+    expect(Object.fromEntries(query())).toEqual({ sort: "updated" });
+    expect((screen.getByLabelText("Search docs") as HTMLInputElement).value).toBe("");
+  });
+
   it("searches on the server after a pause, ?q= in the URL; title hits come first whatever the sort", async () => {
     const old = doc("alpha", "docs/panels/old.md", "Old", "2026-01-01T00:00:00Z", "Specs");
     const srv = server([], [...DOCS, old]);

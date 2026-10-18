@@ -145,7 +145,7 @@ export function ChecklistList() {
           ]} />
           <div style={{ width: 200 }}><Input label="Ticket" aria-label="Ticket" placeholder="ticket id" value={ticket} onChange={(e) => setQuery({ ticket: e.target.value })} /></div>
           <SortControls options={CHECKLIST_SORTS} query={query} />
-          <FilterRow variables={CHECKLIST_FILTERS} query={query} />
+          <FilterRow variables={CHECKLIST_FILTERS} query={query} clearKeys={["project", "ticket"]} />
         </div>
         {error && <div style={{ ...kitMono, color: "var(--danger)" }}>{keepProductName("Cannot load checklists · " + error.message)}</div>}
         {data === null && !error && <div style={kitMono}>Loading checklists…</div>}

@@ -979,6 +979,52 @@ describe("Memory filters by variables (DASH-D1-014)", () => {
   });
 });
 
+describe("Memory: Clear all filters (DASH-D1-064)", () => {
+  it("drops the chips, the search and the scope; the sort, the view and the open entry stay", async () => {
+    stubFetch(memory);
+    window.history.replaceState(null, "", "/memory?q=line&scope=alpha&type=fact&imp=7-8&sort=importance&dir=asc&id=5");
+    render(<App />);
+    await screen.findByTestId("memory-list");
+    expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("line");
+    expect(screen.getAllByTestId("filter-clear-all")).toHaveLength(1);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear all filters" })); });
+    expect(search()).toEqual({ sort: "importance", dir: "asc", id: "5" });
+    expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Scope") as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("All scopes");
+    expect(screen.queryByTestId("filter-clear-all")).toBeNull();
+    await act(async () => { await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 50)); });
+    expect(search()).toEqual({ sort: "importance", dir: "asc", id: "5" });        // the emptied box sends no search back
+  });
+
+  it("wins over a search still waiting in its debounce: the box empties and the search is never written", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      stubFetch(memory);
+      window.history.replaceState(null, "", "/memory?type=fact");
+      render(<App />);
+      await screen.findByTestId("memory-list");
+      fireEvent.change(screen.getByLabelText("Search"), { target: { value: "dash" } });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear all filters" })); });
+      expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+      await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 100); });   // past the debounce
+      expect(search()).toEqual({});
+      expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Needs review: drops its own chips and the search, and stays on the view with its sort", async () => {
+    stubFetch(memory);
+    window.history.replaceState(null, "", "/memory?view=review&q=line&r.type=fact&r.sort=importance&scope=alpha");
+    render(<App />);
+    await screen.findByTestId("review-list");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear all filters" })); });
+    // the All view's scope select is not shown here and does not filter this list: it is left as it is
+    expect(search()).toEqual({ view: "review", "r.sort": "importance", scope: "alpha" });
+  });
+});
+
 describe("Overview sort (DASH-D1-015)", () => {
   const cards = () => screen.getAllByTestId(/^project-card-/).map((n) => n.dataset.testid?.slice(13));
 

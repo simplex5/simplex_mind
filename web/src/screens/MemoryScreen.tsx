@@ -16,7 +16,7 @@ import { closeItem, entryValue, openItem, setEntryValue, setQuery, useScrollMemo
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { useToast } from "../shell/toast";
-import { applyFilters, chosenValues, FilterRow, valueCounts, type FilterVariable } from "./filters";
+import { applyFilters, chosenValues, FilterRow, useOnClearAll, valueCounts, type FilterVariable } from "./filters";
 import { NewMemoryDialog, ReasonDialog } from "./memoryDialogs";
 import { archiveLine, band, IMPORTANCE_BANDS, MEMORY_TYPES, restoreLine } from "./memoryModel";
 import {
@@ -361,6 +361,7 @@ export function MemoryScreen() {
   const archived = view === ARCHIVED_VIEW;
   const reviewing = view === REVIEW_VIEW;
   const [text, setText] = React.useState(q);
+  useOnClearAll("q", () => setText(""));   // Clear all wins over a search still waiting in its debounce
   const [writing, setWriting] = React.useState(false);
   const toast = useToast();
   // bumped after a write, so the open detail is read again
@@ -504,7 +505,7 @@ export function MemoryScreen() {
       <div style={{ padding: "14px 20px", display: "flex", gap: 14, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
         <div style={{ width: 280 }}><Input label="Search" aria-label="Search" placeholder="dashboard, recall…" value={text} onChange={(e) => setText(e.target.value)} /></div>
         {!reviewing && <div style={{ width: 200 }}><Select label="Scope" aria-label="Scope" value={scope} onChange={(e) => setQuery({ scope: e.target.value === ALL_SCOPES ? null : e.target.value })} options={scopes} /></div>}
-        {reviewing ? <FilterRow variables={variables} query={query} counts={counts} /> : <FilterRow variables={MEMORY_FILTERS} query={query} />}
+        {reviewing ? <FilterRow variables={variables} query={query} counts={counts} clearKeys={["q"]} /> : <FilterRow variables={MEMORY_FILTERS} query={query} clearKeys={["q", "scope"]} />}
         {reviewing ? <SortControls options={REVIEW_SORTS} query={query} prefix={REVIEW_PREFIX} /> : <SortControls options={sorts} query={query} />}
         <Tabs value={tab} onChange={(v) => setQuery({ view: v === "all" ? null : v })} tabs={[
           { value: "all", label: "All entries" },

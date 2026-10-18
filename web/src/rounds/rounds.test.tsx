@@ -306,6 +306,19 @@ describe("the Rounds screen", () => {
     await waitFor(() => expect(search().ticket).toBeUndefined());
   });
 
+  it("a simplex_mind ticket's picker row reads its project name in lower case, not [object Object] (DASH-D1-066)", async () => {
+    const own: RoundsTicket = { id: "SIMP-D1-064", project: "simplex_mind", rounds: 2, newest: "2026-10-17" };
+    stubFetch(ROUNDS, { "/api/rounds": { rounds: [], tickets: [own, ...TICKETS] } });
+    await open("/rounds");
+    const rows = screen.getAllByTestId("picker-row");
+    const row = rows.find((r) => r.textContent?.startsWith("SIMP-D1-064")) as HTMLElement;
+    expect(row.textContent).toBe("SIMP-D1-064simplex_mind · 2 rounds · 2026-10-17");
+    const name = row.querySelector("[data-product-name]") as HTMLElement;
+    expect(name.textContent).toBe("simplex_mind");
+    expect(getComputedStyle(name).textTransform).toBe("none");
+    expect(rows.find((r) => r.textContent?.startsWith("ALPH-T9-001"))?.textContent).toBe("ALPH-T9-001alpha · 4 rounds · 2026-10-13");   // other projects unchanged
+  });
+
   it("opens the rounds of the selected round's slug", async () => {
     const calls = stubFetch();
     await open("/rounds?ticket=ALPH-T9-001");

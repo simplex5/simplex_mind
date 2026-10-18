@@ -8,7 +8,7 @@ import { Input } from "../components/forms/Input";
 import { Icon } from "../components/Icon";
 import { chosenProjects } from "../issues/model";
 import { openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
-import { applyFilters, FilterRow } from "../screens/filters";
+import { applyFilters, FilterRow, useOnClearAll } from "../screens/filters";
 import { SortControls } from "../screens/sort";
 import { DashedNote, ErrorNote, ListState, SettingsError } from "../screens/states";
 import { useGet } from "../screens/useGet";
@@ -116,6 +116,7 @@ export function DocsScreen() {
   const beside = width >= LIST_BESIDE_MIN_WIDTH;
   const q = query.get(SEARCH_KEY) ?? "";
   const [text, setText] = React.useState(q);
+  useOnClearAll(SEARCH_KEY, () => setText(""));   // Clear all wins over a search still waiting in its debounce
   // the box keeps its text as typed; a ?q= that no longer matches it (Back, a link) replaces it
   React.useEffect(() => { setText((t) => (t.trim() === q ? t : q)); }, [q]);
   React.useEffect(() => {
@@ -160,7 +161,7 @@ export function DocsScreen() {
       </div>
       <div data-testid="docs-toolbar" style={{ padding: "12px 20px", display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
         <SortControls options={DOC_SORTS} query={query} />
-        <FilterRow variables={filters} query={query} />
+        <FilterRow variables={filters} query={query} clearKeys={[SEARCH_KEY]} />
         <div style={{ ...kitMono, paddingBottom: 8 }}>{list.length + " of " + rows.length + " docs"}</div>
         <SettingsError text={settings.data?.settings_error} />
       </div>
