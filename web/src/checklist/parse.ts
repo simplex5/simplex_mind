@@ -36,7 +36,7 @@ export interface ChecklistItem {
   blocks: Block[];
   /** Index of the box line. */
   line: number;
-  /** Index of the step's last non-blank line; a Seen block goes after it. */
+  /** Index of the step's last non-blank line; a Seen or Evidence block goes after it. */
   end: number;
 }
 

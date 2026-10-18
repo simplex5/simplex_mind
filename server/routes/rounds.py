@@ -21,10 +21,10 @@
   for a name without one, so a card can show both ("ROUND 01 · FILE 07").
 - results: every step of the checklist (server/checklist_steps.py, the runner's ids), as the
   runner would show it. A completed checklist's from its `_reviewed.md` twin (server/rounds.py
-  twin_results: an x is pass, a Seen block without one is fail), every step unmarked without a
-  twin. A pending one's from the runner's marks in data/marks/, each kept only on the step it was
-  made on (ruling R-D10); with no marks file, from its twin, as the runner reads it. A step not
-  marked is null. live is true on the newest pending round only.
+  twin_results: an x is pass, a Seen block without one is fail, an Evidence block without one is
+  unmarked, ruling R-D40), every step unmarked without a twin. A pending one's from the runner's
+  marks in data/marks/, each kept only on the step it was made on (ruling R-D10); with no marks
+  file, from its twin, as the runner reads it. A step not marked is null. live is true on the newest pending round only.
 - note is the checklist's `# Title`; steps are its steps in file order, with the runner's titles.
 - tickets: every ticket id that has a round, with its round count, the date of its newest round,
   and its project: the project its prefix names in projects.yaml, else the project holding its

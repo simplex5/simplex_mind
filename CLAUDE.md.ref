@@ -45,8 +45,9 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    the hooks are never blocked.
 2. **What the dashboard writes.** Into a repo, exactly one kind of file: a checklist's
    `<name>_reviewed.md` twin, beside the original under that repo's `testing/`. Only checkbox
-   characters change, plus a `**Seen:**` fenced block after each failed step. It never overwrites
-   an existing twin without an explicit overwrite (R-D6). Into the brain, only through its
+   characters change, plus a fenced evidence block after each step that has evidence:
+   `**Seen:**` on a passed or failed step, `**Evidence:**` on an unmarked one (R-D40). It never
+   overwrites an existing twin without an explicit overwrite (R-D6). Into the brain, only through its
    functions (rule 1): bug tickets for Issues (create, update, append_note; memory #382), a
    ticket's status moved on the Board (`update_ticket`, the closure guard deciding; memory #408), a
    memory's archive and restore, a new memory, a correction and a note's Save to memory

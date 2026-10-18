@@ -30,7 +30,8 @@ COMPLETED = "02-2026-10-15_recall-measure-manual-tests.md"
 SECRET = "SECRET-OUTSIDE-TESTING"
 
 # For each checklist: the first step passes with evidence, the second fails with text, the third
-# fails with nothing pasted, a PRE box passes, and the last step fails with a pasted fence.
+# fails with nothing pasted, a PRE box passes, the last step fails with a pasted fence, and the
+# first step still unmarked gets evidence with no mark (an Evidence block, ruling R-D40).
 NODE_EXPORT = """
 import { parseChecklist } from %(parse)s;
 import { exportReviewed } from %(export)s;
@@ -46,6 +47,8 @@ const out = JSON.parse(input).map((raw) => {
   if (pre) marks[pre.id] = { state: "pass", seen: "" };
   const last = it[it.length - 1];
   if (last && it.length > 3) marks[last.id] = { state: "fail", seen: "```\\nfence\\n```" };
+  const note = it.find((i) => !marks[i.id]);
+  if (note) marks[note.id] = { state: null, seen: "noted\\nvalue" };
   return { text: exportReviewed(raw, doc, marks), marked: Object.keys(marks),
            items: it.map((i) => ({ id: i.id, line: i.line, end: i.end })) };
 });
@@ -161,6 +164,27 @@ def test_it_rejects_a_broken_or_doubled_seen_block(exports):
     assert not reviewed.marks_only(original, with_block(["", reviewed.SEEN_LINE, "      ```", "      x"]))
     assert not reviewed.marks_only(original, with_block(["", reviewed.SEEN_LINE, "      ```", "      x", "      ````"]))
     assert not reviewed.marks_only(original, with_block(good + good))
+
+
+def test_the_shape_check_accepts_an_unmarked_steps_evidence_block_and_nothing_else(exports):
+    original = raw(BATTERY)
+    text = exports[BATTERY]["text"]
+    assert reviewed.EVIDENCE_LINE + "\n      ```\n      noted\n      value\n      ```" in text
+    assert reviewed.marks_only(original, text)
+    lines = original.split("\n")
+    a1 = next(i for i in exports[BATTERY]["items"] if i["id"] == "A1")
+
+    def at(where, block):
+        return "\n".join([*lines[:where + 1], *block, *lines[where + 1:]])
+
+    good = ["", reviewed.EVIDENCE_LINE, "      ```", "      x", "      ```"]
+    assert reviewed.marks_only(original, at(a1["end"], good))
+    assert not reviewed.marks_only(original, at(a1["line"], good))                                  # in the middle of the step
+    assert not reviewed.marks_only(original, at(a1["end"], ["", reviewed.EVIDENCE_LINE, "      ```", "x", "      ```"]))
+    assert not reviewed.marks_only(original, at(a1["end"], ["", reviewed.EVIDENCE_LINE, "      ```", "      x"]))
+    assert not reviewed.marks_only(original, at(a1["end"], ["", "      **Evidence**", "      ```", "      x", "      ```"]))
+    assert not reviewed.marks_only(original, at(a1["end"], good + good))
+    assert not reviewed.marks_only(original, at(a1["end"], good).replace("scratch folder", "scratch drawer", 1))
 
 
 # -- the routes
@@ -559,6 +583,15 @@ def test_passes_now_survives_a_later_save_of_another_step_by_a_tab_opened_before
     # tab A still holding A2 as fail from before, sent again with its old time, does not undo it
     status, body = merge(live, 3500, A1=("pass", "", 3000), A2=("fail", "it broke", 1000))
     assert status == 200 and stored_marks(live)["marks"]["A2"]["state"] == "pass"
+
+
+def test_a_merged_mark_with_no_state_keeps_its_evidence_and_an_emptied_box_keeps_no_text(tree, live):
+    """Typing on an unmarked step saves {state: null, seen} (R-D40); emptying the box saves seen ""."""
+    status, body = merge(live, 1000, A1=(None, "noted 42", 1000))
+    assert status == 200 and body["marks"]["A1"] == {"state": None, "seen": "noted 42", "fp": "fA1", "saved_at": 1000}
+    assert call(live, "GET", url(BATTERY, "/marks"))[1]["marks"]["A1"] == body["marks"]["A1"]
+    assert merge(live, 2000, A1=(None, "", 2000))[0] == 200
+    assert stored_marks(live)["marks"]["A1"] == {"state": None, "seen": "", "fp": "fA1", "saved_at": 2000}
 
 
 def test_two_writers_of_different_steps_keep_both(tree, live):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exportReviewed, NOTHING_PASTED, SEEN_LINE, seenFence, type Marks } from "./export";
+import { EVIDENCE_LINE, exportReviewed, NOTHING_PASTED, SEEN_LINE, seenFence, type Marks } from "./export";
 import { applySavedMarks, marksFromReviewed, stepFingerprints, withFingerprints } from "./marks";
 import { type Block, parseChecklist } from "./parse";
 import { checklistRoute } from "./route";
@@ -99,6 +99,25 @@ describe("marks in the export", () => {
     expect(out.endsWith("\r\n")).toBe(true);
   });
 
+  it("an unmarked step with evidence gets an Evidence block (R-D40) and keeps its `- [ ]`; one without gets nothing", () => {
+    const raw = fixture(BATTERY);
+    const b1 = item(raw, "B1");
+    const before = raw.split("\n");
+    const marks: Marks = { B1: { state: null, seen: "noted 1097\n```x" }, C1: { state: null, seen: "  " }, C2: { state: null, seen: "" } };
+    const after = exportReviewed(raw, parseChecklist(raw), marks).split("\n");
+    const block = ["", EVIDENCE_LINE, "      ````", "      noted 1097", "      ```x", "      ````"];
+    expect(after).toEqual([...before.slice(0, b1.end + 1), ...block, ...before.slice(b1.end + 1)]);
+    expect(after[b1.line]).toMatch(/^- \[ \] \*\*B1\./);
+    expect(after.join("\n")).not.toContain(SEEN_LINE);
+  });
+
+  it("CRLF: an Evidence block's lines end in \\r like a Seen block's", () => {
+    const raw = fixture(CRLF);
+    const out = exportReviewed(raw, parseChecklist(raw), { A2: { state: null, seen: "a value" } });
+    expect(out).toContain("- [ ] **A2.");
+    expect(out).toContain("      Fail: never.\r\n\r\n" + EVIDENCE_LINE + "\r\n      ```\r\n      a value\r\n      ```\r\n");
+  });
+
   it("no final newline: a Seen block after the last step leaves the file without one", () => {
     const raw = fixture(NO_EOL);
     const out = exportReviewed(raw, parseChecklist(raw), { A2: { state: "fail", seen: "" } });
@@ -154,6 +173,70 @@ describe("marks from a reviewed twin", () => {
     const marks = marksFromReviewed(fixture("recall-measure-manual-tests_reviewed"));
     expect(Object.keys(marks).sort()).toEqual(["A1", "A2", "B1", "B2", "C1", "C2", "C3", "D1", "D2"]);
     expect(Object.values(marks).every((m) => m.state === "pass")).toBe(true);
+  });
+
+  it("rebuilds an unmarked step's evidence (R-D40) with no state, beside a pass and a fail", () => {
+    for (const name of [BATTERY, CRLF, NO_EOL]) {
+      const raw = fixture(name);
+      const ids = parseChecklist(raw).items.map((i) => i.id);
+      const marks: Marks = {
+        [ids[0] as string]: { state: null, seen: "noted\nvalue 42" },
+        [ids[1] as string]: { state: "pass", seen: "passed with this" },
+        [ids[2] as string]: { state: "fail", seen: "" },
+      };
+      const back = marksFromReviewed(exportReviewed(raw, parseChecklist(raw), marks));
+      expect(back).toEqual(marks);
+      expect(back[ids[0] as string]?.state).toBeNull();
+    }
+  });
+
+  it("reads an x with an Evidence block as a pass with that evidence, a box without one as unmarked", () => {
+    const twin = ["- [x] **A1. ticked**", "      Pass: ok", "", EVIDENCE_LINE, "      ```", "      kept", "      ```",
+      "- [ ] **A2. noted**", "      Pass: ok", "", EVIDENCE_LINE, "      ```", "      (nothing pasted)", "      ```",
+      "- [ ] **A3. failed**", "      Pass: ok", "", SEEN_LINE, "      ```", "      broke", "      ```", ""].join("\n");
+    expect(marksFromReviewed(twin)).toEqual({
+      A1: { state: "pass", seen: "kept" },
+      A2: { state: null, seen: "(nothing pasted)" },   // only a fail's Seen block means "nothing pasted"
+      A3: { state: "fail", seen: "broke" },
+    });
+  });
+
+  it("a heading pasted into the evidence is never taken for the block (review F15)", () => {
+    const raw = fixture(BATTERY);
+    const doc = parseChecklist(raw);
+    const marks: Marks = {
+      A1: { state: null, seen: "a twin excerpt:\n**Seen:**\n```\nx\n```" },        // unmarked, not a fail
+      B1: { state: "fail", seen: "**Evidence:**\n```\ny\n```\nand more" },          // a fail, not unmarked
+      C1: { state: "pass", seen: "**Seen:**\n```\nz\n```" },
+    };
+    const twin = exportReviewed(raw, doc, marks);
+    expect(twin).toContain(EVIDENCE_LINE + "\n      ````\n      a twin excerpt:\n      **Seen:**\n      ```\n");
+    expect(marksFromReviewed(twin)).toEqual(marks);
+  });
+
+  it("a twin block quoted inside a fence of the step's own text is no mark (review F15 sibling)", () => {
+    const original = [
+      "- [ ] **A1. The twin shows an unmarked step's evidence like this.**",
+      "      ````",
+      "      **Evidence:**",
+      "      ```",
+      "      noted",
+      "      ```",
+      "      ````",
+      "      Pass: it does.",
+      "- [ ] **A2. And a failed step's like this, at the end of the step.**",
+      "      ````",
+      "",
+      "      **Seen:**",
+      "      ```",
+      "      broke",
+      "      ```",
+      "      ````",
+      "",
+    ].join("\n");
+    expect(marksFromReviewed(original)).toEqual({});
+    const marks: Marks = { A1: { state: "pass", seen: "" }, A2: { state: null, seen: "a note" } };
+    expect(marksFromReviewed(exportReviewed(original, parseChecklist(original), marks))).toEqual(marks);
   });
 
   it("gives nothing for an original with no ticks and no Seen blocks", () => {

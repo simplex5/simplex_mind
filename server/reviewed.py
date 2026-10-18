@@ -9,15 +9,16 @@
 A reviewed text is the original with marks only (CLAUDE.md.ref, Rules of the data 2) when,
 after two undo steps, it equals the original byte for byte:
 
-1. Every inserted Seen block is removed. A block is a blank line, `      **Seen:**`, an opening
-   fence of three or more backticks indented six spaces, lines each indented six spaces, and the
-   same fence again. Blocks are looked for only directly after a step's last line, which is the
-   only place web/src/checklist/export.ts inserts them.
+1. Every inserted Seen or Evidence block is removed. A block is a blank line, `      **Seen:**`
+   (`      **Evidence:**` on an unmarked step's, ruling R-D40), an opening fence of three or more
+   backticks indented six spaces, lines each indented six spaces, and the same fence again. Blocks
+   are looked for only directly after a step's last line, which is the only place
+   web/src/checklist/export.ts inserts them.
 2. A line starting `- [x]` or `- [X]` goes back to `- [ ]`, but only where the original has
    `- [ ]` at that line.
 
 Lines are split on "\\n" only, so a "\\r" stays part of its line and a missing final newline
-stays missing; inserted lines may end in "\\r" (a CRLF checklist gets CRLF Seen lines).
+stays missing; inserted lines may end in "\\r" (a CRLF checklist gets CRLF Seen and Evidence lines).
 
 step_ends() mirrors parseChecklist() in web/src/checklist/parse.ts: a step starts at a column-0
 `- [ ]`/`- [x]`/`- [X]` line; the lines after it belong to it while they are indented, and a
@@ -31,6 +32,7 @@ import tempfile
 from pathlib import Path
 
 SEEN_LINE = "      **Seen:**"
+EVIDENCE_LINE = "      **Evidence:**"
 SEEN_INDENT = "      "
 FENCE_RE = re.compile(r" {6}(`{3,})")
 BOX_RE = re.compile(r"- \[[ xX]\]")
@@ -84,8 +86,8 @@ def step_ends(lines: list[str]) -> set[int]:
 
 
 def _after_seen_block(R: list[str], r: int) -> int:
-    """The index after a Seen block starting at R[r], or r itself when none starts there."""
-    if r + 2 >= len(R) or _bare(R[r]) != "" or _bare(R[r + 1]) != SEEN_LINE:
+    """The index after a Seen or Evidence block starting at R[r], or r itself when none starts there."""
+    if r + 2 >= len(R) or _bare(R[r]) != "" or _bare(R[r + 1]) not in (SEEN_LINE, EVIDENCE_LINE):
         return r
     fence = FENCE_RE.fullmatch(_bare(R[r + 2]))
     if not fence:
