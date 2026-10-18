@@ -380,6 +380,28 @@ describe("Board drag (DASH-D1-035)", () => {
     expect(asksStillBroken({ ticket_type: "bug", origin: "agent_found", status: "pending_user_verification" }, "open")).toBe(false);
   });
 
+  it("asksStillBroken is routes/issues.py is_issue: a bug with origin user_report or none recorded (memory #426)", () => {
+    const parked = (over: Partial<Ticket>) => ({ ticket_type: "bug" as const, origin: "user_report", status: "pending_user_verification" as const, ...over });
+    expect(asksStillBroken(parked({}), "open")).toBe(true);
+    expect(asksStillBroken(parked({ origin: null }), "open")).toBe(true);
+    expect(asksStillBroken(parked({ origin: null }), "blocked")).toBe(true);
+    expect(asksStillBroken(parked({ origin: null }), "done")).toBe(false);
+    expect(asksStillBroken(parked({ origin: null, status: "open" }), "blocked")).toBe(false);
+    expect(asksStillBroken(parked({ origin: null, ticket_type: "feature" }), "open")).toBe(false);
+    for (const origin of ["agent_found", "checklist_review", "automated"]) expect(asksStillBroken(parked({ origin }), "open")).toBe(false);
+  });
+
+  it("a bug with no origin recorded dropped out of Awaiting you asks Still broken, as an issue does", async () => {
+    tickets = [...BOARD, ticket("T-OLD", "pending_user_verification", { ticket_type: "bug", origin: null, attempts: 1 })];
+    const { calls } = await openBoard();
+    await pointerDrag("T-OLD", 100, 200);
+    await settle();
+    const dialog = screen.getByRole("dialog", { name: "Open · T-OLD" });
+    expect(within(dialog).getByText(LEAVING_LINE)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Still broken" }));
+    expect(patches(calls)).toEqual([["/api/tickets/T-OLD", { status: "open", still_broken: "" }]]);
+  });
+
   it("the confirmed words go with the status", async () => {
     const { calls } = await openBoard();
     await pointerDrag("T-BUG", 980, 300);

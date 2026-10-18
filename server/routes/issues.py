@@ -18,12 +18,15 @@ its own (the user's ruling, memory #382; rulings R-D18 to R-D21, memories #388, 
     POST  /api/issues/:id/verify         body {result: "verified" | "still broken", note?} -> Issue
     GET   /api/issues/:id/after          {capture: Capture | null, since: <ISO time> | null}
 
-Issue = {id, project, title, severity, priority, status, area, expected, actual, repro, capture,
+Issue = {id, project, title, severity, priority, status, origin, area, expected, actual, repro, capture,
          capture_path, pins, pins_fingerprint, docs, pinned_image_path, created_at, updated_at, notes}
   The list carries the same objects as the detail.
 
-- The issues are the tickets with ticket_type "bug" and origin "user_report", merged ones left out,
-  every status, read through ticket_db.list_tickets / get_ticket (ruling R-D4). No `project`: every
+- The issues are the bug tickets the user reported by the brain's own rule (ticket_db._is_user_reported,
+  the closure guard's: origin "user_report", or no origin recorded, the bugs filed before the brain
+  recorded origins; memory #426), merged ones left out, every status, read through
+  ticket_db.list_tickets / get_ticket (ruling R-D4). An agent_found bug is not an issue (the Board
+  has it). `origin` is the ticket's own: "user_report", or null for one with none. No `project`: every
   registered project's issues together, in the brain's order (priority, then oldest); the web sorts
   and filters. An unknown project is 404; one whose tickets.db is not there has no issues and is
   never created. Without `project`, a project whose read fails is left out and its `projects` entry
@@ -95,8 +98,13 @@ write.
   lock as a PATCH's write and its removal of the old copy, so the two cannot interleave.
 
 Spend and history (DASH-D1-010, rulings R-D30 as amended and R-D32, memory #398 and on), read
-through server/spend.py, which reads the brain's conversation_history.db read-only and caches each
-ticket's figures for 60 s (the list asks for every row every 5 s).
+through server/spend.py, which reads the brain's conversation_history.db read-only and caches its
+figures for 60 s (the list asks for every row every 5 s).
+- The list (`spend=1`, ruling R-D43, memories #427, #428) takes every row's tokens, main_tokens,
+  subagent_tokens and sessions from one spend.of_board call per request (zero for a ticket it does
+  not name) and never calls of_ticket; the circle limits are read once per request. An issue's own
+  spend (`/spend`, with its history) is spend.of_ticket. of_board matches the uppercase hyphenated id
+  only, so a list figure can read below the issue's own spend (spend.py; accepted, R-D43).
 - tokens = main_tokens + subagent_tokens, fresh tokens (input, cache creation, output; never cache
   reads). main_tokens: each session whose user prompts or agent text mention the ticket (tool calls
   and tool output do not count) gives it an even share of its fresh main tokens, split among every
@@ -249,7 +257,9 @@ def git_head(folder: Path) -> dict:
 
 
 def is_issue(ticket: dict) -> bool:
-    return (ticket.get("ticket_type") == "bug" and ticket.get("origin") == "user_report"
+    """A bug the user reported by the brain's rule (ticket_db._is_user_reported: origin user_report, or
+    none recorded), not merged."""
+    return (ticket.get("ticket_type") == "bug" and ticket.get("origin") in ("user_report", None)
             and ticket.get("status") != ticket_db().MERGED_STATUS)
 
 
@@ -287,7 +297,7 @@ def issue_view(project: str, ticket: dict, store: captures.CaptureStore, data_di
     return {
         "id": ticket["id"], "project": project, "title": ticket.get("title"),
         "severity": PRIORITY_TO_SEVERITY.get(ticket.get("priority")), "priority": ticket.get("priority"),
-        "status": ticket.get("status"),
+        "status": ticket.get("status"), "origin": ticket.get("origin"),
         "area": w["area"], "expected": w["expected"], "actual": w["actual"], "repro": w["repro"],
         "capture": w["capture"], "capture_path": capture["path"] if capture else None,
         "pins": w["pins"], "pins_fingerprint": issues.pins_fingerprint(w["pins"]), "docs": w["docs"],
@@ -500,13 +510,14 @@ def list_issues(req: Request) -> tuple[int, dict]:
         rows.extend(issue_view(project["name"], t, store, data_dir) for t in result["tickets"] if is_issue(t))
     rows.sort(key=lambda r: (tdb.PRIORITY_ORDER.get(r["priority"], 4), r["created_at"] or ""))
     if req.query.get("spend") == "1":
-        prefixes = registered_prefixes(pr)
+        board = _board_spend(registered_prefixes(pr))   # every issue's figures in one pass (R-D43)
+        limits = settings.circle_limits(data_dir)        # data/settings.json once per request, not once per row
         for row in rows:
-            got = _spend(row["id"], prefixes)
+            got = board.get(row["id"]) or NO_SPEND
             attempts = fix_rounds(row["status"], row["notes"])
-            limit = settings.circle_limit(data_dir, row["project"])
+            limit = limits.get(row["project"]) or dict(settings.CIRCLE_LIMIT_DEFAULT)
             row.update(tokens=got["tokens"], main_tokens=got["main_tokens"], subagent_tokens=got["subagent_tokens"],
-                       attempts=attempts, sessions=len(got["sessions"]),
+                       attempts=attempts, sessions=got["sessions"],
                        circling=circling(attempts, got["main_tokens"], limit))
     return 200, {"issues": rows, "projects": heads}
 
@@ -655,6 +666,16 @@ def registered_prefixes(pr) -> frozenset:
 def _spend(ticket_id: str, prefixes: frozenset) -> dict:
     try:
         return spend.of_ticket(ticket_id, prefixes)
+    except spend.NotReady as exc:
+        raise Fail(503, str(exc)) from None
+
+
+NO_SPEND = {"tokens": 0, "main_tokens": 0, "subagent_tokens": 0, "sessions": 0}   # a ticket of_board does not name
+
+
+def _board_spend(prefixes: frozenset) -> dict:
+    try:
+        return spend.of_board(prefixes)
     except spend.NotReady as exc:
         raise Fail(503, str(exc)) from None
 

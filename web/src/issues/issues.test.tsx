@@ -9,7 +9,7 @@ import { DICTATION_UNAVAILABLE } from "./ReproSteps";
 import {
   AREA_HINT, AREA_PLACEHOLDER, NO_SCREENSHOT, PROJECT_REQUIRED, REPLACE_SHOT_TITLE, REQUIRED_LINE, SCREENSHOT_MISSING, statusOptions, TITLE_BLANK, TITLE_REQUIRED, WONT_FIX_LINE,
 } from "./IssueEditor";
-import { headerLabel, LIST_BESIDE_MIN_WIDTH, pruneSaved, SPEND_RETRY_MS, withSaved } from "./IssuesScreen";
+import { countLine, headerLabel, LIST_BESIDE_MIN_WIDTH, pruneSaved, SPEND_RETRY_MS, withSaved } from "./IssuesScreen";
 import { HISTORY_KEY, HISTORY_RESULTS, investigateTemplate, NO_HISTORY, NO_HISTORY_MATCH, orderHistory, SPEND_REFUSED } from "./IssueSpend";
 import { localTime } from "../shell/time";
 import { COMPACT_LIST_KEY, DRAFT_KEY, pinAt, pinCoordinate, removePin, SPEND_TITLE, splitDictation } from "./model";
@@ -27,7 +27,7 @@ const fingerprint = (pins: readonly IssuePin[]) => "fp" + JSON.stringify(pins).l
 
 function issue(id: string, over: Partial<Issue> = {}): Issue {
   return {
-    id, project: "alpha", title: "Title of " + id, severity: "minor", priority: "medium", status: "open", area: "", expected: "", actual: "",
+    id, project: "alpha", title: "Title of " + id, severity: "minor", priority: "medium", status: "open", origin: "user_report", area: "", expected: "", actual: "",
     repro: [], capture: null, capture_path: null, pins: [], docs: [], pinned_image_path: null,
     created_at: "2026-10-10 10:00:00", updated_at: "2026-10-10 10:00:00", notes: null, ...over,
     pins_fingerprint: over.pins_fingerprint ?? fingerprint(over.pins ?? []),
@@ -361,6 +361,53 @@ describe("the list: sort and filters in the URL", () => {
     add("Add Has screenshot No");
     expect(rowIds()).toEqual(["ALPH-T9-002", "ALPH-T9-001"]);
     expect(screen.getByTestId("issues-toolbar").textContent).toContain("2 of 3 issues");
+  });
+
+  it("filters by Origin, reported by you or no origin recorded: OR within, AND with the others, in the URL and counted (memory #426)", async () => {
+    server([LIST[0] as Issue, { ...LIST[1] as Issue, origin: null }, { ...LIST[2] as Issue, origin: null }]);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    const add = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const button = screen.getByTestId("issues-filter");
+    openFilters();
+    const origin = screen.getByTestId("filter-origin");
+    expect(within(origin).getAllByRole("button").map((b) => b.textContent)).toEqual(["+ Reported by you", "+ No origin recorded"]);
+    add("Add Origin No origin recorded");
+    expect(query().get("origin")).toBe("none");
+    expect(rowIds()).toEqual(["SIMP-T9-003", "ALPH-T9-002"]);
+    add("Add Origin Reported by you");
+    expect(query().get("origin")).toBe("reported,none");          // the table's order, whatever the clicks'
+    expect(rowIds()).toEqual(["SIMP-T9-003", "ALPH-T9-002", "ALPH-T9-001"]);
+    add("Add Status Open");
+    expect(rowIds()).toEqual(["ALPH-T9-001"]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Origin Reported by you" }));
+    expect(query().get("origin")).toBe("none");
+    expect(rowIds()).toEqual([]);                                   // no origin AND open: none
+    expect(screen.getByText("No issues match these filters")).toBeTruthy();
+    expect(button.textContent).toBe("Filters · 2");                // Status and Origin, one chip each
+    expect(screen.getByTestId("issues-toolbar").textContent).toContain("0 of 3 issues · bugs you reported");
+    // folded, the set chip stays as a tag; a reload keeps it
+    openFilters();
+    const tags = screen.getByTestId("chosen-tags");
+    expect([...tags.querySelectorAll(".spx-tag")].map((t) => t.textContent)).toEqual(["Status: Open×", "Origin: No origin recorded×"]);
+    cleanup();
+    open("/review/issues?origin=reported");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    expect(rowIds()).toEqual(["ALPH-T9-001"]);
+    expect(screen.getByTestId("issues-filter").textContent).toBe("Filters · 1");
+  });
+
+  it("the count line says what the page lists: the bugs you reported", async () => {
+    expect(countLine(2, 3)).toBe("2 of 3 issues · bugs you reported");
+    server(LIST);
+    open("/review/issues?status=open");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    expect(screen.getByText("1 of 3 issues · bugs you reported")).toBeTruthy();
+    cleanup();
+    setWidth(960);                                                  // the compact list beside an open issue says it too
+    open("/review/issues?status=open&id=ALPH-T9-001");
+    const compact = await screen.findByTestId("issue-list-compact");
+    expect(within(compact).getByText("1 of 3 issues · bugs you reported")).toBeTruthy();
   });
 
   it("folds the chip groups behind a Filters button naming how many are set, the set chips staying as removable tags (DASH-D1-043)", async () => {

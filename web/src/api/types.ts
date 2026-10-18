@@ -454,7 +454,8 @@ export interface IssuePin {
 
 /**
  * GET /api/issues, /api/issues/:id (server/routes/issues.py, DASH-D1-009): a view of a bug ticket
- * the user reported (memory #382). The write-up fields live in the ticket's description (R-D18).
+ * the user reported (memory #382) by the brain's rule: origin user_report, or none recorded (memory #426).
+ * The write-up fields live in the ticket's description (R-D18).
  */
 export interface Issue {
   id: string;
@@ -465,6 +466,8 @@ export interface Issue {
   severity: IssueSeverity | null;
   priority: TicketPriority;
   status: TicketStatus;
+  /** The ticket's own origin: "user_report", or null for a bug filed before the brain recorded origins. */
+  origin: "user_report" | null;
   area: string;
   expected: string;
   actual: string;

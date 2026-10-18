@@ -142,6 +142,7 @@ class World:
 def fresh_caches(monkeypatch):
     monkeypatch.setattr(spend, "_cache", {})
     monkeypatch.setattr(spend, "_tickets_of", {})
+    monkeypatch.setattr(spend, "_board", [])
     monkeypatch.setattr(issue_routes, "_git_cache", {})
 
 
@@ -224,6 +225,22 @@ def test_the_list_adds_spend_only_when_asked(world):
     code, got = world.call("GET", "/api/issues?project=alpha&spend=1")
     row = next(r for r in got["issues"] if r["id"] == tid)
     assert (row["tokens"], row["attempts"], row["sessions"], row["circling"]) == (2500, 0, 1, False)
+
+
+def test_the_lists_sessions_count_every_session_naming_the_issue_as_its_own_spend_does(world):
+    """The list's figures are spend.of_board's (R-D43, R-D44): a session with no usage recorded still
+    counts in sessions, as of_ticket counts it; one that does not name the issue does not."""
+    tid, other = world.issue(), world.issue(title="other")
+    world.session("s-a", T0, T0, f"see {tid}", main=(2500,))
+    world.session("s-quiet", "2026-10-02T10:00:00.000Z", "2026-10-02T10:00:00.000Z", f"thinking about {tid}")
+    world.session("s-other", "2026-10-03T10:00:00.000Z", "2026-10-03T10:00:00.000Z", f"only {other}", main=(10,))
+    rows = {r["id"]: r for r in world.call("GET", "/api/issues?spend=1")[1]["issues"]}
+    assert (rows[tid]["tokens"], rows[tid]["sessions"]) == (2500, 2)
+    assert (rows[other]["tokens"], rows[other]["sessions"]) == (10, 1)
+    own = spend_of(world, tid)
+    assert (own["tokens"], own["sessions"]) == (rows[tid]["tokens"], rows[tid]["sessions"])
+    assert spend.of_board(frozenset({"ALPH"}))[tid] == {"tokens": 2500, "main_tokens": 2500, "subagent_tokens": 0,
+                                                        "sessions": 2}
 
 
 def test_spend_is_cached_for_60_seconds_per_ticket(world):

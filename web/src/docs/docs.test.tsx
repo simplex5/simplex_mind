@@ -20,7 +20,7 @@ function json(body: unknown, status = 200): Response {
 
 function issue(id: string, over: Partial<Issue> = {}): Issue {
   return {
-    id, project: "alpha", title: "Title of " + id, severity: "minor", priority: "medium", status: "open", area: "", expected: "", actual: "",
+    id, project: "alpha", title: "Title of " + id, severity: "minor", priority: "medium", status: "open", origin: "user_report", area: "", expected: "", actual: "",
     repro: [], capture: null, capture_path: null, pins: [], pins_fingerprint: "fp", docs: [], pinned_image_path: null,
     created_at: "2026-10-10 10:00:00", updated_at: "2026-10-10 10:00:00", notes: null, ...over,
   };
