@@ -1,4 +1,6 @@
 import * as React from "react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Icon } from "../Icon";
 import "./SideNav.css";
 
 /** App sidebar: square "S" mark + wordmark header, mono section heads, items with a 2.5px accent rule when active. */
@@ -10,27 +12,43 @@ export interface SideNavProps {
   onChange?: (value: string) => void;
   /** Pinned bottom slot (status, user). */
   footer?: React.ReactNode;
+  /** Slid off to the left, leaving a narrow rail with the toggle (DASH-D1-054). @default false */
+  collapsed?: boolean;
+  /** Called with the new state when the toggle is pressed. No toggle is drawn without it. */
+  onCollapsedChange?: (collapsed: boolean) => void;
   style?: React.CSSProperties;
   className?: string;
 }
 
-export function SideNav({ brand = "simplex_mind", sections = [], value, onChange, footer, style, className = "" }: SideNavProps) {
+export function SideNav({ brand = "simplex_mind", sections = [], value, onChange, footer, collapsed = false, onCollapsedChange, style, className = "" }: SideNavProps) {
+  const hint = collapsed ? "Show the menu" : "Hide the menu";
+  // One panel at full width; the nav narrows to the rail and clips it from the left, so the
+  // toggle at the head's right end stays in place (and keeps focus) while the rest slides away.
   return (
-    <nav className={`spx-sidenav ${className}`} style={style}>
-      <div className="spx-sidenav__head"><span className="spx-sidenav__mark">S</span><span className="spx-sidenav__name">{brand}</span></div>
-      <div className="spx-sidenav__body">
-        {sections.map((sec, i) => (
-          <div key={i}>
-            {sec.title && <div className="spx-sidenav__sec">{sec.title}</div>}
-            {sec.items.map((it) => (
-              <button key={it.value} className={`spx-sidenav__item ${value === it.value ? "spx-sidenav__item--active" : ""}`} onClick={() => onChange && onChange(it.value)}>
-                {it.icon}<span>{it.label}</span>{it.count !== undefined && <span className="spx-sidenav__count">{it.count}</span>}
-              </button>
-            ))}
-          </div>
-        ))}
+    <nav className={`spx-sidenav ${collapsed ? "spx-sidenav--collapsed" : ""} ${className}`} style={style}>
+      <div className="spx-sidenav__panel">
+        <div className="spx-sidenav__head">
+          <span className="spx-sidenav__mark">S</span><span className="spx-sidenav__name">{brand}</span>
+          {onCollapsedChange && (
+            <button type="button" className="spx-sidenav__toggle" aria-label={hint} title={hint} aria-expanded={!collapsed} onClick={() => onCollapsedChange(!collapsed)}>
+              <Icon icon={collapsed ? PanelLeftOpen : PanelLeftClose} />
+            </button>
+          )}
+        </div>
+        <div className="spx-sidenav__body">
+          {sections.map((sec, i) => (
+            <div key={i}>
+              {sec.title && <div className="spx-sidenav__sec">{sec.title}</div>}
+              {sec.items.map((it) => (
+                <button key={it.value} className={`spx-sidenav__item ${value === it.value ? "spx-sidenav__item--active" : ""}`} onClick={() => onChange && onChange(it.value)}>
+                  {it.icon}<span>{it.label}</span>{it.count !== undefined && <span className="spx-sidenav__count">{it.count}</span>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+        {footer && <div className="spx-sidenav__foot">{footer}</div>}
       </div>
-      {footer && <div className="spx-sidenav__foot">{footer}</div>}
     </nav>
   );
 }
