@@ -16,3 +16,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 03-2026-10-17_navigation-sort-filter-manual-tests.md — 2026-10-18 01:32
+
+**Result:** 74 of 78 steps passed; B7 failed for the user (notes order after a reload, DASH-D1-063, not reproduced), C10 not checkable (its filters matched no memories, checklist defect), E4 unmarked, F1 capture names unreadable (finding on DASH-D1-018); closed DASH-D1-005, 013, 015, 017, 020, 025, 027
+
+**Tickets:**
+- DASH-D1-063 — B7 failed: A reload keeps the panel.
+
