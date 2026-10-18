@@ -82,7 +82,7 @@ describe("Overview", () => {
     stubFetch(() => undefined);
     window.history.replaceState(null, "", "/overview");
     render(<App />);
-    const label = screen.getByTestId("overview-label");
+    const label = await screen.findByTestId("overview-label");
     await waitFor(() => expect(label.textContent).toBe("simplex_mind · alpha"));
     const name = label.querySelector("[data-product-name]") as HTMLElement;
     expect(name.textContent).toBe("simplex_mind");

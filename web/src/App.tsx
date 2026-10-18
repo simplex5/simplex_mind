@@ -1,21 +1,28 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { CapturesProvider } from "./captures/CapturesProvider";
-import { CapturesScreen } from "./captures/CapturesScreen";
-import { ChecklistList } from "./checklist/ChecklistList";
-import { ChecklistRunner } from "./checklist/ChecklistRunner";
-import { DocsScreen } from "./docs/DocsScreen";
-import { IssuesScreen } from "./issues/IssuesScreen";
-import { RoundsScreen } from "./rounds/RoundsScreen";
-import { NotesScreen } from "./notes/NotesScreen";
-import { BoardScreen } from "./screens/BoardScreen";
-import { MemoryScreen } from "./screens/MemoryScreen";
-import { OverviewScreen } from "./screens/OverviewScreen";
-import { SessionsScreen } from "./sessions/SessionsScreen";
+import { DashedNote } from "./screens/states";
 import { OverviewProvider } from "./shell/overview";
+import { lazyScreen, ScreenBoundary } from "./shell/ScreenBoundary";
 import { Shell } from "./shell/Shell";
 import { ToastProvider } from "./shell/toast";
-import { VerifyScreen } from "./verify/VerifyScreen";
 import { type Params, useRoutes } from "./router";
+
+// Each routed screen is its own chunk, loaded the first time its route is shown (ruling R-D47:
+// split the build, never raise the chunk-size warning limit). The Shell, providers and router stay
+// in the main chunk. A chunk that fails to load (the page was built again while this tab was open)
+// shows a reload note in its place (ScreenBoundary, ruling R-D48).
+const OverviewScreen = lazyScreen(() => import("./screens/OverviewScreen").then((m) => m.OverviewScreen));
+const ChecklistList = lazyScreen(() => import("./checklist/ChecklistList").then((m) => m.ChecklistList));
+const ChecklistRunner = lazyScreen(() => import("./checklist/ChecklistRunner").then((m) => m.ChecklistRunner));
+const IssuesScreen = lazyScreen(() => import("./issues/IssuesScreen").then((m) => m.IssuesScreen));
+const CapturesScreen = lazyScreen(() => import("./captures/CapturesScreen").then((m) => m.CapturesScreen));
+const VerifyScreen = lazyScreen(() => import("./verify/VerifyScreen").then((m) => m.VerifyScreen));
+const DocsScreen = lazyScreen(() => import("./docs/DocsScreen").then((m) => m.DocsScreen));
+const BoardScreen = lazyScreen(() => import("./screens/BoardScreen").then((m) => m.BoardScreen));
+const RoundsScreen = lazyScreen(() => import("./rounds/RoundsScreen").then((m) => m.RoundsScreen));
+const MemoryScreen = lazyScreen(() => import("./screens/MemoryScreen").then((m) => m.MemoryScreen));
+const SessionsScreen = lazyScreen(() => import("./sessions/SessionsScreen").then((m) => m.SessionsScreen));
+const NotesScreen = lazyScreen(() => import("./notes/NotesScreen").then((m) => m.NotesScreen));
 
 export interface AppRoute {
   pattern: string;
@@ -53,7 +60,17 @@ export function App() {
     <ToastProvider>
       <OverviewProvider>
         <CapturesProvider active={Boolean(hit?.route.review)}>
-          <Shell active={hit?.route.nav}>{hit ? hit.route.render(hit.params) : null}</Shell>
+          <Shell active={hit?.route.nav}>
+            {/* Inside the Shell, so the side bar stays while a screen's chunk loads. Keyed by the route:
+                the screen being left unmounts at once (its cleanup runs, e.g. the runner's save on
+                leave), not kept hidden behind the fallback until the next screen's chunk arrives, and
+                a failed load's note is cleared by the next route. */}
+            <ScreenBoundary key={hit?.route.pattern}>
+              <Suspense fallback={<div style={{ padding: 24 }}><DashedNote testId="screen-loading">Loading…</DashedNote></div>}>
+                {hit ? hit.route.render(hit.params) : null}
+              </Suspense>
+            </ScreenBoundary>
+          </Shell>
         </CapturesProvider>
       </OverviewProvider>
     </ToastProvider>

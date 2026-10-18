@@ -72,8 +72,23 @@ describe("App routing", () => {
       screen.getByRole("button", { name: "Board" }).click();
     });
     expect(window.location.pathname).toBe("/board");
-    expect(screen.getByText(/ · drag cards between columns$/)).toBeTruthy();
+    expect(await screen.findByText(/ · drag cards between columns$/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Board" }).className).toContain("spx-sidenav__item--active");
+  });
+
+  it("shows the loading note inside the Shell until a screen's chunk arrives, then the screen (R-D47)", async () => {
+    // Rounds is opened by no other test in this file: its lazy screen has not loaded yet, so the
+    // first render suspends (a lazy import resolves on a later tick even when the module is cached).
+    vi.stubGlobal("fetch", vi.fn(async (path: string) =>
+      jsonResponse(path === "/api/health" ? { ok: true, version: "0.1.0", brain_root: "/tmp/brain", brain_found: true }
+        : path === "/api/rounds" ? { rounds: [], tickets: [] } : [])));
+    window.history.replaceState(null, "", "/rounds");
+    render(<App />);
+    expect(screen.getByTestId("screen-loading").textContent).toBe("Loading…");
+    expect(screen.getByRole("button", { name: "Rounds" }).className).toContain("spx-sidenav__item--active");
+    expect(screen.queryByTestId("pick")).toBeNull();
+    expect(await screen.findByTestId("pick")).toBeTruthy();
+    expect(screen.queryByTestId("screen-loading")).toBeNull();
   });
 
   it("lists /api/projects under PROJECTS with each branch on its own line", async () => {
