@@ -9,3 +9,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 02-2026-10-17_captures-delete-duplicate-manual-tests.md — 2026-10-17 22:19
+
+**Result:** All 13 passed: drag onto another capture adds nothing, Delete sends the screenshot to the trash and Restore brings it back, Duplicate makes one unassigned copy
+
+**Tickets:**
+- (none)
+

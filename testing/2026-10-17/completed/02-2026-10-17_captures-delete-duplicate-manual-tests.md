@@ -12,7 +12,7 @@ your marks.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099; every step still matches the code. P1 asks for db7a099; Covers adds web/src/captures/model.ts, which now decides the NEW badge and the `Unassigned` select; the Known limits line on the two double-failure cases is gone, because they were fixed in 2671620 (DASH-D1-008 F18 and F19: a leftover copy goes to the trash, never deleted, and the trash error keeps its cause).
 **Covers:** server/captures.py, server/routes/captures.py, web/src/captures/CapturesScreen.tsx, web/src/captures/CapturesProvider.tsx, web/src/captures/model.ts
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 Steps C2 to C4 move real screenshots from `~/Pictures/Screenshots` to your desktop Trash. Use
@@ -24,19 +24,19 @@ The dashboard has no venv of its own; nothing has to be activated.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** The server
       running since before this change has no Delete or Duplicate route. In the terminal where
-      `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: a line `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`
+      Pass: a line `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`
       and the browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "running on $BASE, press Ctrl-C to stop" -->
+      <!-- src: bin/<user>-dashboard say "running on $BASE, press Ctrl-C to stop" -->
       Fail: `already running on http://127.0.0.1:4317` (the old server was not stopped: find its
       terminal and stop it first), or an error. Paste the output.
 - [ ] **P3. The Captures screen shows at least two captures.** Open Captures in the side bar. If
@@ -80,7 +80,7 @@ The dashboard has no venv of its own; nothing has to be activated.
 - [ ] **C1. Deleting the duplicate trashes only the dashboard's copy.** On the `(copy)` card from
       B1, press the trash icon (tooltip `Delete <name>`).
       Pass: a dialog titled `Delete capture` with exactly one line starting `Moved to the trash:`
-      that names a file under `/home/simplex/projects/simplex_dashboard/data/captures/`, and no
+      that names a file under `/home/<user>/projects/<user>_dashboard/data/captures/`, and no
       line naming `Pictures/Screenshots`. Press `Move to trash`: a toast `<name> moved to the trash`
       and the card is gone. In the Files app's Trash there is now a file with the card's own name,
       ending in `(copy).png` (not a name like `c3f9....png`).
@@ -90,7 +90,7 @@ The dashboard has no venv of its own; nothing has to be activated.
 - [ ] **C2. Deleting a screenshot from the watched folder trashes the original.** Press PrtSc,
       wait for the toast `<name> captured`, and write the name in this step's Evidence box. Press that card's trash
       icon.
-      Pass: the dialog shows `Moved to the trash: /home/simplex/Pictures/Screenshots/<name>` and
+      Pass: the dialog shows `Moved to the trash: /home/<user>/Pictures/Screenshots/<name>` and
       `Removed (the trash keeps the same image): ` followed by a file under `data/captures/`. Press
       `Move to trash`: the toast `<name> moved to the trash`, the card is gone, the file is gone
       from `~/Pictures/Screenshots` in the Files app, and the Trash holds it under its own name.
@@ -108,7 +108,7 @@ The dashboard has no venv of its own; nothing has to be activated.
 - [ ] **C5. An original changed since capture is kept.** Press PrtSc and wait for its toast. Then
       change that file on disk by appending one byte (most image viewers ignore it):
       ```
-      F=$(ls -t /home/simplex/Pictures/Screenshots/* | head -1); echo "F=$F"; printf x >> "$F"
+      F=$(ls -t /home/<user>/Pictures/Screenshots/* | head -1); echo "F=$F"; printf x >> "$F"
       ```
       Write the printed path in this step's Evidence box. Press that card's trash icon.
       Pass: the dialog shows `The original stays: <that path> changed since it was captured` and
@@ -135,7 +135,7 @@ The dashboard has no venv of its own; nothing has to be activated.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | Shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | Builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| `<user>-dashboard` | Builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
 | `ls -t ... \| head -1; printf x >> "$F"` | C5 only: appends one byte to the newest screenshot so it differs from the dashboard's copy |
 
 No step spends money or pushes anything.
