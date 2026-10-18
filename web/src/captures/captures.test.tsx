@@ -440,7 +440,8 @@ describe("Captures sort (DASH-D1-018)", () => {
     expect(screen.getByTestId("captures-filter").getAttribute("aria-label")).toBe("Filters · 1 set");
     await act(async () => { screen.getByRole("button", { name: "Checklists" }).click(); });
     expect(window.location.pathname).toBe("/checklists");
-    await act(async () => { screen.getByTestId("back").click(); });
+    const back = await screen.findByTestId("back");
+    await act(async () => { back.click(); });
     await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/review/captures?sort=oldest&assignment=unassigned"));
     await waitFor(() => expect(names()).toEqual(["c.png", "b.png"]));
     expect((screen.getByLabelText("Sort") as HTMLSelectElement).value).toBe("Oldest first");
