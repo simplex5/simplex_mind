@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EVIDENCE_LINE, exportReviewed, NOTHING_PASTED, SEEN_LINE, seenFence, type Marks } from "./export";
 import { applySavedMarks, marksFromReviewed, stepFingerprints, withFingerprints } from "./marks";
-import { type Block, parseChecklist } from "./parse";
+import { type Block, clInline, codeSpanAt, parseChecklist, visibleLines } from "./parse";
 import { checklistRoute } from "./route";
 
 // Eight real checklists copied from simplex_mind/testing/ (one with prerequisite boxes, one with
@@ -417,5 +417,60 @@ describe("HTML comments are not rendered (F1)", () => {
     expect(doc.items[1]?.blocks).toEqual([{ type: "p", text: "~~~ <!-- kept in a tilde fence --> ~~~" }]);
     expect(doc.items[2]?.blocks).toEqual([{ type: "p", text: "after" }, { type: "pass", text: "a <!-- never closed" }]);
     expect(exportReviewed(raw, doc, {})).toBe(raw);
+  });
+});
+
+describe("code spans read the CommonMark way (DASH-D1-051)", () => {
+  it("reads single, double and triple backtick spans", () => {
+    expect(clInline("a `one` b")).toEqual([{ kind: "text", text: "a " }, { kind: "code", text: "one" }, { kind: "text", text: " b" }]);
+    expect(clInline("a ``two`` b")).toEqual([{ kind: "text", text: "a " }, { kind: "code", text: "two" }, { kind: "text", text: " b" }]);
+    expect(clInline("a ```three``` b")).toEqual([{ kind: "text", text: "a " }, { kind: "code", text: "three" }, { kind: "text", text: " b" }]);
+  });
+
+  it("keeps a single backtick inside a double span, stripping one space from each end", () => {
+    expect(clInline("run `` ` `` here")).toEqual([{ kind: "text", text: "run " }, { kind: "code", text: "`" }, { kind: "text", text: " here" }]);
+    expect(clInline("``echo '`'``")).toEqual([{ kind: "code", text: "echo '`'" }]);
+    // a shorter or longer run inside does not close the span
+    expect(clInline("`a``b```c`")).toEqual([{ kind: "code", text: "a``b```c" }]);
+    // only one space each side, and only when both ends have one; all spaces stay as they are
+    expect(clInline("`  x  `")).toEqual([{ kind: "code", text: " x " }]);
+    expect(clInline("` x`")).toEqual([{ kind: "code", text: " x" }]);
+    expect(clInline("`   `")).toEqual([{ kind: "code", text: "   " }]);
+  });
+
+  it("keeps <!-- inside a double span as code, and the line shows it", () => {
+    const line = "Pass: ``echo '<!--'`` prints <!--.";
+    expect(clInline(line)).toEqual([{ kind: "text", text: "Pass: " }, { kind: "code", text: "echo '<!--'" }, { kind: "text", text: " prints <!--." }]);
+    expect(visibleLines([line])).toEqual([line]);
+    const doc = parseChecklist(["- [ ] **A1. Echo.**", "      " + line, ""].join("\n"));
+    const pass = doc.items[0]!.blocks[0]!;
+    expect(pass).toEqual({ type: "pass", text: "``echo '<!--'`` prints <!--." });
+    expect(clInline("text" in pass ? pass.text : "")).toEqual([{ kind: "code", text: "echo '<!--'" }, { kind: "text", text: " prints <!--." }]);
+  });
+
+  it("an unmatched run is text, and the scan goes on after it", () => {
+    expect(clInline("a ``b` c")).toEqual([{ kind: "text", text: "a ``b` c" }]);
+    expect(clInline("`` x `y`")).toEqual([{ kind: "text", text: "`` x " }, { kind: "code", text: "y" }]);
+    expect(clInline("``")).toEqual([{ kind: "text", text: "``" }]);
+  });
+
+  it("**bold** beside code keeps working, and stars inside code stay code", () => {
+    expect(clInline("**Run** `make` then **check**")).toEqual([
+      { kind: "strong", text: "Run" }, { kind: "text", text: " " }, { kind: "code", text: "make" }, { kind: "text", text: " then " }, { kind: "strong", text: "check" },
+    ]);
+    expect(clInline("`**not bold**`")).toEqual([{ kind: "code", text: "**not bold**" }]);
+    expect(clInline("a ``b **c**")).toEqual([{ kind: "text", text: "a ``b " }, { kind: "strong", text: "c" }]);
+  });
+
+  it("visibleLines reads the same spans: a comment inside a span longer than its inner runs stays as code", () => {
+    // the old scan closed `a` at the first backtick of ```, so the comment after it was hidden
+    const line = "`a```<!-- c -->` after <!-- gone -->";
+    expect(visibleLines([line])).toEqual(["`a```<!-- c -->` after"]);
+    expect(clInline(visibleLines([line])[0])).toEqual([{ kind: "code", text: "a```<!-- c -->" }, { kind: "text", text: " after" }]);
+    // the same lines as server/tests/test_verify.py's, so the server reads what is shown here
+    expect(visibleLines(["``a <!-- x --> `b`"])).toEqual(["``a  `b`"]);
+    expect(codeSpanAt("`a``b```c`", 0)).toEqual({ run: 1, close: 9 });
+    expect(codeSpanAt("``a`", 0)).toEqual({ run: 2, close: -1 });
+    expect(parseChecklist("- [ ] **A1. Run `a```<!-- c -->` now**\n").items.map((i) => i.title)).toEqual(["Run `a```<!-- c -->` now"]);
   });
 });

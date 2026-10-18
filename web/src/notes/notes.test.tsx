@@ -7,7 +7,7 @@ import { DRAFT_KEY, emptyDraft, noteDraft, NOTE_TITLE_MAX } from "../issues/mode
 import { parentOf } from "../shell/back";
 import { navSections } from "../shell/Shell";
 import { localTime } from "../shell/time";
-import { brainTagLine, CHANGED_ELSEWHERE_LINE, DELETED_LINE, draftHasContent, HELD_GONE_LINE, HELD_HIDDEN_LINE, REPLACE_DRAFT_LINE, SAVE_KEYS } from "./NotesScreen";
+import { brainTagLine, CHANGED_ELSEWHERE_LINE, DELETED_LINE, draftHasContent, HELD_GONE_LINE, HELD_HIDDEN_LINE, NOTE_REQUIRED, PROJECT_REQUIRED, PROJECTS_WAITING, REPLACE_DRAFT_LINE, SAVE_KEYS } from "./NotesScreen";
 import { baseOf, memoryScope, type Note, promotedHref, sortNotes, TEXT_MAX, textLength } from "./model";
 
 // Notes (DASH-D1-029). The api module is the real one: every request goes through fetch to the stub
@@ -352,17 +352,14 @@ describe("the composer", () => {
     await waitFor(() => expect(cardIds()).toEqual(["n20261017T100000-000101"]));
   });
 
-  it("with no one project chosen asks which, simplex_mind first; Save note sends it; a blank note cannot be saved", async () => {
+  it("with no one project chosen asks which, simplex_mind first; Save note sends it", async () => {
     const srv = server();
     open("/notes");
     const composer = await screen.findByTestId("composer");
     const save = within(composer).getByRole("button", { name: "Save note" }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
     const which = await within(composer).findByLabelText("Note project") as HTMLSelectElement;
     expect(which.value).toBe("simplex_mind");
     fireEvent.change(which, { target: { value: "alpha" } });
-    fireEvent.change(within(composer).getByLabelText("New note"), { target: { value: "   " } });
-    expect(save.disabled).toBe(true);
     fireEvent.change(within(composer).getByLabelText("New note"), { target: { value: "for alpha" } });
     fireEvent.click(save);
     await waitFor(() => expect(writes(srv)).toEqual([{ method: "POST", path: "/api/notes", body: { project: "alpha", text: "for alpha" } }]));
@@ -377,6 +374,109 @@ describe("the composer", () => {
     expect((within(composer).getByRole("button", { name: "Save note" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(within(composer).getByLabelText("New note"), { key: "Enter", ctrlKey: true });
     expect(writes(srv)).toEqual([]);
+  });
+});
+
+describe("Save with no text says what it needs (R-D45)", () => {
+  it("the composer's text is starred; Save note with none sends nothing, says so under it and focuses it; typing removes the line", async () => {
+    const srv = server();
+    open("/notes?project=alpha");
+    const composer = await screen.findByTestId("composer");
+    const box = within(composer).getByLabelText("New note") as HTMLTextAreaElement;
+    expect(box.getAttribute("aria-required")).toBe("true");
+    expect(within(composer).getByTestId("required-mark").textContent).toBe("*(required)");
+    const save = within(composer).getByRole("button", { name: "Save note" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    expect(within(composer).queryByTestId("note-required")).toBeNull();
+    fireEvent.change(box, { target: { value: "   " } });
+    save.focus();
+    fireEvent.click(save);
+    expect(within(composer).getByTestId("note-required").textContent).toBe(NOTE_REQUIRED);
+    expect(NOTE_REQUIRED).toBe("Required: write the note");
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: "a thought" } });
+    expect(within(composer).queryByTestId("note-required")).toBeNull();
+    expect(writes(srv)).toEqual([]);
+    fireEvent.click(save);
+    await waitFor(() => expect(writes(srv)).toEqual([{ method: "POST", path: "/api/notes", body: { project: "alpha", text: "a thought" } }]));
+  });
+
+  it("the editor's text is starred; Save with it emptied sends nothing, says so under it and focuses it; typing removes the line", async () => {
+    const srv = server();
+    open("/notes");
+    await screen.findByTestId("note-" + N1);
+    fireEvent.click(within(card(N1)).getByRole("button", { name: "Edit" }));
+    const box = within(card(N1)).getByLabelText("Edit note") as HTMLTextAreaElement;
+    expect(box.getAttribute("aria-required")).toBe("true");
+    expect(within(card(N1)).getByTestId("required-mark").textContent).toBe("*(required)");
+    fireEvent.change(box, { target: { value: "" } });
+    const save = within(card(N1)).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    save.focus();
+    fireEvent.click(save);
+    expect(within(card(N1)).getByTestId("note-required").textContent).toBe(NOTE_REQUIRED);
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: "Kept words" } });
+    expect(within(card(N1)).queryByTestId("note-required")).toBeNull();
+    expect(writes(srv)).toEqual([]);
+    fireEvent.click(save);
+    await waitFor(() => expect(writes(srv)).toEqual([{ method: "PATCH", path: "/api/notes/" + N1, body: { text: "Kept words", base: NOTES[0]?.time } }]));
+  });
+});
+
+describe("Save note with no project says what it waits for (R-D45)", () => {
+  /** The fake server, with /api/projects answered by `projects` instead. */
+  const withProjects = (projects: () => Promise<Response>) => {
+    const srv = server();
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => (path === "/api/projects" ? projects() : inner(path, init))));
+    return srv;
+  };
+
+  it("with no project to choose, the starred select says Required: choose a project, gets the focus, and nothing is sent", async () => {
+    let read = 0;
+    const srv = withProjects(async () => { read += 1; return json([]); });
+    open("/notes");
+    const composer = await screen.findByTestId("composer");
+    const which = within(composer).getByLabelText("Note project") as HTMLSelectElement;
+    expect(which.getAttribute("aria-required")).toBe("true");
+    expect(within(composer).getAllByTestId("required-mark")).toHaveLength(2);   // the text's and the project's
+    await waitFor(() => expect(read).toBeGreaterThan(0));
+    await act(async () => { await Promise.resolve(); });   // the empty list is read: there is nothing to choose
+    fireEvent.change(within(composer).getByLabelText("New note"), { target: { value: "a thought" } });
+    const save = within(composer).getByRole("button", { name: "Save note" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    expect(within(composer).queryByText(PROJECT_REQUIRED)).toBeNull();
+    save.focus();
+    fireEvent.click(save);
+    expect(within(composer).getByText(PROJECT_REQUIRED).closest(".spx-field__hint--error")).toBeTruthy();
+    expect(PROJECT_REQUIRED).toBe("Required: choose a project");
+    expect(document.activeElement).toBe(which);
+    expect(within(composer).queryByTestId("note-required")).toBeNull();
+    expect(writes(srv)).toEqual([]);
+  });
+
+  it("while the project list is loading the line says Waiting for the project list and nothing is sent; once it arrives the line goes and Save sends", async () => {
+    let answer: (r: Response) => void = () => undefined;
+    let held: Promise<Response> | null = null;
+    const srv = withProjects(() => {
+      held ??= new Promise<Response>((r) => { answer = r; });
+      return held;
+    });
+    open("/notes");
+    const composer = await screen.findByTestId("composer");
+    fireEvent.change(within(composer).getByLabelText("New note"), { target: { value: "a thought" } });
+    fireEvent.click(within(composer).getByRole("button", { name: "Save note" }));
+    expect(within(composer).getByText(PROJECTS_WAITING).closest(".spx-field__hint--error")).toBeTruthy();
+    expect(PROJECTS_WAITING).toBe("Waiting for the project list");
+    expect(document.activeElement).toBe(within(composer).getByLabelText("Note project"));
+    expect(writes(srv)).toEqual([]);
+    await act(async () => { answer(json(PROJECTS)); });
+    await waitFor(() => expect(within(composer).queryByText(PROJECTS_WAITING)).toBeNull());
+    expect(within(composer).queryByText(PROJECT_REQUIRED)).toBeNull();
+    expect((within(composer).getByLabelText("Note project") as HTMLSelectElement).value).toBe("simplex_mind");
+    fireEvent.click(within(composer).getByRole("button", { name: "Save note" }));
+    await waitFor(() => expect(writes(srv)).toEqual([{ method: "POST", path: "/api/notes", body: { project: "simplex_mind", text: "a thought" } }]));
   });
 });
 

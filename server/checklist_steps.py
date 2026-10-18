@@ -64,6 +64,26 @@ def _kept(text: str) -> str | None:
     return text.rstrip(_JS_WS) if _trim(text) else None
 
 
+def code_span_at(s: str, at: int) -> tuple[int, int]:
+    """(run, close) for the run of backticks starting at `at` (parse.ts codeSpanAt, CommonMark): the run's
+    length, and where the next run of exactly as many backticks starts, or -1 when none follows."""
+    def run_at(k: int) -> int:
+        j = k
+        while j < len(s) and s[j] == "`":
+            j += 1
+        return j - k
+    run = run_at(at)
+    j = at + run
+    while True:
+        k = s.find("`", j)
+        if k < 0:
+            return run, -1
+        m = run_at(k)
+        if m == run:
+            return run, k
+        j = k + m
+
+
 def visible_lines(lines: list[str]) -> list[str | None]:
     """Each line as shown (parse.ts visibleLines, the one rule of the checklist runner and the Docs
     reader; server/docs.py uses this one): HTML comments removed outside ``` and ~~~ fences and
@@ -96,10 +116,9 @@ def visible_lines(lines: list[str]) -> list[str | None]:
                 text += rest
                 break
             if tick >= 0 and (opened < 0 or tick < opened):
-                # a code span runs to the next run of as many backticks; without one the backticks are text
-                run = re.match(r"`+", rest[tick:]).group(0)
-                close = rest.find(run, tick + len(run))
-                up_to = tick + len(run) if close < 0 else close + len(run)
+                # a code span runs to the next run of exactly as many backticks; without one the backticks are text
+                run, close = code_span_at(rest, tick)
+                up_to = tick + run if close < 0 else close + run
                 text, rest = text + rest[:up_to], rest[up_to:]
                 continue
             end = rest.find("-->", opened + 4)

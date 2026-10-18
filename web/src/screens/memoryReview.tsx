@@ -6,6 +6,7 @@ import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
 import { Tag } from "../components/core/Tag";
 import { SpecTable } from "../components/data/SpecTable";
+import { RequiredMark } from "../components/forms/Input";
 import { Icon } from "../components/Icon";
 import { TAKEN, takenBands } from "../captures/model";
 import { navigate } from "../router";
@@ -135,16 +136,35 @@ export function MemoryReviewActions({ busy, onCorrect, onFix, onWrong }: { busy:
   );
 }
 
+/** Under the correction when Save correction is pressed with it empty, or as the entry has it (R-D45, as New issue's R-D42). */
+export const CORRECTION_REQUIRED = "Required: write the correction";
+export const CHANGE_REQUIRED = "Required: change the text";
+
+/** What the correction still needs before Save correction sends it, or null when it can go. */
+function correctionNeeds(text: string, content: string): string | null {
+  if (text.trim() === "") return CORRECTION_REQUIRED;
+  return text.trim() === content.trim() ? CHANGE_REQUIRED : null;
+}
+
 /**
- * Fix it's inline editor: the entry's text in a mono box, Save correction (off until the text is
- * changed) and Cancel. `save` answers the brain's refusal (shown under the box, the text kept) or null
- * when the correction was written.
+ * Fix it's inline editor: the entry's text in a mono box, starred, Save correction and Cancel. Save
+ * correction with the text empty or unchanged sends nothing, says what it needs under the box and
+ * moves focus to it (R-D45). `save` answers the brain's refusal (shown under the box, the text kept)
+ * or null when the correction was written.
  */
 export function FixEditor({ content, save, onCancel }: { content: string; save: (text: string) => Promise<string | null>; onCancel: () => void }) {
   const [text, setText] = React.useState(content);
   const [busy, setBusy] = React.useState(false);
   const [refusal, setRefusal] = React.useState<string | null>(null);
+  const [asked, setAsked] = React.useState(false);
+  const box = React.useRef<HTMLTextAreaElement>(null);
+  const needs = correctionNeeds(text, content);
   const go = async () => {
+    if (needs !== null) {
+      setAsked(true);
+      box.current?.focus();
+      return;
+    }
     setBusy(true);
     setRefusal(null);
     try {
@@ -155,9 +175,12 @@ export function FixEditor({ content, save, onCancel }: { content: string; save: 
   };
   return (
     <div data-testid="fix-editor" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <textarea aria-label="Correction" value={text} disabled={busy} onChange={(e) => setText(e.target.value)} style={monoArea}></textarea>
+      <span style={kitMono}>Correction<RequiredMark /></span>
+      <textarea ref={box} aria-label="Correction" aria-required value={text} disabled={busy} style={monoArea}
+        onChange={(e) => { setText(e.target.value); if (correctionNeeds(e.target.value, content) === null) setAsked(false); }}></textarea>
+      {asked && needs !== null && <span data-testid="fix-required" className="spx-field__hint spx-field__hint--error">{needs}</span>}
       <div style={{ display: "flex", gap: 8 }}>
-        <Button size="sm" disabled={busy || text.trim() === "" || text.trim() === content.trim()} onClick={() => void go()}>Save correction</Button>
+        <Button size="sm" disabled={busy} onClick={() => void go()}>Save correction</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
       <Refusal text={refusal} testId="fix-refusal" />

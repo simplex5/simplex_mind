@@ -172,6 +172,16 @@ describe("the markdown reader (a small safe one)", () => {
     expect(parseMarkdown("cited `<!-- src: File.py symbol -->` beside it")).toEqual([{ type: "p", text: "cited `<!-- src: File.py symbol -->` beside it" }]);
   });
 
+  it("reads code spans the CommonMark way, as the checklist runner does (DASH-D1-051)", () => {
+    expect(parseInline("a `one` b")).toEqual([{ kind: "text", text: "a " }, { kind: "code", text: "one" }, { kind: "text", text: " b" }]);
+    expect(parseInline("a ``two`` b")).toEqual([{ kind: "text", text: "a " }, { kind: "code", text: "two" }, { kind: "text", text: " b" }]);
+    // a span holding a backtick, and one holding <!--
+    expect(parseInline("run `` ` `` here")).toEqual([{ kind: "text", text: "run " }, { kind: "code", text: "`" }, { kind: "text", text: " here" }]);
+    expect(parseInline("``echo '<!--'`` and **bold**")).toEqual([{ kind: "code", text: "echo '<!--'" }, { kind: "text", text: " and " }, { kind: "strong", text: "bold" }]);
+    // an unmatched run is text
+    expect(parseInline("a ``b` c")).toEqual([{ kind: "text", text: "a ``b` c" }]);
+  });
+
   it("an unclosed <!-- in inline code or prose hides nothing: the rest of the doc is shown (review F1)", () => {
     expect(parseMarkdown("Intro\n\nStart a comment with `<!--` in HTML.\n\n## Next section\n\nMore text.")).toEqual([
       { type: "p", text: "Intro" },

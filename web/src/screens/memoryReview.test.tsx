@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { App } from "../App";
 import type { MemoryEntryFull, Overview, Project, ReviewItem } from "../api/types";
 import { archiveLine, recallLine, restoreLine } from "./memoryModel";
-import { REVIEW_SORTS, WRONG_REASON } from "./memoryReview";
+import { CHANGE_REQUIRED, CORRECTION_REQUIRED, REVIEW_SORTS, WRONG_REASON } from "./memoryReview";
 
 // Needs review and New memory (DASH-D1-034). The api module is the real one: every request goes through
 // fetch to the stub below, a small fake brain that keeps the entries, the reviewed ids and the distiller
@@ -310,10 +310,6 @@ describe("Correct, Fix it, Wrong (DASH-D1-034)", () => {
     const area = within(editor).getByLabelText("Correction") as HTMLTextAreaElement;
     expect(area.value).toBe("Beta deploy event");
     expect(area.style.fontFamily).toBe("var(--font-mono)");
-    const save = () => within(screen.getByTestId("fix-editor")).getByRole("button", { name: "Save correction" }) as HTMLButtonElement;
-    expect(save().disabled).toBe(true);   // the text as it is: nothing to correct
-    fireEvent.change(area, { target: { value: "  Beta deploy event " } });
-    expect(save().disabled).toBe(true);
     brain.setRefuse("Duplicate content already exists: #3");
     fireEvent.change(area, { target: { value: "Beta deploy event, on Thursdays" } });
     await act(async () => { fireEvent.click(within(editor).getByRole("button", { name: "Save correction" })); });
@@ -327,6 +323,38 @@ describe("Correct, Fix it, Wrong (DASH-D1-034)", () => {
     await waitFor(() => expect(screen.getByTestId("memory-content").textContent).toBe("Beta deploy event, on Thursdays"));
     expect(screen.queryByTestId("review-box")).toBeNull();
     await waitFor(() => expect(reviewRows()).not.toContain("4"));
+  });
+
+  it("Save correction with the text unchanged or empty sends nothing, says what it needs under the starred box and focuses it; changing it removes the line (R-D45)", async () => {
+    const { calls } = await openReview("/memory?view=review&id=4");
+    await act(async () => { fireEvent.click(within(await screen.findByTestId("review-box")).getByRole("button", { name: "Fix it" })); });
+    const editor = screen.getByTestId("fix-editor");
+    const area = within(editor).getByLabelText("Correction") as HTMLTextAreaElement;
+    expect(area.getAttribute("aria-required")).toBe("true");
+    expect(within(editor).getByTestId("required-mark").textContent).toBe("*(required)");
+    const save = within(editor).getByRole("button", { name: "Save correction" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    expect(within(editor).queryByTestId("fix-required")).toBeNull();
+    // the text as it is, only spaces added: nothing to correct
+    fireEvent.change(area, { target: { value: "  Beta deploy event " } });
+    save.focus();
+    await act(async () => { fireEvent.click(save); });
+    expect(within(editor).getByTestId("fix-required").textContent).toBe(CHANGE_REQUIRED);
+    expect(CHANGE_REQUIRED).toBe("Required: change the text");
+    expect(document.activeElement).toBe(area);
+    fireEvent.change(area, { target: { value: "" } });
+    expect(within(editor).getByTestId("fix-required").textContent).toBe(CORRECTION_REQUIRED);   // still asked: now for a text
+    save.focus();
+    await act(async () => { fireEvent.click(save); });
+    expect(within(editor).getByTestId("fix-required").textContent).toBe(CORRECTION_REQUIRED);
+    expect(CORRECTION_REQUIRED).toBe("Required: write the correction");
+    expect(document.activeElement).toBe(area);
+    expect(writes(calls)).toEqual([]);
+    fireEvent.change(area, { target: { value: "Beta deploy event, weekly" } });
+    expect(within(editor).queryByTestId("fix-required")).toBeNull();
+    // emptied again after it was filled: no line until Save is pressed again
+    fireEvent.change(area, { target: { value: "" } });
+    expect(within(editor).queryByTestId("fix-required")).toBeNull();
   });
 
   it("Cancel leaves the editor without a write", async () => {

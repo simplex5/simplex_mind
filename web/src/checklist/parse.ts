@@ -95,19 +95,65 @@ export function stepNamer(): (id: string | null) => string {
   };
 }
 
-/** Inline markup: `code` and **bold**; everything else is text. */
+/**
+ * The code span opened by the run of backticks at `at` (CommonMark): the run's length, and where the
+ * next run of exactly as many backticks starts, or -1 when none follows (the run is then text).
+ * `at` is the first backtick of its run. clInline and visibleLines both read spans with it.
+ */
+export function codeSpanAt(s: string, at: number): { run: number; close: number } {
+  const runAt = (k: number) => {
+    let j = k;
+    while (s[j] === "`") j++;
+    return j - k;
+  };
+  const run = runAt(at);
+  for (let j = at + run; ;) {
+    const k = s.indexOf("`", j);
+    if (k < 0) return { run, close: -1 };
+    const m = runAt(k);
+    if (m === run) return { run, close: k };
+    j = k + m;
+  }
+}
+
+/** **bold** in text outside code; everything else is text. */
+function boldParts(s: string, out: InlinePart[]): void {
+  s.split(/(\*\*[^*]+\*\*)/).forEach((q) => {
+    if (q.length > 4 && q.startsWith("**") && q.endsWith("**")) out.push({ kind: "strong", text: q.slice(2, -2) });
+    else if (q) out.push({ kind: "text", text: q });
+  });
+}
+
+/**
+ * Inline markup: code spans and **bold**; everything else is text. A span opens with a run of N
+ * backticks and closes at the next run of exactly N (codeSpanAt), so ``echo '`'`` is one span; one
+ * space is stripped from each end when both are there and the code is not all spaces; a run that no
+ * run closes is text (DASH-D1-051).
+ */
 export function clInline(s: string | null | undefined): InlinePart[] {
   const out: InlinePart[] = [];
-  String(s || "").split(/(`[^`]*`)/).forEach((p) => {
-    if (p.length > 1 && p[0] === "`" && p[p.length - 1] === "`") {
-      out.push({ kind: "code", text: p.slice(1, -1) });
-      return;
+  const src = String(s || "");
+  let text = "";
+  let i = 0;
+  while (i < src.length) {
+    const tick = src.indexOf("`", i);
+    if (tick < 0) {
+      text += src.slice(i);
+      break;
     }
-    p.split(/(\*\*[^*]+\*\*)/).forEach((q) => {
-      if (q.length > 4 && q.startsWith("**") && q.endsWith("**")) out.push({ kind: "strong", text: q.slice(2, -2) });
-      else if (q) out.push({ kind: "text", text: q });
-    });
-  });
+    const { run, close } = codeSpanAt(src, tick);
+    if (close < 0) {
+      text += src.slice(i, tick + run);
+      i = tick + run;
+      continue;
+    }
+    boldParts(text + src.slice(i, tick), out);
+    text = "";
+    const code = src.slice(tick + run, close);
+    out.push({ kind: "code", text: code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "" ? code.slice(1, -1) : code });
+    i = close + run;
+  }
+  boldParts(text, out);
   return out;
 }
 
@@ -237,10 +283,9 @@ export function visibleLines(lines: readonly string[]): (string | null)[] {
         break;
       }
       if (tick >= 0 && (open < 0 || tick < open)) {
-        // a code span runs to the next run of as many backticks; without one the backticks are text
-        const run = (/^`+/.exec(rest.slice(tick)) as RegExpExecArray)[0];
-        const close = rest.indexOf(run, tick + run.length);
-        const upTo = close < 0 ? tick + run.length : close + run.length;
+        // a code span runs to the next run of exactly as many backticks; without one the backticks are text
+        const { run, close } = codeSpanAt(rest, tick);
+        const upTo = close < 0 ? tick + run : close + run;
         text += rest.slice(0, upTo);
         rest = rest.slice(upTo);
         continue;

@@ -110,15 +110,28 @@ function CaptureCard({ capture, choices, pending, busy, onAssign, onDelete, onDu
   );
 }
 
-/** The watched-folder badge's dialog: one text field and Save (PUT /api/settings). */
+/** Under the watched folder's field when Save is pressed with it empty (R-D45, as New issue's R-D42). */
+export const FOLDER_REQUIRED = "Required: type a folder path";
+
+/**
+ * The watched-folder badge's dialog: one text field and Save (PUT /api/settings). The field is starred
+ * (R-D45): Save with it empty sends nothing, says FOLDER_REQUIRED under it and moves focus to it.
+ */
 function WatchFolderDialog({ settings, onClose, onSaved }: { settings: Settings | null; onClose: () => void; onSaved: (s: Settings) => void }) {
   const [folder, setFolder] = React.useState(settings?.watch_folder ?? "");
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [asked, setAsked] = React.useState(false);
+  const root = React.useRef<HTMLDivElement>(null);
   // A ref as well as the state: two Enter presses can both run before the re-render disables Save.
   const inFlight = React.useRef(false);
   const save = async () => {
-    if (inFlight.current || !folder.trim()) return;
+    if (inFlight.current) return;
+    if (!folder.trim()) {
+      setAsked(true);
+      root.current?.querySelector<HTMLInputElement>('input[aria-label="Folder"]')?.focus();
+      return;
+    }
     inFlight.current = true;
     setSaving(true);
     try {
@@ -133,12 +146,13 @@ function WatchFolderDialog({ settings, onClose, onSaved }: { settings: Settings 
   return (
     <Dialog open title="Watched folder" onClose={onClose} footer={<>
       <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
-      <Button size="sm" disabled={saving || !folder.trim()} onClick={() => void save()}>Save</Button>
+      <Button size="sm" disabled={saving} onClick={() => void save()}>Save</Button>
     </>}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <Input label="Folder" aria-label="Folder" value={folder} error={error === null ? undefined : keepOwnCase(error)} autoFocus
+      <div ref={root} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <Input label="Folder" required aria-label="Folder" value={folder} autoFocus
+          error={error !== null ? keepOwnCase(error) : asked ? FOLDER_REQUIRED : undefined}
           hint="Only screenshots that land here after you save are imported."
-          onChange={(e) => { setFolder(e.target.value); setError(null); }}
+          onChange={(e) => { setFolder(e.target.value); setError(null); if (e.target.value.trim()) setAsked(false); }}
           onKeyDown={(e) => { if (e.key === "Enter") void save(); }} />
       </div>
     </Dialog>
