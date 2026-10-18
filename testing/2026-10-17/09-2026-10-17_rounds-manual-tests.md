@@ -19,7 +19,8 @@ twins and the dashboard's saved marks. The only writes are your own marks on thi
 runner (tab 1), which the runner saves as it always does. P3 and H3 check that no checklist file
 changed.
 
-**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after 492188f (the shared HTML-comment rule, DASH-D1-046): every step id, title and line of the checklists Rounds reads is unchanged, and SIMP-D2-093's two rounds still parse to 15 and 21 steps. P1 asks for db7a099.
 **Covers:** server/rounds.py, server/routes/rounds.py, server/routes/checklists.py, server/routes/tickets.py, web/src/rounds, web/src/screens/BoardScreen.tsx, web/src/screens/sort.tsx, web/src/screens/filters.tsx, web/src/checklist/ChecklistList.tsx
@@ -50,7 +51,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `db7a099` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:

@@ -11,7 +11,8 @@ Run it in the dashboard's checklist runner and press Send back, or mark this fil
 back as `06-2026-10-17_captures-issues-verify-manual-tests_reviewed.md`. DASH-D1-010 closes only on
 your marks.
 
-**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). B1 expects `SAVE` clickable, the `*` on Project and Title, the line `FIELDS MARKED * ARE REQUIRED` and Area's hint; B2, B4, C2, E15 and E18 point at Evidence boxes instead of the old blanks.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after 492188f (the shared HTML-comment rule, DASH-D1-046): this file still parses to the same 62 steps and no step it quotes changed. P1 asks for db7a099.
 **Covers:** web/src/issues, web/src/verify, web/src/captures, web/src/checklist, web/src/screens/filters.tsx, web/src/shell/Shell.tsx, web/src/shell/back.tsx, server/routes/issues.py, server/routes/verify.py, server/spend.py, server/captures.py
@@ -71,7 +72,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `db7a099` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the terminal
       where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -122,8 +123,8 @@ so there is nothing to pull.
       Fail: no dialog, a different folder, or an error under the field. Paste the line.
 - [ ] **A2. A PrtSc lands in the grid with a toast within about 10 seconds.** Press PrtSc and save a
       screenshot of anything. On GNOME the screenshot tool opens: press Enter or click its round
-      button. Then look at the Captures page in tab 2. Write the new card's name in the A2 blank at
-      the top.
+      button. Then look at the Captures page in tab 2. Type the new card's name in
+      this step's Evidence box.
       Pass: within about 10 seconds a toast `Screenshot from … captured`, and a new card at the top
       of the grid with that name, a `NEW` badge, and `Unassigned` in its select.
       <!-- src: web/src/captures/CapturesProvider.tsx announce toast(c.name + " captured"); server/captures.py POLL_SECONDS = 2.0, CAPTURES_POLL_MS = 5000; CapturesScreen.tsx CaptureCard (Badge New, UNASSIGNED) -->
@@ -171,14 +172,17 @@ so there is nothing to pull.
       bar. In the form's project select (top right of the form) choose `simplex_dashboard`.
       Pass:
       - The form is labelled `NEW ISSUE`.
-      - Under the fields, a greyed `SAVE` button and the line
-        `SAVE CREATES A BUG TICKET IN SIMPLEX_DASHBOARD`.
+      - `PROJECT *` and `TITLE *` carry a star: both are required (DASH-D1-059).
+      - Under the fields, a `SAVE` button that is not greyed, and the line
+        `FIELDS MARKED * ARE REQUIRED` (the title is still empty).
+      - Area has a grey line under it: `Optional · the part of the app the problem is in, e.g.
+        Captures, Board, Checklist runner. Used to group and filter issues.`
       - The screenshot box reads `NO SCREENSHOT · PASTE (CTRL+V), DROP A FILE, OR PICK ONE FROM THE INBOX`.
-      <!-- src: web/src/issues/IssueEditor.tsx NewIssueEditor EditorHead "New issue", "Save creates a bug ticket in " + project; NO_SCREENSHOT -->
+      <!-- src: web/src/issues/IssueEditor.tsx NewIssueEditor EditorHead "New issue", REQUIRED_LINE (shown until project and title are both set), AREA_HINT, Select/Input required (RequiredMark); NO_SCREENSHOT -->
       Fail: no form, or the line names another project. Paste the line.
 - [ ] **B2. Save creates the ticket.** Type the title `CL06 test issue: the clock wraps under the title`,
-      choose Severity `minor`, type Area `CL06 test`, then press `SAVE`. Write the id from the form's
-      label into the B2 blank at the top.
+      choose Severity `minor`, type Area `CL06 test`, then press `SAVE`. Type the id from the form's
+      label in this step's Evidence box.
       Pass:
       - The form's label now reads `DASH-D1-NNN · SIMPLEX_DASHBOARD`, and the save badge reads `SAVED`.
       - The address ends in `id=DASH-D1-NNN`.
@@ -197,7 +201,7 @@ so there is nothing to pull.
       <!-- src: server/routes/issues.py create_issue (ticket_type bug, origin user_report, priority from severity: minor -> medium) -->
       Fail: no row, or another type, origin or priority. Paste the output.
 - [ ] **B4. Attach the A2 screenshot.** In the editor's `SCREENSHOT` select, choose the A2 screenshot
-      (its name from the blank at the top, ending ` · new`).
+      (its name is in A2's Evidence box, ending ` · new`).
       Pass: the screenshot shows in a box with a 2 px border, an `ADD PIN` button is beside the
       select, and the badge goes `SAVING` then `SAVED`.
       <!-- src: web/src/issues/IssueEditor.tsx Screenshot (options c.name + " · new"), Shot, "Add pin" -->
@@ -322,7 +326,7 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       3. Leave the screenshot select as it is (it picks the newest unassigned screenshot, the C1 one).
       4. Click `LOG ISSUE WITH SCREENSHOT`.
 
-      Write the new id into the C2 blank at the top. Leave this step marked FAIL: section E turns it
+      Type the new id in this step's Evidence box. Leave this step marked FAIL: section E turns it
       into a pass.
 
       What to check: tab 1 now shows the Issues screen with the new issue open. The address ends in
@@ -577,8 +581,8 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       `SPEND ON THIS ISSUE · 2 ATTEMPTS`; C2 has 1.
       <!-- src: server/routes/issues.py fix_rounds (B: 1 + 1 still broken; C: parked, no notes -> 1); web/src/issues/model.ts ISSUE_SORTS attempts -->
       Fail: C2 is first. Paste the two rows' lines.
-- [ ] **E15. The circle limit dialog.** On the B2 issue, write the line on the right of the meter's
-      total (`LIMIT: …`) into the E15 blank at the top. Click it.
+- [ ] **E15. The circle limit dialog.** On the B2 issue, type the line on the right of the meter's
+      total (`LIMIT: …`) in this step's Evidence box. Click it.
       Pass: a dialog `CIRCLE LIMIT · SIMPLEX_DASHBOARD` with the line
       `An issue of this project is circling once it reaches either number. Tokens count the main sessions only.`,
       and two fields, `ATTEMPTS` and `TOKENS` (`k`), holding the numbers of that line.
@@ -606,8 +610,8 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       <!-- src: web/src/issues/model.ts issueFilters circling ("Circling", value yes); web/src/issues/IssuesScreen.tsx Filters button, ChosenTags while folded; web/src/screens/filters.tsx ChosenTags; IssueSpend.tsx onTemplate(investigate) -->
       Fail: both issues stay listed, the chip cannot be found (open `FILTERS` first), or the
       template does not change. Say which.
-- [ ] **E18. Put the limit back.** Click the limit line again, set both fields back to the numbers you
-      wrote in the E15 blank, and press `SAVE`.
+- [ ] **E18. Put the limit back.** Click the limit line again, set both fields back to the numbers in
+      E15's Evidence box, and press `SAVE`.
       Pass: the limit line reads exactly as you wrote it down. The dashed box is gone, and the B2
       row no longer reads `· circling`.
       Fail: the box stays. Paste the limit line.

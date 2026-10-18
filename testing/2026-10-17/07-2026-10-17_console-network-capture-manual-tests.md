@@ -13,7 +13,8 @@ Run it in the dashboard's checklist runner and press Send back, or mark this fil
 back as `07-2026-10-17_console-network-capture-manual-tests_reviewed.md`. DASH-D1-011 closes only on
 your marks.
 
-**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). C1, D1, E1, E2, F2 and G2 point at Evidence boxes instead of the old blanks.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099; every step still matches the code. Known limits no longer says relative addresses are cleaned only by the dashboard: since 2671620 the extension reduces them with the same rule as the server before anything leaves the browser. Covers adds web/src/captures (the CONTEXT and NEW badges, the delete dialog). P1 asks for db7a099.
 **Covers:** extension, server/captures.py, server/routes/captures.py, web/src/issues, web/src/captures
@@ -65,7 +66,7 @@ Firefox.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `db7a099` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the terminal
       where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -267,7 +268,7 @@ Firefox.
          anything. On GNOME the screenshot tool opens: press Enter or click its round button.
       4. Go to tab 2.
 
-      Write the new card's name in the C1 blank at the top.
+      Type the new card's name in this step's Evidence box.
       Pass: within about 10 seconds, a toast `Screenshot from … captured`, and a new card at the top
       with a blue `CONTEXT` badge and a `NEW` badge. Resting the mouse on `CONTEXT` shows
       `Console and network captured with this screenshot`.
@@ -296,7 +297,7 @@ Firefox.
 
 - [ ] **D1. A screenshot while no opted-in page is open gets nothing.** Close tab 3. Press PrtSc and
       save a screenshot. Go to tab 2.
-      Write the new card's name in the D1 blank at the top.
+      Type the new card's name in this step's Evidence box.
       Pass: a toast `Screenshot from … captured` and a new card with `NEW` and no `CONTEXT`, and it
       still has no `CONTEXT` 20 seconds later.
       <!-- src: extension/background.js look() (no opted-in tab: the watch stops) -->
@@ -333,8 +334,8 @@ Firefox.
       ```
       Click `NEW ISSUE`. In the form's project select (top right of the form) choose
       `simplex_dashboard`. Type the title `CL07 test issue: captured context`, choose Severity
-      `minor`, type Area `CL07 test`, and press `SAVE`. Write the id from the form's label into the
-      E1 blank at the top.
+      `minor`, type Area `CL07 test`, and press `SAVE`. Type the id from the form's label in
+      this step's Evidence box.
       Pass: the form's label reads `DASH-D1-NNN · SIMPLEX_DASHBOARD`, the badge reads `SAVED`, and the
       address ends in `id=DASH-D1-NNN`.
       <!-- src: web/src/issues/IssueEditor.tsx NewIssueEditor ("Save creates a bug ticket in "), EditorHead issue.id + " · " + issue.project, SAVE_BADGE -->
@@ -345,7 +346,7 @@ Firefox.
       > `cd ~/projects/simplex_mind && venv/bin/simplex ticket list --target simplex_dashboard --status open --query "CL06 test issue"`.
       > A row there means checklist 06 is still under way: leave its issue alone.
 - [ ] **E2. Attach the C1 screenshot: the Captured context section appears.** In the editor's
-      `SCREENSHOT` select, choose the C1 screenshot (its name from the blank at the top, ending ` · new`).
+      `SCREENSHOT` select, choose the C1 screenshot (its name is in C1's Evidence box, ending ` · new`).
       Pass: under the screenshot:
       - a line `CAPTURED WITH SCREENSHOT · BROWSER EXTENSION` with a switch `Include in packet`,
         switched on;
@@ -460,7 +461,7 @@ Firefox.
       Fail: the box ticks itself again. Paste the popup's lines.
 - [ ] **F2. A screenshot now gets nothing.** In tab 3 press `Make noise`, then within 30 seconds
       press PrtSc and save a screenshot. Go to tab 2's Captures page.
-      Write the new card's name in the F2 blank at the top.
+      Type the new card's name in this step's Evidence box.
       Pass: a new card with `NEW` and no `CONTEXT`, and still no `CONTEXT` 20 seconds later.
       <!-- src: extension/background.js look() (only opted-in origins' tabs are watched) -->
       Fail: the card gets `CONTEXT`. Paste the popup's lines on tab 3.
@@ -482,7 +483,7 @@ Firefox.
       <!-- src: web/src/issues/IssueEditor.tsx WontFixDialog, WONT_FIX_LINE, statusOptions ("Won't fix...") -->
       Fail: a red line under `REASON`. Paste it.
 - [ ] **G2. Delete the three screenshots: the dialog names the context.** Click `Captures`. Delete
-      the C1, D1 and F2 cards (names in the blanks at the top), each with its trash icon, then
+      the C1, D1 and F2 cards (names in the C1, D1 and F2 Evidence boxes), each with its trash icon, then
       `MOVE TO TRASH`.
       Pass:
       - The C1 dialog reads `Attached to DASH-D1-NNN: the attachment goes with it.` and

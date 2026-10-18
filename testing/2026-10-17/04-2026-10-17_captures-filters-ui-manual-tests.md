@@ -18,7 +18,8 @@ captures and the screenshot to your desktop Trash, and removes a scratch folder.
 issue to attach to, C1 makes one throwaway bug ticket, and G closes it as Won't fix. Nothing else
 is written.
 
-**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). E2 quotes Area's new placeholder `e.g. Captures` and says its hint line does not count.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099. C2's assign select now reads the issue's id and title, since the Captures card's select labels an attached issue `<ID> · <title>` (DASH-D1-009 fix 7d9383b); P1 asks for db7a099; Covers names the Issues editor and the F3 to F5 row files; the long watched-folder path limit is gone from Known limits (DASH-D1-042, fixed in 631359b and covered by checklist 05).
 **Covers:** web/src/captures, web/src/styles/focus.css, web/src/shell/toast.tsx, web/src/components/forms, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx, web/src/screens/MemoryScreen.tsx, web/src/checklist/ChecklistList.tsx, server/captures.py, server/routes/captures.py
@@ -38,7 +39,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `db7a099` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** The server
       now records how each capture came in, so it must be the new one. In the terminal where
@@ -265,9 +266,9 @@ and the issue's Screenshot field. The issue must already exist.
       Fail: the select's text sits higher than the field's. Take a screenshot.
 - [ ] **E2. Same in the Issues editor.** Click `Issues` in the side bar, then `New issue`. Look at
       the `SEVERITY`, `AREA`, `STATUS` row.
-      Pass: `minor` (Severity), `e.g. Pass panel` (Area's grey hint) and `Open` (Status) sit on one
-      line.
-      <!-- src: web/src/issues/model.ts emptyDraft severity "minor"; web/src/issues/IssueEditor.tsx Area placeholder "e.g. Pass panel" -->
+      Pass: `minor` (Severity), `e.g. Captures` (Area's grey placeholder) and `Open` (Status) sit on
+      one line. The Area hint line under the field does not count.
+      <!-- src: web/src/issues/model.ts emptyDraft severity "minor"; web/src/issues/IssueEditor.tsx AREA_PLACEHOLDER "e.g. Captures", AREA_HINT -->
       Fail: the two selects' text is higher than the Area hint. Take a screenshot.
       > Expected, do not report: Status is greyed out on a new issue, because a new issue is
       > always Open.

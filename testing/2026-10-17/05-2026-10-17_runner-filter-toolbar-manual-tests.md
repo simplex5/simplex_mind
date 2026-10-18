@@ -20,7 +20,8 @@ your marks.
 
 Nothing else is written. None of your other checklists' marks are touched.
 
-**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099. C2 gains an expected-do-not-report note: since dbad544 the runner in tab 2 re-reads this checklist's marks every 5 s, also while a local file is open, and names the steps you mark in tab 1 in a quiet toast; the local copy's own marks are untouched. P1 asks for db7a099.
 **Covers:** web/src/checklist, web/src/captures/CapturesScreen.tsx, web/src/screens/filters.tsx
@@ -48,7 +49,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `db7a099` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so the pages are the new build.** In the terminal where
       `simplex-dashboard` runs, press Ctrl-C, then start it again:

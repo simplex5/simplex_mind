@@ -27,7 +27,8 @@ Nothing else is written. A2 and B1 only read. Opening another checklist in the r
 writes nothing as long as you click no PASS or FAIL on it, and a file opened with Open .md (A3, A4)
 is never saved.
 
-**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** web/src/checklist, web/src/sessions/usePages.ts, web/src/sessions/SessionsScreen.tsx, server/checklist_steps.py, server/paths.py, bin/simplex-dashboard
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -53,7 +54,7 @@ simplex_mind's Python by its full path. The repository has no remote, so there i
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `3c29d40` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, and you note the time.** In the terminal where
       `simplex-dashboard` runs, press Ctrl-C, then start it again with the time printed first:

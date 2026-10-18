@@ -23,7 +23,8 @@ This checklist covers four small fixes:
 **What this changes:** nothing. Every step only reads and clicks chips. The only writes are your
 marks on this checklist, which the runner saves as it always does.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against db7a099 after 492188f, which changes nothing these steps read. A5's note now names DASH-D1-043 report F4, the implementer report's limit; the ticket's own findings stop at F1. P1 asks for db7a099.
 **Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, server/routes/checklists.py, server/routes/checklist_write.py, server/routes/tickets.py, web/src/issues/model.ts, web/src/verify/model.ts, web/src/captures/model.ts, web/src/rounds/model.ts, web/src/sessions/model.ts, web/src/notes/model.ts, web/src/docs/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -50,7 +51,7 @@ line is gone from Known limits.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `db7a099` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:

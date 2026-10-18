@@ -20,7 +20,8 @@ the only thing that changes is the page's address.
 > letting go and it snaps back.
 > <!-- src: web/src/screens/boardDrag.tsx BoardDnd (PointerSensor activationConstraint distance 5) -->
 
-**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
+**Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). D1 now finds the list on `ALL` and types its count, D2 checks `PENDING` and back, D3 and G8 read the address without `show=all`, D8 compares with D1, and D10 names this checklist's own row, since the finished `dashboard-v1` row has a returned review and the `No` chip hides it.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after the slice 3 work. A4 and A14 read the card's second grey row, because Board drag (DASH-D1-035) put a project · captures · attempts · tokens · origin row above the type; the D5 note and Known limits say `No checklists match these filters` (DASH-D1-025 F1 fixed); P1 asks for db7a099; a caution says a card dragged instead of clicked changes its status; G8 clicks the row's name, not its `Rounds ·` button. Checklist 15 walks the Board's new Attempts and Tokens sorts and Origin and Going in circles chips.
 **Corrected:** F3, F4 and G6 re-stamped for the Assignment chips that replaced the Show select (DASH-D1-022); `?filter=unassigned` is now `?assignment=unassigned`.
@@ -41,7 +42,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `db7a099` or a later commit.
+      Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** The memory
       sorts need the new server. In the terminal where `simplex-dashboard` runs, press Ctrl-C, then
@@ -266,16 +267,20 @@ so there is nothing to pull.
 ## D. Checklists list
 
 - [ ] **D1. The default sort.** Click `Checklists` in the side bar.
-      Pass: the address ends `/checklists`; the `PENDING` tab is active; Sort reads `Date` with
-      `NEWEST FIRST`; within each project group the dates go down.
-      <!-- src: web/src/checklist/ChecklistList.tsx CHECKLIST_SORTS -->
+      Pass: the address ends `/checklists`; the `ALL` tab is active (finished checklists show by
+      default, DASH-D1-056); Sort reads `Date` with `NEWEST FIRST`; within each project group the
+      dates go down, and DONE rows come after the PENDING ones. Type the ALL tab's count in this
+      step's Evidence box.
+      <!-- src: web/src/checklist/ChecklistList.tsx ChecklistList (show defaults to all), CHECKLIST_SORTS, groupChecklists -->
       Fail: other order. Paste the group and dates.
-- [ ] **D2. All.** Click the `ALL` tab. Write its count in this step's Evidence box
-      Pass: the address ends `/checklists?show=all`; DONE rows appear after the PENDING ones in
-      each group.
-      Fail: no done rows where some exist. Paste the address.
+- [ ] **D2. Pending, then All again.** Click the `PENDING` tab, look at the list, then click the
+      `ALL` tab.
+      Pass: after PENDING the address ends `/checklists?show=pending` and no row carries `DONE`;
+      after ALL the address ends `/checklists` again and the DONE rows are back.
+      <!-- src: web/src/checklist/ChecklistList.tsx Tabs onChange (pending sets show=pending, all removes the key) -->
+      Fail: DONE rows under PENDING, or `show=` left in the address after ALL. Paste the address.
 - [ ] **D3. Round.** In Sort, choose `Round`.
-      Pass: the address ends `?show=all&sort=round`; the button reads `HIGHEST FIRST`; among each
+      Pass: the address ends `/checklists?sort=round`; the button reads `HIGHEST FIRST`; among each
       group's pending rows the `ROUND NN` numbers go down; rows without a round come last.
       Fail: other order. Paste the group.
 - [ ] **D4. Lowest first.** Click `HIGHEST FIRST`.
@@ -298,16 +303,16 @@ so there is nothing to pull.
       <!-- src: web/src/checklist/ChecklistList.tsx CHECKLIST_FILTERS reviewed: reviewed_exists -->
       Fail: a row without it. Paste its name.
 - [ ] **D8. Yes or no is everything (OR).** Click `+ NO`.
-      Pass: the address has `reviewed=yes,no`, and the ALL tab's count equals the one you wrote
-      in D2.
+      Pass: the address has `reviewed=yes,no`, and the ALL tab's count equals the one in D1's
+      Evidence box.
       Fail: another count. Paste both.
 - [ ] **D9. Not returned.** Press `×` on `Yes`.
       Pass: the address has `reviewed=no`, and no row carries `REVIEWED`.
       Fail: a reviewed row remains. Paste its name.
 - [ ] **D10. By ticket id.** Type `dash-d1-005` (lower case on purpose) in the `Ticket` box.
       Pass: the address adds `&ticket=dash-d1-005`; every row's ticket line contains `DASH-D1-005`,
-      and the round 01 `dashboard-v1` row of 2026-10-17 is one of them.
-      <!-- src: web/src/checklist/ChecklistList.tsx matchTicket (case-blind substring of ticket_ids) -->
+      and this checklist's own row (round 03, `navigation-sort-filter`, 2026-10-17) is one of them.
+      <!-- src: web/src/checklist/ChecklistList.tsx matchTicket (case-blind substring of ticket_ids); the finished dashboard-v1 row is hidden here because it has a returned review and REVIEWED RETURNED is `No` -->
       Fail: no rows, or a row without DASH-D1-005. Paste the address.
 - [ ] **D11. A reload keeps the list.** Press F5.
       Pass: the same address; `ALL` active; Ticket box `dash-d1-005`; tag `No ×`; Sort `Round`
@@ -420,9 +425,9 @@ so there is nothing to pull.
       <!-- src: web/src/router.tsx popstate handler: "One step back from an item … the list as it is now" -->
       Fail: the Filter is empty or the chip is gone. Paste the address.
 - [ ] **G8. Back from a checklist returns to the list as it was.** Click `Checklists` in the side
-      bar, click the `ALL` tab, and type `dash-d1-005` in Ticket. Click the `dashboard-v1` row's name
+      bar (it opens on `ALL`), and type `dash-d1-005` in Ticket. Click the `dashboard-v1` row's name
       (not a `Rounds ·` button at its right edge; do not mark anything in it), then press Back.
-      Pass: the list again, the address ending `/checklists?show=all&ticket=dash-d1-005`, with `ALL`
+      Pass: the list again, the address ending `/checklists?ticket=dash-d1-005`, with `ALL`
       active and the Ticket box filled.
       Fail: the list at its defaults. Paste the address.
 - [ ] **G9. A memory reached by a direct link.** Paste this into the address bar and press Enter:
