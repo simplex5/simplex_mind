@@ -56,6 +56,19 @@ def test_visible_lines_keeps_a_marker_in_code_a_tilde_fence_and_an_unclosed_one_
     assert checklist_steps.visible_lines(["A <!-- never closed", "- [ ] **A2. Next**"]) == ["A <!-- never closed", "- [ ] **A2. Next**"]
 
 
+def test_visible_lines_closes_a_code_span_at_a_run_of_exactly_as_many_backticks():
+    """DASH-D1-051: CommonMark's code span, as parse.ts codeSpanAt; checklist.test.ts asserts the same lines."""
+    # a shorter or longer run inside does not close the span, so the comment in it is code
+    assert checklist_steps.visible_lines(["`a```<!-- c -->` after <!-- gone -->"]) == ["`a```<!-- c -->` after"]
+    assert checklist_steps.visible_lines(["Pass: ``echo '<!--'`` prints <!--."]) == ["Pass: ``echo '<!--'`` prints <!--."]
+    # an unmatched run is text and the scan goes on after it
+    assert checklist_steps.visible_lines(["``a <!-- x --> `b`"]) == ["``a  `b`"]
+    assert checklist_steps.code_span_at("`a``b```c`", 0) == (1, 9)
+    assert checklist_steps.code_span_at("``a`", 0) == (2, -1)
+    # the step title the server reads agrees with the web's
+    assert [s["title"] for s in checklist_steps.steps("- [ ] **A1. Run `a```<!-- c -->` now**\n")] == ["Run `a```<!-- c -->` now"]
+
+
 @pytest.mark.parametrize("case", GOLDEN, ids=[c["name"] for c in GOLDEN])
 def test_steps_are_named_titled_and_fingerprinted_as_the_web_runner_does(case):
     got = [[s["id"], s["title"], s["line"], s["end"], s["fp"]] for s in checklist_steps.steps(case["text"])]

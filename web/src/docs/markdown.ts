@@ -18,7 +18,7 @@
 // items of the one list.
 // Inline: `code`, **bold**, *italic*, [text](url). A link is a link only for http, https and mailto
 // (it opens in a new tab); any other target, an image included, shows its text alone.
-import { bare, FENCE_RE, splitLines, visibleLines } from "../checklist/parse";
+import { bare, codeSpanAt, FENCE_RE, splitLines, visibleLines } from "../checklist/parse";
 
 export type MdInline =
   | { kind: "text" | "code" | "strong" | "em"; text: string }
@@ -155,7 +155,12 @@ const SAFE_HREF_RE = /^(?:https?:\/\/|mailto:)/i;
 // a link or image, **bold**, *italic*
 const SPAN_RE = /(!?)\[([^\]]*)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)|\*\*([^*]+?)\*\*|(?<![*\w])\*([^*\s](?:[^*]*?[^*\s])?)\*(?![*\w])/g;
 
-/** Inline markup of one line or paragraph; everything else is text. */
+/**
+ * Inline markup of one line or paragraph; everything else is text. Code spans are the checklist
+ * runner's (codeSpanAt, CommonMark): a run of N backticks closes at the next run of exactly N, one
+ * space is stripped from each end when both are there and the code is not all spaces, and a run that
+ * no run closes is text (DASH-D1-051).
+ */
 export function parseInline(s: string): MdInline[] {
   const out: MdInline[] = [];
   const push = (part: MdInline) => {
@@ -163,11 +168,7 @@ export function parseInline(s: string): MdInline[] {
     if (part.kind === "text" && last && last.kind === "text") last.text += part.text;
     else if (part.kind !== "text" || part.text) out.push(part);
   };
-  String(s).split(/(`[^`]+`)/).forEach((piece) => {
-    if (piece.length > 1 && piece.startsWith("`") && piece.endsWith("`")) {
-      push({ kind: "code", text: piece.slice(1, -1) });
-      return;
-    }
+  const spans = (piece: string) => {
     let at = 0;
     for (const m of piece.matchAll(SPAN_RE)) {
       push({ kind: "text", text: piece.slice(at, m.index) });
@@ -181,6 +182,28 @@ export function parseInline(s: string): MdInline[] {
       else push({ kind: "em", text: m[5] as string });
     }
     push({ kind: "text", text: piece.slice(at) });
-  });
+  };
+  const src = String(s);
+  let text = "";
+  let i = 0;
+  while (i < src.length) {
+    const tick = src.indexOf("`", i);
+    if (tick < 0) {
+      text += src.slice(i);
+      break;
+    }
+    const { run, close } = codeSpanAt(src, tick);
+    if (close < 0) {
+      text += src.slice(i, tick + run);
+      i = tick + run;
+      continue;
+    }
+    spans(text + src.slice(i, tick));
+    text = "";
+    const code = src.slice(tick + run, close);
+    push({ kind: "code", text: code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "" ? code.slice(1, -1) : code });
+    i = close + run;
+  }
+  spans(text);
   return out;
 }

@@ -6,7 +6,7 @@ import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { IconButton } from "../components/core/IconButton";
 import { Dialog } from "../components/feedback/Dialog";
-import { Input } from "../components/forms/Input";
+import { Input, RequiredMark } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Switch } from "../components/forms/Switch";
 import { Icon } from "../components/Icon";
@@ -45,6 +45,11 @@ export const CHANGED_ELSEWHERE_LINE = "This note was changed elsewhere since you
 export const HELD_HIDDEN_LINE = "Kept open while you edit: this note no longer matches the filters, and it leaves the list once you close it.";
 export const HELD_GONE_LINE = "This note was deleted elsewhere. Your text is kept here until you close the editor: copy it first. Restore the note from Deleted to edit it again.";
 export const REPLACE_DRAFT_LINE = "You have an unsaved new issue. Make issue replaces it with this note, and the unsaved one is lost.";
+/** Under a note's text when Save is pressed with none (R-D45, as New issue's R-D42). */
+export const NOTE_REQUIRED = "Required: write the note";
+/** Under the composer's project select when Save note finds no project: none to choose, or the list not read yet. */
+export const PROJECT_REQUIRED = "Required: choose a project";
+export const PROJECTS_WAITING = "Waiting for the project list";
 /** The brain's tag bug (SIMP-D1-104): write_to_memory tags the entry with its own checkout's project, not the note's. */
 export function brainTagLine(active: string): string {
   return "The brain also tags it project:" + active + ", its own branch's project, not the note's (SIMP-D1-104).";
@@ -66,21 +71,48 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** The star over a note's text, which Save needs; the line under it when Save found none. */
+function NoteLabel() {
+  return <span style={{ ...kitMono, padding: "10px 14px 0" }}>Note<RequiredMark /></span>;
+}
+function NoteRequired({ shown }: { shown: boolean }) {
+  return shown ? <span data-testid="note-required" className="spx-field__hint spx-field__hint--error" style={{ display: "block", padding: "0 14px 8px" }}>{NOTE_REQUIRED}</span> : null;
+}
+
 /** A link inside the app: the href for a new tab, a history step on a plain click. */
 function AppLink({ to, label, children }: { to: string; label: string; children: React.ReactNode }) {
   return <a href={to} aria-label={label} onClick={(e) => { e.preventDefault(); navigate(to); }} style={{ all: "unset", cursor: "pointer", display: "inline-flex" }}>{children}</a>;
 }
 
-/** The composer: a mono textarea on the sunken well, Ctrl+Enter or Save note. With no one project chosen it asks which. */
-function Composer({ project, projects, onSave }: { project: string | null; projects: readonly string[]; onSave: (project: string, text: string) => Promise<boolean> }) {
+/**
+ * The composer: a mono textarea on the sunken well, Ctrl+Enter or Save note. With no one project chosen it asks which.
+ * The text and the project select are starred (R-D45): Save with either missing sends nothing, says
+ * NOTE_REQUIRED or PROJECT_REQUIRED under each (PROJECTS_WAITING while `projects` is null, the list not
+ * read yet) and moves focus to the first.
+ */
+function Composer({ project, projects, onSave }: { project: string | null; projects: readonly string[] | null; onSave: (project: string, text: string) => Promise<boolean> }) {
   const [draft, setDraft] = React.useState("");
   const [picked, setPicked] = React.useState(BRAIN_PROJECT);
   const [busy, setBusy] = React.useState(false);
-  const target = project ?? (projects.includes(picked) ? picked : projects[0] ?? "");
+  const [asked, setAsked] = React.useState(false);
+  const [askedProject, setAskedProject] = React.useState(false);
+  const root = React.useRef<HTMLDivElement>(null);
+  const box = React.useRef<HTMLTextAreaElement>(null);
+  const list = projects ?? [];
+  const target = project ?? (list.includes(picked) ? picked : list[0] ?? "");
   const tooLong = textLength(draft) > TEXT_MAX;
-  const ready = draft.trim() !== "" && target !== "" && !tooLong && !busy;
+  const ready = !tooLong && !busy;
+  React.useEffect(() => { if (target !== "") setAskedProject(false); }, [target]);
   const save = async () => {
     if (!ready) return;
+    const noText = draft.trim() === "";
+    if (noText || target === "") {
+      setAsked(noText);
+      setAskedProject(target === "");
+      if (noText) box.current?.focus();
+      else root.current?.querySelector<HTMLSelectElement>('select[aria-label="Note project"]')?.focus();
+      return;
+    }
     setBusy(true);
     try {
       if (await onSave(target, draft)) setDraft("");
@@ -89,15 +121,19 @@ function Composer({ project, projects, onSave }: { project: string | null; proje
     }
   };
   return (
-    <div data-testid="composer" style={{ border: "2px solid var(--border-default)", background: "var(--surface-sunken)" }}>
-      <textarea aria-label="New note" value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)}
+    <div ref={root} data-testid="composer" style={{ display: "flex", flexDirection: "column", border: "2px solid var(--border-default)", background: "var(--surface-sunken)" }}>
+      <NoteLabel />
+      <textarea ref={box} aria-label="New note" aria-required value={draft} disabled={busy}
+        onChange={(e) => { setDraft(e.target.value); if (e.target.value.trim() !== "") setAsked(false); }}
         onKeyDown={(e) => { if (saveKeys(e)) { e.preventDefault(); void save(); } }}
         placeholder={"Jot something about " + (target || "a project") + "…"} style={textArea} />
+      <NoteRequired shown={asked} />
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderTop: "1px solid var(--border-soft)", flexWrap: "wrap" }}>
         <span style={{ ...kitMono, color: tooLong ? "var(--danger)" : "var(--text-faint)" }}>{tooLong ? "Over " + TEXT_MAX + " characters" : SAVE_KEYS}</span>
         {project === null && (
           <div style={{ width: 200, marginLeft: "auto" }}>
-            <Select compact aria-label="Note project" value={target} onChange={(e) => setPicked(e.target.value)} options={projects.map((p) => ({ value: p, label: p }))} />
+            <Select compact label="Project" required aria-label="Note project" value={target} onChange={(e) => setPicked(e.target.value)} options={list.map((p) => ({ value: p, label: p }))}
+              error={askedProject ? (projects === null ? PROJECTS_WAITING : PROJECT_REQUIRED) : undefined} />
           </div>
         )}
         <span style={{ marginLeft: project === null ? 0 : "auto" }}><Button size="sm" disabled={!ready} onClick={() => void save()}>Save note</Button></span>
@@ -120,10 +156,17 @@ function NoteEditor({ note, held, onSave, onCancel }: { note: Note; held: Held |
   const [base, setBase] = React.useState(() => baseOf(note));
   const [newer, setNewer] = React.useState<Note | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [asked, setAsked] = React.useState(false);
+  const box = React.useRef<HTMLTextAreaElement>(null);
   const tooLong = textLength(text) > TEXT_MAX;
-  const ready = text.trim() !== "" && !tooLong && !busy && newer === null && held !== "gone";
+  const ready = !tooLong && !busy && newer === null && held !== "gone";
   const save = async () => {
     if (!ready) return;
+    if (text.trim() === "") {
+      setAsked(true);
+      box.current?.focus();
+      return;
+    }
     setBusy(true);
     try {
       const got = await onSave(text, base);
@@ -139,7 +182,7 @@ function NoteEditor({ note, held, onSave, onCancel }: { note: Note; held: Held |
     setNewer(null);
   };
   return (
-    <div style={{ border: "2px solid var(--border-default)", background: "var(--surface-sunken)" }}>
+    <div style={{ display: "flex", flexDirection: "column", border: "2px solid var(--border-default)", background: "var(--surface-sunken)" }}>
       {held && <div data-testid="editor-held" style={{ ...monoSmall, padding: "8px 14px 0", overflowWrap: "anywhere" }}>{held === "gone" ? HELD_GONE_LINE : HELD_HIDDEN_LINE}</div>}
       {newer && (
         <div role="alert" data-testid="editor-changed" style={{ display: "flex", flexDirection: "column", gap: 6, margin: "10px 14px 0", border: "1px solid var(--danger)", padding: "8px 10px" }}>
@@ -148,11 +191,14 @@ function NoteEditor({ note, held, onSave, onCancel }: { note: Note; held: Held |
           <span><Button size="sm" variant="secondary" onClick={loadNewer}>Load the newer text</Button></span>
         </div>
       )}
-      <textarea aria-label="Edit note" autoFocus value={text} disabled={busy} onChange={(e) => setText(e.target.value)} style={textArea}
+      <NoteLabel />
+      <textarea ref={box} aria-label="Edit note" aria-required autoFocus value={text} disabled={busy} style={textArea}
+        onChange={(e) => { setText(e.target.value); if (e.target.value.trim() !== "") setAsked(false); }}
         onKeyDown={(e) => {
           if (saveKeys(e)) { e.preventDefault(); void save(); }
           else if (e.key === "Escape") { e.preventDefault(); onCancel(); }
         }} />
+      <NoteRequired shown={asked} />
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderTop: "1px solid var(--border-soft)" }}>
         <span style={{ ...kitMono, color: tooLong ? "var(--danger)" : "var(--text-faint)" }}>{tooLong ? "Over " + TEXT_MAX + " characters" : SAVE_KEYS + " · Escape to cancel"}</span>
         <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
@@ -340,7 +386,7 @@ export function NotesScreen() {
   const listed = held && kept ? sortNotes([...shown, kept], query, false) : shown;
   const counts: Record<string, number> = {};
   for (const n of all) counts[n.project] = (counts[n.project] ?? 0) + 1;
-  const composeTo = Array.isArray(registered) ? registered.map((p) => p.name) : [];
+  const composeTo = Array.isArray(registered) ? registered.map((p) => p.name) : null;
   const listRef = useScrollMemory<HTMLDivElement>("notes", poll.data !== null);
 
   const fail = (err: unknown) => toast(keepOwnCase(message(err)), "danger");

@@ -4,7 +4,7 @@ import { App } from "../App";
 import { TOKEN_KEY } from "../api";
 import type { Capture, CaptureDeletion, Issue, IssueProject } from "../api/types";
 import { DRAFT_KEY } from "../issues/model";
-import { BANNER, BANNER_SUB, CONTEXT_REMOVED, DELETE_ACTION, DELETE_TITLE, REPLACE_ACTION, REPLACE_TITLE } from "./CapturesScreen";
+import { BANNER, BANNER_SUB, CONTEXT_REMOVED, DELETE_ACTION, DELETE_TITLE, FOLDER_REQUIRED, REPLACE_ACTION, REPLACE_TITLE } from "./CapturesScreen";
 import { ISSUE_LABEL_MAX, issueLabel, NEW_ISSUE_HELD } from "./model";
 import { uploadName } from "./CapturesProvider";
 import { captureImagePath, useCaptureImage } from "./useCaptureImage";
@@ -236,6 +236,35 @@ describe("Captures screen", () => {
     expect(line.hasAttribute("data-own-case")).toBe(true);
     expect(line.style.textTransform).toBe("none");
     expect(line.closest(".spx-field__hint--error")).toBeTruthy();
+  });
+
+  it("stars the folder; Save with it empty sends nothing, says so under it and focuses it; typing removes the line (R-D45)", async () => {
+    stubFetch(() => []);
+    const put = vi.fn(() => json({ watch_folder: "/tmp/shots", watch_folder_display: "/tmp/shots", watch_folder_exists: true }));
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) =>
+      path === "/api/settings" && init?.method === "PUT" ? put() : inner(path, init)));
+    open("/review/captures");
+    fireEvent.click(await screen.findByTestId("watch-badge"));
+    const dialog = screen.getByRole("dialog");
+    const field = within(dialog).getByLabelText("Folder") as HTMLInputElement;
+    expect(field.getAttribute("aria-required")).toBe("true");
+    expect(within(dialog).getByTestId("required-mark").textContent).toBe("*(required)");
+    fireEvent.change(field, { target: { value: "  " } });
+    const save = within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    save.focus();
+    fireEvent.click(save);
+    expect(within(dialog).getByText(FOLDER_REQUIRED).closest(".spx-field__hint--error")).toBeTruthy();
+    expect(FOLDER_REQUIRED).toBe("Required: type a folder path");
+    expect(document.activeElement).toBe(field);
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(put).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "/tmp/shots" } });
+    expect(within(dialog).queryByText(FOLDER_REQUIRED)).toBeNull();
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(put).toHaveBeenCalledTimes(1);
   });
 
   it("sends one save for a double Enter, and Save is disabled while it is in flight", async () => {
