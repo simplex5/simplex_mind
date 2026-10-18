@@ -27,7 +27,8 @@ Nothing else is written. A2 and B1 only read. Opening another checklist in the r
 writes nothing as long as you click no PASS or FAIL on it, and a file opened with Open .md (A3, A4)
 is never saved.
 
-**Verified against:** 3c29d40af304faa2d5d8b262593b1ec1e2db0ca8
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** web/src/checklist, web/src/sessions/usePages.ts, web/src/sessions/SessionsScreen.tsx, server/checklist_steps.py, server/paths.py, bin/simplex-dashboard
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -59,7 +60,7 @@ simplex_mind's Python by its full path. The repository has no remote, so there i
       ```
       date '+restarted %Y-%m-%d %H:%M' && simplex-dashboard
       ```
-      Pass: the first line is `restarted` with today's date and the time. Write it here: ____
+      Pass: the first line is `restarted` with today's date and the time. Write it in this step's Evidence box
       Then possibly `simplex-dashboard: building the web app`, then
       `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
       opens the dashboard.
@@ -206,7 +207,7 @@ this checklist was written there were none on this machine, so B1 may be skipped
       wrote in P2, leave this box empty, write `SKIPPED: no marks from before P2` under it, and go
       on to C1.
       Otherwise pick one checklist whose `saved` time is before P2's time, preferably one with
-      `dropped: none`. Write its name here: ____ and its meter line here: ____
+      `dropped: none`. Type its name and its meter line in this step's Evidence box.
       Paste its address (the line under it) into tab 2. Do not click PASS or FAIL there.
       Pass:
       - The toolbar meter reads the same as the command's `meter:`, in capitals (for example
@@ -261,14 +262,14 @@ result says what it covers.
       As soon as Claude answers, in tab 2 pick `Last activity` in the `Sort` select and click the top
       row (your session, `RUNNING`). Click `TRANSCRIPT` if it is not open. In the Network panel's
       filter box type `events?`.
-      - The transcript ends with a button `LOAD MORE · <n> LEFT`. Write n here: ____
+      - The transcript ends with a button `LOAD MORE · <n> LEFT`. Write n in this step's Evidence box
       - Watch the Network panel until an `events?` row finishes and none is left with `(pending)` in
         its Status column. Within 5 seconds of that, click `LOAD MORE` once, then watch both the
         button and the Network panel for 20 seconds.
       Pass:
       - The button reads `LOADING…`. An `events?` row ending `limit=200&offset=200` appears (your
         Load more) and, before it finishes, one ending `limit=200&offset=0` (the live refresh). Did
-        the `offset=0` row start before the `offset=200` row finished? Write yes or no: ____
+        the `offset=0` row start before the `offset=200` row finished? Write yes or no in this step's Evidence box
       - When the `offset=200` row finishes, the button reads `LOAD MORE · <about n − 200> LEFT`.
       - When the `offset=0` row finishes (up to 5 seconds after the `offset=200` one), the button
         still reads about n − 200. The rows you added are still there.
@@ -290,13 +291,13 @@ result says what it covers.
       the time, running sessions or not. In tab 2, press Back to the list, pick `Started` in the
       `Sort` select and scroll to the bottom of the list column. Change the Network panel's filter
       box to `sessions?`.
-      - Write the 8-character id of the last row (faint, at its top left) here: ____
+      - Write the 8-character id of the last row (faint, at its top left) in this step's Evidence box
       - Watch the Network panel until a `sessions?` row ending `offset=0` finishes and none is left
         with `(pending)`. Within 5 seconds of that, click `LOAD MORE` once and watch for 20 seconds.
       Pass:
       - A `sessions?…&limit=50&offset=50` row appears (your Load more) and, before it finishes, a
         `sessions?…&limit=50&offset=0` row (the refresh). Did the `offset=0` row start before the
-        `offset=50` row finished? Write yes or no: ____
+        `offset=50` row finished? Write yes or no in this step's Evidence box
       - When the `offset=50` row finishes, 50 more rows show below the row you noted.
       - When the `offset=0` row finishes (up to 5 seconds after the `offset=50` one), those rows are
         still there: the row you noted is not the last one, and `LOAD MORE` is further down.

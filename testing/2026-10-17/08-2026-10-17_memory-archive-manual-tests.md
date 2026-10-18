@@ -25,7 +25,8 @@ marks.
 - Nothing is ever deleted. Both rows stay in memory.db, inactive, and `simplex memory read --id`
   still shows them (F3).
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 for Memory's Needs review (DASH-D1-034). The probe, written by the CLI with source `session`, now carries a yellow `REVIEW` badge in B1 and a dashed Correct / Fix it / Wrong box on its card in B2; B2, C1 and E3 say to press the `ARCHIVE` under the text, not `WRONG`; D4 quotes the Restore line as recall now judges the entry; E2 clicks `ALL ENTRIES`, the tab that replaced `ACTIVE`; the src comments name archiveLine() and restoreLine() in memoryModel.ts. P1 asks for db7a099.
 **Covers:** web/src/screens/MemoryScreen.tsx, web/src/screens/memoryModel.ts, web/src/screens/memoryDialogs.tsx, web/src/screens/memoryReview.tsx, server/routes/memory.py, server/memory_reviewed.py, web/src/shell/toast.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -65,7 +66,7 @@ checkout that carries that code; another branch runs different code.
       ```
       git -C ~/projects/simplex_mind branch --show-current
       ```
-      Pass: one branch name; write it here: ____. On `simplex_dashboard` the new memories get the
+      Pass: one branch name; write it in this step's Evidence box. On `simplex_dashboard` the new memories get the
       scope `simplex_dashboard`. On `master` or `develop` they are `global`.
       <!-- src: simplex_mind memory_write.py --scope help "Default: the active project (else global)" -->
       Fail: an error. Paste it.
@@ -80,7 +81,7 @@ checkout that carries that code; another branch runs different code.
       ```
       N=$(~/projects/simplex_mind/venv/bin/simplex memory write --content "Checklist probe for the dashboard archive test: the quokka lantern seven entry is a throwaway memory." --type fact --importance 6 | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
       ```
-      Pass: `N=` followed by a number. Write it here: ____
+      Pass: `N=` followed by a number. Write it in this step's Evidence box
       <!-- src: simplex_mind memory_db.add_entry "Memory entry created with ID {entry_id}"; _common.cli_finish "OK " + message -->
       Fail: `N=` with nothing after it. Run the command again without the `N=$(` and `| sed …)`
       parts and paste what it prints.
@@ -230,7 +231,7 @@ checkout that carries that code; another branch runs different code.
       ```
       M=$(~/projects/simplex_mind/venv/bin/simplex memory write --content "Checklist probe, second wording: the quokka lantern seven entry replaced its first wording." --type fact --importance 6 --supersedes "$N" | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "M=$M"; ~/projects/simplex_mind/venv/bin/simplex memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c -e "#$M " -e "#$N "
       ```
-      Pass: `M=` followed by a new number, which you write here: ____. Then `1`: recall now shows
+      Pass: `M=` followed by a new number, which you write in this step's Evidence box. Then `1`: recall now shows
       the replacement, and not the first wording any more.
       <!-- src: simplex_mind memory_db.supersede_entry "Memory entry created with ID {new_id}, superseding #{old_id}"; memory_recall candidates (active only) -->
       Fail: `M=` with nothing after it, or a count of `2` or `0`. Paste the output. (The first

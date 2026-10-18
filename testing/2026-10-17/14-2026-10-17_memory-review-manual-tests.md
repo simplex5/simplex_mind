@@ -23,7 +23,8 @@ This checklist covers Memory's **Needs review** tab and the **New memory** dialo
   that section H archives.
 - **This checklist's marks** are saved as always.
 
-**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** server/memory_reviewed.py, web/src/screens/filters.tsx, server/routes/memory_review.py, server/routes/memory.py, server/routes/common.py, web/src/screens/MemoryScreen.tsx, web/src/screens/memoryReview.tsx, web/src/screens/memoryDialogs.tsx, web/src/screens/memoryModel.ts, web/src/notes/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -131,7 +132,7 @@ would write the same texts again and be refused as duplicates of the first run's
       cd ~/projects/simplex_mind && venv/bin/simplex memory write --content "Checklist probe lynx paddle: a throwaway entry the Wrong button archives from Needs review." --type fact --importance 6 --scope simplex_dashboard 2>/dev/null | head -1
       cd ~/projects/simplex_mind && venv/bin/simplex memory write --content "Checklist probe kestrel lantern: a throwaway event dated 2026-09-01 so recall treats it as old." --type event --importance 6 --authored 2026-09-01 --scope simplex_dashboard 2>/dev/null | head -1
       ```
-      Write the four numbers here: heron ____, otter ____, lynx ____, kestrel ____
+      Type the four numbers in this step's Evidence box, as `heron n, otter n, lynx n, kestrel n`.
       Pass: four lines `OK Memory entry created with ID <n>`, the numbers rising.
       <!-- src: simplex_mind memory_write.py main (write_to_memory, source default 'session'), _common.py cli_finish ("OK " + message); memory_db.py add_entry ("Memory entry created with ID ") -->
       Fail: an `ERROR` line. Paste it.
@@ -201,7 +202,7 @@ Do not press `CORRECT`, `FIX IT` or `WRONG` in this section.
       - Change the text to `Checklist probe otter ladder: a throwaway fact that Fix it rewrote,
         corrected in the dashboard.` (`SAVE CORRECTION` lights up), and press it.
       - A toast `#<otter> corrected: now #<a new number>`, and the new entry opens: write its number
-        here: ____. It has no warn box (you wrote it), and under the tree a `SUPERSEDES` row names
+        in this step's Evidence box. It has no warn box (you wrote it), and under the tree a `SUPERSEDES` row names
         `#<otter>`.
       - Click that `#<otter>` row: the card reads `SUPERSEDED`, and in place of an Archive button
         `Replaced by #<new>: archive that one instead`.
@@ -276,7 +277,7 @@ Do not press `CORRECT`, `FIX IT` or `WRONG` in this section.
       ```
       Checklist probe badger compass: a throwaway memory written through the New memory dialog.
       ```
-      Press `WRITE ENTRY`. Write the number from the toast here: ____
+      Press `WRITE ENTRY`. Write the number from the toast in this step's Evidence box
       Pass:
       - A toast `#<n> written to memory`, the dialog closes, and the new entry opens: scope
         `simplex_dashboard`, source `user`, importance `5`, and no warn box.

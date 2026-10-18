@@ -20,7 +20,8 @@ the only thing that changes is the page's address.
 > letting go and it snaps back.
 > <!-- src: web/src/screens/boardDrag.tsx BoardDnd (PointerSensor activationConstraint distance 5) -->
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after the slice 3 work. A4 and A14 read the card's second grey row, because Board drag (DASH-D1-035) put a project · captures · attempts · tokens · origin row above the type; the D5 note and Known limits say `No checklists match these filters` (DASH-D1-025 F1 fixed); P1 asks for db7a099; a caution says a card dragged instead of clicked changes its status; G8 clicks the row's name, not its `Rounds ·` button. Checklist 15 walks the Board's new Attempts and Tokens sorts and Origin and Going in circles chips.
 **Corrected:** F3, F4 and G6 re-stamped for the Assignment chips that replaced the Show select (DASH-D1-022); `?filter=unassigned` is now `?assignment=unassigned`.
 **Covers:** web/src/screens, web/src/shell/back.tsx, web/src/router.tsx, web/src/checklist/ChecklistList.tsx, web/src/captures/CapturesScreen.tsx, web/src/captures/model.ts, server/routes/memory.py, server/routes/tickets.py
@@ -110,7 +111,7 @@ so there is nothing to pull.
       `Oldest first`.
       Fail: nothing reorders. Paste the address.
 - [ ] **A9. Last updated.** In the Open column's select, choose `Last updated`. Write the top
-      card's id here: ____
+      card's id in this step's Evidence box
       Pass: the address ends `/board?project=simplex_dashboard&open.sort=updated` (`open.dir` is
       gone: a new sort starts in its own direction); hovering the arrow shows `Newest first`.
       <!-- src: web/src/screens/sort.tsx SortControls onChange sets dir null -->
@@ -133,7 +134,7 @@ so there is nothing to pull.
       (opening the row is not saved).
       <!-- src: web/src/screens/BoardScreen.tsx ColumnControls -->
       Fail: the row opens in every column, or under the toolbar. Paste what you saw.
-- [ ] **A13. A chip for that column only.** Write the Open column's count badge here: ____. In
+- [ ] **A13. A chip for that column only.** Write the Open column's count badge in this step's Evidence box. In
       the Awaiting you chip row, click `+ MEDIUM`.
       Pass: the address adds `&awaiting.priority=medium`; every Awaiting you card is MEDIUM; its
       count badge equals its number of cards; the filter icon shows `1`; the Open count is still
@@ -180,7 +181,7 @@ so there is nothing to pull.
       Pass: `f.state` is gone from the address, and the header reads `FINDINGS · 22` again.
       Fail: findings stay hidden. Paste the address.
 - [ ] **B6. Notes oldest first.** The NOTES head has a `NEWEST FIRST` button, and the top note
-      carries the latest time. Write that time here: ____. Click the button.
+      carries the latest time. Write that time in this step's Evidence box. Click the button.
       Pass: the address adds `&notes=oldest`; the button reads `OLDEST FIRST`; the top note is
       `2026-10-17 03:09:24`, starting `Dispatched 2026-10-17: gameplay-implementer`.
       <!-- src: web/src/screens/BoardScreen.tsx TicketPanel NOTES_KEY, DirButton testId notes-dir -->
@@ -207,7 +208,7 @@ so there is nothing to pull.
       Pass: the address ends `/memory?dir=asc`; the button reads `OLDEST FIRST`; the dates go up.
       Fail: nothing reorders. Paste the address.
 - [ ] **C3. The whole list is sorted, not one page.** Scroll to the bottom of the list. Write the
-      date of the last row above `LOAD MORE` here: ____. Click `LOAD MORE`.
+      date of the last row above `LOAD MORE` in this step's Evidence box. Click `LOAD MORE`.
       Pass: the row just below the old bottom has the same or a later date than the one you
       wrote, and the count `N ENTRIES` at the top does not change.
       <!-- src: server/routes/memory.py list_memory: every_entry, sorted_rows, then the slice -->
@@ -240,7 +241,7 @@ so there is nothing to pull.
 - [ ] **C9. Scope.** In the `Scope` select, choose `global`.
       Pass: the address adds `&scope=global`, and every row's right-hand label reads `global`.
       Fail: project-scoped rows remain. Paste one.
-- [ ] **C10. A reload keeps Memory.** Write the first row's `#id` here: ____. Press F5.
+- [ ] **C10. A reload keeps Memory.** Write the first row's `#id` in this step's Evidence box. Press F5.
       Pass: the same address; Search still `dashboard`; tags `preference ×`, `decision ×`,
       `9-10 ×`; Scope `global`; Sort `Importance`; the same first row.
       Fail: anything back at its default. Paste the address.
@@ -269,7 +270,7 @@ so there is nothing to pull.
       `NEWEST FIRST`; within each project group the dates go down.
       <!-- src: web/src/checklist/ChecklistList.tsx CHECKLIST_SORTS -->
       Fail: other order. Paste the group and dates.
-- [ ] **D2. All.** Click the `ALL` tab. Write its count here: ____
+- [ ] **D2. All.** Click the `ALL` tab. Write its count in this step's Evidence box
       Pass: the address ends `/checklists?show=all`; DONE rows appear after the PENDING ones in
       each group.
       Fail: no done rows where some exist. Paste the address.
@@ -324,11 +325,11 @@ so there is nothing to pull.
       Pass: the address ends `/overview?dir=desc`; the button reads `Z–A`; `simplex_mind` is first.
       Fail: other order. Paste the first name.
 - [ ] **E3. Last modified.** In Sort, choose `Last modified`. Write the first two card names
-      here: ____ ____
+      in this step's Evidence box
       Pass: the address ends `/overview?sort=modified`; the button reads `NEWEST FIRST`; the first
       cards are the projects worked on most recently (today, simplex_dashboard or simplex_mind).
       Fail: still alphabetical. Paste the first three names.
-- [ ] **E4. Has tickets awaiting you.** Write the number after `PROJECTS ·` here: ____. Click
+- [ ] **E4. Has tickets awaiting you.** Write the number after `PROJECTS ·` in this step's Evidence box. Click
       `+ HAS TICKETS AWAITING YOU`.
       Pass: the address adds `&awaiting=yes`; every card's AWAITING YOU readout is 1 or more, and
       `PROJECTS ·` shows fewer than you wrote.
@@ -359,7 +360,7 @@ so there is nothing to pull.
 ## F. Captures
 
 - [ ] **F1. Newest first by default.** Click `Captures` in the side bar. Write the first and the
-      last card's names here: ____ ____
+      last card's names in this step's Evidence box
       Pass: the address ends `/review/captures`, and the Sort select reads `Newest first`.
       <!-- src: web/src/captures/CapturesScreen.tsx NEWEST_FIRST, sortCaptures -->
       Fail: another address or select value. Paste it.
@@ -388,8 +389,8 @@ so there is nothing to pull.
       in Project; scroll the board down until the column heads are out of sight.
       Pass: the address ends `/board?project=simplex_dashboard`.
       Fail: another address. Paste it.
-      > If the board is too short to scroll, write `no scroll` here and skip the scroll part of G4.
-- [ ] **G2. Open a ticket.** Click any card. Write its id here: ____
+      > If the board is too short to scroll, write `no scroll` in this step's Evidence box and skip the scroll part of G4.
+- [ ] **G2. Open a ticket.** Click any card. Write its id in this step's Evidence box
       Pass: its panel opens, and the address adds `&ticket=` with that id.
       Fail: no panel. Paste the address.
 - [ ] **G3. Leave for another screen.** Click `Memory` in the side bar.
@@ -465,7 +466,7 @@ so there is nothing to pull.
       Fail: the browser leaves the dashboard, or all projects show. Paste the address.
 - [ ] **G15. Memory past its first page comes back as long as it was (F18).** Click `Memory` in
       the side bar, click `LOAD MORE` once, scroll near the bottom and click an entry there. Write
-      its `#id` here: ____. Click `Board` in the side bar, then press Back twice.
+      its `#id` in this step's Evidence box. Click `Board` in the side bar, then press Back twice.
       Pass: the Memory list with no entry selected, scrolled so that the entry you wrote is in
       view, without pressing LOAD MORE again.
       <!-- src: web/src/screens/MemoryScreen.tsx useMemoryPages ROWS_VALUE (memoryRows) -->

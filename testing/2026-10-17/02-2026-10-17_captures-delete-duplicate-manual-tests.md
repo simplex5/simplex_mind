@@ -8,7 +8,8 @@ mark this file by hand and send it back as
 `02-2026-10-17_captures-delete-duplicate-manual-tests_reviewed.md`. Both tickets close only on
 your marks.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099; every step still matches the code. P1 asks for db7a099; Covers adds web/src/captures/model.ts, which now decides the NEW badge and the `Unassigned` select; the Known limits line on the two double-failure cases is gone, because they were fixed in 2671620 (DASH-D1-008 F18 and F19: a leftover copy goes to the trash, never deleted, and the trash error keeps its cause).
 **Covers:** server/captures.py, server/routes/captures.py, web/src/captures/CapturesScreen.tsx, web/src/captures/CapturesProvider.tsx, web/src/captures/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -49,7 +50,7 @@ The dashboard has no venv of its own; nothing has to be activated.
 
 ## A. Dragging a capture inside the page does not add it again (F9)
 
-- [ ] **A1. Count the cards before dragging.** Write the number of capture cards here: ____
+- [ ] **A1. Count the cards before dragging.** Write the number of capture cards in this step's Evidence box
 - [ ] **A2. Drag one thumbnail onto another and let go.** Press on a card's image, drag it onto
       another card's image and release.
       Pass: no `captured` toast, and after 10 seconds the count is still the number from A1.
@@ -87,7 +88,7 @@ The dashboard has no venv of its own; nothing has to be activated.
       Fail: the dialog names a file in `Pictures/Screenshots`, an error, or the Trash shows a file
       named like `c3f9....png`. Paste the dialog lines.
 - [ ] **C2. Deleting a screenshot from the watched folder trashes the original.** Press PrtSc,
-      wait for the toast `<name> captured`, and write the name here: ____. Press that card's trash
+      wait for the toast `<name> captured`, and write the name in this step's Evidence box. Press that card's trash
       icon.
       Pass: the dialog shows `Moved to the trash: /home/simplex/Pictures/Screenshots/<name>` and
       `Removed (the trash keeps the same image): ` followed by a file under `data/captures/`. Press
@@ -109,7 +110,7 @@ The dashboard has no venv of its own; nothing has to be activated.
       ```
       F=$(ls -t /home/simplex/Pictures/Screenshots/* | head -1); echo "F=$F"; printf x >> "$F"
       ```
-      Write the printed path here: ____. Press that card's trash icon.
+      Write the printed path in this step's Evidence box. Press that card's trash icon.
       Pass: the dialog shows `The original stays: <that path> changed since it was captured` and
       one `Moved to the trash:` line under `data/captures/`. Press `Move to trash`: the toast reads
       `<name> moved to the trash · original kept: <that path> changed since it was captured`, and

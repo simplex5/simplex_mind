@@ -11,7 +11,8 @@ Run it in the dashboard's checklist runner and press Send back, or mark this fil
 back as `06-2026-10-17_captures-issues-verify-manual-tests_reviewed.md`. DASH-D1-010 closes only on
 your marks.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after 492188f (the shared HTML-comment rule, DASH-D1-046): this file still parses to the same 62 steps and no step it quotes changed. P1 asks for db7a099.
 **Covers:** web/src/issues, web/src/verify, web/src/captures, web/src/checklist, web/src/screens/filters.tsx, web/src/shell/Shell.tsx, web/src/shell/back.tsx, server/routes/issues.py, server/routes/verify.py, server/spend.py, server/captures.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -53,12 +54,13 @@ Nothing else is written.
 the Issues list and the Verify queue stand beside the open issue.
 <!-- src: web/src/issues/IssuesScreen.tsx LIST_BESIDE_MIN_WIDTH = 1100; web/src/verify/VerifyScreen.tsx QUEUE_BESIDE_MIN_WIDTH = 1100 -->
 
-**Write these down as you go.** Several steps ask for a name or an id from an earlier step:
+**Note these as you go.** Several steps ask for a name or an id from an earlier step. Type each
+one in the Evidence box of the step named beside it, and look it up there when a later step asks:
 
-- A2 screenshot name: ____
-- The first issue's id (B2): ____
-- The second issue's id (C2): ____
-- Your circle limit before the change (E15): ____
+- A2 screenshot name: in A2's Evidence box
+- The first issue's id: in B2's Evidence box
+- The second issue's id: in C2's Evidence box
+- Your circle limit before the change: in E15's Evidence box
 
 ## Prerequisites
 
@@ -110,7 +112,7 @@ so there is nothing to pull.
 
 - [ ] **A1. The watched-folder badge opens its dialog, and saving it unchanged keeps your folder.**
       Click `Captures` in the side bar, then click the green `WATCHING …` badge in the dashed banner.
-      Write the folder it shows here: ____ . Leave the `Folder` field as it is and press `Save`.
+      Write the folder it shows in this step's Evidence box. Leave the `Folder` field as it is and press `Save`.
       Pass:
       - The dialog is titled `WATCHED FOLDER`, and its `Folder` field holds your folder.
       - The hint under the field reads `Only screenshots that land here after you save are imported.`
@@ -292,7 +294,7 @@ so there is nothing to pull.
       > Expected, do not report: right after a pin change the `Pinned copy` line can be missing
       > for a moment, while the page draws the copy and uploads it (ruling R-D24).
 - [ ] **B15. Another template, and Copy.** Choose `Investigate only` in `TEMPLATE`, press `COPY`, then
-      in tab 1 click `+ ADD EVIDENCE` on this step and paste (Ctrl+V) into the box.
+      in tab 1 paste (Ctrl+V) into this step's `EVIDENCE` box.
       Pass:
       - The dark text now starts `Investigate the issue below. Do not change any files.`
       - A toast `Packet copied`.
@@ -406,7 +408,7 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       <!-- src: web/src/issues/BatchDialog.tsx move, resort (sortBatch reported newest first), include, batch-number "-" -->
       Fail: a number or the button text is wrong. Paste the rows.
 - [ ] **C9. Copy N in this order, then Cancel.** Tick the B2 box again and press
-      `COPY 2 IN THIS ORDER`. Paste (Ctrl+V) into this step's evidence box in tab 1 (`+ ADD EVIDENCE`).
+      `COPY 2 IN THIS ORDER`. Paste (Ctrl+V) into this step's `EVIDENCE` box in tab 1.
       Then press `CANCEL` in tab 2.
       Pass:
       - A toast `Packet of 2 issues copied`.

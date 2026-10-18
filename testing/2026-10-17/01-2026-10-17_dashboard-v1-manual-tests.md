@@ -7,8 +7,8 @@ If the runner fails you, mark this file by hand instead and send it back as
 `01-2026-10-17_dashboard-v1-manual-tests_reviewed.md`. DASH-D1-004 and DASH-D1-005 close only on
 your marks, and so does DASH-D1-006 (the `simplex-dashboard` command).
 
-**Verified against:** a46c47cf300264bd50304a71226ac46451d69521
-**Corrected:** after round 1 (your marks of 2026-10-17). E1 now says where the two numbers go in the runner: mark Pass, click `+ Add evidence`, paste the line. F1 is rewritten: it stops the dashboard, checks the port is free, and starts it again, and only then do you mark it and send back; the old F1 stopped the server the runner needs for Send back, so it could not be done from the dashboard (DASH-D1-006 finding). Re-run only E1, E3 and F1, then Send back.
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** after round 1 (your marks of 2026-10-17) and the Evidence box on every step (DASH-D1-004): E1 has you paste the two numbers in its `EVIDENCE` box, and E3 compares with them; D2 pastes evidence into a passing step's box with no click; the new step D6 checks that an unmarked step has a box and keeps its text; F1 stops the dashboard, checks the port is free and starts it again before it is marked, because the old F1 stopped the server the runner needs to send back (DASH-D1-006). Re-run D6, E1, E3 and F1, then Send back.
 **Covers:** server/, web/src/, bin/simplex-dashboard
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code. simplex_mind itself is on its
@@ -149,7 +149,7 @@ path, so nothing has to be activated.
       ```
       ~/projects/simplex_mind/venv/bin/simplex ticket list --all-projects --status pending_user_verification --limit 0 | grep "ticket(s) shown"
       ```
-      (the line reads `N of N ticket(s) shown`; write N here: ____).
+      (the line reads `N of N ticket(s) shown`; write N in this step's Evidence box).
       Fail: the numbers differ. Paste both.
 
 - [ ] **C3. The Board's Awaiting you column holds the same tickets.** Click **Board** in the sidebar.
@@ -195,8 +195,8 @@ path, so nothing has to be activated.
       `checklist not found`. Paste what you see.
 
 - [ ] **D2. Mark what you have done so far.** In the runner, mark the prerequisite boxes and the
-      A, B and C steps the way they went: PASS, or FAIL with what you saw in the box that opens. On
-      one passing step, click **+ ADD EVIDENCE** and paste the output you got.
+      A, B and C steps the way they went: PASS, or FAIL with what you saw in the step's box. On one
+      passing step, paste the output you got into its `EVIDENCE` box.
       Pass: the step-index dots turn green (pass) or red (fail), and the toolbar badge goes
       `SAVING` → `SAVED`.
       Fail: the badge shows `NOT SAVED`. Paste the error toast.
@@ -221,6 +221,15 @@ path, so nothing has to be activated.
       `Reviewed file written` shows again.
       Fail: no dialog (it replaced silently), or an error.
 
+- [ ] **D6. Every step has an Evidence box, marked or not.** Scroll to E2 below, which you have not
+      marked yet. Type `unmarked note` in its `EVIDENCE` box, wait for `SAVED`, then press F5.
+      Pass: E2 has an `EVIDENCE` box without being marked; after F5 it still holds `unmarked note`;
+      neither PASS nor FAIL is lit on E2; and the meter's `N OF 29 MARKED` count did not go up when
+      you typed. Leave the text there: when you mark E2 later it goes back as E2's evidence.
+      <!-- src: web/src/checklist/StepCard.tsx (the evidence box on every step: `Evidence`, `What you saw` on a fail) -->
+      Fail: E2 has no box until it is marked, the text is gone after F5, or E2 counts as marked.
+      Paste what you saw.
+
 ## E. Memory, without touching the brain
 
 Do E1–E3 without sending Claude a message in between: each message to Claude can itself record
@@ -230,9 +239,9 @@ a memory recall and change the count.
       ```
       ~/projects/simplex_mind/venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:/home/simplex/projects/simplex_mind/database/memory/memory.db?mode=ro',uri=True);print(c.execute('select count(*) from memory_access_log').fetchone()[0], c.execute('select sum(access_count) from memory_entries').fetchone()[0])"
       ```
-      Pass: one line with two numbers. Mark E1 `PASS`, click `+ Add evidence` under it, and paste
-      that line in the `Evidence` box. (Marked by hand: write them here: ____ ____)
-      <!-- src: web/src/checklist/StepCard.tsx "+ Add evidence" on a passed step, label "Evidence" -->
+      Pass: one line with two numbers. Paste that line in this step's
+      `EVIDENCE` box, then mark E1 `PASS`.
+      <!-- src: web/src/checklist/StepCard.tsx (the evidence box on every step: `Evidence`, `What you saw` on a fail) -->
       Fail: a traceback. Paste it.
 
 - [ ] **E2. Browse memory.** Click **Memory** in the sidebar, type `simplex_dashboard` in the

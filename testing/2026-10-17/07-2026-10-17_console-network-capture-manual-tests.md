@@ -13,7 +13,8 @@ Run it in the dashboard's checklist runner and press Send back, or mark this fil
 back as `07-2026-10-17_console-network-capture-manual-tests_reviewed.md`. DASH-D1-011 closes only on
 your marks.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099; every step still matches the code. Known limits no longer says relative addresses are cleaned only by the dashboard: since 2671620 the extension reduces them with the same rule as the server before anything leaves the browser. Covers adds web/src/captures (the CONTEXT and NEW badges, the delete dialog). P1 asks for db7a099.
 **Covers:** extension, server/captures.py, server/routes/captures.py, web/src/issues, web/src/captures
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -46,12 +47,13 @@ Nothing else is written.
 **Why one terminal stays busy.** B2 starts the test page's server in its own terminal. Leave it
 running until G6. Run the other commands in a second terminal.
 
-**Write these down as you go.** Several steps ask for a name or an id from an earlier step:
+**Note these as you go.** Several steps ask for a name or an id from an earlier step. Type each
+one in the Evidence box of the step named beside it, and look it up there when a later step asks:
 
-- C1 screenshot name: ____
-- D1 screenshot name: ____
-- F2 screenshot name: ____
-- The issue's id (E1): ____
+- C1 screenshot name: in C1's Evidence box
+- D1 screenshot name: in D1's Evidence box
+- F2 screenshot name: in F2's Evidence box
+- The issue's id: in E1's Evidence box
 
 ## Prerequisites
 
@@ -403,8 +405,8 @@ Firefox.
       <!-- src: web/src/issues/CapturedContext.tsx NETWORK_STATUS_FILTER (failed: >= 400 or 0), NETWORK_ORDER_KEY; web/src/issues/context.ts orderNetwork -->
       Fail: the rows do not change. Paste the address.
 - [ ] **E7. The packet carries the errors and the failed request.** Scroll to `PACKET FOR CLAUDE CODE`
-      (below the editor, or beside it on a wide window). Press `COPY`, then in tab 1 click
-      `+ ADD EVIDENCE` on this step and paste (Ctrl+V).
+      (below the editor, or beside it on a wide window). Press `COPY`, then in tab 1 paste
+      (Ctrl+V) into this step's `EVIDENCE` box.
       Pass: a toast `Packet copied`, and the dark text holds, after the
       `Severity: minor · Area: CL07 test` line:
       ```
@@ -437,8 +439,8 @@ Firefox.
       ```
       http://127.0.0.1:4317/review/issues?project=simplex_dashboard&area=CL07%20test
       ```
-      Click `SEND OPEN TO CLAUDE`. In the dialog press `COPY 1 IN THIS ORDER`, then in tab 1 click
-      `+ ADD EVIDENCE` on this step and paste.
+      Click `SEND OPEN TO CLAUDE`. In the dialog press `COPY 1 IN THIS ORDER`, then in tab 1 paste
+      into this step's `EVIDENCE` box.
       Pass:
       - The dialog `SEND OPEN ISSUES TO CLAUDE CODE` lists one row: `1.`, your E1 id, the title,
         `MINOR`.

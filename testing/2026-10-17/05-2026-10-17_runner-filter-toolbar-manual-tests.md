@@ -20,7 +20,8 @@ your marks.
 
 Nothing else is written. None of your other checklists' marks are touched.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099. C2 gains an expected-do-not-report note: since dbad544 the runner in tab 2 re-reads this checklist's marks every 5 s, also while a local file is open, and names the steps you mark in tab 1 in a quiet toast; the local copy's own marks are untouched. P1 asks for db7a099.
 **Covers:** web/src/checklist, web/src/captures/CapturesScreen.tsx, web/src/screens/filters.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -82,8 +83,8 @@ so there is nothing to pull.
 Mark each step in tab 1 as you finish it, as usual. Under the Unmarked filter, the step you are
 reading is always on the page, because it is still unmarked.
 
-- [ ] **A1. Unmarked writes the address, and the finished Prerequisites collapse.** First write the
-      chip numbers here: ALL ____ · UNMARKED ____ · FAILED ____ · PASSED ____.
+- [ ] **A1. Unmarked writes the address, and the finished Prerequisites collapse.** First type the
+      chip numbers in this step's Evidence box, as `ALL n · UNMARKED n · FAILED n · PASSED n`.
       Then click `+ UNMARKED`.
       Pass:
       - The address now ends in `?steps=none`.
@@ -284,8 +285,8 @@ reading is always on the page, because it is still unmarked.
       1. In tab 2 click `Captures` in the side bar.
       2. Rest the mouse on the green `WATCHING …` badge in the dashed banner. Read the tooltip.
       3. Click the badge. The `WATCHED FOLDER` dialog opens.
-      4. Copy the whole `Folder` field and write it here; you put it back in D5:
-         ____________________
+      4. Copy the whole `Folder` field and paste it in this step's Evidence box; you put it back
+         in D5.
       5. Press `Cancel`.
 
       Pass: the tooltip has two lines, `Watching /home/…/<your folder>` with the full path in its

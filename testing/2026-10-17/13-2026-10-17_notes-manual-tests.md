@@ -24,7 +24,8 @@ This checklist covers the **Notes** page (Workspace > Notes), a scratchpad per p
   unsaved new issue you want to keep, save or copy it before section F.
 - **This checklist's marks** are saved as always.
 
-**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** server/notes.py, server/routes/notes.py, server/routes/common.py, web/src/notes, web/src/issues/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -222,7 +223,7 @@ write the same text again and be refused as a duplicate of the first run's archi
       > SIMP-D1-104, which the dialog only reports.
 - [ ] **E2. Save the walrus note to memory.** Click `simplex_dashboard` in the left list. On the
       pinned `Checklist probe …` card, press `SAVE TO MEMORY`. Leave `fact` and `5`, and press the
-      dialog's `SAVE TO MEMORY`. Write the number from the toast here: ____
+      dialog's `SAVE TO MEMORY`. Write the number from the toast in this step's Evidence box
       Pass:
       - Before you press it: the `SCOPE` line reads `simplex_dashboard`, with no tag line.
       - After: a toast `Saved to memory as #<a number>`, the dialog closes, and the card shows a
@@ -275,7 +276,7 @@ write the same text again and be refused as a duplicate of the first run's archi
       <!-- src: web/src/notes/NotesScreen.tsx openIssueFrom (writeIssueDraft(noteDraft(note)), navigate "/review/issues?id=new&from_note="); web/src/issues/model.ts noteDraft (project, title = first non-blank line up to NOTE_TITLE_MAX 80, actual = whole text) -->
       Fail: an empty form, or the old draft's title. Paste the title.
 - [ ] **F3. Saving the issue marks the note.** Press `SAVE`. Write the id from the form's label
-      here: ____. Then click `Notes` and `simplex_dashboard`.
+      in this step's Evidence box. Then click `Notes` and `simplex_dashboard`.
       Pass:
       - The form's label reads `DASH-D1-NNN · SIMPLEX_DASHBOARD`, and the address has no
         `from_note=`.

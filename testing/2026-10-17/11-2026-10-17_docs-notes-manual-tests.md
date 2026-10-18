@@ -27,7 +27,8 @@ This checklist covers the new **Docs & notes** page (Review > Docs & notes), on 
 
 The docs themselves are never written: the page only reads them.
 
-**Verified against:** 3c29d40af304faa2d5d8b262593b1ec1e2db0ca8
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** server/docs.py, server/routes/docs.py, server/settings.py, server/routes/settings.py, web/src/docs, web/src/screens/states.tsx, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -341,7 +342,7 @@ opening and "two hyphens, greater-than" for the closing.
 - [ ] **E1. A test issue in simplex_mind.** Click `Issues`, then `NEW ISSUE` in the top bar. If the
       form still holds text from an earlier draft, clear those fields. In the form's project select
       (top right of the form) choose `simplex_mind`. Type the title `CL11 test issue: attach a doc`
-      and press `SAVE`. Write the id from the form's label here: ____
+      and press `SAVE`. Write the id from the form's label in this step's Evidence box
       Pass:
       - Before you press SAVE, the line beside it reads `SAVE CREATES A BUG TICKET IN simplex_mind`.
       - After it, the form's label reads `SIMP-D1-NNN · simplex_mind`, and the address ends in

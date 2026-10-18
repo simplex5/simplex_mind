@@ -19,7 +19,8 @@ twins and the dashboard's saved marks. The only writes are your own marks on thi
 runner (tab 1), which the runner saves as it always does. P3 and H3 check that no checklist file
 changed.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after 492188f (the shared HTML-comment rule, DASH-D1-046): every step id, title and line of the checklists Rounds reads is unchanged, and SIMP-D2-093's two rounds still parse to 15 and 21 steps. P1 asks for db7a099.
 **Covers:** server/rounds.py, server/routes/rounds.py, server/routes/checklists.py, server/routes/tickets.py, web/src/rounds, web/src/screens/BoardScreen.tsx, web/src/screens/sort.tsx, web/src/screens/filters.tsx, web/src/checklist/ChecklistList.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -67,7 +68,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       ```
       for d in ~/projects/simplex_mind/testing ~/projects/simplex_dashboard/testing; do find "$d" -type f -name '*.md' ! -name '09-2026-10-17_rounds-manual-tests*' -exec md5sum {} + ; done | sort | md5sum
       ```
-      Pass: one line, a 32-character hex value and a `-`. Write the value here: ____
+      Pass: one line, a 32-character hex value and a `-`. Write the value in this step's Evidence box
       Fail: an error. Paste it.
       > H3 runs the same command at the end; the value must be the same.
 
@@ -280,7 +281,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       - `DASH-D1-031 · 1 ROUND`, and one card `ROUND 01 · FILE 09` with a `LIVE` badge.
       - The card reads `2026-10-17 · <p> pass · <f> fail · <u> unmarked`, where `<p>` is the number
         of boxes you have marked passed in tab 1 so far, and `<f>` the number marked failed.
-      - Write `<p>` here: ____
+      - Write `<p>` in this step's Evidence box
       <!-- src: server/routes/rounds.py list_rounds (live: the newest pending round), _round (pending: marks_results from data/marks/); web/src/rounds/RoundsScreen.tsx RoundCard (Badge "Live") -->
       Fail: no `LIVE` badge, or `0 pass` although you have marked steps passed. Paste the card.
       > Skipped if you mark this file by hand instead of in the runner: then there are no saved

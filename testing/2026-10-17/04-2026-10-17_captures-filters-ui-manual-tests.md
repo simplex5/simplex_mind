@@ -18,7 +18,8 @@ captures and the screenshot to your desktop Trash, and removes a scratch folder.
 issue to attach to, C1 makes one throwaway bug ticket, and G closes it as Won't fix. Nothing else
 is written.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099. C2's assign select now reads the issue's id and title, since the Captures card's select labels an attached issue `<ID> · <title>` (DASH-D1-009 fix 7d9383b); P1 asks for db7a099; Covers names the Issues editor and the F3 to F5 row files; the long watched-folder path limit is gone from Known limits (DASH-D1-042, fixed in 631359b and covered by checklist 05).
 **Covers:** web/src/captures, web/src/styles/focus.css, web/src/shell/toast.tsx, web/src/components/forms, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx, web/src/screens/MemoryScreen.tsx, web/src/checklist/ChecklistList.tsx, server/captures.py, server/routes/captures.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -67,9 +68,9 @@ so there is nothing to pull.
 
 ## A. Four throwaway captures, one for each way in
 
-- [ ] **A1. Open the filters and note the counts before.** Click `FILTERS`. Write the numbers
-      after the dot on these chips: TODAY ____ · WATCHED FOLDER ____ · PASTED ____ · DROPPED ____ ·
-      DUPLICATE ____
+- [ ] **A1. Open the filters and note the counts before.** Click `FILTERS`. Type the numbers
+      after the dot on these chips in this step's Evidence box, as `TODAY n · WATCHED FOLDER n ·
+      PASTED n · DROPPED n · DUPLICATE n`.
       Pass: a row of chip groups opens under the banner, labelled `ASSIGNMENT`, `TAKEN`, `SOURCE`,
       `FILE TYPE`, `PROJECT`, `TICKET STATUS`. Each chip reads `+ <value> · <count>`, for example
       `+ UNASSIGNED · 3`. The address is still `/review/captures`: opening the row is not a
@@ -80,7 +81,7 @@ so there is nothing to pull.
       > `Loading issues…` instead of chips for a moment.
       > <!-- src: web/src/captures/CapturesScreen.tsx ISSUES_LOADING -->
 - [ ] **A2. Watched folder: take a screenshot.** Press PrtSc and take a screenshot of anything.
-      Within a few seconds a toast appears. Write the screenshot's name here: ____
+      Within a few seconds a toast appears. Write the screenshot's name in this step's Evidence box
       Pass: a toast `<the screenshot's file name> captured`, and a new card with that name and a
       `NEW` badge.
       <!-- src: web/src/captures/CapturesProvider.tsx announce: toast(c.name + " captured"); server/captures.py Watcher.poll_once via="watched" -->
@@ -191,8 +192,8 @@ and the issue's Screenshot field. The issue must already exist.
 
 - [ ] **C1. Attach the pasted capture to an issue.** Click `Issues` in the side bar and open an
       issue whose `Screenshot` select reads `None attached`. In that select, choose
-      `Pasted HH:MM:SS.png · new` (from A3). Write the issue's id ____, its project ____ and its
-      Status select's text ____ here.
+      `Pasted HH:MM:SS.png · new` (from A3). Type the issue's id, its project and its
+      Status select's text in this step's Evidence box.
       Pass: the select keeps the name, the screenshot appears below it, and no danger toast
       appears.
       <!-- src: web/src/issues/IssueEditor.tsx Screenshot options c.name + " · new", NONE_ATTACHED; on.choose saves a select at once -->

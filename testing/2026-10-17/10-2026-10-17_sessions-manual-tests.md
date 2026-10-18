@@ -20,7 +20,8 @@ this check are:
 - your marks on this checklist, which the runner saves as it always does;
 - the one message you send Claude in A2, which the brain records as it does every message.
 
-**Verified against:** 3c29d40af304faa2d5d8b262593b1ec1e2db0ca8
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** server/sessions.py, server/routes/sessions.py, web/src/sessions, web/src/screens/OverviewScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -106,7 +107,7 @@ terminal commands only read.
         `theres an issue with the screenshot dashboard`.
       - The `STATUS` chips read `+ RUNNING · 1` (or more, if other Claude sessions are working)
         and `+ DONE · <a number>`.
-      - Write the first 8 characters of its id (faint, at the row's top left) here: ____
+      - Write the first 8 characters of its id (faint, at the row's top left) in this step's Evidence box
       <!-- src: web/src/sessions/model.ts SESSION_SORTS ("last", "Last activity"), STATUS_FILTER; server/routes/sessions.py RUNNING_S = 120, status_of, sort_key("last") -->
       Fail: your session is not on top, or reads `DONE` though fewer than 2 minutes have passed
       since Claude answered. Paste the top row.
@@ -141,7 +142,7 @@ terminal commands only read.
       ```
       TOKEN=$(cat ~/projects/simplex_dashboard/data/token); S=$(curl -s -H "X-SM-Token: $TOKEN" "http://127.0.0.1:4317/api/sessions?sort=tokens&limit=1" | python3 -c "import json,sys; print(json.load(sys.stdin)['sessions'][0]['id'])"); echo "S=${S:0:8}"; ~/projects/simplex_mind/venv/bin/simplex cost --session "$S" --json | python3 -c "import json,sys; r=json.load(sys.stdin)['rows']; t=lambda n: str(n) if n<1000 else (f'{n/1e3:.1f}'.removesuffix('.0')+'k' if n<10**6 else (f'{n/1e6:.2f}'.rstrip('0').rstrip('.')+'M' if n<10**9 else f'{n/1e9:.2f}'.rstrip('0').rstrip('.')+'B')); print('Tokens', t(sum(x['input_tokens']+x['cache_creation_tokens']+x['output_tokens'] for x in r)), '· With cache reads', t(sum(x['total_tokens'] for x in r)))"
       ```
-      The first line is `S=` and 8 characters. Write them here: ____
+      The first line is `S=` and 8 characters. Write them in this step's Evidence box
       The second line is `Tokens … · With cache reads …`. On 2026-10-17 it was
       `Tokens 38.27M · With cache reads 925.85M`.
       In tab 2, with `sort=tokens` still on, the top row's id starts with those 8 characters.
@@ -204,8 +205,8 @@ terminal commands only read.
       - Press Back and clear both chips.
       <!-- src: web/src/sessions/model.ts TICKETS_FILTER, SUBAGENTS_FILTER; SessionsScreen.tsx DetailsColumn ("Subagents", s.tickets Tags) -->
       Fail: an opened session with no ticket tag or 0 subagents. Paste its details.
-- [ ] **C5. Search over title and keywords.** Write here the longest word of your session's
-      title (A3): ____. Type it in `Search`.
+- [ ] **C5. Search over title and keywords.** Write the longest word of your session's
+      title (A3) in this step's Evidence box. Type it in `Search`.
       Pass:
       - After a moment, the address bar holds `q=` with that word.
       - `SESSIONS · <n>` is smaller than before, and your session is still in the list.

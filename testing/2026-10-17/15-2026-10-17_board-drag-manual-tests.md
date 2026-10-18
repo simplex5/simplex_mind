@@ -35,7 +35,8 @@ This checklist covers the Board's new moves and card meta:
 - **Your circle limit is only read** (P4), never changed.
 - **This checklist's marks** are saved as always.
 
-**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
+**Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after 492188f: the Board's Still broken text now goes through Verify's `_text`, with the same result for F3, and the warning for a note that cannot be written is now tested on the Board (DASH-D1-050, done), so Known limits says so. P1 asks for db7a099.
 **Covers:** server/routes/tickets.py, server/spend.py, server/routes/issues.py, web/src/screens/BoardScreen.tsx, web/src/screens/boardDrag.tsx, simplex_mind src/utils/agent_skills/tickets/ticket_db.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
@@ -116,7 +117,7 @@ all six.
       cd ~/projects/simplex_mind && BUG=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target simplex_dashboard --project simplex_dashboard --type bug --origin user_report --priority medium --title "Checklist probe drag: user-reported bug" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "BUG=$BUG"
       cd ~/projects/simplex_mind && UF=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target simplex_dashboard --project simplex_dashboard --type task --user-facing --priority medium --title "Checklist probe drag: user-facing ticket" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "UF=$UF"
       ```
-      Write the three ids here: TASK ____, BUG ____, UF ____
+      Type the three ids in this step's Evidence box, as `TASK id, BUG id, UF id`.
       Pass: three lines `TASK=DASH-D1-0NN`, `BUG=DASH-D1-0NN`, `UF=DASH-D1-0NN`, the numbers
       rising by one.
       <!-- src: simplex_mind ticket_create.py main cli_finish(ok=f"{result.get('id')} created"); _common.py cli_finish ("OK " + ok) -->
