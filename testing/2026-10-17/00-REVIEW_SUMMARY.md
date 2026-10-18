@@ -23,3 +23,5 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - DASH-D1-063 — B7 failed: A reload keeps the panel.
 
+
+**Amended 2026-10-18 (the user's words in chat; the runner had already turned the filed copy read only):** B7 changed to pass, "instruction error don't fix it"; E4 "i forgot to mark pass". DASH-D1-063 folded into DASH-D1-024 and both closed; DASH-D1-026 closed. Now 76 of 78; C10 and F1 stay open (DASH-D1-014, 018, 021).

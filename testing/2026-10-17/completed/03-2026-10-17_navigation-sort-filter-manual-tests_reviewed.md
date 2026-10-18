@@ -197,7 +197,7 @@ so there is nothing to pull.
       `2026-10-17 03:09:24`, starting `Dispatched 2026-10-17: gameplay-implementer`.
       <!-- src: web/src/screens/BoardScreen.tsx TicketPanel NOTES_KEY, DirButton testId notes-dir -->
       Fail: the order does not change. Paste the top note's time.
-- [ ] **B7. A reload keeps the panel.** Press F5.
+- [x] **B7. A reload keeps the panel.** Press F5.
       Pass: the panel reopens on DASH-D1-005 with `OLDEST FIRST` and the same top note.
       Fail: the notes are back to newest first, or the panel is closed. Paste the address.
 
@@ -354,7 +354,7 @@ so there is nothing to pull.
       Pass: the address ends `/overview?sort=modified`; the button reads `NEWEST FIRST`; the first
       cards are the projects worked on most recently (today, <user>_dashboard or <user>_mind).
       Fail: still alphabetical. Paste the first three names.
-- [ ] **E4. Has tickets awaiting you.** Write the number after `PROJECTS ·` in this step's Evidence box. Click
+- [x] **E4. Has tickets awaiting you.** Write the number after `PROJECTS ·` in this step's Evidence box. Click
       `+ HAS TICKETS AWAITING YOU`.
       Pass: the address adds `&awaiting=yes`; every card's AWAITING YOU readout is 1 or more, and
       `PROJECTS ·` shows fewer than you wrote.
