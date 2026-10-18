@@ -69,30 +69,38 @@ export function groupChecklists(rows: readonly ChecklistSummary[]): { project: s
   return [...groups].map(([project, g]) => ({ project, rows: [...g.filter((r) => r.pending), ...g.filter((r) => !r.pending)] }));
 }
 
+/**
+ * The width the row's button asks for before the Rounds buttons wrap under it (DASH-D1-061): date,
+ * round, a readable name (NAME_MIN) and room for a badge or two. Inside the button the badges wrap
+ * under the name once the name would get less than NAME_MIN, so nothing overlaps from 900 px up.
+ */
+const ROW_MIN = 500;
+const NAME_MIN = 180;
+
 function ChecklistRow({ row }: { row: ChecklistSummary }) {
   const { round, slug } = nameParts(row.name);
   const date = row.date;
   const open = date ? () => navigate(runnerPath(row.project, date, row.name)) : undefined;
   return (
-    <div style={{ display: "flex", alignItems: "center", borderBottom: "1px solid var(--border-hair)" }}>
+    <div data-testid="checklist-row-line" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", borderBottom: "1px solid var(--border-hair)" }}>
     <button data-testid="checklist-row" data-focus="inset" disabled={!open} onClick={open} title={open ? row.path_rel : row.path_rel + " (not in a day folder: cannot be opened)"}
-      style={{ all: "unset", cursor: open ? "pointer" : "default", flex: 1, minWidth: 0, display: "grid", gridTemplateColumns: "96px 72px minmax(0,1fr) auto", gap: 12, alignItems: "center", padding: "10px 14px", opacity: open ? 1 : 0.6 }}>
-      <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--text-muted)" }}>{date ?? "—"}</span>
-      <span style={{ ...kitMono, color: "var(--text-faint)" }}>{round ? "Round " + round : ""}</span>
-      <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+      style={{ all: "unset", cursor: open ? "pointer" : "default", flex: `1 1 ${ROW_MIN}px`, minWidth: 0, display: "flex", flexWrap: "wrap", columnGap: 12, rowGap: 6, alignItems: "center", padding: "10px 14px", opacity: open ? 1 : 0.6 }}>
+      <span style={{ flex: "0 0 96px", fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--text-muted)" }}>{date ?? "—"}</span>
+      <span style={{ ...kitMono, flex: "0 0 72px", color: "var(--text-faint)" }}>{round ? "Round " + round : ""}</span>
+      <span data-testid="checklist-name" style={{ flex: `1 1 ${NAME_MIN}px`, display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
         <span style={{ fontSize: 13.5, fontWeight: 500, color: "var(--text-body)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{slug}</span>
         {row.ticket_ids.length > 0 && <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.ticket_ids.join(" · ")}</span>}
       </span>
-      <span style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+      <span data-testid="checklist-badges" style={{ marginLeft: "auto", display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
         {row.commits_since !== null && row.commits_since > 0 && <Badge tone="warn">{"Stale · " + row.commits_since + " commits"}</Badge>}
         {row.cites_closed && <Badge tone="warn">Cites closed</Badge>}
         {row.reviewed_exists && <Badge tone="info">Reviewed</Badge>}
         {row.pending ? <Badge tone="accent">Pending</Badge> : <Badge tone="neutral">Done</Badge>}
       </span>
     </button>
-    {/* the Rounds page of each ticket its header names (DASH-D1-031) */}
+    {/* the Rounds page of each ticket its header names (DASH-D1-031); on a narrow row they wrap under the button */}
     {row.round_ticket_ids.length > 0 && (
-      <span style={{ display: "flex", gap: 4, flexWrap: "wrap", paddingRight: 10 }}>
+      <span data-testid="row-rounds-group" style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "flex-end", padding: "4px 10px" }}>
         {row.round_ticket_ids.map((id) => <Button key={id} size="sm" variant="ghost" data-testid="row-rounds" title={"Rounds of " + id} onClick={() => navigate(roundsPath(id))}>{"Rounds · " + id}</Button>)}
       </span>
     )}
@@ -102,10 +110,11 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
 
 /**
  * Review › Checklists: every project's manual-test checklists, polled every 5 s. The view is the URL
- * (memory #381): `?project=` (the Overview's project cards link here with it), `show=all` (Pending
- * is the default), the chips `stale=`, `closed=`, `reviewed=`, the ticket-id filter `ticket=`, and
- * `sort=` and `dir=`, so leaving a checklist with Back finds the list as it was. The Pending and
- * All counts follow the chips and the ticket filter.
+ * (memory #381): `?project=` (the Overview's project cards link here with it), `show=pending` (All
+ * is the default, so finished rounds stay in sight, ruling R-D41; an older `show=all` link reads as
+ * All), the chips `stale=`, `closed=`, `reviewed=`, the ticket-id filter `ticket=`, and
+ * `sort=` and `dir=`, so leaving a checklist with Back finds the list as it was. The All and
+ * Pending counts follow the chips and the ticket filter.
  */
 /** The list when its project, ticket and chip filters hide every checklist of the tab (DASH-D1-025 F1). */
 export const NONE_MATCH = "No checklists match these filters";
@@ -114,7 +123,7 @@ export function ChecklistList() {
   const { data, error } = usePoll<ChecklistSummary[]>("/api/checklists", 5000);
   const query = useSearchParams();
   const project = query.get("project") ?? ALL;
-  const show = query.get("show") === "all" ? "all" : "pending";
+  const show = query.get("show") === "pending" ? "pending" : "all";
   const ticket = query.get("ticket") ?? "";
   const rows = data ?? [];
   const projects = [...new Set(rows.map((r) => r.project))];
@@ -130,9 +139,9 @@ export function ChecklistList() {
         <div style={{ display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap" }}>
           <Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value })}
             options={[{ value: ALL, label: "All projects" }, ...(projects.includes(project) || project === ALL ? projects : [...projects, project]).map((p) => ({ value: p, label: p }))]} style={{ minWidth: 220 }} />
-          <Tabs value={show} onChange={(v) => setQuery({ show: v === "all" ? "all" : null })} tabs={[
-            { value: "pending", label: "Pending", count: inProject.filter((r) => r.pending).length },
+          <Tabs value={show} onChange={(v) => setQuery({ show: v === "pending" ? "pending" : null })} tabs={[
             { value: "all", label: "All", count: inProject.length },
+            { value: "pending", label: "Pending", count: inProject.filter((r) => r.pending).length },
           ]} />
           <div style={{ width: 200 }}><Input label="Ticket" aria-label="Ticket" placeholder="ticket id" value={ticket} onChange={(e) => setQuery({ ticket: e.target.value })} /></div>
           <SortControls options={CHECKLIST_SORTS} query={query} />

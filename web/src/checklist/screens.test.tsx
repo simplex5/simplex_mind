@@ -597,7 +597,7 @@ describe("checklist list", () => {
 
   it("groups by project with pending first, shows the badges, filters, and opens a row", async () => {
     stubFetch((_method, path) => (path === "/api/checklists" ? rows : path === API ? file() : path === API + "/marks" ? { marks: null } : {}));
-    window.history.replaceState(null, "", "/checklists");
+    window.history.replaceState(null, "", "/checklists?show=pending");
     render(<App />);
     const brain = await screen.findByTestId("group-simplex_mind");
     expect(within(brain).getAllByTestId("checklist-row")).toHaveLength(1);       // Pending: the done one is hidden
@@ -605,12 +605,82 @@ describe("checklist list", () => {
     expect(r.getAttribute("data-focus")).toBe("inset");     // a full-width row in a scrolling list: its focus ring is drawn inside (DASH-D1-041)
     for (const t of ["2026-10-16", "Round 02", "new", "ALPH-T9-001", "Stale · 3 commits", "Cites closed", "Reviewed", "Pending"]) expect(within(r).getByText(t)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /All/ }));
+    expect(window.location.search).toBe("");                                      // All is the default: no key
     const all = within(screen.getByTestId("group-simplex_mind")).getAllByTestId("checklist-row");
     expect(all.map((n) => within(n).queryByText("Done") !== null)).toEqual([false, true]);   // pending before done
     fireEvent.change(screen.getByLabelText("Project"), { target: { value: "alpha" } });
     expect(screen.queryByTestId("group-simplex_mind")).toBeNull();
     await act(async () => { fireEvent.click(within(screen.getByTestId("group-alpha")).getByTestId("checklist-row")); });
     expect(window.location.pathname).toBe(PATH);
+  });
+
+  // DASH-D1-056, ruling R-D41: finished rounds stay in sight, so the list opens on All
+  const brainDone = () => within(screen.getByTestId("group-simplex_mind")).getAllByTestId("checklist-row").map((n) => within(n).queryByText("Done") !== null);
+
+  it("opens on All with no show key: the completed row is listed with Done, after the pending one, and the All tab leads with the total", async () => {
+    stubFetch((_method, path) => (path === "/api/checklists" ? rows : {}));
+    window.history.replaceState(null, "", "/checklists");
+    render(<App />);
+    await screen.findByTestId("group-simplex_mind");
+    expect(brainDone()).toEqual([false, true]);                                 // the done one shows, pending first
+    expect(within(screen.getByTestId("group-simplex_mind")).getAllByTestId("checklist-row")[1]?.title).toBe("a");
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["All3", "Pending2"]);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: /Pending/ }));
+    expect(window.location.search).toBe("?show=pending");
+    expect(brainDone()).toEqual([false]);
+  });
+
+  it("?show=pending hides the completed rows; ?show=all from an older link still shows them", async () => {
+    stubFetch((_method, path) => (path === "/api/checklists" ? rows : {}));
+    window.history.replaceState(null, "", "/checklists?show=pending");
+    const { unmount } = render(<App />);
+    await screen.findByTestId("group-simplex_mind");
+    expect(brainDone()).toEqual([false]);
+    expect(screen.getByRole("tab", { name: /Pending/ }).getAttribute("aria-selected")).toBe("true");
+    unmount();
+    window.history.replaceState(null, "", "/checklists?show=all");
+    render(<App />);
+    await screen.findByTestId("group-simplex_mind");
+    expect(brainDone()).toEqual([false, true]);
+    expect(screen.getByRole("tab", { name: /All/ }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("says No checklists on All when there are none, and lists a project's only, finished checklist", async () => {
+    stubFetch((_method, path) => (path === "/api/checklists" ? [] : {}));
+    window.history.replaceState(null, "", "/checklists");
+    const { unmount } = render(<App />);
+    expect((await screen.findByTestId("checklists-empty")).textContent).toBe("No checklists");
+    unmount();
+    stubFetch((_method, path) => (path === "/api/checklists" ? [rows[0]] : {}));
+    render(<App />);
+    await screen.findByTestId("group-simplex_mind");
+    expect(brainDone()).toEqual([true]);
+    expect(screen.queryByTestId("checklists-empty")).toBeNull();
+  });
+
+  // DASH-D1-061: at half width the row's badges and Rounds buttons wrap under the name instead of squeezing it
+  it("lets the badges and the Rounds buttons wrap: the row and its button wrap, the name keeps a 180 px basis", async () => {
+    stubFetch((_method, path) => (path === "/api/checklists" ? [row({ path_rel: "w", commits_since: 20, cites_closed: true, round_ticket_ids: ["ALPH-T9-001", "ALPH-T9-002"] })] : {}));
+    window.history.replaceState(null, "", "/checklists");
+    render(<App />);
+    const line = within(await screen.findByTestId("group-alpha")).getByTestId("checklist-row-line");
+    const button = within(line).getByTestId("checklist-row");
+    const name = within(button).getByTestId("checklist-name");
+    const badges = within(button).getByTestId("checklist-badges");
+    const roundsGroup = within(line).getByTestId("row-rounds-group");
+    expect(line.style.flexWrap).toBe("wrap");                   // the Rounds buttons go under the button
+    expect(roundsGroup.parentElement).toBe(line);
+    expect(within(roundsGroup).getAllByTestId("row-rounds")).toHaveLength(2);
+    expect(button.style.display).toBe("flex");
+    expect(button.style.flexWrap).toBe("wrap");                 // the badges go under the name
+    expect(button.style.flexBasis).toBe("500px");
+    expect(name.style.flexBasis).toBe("180px");
+    expect(name.style.flexGrow).toBe("1");
+    expect(badges.style.marginLeft).toBe("auto");               // right-aligned on either line
+    expect(badges.style.flexWrap).toBe("wrap");
+    expect(within(badges).getAllByText(/Stale · 20 commits|Cites closed|Pending/)).toHaveLength(3);
   });
 });
 
@@ -655,25 +725,26 @@ describe("checklist list: the view in the URL (DASH-D1-005 F13) and the sorts (D
     expect(slugs()).toEqual(["a", "c", "b", "d", "old", "unnumbered"]);
   });
 
-  it("show=all, the project, the sort and the scroll survive opening a checklist and leaving it with Back", async () => {
+  it("show=pending, the project, the sort and the scroll survive opening a checklist and leaving it with Back", async () => {
     const rows = [...ROWS, row("05-2026-10-11_done-manual-tests.md", "2026-10-11", { pending: false }), row("01-2026-10-15_brain-manual-tests.md", "2026-10-15", { project: "simplex_mind" })];
     stubFetch((_m, path) => (path === "/api/checklists" ? rows : path.endsWith("/marks") ? { marks: null } : path.startsWith("/api/checklists/") ? file() : {}));
     window.history.replaceState(null, "", "/checklists");
     render(<App />);
     await screen.findByTestId("group-alpha");
-    fireEvent.click(screen.getByRole("tab", { name: /All/ }));
-    expect(window.location.search).toBe("?show=all");
+    expect(within(screen.getByTestId("group-alpha")).getAllByTestId("checklist-row")).toHaveLength(7);   // All by default: the done one too
+    fireEvent.click(screen.getByRole("tab", { name: /Pending/ }));
+    expect(window.location.search).toBe("?show=pending");
     await act(async () => { fireEvent.change(screen.getByLabelText("Project"), { target: { value: "alpha" } }); });
     fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "round" } });
-    expect(window.location.search).toBe("?show=all&project=alpha&sort=round");
+    expect(window.location.search).toBe("?show=pending&project=alpha&sort=round");
     screen.getByTestId("checklist-list").scrollTop = 180;
     await act(async () => { fireEvent.click(within(screen.getByTestId("group-alpha")).getAllByTestId("checklist-row")[0] as HTMLElement); });
     expect(window.location.pathname).toBe("/checklists/alpha/2026-10-13/10-2026-10-13_d-manual-tests.md");
     await act(async () => { fireEvent.click(screen.getByTestId("back")); });
-    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/checklists?show=all&project=alpha&sort=round"));
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/checklists?show=pending&project=alpha&sort=round"));
     await screen.findByTestId("group-alpha");
-    expect(screen.getByRole("tab", { name: /All/ }).getAttribute("aria-selected")).toBe("true");
-    expect(within(screen.getByTestId("group-alpha")).getAllByTestId("checklist-row")).toHaveLength(7);   // the done one too
+    expect(screen.getByRole("tab", { name: /Pending/ }).getAttribute("aria-selected")).toBe("true");
+    expect(within(screen.getByTestId("group-alpha")).getAllByTestId("checklist-row")).toHaveLength(6);   // the done one hidden
     expect(screen.queryByTestId("group-simplex_mind")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("checklist-list").scrollTop).toBe(180));
   });
