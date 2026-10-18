@@ -271,6 +271,19 @@ describe("Issues route and shell", () => {
     expect(window.location.pathname).toBe("/review/captures");
   });
 
+  it("the Checklist tab, which counts pending checklists, opens the Checklists list on Pending, with the one chosen project", async () => {
+    server(LIST);
+    open("/review/issues?project=alpha");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.click(screen.getAllByRole("tab")[1] as HTMLElement);
+    expect(window.location.pathname + window.location.search).toBe("/checklists?show=pending&project=alpha");
+    cleanup();
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.click(screen.getAllByRole("tab")[1] as HTMLElement);
+    expect(window.location.pathname + window.location.search).toBe("/checklists?show=pending");
+  });
+
   it("the Docs tab opens Docs & notes with the projects chosen and the open issue as the current issue", async () => {
     const srv = server(LIST);
     srv.docs = [doc("alpha", "docs/a.md")];
@@ -2230,6 +2243,38 @@ describe("a screenshot dropped on the page with an issue open (DASH-D1-057)", ()
     expect(await screen.findByText("new.png kept in Captures")).toBeTruthy();
     expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}")).toMatchObject({ capture: "c000000000001", pins: [{ x: 5, y: 5, note: "here" }] });
     expect(srv.calls.filter((c) => c.method !== "GET").map((c) => c.method + " " + c.path)).toEqual(["POST /api/captures"]);
+  });
+
+  it("while an image is dragged the whole issue pane shows a thin edge, gone on drag leave and on drop; the Screenshot box keeps its line", async () => {
+    server([issue("ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    const pane = screen.getByTestId("issue-pane");
+    expect(pane.hasAttribute("data-drop")).toBe(false);
+    expect(pane.style.outline).toBe("");
+    fileDrag("dragenter", "", { during: true });
+    expect(pane.hasAttribute("data-drop")).toBe(true);
+    expect(pane.style.outline).toBe("2px solid var(--focus-ring)");
+    expect(pane.style.outlineOffset).toBe("-2px");
+    expect(screen.getByTestId("drop-target").textContent).toBe("Drop to attach to ALPH-T9-001");
+    fileDrag("dragleave", "", { during: true });
+    expect(pane.hasAttribute("data-drop")).toBe(false);
+    expect(pane.style.outline).toBe("");
+    fileDrag("dragenter", "", { during: true });
+    expect(pane.hasAttribute("data-drop")).toBe(true);
+    fileDrag("drop", "shot.png");
+    expect(pane.hasAttribute("data-drop")).toBe(false);
+    expect(pane.style.outline).toBe("");
+    // a drag of other files shows no edge, and nor does a drag with no issue open
+    fileDrag("dragenter", "", { during: true, mime: "application/pdf" });
+    expect(pane.hasAttribute("data-drop")).toBe(false);
+    fileDrag("dragleave", "", { during: true, mime: "application/pdf" });
+    cleanup();
+    server(LIST);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fileDrag("dragenter", "", { during: true });
+    expect(screen.getByTestId("issue-pane").hasAttribute("data-drop")).toBe(false);
   });
 
   it("lights up for an image while it is dragged (its type on dataTransfer.items), never for other files, which upload as before", async () => {
