@@ -71,9 +71,13 @@ export function areasOf(issues: readonly Issue[]): string[] {
   return [...new Set(issues.map((i) => i.area).filter((a) => a.trim() !== ""))].sort((a, b) => a.localeCompare(b));
 }
 
+/** The Origin group's chips (DASH-D1-009, memory #426): a bug the user reported, by its origin. */
+export const ORIGIN_VALUES = [{ value: "reported", label: "Reported by you" }, { value: "none", label: "No origin recorded" }] as const;
+
 /**
- * The list's filter variables (DASH-D1-019): Status, Severity, Area (the areas present), Project, Has
- * screenshot and Circling, as `?status=open,blocked&severity=blocker&area=Charts&project=alpha&shot=yes&circling=yes`.
+ * The list's filter variables (DASH-D1-019): Status, Severity, Area (the areas present), Project, Origin
+ * (origin user_report is `reported`, none recorded is `none`), Has screenshot and Circling, as
+ * `?status=open,blocked&severity=blocker&area=Charts&project=alpha&origin=none&shot=yes&circling=yes`.
  * A capture whose file is gone (no capture_path) is no screenshot. `spendPending` is set while the list
  * has no spend (the server refused it): the Circling group shows it instead of chips and filters nothing.
  */
@@ -84,6 +88,7 @@ export function issueFilters(issues: readonly Issue[], projects: readonly IssueP
     { key: "severity", label: "Severity", field: "severity", values: SEVERITIES.map((s) => ({ value: s, label: s })) },
     { key: "area", label: "Area", field: "area", values: areasOf(issues).map((a) => ({ value: a, label: a })) },
     { key: PROJECT_KEY, label: "Project", field: "project", values: projectValues(names) },
+    { key: "origin", label: "Origin", field: "origin", values: ORIGIN_VALUES, bucket: (raw) => (raw === "user_report" ? "reported" : raw === null ? "none" : null) },
     { key: "shot", label: "Has screenshot", field: "capture_path", values: [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }], bucket: (raw) => (raw ? "yes" : "no") },
     {
       key: "circling", label: "Circling", field: "circling", values: [{ value: "yes", label: "Circling" }, { value: "no", label: "Not circling" }],

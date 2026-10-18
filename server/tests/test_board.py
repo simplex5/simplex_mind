@@ -350,6 +350,9 @@ def test_meta_tokens_are_the_issue_spend_in_one_pass(world):
     # s-two splits three ways; s-three two ways, {tid}1 being another ALPH id (ISO-8601-1 is no ticket)
     assert (row(got, tid)["main_tokens"], row(got, bug)["tokens"]) == (1200 + 1000, round(1000 + 901 / 2) + 5000)
     assert row(got, world.ids["agent"])["tokens"] == 0   # never named
+    # the Board takes the token figures only: of_board's sessions count is the Issues list's (R-D44)
+    assert all("sessions" not in t for t in got["tickets"])
+    assert spend.of_board(issue_routes.registered_prefixes(sys.modules["project_resolver"]))[tid]["sessions"] == 2
     # cached as one answer for 60 s
     world.session("s-four", f"again {tid}", main=(50,))
     assert row(world.board(), tid)["main_tokens"] == 2200

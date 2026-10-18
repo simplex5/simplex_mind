@@ -9,7 +9,7 @@ function cap(id: string, over: Partial<Capture> = {}): Capture {
 }
 
 function issue(id: string, project: string, status: Issue["status"]): Issue {
-  return { id, project, status, title: id, severity: "major", priority: "high", area: "", expected: "", actual: "", repro: [], capture: null, capture_path: null,
+  return { id, project, status, title: id, severity: "major", priority: "high", origin: "user_report", area: "", expected: "", actual: "", repro: [], capture: null, capture_path: null,
     pins: [], pins_fingerprint: "", docs: [], pinned_image_path: null, created_at: "2026-10-01 10:00:00", updated_at: null, notes: null };
 }
 

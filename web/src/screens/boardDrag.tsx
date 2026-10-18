@@ -57,10 +57,11 @@ export function needsWords(t: Pick<Ticket, "ticket_type" | "origin" | "user_faci
 
 /**
  * Whether a drop asks Still broken or Just move it first: an issue (routes/issues.py is_issue: a bug the
- * user reported, the tickets Verify takes) leaving Awaiting you for open, in progress or blocked.
+ * user reported by the brain's rule, origin user_report or none recorded; the tickets Verify takes)
+ * leaving Awaiting you for open, in progress or blocked.
  */
 export function asksStillBroken(t: Pick<Ticket, "ticket_type" | "origin" | "status">, status: TicketStatus): boolean {
-  return t.status === "pending_user_verification" && t.ticket_type === "bug" && t.origin === "user_report"
+  return t.status === "pending_user_verification" && t.ticket_type === "bug" && (t.origin === "user_report" || t.origin == null)
     && (STILL_BROKEN_TO as readonly TicketStatus[]).includes(status);
 }
 

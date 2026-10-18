@@ -3,8 +3,9 @@ R-D32), read from the brain's conversation_history.db and never written.
 
     of_ticket(ticket_id, prefixes) -> {tokens, main_tokens, subagent_tokens, sessions: [Session]}
                                         cached CACHE_S per ticket
-    of_board(prefixes) -> {ticket id: {tokens, main_tokens, subagent_tokens}}
-                                        every ticket at once, in one pass; cached CACHE_S (the Board, DASH-D1-035)
+    of_board(prefixes) -> {ticket id: {tokens, main_tokens, subagent_tokens, sessions}}
+                                        every ticket at once, in one pass; cached CACHE_S (the Board,
+                                        DASH-D1-035; the Issues list, ruling R-D43)
     clear_cache()
     instant(text) -> datetime | None    a brain or capture time as an aware UTC datetime
     iso(dt) -> str                      `YYYY-MM-DDTHH:MM:SSZ`
@@ -52,18 +53,22 @@ Session = {session, first_at, tokens, shared_with, prompt, files}, oldest first.
   nothing is cached.
 - conversation_db.get_connection() is never called: it creates the file and migrates it.
 
-The Board (DASH-D1-035, ruling memory #408) shows every ticket's tokens, so of_board reads them all in
-one pass instead of of_ticket per ticket (measured on a live history: 0.2 s against 1.4 s a ticket):
+The Board (DASH-D1-035, ruling memory #408) and the Issues list (rulings R-D43, R-D44, memories #427,
+#428) show every ticket's tokens, so of_board reads them all in one pass instead of of_ticket per ticket
+(measured on a live history: 0.2 s against 1.4 s a ticket; about 1.1 s of that is the FTS MENTIONS
+query, so 179 issues cost minutes through of_ticket):
 - the ticket ids of every session with a text row, through ticket_sets (the same per-session cache),
 - BOARD_FRESH  SELECT session_id, SUM(input + cache creation + output) FROM message_usage
                WHERE counted = 1 AND agent_id IS NULL GROUP BY session_id
 - BOARD_AGENTS SELECT ticket, SUM(input + cache creation + output) FROM message_usage
                WHERE counted = 1 AND ticket IS NOT NULL GROUP BY ticket
-A session's share for a ticket is split as of_ticket splits it. The one difference: a session counts
-for a ticket when TICKET_RE finds the id in its spoken text, which matches the uppercase hyphenated id
-only, where of_ticket's FTS phrase also matches it in lower case or with `_` or spaces between its
-parts. So a Board figure can read below the Issues spend of the same ticket (on the live history, 1
-ticket of 352, by 0.3%). Tickets the history never names are absent (zero).
+A session's share for a ticket is split as of_ticket splits it. sessions is the number of sessions whose
+ticket set holds the ticket, those with no usage recorded included (as of_ticket's sessions). The one
+difference: a session counts for a ticket, in its tokens and in sessions, when TICKET_RE finds the id in
+its spoken text, which matches the uppercase hyphenated id only, where of_ticket's FTS phrase also
+matches it in lower case or with `_` or spaces between its parts. So a Board or Issues-list figure can
+read below the open issue's own spend of the same ticket (on the live history, 1 ticket of 352, by
+0.3%; accepted, R-D43). Tickets the history never names are absent (zero tokens, zero sessions).
 """
 
 import threading
@@ -249,7 +254,10 @@ def _read_board(prefixes: frozenset) -> dict:
         f"SELECT session_id, COALESCE(SUM({fresh_sql}), 0) AS tokens FROM message_usage "
         f"WHERE counted = 1 AND agent_id IS NULL GROUP BY session_id")}
     main: dict[str, float] = {}
+    sessions: dict[str, int] = {}
     for sid, found in tickets.items():
+        for t in found:   # every session that names the ticket, with usage or without
+            sessions[t] = sessions.get(t, 0) + 1
         tokens = fresh.get(sid, 0)
         if not tokens:
             continue
@@ -260,9 +268,9 @@ def _read_board(prefixes: frozenset) -> dict:
         f"SELECT ticket, COALESCE(SUM({fresh_sql}), 0) AS tokens FROM message_usage "
         f"WHERE counted = 1 AND ticket IS NOT NULL GROUP BY ticket")}
     out = {}
-    for t in set(main) | set(agents):
+    for t in set(main) | set(agents) | set(sessions):
         m, s = round(main.get(t, 0.0)), agents.get(t, 0)
-        out[t] = {"tokens": m + s, "main_tokens": m, "subagent_tokens": s}
+        out[t] = {"tokens": m + s, "main_tokens": m, "subagent_tokens": s, "sessions": sessions.get(t, 0)}
     return out
 
 

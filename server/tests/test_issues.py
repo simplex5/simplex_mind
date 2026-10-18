@@ -776,3 +776,116 @@ def test_the_write_ups_are_read_only_for_a_request_naming_a_capture_not_linked_t
     free = world.capture()
     assert world.call("PATCH", f"/api/issues/{tid}", {"capture": free})[0] == 200
     assert len(calls) == 1
+
+
+# -- the brain's rule: a bug with no origin recorded is one the user reported (memory #426)
+
+@pytest.mark.parametrize("ticket_type", ["bug", "feature", "task", "consideration"])
+@pytest.mark.parametrize("origin", ["user_report", None, "agent_found", "checklist_review", "automated", "missing"])
+def test_is_issue_is_the_brains_user_reported_rule_for_bugs(tmp_brain, ticket_type, origin):
+    tdb = tmp_brain.modules["tickets.ticket_db"]
+    t = {"ticket_type": ticket_type, "status": "open", **({} if origin == "missing" else {"origin": origin})}
+    assert issue_routes.is_issue(t) == (ticket_type == "bug" and tdb._is_user_reported(t))
+    assert issue_routes.is_issue(t) == (ticket_type == "bug" and origin in ("user_report", None, "missing"))
+    assert not issue_routes.is_issue({**t, "status": tdb.MERGED_STATUS})
+
+
+OLD_TEXT = "Pass panel clips at 1280px.\nSeen on the laptop, 2026-03.\n\nExpected\nStays on one row"
+
+
+def old_bug(world: World, **over) -> str:
+    """A bug as the brain filed it before it recorded origins: no origin, a free-text description."""
+    got = world.tdb.create_ticket(target="alpha", ticket_type="bug", title="old bug", priority="medium",
+                                  description=OLD_TEXT, **over)
+    assert got["success"], got
+    assert got["ticket"]["origin"] is None
+    return got["id"]
+
+
+def test_a_bug_with_no_origin_is_listed_with_origin_null_and_opens_with_its_text_in_actual(world):
+    tid = old_bug(world)
+    feature = world.tdb.create_ticket(target="alpha", ticket_type="feature", title="old feature")["id"]
+    code, body = world.call("GET", "/api/issues")
+    assert code == 200
+    rows = {i["id"]: i for i in body["issues"]}
+    assert set(rows) == {world.ids["beta"], world.ids["cli"], tid}            # no agent_found bug, task, feature
+    assert rows[tid]["origin"] is None
+    assert rows[world.ids["cli"]]["origin"] == rows[world.ids["beta"]]["origin"] == "user_report"
+    code, issue = world.call("GET", f"/api/issues/{tid}")
+    assert code == 200 and issue == rows[tid]
+    assert issue["actual"] == OLD_TEXT and (issue["expected"], issue["area"], issue["repro"]) == ("", "", [])
+    assert world.call("GET", f"/api/issues/{feature}")[0] == 404
+    assert world.call("GET", f"/api/issues/{world.ids['agent']}")[0] == 404
+
+
+def test_a_save_on_a_bug_with_no_origin_keeps_its_free_text(world):
+    tid = old_bug(world)
+    code, got = world.call("PATCH", f"/api/issues/{tid}", {"severity": "major"})
+    assert code == 200 and got["severity"] == "major" and got["origin"] is None
+    assert world.ticket(tid)["description"] == OLD_TEXT                       # no write-up field sent: untouched
+    code, got = world.call("PATCH", f"/api/issues/{tid}", {"area": "Pass panel"})
+    assert code == 200 and got["actual"] == OLD_TEXT and got["area"] == "Pass panel"
+    stored = world.ticket(tid)
+    # the shape now, the old text whole under Actual (its "Expected" line escaped, and read back unescaped)
+    assert stored["description"] == "Area: Pass panel\n\nActual\n" + OLD_TEXT.replace("\nExpected\n", "\n\\Expected\n")
+    assert stored["origin"] is None                                           # the brain's column is left alone
+    assert issues.parse_writeup(stored["description"])["actual"] == OLD_TEXT
+
+
+def test_two_hundred_old_bugs_list_with_one_read_per_project_and_one_board_spend_read(world, monkeypatch):
+    """About 200 no-origin bugs over three projects (the brain, alpha, beta): a spend=1 poll reads each
+    project's tickets once, every issue's spend in one spend.of_board call and never of_ticket (ruling
+    R-D43: of_ticket is about 1.1 s a ticket on a live history), and the circle limits once."""
+    from server import settings, spend
+    monkeypatch.setattr(spend, "_cache", {})
+    monkeypatch.setattr(spend, "_tickets_of", {})
+    monkeypatch.setattr(spend, "_board", [])
+    made = []
+    for k in range(198):
+        target = ("simplex_mind", "alpha", "beta")[k % 3]
+        got = world.tdb.create_ticket(target=target, ticket_type="bug", title=f"old bug {k}", description=f"free text {k}")
+        assert got["success"], got
+        made.append(got["id"])
+    conv = spend.agent_usage().conversation_db
+    conn = conv.get_connection()
+    try:   # a history that names two of them: one session with usage, one with none
+        for sid, prompt, tokens in (("s-1", f"fix {made[0]} and {made[1]}", 1000), ("s-2", f"look at {made[0]}", 0)):
+            conv.upsert_session(conn, sid, first_message_at="2026-10-01T10:00:00.000Z",
+                                last_message_at="2026-10-01T10:00:00.000Z", message_count=1)
+            conv.insert_message(conn, f"{sid}-u", sid, "user", prompt, "2026-10-01T10:00:00.000Z", sequence_num=0)
+            if tokens:
+                conv.insert_usage(conn, f"{sid}-m", sid, "2026-10-01T10:00:00.000Z", input_tokens=tokens,
+                                  message_id=f"{sid}-mm")
+            conv.build_session_header(conn, sid)
+        conn.commit()
+    finally:
+        conn.close()
+    counts = {"list": 0, "board": 0, "ticket": 0, "limits": 0, "limit": 0}
+
+    def counted(key, real):
+        def wrapper(*a, **kw):
+            counts[key] += 1
+            return real(*a, **kw)
+        return wrapper
+
+    tdb = world.tdb
+    monkeypatch.setattr(tdb, "list_tickets", counted("list", tdb.list_tickets))
+    monkeypatch.setattr(spend, "of_board", counted("board", spend.of_board))
+    monkeypatch.setattr(spend, "of_ticket", counted("ticket", spend.of_ticket))
+    monkeypatch.setattr(settings, "circle_limits", counted("limits", settings.circle_limits))
+    monkeypatch.setattr(settings, "circle_limit", counted("limit", settings.circle_limit))
+    for poll in (1, 2):
+        code, body = world.call("GET", "/api/issues?spend=1")
+        assert code == 200
+        n = len(body["issues"])
+        assert n == 198 + 2 and set(made) <= {i["id"] for i in body["issues"]}   # and the world's cli and beta bugs
+        assert counts == {"list": 3 * poll, "board": poll, "ticket": 0, "limits": poll, "limit": 0}, counts
+    rows = {i["id"]: i for i in body["issues"]}
+    assert {rows[t]["origin"] for t in made} == {None}
+    assert (rows[made[0]]["main_tokens"], rows[made[0]]["sessions"]) == (500, 2)   # s-2 has no usage and still counts
+    assert (rows[made[1]]["main_tokens"], rows[made[1]]["sessions"]) == (500, 1)
+    assert (rows[made[2]]["tokens"], rows[made[2]]["sessions"], rows[made[2]]["circling"]) == (0, 0, False)
+    # the open issue's own spend keeps of_ticket, and agrees with its row
+    code, own = world.call("GET", f"/api/issues/{made[0]}/spend")
+    assert code == 200 and counts["ticket"] == 1
+    assert (own["tokens"], own["main_tokens"], own["sessions"]) == (500, 500, 2)

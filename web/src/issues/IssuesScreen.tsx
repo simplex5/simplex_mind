@@ -78,6 +78,11 @@ export function pruneSaved(saved: Readonly<Record<string, SavedIssue>>, startedA
   return Object.fromEntries(Object.entries(saved).filter(([, s]) => s.at > startedAt));
 }
 
+/** The list's count line: how many of the issues show, and what the page lists (memory #426). */
+export function countLine(shown: number, total: number): string {
+  return shown + " of " + total + " issues · bugs you reported";
+}
+
 /** `<project> · <branch> @ <commit>` for one project, the names for several, ALL PROJECTS for none. */
 export function headerLabel(chosen: readonly string[], projects: readonly IssueProject[]): string {
   if (chosen.length === 0) return ALL_PROJECTS;
@@ -131,9 +136,10 @@ function newIssue(): void {
 
 /**
  * Review › Issues (README §1, §1b; DASH-D1-009, DASH-D1-019): the user's reported bug tickets of every
- * project, with the list's sort and filters and the editor of the open one. The view is the URL
+ * project (by the brain's rule: origin user_report, or none recorded; memory #426), with the list's sort
+ * and filters and the editor of the open one. The view is the URL
  * (memory #381): `?project=` (the Project chips, and the header's project), `status=`, `severity=`,
- * `area=`, `shot=`, `circling=`, `sort=`, `dir=`, the open issue's session history `hist.order=asc` and
+ * `area=`, `origin=`, `shot=`, `circling=`, `sort=`, `dir=`, the open issue's session history `hist.order=asc` and
  * `hist.result=` (its own keys, prefixed: IssueSpend.tsx), and `id=` for the open issue (`new` for the new issue's form,
  * with `from_note=` when a note's Make issue opened it: DASH-D1-029).
  * Opening an issue is a history step from the list; Back or Close returns to the list as it is now (R-D17).
@@ -372,7 +378,7 @@ export function IssuesScreen() {
           style={{ marginBottom: 4, ...(set ? { color: "var(--phosphor)" } : {}) }} onClick={() => setFiltering((o) => !o)}>{"Filters" + (set ? " · " + set : "")}</Button>
         {/* the tags take the room left on the line and wrap inside it; under 280 px left they move to a second row */}
         {!filtering && set > 0 && <div style={{ flex: "1 1 280px", minWidth: 0, paddingBottom: 7 }}><ChosenTags variables={filters} query={query} /></div>}
-        <div style={{ ...kitMono, paddingBottom: 8 }}>{list.length + " of " + all.length + " issues"}</div>
+        <div style={{ ...kitMono, paddingBottom: 8 }}>{countLine(list.length, all.length)}</div>
         {filtering && <div style={{ flexBasis: "100%" }}><FilterRow variables={filters} query={query} /></div>}
         {spendRefused !== null && <SpendRefusedLine message={spendRefused} testId="spend-refused" style={{ paddingBottom: 8, flexBasis: "100%" }} />}
       </div>
@@ -397,7 +403,7 @@ export function IssuesScreen() {
         {compact && !compactHidden && (
           <div data-testid="issue-list-compact" style={{ borderRight: "1px solid var(--border-soft)", display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 6px 12px", borderBottom: "1px solid var(--border-soft)" }}>
-              <span style={kitMono}>{list.length + " of " + all.length + " issues"}</span>
+              <span style={kitMono}>{countLine(list.length, all.length)}</span>
               <span style={{ marginLeft: "auto" }}><IconButton size="sm" variant="ghost" label="Hide the issue list" onClick={() => hideCompact(true)}><Icon icon={PanelLeftClose} size={14} /></IconButton></span>
             </div>
             <div ref={compactRef} style={{ flex: 1, minHeight: 0, overflow: "auto" }}>

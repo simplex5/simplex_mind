@@ -64,6 +64,7 @@ from server.routes.issues import (EDITOR_STATUSES, VERIFY_FROM, _text, circling,
                                   still_broken)
 
 PATCH_KEYS = {"status", "confirmed", "still_broken"}
+TOKEN_FIELDS = ("tokens", "main_tokens", "subagent_tokens")   # what card meta takes from spend.of_board
 BOARD_SUFFIX = " (moved to {status} by the user on the dashboard Board)"
 
 def _bases(pr, routed: str | None) -> list[tuple[str, Path]]:
@@ -156,8 +157,9 @@ def card_meta(req: Request, pr, tickets: list[dict]) -> tuple[list[dict], str | 
         attempts = fix_rounds(t.get("status"), t.get("notes"))
         if spent is None:
             tokens = {"tokens": None, "main_tokens": None, "subagent_tokens": None}
-        else:
-            tokens = spent.get(t["id"]) or {"tokens": 0, "main_tokens": 0, "subagent_tokens": 0}
+        else:   # the token figures only: of_board's sessions count is the Issues list's, not the Board's
+            got = spent.get(t["id"]) or {}
+            tokens = {k: got.get(k, 0) for k in TOKEN_FIELDS}
         out.append({**t, "captures": linked.get(t["id"], 0), "attempts": attempts, **tokens,
                     "circling": circling(attempts, tokens["main_tokens"] or 0, limit)})
     return out, error
