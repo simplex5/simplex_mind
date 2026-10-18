@@ -7,7 +7,8 @@ If the runner fails you, mark this file by hand instead and send it back as
 `01-2026-10-17_dashboard-v1-manual-tests_reviewed.md`. DASH-D1-004 and DASH-D1-005 close only on
 your marks, and so does DASH-D1-006 (the `simplex-dashboard` command).
 
-**Verified against:** 3c29d40af304faa2d5d8b262593b1ec1e2db0ca8
+**Verified against:** a46c47cf300264bd50304a71226ac46451d69521
+**Corrected:** after round 1 (your marks of 2026-10-17). E1 now says where the two numbers go in the runner: mark Pass, click `+ Add evidence`, paste the line. F1 is rewritten: it stops the dashboard, checks the port is free, and starts it again, and only then do you mark it and send back; the old F1 stopped the server the runner needs for Send back, so it could not be done from the dashboard (DASH-D1-006 finding). Re-run only E1, E3 and F1, then Send back.
 **Covers:** server/, web/src/, bin/simplex-dashboard
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code. simplex_mind itself is on its
@@ -229,7 +230,9 @@ a memory recall and change the count.
       ```
       ~/projects/simplex_mind/venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:/home/simplex/projects/simplex_mind/database/memory/memory.db?mode=ro',uri=True);print(c.execute('select count(*) from memory_access_log').fetchone()[0], c.execute('select sum(access_count) from memory_entries').fetchone()[0])"
       ```
-      Pass: two numbers. Write them here: ____ ____
+      Pass: one line with two numbers. Mark E1 `PASS`, click `+ Add evidence` under it, and paste
+      that line in the `Evidence` box. (Marked by hand: write them here: ____ ____)
+      <!-- src: web/src/checklist/StepCard.tsx "+ Add evidence" on a passed step, label "Evidence" -->
       Fail: a traceback. Paste it.
 
 - [ ] **E2. Browse memory.** Click **Memory** in the sidebar, type `simplex_dashboard` in the
@@ -239,15 +242,33 @@ a memory recall and change the count.
       Fail: no result, or an error badge. Paste what you see.
 
 - [ ] **E3. Browsing wrote nothing.** Run the E1 command again.
-      Pass: the same two numbers as E1.
+      Pass: the same two numbers as in E1's Evidence box.
       Fail: either number is higher. Paste both lines.
 
 ## F. Stop the server
 
-- [ ] **F1. In terminal 1, press Ctrl-C.**
-      Pass: the prompt comes back with no traceback, and in terminal 2
-      `ss -ltn | grep 4317` prints nothing.
-      Fail: a traceback, or the port still listening.
+- [ ] **F1. Stop the dashboard, see the port freed, and start it again.** Do this before you mark
+      F1: this page needs the server running to save the mark and to send the checklist back.
+      1. Go to the terminal where `simplex-dashboard` is running (terminal 1 from B1; if B1 said
+         `already running`, the terminal where you started it earlier) and press Ctrl-C.
+      2. In terminal 2 run:
+         ```
+         ss -ltn | grep 4317 || echo "port 4317 is free"
+         ```
+      3. In the first terminal start it again:
+         ```
+         simplex-dashboard
+         ```
+      4. Close the new tab it opens and come back to this tab. Press F5 if the marks look stale.
+
+      Pass: step 1 returns to the prompt with no traceback; step 2 prints `port 4317 is free`;
+      step 3 prints `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`;
+      this tab still shows your marks. Then mark F1 here.
+      <!-- src: bin/simplex-dashboard (trap INT kills the server; the running-on line); server/auth.py load_or_create_token (the token in data/token is kept across restarts, so this tab stays linked) -->
+      Fail: a traceback, step 2 prints a `LISTEN` line, or this tab shows an error after the restart.
+      Paste what you saw.
+      > Expected, do not report: while the server is stopped this tab cannot save, and may show a
+      > load error. It recovers once the server is back.
 
 ---
 
