@@ -14,7 +14,7 @@ import { Tabs } from "../components/navigation/Tabs";
 import { NEW_ID } from "../issues/IssuesScreen";
 import { emptyDraft, FROM_NOTE_KEY, type IssueDraft, noteDraft, readIssueDraft, writeIssueDraft } from "../issues/model";
 import { closeItem, navigate, openItem, queryString, setQuery, useScrollMemory, useSearchParams } from "../router";
-import { applyFilters, chosenValues, FilterRow } from "../screens/filters";
+import { applyFilters, chosenValues, FilterRow, useOnClearAll } from "../screens/filters";
 import { MEMORY_TYPES, SEARCH_DEBOUNCE_MS } from "../screens/MemoryScreen";
 import { SortControls } from "../screens/sort";
 import { ListState } from "../screens/states";
@@ -357,6 +357,7 @@ export function NotesScreen() {
   const { refresh } = poll;
   const registered = usePoll<Project[]>("/api/projects").data;
   const [text, setText] = React.useState(q);
+  useOnClearAll("q", () => setText(""));   // Clear all wins over a search still waiting in its debounce
   const [memoryFor, setMemoryFor] = React.useState<Note | null>(null);
   const [replaceFor, setReplaceFor] = React.useState<Note | null>(null);
 
@@ -501,7 +502,7 @@ export function NotesScreen() {
                 </div>
               )}
             </div>
-            <FilterRow variables={variables} query={query} />
+            <FilterRow variables={variables} query={query} clearKeys={["q"]} />
             {!deletedView && <Composer project={single} projects={composeTo} onSave={create} />}
             {deletedView && <span style={{ ...kitMono, color: "var(--text-faint)" }}>Deleted notes are kept here; Restore puts one back.</span>}
             <span style={kitMono}>{shown.length + (deletedView ? " deleted" : "") + (shown.length === 1 ? " note" : " notes") + (shown.length !== all.length ? " of " + all.length : "")}</span>

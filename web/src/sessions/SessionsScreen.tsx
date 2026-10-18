@@ -14,7 +14,7 @@ import { Input } from "../components/forms/Input";
 import { Icon } from "../components/Icon";
 import { Tabs } from "../components/navigation/Tabs";
 import { navigate, openItem, setQuery, useScrollMemory, useSearchParams } from "../router";
-import { applyFilters, chosenValues, FilterRow, valueCounts } from "../screens/filters";
+import { applyFilters, chosenValues, FilterRow, useOnClearAll, valueCounts } from "../screens/filters";
 import { DirButton, SortControls, sortItems } from "../screens/sort";
 import { DashedNote, ErrorNote, ListState } from "../screens/states";
 import { useGet } from "../screens/useGet";
@@ -285,6 +285,9 @@ function DetailsColumn({ detail, error, wide, query }: { detail: SessionDetail |
   );
 }
 
+/** The list's first chip row; the second row's Clear all drops these with its own chips and the search (R-D46). */
+const LIST_FILTERS = [STATUS_FILTER, TICKETS_FILTER, SUBAGENTS_FILTER, AUTOMATED_FILTER];
+
 /**
  * Workspace › Sessions (DASH-D1-030): the brain's conversation history, read only. The 240px session
  * list | transcript | 260px details; the details drop below under 1280px and the list hides under
@@ -305,6 +308,7 @@ export function SessionsScreen() {
   const wide = width >= 1280;
   const mid = width >= 1000;
   const [text, setText] = React.useState(q);
+  useOnClearAll("q", () => setText(""));   // Clear all wins over a search still waiting in its debounce
 
   React.useEffect(() => { setText((t) => (t.trim() === q ? t : q)); }, [q]);
   React.useEffect(() => {
@@ -346,11 +350,11 @@ export function SessionsScreen() {
       <div style={{ padding: "12px 20px", display: "flex", flexDirection: "column", gap: 8, borderBottom: "1px solid var(--border-soft)" }}>
         <div style={{ display: "flex", gap: 14, alignItems: "flex-end", flexWrap: "wrap" }}>
           <div style={{ width: 260 }}><Input label="Search" aria-label="Search" placeholder="title or keyword" value={text} onChange={(e) => setText(e.target.value)} /></div>
-          <FilterRow variables={[STATUS_FILTER, TICKETS_FILTER, SUBAGENTS_FILTER, AUTOMATED_FILTER]} query={query} counts={counts} />
+          <FilterRow variables={LIST_FILTERS} query={query} counts={counts} clearAll={false} />
           <SortControls options={SESSION_SORTS} query={query} />
         </div>
-        {/* one chip per project the history holds sessions of: a row of its own */}
-        <FilterRow variables={[STARTED_FILTER, projectVar]} query={query} counts={counts} />
+        {/* one chip per project the history holds sessions of: a row of its own, ending with the list's one Clear all */}
+        <FilterRow variables={[STARTED_FILTER, projectVar]} query={query} counts={counts} clearKeys={["q", ...LIST_FILTERS.map((v) => v.key)]} />
       </div>
       <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: columns, gridTemplateRows: wide ? "minmax(0,1fr)" : undefined, overflow: wide ? "hidden" : "auto" }}>
         <aside ref={listRef} data-testid="session-list" style={{ borderRight: "1px solid var(--border-soft)", overflow: "auto", display: showList ? "block" : "none" }}>

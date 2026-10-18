@@ -481,6 +481,9 @@ function RefusalLine({ refusal, onDismiss }: { refusal: Refusal; onDismiss: () =
   );
 }
 
+/** The board's other filter inputs, which its Clear all drops with the chips: the text filter, the project and the considerations toggle (R-D46). */
+const BOARD_CLEAR_KEYS = ["q", "project", "considerations"] as const;
+
 /**
  * Workspace › Board: every ticket in the brain's statuses. The view is the URL (memory
  * #381): `?project=` filters through the API; `q=` (the text filter), `priority=`, `type=`, `origin=`,
@@ -529,7 +532,7 @@ export function BoardScreen() {
         {/* a project switch closes the panel: its ticket may not be on the new board */}
         <div style={{ width: 220 }}><Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value, ticket: null })} options={options} /></div>
         <div style={{ width: 240 }}><Input label="Filter" aria-label="Filter" placeholder="id or title" value={q} onChange={(e) => setQuery({ q: e.target.value })} /></div>
-        <FilterRow variables={BOARD_FILTERS} query={query} />
+        <FilterRow variables={BOARD_FILTERS} query={query} clearKeys={BOARD_CLEAR_KEYS} />
         {considerationCount > 0 && !typeConsideration && (
           <div style={{ paddingBottom: 4 }}>
             <Button size="sm" variant="secondary" aria-pressed={considerations} style={considerations ? { borderColor: "var(--border-chosen)", color: "var(--phosphor)" } : undefined} data-testid="considerations-toggle"

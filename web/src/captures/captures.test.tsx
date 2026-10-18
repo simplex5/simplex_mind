@@ -475,6 +475,17 @@ describe("Captures sort (DASH-D1-018)", () => {
     await waitFor(() => expect(names()).toEqual(["c.png", "b.png"]));
     expect((screen.getByLabelText("Sort") as HTMLSelectElement).value).toBe("Oldest first");
   });
+
+  it("Clear all drops every chip and keeps the sort; the list has no other filter input (DASH-D1-064)", async () => {
+    stubFetch(() => TIMED);
+    open("/review/captures?sort=oldest&assignment=unassigned&type=png");
+    await waitFor(() => expect(names()).toEqual(["c.png", "b.png"]));
+    fireEvent.click(screen.getByRole("button", { name: "Clear all filters" }));
+    expect(window.location.search).toBe("?sort=oldest");
+    expect(names()).toEqual(["c.png", "b.png", "a.png"]);
+    expect(screen.getByTestId("captures-filter").getAttribute("aria-label")).toBe("Filters");
+    expect(screen.queryByTestId("filter-clear-all")).toBeNull();
+  });
 });
 
 /** A drag event on `target` (it bubbles to the window), carrying files when `files` is given. */

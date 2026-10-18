@@ -57,7 +57,7 @@ function Picker({ tickets, query, current }: { tickets: readonly RoundsTicket[];
           <button key={t.id} type="button" data-testid="picker-row" data-focus="inset" aria-current={t.id === current ? "true" : undefined} onClick={() => pick(t.id, query)}
             style={{ all: "unset", cursor: "pointer", display: "flex", flexDirection: "column", gap: 3, padding: "8px 10px", borderBottom: "1px solid var(--border-hair)", borderLeft: "3px solid " + (t.id === current ? "var(--phosphor)" : "transparent"), background: t.id === current ? "var(--surface-hover)" : "transparent" }}>
             <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--lavender)" }}>{t.id}</span>
-            <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" }}>{keepProductName(t.project) + " · " + plural(t.rounds, "round") + (t.newest ? " · " + t.newest : "")}</span>
+            <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" }}>{keepProductName(t.project)}{" · " + plural(t.rounds, "round") + (t.newest ? " · " + t.newest : "")}</span>
           </button>
         ))}
         {shown.length === 0 && <div style={{ ...kitMono, color: "var(--text-faint)", padding: "8px 2px" }}>{tickets.length ? "No ticket matches" : "No ticket has rounds"}</div>}

@@ -207,6 +207,36 @@ describe("Sessions list", () => {
     expect(listCalls(calls).at(-1)).toBe("/api/sessions?q=panel&" + TZ + "&limit=50&offset=0");
   });
 
+  it("has one Clear all for its two chip rows and the search, on the second row; the sort stays (DASH-D1-064)", async () => {
+    stub();
+    at("/sessions?status=running&q=panel&sort=tokens");
+    await screen.findByTestId("session-row-s1-aaaaaaaa");
+    const clears = screen.getAllByTestId("filter-clear-all");
+    expect(clears).toHaveLength(1);
+    const rows = screen.getAllByTestId("filter-row");
+    expect(rows.at(-1)?.contains(clears[0] as HTMLElement)).toBe(true);        // the project row, though only a first-row chip is set
+    await act(async () => { fireEvent.click(clears[0] as HTMLElement); });
+    expect(window.location.search).toBe("?sort=tokens");
+    expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByTestId("filter-clear-all")).toBeNull();
+  });
+
+  it("Clear all wins over a search still waiting in its debounce (DASH-D1-064)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      stub();
+      at("/sessions?status=running");
+      await screen.findByTestId("session-row-s1-aaaaaaaa");
+      fireEvent.change(screen.getByLabelText("Search"), { target: { value: "panel" } });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear all filters" })); });
+      await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 100); });
+      expect(window.location.search).toBe("");
+      expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the server's notice when there is no conversation history", async () => {
     stub((p) => (p.startsWith("/api/sessions?") ? list([], { notice: "No conversation history yet: /b/database/conversation_history.db does not exist.", projects: [] }) : undefined));
     at("/sessions");

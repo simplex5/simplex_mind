@@ -553,6 +553,19 @@ describe("sort, filter, search, all in the URL", () => {
     expect(cardIds()).toEqual([N3]);
   });
 
+  it("Clear all wins over a search still waiting in its debounce (DASH-D1-064)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    server();
+    open("/notes?pinned=yes");
+    await screen.findByTestId("notes-list");
+    fireEvent.change(screen.getByLabelText("Search"), { target: { value: "MEMORY" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear all filters" })); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(query().get("q")).toBeNull();
+    expect(query().get("pinned")).toBeNull();
+    expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+  });
+
   it("reads every key from the URL on load", async () => {
     server();
     open("/notes?project=alpha&promoted=none&sort=edited&dir=asc&pinfirst=0&q=e");

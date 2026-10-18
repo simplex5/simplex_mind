@@ -506,6 +506,62 @@ describe("Checklists list: chips and the ticket filter (DASH-D1-025)", () => {
   });
 });
 
+// -- DASH-D1-064: Clear all on every list (ruling R-D46)
+
+describe("Clear all filters (DASH-D1-064)", () => {
+  it("Board toolbar: drops its chips, the text filter, the project and the considerations toggle; a column's keys and the open ticket stay", async () => {
+    await openBoard("/board?priority=high&type=bug&q=O-&project=alpha&considerations=1&open.priority=critical&open.sort=created&ticket=O-1");
+    await screen.findByTestId("ticket-panel");
+    expect(colIds("open")).toEqual([]);                                        // high AND bug AND "O-", then the column's critical
+    const clears = screen.getAllByTestId("filter-clear-all");
+    expect(clears).toHaveLength(1);                                            // the toolbar's; the column row is closed, the panel has no chip set
+    fireEvent.click(clears[0] as HTMLElement);
+    expect(search()).toEqual({ "open.priority": "critical", "open.sort": "created", ticket: "O-1" });
+    expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("");
+    await screen.findByTestId("card-O-1");                                     // the project went: the board is read again
+    expect(colIds("open")).toEqual(["O-1"]);                                   // the column's own chip still applies
+    expect(colIds("awaiting")).toEqual(["A-1", "A-3", "A-2"]);
+    expect(screen.queryByTestId("card-O-6")).toBeNull();                       // considerations hidden again
+    expect(screen.queryByTestId("filter-clear-all")).toBeNull();
+  });
+
+  it("Board column: its own Clear all drops that column's chips only; its sort and the board-wide chips stay, its count goes to 0", async () => {
+    await openBoard("/board?awaiting.priority=high&awaiting.type=task&awaiting.sort=created&priority=high");
+    const toggle = within(col("awaiting")).getByTestId("column-filter-awaiting");
+    expect(toggle.textContent).toBe("2");
+    fireEvent.click(toggle);
+    fireEvent.click(within(col("awaiting")).getByRole("button", { name: "Clear all filters" }));
+    expect(search()).toEqual({ "awaiting.sort": "created", priority: "high" });
+    expect([toggle.textContent, toggle.getAttribute("aria-label")]).toEqual(["", "Filter Awaiting you"]);
+    expect(colIds("awaiting")).toEqual(["A-3", "A-1"]);                        // board-wide high, newest first
+    expect(within(col("awaiting")).queryByTestId("filter-clear-all")).toBeNull();
+    expect(screen.getAllByTestId("filter-clear-all")).toHaveLength(1);         // the toolbar's, for priority=high
+  });
+
+  it("Ticket panel: its Clear all drops the findings chips, not the notes order", async () => {
+    await openBoard("/board?ticket=O-1&f.state=fixed&notes=oldest");
+    await within(await screen.findByTestId("ticket-panel")).findByText("One.");
+    fireEvent.click(within(screen.getByTestId("ticket-panel")).getByRole("button", { name: "Clear all filters" }));
+    expect(search()).toEqual({ ticket: "O-1", notes: "oldest" });
+    expect(within(screen.getByTestId("ticket-panel")).queryAllByTestId("finding")).toHaveLength(6);
+  });
+
+  it("Checklists: drops the chips, the project and the ticket filter; the All/Pending tab and the sort stay", async () => {
+    stubFetch((path) => (path === "/api/checklists" ? CHECKLISTS : undefined));
+    window.history.replaceState(null, "", "/checklists?show=pending&project=alpha&ticket=SIMP&stale=yes&sort=round");
+    render(<App />);
+    await screen.findByTestId("group-alpha");
+    expect(slugs()).toEqual(["four"]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear all filters" }));
+    expect(search()).toEqual({ show: "pending", sort: "round" });
+    expect((screen.getByLabelText("Ticket") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Project") as HTMLSelectElement).value).toBe("");
+    expect(slugs()).toHaveLength(4);                                           // every pending checklist
+    expect(screen.queryByTestId("filter-clear-all")).toBeNull();
+  });
+});
+
 // -- DASH-D1-026: the Overview's project cards
 
 const cards = () => screen.queryAllByTestId(/^project-card-/).map((n) => n.dataset.testid?.slice(13));

@@ -115,15 +115,63 @@ function flipChip<T>(variable: FilterVariable<T>, value: string): void {
 
 const addChip: React.CSSProperties = { all: "unset", cursor: "pointer", ...kitMono, fontSize: 10, color: "var(--text-faint)", padding: "3px 6px" };
 
+/** The URL keys a list's Clear all drops: every chip key of its row, then the list's other filter inputs (`clearKeys`). */
+function filterKeys<T>(variables: readonly FilterVariable<T>[], clearKeys: readonly string[] = []): string[] {
+  return [...new Set([...variables.map((v) => v.key), ...clearKeys])];
+}
+
+/** Whether any of `keys` holds a value in the URL: a list's filter is set. */
+function anyFilterSet(query: URLSearchParams, keys: readonly string[]): boolean {
+  return keys.some((k) => (query.get(k) ?? "") !== "");
+}
+
+const clearListeners = new Set<(keys: readonly string[]) => void>();
+
+/**
+ * A debounced search box's part in Clear all: when a Clear all drops `key`, `onClear` empties the box's
+ * own text, so a write still waiting in its debounce is cancelled with it (the effect that set the
+ * timer re-runs on the emptied text) and the text never comes back after the clear (DASH-D1-064).
+ */
+export function useOnClearAll(key: string, onClear: () => void): void {
+  const latest = React.useRef(onClear);
+  latest.current = onClear;
+  React.useEffect(() => {
+    const listener = (keys: readonly string[]) => { if (keys.includes(key)) latest.current(); };
+    clearListeners.add(listener);
+    return () => { clearListeners.delete(listener); };
+  }, [key]);
+}
+
+/**
+ * Clear all (DASH-D1-064, R-D46): one click drops every one of the list's filter keys in one
+ * replaceState, as any filter change; its sort, its view tab and the open item stay. Shown only while
+ * one of them is set. A search box's text waiting in its debounce is emptied with it (useOnClearAll).
+ */
+function ClearAll({ keys, query }: { keys: readonly string[]; query: URLSearchParams }) {
+  if (!anyFilterSet(query, keys)) return null;
+  const clear = () => {
+    for (const listener of [...clearListeners]) listener(keys);
+    setQuery(Object.fromEntries(keys.map((k) => [k, null])));
+  };
+  return (
+    <button type="button" aria-label="Clear all filters" data-testid="filter-clear-all" onClick={clear} style={addChip}>
+      Clear all
+    </button>
+  );
+}
+
 /**
  * The filter row: a chip group per variable, as the hand-off's Memory filter (MemoryScreen.jsx): a
  * chosen value is a Tag with a remove x, the others are `+ value` buttons, each in the table's
  * place. A chip writes the URL with replaceState, so a filter change is not a history step, and
  * Back and a reload keep it. `counts` (by variable key, then value) adds ` · N` to each chip, and
- * `totals` (by variable key) to a group's All chip.
+ * `totals` (by variable key) to a group's All chip. The row ends with Clear all while a filter of the
+ * list is set: its chips, or `clearKeys`, the list's other filter inputs (a text box, a select). A
+ * list whose filters span several rows shows it on one of them: the others pass `clearAll={false}`.
  */
-export function FilterRow<T>({ variables, query, counts, totals }: {
+export function FilterRow<T>({ variables, query, counts, totals, clearKeys, clearAll = true }: {
   variables: readonly FilterVariable<T>[]; query: URLSearchParams; counts?: Record<string, Record<string, number>>; totals?: Record<string, number>;
+  clearKeys?: readonly string[]; clearAll?: boolean;
 }) {
   return (
     <div data-testid="filter-row" style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center", paddingBottom: 4 }}>
@@ -147,6 +195,7 @@ export function FilterRow<T>({ variables, query, counts, totals }: {
           </div>
         );
       })}
+      {clearAll && <ClearAll keys={filterKeys(variables, clearKeys)} query={query} />}
     </div>
   );
 }
@@ -156,14 +205,18 @@ export function FilterRow<T>({ variables, query, counts, totals }: {
  * a Filters button (the Issues toolbar, DASH-D1-043): a set filter stays in sight and one click from
  * gone while the groups are closed. Each reads `<group>: <value>` (the value alone for a hideLabel
  * group; the group name uppercase, as a label, the value in its own case), with the same remove name as in the FilterRow. A pending group shows none, as it counts as
- * none set (chosenCount). Nothing is drawn when no chip is set.
+ * none set (chosenCount). The tags end with the list's Clear all, as the FilterRow's (`clearKeys`,
+ * `clearAll`). Nothing is drawn when no chip and no other filter is set.
  */
-export function ChosenTags<T>({ variables, query }: { variables: readonly FilterVariable<T>[]; query: URLSearchParams }) {
+export function ChosenTags<T>({ variables, query, clearKeys, clearAll = true }: {
+  variables: readonly FilterVariable<T>[]; query: URLSearchParams; clearKeys?: readonly string[]; clearAll?: boolean;
+}) {
   const chosen = variables.filter((v) => v.pending === undefined).flatMap((v) => chosenValues(query, v).flatMap((value) => {
     const o = v.values.find((x) => x.value === value);
     return o ? [{ v, o }] : [];
   }));
-  if (chosen.length === 0) return null;
+  const keys = filterKeys(variables, clearKeys);
+  if (chosen.length === 0 && !(clearAll && anyFilterSet(query, keys))) return null;
   return (
     <div data-testid="chosen-tags" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
       {chosen.map(({ v, o }) => (
@@ -171,6 +224,7 @@ export function ChosenTags<T>({ variables, query }: { variables: readonly Filter
           {!v.hideLabel && <span data-tag-group="" style={{ textTransform: "uppercase" }}>{v.label + ": "}</span>}{o.ownCase ? keepOwnCase(o.label) : o.label}
         </Tag>
       ))}
+      {clearAll && <ClearAll keys={keys} query={query} />}
     </div>
   );
 }
