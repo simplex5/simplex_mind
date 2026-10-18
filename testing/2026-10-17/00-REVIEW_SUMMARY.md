@@ -25,3 +25,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 
 
 **Amended 2026-10-18 (the user's words in chat; the runner had already turned the filed copy read only):** B7 changed to pass, "instruction error don't fix it"; E4 "i forgot to mark pass". DASH-D1-063 folded into DASH-D1-024 and both closed; DASH-D1-026 closed. Now 76 of 78; C10 and F1 stay open (DASH-D1-014, 018, 021).
+## 04-2026-10-17_captures-filters-ui-manual-tests.md — 2026-10-18 02:13
+
+**Result:** 41 of 41 passed: Captures filter chips (Assignment, Taken, Source, File type, Project, Ticket status) in the address through reload and Back, long toasts wrap, Select and Input on one line, focus rings; closed DASH-D1-022, 039, 040, 041
+
+**Tickets:**
+- (none)
+

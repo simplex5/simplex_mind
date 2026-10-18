@@ -23,7 +23,7 @@ is written.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099. C2's assign select now reads the issue's id and title, since the Captures card's select labels an attached issue `<ID> · <title>` (DASH-D1-009 fix 7d9383b); P1 asks for db7a099; Covers names the Issues editor and the F3 to F5 row files; the long watched-folder path limit is gone from Known limits (DASH-D1-042, fixed in 631359b and covered by checklist 05).
 **Covers:** web/src/captures, web/src/styles/focus.css, web/src/shell/toast.tsx, web/src/components/forms, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx, web/src/screens/MemoryScreen.tsx, web/src/checklist/ChecklistList.tsx, server/captures.py, server/routes/captures.py
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **Two tabs.** Keep this checklist open in the runner in your first tab and mark it there. Do
@@ -35,25 +35,25 @@ hide the `http://` part.
 The dashboard has no venv of its own; nothing has to be activated. The repository has no remote,
 so there is nothing to pull.
 
-- [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
+- [x] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
-- [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** The server
+- [x] **P2. The dashboard is restarted, so its server and pages are the same version.** The server
       now records how each capture came in, so it must be the new one. In the terminal where
-      `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
       Pass: possibly `building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
       Fail: `already running on http://127.0.0.1:4317` (the old server is still up: stop it in
       its own terminal first), or an error. Paste the output.
-- [ ] **P3. A second tab on Captures.** Open a new browser tab, paste this into its address bar and
+- [x] **P3. A second tab on Captures.** Open a new browser tab, paste this into its address bar and
       press Enter:
       ```
       http://127.0.0.1:4317/review/captures
@@ -69,7 +69,7 @@ so there is nothing to pull.
 
 ## A. Four throwaway captures, one for each way in
 
-- [ ] **A1. Open the filters and note the counts before.** Click `FILTERS`. Type the numbers
+- [x] **A1. Open the filters and note the counts before.** Click `FILTERS`. Type the numbers
       after the dot on these chips in this step's Evidence box, as `TODAY n · WATCHED FOLDER n ·
       PASTED n · DROPPED n · DUPLICATE n`.
       Pass: a row of chip groups opens under the banner, labelled `ASSIGNMENT`, `TAKEN`, `SOURCE`,
@@ -81,20 +81,30 @@ so there is nothing to pull.
       > Expected, do not report: if the issues have not loaded yet, PROJECT and TICKET STATUS read
       > `Loading issues…` instead of chips for a moment.
       > <!-- src: web/src/captures/CapturesScreen.tsx ISSUES_LOADING -->
-- [ ] **A2. Watched folder: take a screenshot.** Press PrtSc and take a screenshot of anything.
+
+      **Seen:**
+      ```
+      0 4 2 3 2
+      ```
+- [x] **A2. Watched folder: take a screenshot.** Press PrtSc and take a screenshot of anything.
       Within a few seconds a toast appears. Write the screenshot's name in this step's Evidence box
       Pass: a toast `<the screenshot's file name> captured`, and a new card with that name and a
       `NEW` badge.
       <!-- src: web/src/captures/CapturesProvider.tsx announce: toast(c.name + " captured"); server/captures.py Watcher.poll_once via="watched" -->
       Fail: no toast after 10 seconds. Paste the WATCHING badge's text.
-- [ ] **A3. Pasted: paste an image.** GNOME's screenshot also put the image on the clipboard.
+
+      **Seen:**
+      ```
+      Screenshot from 2026-10-18 01-55-32.png
+      ```
+- [x] **A3. Pasted: paste an image.** GNOME's screenshot also put the image on the clipboard.
       Click on an empty part of the Captures page, then press Ctrl+V.
       Pass: a toast `Pasted HH:MM:SS.png captured` (the time now), and a second new card with that
       name.
       <!-- src: web/src/captures/CapturesProvider.tsx uploadName "Pasted " + time; onPaste upload(files, "pasted") -->
       Fail: nothing happens. Right-click the A2 card's picture, choose `Copy image`, and press
       Ctrl+V again. If that also does nothing, paste what you see.
-- [ ] **A4. Dropped: drag a file in from the Files app.** This copies your A2 screenshot to a
+- [x] **A4. Dropped: drag a file in from the Files app.** This copies your A2 screenshot to a
       scratch folder under a very long name (used again in E3), then opens that folder in Files:
       ```
       mkdir -p ~/dashboard-test && cp "$(ls -t ~/Pictures/Screenshots/*.png | head -1)" ~/dashboard-test/"$(printf 'long-name-%.0s' {1..12})screenshot.png" && ls ~/dashboard-test && xdg-open ~/dashboard-test
@@ -106,13 +116,13 @@ so there is nothing to pull.
       Fail: `cp: cannot stat`, which means `~/Pictures/Screenshots` holds no PNG; paste the
       WATCHING badge's text. Or the browser opens the image instead of the dashboard taking it:
       say so.
-- [ ] **A5. Duplicate.** On the `Pasted HH:MM:SS.png` card from A3, press the copy icon
+- [x] **A5. Duplicate.** On the `Pasted HH:MM:SS.png` card from A3, press the copy icon
       (`Duplicate`).
       Pass: a toast `Duplicated as Pasted HH:MM:SS (copy).png`, and a fourth new card with that
       name.
       <!-- src: web/src/captures/CapturesScreen.tsx duplicate: toast("Duplicated as " + got.name); server/captures.py CaptureStore.duplicate via "duplicate" -->
       Fail: a danger toast. Paste it.
-- [ ] **A6. Each way in is counted once.** Read the chips again.
+- [x] **A6. Each way in is counted once.** Read the chips again.
       Pass: WATCHED FOLDER, PASTED, DROPPED and DUPLICATE are each exactly 1 higher than you wrote in
       A1, and TODAY is 4 higher.
       <!-- src: server/captures.py VIAS, _filled; web/src/captures/model.ts captureFilters "via" -->
@@ -127,23 +137,23 @@ so there is nothing to pull.
 
 ## B. The chips: OR within a group, AND across groups, in the address
 
-- [ ] **B1. Unassigned.** In ASSIGNMENT, click `+ UNASSIGNED`.
+- [x] **B1. Unassigned.** In ASSIGNMENT, click `+ UNASSIGNED`.
       Pass: the address ends `/review/captures?assignment=unassigned`, the chip becomes a purple
       tag `Unassigned · N ×`, the `FILTERS` button reads `FILTERS · 1`, and every card has the `NEW`
       badge and an assign select reading `Unassigned`.
       <!-- src: web/src/captures/model.ts ASSIGNMENT_KEY, bucket raw ? "assigned" : "unassigned"; CapturesScreen.tsx "Filters · " + set -->
       Fail: the address does not change, or a card with an issue id stays. Paste the address.
-- [ ] **B2. OR within a group.** Click `+ ASSIGNED` as well.
+- [x] **B2. OR within a group.** Click `+ ASSIGNED` as well.
       Pass: the address ends `?assignment=unassigned,assigned`, and the cards are all captures
       again (their number equals UNASSIGNED plus ASSIGNED).
       <!-- src: web/src/screens/filters.tsx applyFilters, toggledValue keeps the table's order -->
       Fail: fewer cards. Paste the address. Then remove both tags with their `×`.
-- [ ] **B3. Taken today.** In TAKEN, click `+ TODAY`.
+- [x] **B3. Taken today.** In TAKEN, click `+ TODAY`.
       Pass: the address ends `?taken=today`, and your four new captures from section A are among
       the cards. The number of cards equals the TODAY count.
       <!-- src: web/src/captures/model.ts takenBands (local calendar days) -->
       Fail: one of the four is missing. Paste its name.
-- [ ] **B4. The bands overlap on purpose.** Click `+ LAST 7 DAYS` as well.
+- [x] **B4. The bands overlap on purpose.** Click `+ LAST 7 DAYS` as well.
       Pass: the LAST 7 DAYS count is at least the TODAY count. The address ends
       `?taken=today,7d`, and the number of cards equals the LAST 7 DAYS count.
       Fail: LAST 7 DAYS is smaller than TODAY. Paste both chips.
@@ -151,28 +161,28 @@ so there is nothing to pull.
       > Taken counts add up to more than the number of captures. OLDER is everything before the
       > last 30 days.
       > <!-- src: web/src/captures/model.ts takenBands returns ["today", "7d", "30d"] for today -->
-- [ ] **B5. AND across groups.** In SOURCE, click `+ PASTED`.
+- [x] **B5. AND across groups.** In SOURCE, click `+ PASTED`.
       Pass: the address ends `?taken=today,7d&via=pasted`. Your `Pasted HH:MM:SS.png` card is
       shown; the A2 screenshot, the long-name drop and the `(copy)` card are not.
       <!-- src: web/src/screens/filters.tsx applyFilters every() across groups -->
       Fail: one of those three is still shown. Paste its name.
-- [ ] **B6. Reload keeps it.** Press F5.
+- [x] **B6. Reload keeps it.** Press F5.
       Pass: after the reload the address is still `/review/captures?taken=today,7d&via=pasted`,
       the chip row is open with the three tags, and the same cards are shown.
       <!-- src: web/src/captures/CapturesScreen.tsx useState(() => FILTER_KEYS.some((k) => query.has(k))) -->
       Fail: the address or the cards change, or the row is closed. Paste the address.
-- [ ] **B7. Back keeps it.** Click `Board` in the side bar, then the Back arrow left of
+- [x] **B7. Back keeps it.** Click `Board` in the side bar, then the Back arrow left of
       `READY. LOAD "BOARD",8,1`.
       Pass: the address is again `/review/captures?taken=today,7d&via=pasted`, with the same cards.
       Fail: the chips are gone. Paste the address.
-- [ ] **B8. File type.** Remove the three tags with their `×`. In FILE TYPE, click `+ PNG`.
+- [x] **B8. File type.** Remove the three tags with their `×`. In FILE TYPE, click `+ PNG`.
       Pass: the address ends `?type=png`, and the number of cards equals the PNG count. Your four
       captures from section A are among them (a screenshot is a PNG).
       <!-- src: web/src/captures/model.ts fileTypeOf -->
       Fail: one of the four is missing. Paste its name.
       > Expected, do not report: JPEG and WebP can show `· 0`. A chip with nothing to match is
       > still offered.
-- [ ] **B9. An old link still opens.** Paste this into the second tab's address bar and press
+- [x] **B9. An old link still opens.** Paste this into the second tab's address bar and press
       Enter:
       ```
       http://127.0.0.1:4317/review/captures?filter=unassigned
@@ -191,7 +201,7 @@ so there is nothing to pull.
 You need one capture attached to an issue. Attaching creates nothing: it sets the capture's issue
 and the issue's Screenshot field. The issue must already exist.
 
-- [ ] **C1. Attach the pasted capture to an issue.** Click `Issues` in the side bar and open an
+- [x] **C1. Attach the pasted capture to an issue.** Click `Issues` in the side bar and open an
       issue whose `Screenshot` select reads `None attached`. In that select, choose
       `Pasted HH:MM:SS.png · new` (from A3). Type the issue's id, its project and its
       Status select's text in this step's Evidence box.
@@ -200,12 +210,17 @@ and the issue's Screenshot field. The issue must already exist.
       <!-- src: web/src/issues/IssueEditor.tsx Screenshot options c.name + " · new", NONE_ATTACHED; on.choose saves a select at once -->
       Fail: a danger toast. Paste it.
       > If no issue has `None attached`, or you have no issues: click `New issue`, choose the
-      > project `simplex_dashboard`, type the title `Checklist 04 throwaway`, choose the pasted
+      > project `<user>_dashboard`, type the title `Checklist 04 throwaway`, choose the pasted
       > capture in `Screenshot`, and press `Save` (the line beside it reads
-      > `Save creates a bug ticket in simplex_dashboard`). This is a real bug ticket; G2 closes it
+      > `Save creates a bug ticket in <user>_dashboard`). This is a real bug ticket; G2 closes it
       > as Won't fix. Its Status is `Open`.
       > <!-- src: web/src/issues/IssueEditor.tsx NewIssueEditor "Save creates a bug ticket in " + form.project -->
-- [ ] **C2. Project.** Click `Captures` in the side bar. If the chip row is closed, click
+
+      **Seen:**
+      ```
+      DASH-D1-061
+      ```
+- [x] **C2. Project.** Click `Captures` in the side bar. If the chip row is closed, click
       `FILTERS`. In PROJECT, click the `+` chip of the project you wrote in C1.
       Pass: the address ends `?project=` followed by that project's name. The pasted capture is
       shown, and its assign select reads the issue id you wrote, then ` · ` and the issue's title
@@ -213,18 +228,18 @@ and the issue's Screenshot field. The issue must already exist.
       <!-- src: web/src/captures/model.ts joinIssues, captureFilters "project" field issue_project; assignChoices, issueLabel, ISSUE_LABEL_MAX = 56 -->
       Fail: the pasted capture is not shown, or PROJECT reads `Cannot load issues: …`. Paste the
       line.
-- [ ] **C3. Ticket status.** In TICKET STATUS, click the `+` chip whose name matches the status you
+- [x] **C3. Ticket status.** In TICKET STATUS, click the `+` chip whose name matches the status you
       wrote in C1 (for example `+ OPEN`).
       Pass: the address adds `&status=` and that status's key (`open`, `in_progress`, `blocked`,
       `pending_user_verification`, `done` or `wont_fix`), and the pasted capture is still shown.
       <!-- src: web/src/issues/model.ts STATUS_LABEL; web/src/captures/model.ts "status" field issue_status -->
       Fail: it disappears. Paste the address.
-- [ ] **C4. AND with Source.** In SOURCE, click `+ DROPPED`.
+- [x] **C4. AND with Source.** In SOURCE, click `+ DROPPED`.
       Pass: no card is left and the dashed note reads `NO CAPTURES MATCH THESE FILTERS`. The pasted
       capture came in by paste, not by drop.
       <!-- src: web/src/captures/CapturesScreen.tsx NONE_MATCH -->
       Fail: a card is shown. Paste its name.
-- [ ] **C5. A capture without an issue has no project.** Remove all tags. Click `+ UNASSIGNED`,
+- [x] **C5. A capture without an issue has no project.** Remove all tags. Click `+ UNASSIGNED`,
       then the same project chip as in C2.
       Pass: `NO CAPTURES MATCH THESE FILTERS`. An unassigned capture has no project.
       <!-- src: web/src/captures/model.ts joinIssues issue_project null without an issue -->
@@ -234,7 +249,7 @@ and the issue's Screenshot field. The issue must already exist.
 
 ## D. Long toasts wrap inside the window (DASH-D1-039)
 
-- [ ] **D1. A long refused drop.** This writes a small text file with a long name ending `.png`
+- [x] **D1. A long refused drop.** This writes a small text file with a long name ending `.png`
       into the scratch folder. The server refuses it and stores nothing.
       ```
       printf 'this is text, not an image\n' > ~/dashboard-test/"$(printf 'not-an-image-%.0s' {1..10})refused.png" && ls ~/dashboard-test
@@ -247,7 +262,7 @@ and the issue's Screenshot field. The issue must already exist.
       Fail: the toast runs past the window's right edge, or the text is cut off. Take a screenshot.
       > The toast stays for about 3 seconds. Drag the file in again to see it again; each refused
       > drop stores nothing.
-- [ ] **D2. In a narrow window.** Make the browser window narrow, about 700 px wide (drag its
+- [x] **D2. In a narrow window.** Make the browser window narrow, about 700 px wide (drag its
       edge), then drag the same file in again.
       Pass: the toast still ends at least a finger's width (16 px) before the window's right edge,
       and its text wraps into more lines.
@@ -258,13 +273,13 @@ and the issue's Screenshot field. The issue must already exist.
 
 ## E. The Select's text and width (DASH-D1-040)
 
-- [ ] **E1. Select and Input text on one line, Board.** Click `Board` in the side bar. Look at the
+- [x] **E1. Select and Input text on one line, Board.** Click `Board` in the side bar. Look at the
       toolbar's `PROJECT` select and `FILTER` field side by side.
       Pass: the bottom of the letters of `All projects` (in the select) and of `id or title` (the
       field's grey hint) sit on the same horizontal line.
       <!-- src: web/src/components/forms/Select.css .spx-select select line-height:36px (the Input's text is centred in its 36 px box) -->
       Fail: the select's text sits higher than the field's. Take a screenshot.
-- [ ] **E2. Same in the Issues editor.** Click `Issues` in the side bar, then `New issue`. Look at
+- [x] **E2. Same in the Issues editor.** Click `Issues` in the side bar, then `New issue`. Look at
       the `SEVERITY`, `AREA`, `STATUS` row.
       Pass: `minor` (Severity), `e.g. Captures` (Area's grey placeholder) and `Open` (Status) sit on
       one line. The Area hint line under the field does not count.
@@ -272,7 +287,7 @@ and the issue's Screenshot field. The issue must already exist.
       Fail: the two selects' text is higher than the Area hint. Take a screenshot.
       > Expected, do not report: Status is greyed out on a new issue, because a new issue is
       > always Open.
-- [ ] **E3. A Select shrinks instead of running out.** Still in the New issue form, open the
+- [x] **E3. A Select shrinks instead of running out.** Still in the New issue form, open the
       `Screenshot` select and choose the very long `long-name-long-name-…screenshot.png · new` (from
       A4). Nothing is saved: a new issue is saved only by `Save`.
       Pass: the select shows the start of the name ending in `…`, its down-arrow stays visible
@@ -292,7 +307,7 @@ The ring is a 2 px bright green outline. On buttons, chips and fields it sits 2 
 control. On a full-width row in a scrolling list (Memory, Checklists, Issues) and on the side bar
 and tabs it sits just inside the edge, so the list cannot cut it off.
 
-- [ ] **F1. Captures: badge, button, chips, cards.** Click `Captures` in the side bar, then click
+- [x] **F1. Captures: badge, button, chips, cards.** Click `Captures` in the side bar, then click
       on an empty part of the page and press Tab repeatedly.
       Pass: each control that gets the focus shows the green ring: the `WATCHING …` badge, the
       `FILTERS` button, the `Newest first` select (the ring goes round its box), every `+` chip
@@ -300,7 +315,7 @@ and tabs it sits just inside the edge, so the list cannot cut it off.
       reached, have the ring just inside their edge.
       <!-- src: web/src/styles/focus.css :focus-visible{outline:2px solid var(--focus-ring)!important;outline-offset:2px!important}; Select.css .spx-select:has(select:focus-visible) -->
       Fail: a control gets the focus with no ring (you see nothing move). Name the control.
-- [ ] **F2. A mouse click draws no ring on a button.** Click `FILTERS` with the mouse twice (it
+- [x] **F2. A mouse click draws no ring on a button.** Click `FILTERS` with the mouse twice (it
       closes and opens the row).
       Pass: no green ring around `FILTERS` after the clicks. Press Tab once: the ring appears on
       the next control.
@@ -309,18 +324,18 @@ and tabs it sits just inside the edge, so the list cannot cut it off.
       > Expected, do not report: a mouse click on a **select** or a **text field** does show the
       > ring. That is Chrome's own rule: it treats any control you can type into as keyboard
       > focus.
-- [ ] **F3. Memory rows: the ring inside the row.** Click `Memory` in the side bar and press Tab
+- [x] **F3. Memory rows: the ring inside the row.** Click `Memory` in the side bar and press Tab
       until a memory row has the focus (the side bar and the toolbar come first).
       Pass: the focused row has a green ring on all four sides, just inside its edges, and nothing
       of it is cut off.
       <!-- src: web/src/styles/focus.css [data-focus="inset"]:focus-visible{outline-offset:-2px!important}; web/src/screens/MemoryScreen.tsx MemoryRow data-focus="inset" -->
       Fail: only two horizontal lines show (the sides are cut off), or no ring. Take a screenshot.
-- [ ] **F4. Checklists rows.** Click `Checklists` in the side bar and press Tab until a checklist
+- [x] **F4. Checklists rows.** Click `Checklists` in the side bar and press Tab until a checklist
       row has the focus.
       Pass: a green ring on all four sides, just inside the row.
       <!-- src: web/src/checklist/ChecklistList.tsx ChecklistRow data-focus="inset" -->
       Fail: no ring, or a side is cut off. Take a screenshot.
-- [ ] **F5. Issues rows.** Click `Issues` in the side bar and press Tab until an issue row in the
+- [x] **F5. Issues rows.** Click `Issues` in the side bar and press Tab until an issue row in the
       list has the focus.
       Pass: a green ring on all four sides, just inside the row.
       <!-- src: web/src/issues/IssuesScreen.tsx IssueRow data-focus="inset" -->
@@ -330,30 +345,30 @@ and tabs it sits just inside the edge, so the list cannot cut it off.
 
 ## G. Clean up
 
-- [ ] **G1. Detach the capture.** Click `Issues`, open the issue from C1, and in `Screenshot`
+- [x] **G1. Detach the capture.** Click `Issues`, open the issue from C1, and in `Screenshot`
       choose `None attached`.
       Pass: the select reads `None attached` and the screenshot disappears. On Captures, the pasted
       card's select reads `Unassigned` again.
       <!-- src: web/src/issues/IssueEditor.tsx pick("") -> capture null, pins [] -->
       Fail: a danger toast. Paste it.
-- [ ] **G2. Only if C1 made a throwaway issue: close it.** In that issue's `Status` select choose
+- [x] **G2. Only if C1 made a throwaway issue: close it.** In that issue's `Status` select choose
       `Won't fix...`. The dialog reads `Why will this not be fixed? The reason is kept in the ticket's
       notes.`; type `throwaway for checklist 04` and press `Won't fix`.
       Pass: the dialog closes and the Status select reads `Won't fix`.
       <!-- src: web/src/issues/IssueEditor.tsx WONT_FIX_LINE, statusOptions "Won't fix..." -->
       Fail: the dialog shows a refusal. Paste it. (Skip this step and mark it if C1 used an issue
       you already had.)
-- [ ] **G3. Delete the four test captures.** On Captures, for each of the four cards from section A,
+- [x] **G3. Delete the four test captures.** On Captures, for each of the four cards from section A,
       press its trash icon, then `Move to trash` in the dialog.
       Pass: four toasts `<name> moved to the trash`, and the four cards are gone. For the A2
       screenshot the dialog says the original in `Pictures/Screenshots` goes to the Trash.
       <!-- src: web/src/captures/CapturesScreen.tsx deleted: toast(c.name + " moved to the trash"), DELETE_ACTION -->
       Fail: a danger toast. Paste it.
-- [ ] **G4. Remove the scratch folder.** Close its Files window first.
+- [x] **G4. Remove the scratch folder.** Close its Files window first.
       ```
       rm -r ~/dashboard-test && ls ~/dashboard-test
       ```
-      Pass: `ls: cannot access '/home/simplex/dashboard-test': No such file or directory`.
+      Pass: `ls: cannot access '/home/<user>/dashboard-test': No such file or directory`.
       Fail: any other line. Paste it.
 
 ---
@@ -374,8 +389,8 @@ and tabs it sits just inside the edge, so the list cannot cut it off.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | P1: shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
-| Ctrl-C in the `simplex-dashboard` terminal | P2: stops the running server |
+| `<user>-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| Ctrl-C in the `<user>-dashboard` terminal | P2: stops the running server |
 | `mkdir -p ~/dashboard-test && cp … && ls … && xdg-open ~/dashboard-test` | A4: copies your newest screenshot to a scratch folder under a long name and opens it in Files |
 | `printf 'this is text, not an image\n' > ~/dashboard-test/…refused.png` | D1: writes a small text file the server will refuse |
 | `rm -r ~/dashboard-test` | G4: removes the scratch folder |
