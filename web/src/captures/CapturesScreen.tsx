@@ -91,10 +91,12 @@ function CaptureCard({ capture, choices, pending, busy, onAssign, onDelete, onDu
     <Card padded={false} quiet={!capture.owner} data-testid="capture-card">
       <Shot capture={capture} />
       <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
+        {/* the whole name on a line of its own, wrapping: cut short beside the badges every card read "Screenshot from 2…" (DASH-D1-018 F1) */}
+        <span data-testid="capture-name" style={{ ...mono, overflowWrap: "anywhere" }}>{capture.name}</span>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <span style={{ ...mono, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title={capture.name}>{capture.name}</span>
           {capture.has_context && <Badge tone="info" data-testid="context-badge" title="Console and network captured with this screenshot">Context</Badge>}
           {!capture.owner && <Badge tone="accent">New</Badge>}
+          <span style={{ flex: 1 }} />
           <IconButton size="sm" variant="ghost" label={"Duplicate " + capture.name} onClick={() => onDuplicate(capture)}><Icon icon={Copy} size={14} /></IconButton>
           <IconButton size="sm" variant="ghost" label={"Delete " + capture.name} onClick={() => onDelete(capture)}><Icon icon={Trash2} size={14} /></IconButton>
         </div>

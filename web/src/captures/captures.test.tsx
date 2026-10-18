@@ -100,7 +100,10 @@ describe("Captures screen", () => {
     stubFetch(() => INBOX);
     open("/review/captures");
     const cards = await screen.findAllByTestId("capture-card");
-    expect(cards.map((c) => c.querySelector("[title]")?.textContent)).toEqual(INBOX.map((c) => c.name));
+    expect(cards.map((c) => c.querySelector("[data-testid=capture-name]")?.textContent)).toEqual(INBOX.map((c) => c.name));
+    // the name wraps on a line of its own instead of being cut short beside the badges (DASH-D1-018 F1)
+    const nameStyle = (cards[0]?.querySelector("[data-testid=capture-name]") as HTMLElement).style;
+    expect([nameStyle.whiteSpace, nameStyle.textOverflow, nameStyle.overflowWrap]).toEqual(["", "", "anywhere"]);
     expect(cards.map((c) => within(c).queryByText("New") !== null)).toEqual([true, false, true]);
     expect(cards.map((c) => c.className.includes("spx-card--quiet"))).toEqual([true, false, true]);
     // each thumbnail is the stored image through an object URL
@@ -108,7 +111,7 @@ describe("Captures screen", () => {
     fireEvent.click(screen.getByTestId("captures-filter"));
     fireEvent.click(screen.getByRole("button", { name: "Add Assignment Unassigned" }));
     expect(window.location.search).toBe("?assignment=unassigned");
-    expect(screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent)).toEqual([INBOX[0]?.name, INBOX[2]?.name]);
+    expect(screen.getAllByTestId("capture-card").map((c) => c.querySelector("[data-testid=capture-name]")?.textContent)).toEqual([INBOX[0]?.name, INBOX[2]?.name]);
     fireEvent.click(screen.getByRole("button", { name: "Remove Assignment Unassigned" }));
     expect(screen.getAllByTestId("capture-card")).toHaveLength(3);
   });
@@ -407,7 +410,7 @@ describe("Captures sort (DASH-D1-018)", () => {
     { ...cap("c00000000000a", "a.png", "I-01"), time: "2026-10-17T12:00:00.000Z" },
     { ...cap("c00000000000c", "c.png"), time: "2026-10-16T09:00:00.000Z" },
   ];
-  const names = () => screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent);
+  const names = () => screen.getAllByTestId("capture-card").map((c) => c.querySelector("[data-testid=capture-name]")?.textContent);
 
   it("lists newest first by default and oldest first with ?sort=oldest, combined with the Unassigned chip", async () => {
     stubFetch(() => TIMED);
@@ -651,7 +654,7 @@ describe("Captures filters (DASH-D1-022)", () => {
     issues: [{ id: "ALPH-T9-001", project: "alpha", status: "in_progress" }, { id: "SIMP-T9-004", project: "simplex_mind", status: "pending_user_verification" }],
     projects: [{ name: "simplex_mind", branch: null, commit: null }, { name: "alpha", branch: null, commit: null }],
   };
-  const names = () => screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent);
+  const names = () => screen.getAllByTestId("capture-card").map((c) => c.querySelector("[data-testid=capture-name]")?.textContent);
   const chip = (name: string) => screen.getByRole("button", { name });
 
   it("reads all projects' issues, shows every group with counts, and ANDs the groups in the URL", async () => {
@@ -1021,7 +1024,7 @@ describe("the assign select (DASH-D1-009)", () => {
     });
     open("/review/captures");
     await screen.findAllByTestId("capture-card");
-    const card = (name: string) => screen.getAllByTestId("capture-card").find((c) => c.querySelector("[title]")?.textContent === name) as HTMLElement;
+    const card = (name: string) => screen.getAllByTestId("capture-card").find((c) => c.querySelector("[data-testid=capture-name]")?.textContent === name) as HTMLElement;
     await waitFor(() => expect(select("named.png").value).toBe("BETA-T9-001"));
     expect(within(card("named.png")).queryByText("New")).toBeNull();
     expect(card("named.png").className).not.toContain("spx-card--quiet");
@@ -1033,7 +1036,7 @@ describe("the assign select (DASH-D1-009)", () => {
     expect(chipText("Project")).toContain("+ beta · 1");
     expect(chipText("Ticket status")).toContain("+ Blocked · 1");
     fireEvent.click(screen.getByRole("button", { name: "Add Assignment Assigned" }));
-    expect(screen.getAllByTestId("capture-card").map((c) => c.querySelector("[title]")?.textContent)).toEqual(["named.png"]);
+    expect(screen.getAllByTestId("capture-card").map((c) => c.querySelector("[data-testid=capture-name]")?.textContent)).toEqual(["named.png"]);
   });
 
   it("+ New issue from this opens the new-issue form with the screenshot chosen, the project still to choose", async () => {
