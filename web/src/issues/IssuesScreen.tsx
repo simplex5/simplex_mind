@@ -294,6 +294,9 @@ export function IssuesScreen() {
     if (fromNote !== null && id !== NEW_ID) setQuery({ [FROM_NOTE_KEY]: null });
   }, [fromNote, id]);
 
+  // an image dragged over the page with an editor open: the whole pane shows a thin edge, so the cue is
+  // seen wherever the pane is scrolled to; the Screenshot box says where it lands (DASH-D1-057)
+  const paneDrop = captures.dragging && ((id === NEW_ID && !deciding) || current !== null);
   let editor: React.ReactNode;
   if (id === NEW_ID && deciding) {
     editor = <DashedNote testId="loading">{"Loading the inbox…"}</DashedNote>;
@@ -320,7 +323,8 @@ export function IssuesScreen() {
   }
 
   const pickTab = (tab: string) => {
-    if (tab === "checklist") navigate("/checklists" + (single ? "?project=" + encodeURIComponent(single) : ""));
+    // the tab counts the pending checklists, so it opens the list on Pending (the list's default is All, R-D41)
+    if (tab === "checklist") navigate("/checklists" + queryString(new URLSearchParams({ show: "pending", ...(single ? { project: single } : {}) })));
     else if (tab === "verify") navigate("/review/verify" + (chosen.length ? queryString(new URLSearchParams({ project: chosen.join(",") })) : ""));
     else if (tab === "captures") navigate("/review/captures");
     // the open issue goes with it as the current issue, which the reader's Attach adds a doc to
@@ -407,7 +411,8 @@ export function IssuesScreen() {
             </div>
           </div>
         )}
-        <main data-testid="issue-pane" style={{ padding: 20, overflow: beside || compact ? "auto" : "visible", minWidth: 0, minHeight: 0 }}>{editor}</main>
+        <main data-testid="issue-pane" data-drop={paneDrop ? "" : undefined}
+          style={{ padding: 20, overflow: beside || compact ? "auto" : "visible", minWidth: 0, minHeight: 0, ...(paneDrop ? { outline: "2px solid var(--focus-ring)", outlineOffset: -2 } : {}) }}>{editor}</main>
       </div>
       {batchOpen && <BatchDialog shown={list} projects={projects} captures={captures.captures} templates={templates} templateId={templateId} onClose={() => setBatchOpen(false)} />}
     </>

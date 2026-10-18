@@ -22,6 +22,7 @@ export interface SideNavProps {
 
 export function SideNav({ brand = "simplex_mind", sections = [], value, onChange, footer, collapsed = false, onCollapsedChange, style, className = "" }: SideNavProps) {
   const hint = collapsed ? "Show the menu" : "Hide the menu";
+  const bodyId = React.useId();
   // One panel at full width; the nav narrows to the rail and clips it from the left, so the
   // toggle at the head's right end stays in place (and keeps focus) while the rest slides away.
   return (
@@ -30,12 +31,12 @@ export function SideNav({ brand = "simplex_mind", sections = [], value, onChange
         <div className="spx-sidenav__head">
           <span className="spx-sidenav__mark">S</span><span className="spx-sidenav__name">{brand}</span>
           {onCollapsedChange && (
-            <button type="button" className="spx-sidenav__toggle" aria-label={hint} title={hint} aria-expanded={!collapsed} onClick={() => onCollapsedChange(!collapsed)}>
+            <button type="button" className="spx-sidenav__toggle" aria-label={hint} title={hint} aria-expanded={!collapsed} aria-controls={bodyId} onClick={() => onCollapsedChange(!collapsed)}>
               <Icon icon={collapsed ? PanelLeftOpen : PanelLeftClose} />
             </button>
           )}
         </div>
-        <div className="spx-sidenav__body">
+        <div className="spx-sidenav__body" id={bodyId}>
           {sections.map((sec, i) => (
             <div key={i}>
               {sec.title && <div className="spx-sidenav__sec">{sec.title}</div>}

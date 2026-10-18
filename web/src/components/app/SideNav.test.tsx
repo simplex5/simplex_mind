@@ -47,6 +47,20 @@ describe("SideNav: the collapse toggle (DASH-D1-054)", () => {
     expect(onCollapsedChange).toHaveBeenLastCalledWith(false);
   });
 
+  it("names the panel it shows and hides with aria-controls: the body holding the items, an id of its own per nav", () => {
+    const { container } = render(<><SideNav sections={sections} onCollapsedChange={vi.fn()} /><SideNav sections={sections} onCollapsedChange={vi.fn()} /></>);
+    const toggles = screen.getAllByRole("button", { name: "Hide the menu" });
+    const ids = toggles.map((t) => t.getAttribute("aria-controls"));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[0]).not.toBe(ids[1]);
+    toggles.forEach((t, i) => {
+      const body = document.getElementById(t.getAttribute("aria-controls") ?? "") as HTMLElement;
+      expect(body.className).toBe("spx-sidenav__body");
+      expect(body.closest("nav")).toBe(container.querySelectorAll("nav")[i]);
+      expect(body.querySelectorAll(".spx-sidenav__item").length).toBeGreaterThan(0);
+    });
+  });
+
   it("is reachable and pressable from the keyboard: a focusable native button", () => {
     // jsdom does not turn Enter or Space into a click; the browser does for a native <button>
     // (proven with a real keypress in the piece's Playwright check), so this pins the element kind.
