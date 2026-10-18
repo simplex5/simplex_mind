@@ -10,3 +10,4 @@
 .spx-select--compact{height:28px}
 .spx-select--compact select{padding:0 22px 0 8px;font-size:11.5px;line-height:28px}
 .spx-select--compact svg{right:6px}
+.spx-select--error{border-color:var(--danger)}

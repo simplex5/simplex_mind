@@ -1,10 +1,11 @@
 import * as React from "react";
-import { ListFilter, Plus, Send } from "lucide-react";
+import { ListFilter, PanelLeftClose, PanelLeftOpen, Plus, Send } from "lucide-react";
 import { ApiError, apiGet, apiPatch, usePoll } from "../api";
 import type { ChecklistSummary, Doc, Issue, IssueList, IssueProject } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
+import { IconButton } from "../components/core/IconButton";
 import { StatReadout } from "../components/data/StatReadout";
 import { Tabs } from "../components/navigation/Tabs";
 import { Icon } from "../components/Icon";
@@ -22,8 +23,8 @@ import { useChecklistProgress } from "./checklistProgress";
 import { ExistingIssueEditor, NewIssueEditor, NewIssueRow } from "./IssueEditor";
 import { IssueSpendPanel, SpendRefusedLine } from "./IssueSpend";
 import {
-  areasOf, chosenProjects, FROM_NOTE_KEY, ISSUE_SORTS, issueFilters, kTokens, heldBy, openingDraft, plural, PRESELECT_KEY, preselectRefusal, readIssueDraft, SEVERITY_TONE, SPEND_TITLE, statusLabel,
-  STATUS_TONE, writeIssueDraft,
+  areasOf, chosenProjects, FROM_NOTE_KEY, ISSUE_SORTS, issueFilters, kTokens, heldBy, openingDraft, plural, PRESELECT_KEY, preselectRefusal, readCompactHidden, readIssueDraft, SEVERITY_TONE,
+  SPEND_TITLE, statusLabel, STATUS_TONE, writeCompactHidden, writeIssueDraft,
 } from "./model";
 import { PACKET_BESIDE_MIN_WIDTH, PacketCard, useTemplates } from "./PacketCard";
 import { usePinnedImages, wantsPinnedImage } from "./pinnedImage";
@@ -32,8 +33,14 @@ import { usePinnedImages, wantsPinnedImage } from "./pinnedImage";
 export const ISSUES_POLL_MS = 5000;
 /** `?id=new`: the new issue's form, before Save creates its ticket. */
 export const NEW_ID = "new";
-/** The list stacks above the editor below this width (README §1). */
+/**
+ * From this width the list is beside the editor (README §1). Below it the list stacks above the
+ * page, and with an issue open a compact list of COMPACT_LIST_PX is beside the editor instead (DASH-D1-058).
+ */
 export const LIST_BESIDE_MIN_WIDTH = 1100;
+export const COMPACT_LIST_PX = 260;
+/** The compact list hidden: the rail its Show button stands in. */
+export const COMPACT_RAIL_PX = 40;
 export const ALL_PROJECTS = "All projects";
 export const PICK_ISSUE = "Pick an issue from the list, or start a new one";
 /** The docs index the Docs tab counts (DASH-D1-032). */
@@ -102,6 +109,22 @@ function IssueRow({ issue, chosen }: { issue: Issue; chosen: boolean }) {
   );
 }
 
+/** A row of the compact list: the id and status on one line, the title on the next, cut with an ellipsis. */
+function CompactIssueRow({ issue, chosen }: { issue: Issue; chosen: boolean }) {
+  const closed = issue.status === "done" || issue.status === "wont_fix";
+  const title = issue.title || "Untitled issue";
+  return (
+    <button type="button" data-testid={"issue-row-" + issue.id} data-compact="" data-focus="inset" aria-current={chosen ? "true" : undefined} title={title} onClick={() => openItem("id", issue.id)}
+      style={{ all: "unset", boxSizing: "border-box", width: "100%", display: "block", padding: "8px 12px", cursor: "pointer", borderLeft: "3px solid " + (chosen ? "var(--accent)" : "transparent"), background: chosen ? "var(--surface-hover)" : "transparent", borderBottom: "1px solid var(--border-hair)" }}>
+      <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{issue.id}</span>
+        <span style={{ marginLeft: "auto", flex: "none" }}><Badge tone={STATUS_TONE[issue.status]} dot data-status={issue.status}>{statusLabel(issue.status)}</Badge></span>
+      </span>
+      <span data-testid="compact-title" style={{ display: "block", fontSize: 13, fontWeight: 500, marginTop: 4, color: closed ? "var(--text-faint)" : "var(--text-body)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</span>
+    </button>
+  );
+}
+
 function newIssue(): void {
   openItem("id", NEW_ID);
 }
@@ -124,6 +147,11 @@ export function IssuesScreen() {
   const query = useSearchParams();
   const width = useWidth();
   const beside = width >= LIST_BESIDE_MIN_WIDTH;
+  const [compactHidden, setCompactHidden] = React.useState(readCompactHidden);
+  const hideCompact = (hidden: boolean) => {
+    setCompactHidden(hidden);
+    writeCompactHidden(hidden);
+  };
   const templates = useTemplates();
   const [templateId, setTemplateId] = React.useState("");
   const [batchOpen, setBatchOpen] = React.useState(false);
@@ -188,6 +216,9 @@ export function IssuesScreen() {
   const current = id && id !== NEW_ID ? all.find((i) => i.id === id) ?? null : null;
   const projectNames = projects.map((p) => p.name);
   const listRef = useScrollMemory<HTMLDivElement>("issues", data !== null);
+  const compactRef = useScrollMemory<HTMLDivElement>("issues-compact", data !== null);
+  // below LIST_BESIDE_MIN_WIDTH with an issue open (new or existing), the compact list stands beside the editor
+  const compact = !beside && id !== null;
 
   // a poll sent after a save answered covers it: from then on the poll's row (or its absence) wins
   const { startedAt } = poll;
@@ -341,17 +372,42 @@ export function IssuesScreen() {
         {filtering && <div style={{ flexBasis: "100%" }}><FilterRow variables={filters} query={query} /></div>}
         {spendRefused !== null && <SpendRefusedLine message={spendRefused} testId="spend-refused" style={{ paddingBottom: 8, flexBasis: "100%" }} />}
       </div>
-      <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: beside ? "260px minmax(0,1fr)" : "minmax(0,1fr)", gridTemplateRows: beside ? "minmax(0,1fr)" : "auto", overflow: beside ? "hidden" : "auto", alignContent: "start" }}>
-        <div ref={listRef} data-testid="issue-list" style={{ borderRight: beside ? "1px solid var(--border-soft)" : 0, borderBottom: beside ? 0 : "1px solid var(--border-soft)", maxHeight: beside ? "none" : 220, overflow: "auto", minHeight: 0 }}>
-          {(list.length === 0 || listError) && (
-            <div style={{ padding: 12 }}>
-              <ListState what="issues" data={data} error={listError} count={list.length} empty={all.length ? "No issues match these filters" : "No issues"} />
+      <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: beside ? "260px minmax(0,1fr)" : compact ? (compactHidden ? COMPACT_RAIL_PX : COMPACT_LIST_PX) + "px minmax(0,1fr)" : "minmax(0,1fr)",
+        gridTemplateRows: beside || compact ? "minmax(0,1fr)" : "auto", overflow: beside || compact ? "hidden" : "auto", alignContent: "start" }}>
+        {!compact && (
+          <div ref={listRef} data-testid="issue-list" style={{ borderRight: beside ? "1px solid var(--border-soft)" : 0, borderBottom: beside ? 0 : "1px solid var(--border-soft)", maxHeight: beside ? "none" : 220, overflow: "auto", minHeight: 0 }}>
+            {(list.length === 0 || listError) && (
+              <div style={{ padding: 12 }}>
+                <ListState what="issues" data={data} error={listError} count={list.length} empty={all.length ? "No issues match these filters" : "No issues"} />
+              </div>
+            )}
+            {list.map((i) => <IssueRow key={i.id} issue={i} chosen={i.id === id} />)}
+            <NewIssueRow onClick={newIssue} />
+          </div>
+        )}
+        {compact && compactHidden && (
+          <div data-testid="issue-list-rail" style={{ borderRight: "1px solid var(--border-soft)", display: "flex", justifyContent: "center", paddingTop: 8 }}>
+            <IconButton size="sm" variant="ghost" label="Show the issue list" onClick={() => hideCompact(false)}><Icon icon={PanelLeftOpen} size={14} /></IconButton>
+          </div>
+        )}
+        {compact && !compactHidden && (
+          <div data-testid="issue-list-compact" style={{ borderRight: "1px solid var(--border-soft)", display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 6px 12px", borderBottom: "1px solid var(--border-soft)" }}>
+              <span style={kitMono}>{list.length + " of " + all.length + " issues"}</span>
+              <span style={{ marginLeft: "auto" }}><IconButton size="sm" variant="ghost" label="Hide the issue list" onClick={() => hideCompact(true)}><Icon icon={PanelLeftClose} size={14} /></IconButton></span>
             </div>
-          )}
-          {list.map((i) => <IssueRow key={i.id} issue={i} chosen={i.id === id} />)}
-          <NewIssueRow onClick={newIssue} />
-        </div>
-        <main data-testid="issue-pane" style={{ padding: 20, overflow: beside ? "auto" : "visible", minWidth: 0, minHeight: 0 }}>{editor}</main>
+            <div ref={compactRef} style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+              {(list.length === 0 || listError) && (
+                <div style={{ padding: 12 }}>
+                  <ListState what="issues" data={data} error={listError} count={list.length} empty={all.length ? "No issues match these filters" : "No issues"} />
+                </div>
+              )}
+              {list.map((i) => <CompactIssueRow key={i.id} issue={i} chosen={i.id === id} />)}
+              <NewIssueRow onClick={newIssue} />
+            </div>
+          </div>
+        )}
+        <main data-testid="issue-pane" style={{ padding: 20, overflow: beside || compact ? "auto" : "visible", minWidth: 0, minHeight: 0 }}>{editor}</main>
       </div>
       {batchOpen && <BatchDialog shown={list} projects={projects} captures={captures.captures} templates={templates} templateId={templateId} onClose={() => setBatchOpen(false)} />}
     </>

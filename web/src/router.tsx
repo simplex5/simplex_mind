@@ -12,7 +12,7 @@
 // list as it is now (ruling R-D17, memory #383): the search, chips, scroll and loaded rows changed
 // while the item was open are carried into the entry returned to. Leaving to another screen and
 // coming back restores that screen as it was left.
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefCallback } from "react";
 
 export type Params = Record<string, string>;
 
@@ -276,18 +276,29 @@ function scheduleScrollSave(): void {
   if (saveTimer === null) saveTimer = setTimeout(saveScrollNow, SCROLL_SAVE_MS);
 }
 
+/** The ref useScrollMemory hands out: pass it as an element's `ref`; `current` is the element now. */
+export type ScrollRef<T extends HTMLElement> = RefCallback<T> & { readonly current: T | null };
+
 /**
  * Remember a scroll container's position in the history entry and put it back when the entry is
  * returned to (Back, Forward, a reload). `ready` is true once the content the position belongs to
  * has rendered (the list's data has arrived); the position is restored then, once per arrival.
- * The element must be mounted on the first render.
+ * The ref follows its element: one mounted later, or a new one in place of the last (a list shown
+ * only in one layout), is registered then and given the entry's position (DASH-D1-058 review).
  */
-export function useScrollMemory<T extends HTMLElement>(name: string, ready: boolean): RefObject<T> {
-  const ref = useRef<T>(null);
+export function useScrollMemory<T extends HTMLElement>(name: string, ready: boolean): ScrollRef<T> {
+  const [el, setEl] = useState<T | null>(null);
+  const ref = useMemo(() => {
+    const holder = { current: null as T | null };
+    const set = (node: T | null) => {
+      holder.current = node;
+      setEl(node);
+    };
+    return Object.defineProperty(set, "current", { get: () => holder.current }) as ScrollRef<T>;
+  }, []);
   const traversal = useSyncExternalStore(subscribe, () => traversals);
   const applied = useRef<number | null>(null);
   useLayoutEffect(() => {
-    const el = ref.current;
     if (!el) return undefined;
     const entry: Container = { el, settled: false };
     containers.set(name, entry);
@@ -297,10 +308,10 @@ export function useScrollMemory<T extends HTMLElement>(name: string, ready: bool
       if (containers.get(name) === entry) containers.delete(name);
       applied.current = null;
     };
-  }, [name]);
+  }, [name, el]);
   useLayoutEffect(() => {
     const entry = containers.get(name);
-    if (!ready || !entry || applied.current === traversal) return;
+    if (!ready || !entry || entry.el !== el || applied.current === traversal) return;
     applied.current = traversal;
     const saved = entryState().scroll?.[name];
     if (saved) {
@@ -308,6 +319,6 @@ export function useScrollMemory<T extends HTMLElement>(name: string, ready: bool
       entry.el.scrollLeft = saved.left;
     }
     entry.settled = true;
-  }, [name, ready, traversal]);
+  }, [name, ready, traversal, el]);
   return ref;
 }

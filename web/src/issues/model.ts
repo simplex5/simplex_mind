@@ -258,3 +258,23 @@ export function clearIssueDraft(): void {
     // nothing to do
   }
 }
+
+/** The one localStorage key of the compact issue list's Hide (DASH-D1-058): "hidden", else shown. */
+export const COMPACT_LIST_KEY = "sm_issues_compact_list";
+
+/** Whether the compact list beside a narrow editor is hidden; blocked storage is shown. */
+export function readCompactHidden(): boolean {
+  try {
+    return window.localStorage.getItem(COMPACT_LIST_KEY) === "hidden";
+  } catch {
+    return false;
+  }
+}
+
+export function writeCompactHidden(hidden: boolean): void {
+  try {
+    window.localStorage.setItem(COMPACT_LIST_KEY, hidden ? "hidden" : "shown");
+  } catch {
+    // storage blocked: the choice holds while the page is open
+  }
+}
