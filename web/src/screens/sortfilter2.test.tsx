@@ -487,7 +487,7 @@ describe("Checklists list: chips and the ticket filter (DASH-D1-025)", () => {
     unmount();
     // no checklist at all, or none pending: the plain wording
     stubFetch((path) => (path === "/api/checklists" ? [CHECKLISTS[4]] : undefined));
-    window.history.replaceState(null, "", "/checklists");
+    window.history.replaceState(null, "", "/checklists?show=pending");
     render(<App />);
     expect((await screen.findByTestId("checklists-empty")).textContent).toBe("No pending checklists");
   });
