@@ -812,3 +812,20 @@ export interface DocDetail extends Doc {
   sha256: string;
   text: string;
 }
+
+/** A Board filter profile (DASH-D1-065, server/routes/board_profiles.py): a saved, named Board view. */
+export interface BoardProfile {
+  id: string;
+  /** Unique case-blind among the profiles, 1 to 60 characters. */
+  name: string;
+  /** The Board's filter and sort keys as a query string (`priority=high&open.sort=updated`); never `ticket` or `project`. */
+  query: string;
+  /** The Project selection saved with it, or null: choosing it then keeps the project as it is. */
+  project: string | null;
+}
+
+/** GET /api/board-profiles: every profile, sorted by name case-blind; `error` says why data/board-profiles.json cannot be read (then none, and a save is refused). */
+export interface BoardProfileList {
+  profiles: BoardProfile[];
+  error?: string;
+}

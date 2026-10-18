@@ -16,6 +16,7 @@ import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepOwnCase } from "../shell/productName";
 import { useToast } from "../shell/toast";
+import { BoardProfiles } from "./boardProfiles";
 import { asksStillBroken, BoardDnd, ConfirmMoveDialog, DoneColumn, DRAG_LINE, DROP_LABEL, DropColumn, LeaveAwaitingDialog, needsWords, useCardDrag, type DropStatus } from "./boardDrag";
 import { applyFilters, chosenCount, chosenValues, FilterRow, prefixed, valueCounts, type FilterVariable } from "./filters";
 import { compareBy, DirButton, sortItems, SortControls, type SortOption } from "./sort";
@@ -485,12 +486,32 @@ function RefusalLine({ refusal, onDismiss }: { refusal: Refusal; onDismiss: () =
 const BOARD_CLEAR_KEYS = ["q", "project", "considerations"] as const;
 
 /**
+ * The keys a Board filter profile saves (DASH-D1-065, R-D49), from the Board's own definitions: the
+ * toolbar's chips (BOARD_FILTERS), the text filter, the considerations toggle, and each column's chips
+ * and sort (`open.priority`, `open.sort`, `open.dir`). Never `project` (saved beside them, when the user
+ * chooses), `ticket` (the open item), `profile` (the chosen profile) or the panel's `f.state` and `notes`.
+ */
+export const PROFILE_KEYS: readonly string[] = [
+  ...BOARD_FILTERS.map((v) => v.key), "q", "considerations",
+  ...BOARD_COLUMNS.flatMap((col) => [...columnFilters(col).map((v) => v.key), columnPrefix(col) + "sort", columnPrefix(col) + "dir"]),
+];
+
+/**
+ * A switch of the Board's project: the open panel closes with it, as its ticket may not be on the new
+ * board. The Project select's, and a chosen filter profile's that saved another project (DASH-D1-065).
+ */
+export function projectSwitch(project: string): Record<string, string | null> {
+  return { project, ticket: null };
+}
+
+/**
  * Workspace › Board: every ticket in the brain's statuses. The view is the URL (memory
  * #381): `?project=` filters through the API; `q=` (the text filter), `priority=`, `type=`, `origin=`,
  * `circling=yes` and `considerations=1` filter here, and `ticket=` is the open panel. Each column has its
  * own sort and chips under its prefix (`open.sort=`, `awaiting.priority=`, DASH-D1-020), applied after the
  * board-wide filters; the open panel's findings chips and notes order are `f.state=` and `notes=`
- * (DASH-D1-024). Opening a ticket is a history step, so Back closes it; the rest swap the entry.
+ * (DASH-D1-024). `profile=` is the chosen filter profile (DASH-D1-065, boardProfiles.tsx). Opening a ticket
+ * is a history step, so Back closes it; the rest swap the entry.
  * Cards drag between the columns to change their status (DASH-D1-035, boardDrag.tsx, useMoves); the list
  * is read with its card meta (`meta=1`).
  */
@@ -530,7 +551,8 @@ export function BoardScreen() {
       <TopBar crumbs={["simplex_mind", "Board", ...(project ? [project] : [])]} />
       <div style={{ padding: "14px 20px", display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
         {/* a project switch closes the panel: its ticket may not be on the new board */}
-        <div style={{ width: 220 }}><Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery({ project: e.target.value, ticket: null })} options={options} /></div>
+        <div style={{ width: 220 }}><Select label="Project" aria-label="Project" value={project} onChange={(e) => setQuery(projectSwitch(e.target.value))} options={options} /></div>
+        <BoardProfiles keys={PROFILE_KEYS} query={query} project={project} switchProject={projectSwitch} />
         <div style={{ width: 240 }}><Input label="Filter" aria-label="Filter" placeholder="id or title" value={q} onChange={(e) => setQuery({ q: e.target.value })} /></div>
         <FilterRow variables={BOARD_FILTERS} query={query} clearKeys={BOARD_CLEAR_KEYS} />
         {considerationCount > 0 && !typeConsideration && (
