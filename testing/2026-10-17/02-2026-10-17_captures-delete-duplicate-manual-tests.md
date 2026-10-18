@@ -8,8 +8,9 @@ mark this file by hand and send it back as
 `02-2026-10-17_captures-delete-duplicate-manual-tests_reviewed.md`. Both tickets close only on
 your marks.
 
-**Verified against:** 365e5c4558b6f3aed780b0e91e44084cc581d8bf
-**Covers:** server/captures.py, server/routes/captures.py, web/src/captures/CapturesScreen.tsx, web/src/captures/CapturesProvider.tsx
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099; every step still matches the code. P1 asks for db7a099; Covers adds web/src/captures/model.ts, which now decides the NEW badge and the `Unassigned` select; the Known limits line on the two double-failure cases is gone, because they were fixed in 2671620 (DASH-D1-008 F18 and F19: a leftover copy goes to the trash, never deleted, and the trash error keeps its cause).
+**Covers:** server/captures.py, server/routes/captures.py, web/src/captures/CapturesScreen.tsx, web/src/captures/CapturesProvider.tsx, web/src/captures/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
@@ -24,7 +25,7 @@ The dashboard has no venv of its own; nothing has to be activated.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `365e5c4` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** The server
       running since before this change has no Delete or Duplicate route. In the terminal where
@@ -127,8 +128,6 @@ The dashboard has no venv of its own; nothing has to be activated.
   `the system trash is not supported here` and moves nothing.
 - A pasted image, or one dropped from a folder other than the watched one, has no original the
   dashboard knows about: Delete trashes only the dashboard's copy.
-- Two very unlikely double-failure cases (a stored copy that cannot be put back after a failed
-  trash move) are recorded as DASH-D1-008 F18 and F19 for the slice 2 review.
 
 ## Dev command appendix
 

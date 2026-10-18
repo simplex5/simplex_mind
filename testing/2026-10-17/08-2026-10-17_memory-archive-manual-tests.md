@@ -25,8 +25,9 @@ marks.
 - Nothing is ever deleted. Both rows stay in memory.db, inactive, and `simplex memory read --id`
   still shows them (F3).
 
-**Verified against:** e9036c81ac1ac5f334ce168c8c90857e6f68f379
-**Covers:** web/src/screens/MemoryScreen.tsx, server/routes/memory.py, web/src/shell/toast.tsx
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099 for Memory's Needs review (DASH-D1-034). The probe, written by the CLI with source `session`, now carries a yellow `REVIEW` badge in B1 and a dashed Correct / Fix it / Wrong box on its card in B2; B2, C1 and E3 say to press the `ARCHIVE` under the text, not `WRONG`; D4 quotes the Restore line as recall now judges the entry; E2 clicks `ALL ENTRIES`, the tab that replaced `ACTIVE`; the src comments name archiveLine() and restoreLine() in memoryModel.ts. P1 asks for db7a099.
+**Covers:** web/src/screens/MemoryScreen.tsx, web/src/screens/memoryModel.ts, web/src/screens/memoryDialogs.tsx, web/src/screens/memoryReview.tsx, server/routes/memory.py, server/memory_reviewed.py, web/src/shell/toast.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
@@ -46,7 +47,7 @@ checkout that carries that code; another branch runs different code.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `e9036c8` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -104,29 +105,39 @@ checkout that carries that code; another branch runs different code.
       Pass:
       - Before you type, the line above the list reads `<many> ENTRIES`.
       - After you type, it reads `1 ENTRY`, and the list shows one row:
-        `#<your N>  FACT  imp 6  <the scope from P3>`, with the probe's text.
+        `#<your N>  FACT  REVIEW  imp 6  <the scope from P3>`, with the probe's text. `REVIEW` is a
+        yellow badge: the CLI writes with source `session`, and every active entry you did not
+        write yourself waits for your review.
       - The address now holds `q=quokka`.
-      <!-- src: web/src/screens/MemoryScreen.tsx count line (pages.total === 1 ? "entry" : "entries"), MemoryRow -->
+      <!-- src: web/src/screens/MemoryScreen.tsx count line (pages.total === 1 ? "entry" : "entries"), MemoryRow (needs_review Badge "Review"); server/memory_reviewed.py needs_review; simplex_mind memory_write.py --source default 'session' -->
       Fail: `1 ENTRIES`, or no row. Paste the line and the row.
 - [ ] **B2. Open it.** Click the row.
       Pass:
       - The top bar reads `READY. LOAD "MEMORY/#<your N>",8,1`.
       - The right side shows a card `#<your N> · FACT` with a green `ACTIVE` badge.
+      - Above the text a dashed yellow box reads `Claude saved this in a session. Recall may bring
+        it into new <the scope from P3> sessions when a prompt matches it. Is it right?`, with the
+        buttons `CORRECT`, `FIX IT` and a red `WRONG`. (For a global scope the words are `new
+        sessions in any project`.)
       - Under the text there is a red-outlined `ARCHIVE` button.
       - The address now also holds `id=` and your N.
-      <!-- src: web/src/screens/MemoryScreen.tsx MemoryDetailCard label, state Badge "Active", EntryActions Archive button -->
+      <!-- src: web/src/screens/MemoryScreen.tsx MemoryDetailCard label, state Badge "Active", ReviewBox when needs_review, EntryActions Archive button; web/src/screens/memoryReview.tsx ReviewBox, SessionRef ("a session" when none is recorded), MemoryReviewActions; web/src/screens/memoryModel.ts recallLine, sessionsOf -->
+      > Leave the box alone in this checklist. Every Archive below is the `ARCHIVE` button under
+      > the text, not `WRONG`: `WRONG` also archives, but records its own reason when Reason is
+      > empty, so C2's default reason would not show.
       Fail: no `ARCHIVE` button. Paste what the card shows under the text.
 
 ## C. Archive, Undo, and the toast's time
 
-- [ ] **C1. The dialog, and Cancel.** Click `ARCHIVE`, then `Cancel`.
+- [ ] **C1. The dialog, and Cancel.** Click `ARCHIVE` under the text (not `WRONG` in the box),
+      then `Cancel`.
       Pass:
       - The dialog is titled `ARCHIVE MEMORY #<your N>?`. It reads `It stops being recalled into
         Claude's sessions. Nothing is deleted; you can restore it from Archived.`
       - It has a `Reason` field with the grey hint `optional`, and the buttons `Cancel` and a red
         `Archive`.
       - After `Cancel` the card still shows `ACTIVE`.
-      <!-- src: web/src/screens/MemoryScreen.tsx ReasonDialog, ARCHIVE_LINE, EntryActions title "Archive memory #" -->
+      <!-- src: web/src/screens/memoryDialogs.tsx ReasonDialog; web/src/screens/memoryModel.ts archiveLine (recall "eligible"); web/src/screens/MemoryScreen.tsx EntryActions title "Archive memory #" -->
       Fail: no dialog, or the card changed after Cancel. Say which.
 - [ ] **C2. Archive with no reason: the default reason is recorded.** Click `ARCHIVE` again, leave
       `Reason` empty, and press the red `Archive`. Keep the mouse pointer still on the toast that
@@ -202,13 +213,14 @@ checkout that carries that code; another branch runs different code.
       <!-- src: web/src/screens/MemoryScreen.tsx MEMORY_FILTERS (TYPE_FILTER, IMPORTANCE_FILTER, IMPORTANCE_BANDS), ListState empty "No archived memories" + " match" -->
       Fail: a chip that does not change the list. Name the chip.
 - [ ] **D4. Restore from the Archived view.** Click your N's row, then `RESTORE`. The dialog is titled
-      `RESTORE MEMORY #<your N>?` and reads `It is recalled into Claude's sessions again.` Leave
-      `Reason` empty and press `Restore`.
+      `RESTORE MEMORY #<your N>?` and reads `It is active again. Recall may bring it into new
+      <the scope from P3> sessions when a prompt matches it.` Leave `Reason` empty and press
+      `Restore`.
       Pass:
       - A toast `#<your N> restored`, with no `UNDO`.
       - The card shows `ACTIVE` and the `ARCHIVE` button.
       - The archived list reads `0 ARCHIVED ENTRIES`.
-      <!-- src: web/src/screens/MemoryScreen.tsx RESTORE_LINE, restore() toast without action; server/routes/memory.py RESTORE_REASON -->
+      <!-- src: web/src/screens/memoryModel.ts restoreLine, sessionsOf; server/routes/memory.py recall_state (importance 6 is not below MIN_IMPORTANCE 6: eligible), RESTORE_REASON; web/src/screens/MemoryScreen.tsx restore() toast without action -->
       Fail: a red toast. Paste it.
 
 ## E. A replaced memory: Replaced by
@@ -224,8 +236,8 @@ checkout that carries that code; another branch runs different code.
       Fail: `M=` with nothing after it, or a count of `2` or `0`. Paste the output. (The first
       wording must be active, as D4 left it; run the write without `M=$(` and `| sed …` to see a
       refusal.)
-- [ ] **E2. The first one says to archive its replacement.** In tab 2 click the `ACTIVE` tab and
-      search `quokka`. Click the row of your M. In its card under `SUPERSEDES`, click the row of
+- [ ] **E2. The first one says to archive its replacement.** In tab 2 click the `ALL ENTRIES` tab
+      and search `quokka`. Click the row of your M. In its card under `SUPERSEDES`, click the row of
       your N.
       Pass:
       - N's card shows a yellow `SUPERSEDED` badge, and no `ARCHIVE` or `RESTORE` button.
@@ -234,7 +246,7 @@ checkout that carries that code; another branch runs different code.
       <!-- src: web/src/screens/MemoryScreen.tsx EntryActions (superseded_by: offer "archive" when the newest successor is active), state Badge "Superseded", ChainRows -->
       Fail: an `ARCHIVE` or `RESTORE` button on N, or the line says `restore`. Paste the line.
 - [ ] **E3. Archive the replacement: this is the cleanup.** Click your M in `SUPERSEDED BY`, press
-      `ARCHIVE`, type `checklist cleanup` in `Reason`, and press `Archive`.
+      `ARCHIVE` under the text (M's card also has the review box; not `WRONG`), type `checklist cleanup` in `Reason`, and press `Archive`.
       Pass: a toast `#<your M> archived`, and M's card reads
       `Archived <today's date> · checklist cleanup`. Do not press `UNDO`.
       <!-- src: web/src/screens/MemoryScreen.tsx archive(), retiredLine -->

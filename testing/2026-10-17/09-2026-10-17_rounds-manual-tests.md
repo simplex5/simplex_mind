@@ -19,7 +19,8 @@ twins and the dashboard's saved marks. The only writes are your own marks on thi
 runner (tab 1), which the runner saves as it always does. P3 and H3 check that no checklist file
 changed.
 
-**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099 after 492188f (the shared HTML-comment rule, DASH-D1-046): every step id, title and line of the checklists Rounds reads is unchanged, and SIMP-D2-093's two rounds still parse to 15 and 21 steps. P1 asks for db7a099.
 **Covers:** server/rounds.py, server/routes/rounds.py, server/routes/checklists.py, server/routes/tickets.py, web/src/rounds, web/src/screens/BoardScreen.tsx, web/src/screens/sort.tsx, web/src/screens/filters.tsx, web/src/checklist/ChecklistList.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -48,7 +49,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:

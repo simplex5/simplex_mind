@@ -13,8 +13,9 @@ Run it in the dashboard's checklist runner and press Send back, or mark this fil
 back as `07-2026-10-17_console-network-capture-manual-tests_reviewed.md`. DASH-D1-011 closes only on
 your marks.
 
-**Verified against:** befe6687a60eda575d81e4aff6025dc36e9af547
-**Covers:** extension, server/captures.py, server/routes/captures.py, web/src/issues
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099; every step still matches the code. Known limits no longer says relative addresses are cleaned only by the dashboard: since 2671620 the extension reduces them with the same rule as the server before anything leaves the browser. Covers adds web/src/captures (the CONTEXT and NEW badges, the delete dialog). P1 asks for db7a099.
+**Covers:** extension, server/captures.py, server/routes/captures.py, web/src/issues, web/src/captures
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
@@ -62,7 +63,7 @@ Firefox.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `befe668` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the terminal
       where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -535,9 +536,10 @@ evidence holds your token.
 - **One invisible character** (F9). A page that puts U+FEFF right before an address's `?` gets that
   query past the extension. It reaches only your local dashboard, which removes it before storing
   anything.
-- **Relative addresses are cleaned by the dashboard, not the extension** (ruled in fix round 2). A
-  `/path?k=…` in console text leaves the browser for your local dashboard, which removes the query
-  before storing it.
+- **Relative addresses are cleaned twice, by the same rule.** A `/path?k=…` in console text loses
+  its query in the extension before it leaves the browser, and the dashboard applies the same rule
+  again before storing it (fixed in 2671620; the F7 cases above are the ones neither catches).
+  <!-- src: extension/lib/strip.js IN_TEXT (the server's strip_text_urls rule); server/captures.py strip_text_urls -->
 - **The storage lock across a browser restart is unverified.** The extension closes its storage to
   the scripts it puts into your pages each time it starts. Whether Chrome keeps that across a
   browser restart, before the extension wakes, was not checked. A changed dashboard address is

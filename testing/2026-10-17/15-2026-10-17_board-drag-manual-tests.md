@@ -35,7 +35,8 @@ This checklist covers the Board's new moves and card meta:
 - **Your circle limit is only read** (P4), never changed.
 - **This checklist's marks** are saved as always.
 
-**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099 after 492188f: the Board's Still broken text now goes through Verify's `_text`, with the same result for F3, and the warning for a note that cannot be written is now tested on the Board (DASH-D1-050, done), so Known limits says so. P1 asks for db7a099.
 **Covers:** server/routes/tickets.py, server/spend.py, server/routes/issues.py, web/src/screens/BoardScreen.tsx, web/src/screens/boardDrag.tsx, simplex_mind src/utils/agent_skills/tickets/ticket_db.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code. The refusal texts are the
@@ -71,7 +72,7 @@ all six.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The brain checkout the server imports.**
       ```
@@ -619,7 +620,9 @@ throwaway bug.
   its attempts go back to 0 (G4).
 - **The Still broken warning is not tried here:** when the status moved but the `Still broken (…)`
   note could not be written (a locked tickets.db), the Board shows the server's warning in a yellow
-  toast, as Verify does. It has no automated test on the Board yet (DASH-D1-050).
+  toast, as Verify does. Automated tests cover it: `server/tests/test_board.py` and
+  `web/src/screens/boardDrag.test.tsx` (DASH-D1-050, fixed in 492188f).
+  <!-- src: server/tests/test_board.py test_still_broken_whose_note_cannot_be_written_is_a_warning_and_the_status_stays; web/src/screens/boardDrag.test.tsx (warn toast) -->
 - **Tokens on a card can read up to 0.3% below the Issues page's spend line** for the same ticket:
   the Board counts a session when it names the id in capitals with hyphens, the Issues page also
   in other spellings (on the live history, 1 ticket of 352; memory #410).

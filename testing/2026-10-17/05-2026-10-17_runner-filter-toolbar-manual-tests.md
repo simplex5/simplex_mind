@@ -20,7 +20,8 @@ your marks.
 
 Nothing else is written. None of your other checklists' marks are touched.
 
-**Verified against:** 154f04232b7d17fee20a618ed7a4e2df166635be
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099. C2 gains an expected-do-not-report note: since dbad544 the runner in tab 2 re-reads this checklist's marks every 5 s, also while a local file is open, and names the steps you mark in tab 1 in a quiet toast; the local copy's own marks are untouched. P1 asks for db7a099.
 **Covers:** web/src/checklist, web/src/captures/CapturesScreen.tsx, web/src/screens/filters.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -46,7 +47,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `154f042` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so the pages are the new build.** In the terminal where
       `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -203,6 +204,12 @@ reading is always on the page, because it is still unmarked.
       Fail: an error line in place of the checklist. Paste it.
       > Do not mark this checklist in tab 2. Tab 2 is only there for Open .md and the Captures
       > page. All marks go in tab 1.
+      >
+      > Expected, do not report: while you mark steps in tab 1, tab 2 shows quiet toasts such as
+      > `C3 updated from another window`, also while it shows the local copy from C3 on. Tab 2 reads
+      > this checklist's saved marks every 5 seconds and names the steps saved elsewhere; the local
+      > copy keeps its own marks.
+      > <!-- src: web/src/checklist/ChecklistRunner.tsx MARKS_POLL_MS, updatedElsewhere, adoptRef (the poll runs before the LocalChecklist return) -->
 - [ ] **C3. Open .md shows the copy in the page, with the link to the checklist it equals.** In tab
       2 click `OPEN .MD`, then pick `05-2026-10-17_runner-filter-toolbar-manual-tests.md` from
       `~/dashboard-test`.

@@ -23,7 +23,8 @@ This checklist covers four small fixes:
 **What this changes:** nothing. Every step only reads and clicks chips. The only writes are your
 marks on this checklist, which the runner saves as it always does.
 
-**Verified against:** e7c3eb98e8b73e88ea4d4a9ad14c1e925eaec866
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099 after 492188f, which changes nothing these steps read. A5's note now names DASH-D1-043 report F4, the implementer report's limit; the ticket's own findings stop at F1. P1 asks for db7a099.
 **Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, server/routes/checklists.py, server/routes/checklist_write.py, server/routes/tickets.py, web/src/issues/model.ts, web/src/verify/model.ts, web/src/captures/model.ts, web/src/rounds/model.ts, web/src/sessions/model.ts, web/src/notes/model.ts, web/src/docs/model.ts
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
@@ -49,7 +50,7 @@ line is gone from Known limits.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `e7c3eb9` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
       terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
@@ -130,7 +131,7 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
       Fail: the filter is lost on reload, or the same tag shows twice. Paste the address.
       > Expected, do not report: the groups are closed after the reload even if they were open.
       > Whether they are open is kept in the page, not in the address. Only the chips you set are in
-      > the address (DASH-D1-043 F4, a limit).
+      > the address (DASH-D1-043 report F4, a limit).
 - [ ] **A6. At 1100 pixels wide, with two chips set, the toolbar is at most two rows.** Set the
       device toolbar to 1100 × 900. Open `FILTERS`, click `+ IN PROGRESS` again, and close
       `FILTERS`. Run the Console line from A1 again.

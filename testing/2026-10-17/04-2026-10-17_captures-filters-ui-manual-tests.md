@@ -18,8 +18,9 @@ captures and the screenshot to your desktop Trash, and removes a scratch folder.
 issue to attach to, C1 makes one throwaway bug ticket, and G closes it as Won't fix. Nothing else
 is written.
 
-**Verified against:** 1b54c56ca981f796d8a7d3dcf73203594f1abad6
-**Covers:** web/src/captures, web/src/styles/focus.css, web/src/shell/toast.tsx, web/src/components/forms, server/captures.py, server/routes/captures.py
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099. C2's assign select now reads the issue's id and title, since the Captures card's select labels an attached issue `<ID> · <title>` (DASH-D1-009 fix 7d9383b); P1 asks for db7a099; Covers names the Issues editor and the F3 to F5 row files; the long watched-folder path limit is gone from Known limits (DASH-D1-042, fixed in 631359b and covered by checklist 05).
+**Covers:** web/src/captures, web/src/styles/focus.css, web/src/shell/toast.tsx, web/src/components/forms, web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx, web/src/screens/MemoryScreen.tsx, web/src/checklist/ChecklistList.tsx, server/captures.py, server/routes/captures.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
@@ -36,7 +37,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `1b54c56` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** The server
       now records how each capture came in, so it must be the new one. In the terminal where
@@ -205,8 +206,9 @@ and the issue's Screenshot field. The issue must already exist.
 - [ ] **C2. Project.** Click `Captures` in the side bar. If the chip row is closed, click
       `FILTERS`. In PROJECT, click the `+` chip of the project you wrote in C1.
       Pass: the address ends `?project=` followed by that project's name. The pasted capture is
-      shown, and its assign select reads the issue id you wrote.
-      <!-- src: web/src/captures/model.ts joinIssues, captureFilters "project" field issue_project -->
+      shown, and its assign select reads the issue id you wrote, then ` · ` and the issue's title
+      (cut with `…` when the two run past 56 characters).
+      <!-- src: web/src/captures/model.ts joinIssues, captureFilters "project" field issue_project; assignChoices, issueLabel, ISSUE_LABEL_MAX = 56 -->
       Fail: the pasted capture is not shown, or PROJECT reads `Cannot load issues: …`. Paste the
       line.
 - [ ] **C3. Ticket status.** In TICKET STATUS, click the `+` chip whose name matches the status you
@@ -364,8 +366,6 @@ and tabs it sits just inside the edge, so the list cannot cut it off.
   screenshot is a PNG taken today.
 - The checklist runner's own `Screenshot` select (on a failed step, beside `Log issue with
   screenshot`) is not walked; E3 checks the same Select rule in the Issues editor.
-- A long watched-folder path makes the WATCHING badge very wide; that is its own ticket
-  (DASH-D1-042).
 
 ## Dev command appendix
 

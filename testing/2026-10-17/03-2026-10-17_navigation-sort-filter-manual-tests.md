@@ -14,9 +14,16 @@ marks.
 Every step only reads. Nothing creates, archives or edits a ticket, memory, checklist or capture;
 the only thing that changes is the page's address.
 
-**Verified against:** 1b54c56ca981f796d8a7d3dcf73203594f1abad6
+> **Click Board cards, do not drag them.** Since DASH-D1-035 a card moved more than 5 px with the
+> button held down is a drag, and dropping it in another column changes that ticket's status in
+> the brain. A plain click still opens the panel. If a card moves by accident, press Esc before
+> letting go and it snaps back.
+> <!-- src: web/src/screens/boardDrag.tsx BoardDnd (PointerSensor activationConstraint distance 5) -->
+
+**Verified against:** db7a099702e5fb55ad5ce0e4e38ecc7b0eb5c387
+**Corrected:** re-stamped against db7a099 after the slice 3 work. A4 and A14 read the card's second grey row, because Board drag (DASH-D1-035) put a project · captures · attempts · tokens · origin row above the type; the D5 note and Known limits say `No checklists match these filters` (DASH-D1-025 F1 fixed); P1 asks for db7a099; a caution says a card dragged instead of clicked changes its status; G8 clicks the row's name, not its `Rounds ·` button. Checklist 15 walks the Board's new Attempts and Tokens sorts and Origin and Going in circles chips.
 **Corrected:** F3, F4 and G6 re-stamped for the Assignment chips that replaced the Show select (DASH-D1-022); `?filter=unassigned` is now `?assignment=unassigned`.
-**Covers:** web/src/screens, web/src/shell/back.tsx, web/src/router.tsx, web/src/checklist/ChecklistList.tsx, web/src/captures/CapturesScreen.tsx, server/routes/memory.py
+**Covers:** web/src/screens, web/src/shell/back.tsx, web/src/router.tsx, web/src/checklist/ChecklistList.tsx, web/src/captures/CapturesScreen.tsx, web/src/captures/model.ts, server/routes/memory.py, server/routes/tickets.py
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
@@ -33,7 +40,7 @@ so there is nothing to pull.
       ```
       cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
       ```
-      Pass: the first line is `develop`, the second `40e70e7` or a later commit.
+      Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** The memory
       sorts need the new server. In the terminal where `simplex-dashboard` runs, press Ctrl-C, then
@@ -76,9 +83,10 @@ so there is nothing to pull.
       <!-- src: web/src/screens/filters.tsx toggledValue keeps the table's order -->
       Fail: only one priority is shown, or the address reads `high,critical`. Paste it.
 - [ ] **A4. A chip in another group narrows (AND).** In the TYPE group, click `+ BUG`.
-      Pass: the address ends `/board?priority=critical,high&type=bug`; every card's grey meta line
-      starts with `bug`, and every badge is CRITICAL or HIGH.
-      <!-- src: web/src/screens/filters.tsx applyFilters (OR within a group, AND across) -->
+      Pass: the address ends `/board?priority=critical,high&type=bug`; every card's second grey line
+      (under the project · captures · attempts · tokens · origin row) starts with `bug`, and every
+      badge is CRITICAL or HIGH.
+      <!-- src: web/src/screens/filters.tsx applyFilters (OR within a group, AND across); web/src/screens/BoardScreen.tsx TicketCard (meta-row, then the ticket_type row) -->
       Fail: a card of another type or priority. Paste its id.
       > Expected, do not report: a column can read `EMPTY` when no ticket in it matches.
 - [ ] **A5. Clear the chips.** Press the `×` on `Critical`, `High` and `Bug`.
@@ -134,7 +142,7 @@ so there is nothing to pull.
       Fail: the Open column is filtered too, or the icon shows no number. Paste the address.
 - [ ] **A14. AND across that column's groups.** In the same row, click `+ FEATURE`.
       Pass: the address adds `&awaiting.type=feature`; every Awaiting you card is MEDIUM and its
-      meta line starts `feature`; the icon shows `2`.
+      second grey line starts `feature`; the icon shows `2`.
       Fail: a card of another type stays. Paste its id.
       > Expected, do not report: the column may read `EMPTY` and count `0`.
 - [ ] **A15. Close the row, keep the chips.** Click the Awaiting you filter icon again.
@@ -277,8 +285,9 @@ so there is nothing to pull.
       Pass: the address adds `&stale=yes`, and every row carries a `STALE · N COMMITS` badge.
       <!-- src: web/src/checklist/ChecklistList.tsx CHECKLIST_FILTERS stale: commits_since > 0 -->
       Fail: a row without that badge. Paste its name.
-      > Expected, do not report: if no checklist is stale, the list reads `No checklists` rather
-      > than saying no checklist matches the filter (DASH-D1-025 F1).
+      > Expected, do not report: if no checklist is stale, the list reads
+      > `No checklists match these filters` in a dashed box instead of rows.
+      > <!-- src: web/src/checklist/ChecklistList.tsx NONE_MATCH -->
 - [ ] **D6. Cites closed.** Press `×` on `Stale`, then click `+ CITES CLOSED`.
       Pass: the address has `closed=yes` and no `stale`; every row carries `CITES CLOSED`.
       Fail: a row without it. Paste its name.
@@ -410,8 +419,8 @@ so there is nothing to pull.
       <!-- src: web/src/router.tsx popstate handler: "One step back from an item … the list as it is now" -->
       Fail: the Filter is empty or the chip is gone. Paste the address.
 - [ ] **G8. Back from a checklist returns to the list as it was.** Click `Checklists` in the side
-      bar, click the `ALL` tab, and type `dash-d1-005` in Ticket. Click the `dashboard-v1` row (do
-      not mark anything in it), then press Back.
+      bar, click the `ALL` tab, and type `dash-d1-005` in Ticket. Click the `dashboard-v1` row's name
+      (not a `Rounds ·` button at its right edge; do not mark anything in it), then press Back.
       Pass: the list again, the address ending `/checklists?show=all&ticket=dash-d1-005`, with `ALL`
       active and the Ticket box filled.
       Fail: the list at its defaults. Paste the address.
@@ -473,8 +482,6 @@ so there is nothing to pull.
   previous ticket (F22; no such links exist yet).
 - Last updated also moves when the brain re-embeds a memory; many entries show 2026-07-04 from a
   reindex. Ticketed in the brain (DASH-D1-021 F1).
-- When the Checklists chips hide every row, the list says `No pending checklists` or
-  `No checklists` rather than that nothing matches (DASH-D1-025 F1, open).
 - A Board column's chip row is closed after a reload or a return; the chips themselves are kept.
   In a 200 px column the sort select cuts its text short.
 - The panel's findings chips and notes order stay set from one ticket to the next.
