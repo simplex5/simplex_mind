@@ -100,16 +100,42 @@ function NavFooter() {
 export const SESSIONS_COUNT_PATH = "/api/sessions?limit=1";
 const SESSIONS_COUNT_MS = 15000;
 
+/**
+ * localStorage key of the SideNav's collapsed state (DASH-D1-054): a per-browser convenience, so
+ * not in the URL. "1" is collapsed; anything else, or storage that cannot be read, is expanded.
+ */
+export const NAV_COLLAPSED_KEY = "sm.sidenav.collapsed";
+
+function useNavCollapsed(): [boolean, (collapsed: boolean) => void] {
+  const [collapsed, setCollapsed] = React.useState(() => {
+    try {
+      return window.localStorage.getItem(NAV_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const change = React.useCallback((next: boolean) => {
+    setCollapsed(next);
+    try {
+      window.localStorage.setItem(NAV_COLLAPSED_KEY, next ? "1" : "0");
+    } catch {
+      // storage blocked: the menu still toggles, it is just not remembered
+    }
+  }, []);
+  return [collapsed, change];
+}
+
 /** The bezel frame, the SideNav and the screen column. `active` is the nav value to highlight. */
 export function Shell({ active, children }: { active?: string; children?: React.ReactNode }) {
   const projects = usePoll<Project[]>("/api/projects");
   const overview = useOverview();
   const sessions = usePoll<SessionList>(SESSIONS_COUNT_PATH, SESSIONS_COUNT_MS);
   const counts = { board: overviewCount(overview.data, "awaiting_you"), memory: overviewCount(overview.data, "memories_active"), sessions: sessions.data?.total };
+  const [collapsed, setCollapsed] = useNavCollapsed();
   return (
     <div style={{ height: "100vh", boxSizing: "border-box", padding: 12, background: "var(--surface-bezel)" }}>
       <div style={{ display: "flex", height: "100%", background: "var(--surface-page)", overflow: "hidden" }}>
-        <SideNav value={active} onChange={onNav} sections={navSections(projects.data ?? [], counts)} footer={<NavFooter />} />
+        <SideNav value={active} onChange={onNav} sections={navSections(projects.data ?? [], counts)} footer={<NavFooter />} collapsed={collapsed} onCollapsedChange={setCollapsed} />
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>{children}</div>
       </div>
     </div>

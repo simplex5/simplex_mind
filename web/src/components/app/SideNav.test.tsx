@@ -22,3 +22,38 @@ describe("SideNav", () => {
     expect(onChange).toHaveBeenCalledWith("/memory");
   });
 });
+
+describe("SideNav: the collapse toggle (DASH-D1-054)", () => {
+  it("draws no toggle when the caller does not handle it", () => {
+    render(<SideNav sections={sections} />);
+    expect(screen.queryByRole("button", { name: /the menu$/ })).toBeNull();
+  });
+
+  it("is labelled for its action, says whether the menu is open, and asks for the other state", () => {
+    const onCollapsedChange = vi.fn();
+    const { rerender } = render(<SideNav sections={sections} onCollapsedChange={onCollapsedChange} />);
+    const hide = screen.getByRole("button", { name: "Hide the menu" });
+    expect([hide.getAttribute("title"), hide.getAttribute("aria-expanded")]).toEqual(["Hide the menu", "true"]);
+    expect(screen.getByRole("navigation").className).not.toContain("spx-sidenav--collapsed");
+    fireEvent.click(hide);
+    expect(onCollapsedChange).toHaveBeenLastCalledWith(true);
+
+    rerender(<SideNav sections={sections} collapsed onCollapsedChange={onCollapsedChange} />);
+    const show = screen.getByRole("button", { name: "Show the menu" });
+    expect(show).toBe(hide);   // the same element, so keyboard focus stays on it across the toggle
+    expect([show.getAttribute("title"), show.getAttribute("aria-expanded")]).toEqual(["Show the menu", "false"]);
+    expect(screen.getByRole("navigation").className).toContain("spx-sidenav--collapsed");
+    fireEvent.click(show);
+    expect(onCollapsedChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("is reachable and pressable from the keyboard: a focusable native button", () => {
+    // jsdom does not turn Enter or Space into a click; the browser does for a native <button>
+    // (proven with a real keypress in the piece's Playwright check), so this pins the element kind.
+    render(<SideNav sections={sections} onCollapsedChange={() => undefined} />);
+    const hide = screen.getByRole("button", { name: "Hide the menu" });
+    expect([hide.tagName, hide.getAttribute("type"), hide.tabIndex]).toEqual(["BUTTON", "button", 0]);
+    hide.focus();
+    expect(document.activeElement).toBe(hide);
+  });
+});

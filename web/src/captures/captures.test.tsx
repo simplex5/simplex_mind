@@ -79,7 +79,7 @@ describe("Captures screen", () => {
     await act(async () => { screen.getByRole("button", { name: "Captures" }).click(); });
     expect(window.location.pathname).toBe("/review/captures");
     expect(screen.getByRole("button", { name: "Captures" }).className).toContain("spx-sidenav__item--active");
-    const labels = Array.from(screen.getByRole("navigation").querySelectorAll("button")).map((b) => b.textContent);
+    const labels = Array.from(screen.getByRole("navigation").querySelectorAll(".spx-sidenav__item")).map((b) => b.textContent);
     expect(labels.slice(0, 4)).toEqual(["Overview", "Issues", "Checklists", "Captures"]);
   });
 

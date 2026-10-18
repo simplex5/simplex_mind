@@ -149,7 +149,7 @@ describe("route, SideNav and the Review tabs", () => {
     await act(async () => { screen.getByRole("button", { name: "Verify" }).click(); });
     expect(window.location.pathname).toBe("/review/verify");
     expect(screen.getByRole("button", { name: "Verify" }).className).toContain("spx-sidenav__item--active");
-    const labels = screen.getAllByRole("button").map((b) => b.textContent);
+    const labels = Array.from(screen.getByRole("navigation").querySelectorAll(".spx-sidenav__item")).map((b) => b.textContent);
     expect(labels.slice(0, 5)).toEqual(["Overview", "Issues", "Checklists", "Captures", "Verify"]);
     expect(screen.getByTestId("topbar-line").textContent).toBe('READY. LOAD "Review/Verify",8,1');
     await screen.findByTestId("queue-row-ALPH-T9-001");
