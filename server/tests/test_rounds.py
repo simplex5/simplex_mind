@@ -20,8 +20,9 @@ def checklist(ticket: str, *steps: str, title: str = "Rounds test", intro: str =
     return f"# {title} — manual tests ({ticket})\n\n{intro}\n\n## Steps\n\n{body}"
 
 
-def reviewed(text: str, passes=(), fails=()) -> str:
-    """The twin the runner's Send back writes: `[x]` on each pass, a Seen block after each fail's last line."""
+def reviewed(text: str, passes=(), fails=(), notes=()) -> str:
+    """The twin the runner's Send back writes: `[x]` on each pass, a Seen block after each fail's last line, an
+    Evidence block after the last line of each step in `notes` (unmarked with evidence, ruling R-D40)."""
     out, sid = [], None
     for line in text.split("\n"):
         if line.startswith("- [ ] **"):
@@ -30,6 +31,8 @@ def reviewed(text: str, passes=(), fails=()) -> str:
         out.append(line)
         if line.startswith("      Pass:") and sid in fails:
             out += ["", "      **Seen:**", "      ```", "      broke", "      ```"]
+        if line.startswith("      Pass:") and sid in notes:
+            out += ["", "      **Evidence:**", "      ```", "      noted", "      ```"]
     return "\n".join(out)
 
 
@@ -109,6 +112,44 @@ def test_twin_results_read_an_x_as_pass_and_a_seen_block_without_one_as_fail():
         "      text",
     ]) + "\n"
     assert rounds.twin_results(text) == {"A1": "pass", "A2": "pass", "A3": "fail", "PRE2": "pass", "A1~2": "pass"}
+
+
+def test_twin_results_read_an_evidence_block_without_an_x_as_unmarked():
+    """An unmarked step's evidence (ruling R-D40) is no fail; with an x it is still a pass; of two blocks the one at
+    the step's end counts, as marks.ts insertedBlock() reads it."""
+    block = ["", "      ```", "      noted", "      ```"]
+
+    def with_block(head):
+        return [block[0], head, *block[1:]]
+
+    text = "\n".join([
+        "- [ ] **A1. noted, not marked**", "      Pass: ok", *with_block("      **Evidence:**"),
+        "- [x] **A2. passed with an Evidence block**", "      Pass: ok", *with_block("      **Evidence:**"),
+        "- [ ] **A3. failed**", "      Pass: ok", *with_block("      **Seen:**"),
+        "- [ ] **A4. a Seen block, then an Evidence block last**", "      Pass: ok", *with_block("      **Seen:**"),
+        *with_block("      **Evidence:**"),
+        "- [ ] **A5. an Evidence block, then a Seen block last**", "      Pass: ok", *with_block("      **Evidence:**"),
+        *with_block("      **Seen:**"),
+    ]) + "\n"
+    assert rounds.twin_results(text) == {"A2": "pass", "A3": "fail", "A5": "fail"}
+    assert rounds.twin_results(text.replace("\n", "\r\n")) == {"A2": "pass", "A3": "fail", "A5": "fail"}
+
+
+def test_a_heading_inside_pasted_evidence_or_a_quoting_fence_is_never_the_block():
+    """Review F15: the block is read where export.ts inserts it (the step's end), as marks.ts insertedBlock() reads
+    it, so a heading line inside the evidence or inside a fence of the step's own text is never taken for one."""
+    text = "\n".join([
+        "- [ ] **A1. unmarked; its Evidence holds a pasted Seen block**", "      Pass: ok",
+        "", "      **Evidence:**", "      ````", "      **Seen:**", "      ```", "      x", "      ```", "      ````",
+        "- [ ] **A2. failed; its What you saw holds a pasted Evidence block**", "      Pass: ok",
+        "", "      **Seen:**", "      ````", "      **Evidence:**", "      ```", "      y", "      ```", "      ````",
+        "- [ ] **A3. quotes an Evidence block inside its own fence**",
+        "      ````", "      **Evidence:**", "      ```", "      noted", "      ```", "      ````", "      Pass: ok",
+        "- [ ] **A4. quotes a Seen block inside its own fence, at its end**",
+        "      ````", "", "      **Seen:**", "      ```", "      broke", "      ```", "      ````",
+    ]) + "\n"
+    assert rounds.twin_results(text) == {"A2": "fail"}
+    assert rounds.twin_results(text.replace("\n", "\r\n")) == {"A2": "fail"}
 
 
 def test_a_crlf_twin_reads_the_same():
@@ -379,6 +420,18 @@ def test_a_pending_round_reads_its_twin_only_when_no_marks_file_exists(world):
     world.marks("alpha", "2026-10-10", name, text, {"A2": "pass"})
     _, got = world.get("?ticket=ALPH-T9-001")
     assert got["rounds"][0]["results"] == {"A1": None, "A2": "pass"}
+
+
+def test_a_round_reads_a_twin_steps_evidence_block_as_unmarked_with_a_pasted_seen_block_inside(world):
+    """A2's Evidence holds a pasted twin excerpt with a Seen block: unmarked, never fail (review F15)."""
+    text = checklist("ALPH-T9-001", "A1. One", "A2. Two", "A3. Three")
+    twin = reviewed(text, passes={"A1"}, fails={"A3"}).replace("      Pass: ok\n\n- [ ] **A3.", "\n".join([
+        "      Pass: ok", "", "      **Evidence:**", "      ````", "      **Seen:**", "      ```", "      x", "      ```",
+        "      ````", "", "- [ ] **A3."]), 1)
+    assert "**Evidence:**" in twin
+    world.put("alpha", "2026-10-10", "01-2026-10-10_a-manual-tests.md", text, completed=True, twin=twin)
+    _, got = world.get("?ticket=ALPH-T9-001")
+    assert got["rounds"][0]["results"] == {"A1": "pass", "A2": None, "A3": "fail"}
 
 
 def test_a_completed_rounds_marks_file_is_never_read(world):

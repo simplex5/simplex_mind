@@ -306,7 +306,10 @@ describe("marks saved elsewhere (DASH-D1-010)", () => {
     const b = await openTab();
     expect(pressed(a, "A1", "Pass") && pressed(b, "A1", "Pass")).toBe(true);
     click(b, "A1", "Fail");
-    fireEvent.change(card(b, "A1").getByLabelText("What you saw"), { target: { value: "B saw this" } });
+    // both tabs share this test's document, and every step now has its box: tab B's label points at
+    // tab A's #seen-A1, the first in the document, so B's box is found by its role in B's card
+    expect(card(b, "A1").getByText("What you saw")).toBeTruthy();
+    fireEvent.change(card(b, "A1").getByRole("textbox"), { target: { value: "B saw this" } });
     await tick(SAVE_DELAY_MS);
     await waitFor(() => expect(srv.puts).toHaveLength(1));
     expect(read().marks?.A1).toMatchObject({ state: "fail", seen: "B saw this" });

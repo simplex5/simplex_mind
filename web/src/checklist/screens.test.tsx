@@ -6,7 +6,7 @@ import { CHANGED_TEXT, issueFromStep, REPLACE_QUESTION, SAVE_DELAY_MS } from "./
 import { issueHref, LOG_ISSUE, NO_SHOT } from "./StepCard";
 import { CHECKLIST_SORTS } from "./ChecklistList";
 import { sortItems } from "../screens/sort";
-import { exportReviewed, SEEN_LINE } from "./export";
+import { EVIDENCE_LINE, exportReviewed, SEEN_LINE } from "./export";
 import { stepFingerprints } from "./marks";
 import { type ChecklistItem, parseChecklist } from "./parse";
 
@@ -135,15 +135,84 @@ describe("checklist runner", () => {
     expect(text).toContain(SEEN_LINE + "\n      ```\n      it broke\n      ```");
   });
 
-  it("opens the evidence on PASS only when asked, labelled Evidence", async () => {
+  it("shows the evidence box on every step with no click: Evidence when unmarked or passed, What you saw on FAIL (memory #415)", async () => {
     stubFetch((_method, path) => (path === API ? file() : path === API + "/marks" ? { marks: null } : {}));
     window.history.replaceState(null, "", PATH);
     render(<App />);
     await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    for (const id of ["PRE1", "A1", "A2"]) {
+      const box = within(step(id)).getByLabelText("Evidence") as HTMLTextAreaElement;
+      expect(box.tagName).toBe("TEXTAREA");
+      expect(box.rows).toBe(2);                              // compact while the step is not failed
+      expect(box.placeholder).toBe("Paste the output or describe it");
+    }
     fireEvent.click(toggle("A1", "Pass"));
-    expect(within(step("A1")).queryByRole("textbox")).toBeNull();
-    fireEvent.click(within(step("A1")).getByRole("button", { name: "+ Add evidence" }));
     expect(within(step("A1")).getByLabelText("Evidence")).toBeTruthy();
+    fireEvent.click(toggle("A2", "Fail"));
+    expect(within(step("A2")).getByLabelText("What you saw")).toBeTruthy();
+    expect(within(step("A2")).queryByLabelText("Evidence")).toBeNull();
+    expect(screen.queryByText("+ Add evidence")).toBeNull();
+    // the box grows with the lines typed
+    fireEvent.change(within(step("PRE1")).getByLabelText("Evidence"), { target: { value: "one\ntwo\nthree" } });
+    expect((within(step("PRE1")).getByLabelText("Evidence") as HTMLTextAreaElement).rows).toBe(3);
+  });
+
+  it("typing on an unmarked step saves a mark with no state; a fresh mount shows the text and the step is still unmarked", async () => {
+    let stored: Record<string, unknown> | null = null;
+    const calls = stubFetch((method, path, body) => {
+      if (method === "GET" && path === API) return file();
+      if (method === "GET" && path === API + "/marks") return stored ? { marks: stored, sha256: SHA, saved_at: 1 } : { marks: null, sha256: null, saved_at: null };
+      if (method === "PUT" && path === API + "/marks") {
+        stored = { ...(stored ?? {}), ...(body as { marks: Record<string, unknown> }).marks };
+        return { marks: stored, sha256: SHA, saved_at: 1 };
+      }
+      return json({ error: "not found" }, 404);
+    });
+    window.history.replaceState(null, "", PATH);
+    const first = render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.change(within(step("A1")).getByLabelText("Evidence"), { target: { value: "noted 42" } });
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"), { timeout: SAVE_DELAY_MS + 1000 });
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect((puts[0]?.body as { marks: unknown }).marks).toEqual(timed({ A1: { state: null, seen: "noted 42", fp: fp("A1") } }));
+    expect(screen.getByText("0 of 3 marked")).toBeTruthy();
+    first.unmount();
+
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect((within(step("A1")).getByLabelText("Evidence") as HTMLTextAreaElement).value).toBe("noted 42");
+    expect(toggle("A1", "Pass").getAttribute("aria-pressed")).toBe("false");
+    expect(toggle("A1", "Fail").getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByText("0 of 3 marked")).toBeTruthy();
+    expect(within(screen.getByTestId("filter-steps")).getByText(/Unmarked · 3/)).toBeTruthy();
+    // and the twin carries it as an Evidence block, the box still unticked (R-D40)
+    expect(exportReviewed(TEXT, parseChecklist(TEXT), stored as never)).toContain("      Pass: it works.\n\n" + EVIDENCE_LINE + "\n      ```\n      noted 42\n      ```\n- [ ] **A2.");
+  });
+
+  it("emptying an unmarked step's box saves it with no text", async () => {
+    const calls = stubFetch((method, path, body) => (method === "PUT" ? { ...(body as object), saved_at: 1 } : path === API ? file()
+      : path === API + "/marks" ? { marks: { A1: { state: null, seen: "old note", fp: fp("A1"), saved_at: 1 } }, sha256: SHA, saved_at: 1 } : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    expect((within(step("A1")).getByLabelText("Evidence") as HTMLTextAreaElement).value).toBe("old note");
+    fireEvent.change(within(step("A1")).getByLabelText("Evidence"), { target: { value: "" } });
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1), { timeout: SAVE_DELAY_MS + 1000 });
+    expect((calls.find((c) => c.method === "PUT")?.body as { marks: unknown }).marks).toEqual(timed({ A1: { state: null, seen: "", fp: fp("A1") } }));
+  });
+
+  it("read only, the box shows only on a step with evidence or a failed one", async () => {
+    const twin = TEXT.replace("      Pass: it works too.", "      Pass: it works too.\n\n" + EVIDENCE_LINE + "\n      ```\n      a noted value\n      ```");
+    stubFetch((_method, path) => (path === API ? file({ pending: false, reviewed_text: twin }) : {}));
+    window.history.replaceState(null, "", PATH);
+    render(<App />);
+    await screen.findByText("Done · read only");
+    expect(within(step("A1")).queryByRole("textbox")).toBeNull();
+    const box = within(step("A2")).getByLabelText("Evidence") as HTMLTextAreaElement;
+    expect([box.value, box.readOnly]).toEqual(["a noted value", true]);
+    expect(toggle("A2", "Fail").getAttribute("aria-pressed")).toBe("false");      // an Evidence block is no fail
+    expect(screen.getByText("0 of 3 marked")).toBeTruthy();
   });
 
   it("takes the marks from the reviewed twin when there is no marks file", async () => {

@@ -2,30 +2,38 @@
 // yet: reopening a returned twin shows the user's earlier marks.
 //
 // - A box with an x in it gives pass. Hand-ticked boxes count too: `[x]`, `[X]`, `[x ]`, `[ x]`.
-// - A Seen block under the step (export.ts's format) gives its text as the evidence.
+// - The Seen or Evidence block export.ts inserted under the step gives its text as the evidence.
+//   It is read only where export.ts puts it (insertedBlock), so a heading line inside pasted
+//   evidence, or inside a fence of the step's own text, is never taken for a block.
 // - A step with a Seen block and no x gives fail; `(nothing pasted)` is a fail without evidence.
+// - A step with an Evidence block and no x is unmarked with that evidence (ruling R-D40).
 // Steps are named as parseChecklist names them: the id in the box line, or PRE1..PREn in order.
 import type { MarksDraft } from "./draft";
-import { type Mark, NOTHING_PASTED, SEEN_INDENT, SEEN_LINE, type Marks } from "./export";
+import { EVIDENCE_LINE, type Mark, NOTHING_PASTED, SEEN_INDENT, SEEN_LINE, type Marks } from "./export";
 import { type ChecklistDoc, bare, splitLines, stepHead, stepNamer } from "./parse";
 
 const BOX_RE = /^- \[(?: |( ?[xX] ?))\]\s*([\s\S]*)$/;
 const FENCE_RE = /^ {6}(`{3,})$/;
 
-/** The text of the last Seen block in lines [from, to), or null when there is none. */
-function lastSeen(L: readonly string[], from: number, to: number): string | null {
-  for (let j = to - 2; j >= from; j--) {
-    const fence = L[j] === SEEN_LINE ? FENCE_RE.exec(L[j + 1] as string) : null;
-    if (!fence) continue;
-    const close = SEEN_INDENT + (fence[1] as string);
-    const lines: string[] = [];
-    for (let k = j + 2; k < to && L[k] !== close; k++) {
-      const l = L[k] as string;
-      lines.push(l.startsWith(SEEN_INDENT) ? l.slice(SEEN_INDENT.length) : l.replace(/^ +/, ""));
-    }
-    return lines.join("\n");
-  }
-  return null;
+/**
+ * The Seen or Evidence block export.ts inserted under the step whose lines are [from, to): its
+ * text and whether it is an Evidence block (an unmarked step's, R-D40), or null when there is
+ * none. The block is read where export.ts puts it, the end of the step: its closing fence is the
+ * step's last non-blank line, its opening fence the nearest line above that is the same fence (no
+ * line of the evidence can be: the fence is longer than any run of backticks opening one), the
+ * heading directly above that, and a blank line above the heading. A heading inside the evidence
+ * or inside the step's own text is never reached. server/rounds.py _inserted_head mirrors this.
+ */
+function insertedBlock(L: readonly string[], from: number, to: number): { text: string; evidence: boolean } | null {
+  let close = to - 1;
+  while (close >= from && !(L[close] as string).trim()) close--;
+  if (close < from || !FENCE_RE.test(L[close] as string)) return null;
+  let open = close - 1;
+  while (open >= from && L[open] !== L[close]) open--;
+  const head = L[open - 1];
+  if (open - 2 < from || (head !== SEEN_LINE && head !== EVIDENCE_LINE) || (L[open - 2] as string).trim()) return null;
+  const lines = L.slice(open + 1, close).map((l) => (l.startsWith(SEEN_INDENT) ? l.slice(SEEN_INDENT.length) : l.replace(/^ +/, "")));
+  return { text: lines.join("\n"), evidence: head === EVIDENCE_LINE };
 }
 
 export function marksFromReviewed(text: string): Marks {
@@ -38,9 +46,10 @@ export function marksFromReviewed(text: string): Marks {
     const id = nameStep(stepHead(m[2] as string).id);
     let k = i + 1;
     while (k < L.length && (!(L[k] as string).trim() || /^\s/.test(L[k] as string))) k++;
-    const seen = lastSeen(L, i + 1, k);
-    if (m[1] !== undefined) marks[id] = { state: "pass", seen: seen ?? "" };
-    else if (seen !== null) marks[id] = { state: "fail", seen: seen === NOTHING_PASTED ? "" : seen };
+    const seen = insertedBlock(L, i + 1, k);
+    if (m[1] !== undefined) marks[id] = { state: "pass", seen: seen?.text ?? "" };
+    else if (seen?.evidence) marks[id] = { state: null, seen: seen.text };
+    else if (seen) marks[id] = { state: "fail", seen: seen.text === NOTHING_PASTED ? "" : seen.text };
   }
   return marks;
 }

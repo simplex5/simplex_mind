@@ -5,7 +5,7 @@
 // - A step marked pass gets `- [x]` for its `- [ ]`; every other line is kept exactly, "\r" and
 //   all, and the lines are rejoined with "\n", so a file with no final newline stays that way.
 //   An unmarked step keeps its box as it is (so a file that already carries ticks round-trips).
-// - Every step with evidence gets a Seen block after its last line, pass or fail; a fail with
+// - Every passed or failed step with evidence gets a Seen block after its last line; a fail with
 //   none gets `(nothing pasted)`:
 //
 //         (blank line)
@@ -16,6 +16,9 @@
 //
 //   indented six spaces, each line ending as the step's last line does. The fence is longer than
 //   any run of backticks that starts a line of the evidence, so pasted fences cannot close it.
+// - An unmarked step with evidence gets the same block headed `**Evidence:**` (ruling R-D40), so
+//   every reader tells it from a fail (`- [ ]` with a Seen block); its box stays as it is. An
+//   unmarked step without evidence gets no block.
 import type { ChecklistDoc } from "./parse";
 
 export type MarkState = "pass" | "fail" | null;
@@ -34,6 +37,8 @@ export type Marks = Record<string, Mark>;
 
 export const SEEN_INDENT = "      ";
 export const SEEN_LINE = SEEN_INDENT + "**Seen:**";
+/** The heading of an unmarked step's evidence block (R-D40). */
+export const EVIDENCE_LINE = SEEN_INDENT + "**Evidence:**";
 export const NOTHING_PASTED = "(nothing pasted)";
 
 /** Three backticks, or one more than the longest run of three or more that opens a line of `lines`. */
@@ -48,12 +53,13 @@ export function seenFence(lines: readonly string[]): string {
 
 /** The lines to insert after a step's last line for this mark (none when there is nothing to say). */
 export function seenBlock(mark: Mark | undefined, eol: string): string[] {
-  if (!mark || !mark.state) return [];
-  const has = mark.seen.trim() !== "";
+  if (!mark) return [];
+  const seen = mark.seen || "";
+  const has = seen.trim() !== "";
   if (!has && mark.state !== "fail") return [];
-  const lines = (has ? mark.seen : NOTHING_PASTED).split("\n");
+  const lines = (has ? seen : NOTHING_PASTED).split("\n");
   const fence = SEEN_INDENT + seenFence(lines);
-  return ["", SEEN_LINE, fence, ...lines.map((x) => SEEN_INDENT + x), fence].map((x) => x + eol);
+  return ["", mark.state ? SEEN_LINE : EVIDENCE_LINE, fence, ...lines.map((x) => SEEN_INDENT + x), fence].map((x) => x + eol);
 }
 
 export function exportReviewed(raw: string, doc: ChecklistDoc, marks: Marks): string {

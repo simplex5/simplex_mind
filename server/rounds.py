@@ -9,10 +9,12 @@
     name_parts(name)            (round prefix or None, slug, date or None) of a checklist's file name
 
 - twin_results mirrors web/src/checklist/marks.ts marksFromReviewed(): a box with an x in it
-  (`[x]`, `[X]`, `[x ]`, `[ x]`) is pass; a step with a Seen block (export.ts's `      **Seen:**`
-  line and an opening fence) and no x is fail; any other step is unmarked and left out. Steps are
-  named as parseChecklist names them (stepNamer: the id in the box line, PRE1..PREn when
-  unnumbered, `~2` on a repeat). Change the two together.
+  (`[x]`, `[X]`, `[x ]`, `[ x]`) is pass; a step with no x and a Seen block (export.ts's
+  `      **Seen:**` line) is fail; any other step, one with an Evidence block (an unmarked step's
+  evidence, ruling R-D40) included, is unmarked and left out. The block is read only where
+  export.ts inserts it (_inserted_head), so a heading inside pasted evidence or inside the step's
+  own text is never taken for one. Steps are named as parseChecklist names them (stepNamer: the id
+  in the box line, PRE1..PREn when unnumbered, `~2` on a repeat). Change the two together.
 - marks_results applies a mark only to the step with the mark's id whose fingerprint is the mark's
   `fp` (ruling R-D10), as the runner's applySavedMarks() does: a mark for a step that is gone or
   changed since is left out, never moved. Every step of `steps` is in the answer, None unmarked.
@@ -25,7 +27,7 @@ import re
 from pathlib import Path
 
 from server.checklist_steps import JS_S, _trim, step_head, visible_lines
-from server.reviewed import FENCE_RE, SEEN_LINE, _bare, _blank, _indented
+from server.reviewed import EVIDENCE_LINE, FENCE_RE, SEEN_LINE, _bare, _blank, _indented
 
 # The scaffold's sentence (simplex_mind checklist_new.py: "Ticket {ticket} closes only on your marks.")
 # and the hand-written plurals ("Tickets A and B close only on your marks", "...on your mark").
@@ -50,9 +52,22 @@ def _namer():
     return name
 
 
-def _has_seen(L: list[str], start: int, stop: int) -> bool:
-    """marks.ts lastSeen() found a block in lines [start, stop): a Seen line and an opening fence after it."""
-    return any(L[j] == SEEN_LINE and FENCE_RE.fullmatch(L[j + 1]) for j in range(start, stop - 1))
+def _inserted_head(L: list[str], start: int, stop: int) -> str | None:
+    """The heading line of the block export.ts inserted under the step whose lines are [start, stop), as
+    marks.ts insertedBlock() finds it; None when there is none. Its closing fence is the step's last
+    non-blank line, its opening fence the nearest line above that is the same fence, the heading directly
+    above that, and a blank line above the heading."""
+    close = stop - 1
+    while close >= start and _blank(L[close]):
+        close -= 1
+    if close < start or not FENCE_RE.fullmatch(L[close]):
+        return None
+    opening = close - 1
+    while opening >= start and L[opening] != L[close]:
+        opening -= 1
+    if opening - 2 < start or L[opening - 1] not in (SEEN_LINE, EVIDENCE_LINE) or not _blank(L[opening - 2]):
+        return None
+    return L[opening - 1]
 
 
 def twin_results(text: str) -> dict[str, str]:
@@ -69,7 +84,7 @@ def twin_results(text: str) -> dict[str, str]:
             k += 1
         if box.group(1) is not None:
             out[sid] = "pass"
-        elif _has_seen(L, i + 1, k):
+        elif _inserted_head(L, i + 1, k) == SEEN_LINE:
             out[sid] = "fail"
     return out
 
