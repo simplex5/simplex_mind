@@ -32,3 +32,25 @@ describe("Select options and option groups (DASH-D1-009)", () => {
     expect(s.value).toBe("y2");   // an option inside a group is chosen as any other
   });
 });
+
+describe("Select required and error (DASH-D1-059)", () => {
+  it("required draws a star after the label, read as (required), and sets aria-required; error replaces the hint", () => {
+    const { container } = render(<Select label="Project" required hint="Which database" error="Required: choose a project" options={["", "alpha"]} />);
+    const s = container.querySelector("select") as HTMLSelectElement;
+    expect(s.getAttribute("aria-required")).toBe("true");
+    const mark = container.querySelector("[data-testid='required-mark']") as HTMLElement;
+    expect(mark.textContent).toBe("*(required)");
+    expect(mark.parentElement?.className).toBe("spx-field__label");
+    expect(container.querySelector(".spx-field__hint--error")?.textContent).toBe("Required: choose a project");
+    expect(container.textContent).not.toContain("Which database");
+    expect(container.querySelector(".spx-select")?.className).toContain("spx-select--error");
+  });
+
+  it("without them nothing changes: no star, no aria-required, the hint shows", () => {
+    const { container } = render(<Select label="Sort" hint="Newest first" options={["a"]} />);
+    expect(container.querySelector("[data-testid='required-mark']")).toBeNull();
+    expect((container.querySelector("select") as HTMLSelectElement).hasAttribute("aria-required")).toBe(false);
+    expect(container.querySelector(".spx-field__hint")?.textContent).toBe("Newest first");
+    expect(container.querySelector(".spx-select")?.className).not.toContain("spx-select--error");
+  });
+});

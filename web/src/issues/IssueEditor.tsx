@@ -2,13 +2,14 @@ import * as React from "react";
 import { MapPin, Save, X } from "lucide-react";
 import { ApiError, apiPost } from "../api";
 import type { Capture, CaptureContext, Doc, Issue, IssuePatch, IssuePin, TicketStatus } from "../api/types";
+import { useDropTarget } from "../captures/CapturesProvider";
 import { useCaptureImage } from "../captures/useCaptureImage";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { IconButton } from "../components/core/IconButton";
 import { Tag } from "../components/core/Tag";
 import { Dialog } from "../components/feedback/Dialog";
-import { Input } from "../components/forms/Input";
+import { Input, RequiredMark } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
 import { DOC_GROUPS, normDocPath } from "../docs/model";
@@ -31,6 +32,22 @@ export const WONT_FIX_LINE = "Why will this not be fixed? The reason is kept in 
 export const NONE_ATTACHED = "None attached";
 /** The server's own words for a blank title (server/routes/issues.py _title). */
 export const TITLE_BLANK = "title must not be blank";
+/** Area's hint (DASH-D1-060): what belongs in it; the server takes it as optional. */
+export const AREA_HINT = "Optional · the part of the app the problem is in, e.g. Captures, Board, Checklist runner. Used to group and filter issues.";
+export const AREA_PLACEHOLDER = "e.g. Captures";
+/** The new issue's required fields, said under each when Save is pressed without it (DASH-D1-059, R-D42). */
+export const PROJECT_REQUIRED = "Required: choose a project";
+export const TITLE_REQUIRED = "Required: write a title";
+/** The line beside the new issue's Save while a required field is empty. */
+export const REQUIRED_LINE = "Fields marked * are required";
+/** Over the Screenshot area while files are dragged over the page (DASH-D1-057); `who` is an issue id or "the new issue". */
+export const dropLine = (who: string) => "Drop to attach to " + who;
+export const attachedLine = (name: string, who: string) => name + " attached to " + who;
+export const NEW_ISSUE_WHO = "the new issue";
+/** A drop on an issue that has a screenshot asks first (DASH-D1-057 ruling): Cancel keeps the old one. */
+export const REPLACE_SHOT_TITLE = "Replace the screenshot?";
+export const replaceShotLine = (current: string, pins: number) => "Replace " + current + "?" + (pins > 0 ? " Its " + pins + " pin" + (pins === 1 ? " is" : "s are") + " removed." : "");
+export const keptLine = (name: string) => name + " kept in Captures";
 
 type TextKey = "title" | "area" | "expected" | "actual" | "pins";
 /**
@@ -107,8 +124,10 @@ function Shot({ captureId, capture, pins, activePin, onPin, onPlace }: {
  * context). The select offers the captures that belong to no issue or to this one (heldBy over
  * `issues`: a capture's link, else an open issue's write-up naming it), and the one chosen now.
  */
-function Screenshot({ form, issueId, captures, issues, missing, on, belowPins }: {
+function Screenshot({ form, issueId, captures, issues, missing, on, belowPins, dropLabel }: {
   form: IssueForm; issueId: string | null; captures: Capture[] | null; issues: readonly Issue[]; missing: boolean; on: Handlers; belowPins?: React.ReactNode;
+  /** Set while files are dragged over the page: the image area is shown as where they land, with this line. */
+  dropLabel?: string | null;
 }) {
   const [pinMode, setPinMode] = React.useState(false);
   const [activePin, setActivePin] = React.useState<number | null>(null);
@@ -148,14 +167,19 @@ function Screenshot({ form, issueId, captures, issues, missing, on, belowPins }:
           <Button size="sm" variant={pinMode ? "primary" : "secondary"} aria-pressed={pinMode} icon={<Icon icon={MapPin} size={14} />} onClick={() => setPinMode(!pinMode)}>{pinMode ? "Click to place" : "Add pin"}</Button>
         )}
       </div>
-      {form.capture && missing && (
-        <div data-testid="screenshot-missing" style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "center", flexWrap: "wrap", border: "2px dashed var(--danger)", padding: "20px 16px", ...kitMono, color: "var(--danger)" }}>
-          <span>{SCREENSHOT_MISSING}</span>
-          <Button size="sm" variant="secondary" onClick={() => { setActivePin(null); on.choose({ capture: null, pins: [] }, true); }}>Clear</Button>
-        </div>
-      )}
-      {form.capture && !missing && <Shot captureId={form.capture} capture={capture} pins={form.pins} activePin={activePin} onPin={setActivePin} onPlace={pinMode ? place : undefined} />}
-      {!form.capture && <div data-testid="no-screenshot" style={{ border: "2px dashed var(--border-default)", padding: "28px 16px", textAlign: "center", ...kitMono, color: "var(--text-faint)" }}>{NO_SCREENSHOT}</div>}
+      <div style={{ position: "relative" }}>
+        {form.capture && missing && (
+          <div data-testid="screenshot-missing" style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "center", flexWrap: "wrap", border: "2px dashed var(--danger)", padding: "20px 16px", ...kitMono, color: "var(--danger)" }}>
+            <span>{SCREENSHOT_MISSING}</span>
+            <Button size="sm" variant="secondary" onClick={() => { setActivePin(null); on.choose({ capture: null, pins: [] }, true); }}>Clear</Button>
+          </div>
+        )}
+        {form.capture && !missing && <Shot captureId={form.capture} capture={capture} pins={form.pins} activePin={activePin} onPin={setActivePin} onPlace={pinMode ? place : undefined} />}
+        {!form.capture && <div data-testid="no-screenshot" style={{ border: "2px dashed var(--border-default)", padding: "28px 16px", textAlign: "center", ...kitMono, color: "var(--text-faint)" }}>{NO_SCREENSHOT}</div>}
+        {dropLabel && (
+          <div data-testid="drop-target" style={{ position: "absolute", inset: 0, zIndex: 1, display: "grid", placeItems: "center", padding: 12, textAlign: "center", border: "2px dashed var(--phosphor)", backgroundColor: "var(--surface-card)", backgroundImage: "linear-gradient(var(--accent-soft), var(--accent-soft))", pointerEvents: "none", ...kitMono, color: "var(--phosphor)" }}>{dropLabel}</div>
+        )}
+      </div>
       {!missing && form.pins.map((p, i) => (
         <div key={i} data-testid="pin-row" style={{ display: "flex", gap: 10, alignItems: "center", padding: "2px 0" }}>
           <button type="button" aria-label={"Select pin " + (i + 1)} onClick={() => setActivePin(i)}
@@ -231,6 +255,55 @@ function ContextDocs({ project, docs, onRemove, onAdd }: { project: string; docs
   );
 }
 
+/** Asks before a dropped capture replaces the issue's screenshot `current` and its `pins`. */
+function ReplaceShotDialog({ current, pins, onCancel, onReplace }: { current: string; pins: number; onCancel: () => void; onReplace: () => void }) {
+  return (
+    <Dialog open title={REPLACE_SHOT_TITLE} onClose={onCancel} footer={<>
+      <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+      <Button size="sm" onClick={onReplace}>Replace</Button>
+    </>}>
+      <span data-testid="replace-shot-line">{replaceShotLine(current, pins)}</span>
+    </Dialog>
+  );
+}
+
+/**
+ * A capture dropped on the page while an editor is open: attached at once to an issue with no
+ * screenshot, else held until the Replace dialog is answered; Cancel leaves it in Captures, unassigned.
+ * Answers whether files are being dragged now, and the dialog to render (or null).
+ */
+function useDroppedShot(form: IssueForm, captures: readonly Capture[] | null, attach: (c: Capture) => void): { dragging: boolean; dropped: Capture | null; dialog: React.ReactNode } {
+  const toast = useToast();
+  const [dropped, setDropped] = React.useState<Capture | null>(null);
+  const [pending, setPendingState] = React.useState<Capture | null>(null);
+  // the capture asked about now, read by the drop handler (a toast never runs inside a state updater)
+  const pendingRef = React.useRef<Capture | null>(null);
+  const setPending = (c: Capture | null) => {
+    pendingRef.current = c;
+    setPendingState(c);
+  };
+  const formNow = React.useRef(form);
+  formNow.current = form;
+  const dragging = useDropTarget((c) => {
+    setDropped(c);
+    if (formNow.current.capture === null) {
+      attach(c);
+      return;
+    }
+    // a second drop while the first is asked about: the first stays in Captures
+    const asked = pendingRef.current;
+    if (asked) toast(keptLine(asked.name));
+    setPending(c);
+  });
+  const current = form.capture === null ? "" : (captures ?? []).find((c) => c.id === form.capture)?.name ?? form.capture;
+  const dialog = pending && (
+    <ReplaceShotDialog current={current} pins={form.pins.length}
+      onCancel={() => { toast(keptLine(pending.name)); setPending(null); }}
+      onReplace={() => { attach(pending); setPending(null); }} />
+  );
+  return { dragging, dropped, dialog };
+}
+
 /** Won't fix needs the user's reason (R-D20): it is passed to the brain as their confirmation. */
 function WontFixDialog({ id, onClose, onConfirm }: { id: string; onClose: () => void; onConfirm: (reason: string) => Promise<string | null> }) {
   const [reason, setReason] = React.useState("");
@@ -271,25 +344,37 @@ export function statusOptions(current: TicketStatus): { value: string; label: st
  * The editor's fields (README §1 and §1b), shared by an existing issue and a new one; `capturedContext`
  * follows the pins (CapturedContext.tsx), `after` the Context line (an existing issue's spend).
  */
-function Fields({ form, issueId, project, areas, captures, issues, missing, statusLocked, on, after, capturedContext }: {
+function Fields({ form, issueId, project, areas, captures, issues, missing, statusLocked, on, after, capturedContext, titleRequired = false, titleError = null, dropLabel = null }: {
   form: IssueForm; issueId: string | null; project: string; areas: readonly string[]; captures: Capture[] | null; issues: readonly Issue[]; missing: boolean; statusLocked: boolean; on: Handlers;
   after?: React.ReactNode; capturedContext?: React.ReactNode;
+  /** The new issue's title: a TITLE label with the required star above it, and `titleError` under it. */
+  titleRequired?: boolean; titleError?: string | null;
+  dropLabel?: string | null;
 }) {
   const listId = "issue-areas-" + (issueId ?? "new");
+  const title = (
+    <input aria-label="Title" aria-required={titleRequired || undefined} value={form.title} placeholder="Describe the issue in one line"
+      onChange={(e) => on.type("title", e.target.value)} onFocus={() => on.focus("title")} onBlur={() => on.blur("title")}
+      style={{ all: "unset", fontFamily: "var(--font-display)", fontSize: "var(--display-md)", fontWeight: 400, lineHeight: 1.1, textTransform: "uppercase", color: "var(--phosphor)", borderBottom: "1px dashed " + (titleError ? "var(--danger)" : "var(--border-soft)"), paddingBottom: 6 }} />
+  );
   return (
     <>
-      <input aria-label="Title" value={form.title} placeholder="Describe the issue in one line"
-        onChange={(e) => on.type("title", e.target.value)} onFocus={() => on.focus("title")} onBlur={() => on.blur("title")}
-        style={{ all: "unset", fontFamily: "var(--font-display)", fontSize: "var(--display-md)", fontWeight: 400, lineHeight: 1.1, textTransform: "uppercase", color: "var(--phosphor)", borderBottom: "1px dashed var(--border-soft)", paddingBottom: 6 }} />
+      {titleRequired ? (
+        <div data-testid="title-field" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span style={kitMono}>Title<RequiredMark /></span>
+          {title}
+          {titleError && <span className="spx-field__hint spx-field__hint--error">{titleError}</span>}
+        </div>
+      ) : title}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12 }}>
         <Select label="Severity" aria-label="Severity" value={form.severity} options={[...SEVERITIES]} onChange={(e) => on.choose({ severity: e.target.value as IssueForm["severity"] })} />
-        <Input label="Area" aria-label="Area" list={listId} value={form.area} placeholder="e.g. Pass panel"
+        <Input label="Area" aria-label="Area" list={listId} value={form.area} placeholder={AREA_PLACEHOLDER} hint={AREA_HINT}
           onChange={(e) => on.type("area", e.target.value)} onFocus={() => on.focus("area")} onBlur={() => on.blur("area")} />
         <datalist id={listId}>{areas.map((a) => <option key={a} value={a} />)}</datalist>
         <Select label="Status" aria-label="Status" value={form.status} disabled={statusLocked} options={statusOptions(form.status)}
           onChange={(e) => on.status(e.target.value as TicketStatus)} />
       </div>
-      <Screenshot form={form} issueId={issueId} captures={captures} issues={issues} missing={missing} on={on} belowPins={capturedContext} />
+      <Screenshot form={form} issueId={issueId} captures={captures} issues={issues} missing={missing} on={on} belowPins={capturedContext} dropLabel={dropLabel} />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 12 }}>
         <TextArea label="Expected" value={form.expected} placeholder="What should happen" onChange={(v) => on.type("expected", v)} onFocus={() => on.focus("expected")} onBlur={() => on.blur("expected")} />
         <TextArea label="Actual" value={form.actual} placeholder="What happens instead" onChange={(v) => on.type("actual", v)} onFocus={() => on.focus("actual")} onBlur={() => on.blur("actual")} />
@@ -366,7 +451,7 @@ function SaveBadge({ state, onRetry }: { state: keyof typeof SAVE_BADGE; onRetry
  * sends it. A poll answer never overwrites a field being edited, waiting, in flight or unsaved; an
  * answer older than the one already shown is ignored. A 404 means the issue is gone.
  */
-export function ExistingIssueEditor({ issue, areas, captures, issues = [], onSaved, onGone, onClose, onPinImage, renderPacket, packetBeside = false, spend }: ExistingIssueProps) {
+export function ExistingIssueEditor({ issue, areas, captures: listed, issues = [], onSaved, onGone, onClose, onPinImage, renderPacket, packetBeside = false, spend }: ExistingIssueProps) {
   const toast = useToast();
   const [form, formRef, setForm] = useForm<IssueForm>(() => formOf(issue));
   const [base, setBaseState] = React.useState<Issue>(issue);
@@ -556,6 +641,18 @@ export function ExistingIssueEditor({ issue, areas, captures, issues = [], onSav
       else on.choose({ status: value });
     },
   };
+  // a file dropped on the page while this issue is open is attached to it (DASH-D1-057), after the
+  // Replace dialog when it has a screenshot: a refusal (the capture belongs to another issue, R-D23)
+  // is a danger toast, and the image stays in Captures
+  const { dragging, dropped, dialog: replaceDialog } = useDroppedShot(form, listed, (c) => {
+    setForm({ ...formRef.current, capture: c.id, pins: [] });
+    void save({ capture: c.id, pins: [] }, { now: true, quiet: true }).then((error) => {
+      if (!error) toast(attachedLine(c.name, issue.id));
+      // a 404 is said by onGone
+      else if (error.status !== 404) toast(keepOwnCase(c.name + " is not attached to " + issue.id + ": " + error.message + ". It is in Captures."), "danger");
+    });
+  });
+  const captures = withDropped(listed, dropped);
   const missing = Boolean(base.capture) && base.capture_path === null && form.capture === base.capture;
   const shown = form.capture && !missing ? form.capture : null;
   const captured = useCapturedContext(shown, hasContext(captures, shown), captures !== null);
@@ -567,7 +664,8 @@ export function ExistingIssueEditor({ issue, areas, captures, issues = [], onSav
         <SaveBadge state={state} onRetry={retry} />
       </EditorHead>
       <Fields form={form} issueId={issue.id} project={issue.project} areas={areas} captures={captures} issues={issues} missing={missing} statusLocked={false} on={on} after={spend}
-        capturedContext={shown && <CapturedContextSection state={captured} include={include} onInclude={setInclude} />} />
+        capturedContext={shown && <CapturedContextSection state={captured} include={include} onInclude={setInclude} />} dropLabel={dragging ? dropLine(issue.id) : null} />
+      {replaceDialog}
       {askWontFix && (
         <WontFixDialog id={issue.id} onClose={() => setAskWontFix(false)}
           onConfirm={async (reason) => {
@@ -603,6 +701,12 @@ export function liveIssue(base: Issue, form: IssueForm, captures: readonly Captu
   };
 }
 
+/** The capture list with a capture just dropped on the page, until the list's own answer has it. */
+function withDropped(captures: Capture[] | null, dropped: Capture | null): Capture[] | null {
+  if (captures === null || dropped === null || captures.some((c) => c.id === dropped.id)) return captures;
+  return [dropped, ...captures];
+}
+
 /** Whether the capture list says the screenshot `id` has a captured context. */
 function hasContext(captures: readonly Capture[] | null, id: string | null): boolean {
   return id !== null && (captures ?? []).some((c) => c.id === id && c.has_context === true);
@@ -619,18 +723,29 @@ export interface NewIssueProps {
   onClose: () => void;
 }
 
+/** The new issue's required fields: a project (which database the ticket goes in) and a title (R-D42). */
+type Required = "project" | "title";
+const filled = (form: IssueDraft, key: Required) => (key === "project" ? form.project !== "" : form.title.trim() !== "");
+
 /**
  * A new issue: the form is a draft in localStorage (one key) until Save creates the bug ticket
- * (POST), which needs a title and a project; then it opens by its ticket id (memory #382).
+ * (POST); then it opens by its ticket id (memory #382). The ticket needs a project and a title, both
+ * starred (R-D42). Save can always be pressed (but not twice at once): with one of them empty it sends
+ * nothing, says `Required: ...` under each empty one and moves focus to the first; a field's line goes
+ * once it is filled (DASH-D1-059). A file dropped on the page goes into the draft's screenshot (DASH-D1-057).
  */
-export function NewIssueEditor({ initial, projects, areasOf, captures, issues = [], onCreated, onClose }: NewIssueProps) {
+export function NewIssueEditor({ initial, projects, areasOf, captures: listed, issues = [], onCreated, onClose }: NewIssueProps) {
   const toast = useToast();
   const [form, formRef, setFormNow] = useForm<IssueDraft>(() => initial);
   const [saving, setSaving] = React.useState(false);
   const inFlight = React.useRef(false);
+  const root = React.useRef<HTMLDivElement>(null);
+  // the required fields a Save found empty: each says so until it is filled
+  const [asked, setAsked] = React.useState<ReadonlySet<Required>>(() => new Set());
   const setForm = (next: IssueDraft) => {
     setFormNow(next);
     writeIssueDraft(next);
+    setAsked((a) => (Array.from(a).some((k) => filled(next, k)) ? new Set(Array.from(a).filter((k) => !filled(next, k))) : a));
   };
   const on: Handlers = {
     type: (key, value) => setForm({ ...formRef.current, [key]: value }),
@@ -651,9 +766,21 @@ export function NewIssueEditor({ initial, projects, areasOf, captures, issues = 
     },
     status: () => undefined,
   };
-  const ready = form.title.trim() !== "" && form.project !== "";
+  const { dragging, dropped, dialog: replaceDialog } = useDroppedShot(form, listed, (c) => {
+    setForm({ ...formRef.current, capture: c.id, pins: [] });
+    toast(attachedLine(c.name, NEW_ISSUE_WHO));
+  });
+  const captures = withDropped(listed, dropped);
+  const ready = filled(form, "project") && filled(form, "title");
   const save = async () => {
-    if (!ready || inFlight.current) return;
+    if (inFlight.current) return;
+    const empty = (["project", "title"] as const).filter((k) => !filled(formRef.current, k));
+    if (empty.length > 0) {
+      setAsked(new Set(empty));
+      const first = empty[0] === "project" ? 'select[aria-label="Project"]' : 'input[aria-label="Title"]';
+      root.current?.querySelector<HTMLElement>(first)?.focus();
+      return;
+    }
     inFlight.current = true;
     setSaving(true);
     const { status: _status, ...body } = formRef.current;
@@ -674,19 +801,22 @@ export function NewIssueEditor({ initial, projects, areasOf, captures, issues = 
   // a new issue has no packet yet: the section shows without its Include in packet switch
   const captured = useCapturedContext(shown, hasContext(captures, shown), captures !== null);
   return (
-    <div data-testid="issue-editor" data-new="" style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+    <div ref={root} data-testid="issue-editor" data-new="" style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
       <EditorHead label="New issue" onClose={onClose}>
         <div style={{ width: 220 }}>
-          <Select aria-label="Project" value={form.project} onChange={(e) => setForm({ ...formRef.current, project: e.target.value })}
+          <Select label="Project" required aria-label="Project" value={form.project} onChange={(e) => setForm({ ...formRef.current, project: e.target.value })}
+            error={asked.has("project") ? PROJECT_REQUIRED : undefined}
             options={[{ value: "", label: "Choose a project" }, ...projects.map((p) => ({ value: p, label: p }))]} />
         </div>
       </EditorHead>
       <Fields form={form} issueId={null} project={form.project} areas={areasOf(form.project)} captures={captures} issues={issues} missing={missing} statusLocked on={on}
-        capturedContext={shown && <CapturedContextSection state={captured} />} />
+        capturedContext={shown && <CapturedContextSection state={captured} />}
+        titleRequired titleError={asked.has("title") ? TITLE_REQUIRED : null} dropLabel={dragging ? dropLine(NEW_ISSUE_WHO) : null} />
+      {replaceDialog}
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", borderTop: "1px solid var(--border-soft)", paddingTop: 12 }}>
-        <Button size="sm" icon={<Icon icon={Save} size={14} />} disabled={!ready || saving} onClick={() => void save()}>Save</Button>
-        <span style={{ ...kitMono, color: "var(--text-faint)" }}>
-          {form.project ? keepProductName("Save creates a bug ticket in " + form.project) : "Choose a project and write a title to save"}
+        <Button size="sm" icon={<Icon icon={Save} size={14} />} disabled={saving} onClick={() => void save()}>Save</Button>
+        <span data-testid="save-line" style={{ ...kitMono, color: "var(--text-faint)" }}>
+          {ready ? keepProductName("Save creates a bug ticket in " + form.project) : REQUIRED_LINE}
         </span>
       </div>
     </div>

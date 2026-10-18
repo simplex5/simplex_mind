@@ -1,3 +1,4 @@
+import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
@@ -5,11 +6,13 @@ import { TOKEN_KEY } from "../api";
 import type { Capture, Doc, Issue, IssueList, IssuePin, IssueProject, IssueSpend, PromptTemplate } from "../api/types";
 import { parentOf } from "../shell/back";
 import { DICTATION_UNAVAILABLE } from "./ReproSteps";
-import { NO_SCREENSHOT, SCREENSHOT_MISSING, statusOptions, TITLE_BLANK, WONT_FIX_LINE } from "./IssueEditor";
-import { headerLabel, pruneSaved, SPEND_RETRY_MS, withSaved } from "./IssuesScreen";
+import {
+  AREA_HINT, AREA_PLACEHOLDER, NO_SCREENSHOT, PROJECT_REQUIRED, REPLACE_SHOT_TITLE, REQUIRED_LINE, SCREENSHOT_MISSING, statusOptions, TITLE_BLANK, TITLE_REQUIRED, WONT_FIX_LINE,
+} from "./IssueEditor";
+import { headerLabel, LIST_BESIDE_MIN_WIDTH, pruneSaved, SPEND_RETRY_MS, withSaved } from "./IssuesScreen";
 import { HISTORY_KEY, HISTORY_RESULTS, investigateTemplate, NO_HISTORY, NO_HISTORY_MATCH, orderHistory, SPEND_REFUSED } from "./IssueSpend";
 import { localTime } from "../shell/time";
-import { DRAFT_KEY, pinAt, pinCoordinate, removePin, SPEND_TITLE, splitDictation } from "./model";
+import { COMPACT_LIST_KEY, DRAFT_KEY, pinAt, pinCoordinate, removePin, SPEND_TITLE, splitDictation } from "./model";
 import { BATCH_TITLE, BATCH_WIDTH, batchOrder, sortBatch } from "./BatchDialog";
 import { batchPacket, issuePacket, SEND_LATER, withTemplate } from "./packet";
 
@@ -170,6 +173,12 @@ function stub(srv: Server): void {
       });
       return json(srv.issues.find((i) => i.id === id));
     }
+    // an upload (a paste or a drop) is stored as a new capture with no issue, named by its X-Filename
+    if (method === "POST" && path === "/api/captures") {
+      const made = cap("c0000000000u" + srv.captures.length, decodeURIComponent(new Headers(init?.headers).get("X-Filename") ?? ""));
+      srv.captures = [made, ...srv.captures];
+      return json(made);
+    }
     if (path === "/api/captures") return json(srv.captures);
     if (path.endsWith("/image")) return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { "Content-Type": "image/png" } });
     if (path === "/api/settings") return json({ watch_folder: "/w", watch_folder_display: "/w", watch_folder_exists: true, circle_limit: {} });
@@ -203,6 +212,7 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn();
 });
 afterEach(() => {
+  setWidth(1024);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   window.localStorage.clear();
@@ -635,6 +645,7 @@ describe("saving", () => {
   });
 
   it("saves a select at once, and the list row shows the answer", async () => {
+    setWidth(LIST_BESIDE_MIN_WIDTH);   // the full list's row, with its severity (below it a compact list stands beside the editor)
     const srv = server([issue("ALPH-T9-001")]);
     open("/review/issues?id=ALPH-T9-001");
     await screen.findByTestId("issue-editor");
@@ -892,10 +903,7 @@ describe("a new issue", () => {
     expect(screen.getByTestId("new-issue-row").getAttribute("data-focus")).toBe("inset");   // flush with the scrolling list's edge (DASH-D1-041)
     fireEvent.click(screen.getByTestId("new-issue-row"));
     expect(query().get("id")).toBe("new");
-    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Countdown wraps" } });
-    expect(save.disabled).toBe(true);   // no project yet
     fireEvent.change(within(screen.getByTestId("issue-editor")).getByLabelText("Project"), { target: { value: "alpha" } });
     fireEvent.change(screen.getByLabelText("Actual"), { target: { value: "It wraps at 1280px" } });
     fireEvent.change(field("Severity"), { target: { value: "major" } });
@@ -1686,6 +1694,7 @@ describe("spend, circling and session history (DASH-D1-010, DASH-D1-019)", () =>
 
 
   it("an issue opened during the fallback shows the same line, never polls spend, and recovers with the list after the slow retry", async () => {
+    setWidth(LIST_BESIDE_MIN_WIDTH);   // the full list's rows carry the spend line
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const brain = "not ready. Run `simplex history ingest` once, then ask again.";
     const srv = server(SPENT);
@@ -1716,6 +1725,7 @@ describe("spend, circling and session history (DASH-D1-010, DASH-D1-019)", () =>
   });
 
   it("a 503 on the open issue's own spend becomes the screen's state: the list falls back too, with no error", async () => {
+    setWidth(LIST_BESIDE_MIN_WIDTH);   // the full list's rows carry the spend line
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const srv = server(SPENT);
     open("/review/issues?id=ALPH-T9-001");
@@ -2015,3 +2025,376 @@ function cleanupAndOpen(path: string) {
   cleanup();
   open(path);
 }
+
+describe("a new issue's required fields (DASH-D1-059, R-D42)", () => {
+  const editor = () => screen.getByTestId("issue-editor");
+  const errorLines = () => Array.from(editor().querySelectorAll(".spx-field__hint--error")).map((e) => e.textContent);
+
+  it("Save is always usable: pressed with nothing filled it sends nothing, says what is required under each field and focuses the first", async () => {
+    const srv = server(LIST);
+    open("/review/issues?id=new");
+    await screen.findByTestId("issue-editor");
+    const project = within(editor()).getByLabelText("Project") as HTMLSelectElement;
+    const title = within(editor()).getByLabelText("Title") as HTMLInputElement;
+    // both carry the star and aria-required
+    expect(project.getAttribute("aria-required")).toBe("true");
+    expect(title.getAttribute("aria-required")).toBe("true");
+    expect((project.closest("label") as HTMLElement).querySelector("[data-testid='required-mark']")?.textContent).toBe("*(required)");
+    expect(within(screen.getByTestId("title-field")).getByTestId("required-mark")).toBeTruthy();
+    expect(within(editor()).getAllByTestId("required-mark")).toHaveLength(2);
+    const save = within(editor()).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    expect(screen.getByTestId("save-line").textContent).toBe(REQUIRED_LINE);
+    expect(errorLines()).toEqual([]);
+    fireEvent.click(save);
+    expect(errorLines()).toEqual([PROJECT_REQUIRED, TITLE_REQUIRED]);
+    expect(document.activeElement).toBe(project);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(srv.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+    // a filled field's line goes at once; the other stays
+    fireEvent.change(project, { target: { value: "alpha" } });
+    expect(errorLines()).toEqual([TITLE_REQUIRED]);
+    expect(screen.getByTestId("save-line").textContent).toBe(REQUIRED_LINE);
+    fireEvent.click(save);
+    expect(document.activeElement).toBe(title);
+    expect(srv.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+    fireEvent.change(title, { target: { value: "Countdown wraps" } });
+    expect(errorLines()).toEqual([]);
+    expect(screen.getByTestId("save-line").textContent).toBe("Save creates a bug ticket in alpha");
+    fireEvent.click(save);
+    await waitFor(() => expect(srv.calls.filter((c) => c.method === "POST")).toHaveLength(1));
+    expect(srv.calls.find((c) => c.method === "POST")?.body).toMatchObject({ project: "alpha", title: "Countdown wraps" });
+  });
+
+  it("a blank title counts as empty; with the project chosen only the title is asked for", async () => {
+    const srv = server(LIST);
+    open("/review/issues?project=alpha&id=new");
+    await screen.findByTestId("issue-editor");
+    const title = within(editor()).getByLabelText("Title") as HTMLInputElement;
+    fireEvent.change(title, { target: { value: "   " } });
+    expect(screen.getByTestId("save-line").textContent).toBe(REQUIRED_LINE);
+    fireEvent.click(within(editor()).getByRole("button", { name: "Save" }));
+    expect(errorLines()).toEqual([TITLE_REQUIRED]);
+    expect(document.activeElement).toBe(title);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(srv.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+
+  it("an existing issue's editor has no stars (it saves as it goes, with no Save)", async () => {
+    server([issue("ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    expect(within(editor()).queryAllByTestId("required-mark")).toHaveLength(0);
+    expect(within(editor()).queryByRole("button", { name: "Save" })).toBeNull();
+  });
+});
+
+describe("Area says what belongs in it (DASH-D1-060)", () => {
+  it("has the hint line and the placeholder on a new issue and an existing one", async () => {
+    expect(AREA_HINT).toBe("Optional · the part of the app the problem is in, e.g. Captures, Board, Checklist runner. Used to group and filter issues.");
+    expect(AREA_PLACEHOLDER).toBe("e.g. Captures");
+    server([issue("ALPH-T9-001", { area: "Board" })]);
+    for (const at of ["/review/issues?id=new", "/review/issues?id=ALPH-T9-001"]) {
+      open(at);
+      const area = within(await screen.findByTestId("issue-editor")).getByLabelText("Area") as HTMLInputElement;
+      expect(area.placeholder).toBe("e.g. Captures");
+      expect(within(area.closest("label") as HTMLElement).getByText(AREA_HINT)).toBeTruthy();
+      cleanup();
+    }
+  });
+});
+
+/**
+ * A drag event on the window carrying one file from outside the browser, as the capture tests' own.
+ * `during`: the shape a browser gives while dragging, the type on dataTransfer.items and no files yet.
+ */
+function fileDrag(type: "dragenter" | "dragleave" | "drop", name = "shot.png", opts: { mime?: string; during?: boolean } = {}) {
+  const mime = opts.mime ?? "image/png";
+  const ev = new Event(type, { bubbles: true, cancelable: true });
+  const files = opts.during ? [] : [new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], name, { type: mime })];
+  Object.defineProperty(ev, "dataTransfer", { value: { types: ["Files"], files, items: [{ kind: "file", type: mime }] } });
+  act(() => { window.dispatchEvent(ev); });
+  return ev;
+}
+
+describe("a screenshot dropped on the page with an issue open (DASH-D1-057)", () => {
+  const capturePosts = (srv: Server) => srv.calls.filter((c) => c.method === "POST" && c.path === "/api/captures");
+
+  it("shows the Screenshot area as the drop target while files are dragged, then attaches the drop to the open issue", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    const editor = await screen.findByTestId("issue-editor");
+    expect(screen.queryByTestId("drop-target")).toBeNull();
+    fileDrag("dragenter");
+    expect(within(editor).getByTestId("drop-target").textContent).toBe("Drop to attach to ALPH-T9-001");
+    // moving onto a child (enter before leave) keeps it; leaving the window takes it away
+    fileDrag("dragenter");
+    fileDrag("dragleave");
+    expect(screen.getByTestId("drop-target")).toBeTruthy();
+    fileDrag("dragleave");
+    expect(screen.queryByTestId("drop-target")).toBeNull();
+    fileDrag("dragenter");
+    expect(fileDrag("drop", "dropped.png").defaultPrevented).toBe(true);
+    expect(screen.queryByTestId("drop-target")).toBeNull();
+    await waitFor(() => expect(patches(srv)).toHaveLength(1));
+    expect(capturePosts(srv)).toHaveLength(1);
+    const made = srv.captures[0] as Capture;
+    expect(made.name).toBe("dropped.png");
+    expect(patches(srv)[0]?.body).toEqual({ capture: made.id, pins: [] });
+    expect(await screen.findByText("dropped.png attached to ALPH-T9-001")).toBeTruthy();
+    expect(screen.queryByText("dropped.png captured")).toBeNull();
+    expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe(made.id);
+    expect(within(editor).queryByTestId("no-screenshot")).toBeNull();
+  });
+
+  it("on the new issue form the drop goes into the draft's screenshot, with no missing flash and nothing else sent", async () => {
+    const srv = server([]);
+    open("/review/issues?id=new");
+    const editor = await screen.findByTestId("issue-editor");
+    fileDrag("dragenter");
+    expect(within(editor).getByTestId("drop-target").textContent).toBe("Drop to attach to the new issue");
+    const flashes = await everShown("screenshot-missing", async () => {
+      fileDrag("drop", "fresh.png");
+      expect(await screen.findByText("fresh.png attached to the new issue")).toBeTruthy();
+    });
+    expect(flashes).toEqual([]);
+    const made = srv.captures[0] as Capture;
+    expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe(made.id);
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}")).toMatchObject({ capture: made.id, pins: [] });
+    expect(srv.calls.filter((c) => c.method !== "GET").map((c) => c.method + " " + c.path)).toEqual(["POST /api/captures"]);
+    expect(screen.queryByText("fresh.png captured")).toBeNull();
+  });
+
+  it("a refused attach says why as a danger toast, keeps the issue's screenshot, and the image stays in Captures", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    srv.write = (method) => (method === "PATCH" ? json({ error: "capture is attached to ALPH-T9-002" }, 409) : undefined);
+    open("/review/issues?id=ALPH-T9-001");
+    const editor = await screen.findByTestId("issue-editor");
+    fileDrag("drop", "held.png");
+    const toast = await screen.findByText("held.png is not attached to ALPH-T9-001: capture is attached to ALPH-T9-002. It is in Captures.");
+    expect(toast.closest(".spx-toast")?.querySelector(".spx-toast__dot")?.getAttribute("style")).toContain("rgb(232, 106, 84)");   // the danger dot
+    expect(srv.captures.map((c) => c.name)).toEqual(["held.png"]);
+    await waitFor(() => expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe(""));
+  });
+
+  it("a drop on an issue with a screenshot and pins asks first; Replace swaps it and drops the pins", async () => {
+    const srv = server([issue("ALPH-T9-001", { capture: "c000000000001", capture_path: "/d/c1.png", pins: [{ x: 10, y: 10, note: "a" }, { x: 20, y: 20, note: "b" }] })],
+      [cap("c000000000001", "old.png", "ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    const editor = await screen.findByTestId("issue-editor");
+    await waitFor(() => expect(within(editor).getAllByTestId("pin-row")).toHaveLength(2));
+    fileDrag("drop", "new.png");
+    const dialog = await screen.findByRole("dialog", { name: REPLACE_SHOT_TITLE });
+    expect(within(dialog).getByTestId("replace-shot-line").textContent).toBe("Replace old.png? Its 2 pins are removed.");
+    await new Promise((r) => setTimeout(r, 400));
+    expect(patches(srv)).toHaveLength(0);   // nothing is sent while it asks
+    expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe("c000000000001");
+    const made = srv.captures.find((c) => c.name === "new.png") as Capture;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace" }));
+    expect(screen.queryByRole("dialog", { name: REPLACE_SHOT_TITLE })).toBeNull();
+    await waitFor(() => expect(patches(srv)).toHaveLength(1));
+    expect(patches(srv)[0]?.body).toEqual({ capture: made.id, pins: [] });
+    expect(await screen.findByText("new.png attached to ALPH-T9-001")).toBeTruthy();
+    expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe(made.id);
+    expect(within(editor).queryAllByTestId("pin-row")).toHaveLength(0);
+  });
+
+  it("Cancel keeps the screenshot and its pins, sends nothing, and the dropped image stays in Captures unassigned", async () => {
+    const srv = server([issue("ALPH-T9-001", { capture: "c000000000001", capture_path: "/d/c1.png" })], [cap("c000000000001", "old.png", "ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    const editor = await screen.findByTestId("issue-editor");
+    await waitFor(() => expect(within(editor).getByLabelText("Screenshot").textContent).toContain("old.png"));
+    fileDrag("drop", "new.png");
+    const dialog = await screen.findByRole("dialog", { name: REPLACE_SHOT_TITLE });
+    expect(within(dialog).getByTestId("replace-shot-line").textContent).toBe("Replace old.png?");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: REPLACE_SHOT_TITLE })).toBeNull();
+    expect(await screen.findByText("new.png kept in Captures")).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(patches(srv)).toHaveLength(0);
+    expect((within(editor).getByLabelText("Screenshot") as HTMLSelectElement).value).toBe("c000000000001");
+    expect(srv.captures.find((c) => c.name === "new.png")?.issue).toBeNull();
+    expect(screen.queryByText("new.png attached to ALPH-T9-001")).toBeNull();
+  });
+
+  it("the new issue form asks too when its draft has a screenshot, and Cancel keeps the draft's", async () => {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ project: "alpha", title: "", severity: "minor", area: "", expected: "", actual: "",
+      repro: [], capture: "c000000000001", pins: [{ x: 5, y: 5, note: "here" }], docs: [] }));
+    const srv = server([], [cap("c000000000001", "draft.png")]);
+    open("/review/issues?id=new");
+    await screen.findByTestId("issue-editor");
+    fileDrag("drop", "new.png");
+    const dialog = await screen.findByRole("dialog", { name: REPLACE_SHOT_TITLE });
+    expect(within(dialog).getByTestId("replace-shot-line").textContent).toBe("Replace draft.png? Its 1 pin is removed.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("new.png kept in Captures")).toBeTruthy();
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "{}")).toMatchObject({ capture: "c000000000001", pins: [{ x: 5, y: 5, note: "here" }] });
+    expect(srv.calls.filter((c) => c.method !== "GET").map((c) => c.method + " " + c.path)).toEqual(["POST /api/captures"]);
+  });
+
+  it("lights up for an image while it is dragged (its type on dataTransfer.items), never for other files, which upload as before", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    fileDrag("dragenter", "", { during: true });
+    expect(screen.getByTestId("drop-target")).toBeTruthy();
+    fileDrag("dragleave", "", { during: true });
+    expect(screen.queryByTestId("drop-target")).toBeNull();
+    fileDrag("dragenter", "", { during: true, mime: "application/pdf" });
+    expect(screen.queryByTestId("drop-target")).toBeNull();
+    expect(fileDrag("drop", "notes.pdf", { mime: "application/pdf" }).defaultPrevented).toBe(true);
+    expect(await screen.findByText("notes.pdf captured")).toBeTruthy();   // the stub stores it; the real server answers 415, toasted as before
+    await new Promise((r) => setTimeout(r, 400));
+    expect(patches(srv)).toHaveLength(0);
+  });
+
+  it("a second drop while Replace is asked says once (StrictMode too) that the first is kept in Captures, and asks about the second", async () => {
+    server([issue("ALPH-T9-001", { capture: "c000000000001", capture_path: "/d/c1.png" })], [cap("c000000000001", "old.png", "ALPH-T9-001")]);
+    window.history.replaceState(null, "", "/review/issues?id=ALPH-T9-001");
+    render(<React.StrictMode><App /></React.StrictMode>);
+    await screen.findByTestId("issue-editor");
+    fileDrag("drop", "first.png");
+    await screen.findByRole("dialog", { name: REPLACE_SHOT_TITLE });
+    fileDrag("drop", "second.png");
+    expect(await screen.findByText("first.png kept in Captures")).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getAllByText("first.png kept in Captures")).toHaveLength(1);
+    expect(screen.getAllByRole("dialog", { name: REPLACE_SHOT_TITLE })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(await screen.findByText("second.png attached to ALPH-T9-001")).toBeTruthy();
+  });
+
+  it("with no issue open a drop is uploaded and toasted as captured, as before, and no drop target shows", async () => {
+    const srv = server(LIST);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fileDrag("dragenter");
+    expect(screen.queryByTestId("drop-target")).toBeNull();
+    fileDrag("drop", "loose.png");
+    expect(await screen.findByText("loose.png captured")).toBeTruthy();
+    expect(capturePosts(srv)).toHaveLength(1);
+    expect(patches(srv)).toHaveLength(0);
+  });
+
+  it("a drag that started in the page is not an upload and shows no drop target", async () => {
+    const srv = server([issue("ALPH-T9-001")]);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    act(() => { window.dispatchEvent(new Event("dragstart", { bubbles: true })); });
+    fileDrag("dragenter");
+    expect(screen.queryByTestId("drop-target")).toBeNull();
+    expect(fileDrag("drop").defaultPrevented).toBe(false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(capturePosts(srv)).toHaveLength(0);
+    expect(patches(srv)).toHaveLength(0);
+  });
+});
+
+describe("the issue list beside a narrow editor (DASH-D1-058)", () => {
+  it("below 1100px with an issue open, a compact list of the filtered issues stands beside the editor, the open one highlighted", async () => {
+    setWidth(960);
+    server(LIST);
+    open("/review/issues?status=open,blocked&id=ALPH-T9-001");
+    const compact = await screen.findByTestId("issue-list-compact");
+    await within(compact).findByTestId("issue-row-ALPH-T9-001");
+    expect(screen.queryByTestId("issue-list")).toBeNull();
+    expect(rowIds()).toEqual(["ALPH-T9-002", "ALPH-T9-001"]);   // newest reported first, SIMP-T9-003 filtered out
+    const row = screen.getByTestId("issue-row-ALPH-T9-001");
+    expect(row.hasAttribute("data-compact")).toBe(true);
+    expect(row.getAttribute("aria-current")).toBe("true");
+    expect(within(row).getByText("Title of ALPH-T9-001")).toBeTruthy();
+    expect(within(row).getByText("Open")).toBeTruthy();
+    expect(within(row).getByTestId("compact-title").style.textOverflow).toBe("ellipsis");
+    expect(screen.getByTestId("issue-row-ALPH-T9-002").getAttribute("aria-current")).toBeNull();
+    expect((compact.parentElement as HTMLElement).style.gridTemplateColumns).toBe("260px minmax(0,1fr)");
+    // a click opens another issue, as the full list's
+    fireEvent.click(screen.getByTestId("issue-row-ALPH-T9-002"));
+    expect(query().get("id")).toBe("ALPH-T9-002");
+    expect(query().get("status")).toBe("open,blocked");
+    expect(await within(screen.getByTestId("issue-editor")).findByText("ALPH-T9-002 · alpha")).toBeTruthy();
+    expect(screen.getByTestId("issue-row-ALPH-T9-002").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("stands beside the new issue form too", async () => {
+    setWidth(960);
+    server(LIST);
+    open("/review/issues?id=new");
+    const compact = await screen.findByTestId("issue-list-compact");
+    await waitFor(() => expect(within(compact).getAllByTestId(/^issue-row-/)).toHaveLength(3));
+  });
+
+  it("Hide gives the editor the width and is remembered in this browser; Show brings it back", async () => {
+    setWidth(960);
+    server(LIST);
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-list-compact");
+    fireEvent.click(screen.getByRole("button", { name: "Hide the issue list" }));
+    expect(screen.queryByTestId("issue-list-compact")).toBeNull();
+    const rail = screen.getByTestId("issue-list-rail");
+    expect((rail.parentElement as HTMLElement).style.gridTemplateColumns).toBe("40px minmax(0,1fr)");
+    expect(window.localStorage.getItem(COMPACT_LIST_KEY)).toBe("hidden");
+    cleanup();
+    open("/review/issues?id=ALPH-T9-001");
+    await screen.findByTestId("issue-editor");
+    expect(screen.getByTestId("issue-list-rail")).toBeTruthy();
+    expect(screen.queryByTestId("issue-list-compact")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show the issue list" }));
+    expect(screen.getByTestId("issue-list-compact")).toBeTruthy();
+    expect(window.localStorage.getItem(COMPACT_LIST_KEY)).toBe("shown");
+  });
+
+  it("the stacked list keeps its place: scrolled, an issue opened (the list leaves the page) and closed, it comes back where it was (R-D17)", async () => {
+    setWidth(960);
+    server(LIST);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    screen.getByTestId("issue-list").scrollTop = 150;
+    fireEvent.click(screen.getByTestId("issue-row-ALPH-T9-001"));
+    await screen.findByTestId("issue-list-compact");
+    expect(screen.queryByTestId("issue-list")).toBeNull();
+    await act(async () => { fireEvent.click(within(screen.getByTestId("issue-editor")).getByRole("button", { name: "Close" })); await new Promise((r) => setTimeout(r, 20)); });
+    await waitFor(() => expect(query().get("id")).toBeNull());
+    const back = await screen.findByTestId("issue-list");
+    await waitFor(() => expect(back.scrollTop).toBe(150));
+    // and it is remembered again from there: a second round trip keeps the new place
+    back.scrollTop = 60;
+    fireEvent.click(screen.getByTestId("issue-row-ALPH-T9-002"));
+    await screen.findByTestId("issue-list-compact");
+    await act(async () => { fireEvent.click(within(screen.getByTestId("issue-editor")).getByRole("button", { name: "Close" })); await new Promise((r) => setTimeout(r, 20)); });
+    await waitFor(() => expect(screen.getByTestId("issue-list").scrollTop).toBe(60));
+  });
+
+  it("the compact list, first shown after a row is clicked, is remembered: away to another screen and Back, it is where it was", async () => {
+    setWidth(960);
+    server(LIST);
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    fireEvent.click(screen.getByTestId("issue-row-ALPH-T9-001"));
+    const compactRows = () => (screen.getByTestId("issue-list-compact").lastElementChild as HTMLElement);
+    await screen.findByTestId("issue-list-compact");
+    compactRows().scrollTop = 40;
+    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: /Captures/ })); });
+    expect(window.location.pathname).toBe("/review/captures");
+    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 20)); });
+    await waitFor(() => expect(query().get("id")).toBe("ALPH-T9-001"));
+    await screen.findByTestId("issue-list-compact");
+    await waitFor(() => expect(compactRows().scrollTop).toBe(40));
+  });
+
+  it("from 1100px the full list stands beside the editor as before, and below it with no issue open the list stacks above", async () => {
+    setWidth(LIST_BESIDE_MIN_WIDTH);
+    server(LIST);
+    open("/review/issues?id=ALPH-T9-001");
+    const list = await screen.findByTestId("issue-list");
+    await within(list).findByTestId("issue-row-ALPH-T9-001");
+    expect(screen.queryByTestId("issue-list-compact")).toBeNull();
+    expect(screen.getByTestId("issue-row-ALPH-T9-001").hasAttribute("data-compact")).toBe(false);
+    expect((list.parentElement as HTMLElement).style.gridTemplateColumns).toBe("260px minmax(0,1fr)");
+    cleanup();
+    setWidth(960);
+    open("/review/issues");
+    const stacked = await screen.findByTestId("issue-list");
+    expect(stacked.style.maxHeight).toBe("220px");
+    expect(screen.queryByTestId("issue-list-compact")).toBeNull();
+  });
+});
