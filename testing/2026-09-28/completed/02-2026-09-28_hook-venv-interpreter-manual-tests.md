@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A macOS terminal in `/Users/blackstar/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A macOS terminal in `/Users/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /Users/blackstar/projects/simplex_mind
+      cd /Users/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: prefix commands with `! ` and use
@@ -43,7 +43,7 @@ code (a different branch runs different code; verify after the merge, not before
 ## B. The symptom you reported
 
 - [ ] **B1. No module error after a response in a fresh session.**
-      Quit Claude Code, start it again in `/Users/blackstar/projects/simplex_mind`, and send any
+      Quit Claude Code, start it again in `/Users/<user>/projects/simplex_mind`, and send any
       short message (e.g. `question: hi`).
       Pass: the response finishes with no `Stop hook error` / `ModuleNotFoundError` line under it.
       Fail: a hook error line mentioning `yaml` or `No module named` appears. Paste it here.
