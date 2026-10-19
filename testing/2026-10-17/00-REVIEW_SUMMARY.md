@@ -138,3 +138,11 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - DASH-D1-012 — Memory screen: an Archive button on a selected memory (the brain's retire, with a reason) and Restore on archived ones, so the user can read through and clean up memories
 
+## 10-2026-10-17_sessions-manual-tests.md — 2026-10-19 02:38
+
+**Result:** All 32 steps passed: 28 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P2, A2, A3 and D2 (the user's live session) the user's.
+
+**Tickets:**
+- DASH-D1-030 — Sessions page as the design hand-off specifies, read from the brain's conversation history (list, transcript, tool calls, tokens), with sort by date and the standing-rule filters
+- DASH-D1-033 — Overview: recent sessions table and context-budget meters (hand-off README §5)
+

@@ -24,7 +24,7 @@ this check are:
 **Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** server/sessions.py, server/routes/sessions.py, web/src/sessions, web/src/screens/OverviewScreen.tsx
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 **Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). Since f994251 this
 file's code changed twice: the Project chips keep the project's case (72a74e1; no step quotes their
@@ -49,52 +49,37 @@ terminal commands only read.
 
 ## Prerequisites
 
-- [x] **P1. The dashboard folder is on develop at the tested commit or later.**
+- [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
-
-      **Seen:**
+- [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
+      terminal where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      [agent] PASS: sandbox copy (git pull skipped, per the agent brief): git -C $DS branch --show-current -> develop; git log -1 --format=%h -> f572335, a descendant of 3e00210 and 3c29d40's line (git merge-base --is-ancestor 3e00210 HEAD succeeds).
+      <user>-dashboard
       ```
-- [x] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
-      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
-      ```
-      simplex-dashboard
-      ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      Pass: possibly `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
-
-      **Seen:**
-      ```
-      [agent] For you: the sandbox starts the server with python -m server on port 4406, not through bin/simplex-dashboard, so the launcher's own lines were not seen. web/dist was newer than every file under web/src.
-      ```
-- [x] **P3. The `simplex` command runs without the venv.** The commands below call it by its full
-      path, `~/projects/simplex_mind/venv/bin/simplex`, so no `source venv/bin/activate` is needed in
+- [ ] **P3. The `<user>` command runs without the venv.** The commands below call it by its full
+      path, `~/projects/<user>_mind/venv/bin/<user>`, so no `source venv/bin/activate` is needed in
       any terminal. Inside a Claude session, prefix a command with `!` as usual. In any terminal:
       ```
-      ~/projects/simplex_mind/venv/bin/simplex cost --help | head -1
+      ~/projects/<user>_mind/venv/bin/<user> cost --help | head -1
       ```
-      Pass: a line starting `usage: simplex cost`.
+      Pass: a line starting `usage: <user> cost`.
       Fail: `No such file or directory`. Paste it.
-
-      **Seen:**
-      ```
-      [agent] PASS: sandbox brain's own venv: $BR/venv/bin/simplex cost --help | head -1 -> usage: simplex cost [-h] [--session SESSION | --ticket TICKET] [--since SINCE]
-      ```
 
 ---
 
 ## A. The page and your own session
 
-- [x] **A1. Sessions is first under WORKSPACE, with a count.** In tab 2, look at the left SideNav,
+- [ ] **A1. Sessions is first under WORKSPACE, with a count.** In tab 2, look at the left SideNav,
       then click `Sessions`.
       Pass:
       - `Sessions` is the first item under `WORKSPACE`, above `Board`, with a number on its right.
@@ -106,12 +91,7 @@ terminal commands only read.
       Fail: no Sessions item, or the two numbers differ. Paste both.
       > Expected, do not report: the count is lower than the number of sessions in your history.
       > It counts the sessions the list shows by default, which leaves out automated runs (C6).
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: SideNav WORKSPACE lists Sessions 346 first, then Board. After the click: top bar READY. LOAD "SESSIONS",8,1, list head SESSIONS · 346 (same number), middle SELECT A SESSION. (346 in today's sandbox copy; the checklist's 342 was 2026-10-17.)
-      ```
-- [x] **A2. Make your own Claude session the one that spoke last.** In your Claude session (the one
+- [ ] **A2. Make your own Claude session the one that spoke last.** In your Claude session (the one
       you talk to the brain in), send:
       ```
       question: say ok
@@ -119,7 +99,7 @@ terminal commands only read.
       Wait for the answer, then go on to A3 within 2 minutes.
       Pass: Claude answers.
       Fail: no answer.
-- [x] **A3. Sort by Last activity: your session is on top and Running.** In tab 2, in the `Sort`
+- [ ] **A3. Sort by Last activity: your session is on top and Running.** In tab 2, in the `Sort`
       select, pick `Last activity`.
       Pass:
       - The address bar holds `sort=last`.
@@ -137,14 +117,9 @@ terminal commands only read.
       > for 2 minutes reads `DONE` even while its terminal is open. Send another message to see
       > it switch back.
 
-      **Seen:**
-      ```
-      [agent] For you: needs your live session. The sandbox's history is a static copy, so every session reads DONE there (+ RUNNING · 0). In the copy, Last activity puts 492b01cf (this agent pass's own orchestrator session) on top; the steps below use it as the stand-in for your session.
-      ```
-
 ## B. The list's sorts
 
-- [x] **B1. Started is the default, newest first, and the arrow flips it.** Pick `Started` in the
+- [ ] **B1. Started is the default, newest first, and the arrow flips it.** Pick `Started` in the
       `Sort` select.
       Pass:
       - The address bar holds `sort=started`, and the button beside the select reads
@@ -155,28 +130,18 @@ terminal commands only read.
       - Click it again, back to newest first.
       <!-- src: web/src/sessions/model.ts SESSION_SORTS (started: asc "Oldest first", desc "Newest first", defaultDir desc); web/src/screens/sort.tsx SortControls, DirButton -->
       Fail: the order does not change, or the address bar does not change. Paste the address bar.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Started -> URL /sessions?sort=started, button NEWEST FIRST, row dates descending (2026-10-18 17:24, 2026-10-18 01:27, 2026-10-17 20:42 ...). Button -> OLDEST FIRST, URL ...&dir=asc, top rows 2026-02-24 03:57, 04:02, 19:19, ascending. Clicked again: NEWEST FIRST.
-      ```
-- [x] **B2. Tokens and Messages sort the whole history.** Pick `Tokens`, then `Messages`.
+- [ ] **B2. Tokens and Messages sort the whole history.** Pick `Tokens`, then `Messages`.
       Pass:
       - With `Tokens` the address bar holds `sort=tokens`, the button reads `MOST FIRST`, and the
         `… tok` figures on the rows fall from the top down.
       - With `Messages` it holds `sort=messages`, and the `… msg` figures fall from the top down.
       <!-- src: web/src/sessions/model.ts SESSION_SORTS (tokens "Most first"; messages "Most first"); SessionsScreen.tsx SessionRow (tokens(s.tokens) + " tok", s.messages + " msg"); server/routes/sessions.py sort_key -->
       Fail: a row with more tokens (or messages) below one with fewer. Paste the first rows.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Tokens -> /sessions?sort=tokens, button MOST FIRST, tok figures fall over all 50 rows (38.27M, 32.56M, 23.06M ...). Messages -> /sessions?sort=messages, msg figures fall (1186, 1080, 785 ...).
-      ```
-- [x] **B3. The tokens figure is the fresh tokens, and the total matches `simplex cost`.**
+- [ ] **B3. The tokens figure is the fresh tokens, and the total matches `<user> cost`.**
       The total is the cache-inclusive one. This reads the session at the top of the Tokens sort
-      from the dashboard, then reads the same session with `simplex cost`. In any terminal:
+      from the dashboard, then reads the same session with `<user> cost`. In any terminal:
       ```
-      TOKEN=$(cat ~/projects/simplex_dashboard/data/token); S=$(curl -s -H "X-SM-Token: $TOKEN" "http://127.0.0.1:4317/api/sessions?sort=tokens&limit=1" | python3 -c "import json,sys; print(json.load(sys.stdin)['sessions'][0]['id'])"); echo "S=${S:0:8}"; ~/projects/simplex_mind/venv/bin/simplex cost --session "$S" --json | python3 -c "import json,sys; r=json.load(sys.stdin)['rows']; t=lambda n: str(n) if n<1000 else (f'{n/1e3:.1f}'.removesuffix('.0')+'k' if n<10**6 else (f'{n/1e6:.2f}'.rstrip('0').rstrip('.')+'M' if n<10**9 else f'{n/1e9:.2f}'.rstrip('0').rstrip('.')+'B')); print('Tokens', t(sum(x['input_tokens']+x['cache_creation_tokens']+x['output_tokens'] for x in r)), '· With cache reads', t(sum(x['total_tokens'] for x in r)))"
+      TOKEN=$(cat ~/projects/<user>_dashboard/data/token); S=$(curl -s -H "X-SM-Token: $TOKEN" "http://127.0.0.1:4317/api/sessions?sort=tokens&limit=1" | python3 -c "import json,sys; print(json.load(sys.stdin)['sessions'][0]['id'])"); echo "S=${S:0:8}"; ~/projects/<user>_mind/venv/bin/<user> cost --session "$S" --json | python3 -c "import json,sys; r=json.load(sys.stdin)['rows']; t=lambda n: str(n) if n<1000 else (f'{n/1e3:.1f}'.removesuffix('.0')+'k' if n<10**6 else (f'{n/1e6:.2f}'.rstrip('0').rstrip('.')+'M' if n<10**9 else f'{n/1e9:.2f}'.rstrip('0').rstrip('.')+'B')); print('Tokens', t(sum(x['input_tokens']+x['cache_creation_tokens']+x['output_tokens'] for x in r)), '· With cache reads', t(sum(x['total_tokens'] for x in r)))"
       ```
       The first line is `S=` and 8 characters. Write them in this step's Evidence box
       The second line is `Tokens … · With cache reads …`. On 2026-10-17 it was
@@ -187,27 +152,19 @@ terminal commands only read.
       - In the details column on the right, `TOKENS` shows the first figure of the second line.
       - `WITH CACHE READS` shows the second figure.
       - The top row's `… tok` figure is the first figure too.
-      <!-- src: server/sessions.py _read_rows (tokens: spend.FRESH_COLUMNS = input + cache creation + output, counted = 1; total_tokens: conversation_db.USAGE_TOTAL_SQL); web/src/sessions/model.ts tokens(); SessionsScreen.tsx DetailsColumn ("Tokens", "With cache reads"); agent_usage.cost_of_session (simplex cost) -->
+      <!-- src: server/sessions.py _read_rows (tokens: spend.FRESH_COLUMNS = input + cache creation + output, counted = 1; total_tokens: conversation_db.USAGE_TOTAL_SQL); web/src/sessions/model.ts tokens(); SessionsScreen.tsx DetailsColumn ("Tokens", "With cache reads"); agent_usage.cost_of_session (<user> cost) -->
       Fail: either figure differs. Paste the command output and both figures from the page.
-      > Expected, do not report: the dashboard's main figure is smaller than `simplex cost`'s
+      > Expected, do not report: the dashboard's main figure is smaller than `<user> cost`'s
       > total. The main figure leaves out cache reads, like the Issues screen's spend. The total
       > with cache reads is the second figure, and the title text when you hover over any tokens
       > figure.
 
-      **Seen:**
-      ```
-      [agent] PASS: on the sandbox (port 4406, sandbox brain's simplex cost):
-      S=a7b4785f
-      Tokens 38.27M · With cache reads 925.85M
-      headless Chrome: top row of sort=tokens is a7b4785f · 2026-10-12 00:24, app_test2 38.27M tok. Its details: TOKENS 38.27M, WITH CACHE READS 925.85M.
-      ```
-
 ## C. The list's chips and search
 
-- [x] **C1. Project chips: one per project with sessions, with counts.** Press Back to return to
+- [ ] **C1. Project chips: one per project with sessions, with counts.** Press Back to return to
       the list, then pick `Started` in the `Sort` select. Under the toolbar, the `PROJECT` row has
       one chip per project, most sessions first. Click your session's project (shown on its row
-      under the title; on 2026-10-17 `simplex_dashboard`).
+      under the title; on 2026-10-17 `<user>_dashboard`).
       Pass:
       - The address bar holds `project=` with that name.
       - Every row shows that project under its title.
@@ -219,12 +176,7 @@ terminal commands only read.
       > Expected, do not report: `+ NO PROJECT` is the largest group (229 on 2026-10-17).
       > Sessions recorded before the brain kept their launch folder, on a branch that is no
       > project's, have no project to show.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: PROJECT chips most first (+ NO PROJECT · 243, + make_big · 24, + app_test2 · 22, ... + simplex_dashboard · 6, ...). Clicked simplex_dashboard (the stand-in session's project): URL ...&project=simplex_dashboard, all 6 rows show simplex_dashboard, tag simplex_dashboard · 6 ×, head SESSIONS · 6. × cleared it.
-      ```
-- [x] **C2. Status chips.** Click `+ RUNNING · <n>`.
+- [ ] **C2. Status chips.** Click `+ RUNNING · <n>`.
       Pass: the address bar holds `status=running`, and every row has a `RUNNING` badge. Click the
       tag's `×`, then click `+ DONE · <n>`: every row has a `DONE` badge, and `SESSIONS · <n>`
       equals the chip's number. Clear it.
@@ -232,12 +184,7 @@ terminal commands only read.
       Fail: a row with the other badge. Paste it.
       > Expected, do not report: if no session spoke in the last 2 minutes, `RUNNING` shows
       > `No sessions match`.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: + RUNNING · 0 -> URL status=running, SESSIONS · 0 | NO SESSIONS MATCH (the expected case: no session spoke in the static copy). Cleared; + DONE · 346 -> status=done, SESSIONS · 346 equal to the chip, every loaded row DONE. Cleared.
-      ```
-- [x] **C3. Started chips, by your calendar day.** In the `STARTED` row, click `+ TODAY · <n>`.
+- [ ] **C3. Started chips, by your calendar day.** In the `STARTED` row, click `+ TODAY · <n>`.
       Pass:
       - The address bar holds `started=today`.
       - Every row's date is today's date.
@@ -249,12 +196,7 @@ terminal commands only read.
       > Expected, do not report: `LAST 7 DAYS` counts today's sessions too, and `LAST 30 DAYS`
       > counts both. They overlap, as the Captures' Taken chips do, so their counts add up to more
       > than the list.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406 (browser day 2026-10-18): + TODAY -> started=today, rows 492b01cf · 2026-10-18 17:24 and 6ed4112d · 2026-10-18 01:27, both today. + OLDER added -> started=today,older, SESSIONS · 303, all 303 rows loaded: 0 rows between today and 30 days ago. Both cleared.
-      ```
-- [x] **C4. Has tickets and Has subagents.** Click `+ HAS TICKETS · <n>`, then
+- [ ] **C4. Has tickets and Has subagents.** Click `+ HAS TICKETS · <n>`, then
       `+ HAS SUBAGENTS · <n>`.
       Pass:
       - The address bar holds `tickets=yes&subagents=yes`.
@@ -264,12 +206,7 @@ terminal commands only read.
       - Press Back and clear both chips.
       <!-- src: web/src/sessions/model.ts TICKETS_FILTER, SUBAGENTS_FILTER; SessionsScreen.tsx DetailsColumn ("Subagents", s.tickets Tags) -->
       Fail: an opened session with no ticket tag or 0 subagents. Paste its details.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: URL ...&tickets=yes&subagents=yes, SESSIONS · 31, chips + HAS TICKETS · 44 and + HAS SUBAGENTS · 31 (31 is not larger than either). Top row opened: ticket tags DASH-D1-059, DASH-D1-054, ... and SUBAGENTS 15. Back, both cleared.
-      ```
-- [x] **C5. Search over title and keywords.** Write the longest word of your session's
+- [ ] **C5. Search over title and keywords.** Write the longest word of your session's
       title (A3) in this step's Evidence box. Type it in `Search`.
       Pass:
       - After a moment, the address bar holds `q=` with that word.
@@ -277,12 +214,7 @@ terminal commands only read.
       - Clear the box: the full list returns.
       <!-- src: web/src/sessions/SessionsScreen.tsx (SEARCH_DEBOUNCE_MS, setQuery q); server/routes/sessions.py _matches (prompt, keywords) -->
       Fail: your session disappears, or nothing narrows. Paste the address bar.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406, stand-in session 492b01cf (title "i think we need to change the checklist workflow..."), longest word checklist: URL ...&q=checklist, SESSIONS · 346 -> SESSIONS · 4, 492b01cf still listed. Cleared: back to SESSIONS · 346 and no q.
-      ```
-- [x] **C6. Automated sessions are hidden by default, with a count, behind the Automated chip.**
+- [ ] **C6. Automated sessions are hidden by default, with a count, behind the Automated chip.**
       Look under `SESSIONS · <n>` in the list column.
       Pass:
       - A faint line reads `<n> automated hidden · the Automated chip shows them` (108 on
@@ -295,31 +227,21 @@ terminal commands only read.
       <!-- src: web/src/sessions/SessionsScreen.tsx hidden-automated (list.data.hidden + " automated hidden · the Automated chip shows them"); model.ts AUTOMATED_FILTER (automated=show); server/routes/sessions.py (hidden; automated = header says "(no user prompt)") -->
       Fail: no line, or the count does not grow by that number. Paste the list head before and
       after.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: faint line 113 automated hidden · the Automated chip shows them; chip + AUTOMATED · 113. After the click: automated=show, SESSIONS · 346 -> 459 (+113), the line is gone, and 113 rows titled (no user prompt) appear once all pages are loaded. Cleared.
-      ```
-- [x] **C7. Sessions without a stored header are named, with the command that would fill them in.**
+- [ ] **C7. Sessions without a stored header are named, with the command that would fill them in.**
       With no chips set, look under `SESSIONS · <n>`.
       Pass:
       - A faint line reads `<n> without a stored header (ingested before headers existed): no
-        title, tickets or files until simplex history ingest --rebuild-headers runs once` (301 on
+        title, tickets or files until <user> history ingest --rebuild-headers runs once` (301 on
         2026-10-17).
       - Click `+ OLDER · <n>` and set the sort arrow to `OLDEST FIRST`: the top rows are titled
         `(no stored header)`.
-      <!-- src: web/src/sessions/SessionsScreen.tsx without-header (REBUILD_HEADERS = "simplex history ingest --rebuild-headers"); server/sessions.py NO_HEADER "(no stored header)", header_built -->
+      <!-- src: web/src/sessions/SessionsScreen.tsx without-header (REBUILD_HEADERS = "<user> history ingest --rebuild-headers"); server/sessions.py NO_HEADER "(no stored header)", header_built -->
       Fail: no line, or such rows show another title. Paste the line.
       > Do not run that command as part of this check. It writes to `conversation_history.db`:
       > it stores the missing headers once, after which those sessions get titles, tickets and
       > files. Running it is optional and your choice. Nothing in the dashboard needs it, and the
       > dashboard never runs it.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: line 301 without a stored header (ingested before headers existed): no title, tickets or files until simplex history ingest --rebuild-headers runs once. + OLDER and OLDEST FIRST (URL started=older&dir=asc): the top rows are all titled (no stored header). The rebuild command was not run.
-      ```
-- [x] **C8. Load more adds the next page.** Clear `OLDER`, set the arrow back to `NEWEST FIRST`,
+- [ ] **C8. Load more adds the next page.** Clear `OLDER`, set the arrow back to `NEWEST FIRST`,
       and scroll to the bottom of the list column.
       Pass:
       - The list ends after 50 rows with a `LOAD MORE` button.
@@ -333,14 +255,9 @@ terminal commands only read.
       > they vanish, that is a failure of this step. Here the race only happens by chance;
       > checklist 16 (C2, C3) makes it likely on purpose.
 
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: NEWEST FIRST, scrolled to the bottom: 50 rows and a LOAD MORE button. Click: 100 rows, the first 50 the same ids in the same order, the list's scrollTop unchanged (6359 -> 6359), URL unchanged. Still 100 rows 9 s later. (Static copy: no live refresh raced it.)
-      ```
-
 ## D. One session: the tabs
 
-- [x] **D1. Open your session, then Back and reload.** Pick `Last activity` again and click your
+- [ ] **D1. Open your session, then Back and reload.** Pick `Last activity` again and click your
       session (the top row).
       Pass:
       - The address bar holds `id=` with your session's full id (it starts with the 8 characters
@@ -352,12 +269,7 @@ terminal commands only read.
       - Use the browser's Forward, then reload the page (F5): the same session is open again.
       <!-- src: web/src/sessions/SessionsScreen.tsx open (openItem "id"), TopBar crumbs shortId; web/src/shell/back.tsx parentOf ("/sessions" with id -> the list, call dropped); router openItem -->
       Fail: Back loses the sort, or reload opens nothing. Paste the address bar.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406, stand-in session 492b01cf (top of Last activity): URL /sessions?sort=last&id=492b01cf-5cb5-42e7-9002-29cccdb89336, top bar READY. LOAD "SESSIONS/492B01CF",8,1, row left border 3px rgb(148, 224, 137), tabs TRANSCRIPT · TOOL CALLS · DIFF · RAW OUTPUT, SESSION card on the right. Top-bar Back: /sessions?sort=last, nothing open, select Last activity. Forward then reload: the same session open again.
-      ```
-- [x] **D2. Transcript: kind chips and the order.** On the `TRANSCRIPT` tab:
+- [ ] **D2. Transcript: kind chips and the order.** On the `TRANSCRIPT` tab:
       Pass:
       - The rows read `time · kind · message`, oldest first. Your first prompt is among the first
         rows.
@@ -374,12 +286,7 @@ terminal commands only read.
       > Expected, do not report: `WARN` rows are rows the harness wrote into your side of the
       > conversation (command echoes such as `/clear`, task notifications, hook feedback), not
       > your words. They often open a session.
-
-      **Seen:**
-      ```
-      [agent] For you: the last bullet needs your A2 message. Checked on stand-in 492b01cf: rows read time · kind · message, oldest first, first row 17:24:55 · USER · i think we need to change the checklist workflow...; chips + USER · 1, + AGENT · 5, + TOOL · 23, + OK · 21, + WARN · 1, + ERROR · 2; + USER -> t.kind=user, only the USER row left; the button -> NEWEST FIRST and t.dir=desc. With one user row, whether question: say ok tops the list could not be seen.
-      ```
-- [x] **D3. Tool calls: sorts, tool and result chips.** Click the `TOOL CALLS` tab.
+- [ ] **D3. Tool calls: sorts, tool and result chips.** Click the `TOOL CALLS` tab.
       Pass:
       - The `TOOL` row has one chip per tool the session called, most used first (on 2026-10-17
         `+ BASH · 326` led).
@@ -392,12 +299,7 @@ terminal commands only read.
       - Click the arrow: `c.dir=desc`, Z to A.
       <!-- src: web/src/sessions/model.ts TOOL_SORTS (Time, Tool (A–Z)), RESULT_FILTER (OK, Error, No result), toolFilter (c.tool); server/sessions.py _read_events (tool from the row's label, result of its call); server/routes/sessions.py get_events (tool, result, sort, dir) -->
       Fail: a row with another result, or the order does not change. Paste the rows.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406. 492b01cf: TOOL + BASH · 22, + SKILL · 1; RESULT + OK · 21, + ERROR · 2, + NO RESULT · 0; + ERROR -> c.result=error, both rows ERROR. Sort walked on 6ed4112d (7 tools, BASH · 211 leading): + OK -> c.result=ok, all 200 rows TOOL; Tool (A–Z) -> c.sort=tool, names ascending (Agent, Bash ...); arrow -> c.dir=desc, Write, Skill, SendMessage, Read, Edit, Bash (Z to A).
-      ```
-- [x] **D4. Raw output: one call's stored rows.** Click the text of the first tool call in the list.
+- [ ] **D4. Raw output: one call's stored rows.** Click the text of the first tool call in the list.
       Pass:
       - The `RAW OUTPUT` tab opens, and the address bar holds `tab=raw&call=toolu_…`.
       - It shows two log rows: the call (`TOOL`) and its result (`ERROR`, or `OK` if you chose OK
@@ -409,12 +311,7 @@ terminal commands only read.
       Fail: an empty tab, or rows of another call. Paste the blocks.
       > Expected, do not report: a result's `content` ends in `...` after about 500 characters.
       > The brain stores each tool's output cut to 500 characters, and the call itself to 1000.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: clicked the first tool call: URL ...&tab=raw&...&call=toolu_01AM1gVYvEG2McjXbgbJu58t, two log rows TOOL and OK (OK was chosen in D3). The blocks hold "uuid": "e924d480-...#toolu_01AM1gVYvEG2McjXbgbJu58t", "role", "kind": "tool_use" and "kind": "tool_result", "content", "timestamp", "sequence_num", "git_branch".
-      ```
-- [x] **D5. Diff: paths only, with sorts and chips.** Click the `DIFF` tab.
+- [ ] **D5. Diff: paths only, with sorts and chips.** Click the `DIFF` tab.
       Pass:
       - The line `Paths only. The history keeps the path of each edit, not the text it changed.`
         shows above the list.
@@ -429,14 +326,9 @@ terminal commands only read.
       > Expected, do not report: a session that edited no file shows `No files edited` here and
       > no chips.
 
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406. 492b01cf edited nothing and shows NO FILES EDITED (the expected case), so walked on 6ed4112d: line Paths only. The history keeps the path of each edit, not the text it changed.; rows ×1 | TOOL | /home/simplex/projects/simplex_dashboard/.gitignore ...; FOLDER + . · 2, + .WORK · 1, + TESTING · 4, + WEB · 2; EXTENSION + (NONE) · 1, + MD · 5, + REF · 1, + TSX · 2. Chip (none) -> d.ext=(none), only .gitignore left. Sort Edits -> d.sort=edits, ×2 first then ×1.
-      ```
-
 ## E. One session: the details
 
-- [x] **E1. Tokens, model, branch, and tests not recorded.** Look at the `SESSION` card on the right
+- [ ] **E1. Tokens, model, branch, and tests not recorded.** Look at the `SESSION` card on the right
       (under 1280 pixels wide, it drops below the transcript).
       Pass:
       - The rows read `AGENT Claude Code`, `SUBAGENTS`, `MODEL` (for example
@@ -448,12 +340,7 @@ terminal commands only read.
         ran.`
       <!-- src: web/src/sessions/SessionsScreen.tsx DetailsColumn SpecTable, not-recorded-tests ("Tests: not recorded. " + why); server/routes/sessions.py not_recorded (TOOL_RESULT_CHARS) -->
       Fail: a row missing, or a test result shown. Paste the card.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406, 492b01cf: AGENT Claude Code | SUBAGENTS 0 | MODEL claude-opus-5-5 | BRANCH simplex_dashboard | TOOL CALLS 23 | FILES CHANGED 0 | TOKENS 127.1k | WITH CACHE READS 2.48M | SUBAGENT TOKENS 0 | STARTED 2026-10-18 17:24 | LAST MESSAGE 2026-10-18 17:29, then Tests: not recorded. The history keeps no test result of its own, only each tool's output cut to 500 characters; the Tool calls tab shows the test commands that ran. 2.48M > 127.1k.
-      ```
-- [x] **E2. The context meter and where its window comes from.** Under the card:
+- [ ] **E2. The context meter and where its window comes from.** Under the card:
       Pass:
       - `CONTEXT WINDOW` with `<context> / 1000 K` or `<context> / 200 K` and a hatched bar.
       - Under it: `The context window is not recorded in the conversation history: 200k is the
@@ -464,12 +351,7 @@ terminal commands only read.
       Fail: no meter, or no source line. Paste them.
       > Expected, do not report: the bar shows the largest single response's context, not the
       > context right now, and it is `/ 200 K` for a session that never went past 200k.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406, 492b01cf: CONTEXT WINDOW 143.9 / 200 K, then The context window is not recorded in the conversation history: 200k is the size the brain's statusline assumes when Claude Code reports none (scripts/statusline.sh), and 1M once a response was larger than 200k, which only the 1M window allows. The bar's hatching was not judged.
-      ```
-- [x] **E3. Memory in context: chips, sort, and the link.** In the `MEMORY IN CONTEXT` card:
+- [ ] **E3. Memory in context: chips, sort, and the link.** In the `MEMORY IN CONTEXT` card:
       Pass:
       - One row per memory recall put into this session, `#<id> <first line>` (11 on
         2026-10-17), with no "predates recall logging" line above them.
@@ -484,12 +366,7 @@ terminal commands only read.
       card.
       > Expected, do not report: a session whose prompts recalled nothing shows `None recorded for
       > this session`.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406, 492b01cf: 4 rows (#153, #164, #251, #415), no predates line; TYPE + INSIGHT · 1, + DECISION · 3. Importance -> m.sort=importance, hover titles decision · importance 8, then 7, 7, 7. + INSIGHT -> m.type=insight, one row (insight · importance 7). Its click -> /memory?id=164, detail #164 · INSIGHT | ACTIVE ... The app_test2 frontend-engineer a... Browser Back -> the session again.
-      ```
-- [x] **E4. A session from before recall logging says so.** In the list, pick `Started` in `Sort`,
+- [ ] **E4. A session from before recall logging says so.** In the list, pick `Started` in `Sort`,
       click `+ OLDER · <n>`, set the arrow to `OLDEST FIRST`, click the top row, then look at
       `MEMORY IN CONTEXT`.
       Pass: a warn-coloured line reads `This session predates recall logging (it begins
@@ -499,14 +376,9 @@ terminal commands only read.
       <!-- src: web/src/sessions/SessionsScreen.tsx predates-recall; server/sessions.py recall_record (oldest of recall_log and the memory_recall state); server/routes/sessions.py predates (no record for the session and ended before it) -->
       Fail: no line, or the line on your own session from D1 too. Paste it.
 
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Started, + OLDER, OLDEST FIRST, top row 94dfc615 · 2026-02-24 03:57 opened: This session predates recall logging (it begins 2026-09-13 17:35): what recall put into its context is not recorded. (colour rgb(227, 210, 127)). Not shown on 492b01cf (count 0).
-      ```
-
 ## F. A long session read to its end
 
-- [x] **F1. Load more reaches the last row of a long session.** In the list, pick `Messages` in
+- [ ] **F1. Load more reaches the last row of a long session.** In the list, pick `Messages` in
       `Sort` and click the top row whose badge reads `DONE` (a finished session: nothing refreshes
       under you). On 2026-10-17 the two longest had 1118 and 1080 messages.
       Pass:
@@ -517,25 +389,15 @@ terminal commands only read.
       <!-- src: web/src/sessions/model.ts EVENTS_PAGE = 200; SessionsScreen.tsx LoadMore ("Load more · " + left + " left"); web/src/sessions/usePages.ts loadMore (each page at its own offset) -->
       Fail: a click that adds nothing, or the button stays with rows left. Paste the button and
       the last row.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Messages, top DONE row 3569fbbe (1186 msg). 200 rows and LOAD MORE · 986 LEFT; clicks: 400/786, 600/586, 800/386, 1000/186, then 1186 rows and the button gone. Last row 12:08:44 AGENT; LAST MESSAGE 2026-10-17 12:08. Screenshot .work/DASH-D1-068/evidence/10-2026-10-17_sessions-manual-tests/F1.png
-      ```
-- [x] **F2. Newest first shows the end at once.** Click `OLDEST FIRST` above the rows.
+- [ ] **F2. Newest first shows the end at once.** Click `OLDEST FIRST` above the rows.
       Pass: it reads `NEWEST FIRST`, and the top row's time has the hour and minute of the session's
       `LAST MESSAGE`. Set it back.
       <!-- src: web/src/sessions/SessionsScreen.tsx TranscriptTab (t.dir), server/routes/sessions.py get_events (dir=desc) -->
       Fail: the top row is the session's first. Paste it.
 
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: button -> NEWEST FIRST, URL ...&t.dir=desc, top row 12:08:44 AGENT, the hour and minute of LAST MESSAGE 2026-10-17 12:08. Set back.
-      ```
-
 ## G. The controls that are switched off
 
-- [x] **G1. Composer, Pause, Save to memory and Stop are off, naming DASH-D1-037.** Hover over each
+- [ ] **G1. Composer, Pause, Save to memory and Stop are off, naming DASH-D1-037.** Hover over each
       of `Send` (under the transcript), and `Pause`, `SAVE TO MEMORY` and `STOP` (top bar), then
       click each once.
       Pass:
@@ -547,14 +409,9 @@ terminal commands only read.
       <!-- src: web/src/sessions/model.ts RUNNER_TITLE; SessionsScreen.tsx Composer, TopBar actions (disabled) -->
       Fail: any of them acts. Paste what happened.
 
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Message input disabled=true; Pause, SAVE TO MEMORY, STOP and SEND all disabled=true, opacity 0.35, each with the hover title Starting and steering Claude sessions is the Claude runner's (DASH-D1-037), not built yet. Typing hello left the box empty; forced clicks on all four changed nothing (URL unchanged). Whether greyed reads well is yours.
-      ```
-
 ## H. The Overview (DASH-D1-033)
 
-- [x] **H1. Recent sessions: the newest sessions, each a link.** Click `Overview` and scroll below
+- [ ] **H1. Recent sessions: the newest sessions, each a link.** Click `Overview` and scroll below
       the project cards.
       Pass:
       - A card `RECENT SESSIONS` with `VIEW ALL →` lists 8 rows, each reading
@@ -566,12 +423,7 @@ terminal commands only read.
       - Back returns to the Overview.
       <!-- src: web/src/sessions/RecentSessions.tsx (RECENT_ROWS = 8, recentPath, recent-hidden hidden_here + " automated … left out among these", sessionHref); server/routes/sessions.py hidden_here -->
       Fail: an automated row in the table, or a link that opens another session. Paste the card.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: card RECENT SESSIONS with VIEW ALL →, 8 rows like 492b01cf · i think we need to change the checklist workflow... · simplex_dashboard · 2026-10-18 17:24 · 127.1k · DASH-D1-065 · ... · DONE. No (no user prompt) rows. Footer 33 automated sessions (no user prompt) left out among these. Click on 492b01cf -> /sessions?id=492b01cf-...; Back -> /overview.
-      ```
-- [x] **H2. Its own sort and Project chips (keys `rs.`).** In the card:
+- [ ] **H2. Its own sort and Project chips (keys `rs.`).** In the card:
       Pass:
       - In the small select (`Started`) pick `Tokens`: the address bar holds `rs.sort=tokens`, and
         the tokens column falls from the top.
@@ -581,12 +433,7 @@ terminal commands only read.
       - The project cards above keep their own `sort`.
       <!-- src: web/src/sessions/model.ts RECENT_SORTS (Started, Tokens, Project (A–Z)), RECENT_PREFIX "rs."; RecentSessions.tsx projectFilter(known, query, "rs.project") -->
       Fail: the project cards re-sort, or the rows do not change. Paste the address bar.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Tokens -> /overview?rs.sort=tokens, 20.82M, 10.71M, 5.75M, 5.69M, 3.35M, 3.19M, 2.95M, 127.1k. Project (A–Z) -> rs.sort=project: app_test2, simplex_dashboard x6, no project last. Chip simplex_dashboard -> rs.project=simplex_dashboard, its 6 sessions (it has only 6, so not 8). The project cards' own Sort stays Name (A–Z).
-      ```
-- [x] **H3. Context budget: one meter per recent session.** Under the card:
+- [ ] **H3. Context budget: one meter per recent session.** Under the card:
       Pass:
       - A card `CONTEXT BUDGET` holds one meter per row of the table, `<8-char id> · <TITLE>`
         with `<context> / 1000 K` or `/ 200 K`.
@@ -594,11 +441,6 @@ terminal commands only read.
         window: 200k, or 1M once a response was larger. The window itself is not recorded.`
       <!-- src: web/src/sessions/RecentSessions.tsx context-budget (Meter per row, kTokens), the note line -->
       Fail: no meters, or meters that do not match the rows. Paste the card.
-
-      **Seen:**
-      ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406 (with rs.project=simplex_dashboard): CONTEXT BUDGET holds 6 meters for 6 rows, e.g. 9DF65D02 · ID LIKE YOU TO PULL LATEST DEVELOP... 504.9 / 1000 K and 492B01CF · I THINK WE NEED... 143.9 / 200 K; then Each session's largest context (input and cache of one response) against its window: 200k, or 1M once a response was larger. The window itself is not recorded.
-      ```
 
 ---
 
@@ -618,9 +460,9 @@ terminal commands only read.
 - Memory in context comes from the hooks' own record (hooks.db), not from the transcript, so it
   begins where that record begins (E4).
 - 301 sessions (on 2026-10-17) have no stored header until the optional
-  `simplex history ingest --rebuild-headers` runs. Until then they have no title, tickets or files,
+  `<user> history ingest --rebuild-headers` runs. Until then they have no title, tickets or files,
   and the search and Has tickets chip cannot find them.
-- The project of a session is its launch folder, or, for a session launched in simplex_mind, the
+- The project of a session is its launch folder, or, for a session launched in <user>_mind, the
   project whose `branch:` it ran on. Sessions recorded before the launch folder was kept, on a
   branch no project uses, show `no project`.
 - Test results and diff text are not in the history (E1, D5).
@@ -631,10 +473,10 @@ terminal commands only read.
 | Command | What it does |
 |---|---|
 | `git branch --show-current && git log -1 --format=%h` | Shows the dashboard folder's branch and commit (P1). Reads only. |
-| `simplex-dashboard` | Starts the dashboard server and opens the browser (P2). It may build the web app first. |
-| `~/projects/simplex_mind/venv/bin/simplex cost --help` | Shows that the brain's CLI runs by its full path (P3). Reads only. |
+| `<user>-dashboard` | Starts the dashboard server and opens the browser (P2). It may build the web app first. |
+| `~/projects/<user>_mind/venv/bin/<user> cost --help` | Shows that the brain's CLI runs by its full path (P3). Reads only. |
 | `curl … /api/sessions?sort=tokens&limit=1` with `data/token` | Asks the dashboard for the session with the most fresh tokens (B3). Reads only. |
-| `~/projects/simplex_mind/venv/bin/simplex cost --session "$S" --json` | The brain's token report for that session (B3). Reads `conversation_history.db` read-only. No spend. |
-| `simplex history ingest --rebuild-headers` | **Not run by this checklist.** Writes to `conversation_history.db`: stores headers for sessions ingested before headers existed. Optional, your choice. |
+| `~/projects/<user>_mind/venv/bin/<user> cost --session "$S" --json` | The brain's token report for that session (B3). Reads `conversation_history.db` read-only. No spend. |
+| `<user> history ingest --rebuild-headers` | **Not run by this checklist.** Writes to `conversation_history.db`: stores headers for sessions ingested before headers existed. Optional, your choice. |
 
 Nothing here writes anything except your marks and the one message in A2.
