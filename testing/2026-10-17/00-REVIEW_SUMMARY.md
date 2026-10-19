@@ -78,3 +78,11 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-054 — Side menu collapses: a button slides the Review / Workspace / Projects menu off to the left and brings it back
 - DASH-D1-055 — Scrollbars match the C64 theme instead of the browser's generic bar
 
+## 16-2026-10-17_runner-comments-sessions-paging-manual-tests.md — 2026-10-19 02:24
+
+**Result:** All 13 steps passed: 10 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P2, C1 and D2 (the user's DevTools throttle) the user's.
+
+**Tickets:**
+- DASH-D1-046 — Checklist runner hides text after an HTML comment marker written inside inline code or a ~~~ fence
+- DASH-D1-049 — Minor (re-review Sessions): web/src/sessions/usePages.ts:1829-1864 a live re-read can overwrite a L…
+

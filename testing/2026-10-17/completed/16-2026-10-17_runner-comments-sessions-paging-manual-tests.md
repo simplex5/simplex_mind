@@ -30,8 +30,8 @@ is never saved.
 **Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
 **Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
-**Covers:** web/src/checklist, web/src/sessions/usePages.ts, web/src/sessions/SessionsScreen.tsx, server/checklist_steps.py, server/paths.py, bin/simplex-dashboard
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Covers:** web/src/checklist, web/src/sessions/usePages.ts, web/src/sessions/SessionsScreen.tsx, server/checklist_steps.py, server/paths.py, bin/<user>-dashboard
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **Tabs.**
@@ -48,32 +48,32 @@ file readable even in a runner that still has the old rule, before P2 restarts i
 ## Prerequisites
 
 The dashboard has no venv of its own; nothing has to be activated. The commands below call
-simplex_mind's Python by its full path. The repository has no remote, so there is nothing to pull.
+<user>_mind's Python by its full path. The repository has no remote, so there is nothing to pull.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, and you note the time.** In the terminal where
-      `simplex-dashboard` runs, press Ctrl-C, then start it again with the time printed first:
+      `<user>-dashboard` runs, press Ctrl-C, then start it again with the time printed first:
       ```
-      date '+restarted %Y-%m-%d %H:%M' && simplex-dashboard
+      date '+restarted %Y-%m-%d %H:%M' && <user>-dashboard
       ```
       Pass: the first line is `restarted` with today's date and the time. Write it in this step's Evidence box
-      Then possibly `simplex-dashboard: building the web app`, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
+      Then possibly `<user>-dashboard: building the web app`, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
       opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
       > B1 needs this time: marks saved before it were made by the old code.
 - [ ] **P3. Tab 1 runs the new pages.** A tab opened before P2 still runs the old pages until it
       is reloaded. Paste this into tab 1's address bar and press Enter (or press F5 if it is already
       there):
       ```
-      http://127.0.0.1:4317/checklists/simplex_dashboard/2026-10-17/16-2026-10-17_runner-comments-sessions-paging-manual-tests.md
+      http://127.0.0.1:4317/checklists/<user>_dashboard/2026-10-17/16-2026-10-17_runner-comments-sessions-paging-manual-tests.md
       ```
       Pass: this checklist opens with the meter `N OF 13 MARKED` in the toolbar.
       <!-- src: web/src/checklist/view.tsx RunnerToolbar (marked + " of " + total + " marked"); web/src/checklist/route.ts runnerPath -->
@@ -89,7 +89,7 @@ corrected, so A1 takes a copy of its text as it stood at 3c29d40, the case this 
 
 - [ ] **A1. Write the two scratch files: checklist 01 at 3c29d40, and a probe.** In any terminal:
       ```
-      mkdir -p ~/dashboard-test-046 && git -C /home/simplex/projects/simplex_dashboard show 3c29d40:testing/2026-10-17/01-2026-10-17_dashboard-v1-manual-tests.md > ~/dashboard-test-046/01-at-3c29d40-manual-tests.md && printf '# Comment rule probe (DASH-D1-046)\n\n- [ ] **A1. A marker in a code span.** This line shows `\074\041-- src: probe.py shown --\076` in a code box.\n- [ ] **A2. A real comment.** Before \074\041-- this is hidden --\076 after.\n- [ ] **A3. A tilde fence.** Below is a tilde fence:\n      ~~~\n      \074\041-- inside the tilde fence --\076\n      ~~~\n- [ ] **A4. An unclosed marker.** Here an unclosed \074\041-- marker is text.\n- [ ] **A5. The last step.** Still here.\n' > ~/dashboard-test-046/probe-046-manual-tests.md && ls ~/dashboard-test-046
+      mkdir -p ~/dashboard-test-046 && git -C /home/<user>/projects/<user>_dashboard show 3c29d40:testing/2026-10-17/01-2026-10-17_dashboard-v1-manual-tests.md > ~/dashboard-test-046/01-at-3c29d40-manual-tests.md && printf '# Comment rule probe (DASH-D1-046)\n\n- [ ] **A1. A marker in a code span.** This line shows `\074\041-- src: probe.py shown --\076` in a code box.\n- [ ] **A2. A real comment.** Before \074\041-- this is hidden --\076 after.\n- [ ] **A3. A tilde fence.** Below is a tilde fence:\n      ~~~\n      \074\041-- inside the tilde fence --\076\n      ~~~\n- [ ] **A4. An unclosed marker.** Here an unclosed \074\041-- marker is text.\n- [ ] **A5. The last step.** Still here.\n' > ~/dashboard-test-046/probe-046-manual-tests.md && ls ~/dashboard-test-046
       ```
       Pass: two lines, `01-at-3c29d40-manual-tests.md` and `probe-046-manual-tests.md`.
       Fail: `fatal:` from git, or only one name. Paste the output.
@@ -97,7 +97,7 @@ corrected, so A1 takes a copy of its text as it stood at 3c29d40, the case this 
       > closing, so this file never holds a marker of its own.
 - [ ] **A2. The server's step parser reads the copy's steps D1 to D4 whole.** In any terminal:
       ```
-      cd /home/simplex/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -c "if 1:
+      cd /home/<user>/projects/<user>_dashboard && ~/projects/<user>_mind/venv/bin/python -c "if 1:
           import os
           from server import checklist_steps
           text = open(os.path.expanduser('~/dashboard-test-046/01-at-3c29d40-manual-tests.md'), newline='').read()
@@ -173,7 +173,7 @@ this checklist was written there were none on this machine, so B1 may be skipped
 
 - [ ] **B1. A checklist with marks from before P2 shows them all.** In any terminal:
       ```
-      cd /home/simplex/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -c "if 1:
+      cd /home/<user>/projects/<user>_dashboard && ~/projects/<user>_mind/venv/bin/python -c "if 1:
           import json, time
           from pathlib import Path
           from server import paths, checklist_steps
@@ -351,10 +351,10 @@ result says what it covers.
 | Command | What it does |
 |---|---|
 | `git branch --show-current && git log -1 --format=%h` | Shows the dashboard folder's branch and commit (P1). Reads only. |
-| `date '+restarted %Y-%m-%d %H:%M' && simplex-dashboard` | Prints the time, then starts the dashboard and opens the browser (P2). It may build the web app first. |
+| `date '+restarted %Y-%m-%d %H:%M' && <user>-dashboard` | Prints the time, then starts the dashboard and opens the browser (P2). It may build the web app first. |
 | `mkdir -p ~/dashboard-test-046 && git -C … show 3c29d40:… > … && printf … > …` | Writes the copy of checklist 01 at 3c29d40 and the 10-line probe file (A1). Reads the repository's history; writes only into `~/dashboard-test-046`. |
-| `~/projects/simplex_mind/venv/bin/python -c "… checklist_steps.steps …"` | Runs the server's step parser on that copy and prints D1 to D4's titles (A2). Reads only. |
-| `~/projects/simplex_mind/venv/bin/python -c "… data/marks …"` | Lists your marks in progress with the meter each checklist should show (B1). Reads `data/marks/`, the checklists and projects.yaml only. |
+| `~/projects/<user>_mind/venv/bin/python -c "… checklist_steps.steps …"` | Runs the server's step parser on that copy and prints D1 to D4's titles (A2). Reads only. |
+| `~/projects/<user>_mind/venv/bin/python -c "… data/marks …"` | Lists your marks in progress with the meter each checklist should show (B1). Reads `data/marks/`, the checklists and projects.yaml only. |
 | `question: say ok` (to Claude) | Makes your session `RUNNING` for 2 minutes (C2). One message, recorded by the brain as usual. |
 | Chrome developer tools, Network panel throttling | Slows tab 2's requests to 6 seconds (C1); switched off in D2. |
 | `rm -r ~/dashboard-test-046` | Removes the probe folder (D1). |
