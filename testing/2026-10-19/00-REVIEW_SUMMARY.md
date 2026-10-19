@@ -15,3 +15,11 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-043 — Implementer (6b): the sort and filter toolbar takes about 400 px of height in a 1000 px tall window
 - DASH-D1-031 — Rounds page as the design hand-off specifies (a ticket's manual-test rounds, pass/fail trend, step history, carried-over failures), with sort by date and the standing-rule filters
 
+## 02-2026-10-19_other-computers-add-finding-manual-tests.md — 2026-10-19 03:55
+
+**Result:** All 6 ticked by the user on the agent's evidence: B1-B2 (Add finding) run in a sandbox; A1-A4 (install) a Linux dry run on D1 in a throwaway home from a fresh GitHub clone. Windows (Git Bash) and macOS installs not yet run on a real machine.
+
+**Tickets:**
+- DASH-D1-070 — Run the dashboard on the other computers: Windows, macOS, Linux (fast path: own private repo, one command)
+- DASH-D1-009 — P6 issues: the issue editor with pins, expected/actual, repro steps with dictation, attached docs, packet with templates, Copy and Send (a bug ticket, R-D16), batch send, Log issue with screenshot from a failed checklist step (README §1, §1b, §2; DATA_MODEL)
+
