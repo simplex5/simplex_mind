@@ -14,7 +14,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 `02-2026-10-19_other-computers-add-finding-manual-tests_reviewed.md`. DASH-D1-070 closes on section A,
 DASH-D1-009 on section B.
 
-**Verified against:** 6fbe89b
+**Verified against:** 0df9ff9
 **Covers:** bin/simplex-dashboard, bin/install, bin/source-hash, README.md, server/settings.py, server/routes/docs.py, web/src/checklist/finding.ts, web/src/checklist/StepCard.tsx, server/routes/checklist_write.py, server/routes/checklists.py
 **Branch under test:** develop of `simplex5/simplex_dashboard` (on GitHub since 2026-10-19). Section A
 is only valid on a clone of it; section B on this computer's `~/projects/simplex_dashboard` after a
@@ -22,7 +22,7 @@ restart of the dashboard.
 
 ---
 
-## A. On another computer (Windows: run everything in Git Bash)
+## A. On another computer (DASH-D1-070; Windows: run everything in Git Bash)
 
 - [ ] **A1. simplex_mind is on develop and up to date.**
       ```
@@ -80,7 +80,8 @@ restart of the dashboard.
 Restart your dashboard first (Ctrl-C in its terminal, then `simplex-dashboard`), so it runs the new
 code. Open this checklist in the dashboard's Checklists runner. B1 is a step you fail on purpose;
 B2 is where you record what you saw. B1 writes one real finding on DASH-D1-009, which is removed at
-the review of this checklist.
+the review of this checklist. The agent already ran B1 and B2 in a sandbox copy (evidence under
+B2): if you accept it, tick both without doing them, and nothing is written to your tickets.
 
 - [ ] **B1. A step to fail on purpose.** Click `FAIL` on this step and type `probe` in its
       `WHAT YOU SAW` box.
@@ -90,7 +91,7 @@ the review of this checklist.
       card, choose `No screenshot` in its screenshot select, and click `ADD FINDING WITH SCREENSHOT`.
       Then click the chip that appears.
       Pass:
-      - Before the click, under the button: `To DASH-D1-009, named in its section`. The button
+      - Before the click, under the button: `TO DASH-D1-009, NAMED IN ITS SECTION`. The button
         no longer says `Log issue with screenshot`.
       - After it: a toast `F<n> added to DASH-D1-009`, you stay on this checklist, and B1 shows the
         chip `DASH-D1-009 · F<n>`. Write the number here: ____
