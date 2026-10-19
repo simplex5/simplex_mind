@@ -4,7 +4,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `02-2026-10-07_ticket-findings-groups-manual-tests_reviewed.md`. SIMP-D2-155 closes
 only on your marks; section J holds four questions only you can answer.
 
-**Verified against:** 556fc4a497fb12a4c9885a027f468f76d1ba0e7c
+**Verified against:** 556fc4a497fb12a4c9885a027f468f76d1ba0e7c; steps H5 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
 **Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_read.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_merge.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/checklist_new.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py
 **Branch under test:** animal-town — this check is only valid on a checkout that carries the
 code (a different branch runs different code). That checkout is `H:/projects/simplex_mind`
@@ -523,8 +523,10 @@ Every command in this section is the real `simplex` and only reads. The numbers 
       simplex doctor | grep -A1 "closure-guard"
       ```
       Pass:
-      `[WARN] closure-guard: v4 schema (origin, user_facing/checklist, findings/groups/merged): brain, animal-town; awaiting migration: gta4-debug, dlss5, florida-property-tax`
-      `       -> any ticket operation on that project migrates it (runs on connect)`
+      `[ OK ] closure-guard: v5 schema (origin, user_facing/checklist, findings/groups/merged, consideration type): brain, animal-town, ...`
+      naming every registered project; a project not yet opened by the new code instead shows
+      `[WARN] ...; awaiting migration: <names>` and a `-> any ticket operation on that project migrates it (runs on connect)` line.
+      (Written as `v4 schema` with a WARN on 2026-10-07; a17828c made it v5 on 2026-10-09.)
       <!-- src: doctor.py check_closure_guard -->
       Fail: `animal-town` or `brain` after `awaiting migration:`, or a `[FAIL]`. Paste the lines.
 

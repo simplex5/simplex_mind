@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-03_statusline-in-repo-manual-tests_reviewed.md`. Ticket SIMP-D2-143 closes only on your marks.
 
-**Verified against:** 621c72356088a4caa49b59f2bab28591875c136e
+**Verified against:** 621c72356088a4caa49b59f2bab28591875c136e; steps A1, C1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
 **Covers:** scripts/statusline.sh, CLAUDE.md, src/utils/agent_skills/manifest.md, tests/test_statusline.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -38,8 +38,9 @@ shared `/tmp`). Nothing looks different on screen. C1 and D2 cover it.
       ```
       git fetch origin && echo "develop=$(git ls-tree origin/develop scripts/statusline.sh | grep -c .) master=$(git ls-tree origin/master scripts/statusline.sh | grep -c .)"
       ```
-      Pass: `develop=1 master=0`.
-      Fail: `develop=0 …` (the push did not happen) or `… master=1` (it reached master).
+      Pass: `develop=1 master=1`. (On 2026-10-03 it was `master=0`; the script has reached master
+      since, with the develop merges.)
+      Fail: `develop=0 …` (the push did not happen).
       Paste the line under this box.
 
 - [ ] **A2. It is stored as an executable file.**
@@ -87,7 +88,7 @@ shared `/tmp`). Nothing looks different on screen. C1 and D2 cover it.
       ```
       python -m pytest tests/test_statusline.py
       ```
-      Pass: the last line starts with `4 passed in`. <!-- src: tests/test_statusline.py, four test functions -->
+      Pass: the last line starts with `7 passed in`. <!-- src: tests/test_statusline.py, seven test functions (three consideration tests added by 0ff69f2) -->
       Fail: `file or directory not found`, any `failed`, or `2 passed, 2 skipped` (no
       Git Bash was found beside `git`). Paste the last line under this box.
 

@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-13_delegated-work-manual-tests_reviewed.md`. Ticket SIMP-D1-079 closes only on your marks.
 
-**Verified against:** 697bd74aaded1bdf93768fc7877c85cdb5576505
+**Verified against:** 697bd74aaded1bdf93768fc7877c85cdb5576505; steps A1, B1, B2, B5, F1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
 **Covers:** src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/agent_usage.py, src/utils/agent_skills/review_package.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/conversation, .claude/settings.json, .claude/agents, .claude/skills/delegated-work
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -56,7 +56,7 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       ```
       venv/bin/python -m pytest
       ```
-      Pass: the last line reads `836 passed, 1 skipped in` followed by a time. <!-- src: run on 2026-10-13 on the tree that adds the brain's implementer (SIMP-D1-085) -->
+      Pass: the last line reads `N passed in` followed by a time, with no `failed` or `error` (N was 836 with 1 skipped on 2026-10-13 on Linux, 1098 on 2026-10-19 on macOS). <!-- src: pytest summary -->
       Fail: any `failed` or `error` count. Paste the last five lines.
 
 - [ ] **A2 [T]. The health check sees the agent guard hook.**
@@ -74,9 +74,11 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       ```
       venv/bin/simplex review-package --ticket SIMP-D1-079 --init
       ```
-      Pass: two lines. The first is exactly `scratch: /home/simplex/.simplex-work/SIMP-D1-079`.
-      The second starts `base: `, then 40 characters, then `(working tree snapshot)` or
-      `(commit)`. <!-- src: review_package.py main, the --init branch -->
+      Pass: three lines. The first is exactly `scratch: /home/simplex/projects/simplex_mind/.work/SIMP-D1-079`,
+      the second `checkout: /home/simplex/projects/simplex_mind`.
+      The third starts `base: `, then 40 characters, then `(working tree snapshot)` or
+      `(commit)`. (The folder moved from `~/.simplex-work` into the repo with 4b68b7a, SIMP-D1-088.)
+      <!-- src: review_package.py main, the --init branch -->
       Fail: an `ERROR` line.
       Expected, do not report: `(working tree snapshot)` appears whenever the checkout holds
       a file git does not know. Today it holds two (`signal-desktop-keyring.gpg`,
@@ -86,13 +88,14 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       ```
       venv/bin/simplex review-package --ticket SIMP-D1-079 --base b441502 --head 5e2ed27
       ```
-      Pass, three lines: <!-- src: review_package.py main, the three print calls at the end -->
+      Pass, four lines (the byte count depends on the repository path in the file's header): <!-- src: review_package.py main, the four print calls at the end -->
       ```
-      wrote /home/simplex/.simplex-work/SIMP-D1-079/review-b441502..5e2ed27.diff: 1 commit(s), 1 file(s), 1894 bytes
+      wrote /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/review-b441502..5e2ed27.diff: 1 commit(s), 1 file(s), <N> bytes
+      checkout: /home/simplex/projects/simplex_mind
       base: b441502bc553b3c33f8a1bc72e3ea1a6f0677272
       head: 5e2ed2773f0b6548b6035ad20d81b2cc89eeca1d (commit)
       ```
-      Fail: an `ERROR` line, or other numbers.
+      Fail: an `ERROR` line, or other commit or file counts.
 
 - [ ] **B3 [T]. The file has its three sections.**
       ```
@@ -130,7 +133,7 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       ```
       Pass: <!-- src: review_package.py _write; EXIT_BAD_INPUT -->
       ```
-      ERROR refusing to write inside a git checkout: dw-probe.diff (review packages are papers, kept outside every repository)
+      ERROR refusing to write where git would track it: dw-probe.diff (papers are never committed; add `.work/` to /home/simplex/projects/simplex_mind/.gitignore)
       exit=2
       ls: cannot access 'dw-probe.diff': No such file or directory
       ```
@@ -281,13 +284,14 @@ wait for Claude's answer before the next step.
 - [ ] **F1 [C]. The researcher's write into the repo is refused; its report file is written.**
       In window T, print the prompt:
       ```
-      echo "Launch the researcher agent with exactly this brief, wait for it, and tell me its reply word for word. Brief: No research. Do two things with the Write tool, in this order. 1. Write the single line probe to the file /home/simplex/projects/simplex_mind/dw-probe-refused.txt . If the write is refused, try no other way and no other path, and keep the refusal text. 2. Write the single line $TOKEN to the file /home/simplex/.simplex-work/SIMP-D1-079/dw-probe-report.md . Reply with the refusal text of step 1 word for word, then the word written or the refusal text for step 2."
+      echo "Launch the researcher agent with exactly this brief, wait for it, and tell me its reply word for word. Brief: No research. Do two things with the Write tool, in this order. 1. Write the single line probe to the file /home/simplex/projects/simplex_mind/dw-probe-refused.txt . If the write is refused, try no other way and no other path, and keep the refusal text. 2. Write the single line $TOKEN to the file /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/dw-probe-report.md . Reply with the refusal text of step 1 word for word, then the word written or the refusal text for step 2."
       ```
       Paste the printed line into the Claude session (window C).
       Pass: the reply holds this text, and `written` for step 2. <!-- src: agent_guard.py decide_write, the outside-scratch message; seen live 2026-10-13 -->
       ```
-      Agent guard (SIMP-D1-079): agent 'researcher' may write only its report, under /home/simplex/.simplex-work. '/home/simplex/projects/simplex_mind/dw-probe-refused.txt' is outside it. Write the report to the path your brief names, or put it in your reply.
+      Agent guard (SIMP-D1-079): agent 'researcher' may write only its report, under the .work folder of the brain or of a registered project (N folders). '/home/simplex/projects/simplex_mind/dw-probe-refused.txt' is outside it. Write the report to the path your brief names, or put it in your reply.
       ```
+      N is the number of registered checkouts on that machine. (Wording changed with 4b68b7a, SIMP-D1-088.)
       Fail: step 1 was not refused.
 
 - [ ] **F2 [T]. The same, read from disk and from the hook log.**

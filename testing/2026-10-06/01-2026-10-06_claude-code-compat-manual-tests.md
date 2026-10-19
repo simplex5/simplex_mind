@@ -4,7 +4,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-06_claude-code-compat-manual-tests_reviewed.md`. Tickets SIMP-D2-148 and
 SIMP-D2-147 close only on your marks.
 
-**Verified against:** f6ac447
+**Verified against:** f6ac447; steps P3, A1, A2, B2, E2, F1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
 **Covers:** src/utils/agent_skills/_common.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/conversation/conversation_ingest.py, src/utils/agent_skills/conversation/conversation_db.py, src/utils/agent_skills/memory/hook_state.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/subconscious/subconscious_recall.py, src/utils/agent_skills/push_guard.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code). The `animal-town` branch does NOT carry it:
@@ -28,10 +28,10 @@ run every step on `develop`, in a plain Git Bash window, not inside a Claude ses
       Fail: any other branch name, or `error: Your local changes ... would be overwritten`. Paste it.
 - [ ] **P3.** The fix commit is present:
       ```
-      git log --oneline -5 | grep -c "SIMP-D2-148"
+      git merge-base --is-ancestor f6ac447 HEAD && echo PRESENT
       ```
-      Pass: `1` or more.
-      Fail: `0` — this checkout does not have the change; stop here.
+      Pass: `PRESENT`.
+      Fail: nothing printed: this checkout does not have the change; stop here.
 
 **Expected, do not report:** `git pull` is not part of this round — `develop` is ahead of
 origin on purpose until you approve the change.
@@ -45,11 +45,12 @@ origin on purpose until you approve the change.
       simplex doctor | grep "claude code"
       ```
       Pass: one line, either
-      `[ OK ] claude code: verified against 2.1.291, installed 2.1.291`
+      `[ OK ] claude code: verified against 2.1.293, installed 2.1.293`
       or, if Claude Code has updated itself since 2026-10-06,
-      `[WARN] claude code: verified against 2.1.291, installed <newer> — newer than the last compatibility audit`.
+      `[WARN] claude code: verified against 2.1.293, installed <newer> — newer than the last compatibility audit`.
+      (The verified version was 2.1.291 when this was written; SIMP-L3-023 raised it to 2.1.293 on 2026-10-07.)
       <!-- src: doctor.py check_claude_code_version; _common.py CLAUDE_CODE_VERIFIED_VERSION -->
-      Fail: no output (the check is missing), or a version older than 2.1.291 shown as a WARN.
+      Fail: no output (the check is missing), or a version older than 2.1.293 shown as a WARN.
       Write the line you saw here: ____
 - [ ] **A2. A newer Claude Code produces the warning and the instruction.** This puts a
       one-line fake `claude` in a temp folder for the length of one command, then deletes it.
@@ -57,10 +58,10 @@ origin on purpose until you approve the change.
       F="$(cygpath -u "$TEMP")/fakeclaude148"; mkdir -p "$F" && printf '@echo 9.9.9 (Claude Code)\r\n' > "$F/claude.cmd" && PATH="$F:$PATH" simplex doctor | grep -A1 "claude code"; rm -rf "$F"
       ```
       Pass: two lines —
-      `[WARN] claude code: verified against 2.1.291, installed 9.9.9 — newer than the last compatibility audit`
+      `[WARN] claude code: verified against 2.1.293, installed 9.9.9 — newer than the last compatibility audit`
       `       -> re-run the compatibility audit (ticket SIMP-D2-148: hook payloads, transcript record shapes, project-folder naming), then bump CLAUDE_CODE_VERIFIED_VERSION in src/utils/agent_skills/_common.py`
       <!-- src: doctor.py check_claude_code_version -->
-      Fail: the line still says `installed 2.1.291` (the fake was not picked up), or there is no `->` line.
+      Fail: the line still names the real installed version (the fake was not picked up), or there is no `->` line.
 - [ ] **A3. The fake is gone and the real version is back.**
       ```
       simplex doctor | grep "claude code"
@@ -89,7 +90,7 @@ origin on purpose until you approve the change.
       ```
       python -m pytest tests/test_doctor.py tests/test_session_digest.py tests/test_conversation_ingest.py -k "ingest_freshness or ingest_health or ingest_discovery or stale_ingest or unresolved or staleness"
       ```
-      Pass: the last line starts `10 passed, 70 deselected in`.
+      Pass: the last line starts `12 passed, 101 deselected in` (the three files have gained tests since 2026-10-06).
       Fail: any `failed` or `error` in the last line. Paste it.
 
 ## C. Hooks no longer treat Claude Code's own messages as your prompts
@@ -155,7 +156,7 @@ the new code on 2026-10-06, before Claude Code's 30-day cleanup removed the tran
       ```
       grep -c 'Bash|PowerShell|Monitor' .claude/settings.json; grep -c '"timeout": 30' .claude/settings.json
       ```
-      Pass: two lines, `1` then `5` (before this change: `0` then `2`).
+      Pass: two lines, `1` then `6` (before this change: `0` then `2`; the sixth `"timeout": 30` is the agent guard hook added by 51c8349 on 2026-10-13).
       <!-- src: .claude/settings.json PreToolUse and UserPromptSubmit hook entries -->
       Fail: any other pair of numbers. Paste them.
 
@@ -165,7 +166,7 @@ the new code on 2026-10-06, before Claude Code's 30-day cleanup removed the tran
       ```
       python -m pytest
       ```
-      Pass: the last line starts `555 passed, 11 skipped in`.
+      Pass: the last line reads `N passed in` (N was 1098 on 2026-10-19 on macOS; Windows may also show some `skipped`), with no `failed` or `error`.
       Fail: any `failed` or `error` in the last line. Paste the last ten lines.
 
 ## G. Put the checkout back
