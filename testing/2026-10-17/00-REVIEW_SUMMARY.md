@@ -32,3 +32,12 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 05-2026-10-17_runner-filter-toolbar-manual-tests.md — 2026-10-19 01:55
+
+**Result:** All 29 steps passed: 25 by the agent pass in a sandbox (DASH-D1-068) and confirmed by the user's ticks, P1-P3 and C4 (the hover tooltip) by the user; no fails. Known limit corrected: Captures scrolls sideways below about 485 px.
+
+**Tickets:**
+- DASH-D1-023 — Checklist runner: filter the steps to show only unmarked, failed or passed, with counts per state
+- DASH-D1-036 — Checklist runner: Open .md and Preview reviewed.md toolbar actions (hand-off README §2)
+- DASH-D1-042 — A long watched-folder path pushes the Captures badge out of the banner and adds a horizontal scrollbar
+
