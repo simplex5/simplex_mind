@@ -117,3 +117,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-045 — The shared filter row's Project chips show simplex_mind in uppercase (R-D12 says it keeps its lowercase)
 - DASH-D1-047 — Captures: the issue label on a capture card is cut by UTF-16 units and can show half an emoji (web/src/captures/model.ts:120)
 
+## 11-2026-10-17_docs-notes-manual-tests.md — 2026-10-19 02:36
+
+**Result:** All 37 steps passed: 33 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P2, F1 (Open in editor), H2 and H4 the user's.
+
+**Tickets:**
+- DASH-D1-032 — Docs & notes library: index each project's docs, notes, records and session logs, search them, read them, and attach them to an issue (hand-off README §4, ARCHITECTURE §4)
+
