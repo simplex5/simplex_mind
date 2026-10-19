@@ -61,7 +61,8 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    `notes/` (DASH-D1-029), `memory-reviewed.json` (memory ids only, R-D39),
    `board-profiles.json` (the Board's saved filter profiles, DASH-D1-065),
    `settings.json`, `templates.json` if the user makes one. Outside those, two acts: Open in editor
-   runs `xdg-open` on an indexed doc (DASH-D1-032), and Delete moves
+   opens an indexed doc with the system's opener (`xdg-open` on Linux, `open` on macOS, `os.startfile` on
+   Windows; DASH-D1-032, DASH-D1-070), and Delete (Linux only; DASH-D1-071) moves
    a screenshot (the watched folder's original, or the stored copy) to the system trash, after a
    confirm dialog naming the paths (memory #386); nothing is ever deleted for good.
 3. Checklist marks in progress are saved under this repo's `data/marks/` (git-ignored), never
