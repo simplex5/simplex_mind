@@ -18,7 +18,7 @@ your marks.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099; every step still matches the code. Known limits no longer says relative addresses are cleaned only by the dashboard: since 2671620 the extension reduces them with the same rule as the server before anything leaves the browser. Covers adds web/src/captures (the CONTEXT and NEW badges, the delete dialog). P1 asks for db7a099.
 **Covers:** extension, server/captures.py, server/routes/captures.py, web/src/issues, web/src/captures
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **Never paste your dashboard token into this checklist.** Step A4 has you copy the dashboard's start
@@ -27,7 +27,7 @@ into the extension's options field. Evidence you send back is kept in the reposi
 
 **What this changes. Read this before you start.**
 - **The extension is installed into your Chrome** until G5 removes it.
-- **One real bug ticket.** E1 creates it in `simplex_dashboard`'s tickets, reported by you. G1 closes
+- **One real bug ticket.** E1 creates it in `<user>_dashboard`'s tickets, reported by you. G1 closes
   it as Won't fix.
 - **Three screenshots** (C1, D1, F2). G2 moves all three to your desktop Trash. Use throwaway
   screenshots: the screen you capture does not matter.
@@ -64,27 +64,27 @@ Firefox.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the terminal
-      where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then a line starting
-      `simplex_dashboard: http://127.0.0.1:4317/#token=`, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and Chrome opens
+      Pass: possibly `<user>-dashboard: building the web app` first, then a line starting
+      `<user>_dashboard: http://127.0.0.1:4317/#token=`, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and Chrome opens
       the dashboard. Do not paste the `#token=` line here.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop"; server/__main__.py start_line "simplex_dashboard: " + auth.start_url -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop"; server/__main__.py start_line "<user>_dashboard: " + auth.start_url -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output
       without the token.
 - [ ] **P3. Tab 1: this checklist in the runner.** If this checklist is not already open, paste this
       into the address bar and press Enter:
       ```
-      http://127.0.0.1:4317/checklists/simplex_dashboard/2026-10-17/07-2026-10-17_console-network-capture-manual-tests.md
+      http://127.0.0.1:4317/checklists/<user>_dashboard/2026-10-17/07-2026-10-17_console-network-capture-manual-tests.md
       ```
       Pass: this checklist, with the toolbar `N OF 39 MARKED`, `SAVED`, `OPEN .MD`,
       `PREVIEW REVIEWED.MD`, `DOWNLOAD`, `SEND BACK`.
@@ -108,19 +108,19 @@ Firefox.
 - [ ] **A1. Load it unpacked.**
       1. In a new tab, open `chrome://extensions` (type it into the address bar).
       2. Switch on **Developer mode** (top right).
-      3. Press **Load unpacked** and choose the folder `/home/simplex/projects/simplex_dashboard/extension`.
+      3. Press **Load unpacked** and choose the folder `/home/<user>/projects/<user>_dashboard/extension`.
 
-      Pass: a card `simplex_mind capture` with `0.1.0`, the description
-      `Sends the last 30 s of an opted-in page's console and requests to a simplex_mind dashboard capture.`,
+      Pass: a card `<user>_mind capture` with `0.1.0`, the description
+      `Sends the last 30 s of an opted-in page's console and requests to a <user>_mind dashboard capture.`,
       its switch on, and no red `Errors` button.
       <!-- src: extension/manifest.json name, version, description -->
       Fail: a red `Errors` button, or a `Failed to load extension` box. Paste its text.
       > Expected, do not report: the card's ID is 32 letters and differs on every machine; Chrome
       > derives it from the folder.
 - [ ] **A2. The popup, before it is linked.** Click the puzzle-piece icon in Chrome's toolbar, then
-      the pin beside `simplex_mind capture`, so its icon stays in the toolbar. Go to tab 2 and click
+      the pin beside `<user>_mind capture`, so its icon stays in the toolbar. Go to tab 2 and click
       that icon.
-      Pass: a small window titled `simplex_mind capture` with:
+      Pass: a small window titled `<user>_mind capture` with:
       - `ORIGIN` `http://127.0.0.1:4317` and an unticked box `Capture this origin`;
       - `DASHBOARD` `not linked: paste the start URL in the options` in red;
       - `BUFFERED, LAST 30 S` `not captured: this origin is not opted in`;
@@ -129,7 +129,7 @@ Firefox.
       Fail: anything else. Paste the popup's lines.
       > Do not tick `Capture this origin` here: this tab is the dashboard itself.
 - [ ] **A3. Options refuses an address that is not your dashboard.** Click `Options` in the popup. A
-      tab `simplex_mind capture - options` opens. Paste this into `DASHBOARD START URL` and press `SAVE`:
+      tab `<user>_mind capture - options` opens. Paste this into `DASHBOARD START URL` and press `SAVE`:
       ```
       http://example.com/#token=x
       ```
@@ -139,10 +139,10 @@ Firefox.
       <!-- src: extension/lib/link.js parseStartUrl (BadStartUrl "the dashboard runs on ..."); extension/options.js show() -->
       Fail: `Saved.`, or no line. Paste the line.
 - [ ] **A4. Save your dashboard's start URL.** Find the line the dashboard printed at P2, starting
-      `simplex_dashboard: http://127.0.0.1:4317/#token=`, and copy the address part (from `http` to
+      `<user>_dashboard: http://127.0.0.1:4317/#token=`, and copy the address part (from `http` to
       the end). If it has scrolled away, this prints it again in your terminal:
       ```
-      echo "http://127.0.0.1:4317/#token=$(cat /home/simplex/projects/simplex_dashboard/data/token)"
+      echo "http://127.0.0.1:4317/#token=$(cat /home/<user>/projects/<user>_dashboard/data/token)"
       ```
       Paste the address into `DASHBOARD START URL` (it shows as dots) and press `SAVE`.
       Pass: `Saved. Test link checks the token.` in green, the field empties, and `LINKED TO` reads
@@ -157,7 +157,7 @@ Firefox.
       pasted an older token: repeat A4), or `cannot reach http://127.0.0.1:4317: is the dashboard running?`.
       Paste the line.
 - [ ] **A6. The hotkey is registered.** Open `chrome://extensions/shortcuts` in this tab.
-      Pass: under `simplex_mind capture`, `Send the last 30 s to the newest capture` with `Ctrl + Shift + Y`.
+      Pass: under `<user>_mind capture`, `Send the last 30 s to the newest capture` with `Ctrl + Shift + Y`.
       <!-- src: extension/manifest.json commands "send-to-newest" (suggested_key Ctrl+Shift+Y, description) -->
       Fail: the field is empty (another extension took the keys). Click its pencil, press
       Ctrl+Shift+Y, and write here which keys you set; use those keys in D2. Then tick this step.
@@ -245,7 +245,7 @@ Firefox.
       `skipped` under Evidence. The reviewer could not check whether Chrome's permission prompt
       closes the popup before the opt-in is recorded. That is what this step finds out.
       1. In tab 3, open `https://example.com` and click the extension's icon.
-      2. Tick `Capture this origin`. Chrome asks: `simplex_mind capture` wants to read and change
+      2. Tick `Capture this origin`. Chrome asks: `<user>_mind capture` wants to read and change
          your data on `example.com`. Press `Allow`.
       3. Click the extension's icon again.
       4. Untick `Capture this origin`, then go back to the test page in tab 3 (Alt+Left).
@@ -284,7 +284,7 @@ Firefox.
       Fail: a red line. Paste it.
 - [ ] **C3. The stored file has the console and no secret.** In your second terminal:
       ```
-      cd /home/simplex/projects/simplex_dashboard && F=$(ls -t data/captures/*.context.json | head -1) && echo "$F" && grep -c cl07 "$F" && grep -c -E 'SECRET|token=|\?' "$F"
+      cd /home/<user>/projects/<user>_dashboard && F=$(ls -t data/captures/*.context.json | head -1) && echo "$F" && grep -c cl07 "$F" && grep -c -E 'SECRET|token=|\?' "$F"
       ```
       Pass: three lines: `data/captures/c….context.json` (the C2 id), then `1`, then `0`.
       <!-- src: server/captures.py set_context (one JSON line, <id>.context.json), clean_context (strip_url, strip_text_urls) -->
@@ -321,7 +321,7 @@ Firefox.
       > reopened page is captured from its first line.
 - [ ] **D3. Two context files are this page's.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && grep -l cl07 data/captures/*.context.json | wc -l
+      cd /home/<user>/projects/<user>_dashboard && grep -l cl07 data/captures/*.context.json | wc -l
       ```
       Pass: `2` (C1's and D1's).
       Fail: another number. Paste it.
@@ -330,10 +330,10 @@ Firefox.
 
 - [ ] **E1. A throwaway issue.** In tab 2, paste this and press Enter:
       ```
-      http://127.0.0.1:4317/review/issues?project=simplex_dashboard
+      http://127.0.0.1:4317/review/issues?project=<user>_dashboard
       ```
       Click `NEW ISSUE`. In the form's project select (top right of the form) choose
-      `simplex_dashboard`. Type the title `CL07 test issue: captured context`, choose Severity
+      `<user>_dashboard`. Type the title `CL07 test issue: captured context`, choose Severity
       `minor`, type Area `CL07 test`, and press `SAVE`. Type the id from the form's label in
       this step's Evidence box.
       Pass: the form's label reads `DASH-D1-NNN · SIMPLEX_DASHBOARD`, the badge reads `SAVED`, and the
@@ -343,7 +343,7 @@ Firefox.
       > Why not reuse checklist 06's issue: 06 closes both of its issues by its end (one Done, one
       > Won't fix), and choosing another screenshot clears an issue's pins, so reusing one would
       > change 06's evidence. To tell whether an open one exists, run
-      > `cd ~/projects/simplex_mind && venv/bin/simplex ticket list --target simplex_dashboard --status open --query "CL06 test issue"`.
+      > `cd ~/projects/<user>_mind && venv/bin/<user> ticket list --target <user>_dashboard --status open --query "CL06 test issue"`.
       > A row there means checklist 06 is still under way: leave its issue alone.
 - [ ] **E2. Attach the C1 screenshot: the Captured context section appears.** In the editor's
       `SCREENSHOT` select, choose the C1 screenshot (its name is in C1's Evidence box, ending ` · new`).
@@ -438,7 +438,7 @@ Firefox.
 - [ ] **E9. The batch packet carries it too.** In tab 2, paste this and press Enter (the list holds
       only the E1 issue):
       ```
-      http://127.0.0.1:4317/review/issues?project=simplex_dashboard&area=CL07%20test
+      http://127.0.0.1:4317/review/issues?project=<user>_dashboard&area=CL07%20test
       ```
       Click `SEND OPEN TO CLAUDE`. In the dialog press `COPY 1 IN THIS ORDER`, then in tab 1 paste
       into this step's `EVIDENCE` box.
@@ -473,7 +473,7 @@ Firefox.
 - [ ] **G1. Close the issue as Won't fix.** In tab 2, paste this and press Enter, then open the E1
       issue:
       ```
-      http://127.0.0.1:4317/review/issues?project=simplex_dashboard&area=CL07%20test
+      http://127.0.0.1:4317/review/issues?project=<user>_dashboard&area=CL07%20test
       ```
       Choose `Won't fix...` in its `STATUS` select. Type `CL07 test issue, nothing to fix` and press
       `WON'T FIX`.
@@ -495,7 +495,7 @@ Firefox.
       Fail: an error in a dialog, or a card stays. Paste the error.
 - [ ] **G3. The context files went with them.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && grep -l cl07 data/captures/*.context.json | wc -l
+      cd /home/<user>/projects/<user>_dashboard && grep -l cl07 data/captures/*.context.json | wc -l
       ```
       Pass: `0` (it was `2` in D3).
       Fail: another number. Paste it.
@@ -503,12 +503,12 @@ Firefox.
       > `No such file or directory` before the `0`.
 - [ ] **G4. The ticket is closed.**
       ```
-      cd ~/projects/simplex_mind && venv/bin/simplex ticket list --target simplex_dashboard --all --query "CL07 test issue" | grep -E "DASH-"
+      cd ~/projects/<user>_mind && venv/bin/<user> ticket list --target <user>_dashboard --all --query "CL07 test issue" | grep -E "DASH-"
       ```
       Pass: one row with your E1 id and `wont_fix`.
       Fail: an `open` row, or no row. Paste the output.
 - [ ] **G5. Remove the extension.** Open `chrome://extensions`, press `Remove` on the
-      `simplex_mind capture` card and confirm.
+      `<user>_mind capture` card and confirm.
       Pass: the card is gone, and so is the icon in the toolbar.
       Fail: the card stays. Paste any message.
       > Expected, do not report: switching Developer mode off again is up to you; it changes nothing
@@ -518,7 +518,7 @@ Firefox.
       rm -r ~/capture-test && ls ~/capture-test
       ```
       Pass: Ctrl-C prints `Keyboard interrupt received, exiting.`, and `ls` prints
-      `ls: cannot access '/home/simplex/capture-test': No such file or directory`.
+      `ls: cannot access '/home/<user>/capture-test': No such file or directory`.
       <!-- src: Python 3.12 http.server.test() "Keyboard interrupt received, exiting." -->
       Fail: an `rm:` error. Paste it.
       > Expected, do not report: `ls` prints its "cannot access" line on purpose. It proves the
@@ -575,14 +575,14 @@ evidence holds your token.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | P1: shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
-| Ctrl-C in the `simplex-dashboard` terminal | P2: stops the running server |
+| `<user>-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| Ctrl-C in the `<user>-dashboard` terminal | P2: stops the running server |
 | `echo "http://127.0.0.1:4317/#token=$(cat …/data/token)"` | A4: prints the start URL with your token in your terminal only; writes nothing |
 | `mkdir -p ~/capture-test && printf '%s\n' … > ~/capture-test/index.html` | B1: writes the test page into a scratch folder |
 | `python3 -m http.server 8765 --bind 127.0.0.1` | B2: serves the test page on this machine only, until Ctrl-C |
 | `ls -t data/captures/*.context.json`, `grep -c …` | C3: reads the newest stored context; writes nothing |
 | `grep -l cl07 data/captures/*.context.json \| wc -l` | D3, G3: counts this page's context files; writes nothing |
-| `venv/bin/simplex ticket list --target simplex_dashboard …` | E1 (optional), G4: lists tickets; writes nothing |
+| `venv/bin/<user> ticket list --target <user>_dashboard …` | E1 (optional), G4: lists tickets; writes nothing |
 | `rm -r ~/capture-test` | G6: removes the scratch folder |
 
 No step spends money and nothing is pushed. The dashboard writes the following, and nothing else:

@@ -146,3 +146,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-030 — Sessions page as the design hand-off specifies, read from the brain's conversation history (list, transcript, tool calls, tokens), with sort by date and the standing-rule filters
 - DASH-D1-033 — Overview: recent sessions table and context-budget meters (hand-off README §5)
 
+## 07-2026-10-17_console-network-capture-manual-tests.md — 2026-10-19 02:41
+
+**Result:** All 39 boxes ticked: 33 by the agent pass (DASH-D1-068, extension loaded in Chrome for Testing on a sandbox) confirmed by the user's ticks; P2, P4, D2, G5, G6 the user's; B6 (Chrome's permission prompt) ticked with the user's note 'skipped', so not tested.
+
+**Tickets:**
+- DASH-D1-011 — P8 console and network capture: the Manifest V3 browser extension posting the last 30 s with each screenshot, opt-in per origin, and the Captured context section (README §1b, ARCHITECTURE §5b)
+
