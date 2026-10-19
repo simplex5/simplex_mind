@@ -51,8 +51,11 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    functions (rule 1): bug tickets for Issues (create, update, append_note; memory #382), a
    ticket's status moved on the Board (`update_ticket`, the closure guard deciding; memory #408), a
    memory's archive and restore, a new memory, a correction and a note's Save to memory
-   (`write_to_memory`, with supersedes for a correction; DASH-D1-029, DASH-D1-034) and a distiller
-   candidate's approval or rejection, only on the user's click (`distiller.resolve`; R-D39). Into
+   (`write_to_memory`, with supersedes for a correction; DASH-D1-029, DASH-D1-034), a distiller
+   candidate's approval or rejection, only on the user's click (`distiller.resolve`; R-D39), and a
+   finding on the ticket a failed checklist step refers to (`add_finding`, from the runner's Add
+   finding; DASH-D1-009 F29, R-D51). The runner's Log issue no longer creates a bug ticket: a
+   failed step's issue is that finding (memory #447). Into
    this repo's git-ignored `data/` only: `marks/`, `captures/`
    (images, their json and `.context.json`; R-D16, R-D36), `issues/<ticket>-pins.png` with its `.for` stamp of what it was drawn for (R-D24),
    `notes/` (DASH-D1-029), `memory-reviewed.json` (memory ids only, R-D39),

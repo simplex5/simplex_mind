@@ -152,6 +152,23 @@ export interface ChecklistFile {
   text: string;
   /** The `_reviewed.md` twin, or null when there is none. */
   reviewed_text: string | null;
+  /**
+   * The checklist's own tickets, those a failed step's finding may go to (DASH-D1-009 F29, ruling
+   * R-D51): the ids its `# Title` names, then the tickets that record it as their checklist, less done,
+   * won't-fix and merged ones (R-D52: the brain refuses a finding on them).
+   */
+  finding_tickets?: string[];
+}
+
+/** POST /api/checklists/:project/:date/:name/finding: the finding Add finding added (DASH-D1-009 F29). */
+export interface FindingAdded {
+  ticket: string;
+  /** The finding's number on the ticket: F<seq>. */
+  seq: number;
+  /** The brain's warning for a parked ticket (it cannot close until the finding is resolved), else null. */
+  warning: string | null;
+  /** The capture linked to the ticket, or null. */
+  capture: string | null;
 }
 
 /** A step's mark as the runner saves it (data/marks/): pass, fail or unmarked, with the evidence. */
@@ -160,8 +177,13 @@ export interface StepMark {
   seen: string;
   /** Fingerprint of the step's own text the mark was made on (ruling R-D10). */
   fp?: string;
-  /** The ticket id of the issue logged from this failed step (DASH-D1-009); never written into the twin. */
+  /**
+   * The ticket of this failed step: the one Add finding added its finding to (with `finding`), or the
+   * issue logged from it before DASH-D1-009 F29 (without). Never written into the twin.
+   */
   issue?: string;
+  /** The number of the finding Add finding added to `issue` (F<n>; DASH-D1-009 F29). Never written into the twin. */
+  finding?: number;
   /**
    * When this step's change was made (ms since the epoch, the writer's clock; DASH-D1-010). GET
    * gives the file's saved_at for a mark from before per-step times.
@@ -361,6 +383,11 @@ export interface Capture {
   time: string;
   /** The issue it is attached to, or null while it is in the inbox. */
   issue: string | null;
+  /**
+   * Set when it was attached through the checklist runner's Add finding: the number of the finding on
+   * `issue` it is the screenshot of (DASH-D1-009 F29, ruling R-D52). Absent on every other capture.
+   */
+  finding?: number;
   /** The original's absolute path for a watched import; null for a paste, a drop and a duplicate. */
   source: string | null;
   /**

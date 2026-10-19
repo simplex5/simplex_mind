@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { exportReviewed, type Marks } from "./export";
+import { ADD_FINDING, NO_TICKET_LINE } from "./finding";
 import { LOCAL_SEND_TITLE, KNOWN_LINE } from "./local";
 import { marksFromReviewed, stepFingerprints } from "./marks";
 import { parseChecklist } from "./parse";
@@ -426,6 +427,18 @@ describe("Open .md (DASH-D1-036)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show Steps All" }));
     expect(toggle("A2", "Fail").getAttribute("aria-pressed")).toBe("true");   // the project checklist's marks as they were
     expect(toggle("B1", "Fail").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a failed step of a picked file has Add finding off: the file names no ticket to add it to (DASH-D1-009 F29)", async () => {
+    const calls = stubRunner((_m, path) => (path === "/api/checklists" ? [] : json({ error: "not found" }, 404)));
+    await openRunner();
+    await pick(LOCAL_NAME, LOCAL);
+    fireEvent.click(toggle("B1", "Fail"));
+    const add = within(step("B1")).getByRole("button", { name: ADD_FINDING }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(within(step("B1")).getByTestId("finding-target").textContent).toBe(NO_TICKET_LINE);
+    fireEvent.click(add);
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("offers the project checklist with the same name and text, and only that one", async () => {

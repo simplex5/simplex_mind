@@ -146,16 +146,16 @@ export function newerDraftSteps(draft: MarksDraft, server: Marks): Marks {
   return out;
 }
 
-/** Whether two marks say the same thing: state, evidence and issue link (not the time or fingerprint). */
+/** Whether two marks say the same thing: state, evidence, issue link and finding (not the time or fingerprint). */
 export function sameMark(a: Mark | undefined, b: Mark | undefined): boolean {
-  return (a?.state ?? null) === (b?.state ?? null) && (a?.seen ?? "") === (b?.seen ?? "") && a?.issue === b?.issue;
+  return (a?.state ?? null) === (b?.state ?? null) && (a?.seen ?? "") === (b?.seen ?? "") && a?.issue === b?.issue && a?.finding === b?.finding;
 }
 
 /**
  * The tab's marks with each server mark adopted that is newer than the tab's own mark of its step,
  * in checklist order (`fps`): only onto the step with the mark's fingerprint (R-D10), and never
  * onto a step `keep` names (being edited, or with a change not yet saved). `changed` names the
- * adopted steps whose state, evidence or issue differs; a mark that only has a newer time is taken
+ * adopted steps whose state, evidence, issue or finding differs; a mark that only has a newer time is taken
  * quietly. The same `local` object comes back when nothing is adopted. `server` carries its step
  * times (withStepTimes).
  */

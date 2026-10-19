@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import type { ChecklistSummary } from "../api/types";
-import { CHANGED_TEXT, issueFromStep, REPLACE_QUESTION, SAVE_DELAY_MS } from "./ChecklistRunner";
-import { issueHref, LOG_ISSUE, NO_SHOT } from "./StepCard";
+import { CHANGED_TEXT, REPLACE_QUESTION, SAVE_DELAY_MS } from "./ChecklistRunner";
+import { ADD_FINDING, CHOOSE_TICKET, findingFromStep, NO_TICKET_LINE } from "./finding";
+import { issueHref, NO_SHOT } from "./StepCard";
 import { CHECKLIST_SORTS } from "./ChecklistList";
 import { sortItems } from "../screens/sort";
 import { EVIDENCE_LINE, exportReviewed, SEEN_LINE } from "./export";
@@ -750,23 +751,23 @@ describe("checklist list: the view in the URL (DASH-D1-005 F13) and the sorts (D
   });
 });
 
-describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
+describe("Add finding with screenshot, from a failed step (DASH-D1-009 F29, R-D51)", () => {
   const capture = (id: string, name: string, issue: string | null = null) => ({ id, name, path: "/d/data/captures/" + id + ".png", w: 10, h: 10, time: "2026-10-17T10:00:00.000Z", issue, source: null });
   // newest first, as /api/captures answers; the newest one is held by an issue already
   const CAPTURES = [capture("c00000000000a", "held.png", "ALPH-T9-001"), capture("c00000000000b", "newest free.png"), capture("c00000000000c", "older free.png")];
+  const ADDED = { ticket: "DASH-D1-004", seq: 2, warning: null, capture: "c00000000000b" };
 
-  function runner(over: { marks?: Record<string, unknown> | null; post?: (body: unknown) => unknown; issues?: unknown[] } = {}) {
+  function runner(over: { marks?: Record<string, unknown> | null; tickets?: string[]; post?: (body: unknown) => unknown; issues?: unknown[] } = {}) {
     let stored: unknown = over.marks === undefined ? null : over.marks;
     const calls = stubFetch((method, path, body) => {
-      if (method === "GET" && path === API) return file();
+      if (method === "GET" && path === API) return file({ finding_tickets: over.tickets ?? ["DASH-D1-004"] });
       if (method === "GET" && path === API + "/marks") return { marks: stored, sha256: SHA, saved_at: 1 };
       if (method === "PUT" && path === API + "/marks") {
         stored = { ...(stored as object | null), ...(body as { marks: object }).marks };   // the merge, step by step
         return { marks: stored, sha256: SHA, saved_at: (body as { saved_at: number }).saved_at };
       }
       if (method === "GET" && path === "/api/captures") return CAPTURES;
-      if (method === "POST" && path === "/api/issues") return over.post ? over.post(body) : json({ id: "ALPH-T9-050", project: "alpha" }, 201);
-      // the Issues screen the new issue opens on
+      if (method === "POST" && path === API + "/finding") return over.post ? over.post(body) : json(ADDED, 201);
       if (path === "/api/issues") return { issues: over.issues ?? [], projects: [] };
       if (path === "/api/checklists" || path === "/api/templates") return [];
       return {};
@@ -775,28 +776,83 @@ describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
     render(<App />);
     return calls;
   }
+  const button = (id: string) => within(step(id)).getByRole("button", { name: ADD_FINDING }) as HTMLButtonElement;
+  const lastPutMark = (calls: Call[], id: string) => (calls.filter((c) => c.method === "PUT").at(-1)?.body as { marks: Record<string, unknown> } | undefined)?.marks[id];
 
-  it("creates the issue from the step, links the newest unassigned capture, keeps the id on the mark, and opens it", async () => {
+  it("adds the finding to the checklist's ticket with the newest unassigned capture, keeps ticket and number on the mark, and stays", async () => {
     const calls = runner();
     await screen.findByText("Runner - manual tests (DASH-D1-004)");
-    expect(within(step("A2")).queryByRole("button", { name: LOG_ISSUE })).toBeNull();   // not before a fail
+    expect(within(step("A2")).queryByRole("button", { name: ADD_FINDING })).toBeNull();   // not before a fail
     fireEvent.click(toggle("A2", "Fail"));
     fireEvent.change(within(step("A2")).getByLabelText("What you saw"), { target: { value: "it broke" } });
     const shot = await within(step("A2")).findByLabelText("Screenshot for A2") as HTMLSelectElement;
     await waitFor(() => expect(Array.from(shot.options).map((o) => o.textContent)).toEqual([NO_SHOT, "newest free.png", "older free.png"]));
     expect(shot.value).toBe("c00000000000b");
-    await act(async () => { fireEvent.click(within(step("A2")).getByRole("button", { name: LOG_ISSUE })); });
-    await waitFor(() => expect(window.location.pathname).toBe("/review/issues"));
-    expect(window.location.search).toBe("?project=alpha&id=ALPH-T9-050");
-    const post = calls.find((c) => c.method === "POST");
-    expect(post?.body).toEqual({
-      project: "alpha", title: "A2 failed: The second step.", severity: "major", expected: "it works too.", actual: "it broke",
-      docs: [`testing/2026-10-16/${NAME}`], capture: "c00000000000b",
-    });
-    // the mark keeps the link, saved before the runner was left
-    const put = calls.filter((c) => c.method === "PUT").at(-1);
-    expect((put?.body as { marks: Record<string, unknown> }).marks.A2).toEqual({ state: "fail", seen: "it broke", fp: fp("A2"), issue: "ALPH-T9-050", saved_at: expect.any(Number) });
-    expect(calls.findIndex((c) => c.method === "PUT")).toBeGreaterThan(calls.findIndex((c) => c.method === "POST"));
+    expect(within(step("A2")).getByTestId("finding-target").textContent).toBe("To DASH-D1-004, the checklist's ticket");
+    await act(async () => { fireEvent.click(button("A2")); });
+    expect(await screen.findByText("F2 added to DASH-D1-004")).toBeTruthy();
+    expect(window.location.pathname).toBe(PATH);   // the runner stays on the checklist
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.map((c) => [c.path, c.body])).toEqual([[API + "/finding", {
+      step: "A2", ticket: "DASH-D1-004", title: "The second step.", expected: "it works too.", actual: "it broke", capture: "c00000000000b",
+    }]]);   // and never POST /api/issues: no new ticket
+    await waitFor(() => expect(lastPutMark(calls, "A2")).toEqual({ state: "fail", seen: "it broke", fp: fp("A2"), issue: "DASH-D1-004", finding: 2, saved_at: expect.any(Number) }));
+    expect(calls.findIndex((c) => c.method === "PUT" && JSON.stringify(c.body).includes("finding"))).toBeGreaterThan(calls.findIndex((c) => c.method === "POST"));
+    // the chip opens the ticket on the Board
+    const chip = within(step("A2")).getByRole("link", { name: "Open ticket DASH-D1-004" });
+    expect(chip.textContent).toBe("DASH-D1-004 · F2");
+    expect(chip.getAttribute("href")).toBe("/board?ticket=DASH-D1-004");
+    expect(within(step("A2")).queryByRole("button", { name: ADD_FINDING })).toBeNull();
+  });
+
+  it("a parked ticket's warning makes the toast say it stays parked", async () => {
+    runner({ post: () => json({ ...ADDED, seq: 1, warning: "DASH-D1-004 is parked at pending_user_verification with an open finding" }, 201) });
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Fail"));
+    await act(async () => { fireEvent.click(button("A1")); });
+    expect(await screen.findByText("F1 added to DASH-D1-004 · DASH-D1-004 is parked; it stays parked until F1 is resolved")).toBeTruthy();
+  });
+
+  it("with several tickets and none named, the button stays off until one is chosen in the Ticket select", async () => {
+    const calls = runner({ tickets: ["DASH-D1-004", "DASH-D1-043"] });
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A2", "Fail"));
+    const pick = within(step("A2")).getByLabelText("Ticket for A2") as HTMLSelectElement;
+    expect(Array.from(pick.options).map((o) => o.textContent)).toEqual([CHOOSE_TICKET, "DASH-D1-004", "DASH-D1-043"]);
+    expect(pick.value).toBe("");
+    expect(within(step("A2")).queryByTestId("finding-target")).toBeNull();
+    expect(button("A2").disabled).toBe(true);
+    fireEvent.change(pick, { target: { value: "DASH-D1-043" } });
+    expect(button("A2").disabled).toBe(false);
+    await act(async () => { fireEvent.click(button("A2")); });
+    expect((calls.find((c) => c.method === "POST")?.body as { ticket: string }).ticket).toBe("DASH-D1-043");
+  });
+
+  it("a checklist that names no ticket has the button off and says so", async () => {
+    const calls = runner({ tickets: [] });
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A2", "Fail"));
+    expect(within(step("A2")).getByTestId("finding-target").textContent).toBe(NO_TICKET_LINE);
+    expect(button("A2").disabled).toBe(true);
+    fireEvent.click(button("A2"));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("No screenshot sends no capture; a refused finding toasts the brain's text, saves nothing on the mark and keeps the button", async () => {
+    const refusal = "DASH-D1-004 is done — a finding belongs to a ticket being worked.";
+    const calls = runner({ post: () => json({ error: refusal }, 409) });
+    await screen.findByText("Runner - manual tests (DASH-D1-004)");
+    fireEvent.click(toggle("A1", "Fail"));
+    const shot = await within(step("A1")).findByLabelText("Screenshot for A1");
+    await waitFor(() => expect((shot as HTMLSelectElement).options.length).toBe(3));
+    fireEvent.change(shot, { target: { value: "" } });
+    await act(async () => { fireEvent.click(button("A1")); });
+    expect(await screen.findByText(refusal)).toBeTruthy();
+    expect((calls.find((c) => c.method === "POST")?.body as { capture: unknown }).capture).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("save-state").textContent).toBe("Saved"), { timeout: SAVE_DELAY_MS + 1000 });
+    expect(calls.filter((c) => c.method === "PUT").some((c) => JSON.stringify(c.body).includes("issue"))).toBe(false);
+    expect(window.location.pathname).toBe(PATH);
+    expect(button("A1")).toBeTruthy();
   });
 
   it("does not offer a capture an open issue's write-up holds with no link, and offers one a done issue's names (heldBy)", async () => {
@@ -809,44 +865,31 @@ describe("Log issue with screenshot, from a failed step (DASH-D1-009)", () => {
     expect(shot.value).toBe("c00000000000c");
   });
 
-  it("No screenshot sends no capture; a refused create toasts and keeps the button", async () => {
-    const calls = runner({ post: () => json({ error: "project alpha's folder /x does not exist" }, 409) });
+  it("a mark with a finding shows <ticket> · F<n> to the Board; an issue logged before F29 keeps its chip to the Issues screen", async () => {
+    runner({ marks: { A1: { state: "fail", seen: "x", fp: fp("A1"), issue: "DASH-D1-043", finding: 4 }, A2: { state: "fail", seen: "x", fp: fp("A2"), issue: "ALPH-T9-050" } } });
     await screen.findByText("Runner - manual tests (DASH-D1-004)");
-    fireEvent.click(toggle("A1", "Fail"));
-    const shot = await within(step("A1")).findByLabelText("Screenshot for A1");
-    await waitFor(() => expect((shot as HTMLSelectElement).options.length).toBe(3));
-    fireEvent.change(shot, { target: { value: "" } });
-    await act(async () => { fireEvent.click(within(step("A1")).getByRole("button", { name: LOG_ISSUE })); });
-    expect(await screen.findByText("project alpha's folder /x does not exist")).toBeTruthy();
-    expect((calls.find((c) => c.method === "POST")?.body as { capture: unknown; expected: string }).capture).toBeNull();
-    expect(window.location.pathname).toBe(PATH);
-    expect(within(step("A1")).getByRole("button", { name: LOG_ISSUE })).toBeTruthy();
-  });
-
-  it("shows a link chip to the logged issue in place of the button", async () => {
-    runner({ marks: { A2: { state: "fail", seen: "x", fp: fp("A2"), issue: "ALPH-T9-050" } } });
-    await screen.findByText("Runner - manual tests (DASH-D1-004)");
-    const chip = within(step("A2")).getByRole("link", { name: "Open issue ALPH-T9-050" });
-    expect(chip.getAttribute("href")).toBe(issueHref("alpha", "ALPH-T9-050"));
+    const old = within(step("A2")).getByRole("link", { name: "Open issue ALPH-T9-050" });
+    expect(old.textContent).toBe("ALPH-T9-050");
+    expect(old.getAttribute("href")).toBe(issueHref("alpha", "ALPH-T9-050"));
     expect(issueHref("alpha", "ALPH-T9-050")).toBe("/review/issues?project=alpha&id=ALPH-T9-050");
-    expect(within(step("A2")).queryByRole("button", { name: LOG_ISSUE })).toBeNull();
+    expect(within(step("A2")).queryByRole("button", { name: ADD_FINDING })).toBeNull();
+    const chip = within(step("A1")).getByRole("link", { name: "Open ticket DASH-D1-043" });
+    expect(chip.textContent).toBe("DASH-D1-043 · F4");
     fireEvent.click(chip);
-    expect(window.location.pathname + window.location.search).toBe("/review/issues?project=alpha&id=ALPH-T9-050");
+    expect(window.location.pathname + window.location.search).toBe("/board?ticket=DASH-D1-043");
   });
 
-  it("builds the issue from the step's text without its inline marks (issueFromStep)", () => {
+  it("builds the finding from the step's text without its inline marks (findingFromStep)", () => {
     const doc = parseChecklist("- [ ] **B1. Run `simplex doctor`**\n      Pass: prints **ok**.\n      Pass: and `exit 0`.\n");
-    expect(issueFromStep("alpha", "testing/x.md", doc.items[0] as ChecklistItem, "seen", null)).toEqual({
-      project: "alpha", title: "B1 failed: Run simplex doctor", severity: "major", expected: "prints ok.\nand exit 0.", actual: "seen", docs: ["testing/x.md"], capture: null,
+    expect(findingFromStep(doc.items[0] as ChecklistItem, "ALPH-T9-001", "seen", null)).toEqual({
+      step: "B1", ticket: "ALPH-T9-001", title: "Run simplex doctor", expected: "prints ok.\nand exit 0.", actual: "seen", capture: null,
     });
-    // a testing folder outside the project has a full path: no context rather than a refused issue
-    expect(issueFromStep("alpha", "/elsewhere/testing/x.md", doc.items[0] as ChecklistItem, "", null).docs).toEqual([]);
   });
 
-  it("the twin export is byte-identical with and without issue on a mark (R-D6)", () => {
+  it("the twin export is byte-identical with and without issue and finding on a mark (R-D6)", () => {
     const doc = parseChecklist(TEXT);
     const marks = { A1: { state: "pass" as const, seen: "", fp: fp("A1") }, A2: { state: "fail" as const, seen: "it broke", fp: fp("A2") } };
-    const linked = { ...marks, A2: { ...marks.A2, issue: "ALPH-T9-050" } };
+    const linked = { ...marks, A2: { ...marks.A2, issue: "ALPH-T9-050", finding: 7 } };
     expect(exportReviewed(TEXT, doc, linked)).toBe(exportReviewed(TEXT, doc, marks));
     expect(exportReviewed(TEXT, doc, linked)).not.toContain("ALPH-T9-050");
   });

@@ -1,7 +1,7 @@
 // Open .md (DASH-D1-036): a checklist file the user picks, read in the browser and never uploaded.
 // It is not under a registered testing/ folder, so nothing about it reaches the server: the marks
-// made on it live in this page only (no marks file, no draft), Send back is disabled, and Download
-// gives the user the twin to save themselves.
+// made on it live in this page only (no marks file, no draft), Send back is disabled, Add finding is
+// off (no ticket to add it to), and Download gives the user the twin to save themselves.
 import * as React from "react";
 import { apiGet } from "../api";
 import type { ChecklistFile, ChecklistSummary } from "../api/types";
@@ -15,6 +15,7 @@ import { exportReviewed, type Mark, type Marks } from "./export";
 import { parseChecklist } from "./parse";
 import { PreviewDialog } from "./preview";
 import { checklistApiPath, runnerPath } from "./route";
+import type { LogIssue } from "./StepCard";
 import { useStepFilter } from "./stepFilter";
 import { ChecklistBody, downloadText, INDEX_MIN_WIDTH, markCounts, reviewedName, RunnerToolbar, useToolbarHeight } from "./view";
 
@@ -75,6 +76,9 @@ export function LocalChecklist({ file, onOpenFile, onClose }: LocalChecklistProp
   }, [keep]);
   const twinName = reviewedName(file.name);
   const { total, marked, failed } = markCounts(doc, marks);
+  // a local file is no project's checklist and names no ticket a finding could go to (DASH-D1-009 F29):
+  // a failed step shows Add finding off, with the line saying so
+  const noFinding: LogIssue = { project: null, doc, candidates: [], captures: null, issues: [], onLog: async () => {} };
   const open = (r: ChecklistSummary) => {
     const href = runnerPath(r.project, r.date as string, r.name);
     if (href === window.location.pathname) onClose();
@@ -103,7 +107,7 @@ export function LocalChecklist({ file, onOpenFile, onClose }: LocalChecklistProp
           status={<Badge tone="info" data-testid="save-state">Local · not saved</Badge>}
           onOpenFile={onOpenFile} onPreview={() => setPreview(true)} onDownload={() => downloadText(exportReviewed(file.text, doc, marks), twinName)}
           send={{ disabled: true, title: LOCAL_SEND_TITLE, onClick: () => {} }} filter={filter.row} onHeight={onBarHeight} />
-        <ChecklistBody name={file.name} doc={doc} marks={marks} setMark={setMark} readOnly={false} index={w >= INDEX_MIN_WIDTH} shown={filter.shown} banners={banner} toolbarHeight={barHeight} />
+        <ChecklistBody name={file.name} doc={doc} marks={marks} setMark={setMark} readOnly={false} logIssue={noFinding} index={w >= INDEX_MIN_WIDTH} shown={filter.shown} banners={banner} toolbarHeight={barHeight} />
       </main>
       {preview && <PreviewDialog twinName={twinName} text={file.text} doc={doc} marks={marks} onClose={() => setPreview(false)} />}
     </>

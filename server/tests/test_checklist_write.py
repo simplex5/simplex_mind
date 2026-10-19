@@ -482,6 +482,39 @@ def test_a_mark_issue_that_is_not_a_ticket_id_is_400_and_writes_nothing(tree, li
     assert not (live.data_dir / "marks").exists()
 
 
+def test_a_mark_keeps_the_finding_added_from_its_step(tree, live):
+    """DASH-D1-009 F29 (R-D51): Add finding's mark carries the ticket and the finding's number; a null
+    finding is none and is not stored; a merge keeps it; marks without one (issues logged before) stay valid."""
+    marks = {"A1": {"state": "fail", "seen": "it broke", "fp": "f1", "issue": "DASH-D1-043", "finding": 3},
+             "A2": {"state": "fail", "seen": "", "fp": "f2", "issue": "DASH-D1-050", "finding": None},
+             "A3": {"state": "fail", "seen": "", "fp": "f3", "issue": "DASH-D1-051"}}
+    body = {"marks": marks, "sha256": sha(BATTERY), "saved_at": 1000}
+    got = call(live, "PUT", url(BATTERY, "/marks"), body)
+    assert got[0] == 200, got
+    assert got[1]["marks"] == {"A1": {**marks["A1"], "saved_at": 1000},
+                               "A2": {"state": "fail", "seen": "", "fp": "f2", "issue": "DASH-D1-050", "saved_at": 1000},
+                               "A3": {**marks["A3"], "saved_at": 1000}}
+    merged = call(live, "PUT", url(BATTERY, "/marks"), {"marks": {"A2": {**marks["A2"], "finding": 1, "saved_at": 2000}},
+                                                        "sha256": sha(BATTERY), "saved_at": 2000, "merge": True})
+    assert merged[1]["marks"]["A2"]["finding"] == 1 and merged[1]["marks"]["A1"]["finding"] == 3
+    assert call(live, "GET", url(BATTERY, "/marks"))[1]["marks"]["A1"]["finding"] == 3
+
+
+@pytest.mark.parametrize("finding", [0, -1, 1.5, "1", True, [1]])
+def test_a_mark_finding_that_is_not_a_finding_number_is_400_and_writes_nothing(tree, live, finding):
+    body = {"marks": {"A1": {"state": "fail", "seen": "", "fp": "f1", "issue": "DASH-D1-043", "finding": finding}},
+            "sha256": sha(BATTERY), "saved_at": 1000}
+    assert call(live, "PUT", url(BATTERY, "/marks"), body) == (
+        400, {"error": "mark 'A1': finding must be a finding number (1 or more) or null"})
+    assert not (live.data_dir / "marks").exists()
+
+
+def test_a_mark_finding_without_its_issue_is_400(tree, live):
+    body = {"marks": {"A1": {"state": "fail", "seen": "", "fp": "f1", "finding": 2}}, "sha256": sha(BATTERY), "saved_at": 1000}
+    assert call(live, "PUT", url(BATTERY, "/marks"), body) == (400, {"error": "mark 'A1': finding needs the issue it was added to"})
+    assert not (live.data_dir / "marks").exists()
+
+
 def test_marks_keep_the_time_of_their_change_so_a_newer_draft_can_win(tree, live):
     """F6: the saved_at the browser sent is stored and read back; the browser compares it with its
     local draft of a save that may not have landed."""
