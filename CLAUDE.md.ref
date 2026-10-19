@@ -124,7 +124,8 @@ cd ~/projects/simplex_dashboard/extension && node --test   # the capture extensi
 ```
 
 Every merge to develop that changes web/ commits the rebuilt web/dist with its .source-hash (the
-other computers have no Node).
+other computers have no Node), built only when `git status --short --ignored web/src` prints nothing: the
+stamp hashes every file there, so a stray one makes Node-less machines report older sources.
 
 ## Testing
 
