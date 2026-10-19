@@ -7,10 +7,10 @@ its evidence, starting `[agent]`: read it and tick the box if you accept it.
 
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-19_captures-issues-verify-retest-manual-tests_reviewed.md`. DASH-D1-010 and
-DASH-D1-019 close only on your marks; B11 is DASH-D1-009's.
+DASH-D1-019 close only on your marks of section A, DASH-D1-065 on B1; A3 is DASH-D1-069 (deferred).
 
-**Verified against:** 63a9a40cfa117fd6dd9456077069442ec553c6fc
-**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, web/src/checklist/StepCard.tsx, web/src/issues/ReproSteps.tsx, web/src/issues/model.ts
+**Verified against:** 6e7be9c (code unchanged since 63a9a40; section B added 2026-10-19)
+**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, web/src/checklist/StepCard.tsx, web/src/issues/ReproSteps.tsx, web/src/issues/model.ts, web/src/screens/boardProfiles.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries this code, served by a dashboard started after it.
 
@@ -94,6 +94,35 @@ checkout that carries this code, served by a dashboard started after it.
       toast. Write which browser you used.
       Clean up: remove the dictated steps with their `×` (`Remove step 1`, `Remove step 2`) and
       leave the page without pressing `SAVE`.
+
+---
+
+## B. Board profiles (checklist 04, re-test of A7)
+
+Added 2026-10-19 when checklist 04 came back with A7 open: after A6, `Critical` was already
+chosen, so the `+ CRITICAL` chip A7 told you to click did not exist (DASH-D1-065 F8). This
+version starts from a clean Board and cleans up after itself. It writes one profile to the
+dashboard's `data/board-profiles.json` and deletes it again.
+
+- [ ] **B1. A profile without a project keeps the project you are on (corrected A7).**
+      1. Open `http://127.0.0.1:4317/board`. In `Project` choose `All projects`. If any chip is
+         set, click `CLEAR ALL` (the button shows only while something is chosen).
+      2. Click `+ CRITICAL`, then `SAVE AS PROFILE`.
+      3. In the dialog type the name `all critical` and click `SAVE`.
+      4. In `Project` choose `simplex_mind`. In the `PROFILES` menu choose `all critical`.
+      5. Clean up: click `DELETE`, then `DELETE` in the dialog.
+
+      Pass:
+      - In step 3 the `Save the project with it` box is unticked and greyed (it cannot be ticked
+        while `All projects` is chosen), and Save shows the toast `Profile all critical saved`.
+      - After step 4 `Project` still reads `simplex_mind`, `Critical` is the only chip chosen, and
+        the address holds `priority=critical`, `project=simplex_mind` and `profile=bp…`, with no
+        other filter key.
+      - After step 5 a toast `Profile all critical deleted`, `profile=` leaves the address, and the
+        menu reads `No profile`.
+      <!-- src: web/src/screens/boardProfiles.tsx SAVE_PROJECT (disabled without a chosen project), create: toast "Profile " + name + " saved", apply keeps the project when the profile saved none (R-D49), delete toast "Profile " + name + " deleted" -->
+      Fail: the box can be ticked with All projects, applying `all critical` changes the project,
+      or the profile stays after Delete. Paste the address.
 
 ---
 

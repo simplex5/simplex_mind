@@ -15,7 +15,7 @@ This covers four of your reports on the Issues page:
   a narrow column you can hide (section D).
 
 **What this changes. Read this before you start.**
-- **One real bug ticket.** C5 saves a throwaway issue `CL19 test issue` in `simplex_dashboard`'s
+- **One real bug ticket.** C5 saves a throwaway issue `CL19 test issue` in `<user>_dashboard`'s
   tickets, reported by you. It shows on the Board until E1 closes it as Won't fix.
 - **A scratch folder** `~/dashboard-test-19` with two copied pictures (C1). C2 and C5 drop them, so
   each becomes a capture in the dashboard; E2 moves those captures to your desktop Trash and removes
@@ -25,7 +25,7 @@ This covers four of your reports on the Issues page:
 
 **Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
 **Covers:** web/src/issues/IssueEditor.tsx, web/src/issues/IssuesScreen.tsx, web/src/issues/model.ts, web/src/captures/CapturesProvider.tsx, web/src/components/forms/Input.tsx, web/src/components/forms/Select.tsx, web/src/router.tsx
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **Two tabs.**
@@ -40,25 +40,25 @@ there is nothing to pull.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the
-      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      terminal where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
+      Pass: possibly `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
       opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser` (the
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser` (the
       old server is still up: stop it in its own terminal first), or an error. Paste the output.
 - [ ] **P3. Tab 1: this checklist in the new pages.** Paste this into the address bar and press
       Enter (or press F5 if it is already there):
       ```
-      http://127.0.0.1:4317/checklists/simplex_dashboard/2026-10-17/19-2026-10-17_issues-save-drop-compact-manual-tests.md
+      http://127.0.0.1:4317/checklists/<user>_dashboard/2026-10-17/19-2026-10-17_issues-save-drop-compact-manual-tests.md
       ```
       Pass: this checklist in the runner.
       Fail: an error line in place of the checklist. Paste it.
@@ -89,9 +89,9 @@ there is nothing to pull.
       - The cursor jumps to the first empty one.
       <!-- src: web/src/issues/IssueEditor.tsx PROJECT_REQUIRED, TITLE_REQUIRED, save() (no request while one is empty, focus the first) -->
       Fail: a ticket is created, nothing happens, or no red line. Say which.
-- [ ] **A3. A filled field clears its line.** Choose `simplex_dashboard` in Project, then type `CL19 test issue` in Title.
+- [ ] **A3. A filled field clears its line.** Choose `<user>_dashboard` in Project, then type `CL19 test issue` in Title.
       Pass: each red line goes as soon as its field is filled, and the line beside Save now reads
-      `SAVE CREATES A BUG TICKET IN simplex_dashboard`.
+      `SAVE CREATES A BUG TICKET IN <user>_dashboard`.
       <!-- src: web/src/issues/IssueEditor.tsx ready ? "Save creates a bug ticket in " + form.project : REQUIRED_LINE -->
       Fail: a red line stays after its field is filled. Paste it.
       > Do not press Save yet. Section C attaches a picture first.
@@ -228,7 +228,7 @@ there is nothing to pull.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | Shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | Builds the web app if its code changed, starts the dashboard on 127.0.0.1:4317, opens the browser |
+| `<user>-dashboard` | Builds the web app if its code changed, starts the dashboard on 127.0.0.1:4317, opens the browser |
 | `mkdir -p ~/dashboard-test-19 && cp …` | C1: two copies of your newest screenshot to drop |
 | `rm -r ~/dashboard-test-19 …` | E2: removes the scratch folder |
 

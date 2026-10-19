@@ -13,7 +13,7 @@ changes is the page's address. In B1, do not type in the editor and do not press
 
 **Verified against:** d5410fe
 **Covers:** server/routes/issues.py, server/spend.py, server/routes/tickets.py, web/src/issues/IssuesScreen.tsx, web/src/issues/model.ts, web/src/screens/boardDrag.tsx
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **Two tabs.** Keep this checklist open in the runner in your first tab and mark it there. Do every
@@ -26,19 +26,19 @@ so there is nothing to pull.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `d5410fe` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so it runs the new server code.** In the terminal where
-      `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
       Pass: possibly `building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
       Fail: `already running on http://127.0.0.1:4317` (the old server is still up: stop it in
       its own terminal first), or an error. Paste the output.
 - [ ] **P3. A second tab.** Open a new browser tab, paste this into its address bar and press Enter:
@@ -116,7 +116,7 @@ with no origin recorded. A bug you report from now on raises them.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | P1: shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
-| Ctrl-C in the `simplex-dashboard` terminal | P2: stops the running server |
+| `<user>-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| Ctrl-C in the `<user>-dashboard` terminal | P2: stops the running server |
 
 Nothing here writes anything, and no step spends money.

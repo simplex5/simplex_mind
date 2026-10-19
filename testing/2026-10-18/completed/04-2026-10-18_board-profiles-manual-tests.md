@@ -13,7 +13,7 @@ memory or checklist.
 
 **Verified against:** 42c53e9
 **Covers:** web/src/screens/boardProfiles.tsx, web/src/screens/BoardScreen.tsx, server/routes/board_profiles.py
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **Two tabs.** Keep this checklist open in the runner in your first tab and mark it there. Do every
@@ -26,24 +26,24 @@ so there is nothing to pull.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `42c53e9` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so the profiles route exists.** In the terminal where
-      `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
       Pass: possibly `building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
       Fail: `already running on http://127.0.0.1:4317` (the old server is still up: stop it in
       its own terminal first), or an error. Paste the output.
 - [ ] **P3. No profiles yet.**
       ```
-      cat /home/simplex/projects/simplex_dashboard/data/board-profiles.json 2>/dev/null || echo "no profiles file"
+      cat /home/<user>/projects/<user>_dashboard/data/board-profiles.json 2>/dev/null || echo "no profiles file"
       ```
       Pass: `no profiles file`, or `[]`.
       Fail: profiles named `test bugs` or `all critical` are already there (an earlier run): delete
@@ -55,7 +55,7 @@ so there is nothing to pull.
 
 - [ ] **A1. Save a profile with its project.** In the second tab paste and press Enter:
       ```
-      http://127.0.0.1:4317/board?project=simplex_dashboard&type=bug
+      http://127.0.0.1:4317/board?project=<user>_dashboard&type=bug
       ```
       The toolbar has a `PROFILES` menu reading `No profile` and a `SAVE AS PROFILE` button. Click
       `SAVE AS PROFILE`. In the dialog, leave Name empty and click `SAVE` first, then type
@@ -85,7 +85,7 @@ so there is nothing to pull.
 - [ ] **A5. Clear all keeps the profile chosen.** Click `+ HIGH`, then `CLEAR ALL`.
       Pass: every chip is a `+` chip and Project reads `All projects`; the address still has
       `profile=`; the menu reads `test bugs · changed`. Then choose `test bugs` in the menu: Project
-      is `simplex_dashboard` and `Bug` is chosen again.
+      is `<user>_dashboard` and `Bug` is chosen again.
       <!-- src: web/src/screens/filters.tsx Clear all leaves profile (not a filter); boardProfiles.tsx apply -->
       Fail: Clear all drops `profile=`, or choosing it does not restore the project. Paste the address.
 - [ ] **A6. Update saves the change.** Click `+ CRITICAL`, then `UPDATE`.
@@ -94,8 +94,8 @@ so there is nothing to pull.
 - [ ] **A7. A profile without a project keeps the project you are on.** Choose `All projects` in
       Project, click `+ CRITICAL`, then `SAVE AS PROFILE`.
       Pass: in the dialog `Save the project with it` is unticked and greyed. Name it `all critical`
-      and Save. Then choose `simplex_mind` in Project, and choose `all critical` in the PROFILES menu:
-      Project stays `simplex_mind` and `Critical` is chosen.
+      and Save. Then choose `<user>_mind` in Project, and choose `all critical` in the PROFILES menu:
+      Project stays `<user>_mind` and `Critical` is chosen.
       Fail: the box can be ticked with All projects, or applying `all critical` changes the project.
       Paste the address.
 - [ ] **A8. Rename.** Choose `test bugs` in the menu, click `RENAME`, change the name to
@@ -113,7 +113,7 @@ so there is nothing to pull.
       Fail: the profile stays in the menu, or `profile=` stays. Paste the address.
 - [ ] **A10. The file is empty again.**
       ```
-      cat /home/simplex/projects/simplex_dashboard/data/board-profiles.json
+      cat /home/<user>/projects/<user>_dashboard/data/board-profiles.json
       ```
       Pass: `[]`.
       Fail: a profile is left. Paste the output.
@@ -138,8 +138,8 @@ so there is nothing to pull.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | P1: shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
-| Ctrl-C in the `simplex-dashboard` terminal | P2: stops the running server |
+| `<user>-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| Ctrl-C in the `<user>-dashboard` terminal | P2: stops the running server |
 | `cat …/data/board-profiles.json` | P3, A10: shows the saved profiles; writes nothing |
 
 The A steps write and then delete two test profiles in the dashboard's own data folder. No step

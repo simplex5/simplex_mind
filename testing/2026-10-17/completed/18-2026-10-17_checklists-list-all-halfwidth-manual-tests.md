@@ -17,7 +17,7 @@ only reads; nothing else is written.
 
 **Verified against:** 3e002103f7c35958be188aab246837c2b7759aa5
 **Covers:** web/src/checklist/ChecklistList.tsx, web/src/screens/OverviewScreen.tsx, web/src/issues/IssuesScreen.tsx
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **Two tabs.**
@@ -32,25 +32,25 @@ there is nothing to pull.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the
-      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      terminal where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
+      Pass: possibly `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
       opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser` (the
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser` (the
       old server is still up: stop it in its own terminal first), or an error. Paste the output.
 - [ ] **P3. Tab 1: this checklist in the new pages.** Paste this into the address bar and press
       Enter (or press F5 if it is already there):
       ```
-      http://127.0.0.1:4317/checklists/simplex_dashboard/2026-10-17/18-2026-10-17_checklists-list-all-halfwidth-manual-tests.md
+      http://127.0.0.1:4317/checklists/<user>_dashboard/2026-10-17/18-2026-10-17_checklists-list-all-halfwidth-manual-tests.md
       ```
       Pass: this checklist in the runner.
       Fail: an error line in place of the checklist. Paste it.
@@ -69,9 +69,9 @@ there is nothing to pull.
       The address ends `/checklists` with nothing after it.
       <!-- src: web/src/checklist/ChecklistList.tsx show = query "pending" ? "pending" : "all"; Tabs All then Pending -->
       Fail: `PENDING` is active, or `PENDING` comes first. Say which.
-- [ ] **A2. Your finished rounds are there.** In tab 2 choose `simplex_dashboard` in the `PROJECT`
+- [ ] **A2. Your finished rounds are there.** In tab 2 choose `<user>_dashboard` in the `PROJECT`
       select.
-      Pass: under `simplex_dashboard`, the pending checklists first, then rows with a grey `DONE`
+      Pass: under `<user>_dashboard`, the pending checklists first, then rows with a grey `DONE`
       badge, among them `dashboard-v1` (round 01) and `captures-delete-duplicate` (round 02), both
       dated 2026-10-17.
       <!-- src: web/src/checklist/ChecklistList.tsx groupChecklists (pending before done); server/routes/checklists.py completed_files (testing/<date>/completed/) -->
@@ -83,11 +83,11 @@ there is nothing to pull.
       > Expected, do not report: a finished checklist's marks come from the reviewed file you sent
       > back.
 - [ ] **A4. PENDING still hides them.** Click the `PENDING` tab.
-      Pass: the address ends `/checklists?project=simplex_dashboard&show=pending`, and no row carries
+      Pass: the address ends `/checklists?project=<user>_dashboard&show=pending`, and no row carries
       `DONE`.
       Fail: `DONE` rows remain. Paste one.
 - [ ] **A5. ALL removes the key.** Click the `ALL` tab.
-      Pass: the address ends `/checklists?project=simplex_dashboard`, and the `DONE` rows are back.
+      Pass: the address ends `/checklists?project=<user>_dashboard`, and the `DONE` rows are back.
       Fail: `show=` stays in the address, or no `DONE` rows. Paste the address.
 - [ ] **A6. An older link with show=all still works.** Paste this into tab 2's address bar and
       press Enter:
@@ -113,7 +113,7 @@ there is nothing to pull.
       step's Evidence box.
       > Expected, do not report: a row with many badges can take three lines at half width (name,
       > badges, Rounds buttons). Fewer rows fit on the screen; nothing overlaps.
-- [ ] **B3. A finished row at half width.** Choose `simplex_dashboard` in `PROJECT` and look at
+- [ ] **B3. A finished row at half width.** Choose `<user>_dashboard` in `PROJECT` and look at
       the `dashboard-v1` row.
       Pass: its name, `ROUND 01`, the date and the grey `DONE` badge, none overlapping.
       Fail: an overlap on that row. Take a screenshot.
@@ -153,6 +153,6 @@ there is nothing to pull.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | Shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | Builds the web app if its code changed, starts the dashboard on 127.0.0.1:4317, opens the browser |
+| `<user>-dashboard` | Builds the web app if its code changed, starts the dashboard on 127.0.0.1:4317, opens the browser |
 
 No step spends money or pushes anything.

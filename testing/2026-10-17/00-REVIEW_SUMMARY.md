@@ -52,3 +52,29 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-019 — Issues page: sort (date reported, last updated, severity, spend) and filters by variables (status, severity, area, project, has screenshot, circling), kept in the address
 - DASH-D1-028 — Verify queue: sort by date (fixed, reported), severity, waiting longest or project; filter by project and severity
 
+## 19-2026-10-17_issues-save-drop-compact-manual-tests.md — 2026-10-19 02:18
+
+**Result:** All 23 steps passed: 21 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P2 and D1 (window snap) the user's.
+
+**Tickets:**
+- DASH-D1-057 — Issues page: dropping a screenshot on an issue gives no visual sign that it was attached
+- DASH-D1-058 — Issues page: while writing a new issue in a narrow window, the existing issues stay visible in a side or top strip
+- DASH-D1-059 — New issue: Save stays greyed out after filling in the form, with nothing saying which field it is waiting for
+- DASH-D1-060 — New issue: the Area field does not say what belongs in it
+
+## 18-2026-10-17_checklists-list-all-halfwidth-manual-tests.md — 2026-10-19 02:18
+
+**Result:** All 16 steps passed: 14 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P2 and B1 (window snap) the user's.
+
+**Tickets:**
+- DASH-D1-056 — Completed checklists do not show in the Checklists list: round 1 of simplex_dashboard (checklist 01) was not visible after it was filed
+- DASH-D1-061 — Checklist runner: at half-screen width the text overlaps instead of reflowing
+
+## 17-2026-10-17_sidemenu-scrollbars-manual-tests.md — 2026-10-19 02:19
+
+**Result:** All 14 steps passed: 10 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P2 and the scrollbar look (B1-B3) the user's.
+
+**Tickets:**
+- DASH-D1-054 — Side menu collapses: a button slides the Review / Workspace / Projects menu off to the left and brings it back
+- DASH-D1-055 — Scrollbars match the C64 theme instead of the browser's generic bar
+
