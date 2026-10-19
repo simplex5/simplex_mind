@@ -26,7 +26,7 @@ def ticket_gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
 
     tickets_db = fake_projects["proj_dir"] / "database" / "tickets.db"
     con = sqlite3.connect(tickets_db)
-    con.execute("CREATE TABLE tickets (status TEXT, created_at TEXT, updated_at TEXT)")
+    con.execute("CREATE TABLE tickets (id TEXT, status TEXT, created_at TEXT, updated_at TEXT)")
     con.commit()
     con.close()
     on_branch("alpha-branch")
@@ -83,10 +83,12 @@ def test_no_ticket_warns_once_then_stays_quiet(ticket_gate_env):
     assert ("skipped", "already-warned") in outcomes
 
 
-def _insert(db, status, created_at, updated_at=None):
+def _insert(db, status, created_at, updated_at=None, ticket_id=None):
     con = sqlite3.connect(db)
-    con.execute("INSERT INTO tickets (status, created_at, updated_at) VALUES (?, ?, ?)",
-                (status, created_at, updated_at or created_at))
+    if ticket_id is None:
+        ticket_id = f"ALPH-T9-{con.execute('SELECT COUNT(*) FROM tickets').fetchone()[0] + 1:03d}"
+    con.execute("INSERT INTO tickets (id, status, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (ticket_id, status, created_at, updated_at or created_at))
     con.commit()
     con.close()
 
@@ -133,6 +135,22 @@ def test_stale_backlog_ticket_does_not_satisfy(ticket_gate_env):
     assert rc == 0
     assert "[ticket-gate:" in out["systemMessage"]
     assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
+
+
+def test_session_ticket_check_returns_the_touched_ids_newest_first(ticket_gate_env):
+    """SIMP-L3-033: memory_recall reads the session's tickets from the same check; the
+    gate keeps reading it for its truthiness."""
+    start = _ago(hours=1)
+    assert pretooluse_gate._has_session_ticket(start) == []
+    assert not pretooluse_gate._has_session_ticket(start)
+    _insert(ticket_gate_env.tickets_db, "open", _ago(days=3), ticket_id="ALPH-T9-001")             # backlog
+    _insert(ticket_gate_env.tickets_db, "in_progress", _ago(days=3), updated_at=_ago(minutes=30),
+            ticket_id="ALPH-T9-002")
+    _insert(ticket_gate_env.tickets_db, "open", _ago(minutes=5), ticket_id="ALPH-T9-003")
+    _insert(ticket_gate_env.tickets_db, "done", _ago(minutes=2), ticket_id="ALPH-T9-004")         # closed
+    ids = pretooluse_gate._has_session_ticket(start)
+    assert ids == ["ALPH-T9-003", "ALPH-T9-002"]
+    assert ids   # truthy for the gate
 
 
 def test_session_start_prefers_the_sessionstart_stamp(ticket_gate_env):

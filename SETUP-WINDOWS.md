@@ -49,7 +49,7 @@ commands and hooks on Windows, so one shell covers everything.
 
 Wherever SETUP.md, CLAUDE.md, or other docs say `python3`, type `py` instead.
 The committed hooks in `.claude/settings.json` already select the right
-interpreter automatically (`python3` on Linux/macOS, `py` on Windows).
+interpreter automatically (`venv/bin/python` on Linux/macOS, falling back to `python3`; `py` on Windows).
 
 ## Clone, identity, virtual environment
 
@@ -103,12 +103,13 @@ these changes:
   (or `simplex doctor` with the venv active). Expect `RESULT: HEALTHY` or
   `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh setup may warn
   `subconscious audit: never run`, `memory sweep: never run` (both clear after the first
-  weekly run) and `git identity` (see the Git identity note above).
+  weekly run), `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against) and `git identity` (see the Git identity note above).
+- **Agent guard, plugin switch, scratch folder:** the same as on macOS/Linux (SETUP.md, "What the repo's settings change in Claude Code"). The scratch folder is `.work\<TICKET-ID>\` inside the repository the ticket belongs to.
 
 ## Verify the installation
 
-For overall health, `simplex doctor` is the one-shot check — 16 read-only
-subsystem checks (databases, hooks, venv drift, git identity, branch mapping, the weekly
+For overall health, `simplex doctor` is the one-shot check — 19 read-only
+subsystem checks (databases, transcript ingest discovery and freshness, the installed Claude Code version against the last one checked, hooks, venv drift, git identity, branch mapping, the weekly
 subconscious-audit and memory-sweep state, master free of the develop-only `testing/` tree) with a
 one-line fix per failure, exit 1 when
 degraded. `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
@@ -134,9 +135,14 @@ field inside the transcripts themselves. Verify it works:
    `~/.claude/projects/` exists and contains a folder with `.jsonl` files whose
    `cwd` matches this repo's path, then open a ticket.
 
+After updating a checkout from before 2026-10-13, run `py src/utils/agent_skills/conversation/conversation_ingest.py --force` once (or `simplex history ingest --force` with the venv active): the stored token figures of transcripts still on disk become exact, and `simplex cost` stops refusing. It re-reads every transcript on disk, so sessions removed with `simplex history purge` come back unless their JSONL files were deleted.
+
+### Statusline (optional)
+
+In Git Bash: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to your user-level `~/.claude/settings.json`. The script uses `py` and keeps its state and cache files in `%LOCALAPPDATA%\Temp`. After pulling a change to it, copy it again.
+
 ## Known Windows limitations
 
 - Scheduled tasks run only while the user is logged on (per-user tasks, interactive
   token). Missed runs fire at next opportunity (`StartWhenAvailable`).
-- The statusline token tracker (`track_tokens.py --claude-delta`) depends on a
-  user-side statusline script; state files live in `%TEMP%` instead of `/tmp`.
+- The statusline token tracker (`track_tokens.py --claude-delta`) works only with the statusline installed (`scripts/statusline.sh`, see "Statusline" above); its state file lives in `%LOCALAPPDATA%\Temp` instead of `/tmp`.

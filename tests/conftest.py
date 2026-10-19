@@ -16,12 +16,24 @@ import project_resolver  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _isolate_live_dbs(tmp_path, monkeypatch):
-    """Every test runs against temp memory.db / hooks.db paths (SIMP-D2-113).
+    """Every test runs against temp memory.db / hooks.db / conversation_history.db
+    paths (SIMP-D2-113).
     A test that reaches the live DBs through an unstubbed code path creates them
     on a bare checkout, and doctor then classifies the CI checkout as lost-config
     instead of fresh-clone. Both module spellings are redirected: `memory.hook_state`
     (package import) and `hook_state` (the top-level fallback ticket_db uses)."""
     from memory import memory_db, hook_state
+    # Claude Code sets this in its Bash tool; memory_write's recall-miss detection
+    # keys on it, so a run inside a session must not differ from CI (SIMP-L3-030).
+    # Tests that need it set it themselves.
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    # conversation_history.db too (SIMP-D1-079): conversation_ingest and conversation_read
+    # import the bare `conversation_db`, a second module object with its own DB_PATH, and a
+    # test that redirects only one of the two writes to the live database.
+    from conversation import conversation_db, conversation_ingest  # noqa: F401 (loads the bare twin)
+    for mod in (conversation_db, sys.modules.get("conversation_db")):
+        if mod is not None:
+            monkeypatch.setattr(mod, "DB_PATH", tmp_path / "isolated-conversation_history.db")
     monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "isolated-memory.db")
     monkeypatch.setattr(memory_db, "_schema_ready", False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "isolated-hooks.db")

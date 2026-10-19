@@ -559,3 +559,120 @@ def test_considerations_from_a_real_ticket_db(monkeypatch, fake_projects):
     lines = session_digest.generate_digest().splitlines()
     assert "Open: 3" in lines
     assert "Considerations: 5 (placeholder-mobs 4 · placeholder-scene 1)" in lines
+
+
+# ── SIMP-D1-079: the RESUME line — where a cleared session picks the work up ─
+
+def _stamp(days_ago=0.0):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _noted(by_status):
+    """A _ticket_list stub: {status: [(id, title, notes)]}; any filtered query is empty."""
+    def fake(**kw):
+        rows = [] if kw.get("ticket_type") else by_status.get(kw.get("status"), [])
+        return {"success": True, "total": len(rows),
+                "tickets": [{"id": i, "title": t, "priority": "low", "notes": n} for i, t, n in rows]}
+    return fake
+
+
+def test_resume_line_shows_the_newest_hand_over_under_the_branch_line(monkeypatch):
+    newest = _stamp(0.5)
+    notes = (f"[{_stamp(2)}] HAND-OVER: piece 1 done. Next: piece 2.\n\n"
+             f"[{_stamp(1)}] Review dispatched to code-reviewer.\n\n"
+             f"[{newest}] HAND-OVER: piece 2 done and committed.\n"
+             f"Next: piece 3,   the guard.\n\n"
+             f"[{_stamp(0.1)}] Memory entry (decision): a ruling.")
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _noted({"in_progress": [("X-7", "The protocol", notes)]}))
+    lines = session_digest.generate_digest().splitlines()
+    assert lines[1].startswith("Branch: ")
+    # the whole note up to the next one, on one line; the later plain notes are not part of it
+    # the time it was written is on the line: an old hand-over must not read as today's
+    assert lines[2] == (f"RESUME: X-7 (The protocol), noted {newest[:16]} UTC: "
+                        "piece 2 done and committed. Next: piece 3, the guard.")
+    assert lines[3] == ""
+
+
+def test_resume_line_takes_the_newest_note_across_open_and_in_progress_tickets(monkeypatch):
+    fresh = _stamp(1)
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Older work", f"[{_stamp(3)}] HAND-OVER: stale")],
+        "open": [("X-2", "No hand-over", f"[{_stamp(0)}] a plain note"),
+                 ("X-3", "Newer work", f"[{fresh}] HAND-OVER: fresh")]}))
+    out = session_digest.generate_digest()
+    assert f"RESUME: X-3 (Newer work), noted {fresh[:16]} UTC: fresh" in out.splitlines()
+    assert out.count("RESUME:") == 1
+
+
+def test_resume_line_reads_a_parked_ticket_too(monkeypatch):
+    """The gate's clear-due demand also follows a ticket being parked; the note written on
+    that ticket must be the one shown, not an older one from a ticket still in progress."""
+    parked = _stamp(0.2)
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Other work", f"[{_stamp(2)}] HAND-OVER: older, elsewhere")],
+        "pending_user_verification": [("X-2", "The piece", f"[{parked}] HAND-OVER: parked. Next: X-3.")]}))
+    lines = session_digest.generate_digest().splitlines()
+    assert f"RESUME: X-2 (The piece), noted {parked[:16]} UTC: parked. Next: X-3." in lines
+    assert sum(x.startswith("RESUME:") for x in lines) == 1
+
+
+def test_resume_line_reads_a_blocked_ticket_too(monkeypatch):
+    """A blocked ticket still carries work; its hand-over is not hidden behind an older one."""
+    blocked = _stamp(0.2)
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Other work", f"[{_stamp(2)}] HAND-OVER: older, elsewhere")],
+        "blocked": [("X-2", "The piece", f"[{blocked}] HAND-OVER: waits on a decision.")]}))
+    lines = session_digest.generate_digest().splitlines()
+    assert f"RESUME: X-2 (The piece), noted {blocked[:16]} UTC: waits on a decision." in lines
+    assert sum(x.startswith("RESUME:") for x in lines) == 1
+
+
+def test_resume_line_cuts_a_long_note_at_300_characters(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "T", f"[{_stamp(0)}] HAND-OVER: " + "word " * 200)]}))
+    line = next(x for x in session_digest.generate_digest().splitlines() if x.startswith("RESUME:"))
+    note = line.split(" UTC: ", 1)[1]
+    assert note.endswith("…") and len(note) <= 301 and note.startswith("word word")
+
+
+def test_no_resume_line_without_a_recent_hand_over(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Old", f"[{_stamp(8)}] HAND-OVER: a week and a day ago"),
+                        ("X-2", "Plain", f"[{_stamp(0)}] the words HAND-OVER: inside a note do not count"),
+                        ("X-3", "None", None)],
+        # a closed ticket's hand-over is finished work
+        "done": [("X-4", "Closed", f"[{_stamp(0)}] HAND-OVER: all done")]}))
+    out = session_digest.generate_digest()
+    assert "RESUME" not in out
+    assert out.splitlines()[1].startswith("Branch: ") and out.splitlines()[2] == ""
+
+
+def test_resume_line_failure_never_breaks_the_digest(monkeypatch):
+    def fake(**kw):
+        if kw.get("limit") == 0 and not kw.get("ticket_type"):
+            raise RuntimeError("db exploded")
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    out = session_digest.generate_digest()
+    assert "RESUME" not in out and "Open: 0" in out.splitlines()
+
+
+def test_resume_line_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """The note as append_note writes it is the note the digest reads back."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    a = ticket_db.create_ticket("task", "Rebuild the gate", target="alpha")["id"]
+    ticket_db.create_ticket("task", "Untouched", target="alpha")
+    assert "RESUME" not in session_digest.generate_digest()          # false before the note exists
+    ticket_db.append_note(a, "HAND-OVER: piece 1 done. Next: piece 2.")
+    ticket_db.append_note(a, "Review dispatched: agent abc123.")
+    ticket_db.update_ticket(a, status="in_progress")
+    lines = session_digest.generate_digest().splitlines()
+    resume = [x for x in lines if x.startswith("RESUME:")]
+    assert len(resume) == 1 and resume[0].startswith(f"RESUME: {a} (Rebuild the gate), noted 20")
+    assert resume[0].endswith(" UTC: piece 1 done. Next: piece 2.")
+    ticket_db.update_ticket(a, status="done")
+    assert "RESUME" not in session_digest.generate_digest()          # closed: nothing to resume

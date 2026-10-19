@@ -42,7 +42,7 @@ If any of these is missing or ambiguous, stop and report exactly what's missing 
 
 ## Report format
 
-Return structured text, not prose for a human chat:
+Return structured text, not prose for a human chat. The first line is the status word (SIMP-D1-079): **Status:** `DONE` | `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope) | `NEEDS_CONTEXT` (a question must be answered first) | `BLOCKED` (cannot be built as briefed, e.g. the instruction would break a case the design shows). Then:
 - **Changed:** list of files with a one-line summary each
 - **Compiles:** yes/no — this is a parse check, nothing more. Do not present it as verification.
 - **Traced:** the runtime reasoning you actually did — the path you walked, with concrete values, and what you confirmed by reading versus what you assumed. If a claim rests on an approximation ("these agree to first order"), say so; that is a hypothesis for the verifier, not a result.
@@ -53,3 +53,7 @@ Return structured text, not prose for a human chat:
 - **Placeholder-only (not recorded):** problems that exist only because of placeholder content the project's ref file names, or of a rig you built for the test. One line each. They get no ticket, no finding and no fix — the line is there so nothing is dismissed unseen.
 - **Considerations:** problems seen on placeholder content that may still apply once real content replaces it. One line each, naming the placeholder. The orchestrator records each as a `consideration` ticket; it is not worked now.
 - **Open questions:** anything the orchestrator must decide
+
+## Where the report goes (SIMP-D1-079)
+
+When the delegation prompt names a report file, write the full report there and reply in at most 15 lines: the status word, one line of test result, concerns, the file's path. For `NEEDS_CONTEXT` or `BLOCKED` the specifics go in the reply itself. When you are resumed with review findings, fix them, re-run the tests that cover the changed code, and append to the same file what changed, the tests, the command and the output. When the prompt names no report file, the reply is the report. You never launch other agents; the review is the orchestrator's to schedule.

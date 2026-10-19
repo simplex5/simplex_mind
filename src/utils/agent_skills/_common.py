@@ -68,10 +68,10 @@ def utc_now_iso_z() -> str:
 # verified against lives here; `simplex doctor` warns when the installed CLI is
 # newer. Bump it ONLY after re-running the compatibility audit (SIMP-D2-148)
 # against the new version — never just to silence the warning.
-CLAUDE_CODE_VERIFIED_VERSION = "2.1.291"
+CLAUDE_CODE_VERIFIED_VERSION = "2.1.293"
 
 # Fixed texts the harness submits as a prompt on its own (SIMP-D2-133). The two
-# prefixes cover the three auto-continuation wordings in 2.1.291: "Your claude.ai
+# prefixes cover the three auto-continuation wordings (2.1.291, unchanged in 2.1.293): "Your claude.ai
 # usage limit has reset. Continue the task…", "Your claude.ai usage is available
 # again before the usage-limit reset. Continue the task…" and "You can continue
 # now. Continue the task you were working on when the usage limit was reached…".
@@ -87,7 +87,7 @@ CLAUDE_FOLDER_MAX_CHARS = 200
 
 def claude_project_folder(path) -> Optional[str]:
     """Folder name Claude Code uses under ~/.claude/projects/ for a launch
-    directory: `cwd.replace(/[^a-zA-Z0-9]/g, "-")` (2.1.291), so
+    directory: `cwd.replace(/[^a-zA-Z0-9]/g, "-")` (2.1.291-2.1.293), so
     H:\\projects\\simplex_mind -> H--projects-simplex-mind. Takes the path as
     given — no resolving, the binary munges the string it has. None past
     CLAUDE_FOLDER_MAX_CHARS: the binary then appends a hash this code cannot

@@ -14,6 +14,11 @@ Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit calls
                     the classifier table, passed = 1/0/NULL from the tool
                     response (exit status when the payload carries one, else
                     output heuristics — unknown stays NULL, never guessed)
+                    kind='commit' when the command runs `git commit` or
+                    `git_commit.py commit` (SIMP-D1-079), beside any row above:
+                    `pytest && git commit` is a test run and a commit. passed = 1
+                    only when the output shows the commit itself. The protocol
+                    gate reads these rows as "a piece of work was completed".
 
 Payload note (measured 2026-09-05 on a live pytest run): the harness's Bash
 tool_response is an object with keys interrupted, isImage, noOutputExpected,
@@ -58,6 +63,27 @@ CLASSIFIERS = [
         r"\bsimplex\s+doctor\b|\bdoctor\.py\b", re.I)),
 ]
 
+# A commit is recorded beside whatever else the command ran, so it is not a
+# row of CLASSIFIERS (first match wins there). `git [options] commit` is looked
+# for with every quoted string emptied: a path with a space (`git -C "/a b" commit`)
+# still reads, and a quoted mention (`grep "git commit"`, a ticket note) does not.
+# `git_commit.py commit` is looked for in the same emptied text, with one quoted
+# string kept: the script's own path (`py "C:/my brain/.../git_commit.py" commit`).
+# A heredoc body is text handed to another program, never a command: it is cut
+# out first (its quotes need not pair up). The rest of the opening line stays:
+# `cat <<EOF | git commit -F -` is a commit.
+_QUOTED_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'', re.S)
+_HEREDOC_RE = re.compile(
+    r"<<-?[ \t]*\\?(['\"]?)([\w.-]+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
+_GIT_COMMIT_RE = re.compile(
+    r"\bgit(?:\.exe)?(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+commit(?![-\w])", re.I)
+_SCRIPT_COMMIT_RE = re.compile(r"\bgit_commit\.py\S*\s+commit\b", re.I)
+# What a commit that happened prints: git's "[branch sha] subject" line, which
+# git_commit.py repeats after "Committed:".
+_COMMITTED_RE = re.compile(r"(?:^|Committed: )\[[^\]\n]* [0-9a-f]{7,40}\]", re.M)
+_NOT_COMMITTED_RE = re.compile(
+    r"nothing (?:added )?to commit|commit failed|^(?:error|fatal):", re.I | re.M)
+
 _EXIT_RE = re.compile(r"\b[Ee]xit(?:ed|\s+code|\s+status)?[:\s]+(\d+)\b")
 
 
@@ -67,6 +93,20 @@ def classify(command: str):
         if rx.search(command or ""):
             return kind
     return None
+
+
+def is_commit(command: str) -> bool:
+    """True when the command makes a git commit (git commit, git_commit.py commit)."""
+    bare = _QUOTED_RE.sub(_empty_quoted, _HEREDOC_RE.sub(r"\3", command or ""))
+    return bool(_GIT_COMMIT_RE.search(bare) or _SCRIPT_COMMIT_RE.search(bare))
+
+
+def _empty_quoted(match) -> str:
+    """A quoted string emptied, unless it is the path of git_commit.py itself."""
+    inner = match.group(0)[1:-1]
+    if "\n" not in inner and inner.rstrip().endswith("git_commit.py"):
+        return '"git_commit.py"'
+    return '""'
 
 
 def _response_text(resp) -> str:
@@ -88,7 +128,16 @@ def _response_text(resp) -> str:
 
 def passed_from_response(kind: str, resp):
     """1 (passed) / 0 (failed) / None (unknown). Exit status first when the
-    payload carries one; then per-tool output heuristics; never a guess."""
+    payload carries one; then per-tool output heuristics; never a guess.
+    A commit counts as made only on its own output line; an exit status says
+    the command ran, not that it committed (`git commit` with nothing staged)."""
+    if kind == "commit":
+        if isinstance(resp, dict) and (resp.get("interrupted") or resp.get("is_error")):
+            return 0
+        text = _response_text(resp)
+        if _COMMITTED_RE.search(text):
+            return 1
+        return 0 if _NOT_COMMITTED_RE.search(text) else None
     if isinstance(resp, dict):
         if resp.get("interrupted") or resp.get("is_error"):
             return 0
@@ -150,14 +199,18 @@ def main() -> int:
             hook_state.log_evidence(session_id, "edit", tool, None, scope)
             return _done("captured", f"edit {scope}")
         if tool in SHELL_TOOLS:
-            kind = classify(tool_input.get("command") or "")
-            if not kind:
+            command = tool_input.get("command") or ""
+            kinds = [k for k in (classify(command), "commit" if is_commit(command) else None) if k]
+            if not kinds:
                 return _done("skipped", "unclassified-command")
             resp = data.get("tool_response")
-            passed = passed_from_response(kind, resp)
-            hook_state.log_evidence(session_id, kind, tool, passed, (tool_input.get("command") or "")[:120])
+            captured = []
+            for kind in kinds:
+                passed = passed_from_response(kind, resp)
+                hook_state.log_evidence(session_id, kind, tool, passed, command[:120])
+                captured.append(f"{kind} passed={passed}")
             keys = sorted(resp.keys()) if isinstance(resp, dict) else type(resp).__name__
-            return _done("captured", f"{kind} passed={passed} keys={keys}")
+            return _done("captured", f"{' + '.join(captured)} keys={keys}")
         return _done("skipped", "ungated-tool")
     except Exception as e:
         state = hook_state.get_state("evidence_capture", session_id) or {}

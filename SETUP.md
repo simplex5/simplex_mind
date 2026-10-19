@@ -88,9 +88,7 @@ It prints nine numbered steps:
 | 8 | cron | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched |
 | 9 | verify | marks onboarding complete, then runs `doctor.py` |
 
-**Success:** the last lines read `RESULT: HEALTHY with 2 warning(s)` and
-`simplex_mind is initialized on machine L1`, exit code 0. The two warnings
-(`subconscious audit: never run`, `memory sweep: never run`) are expected on a new machine.
+**Success:** the output ends with `RESULT: HEALTHY with 2 warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with one continuation line, exit code 0. The two warnings (`subconscious audit: never run`, `memory sweep: never run`) are expected on a new machine. A third, `claude code: verified against <version>, installed <newer>`, appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`; it is a warning, not a failure.
 **Failure:** a `bootstrap: FAILED — …` line naming the fix; see
 [Troubleshooting](#troubleshooting-macos--linux). Fix it and re-run the same command.
 
@@ -129,6 +127,27 @@ venv/bin/python src/utils/agent_skills/doctor.py
 - **You, in a terminal:** `source venv/bin/activate`, then `python` and `simplex` are the
   venv's.
 
+### What the repo's settings change in Claude Code
+
+The committed `.claude/settings.json` does three things in every Claude Code session started
+in this repo, on every platform:
+
+- **Agent guard.** A PreToolUse hook (`agent_guard.py`) refuses a subagent launch that sets
+  its own model or effort, and a launch of an agent type that has no definition file
+  (`Explore`, `Plan` and `claude-code-guide` excepted). The refusal reads
+  `[agent-guard: refused launch of '<type>': no-definition-file]`: use a type the refusal
+  lists, or add a definition file for it under `.claude/agents/` or `~/.claude/agents/`.
+  `venv/bin/simplex agents --refused` shows what was refused.
+- **Superpowers switched off.** The file sets `"superpowers@claude-plugins-official": false`:
+  the brain has its own delegated-work procedure, so that plugin's skills are missing in
+  sessions started here. Expected; nothing to fix.
+- **Scratch folder.** Delegated work keeps its papers (briefs, reports, review diffs) in
+  `<repo>/.work/<TICKET-ID>/`, inside the repository the ticket belongs to; `.work/` is in
+  `.gitignore`, and a project needs the same line before its first folder is made (the tool
+  refuses otherwise and says so). The folder is created on first use, the settings allow
+  reads and edits under `~/projects/**/.work/`, and nothing cleans it. To put every folder
+  under one root instead, set `"work_dir": "<path>"` in `database/config.json`.
+
 ### Troubleshooting (macOS / Linux)
 
 | Symptom | Cause | Fix |
@@ -142,9 +161,12 @@ venv/bin/python src/utils/agent_skills/doctor.py
 | `on master with uncommitted changes` | the branch switch would carry local edits | commit/stash them, or `--stay-on-branch` |
 | `projects.yaml already says machine: X` | re-run with a different ID | IDs are permanent per machine (ticket IDs depend on them); re-run with `--machine X` |
 | Hugging Face "unauthenticated requests" warning | first-run model download | expected; no token needed |
+| `simplex cost` prints `ERROR: this conversation_history.db was last written before the token measure` | the checkout was updated from before 2026-10-13 and has not ingested since | `venv/bin/simplex history ingest --force` once (it also makes the stored token figures of transcripts still on disk exact; it re-reads every transcript on disk, so sessions removed with `simplex history purge` come back unless their JSONL files were deleted) |
 
 Remove the cron jobs: `scripts/setup_cron.sh --remove`. Show what would be installed:
 `scripts/setup_cron.sh --print`.
+
+Statusline (optional, not installed by `bootstrap.sh`): `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`. After pulling a change to the script, copy it again. PRIVACY.md says what it reads and sends.
 
 ---
 
@@ -245,7 +267,7 @@ Windows: see [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key tools in `src/utils/agent_skills/`:
 
 - **Memory**: `memory/memory_write.py` (`--supersedes`, `--authored`; near-duplicate guard), `memory/memory_read.py` (`--id` shows the supersede chain), `memory/hybrid_search.py`, `memory/memory_sync.py`, `memory/session_digest.py`, `memory/memory_retire.py` + `memory/memory_restore.py` (soft retire / reverse — nothing is deleted)
-- **Tickets**: `tickets/ticket_create.py`, `tickets/ticket_list.py`, `tickets/ticket_read.py`, `tickets/ticket_update.py`
+- **Tickets**: `tickets/ticket_create.py`, `tickets/ticket_list.py`, `tickets/ticket_read.py`, `tickets/ticket_update.py`, `tickets/ticket_merge.py` (fold a ticket into the one it belongs to)
 - **Conversation**: `conversation/conversation_ingest.py`, `conversation/conversation_read.py`, `conversation/conversation_purge.py` (retention — see PRIVACY.md)
 - **Git**: `git_commit.py` — `init`, `status`, `commit`, `diff`, `merge-master` (develop → master with the develop-only `testing/` tree stripped)
 - **Review rounds**: `checklist_new.py`, `checklist_complete.py`, `checklist_audit.py` — every user-facing change ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
@@ -253,9 +275,9 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Memory sweep**: `memory/memory_sweep.py` — weekly `simplex memory sweep`; deterministic retire proposal, nothing retired without `--approve`; `memory/memory_restore.py` reverses a retirement
 - **Setup (macOS/Linux)**: `scripts/bootstrap.sh` — one-command, idempotent initialize (venv, projects.yaml, identity, DBs, index, cron, doctor); `scripts/setup_cron.sh` — managed crontab block (`--print`, `--remove`, `--with-audit`)
 - **Init**: `init.py` — creates the `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
-- **Doctor**: `doctor.py` — 16 health checks, exit 1 when degraded; `--status` compact page
+- **Doctor**: `doctor.py` — 19 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
-- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical
+- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench/review-package/agents/cost tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical
 ```
 
 ---
@@ -274,7 +296,7 @@ After **every** response that makes changes, append:
 **DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
+**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
 
 Rules:
 - Always include **Branch**, **Commit**, and **Ticket** lines, even when the answer is "nothing done".
@@ -354,5 +376,6 @@ Commits always happen. The only decision is whether to create a new branch first
 | `task:` | task | Work that doesn't fit above |
 | `improvement:` | improvement | Enhancing something that works |
 | `docs:` | documentation | Updating docs, manifests |
+| `consider:` | consideration | Seen on placeholder content; may matter once it is replaced |
 | `question:` | — (none) | Just asking — no work tracked |
 ```

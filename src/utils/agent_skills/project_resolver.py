@@ -41,7 +41,7 @@ _PROJECTS_YAML = _REPO_ROOT / "projects.yaml"
 # Per-project keys read from projects.yaml. testing_dir / completed_subdir are
 # optional layout hints for checklist_audit.py (SIMP-D2-032) — defaults live
 # there, never here.
-_PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir")
+_PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir", "checklists")
 
 # simplex_mind is always implicitly a project (brain tickets)
 _SIMPLEX_MIND_ENTRY = {
@@ -113,6 +113,7 @@ def load_projects(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
             "branch": cfg.get("branch"),
             "testing_dir": cfg.get("testing_dir"),
             "completed_subdir": cfg.get("completed_subdir"),
+            "checklists": cfg.get("checklists", True),
         }
     _projects_cache = result
     return result
@@ -246,6 +247,31 @@ def get_ticket_prefix(target: Optional[str] = None) -> str:
         return active["ticket_prefix"]
 
     return "SIMP"
+
+
+def checklists_enabled(project: Optional[str]) -> bool:
+    """False only when the project's projects.yaml entry says `checklists: false`
+    (SIMP-L3-025, user decision 2026-10-07 for cad). Then the user-facing checklist
+    rule (SIMP-D2-080) does not apply to that project's tickets: work closes on the
+    user's word in chat. The brain (simplex_mind) and unknown projects always keep
+    checklists; anything unreadable counts as on, so the rule is never lost by accident."""
+    if not project or project == "simplex_mind":
+        return True
+    try:
+        proj = get_project(project)
+    except Exception:
+        return True
+    if not proj:
+        return True
+    value = proj.get("checklists", True)
+    if isinstance(value, bool):
+        return value
+    return str(value).split("#", 1)[0].strip().strip("'\"").lower() not in ("false", "no", "off", "0")
+
+
+def checklists_enabled_for_ticket(ticket_id: str) -> bool:
+    """checklists_enabled() for the project a ticket ID's prefix belongs to."""
+    return checklists_enabled(infer_project_from_prefix(ticket_id or ""))
 
 
 def infer_project_from_prefix(ticket_id: str) -> Optional[str]:

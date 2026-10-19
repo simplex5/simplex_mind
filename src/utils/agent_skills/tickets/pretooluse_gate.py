@@ -166,10 +166,13 @@ def _session_start(session_id: str, state: dict) -> str:
     return start
 
 
-def _has_session_ticket(session_start: str) -> bool:
+def _has_session_ticket(session_start: str) -> list:
     """Read-only check in the routed ticket DB (active project, brain fallback):
-    an open/in_progress/pending_user_verification ticket that was created or
-    touched (status change, note, edit -> updated_at) since the session started.
+    the ids of the open/in_progress/pending_user_verification tickets that were
+    created or touched (status change, note, edit -> updated_at) since the
+    session started, newest updated_at first. The gate reads the list for its
+    truthiness ([] = no session ticket); memory_recall takes the newest few as
+    the tickets in play (SIMP-L3-033).
     pending_user_verification counts (SIMP-D2-099): review-round work —
     re-issued checklists, notes, fixes from the user's marks — legitimately
     happens under a parked ticket, and the v2 gate nagged on every such Write.
@@ -181,13 +184,14 @@ def _has_session_ticket(session_start: str) -> bool:
     db_path = Path(project_resolver.get_ticket_db_path(None))
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
-        (n,) = con.execute(
-            "SELECT COUNT(*) FROM tickets "
+        rows = con.execute(
+            "SELECT id FROM tickets "
             "WHERE status IN ('open', 'in_progress', 'pending_user_verification') "
-            "AND (created_at >= ? OR updated_at >= ?)",
+            "AND (created_at >= ? OR updated_at >= ?) "
+            "ORDER BY COALESCE(updated_at, created_at) DESC, id DESC",
             (session_start, session_start),
-        ).fetchone()
-        return n > 0
+        ).fetchall()
+        return [r[0] for r in rows]
     finally:
         con.close()
 

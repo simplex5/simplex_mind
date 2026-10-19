@@ -51,6 +51,41 @@ def test_injected_args_reach_module(monkeypatch):
     assert seen["argv"] == ["--action", "search", "--query", "x"]
 
 
+def test_memory_miss_and_explain_eval_reach_their_modules(monkeypatch):
+    """SIMP-L3-030: `simplex memory miss` -> recall_miss; `simplex memory explain
+    --eval` -> memory_recall with --explain injected before --eval."""
+    assert cli.COMMANDS[("memory", "miss")] == ("memory.recall_miss", [])
+    seen = {}
+    for name in ("memory.recall_miss", "memory.memory_recall"):
+        fake = types.ModuleType(name)
+
+        def fake_main(name=name):
+            seen[name] = sys.argv[1:]
+            return 0
+        fake.main = fake_main
+        monkeypatch.setitem(sys.modules, name, fake)
+    assert cli.main(["memory", "miss", "163", "--prompt-id", "4"]) == 0
+    assert cli.main(["memory", "explain", "--eval"]) == 0
+    assert seen == {"memory.recall_miss": ["163", "--prompt-id", "4"],
+                    "memory.memory_recall": ["--explain", "--eval"]}
+
+
+def test_memory_tree_reaches_its_module(monkeypatch):
+    """SIMP-L3-031: `simplex memory tree <sub>` -> memory_tree_cli, the
+    subcommand passed through as the first argument."""
+    assert cli.COMMANDS[("memory", "tree")] == ("memory.memory_tree_cli", [])
+    seen = {}
+    fake = types.ModuleType("memory.memory_tree_cli")
+
+    def fake_main():
+        seen["argv"] = sys.argv[1:]
+        return 0
+    fake.main = fake_main
+    monkeypatch.setitem(sys.modules, "memory.memory_tree_cli", fake)
+    assert cli.main(["memory", "tree", "show", "global", "--members"]) == 0
+    assert seen["argv"] == ["show", "global", "--members"]
+
+
 def test_project_use_checks_out_mapped_branch(fake_projects, monkeypatch, capsys):
     calls = {}
 

@@ -39,6 +39,9 @@ COMMANDS = {
     ("memory", "retire"): ("memory.memory_retire", []),
     ("memory", "restore"): ("memory.memory_restore", []),
     ("memory", "sweep"): ("memory.memory_sweep", []),
+    ("memory", "miss"): ("memory.recall_miss", []),
+    ("memory", "tree"): ("memory.memory_tree_cli", []),
+    ("memory", "battery"): ("memory.recall_battery", []),
     ("history", "ingest"): ("conversation.conversation_ingest", []),
     ("history", "search"): ("conversation.conversation_read", ["--action", "search"]),
     ("history", "stats"): ("conversation.conversation_read", ["--action", "stats"]),
@@ -54,6 +57,9 @@ COMMANDS = {
     ("office", "up"): ("agent_office.office_cmd", ["up"]),
     ("office", "down"): ("agent_office.office_cmd", ["down"]),
     ("office", "status"): ("agent_office.office_cmd", ["status"]),
+    ("review-package",): ("review_package", []),
+    ("agents",): ("agent_usage", ["launches"]),
+    ("cost",): ("agent_usage", ["cost"]),
 }
 
 

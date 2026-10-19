@@ -64,31 +64,59 @@ def backup_one(src: Path, dest: Path) -> None:
         src_conn.close()
 
 
+class BackupError(RuntimeError):
+    """One or more copies failed; raised by backup_all() after it has tried
+    every source. `target` is the snapshot directory, `failed` the labels."""
+
+    def __init__(self, target: Path, failed: list):
+        super().__init__(f"{len(failed)} backup(s) failed: {', '.join(failed)}")
+        self.target = target
+        self.failed = failed
+
+
+def backup_all(dest: Path = None, echo: bool = False) -> Path:
+    """Copy every database from _sources() into <dest>/<UTC stamp>/ (dest
+    defaults to database/backups/) and return that directory. A missing
+    source is skipped; a failed copy raises BackupError once every source has
+    been tried. echo=True prints the per-database lines and the summary
+    (`simplex backup`'s output)."""
+    dest = dest if dest is not None else REPO_ROOT / "database" / "backups"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+    target = Path(dest) / stamp
+    copied, skipped, failed = [], [], []
+    for label, src in _sources():
+        if not src.exists():
+            skipped.append(label)
+            if echo:
+                print(f"  skip   {label} (no source at {src})")
+            continue
+        try:
+            backup_one(src, target / label)
+            copied.append(label)
+            if echo:
+                print(f"  backup {label} ({src.stat().st_size // 1024} KiB)")
+        except sqlite3.Error as e:
+            failed.append(label)
+            if echo:
+                print(f"  FAIL   {label}: {e}", file=sys.stderr)
+
+    if echo:
+        print(f"\n{len(copied)} backed up, {len(skipped)} skipped -> {target}")
+    if failed:
+        raise BackupError(target, failed)
+    return target
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Back up all simplex_mind databases")
     parser.add_argument("--dest", type=Path, default=REPO_ROOT / "database" / "backups",
                         help="Backup root (default: database/backups/, gitignored)")
     args = parser.parse_args()
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-    target = args.dest / stamp
-    copied, skipped, failed = [], [], []
-    for label, src in _sources():
-        if not src.exists():
-            skipped.append(label)
-            print(f"  skip   {label} (no source at {src})")
-            continue
-        try:
-            backup_one(src, target / label)
-            copied.append(label)
-            print(f"  backup {label} ({src.stat().st_size // 1024} KiB)")
-        except sqlite3.Error as e:
-            failed.append(label)
-            print(f"  FAIL   {label}: {e}", file=sys.stderr)
-
-    print(f"\n{len(copied)} backed up, {len(skipped)} skipped -> {target}")
-    if failed:
-        print(f"ERROR {len(failed)} backup(s) failed: {', '.join(failed)}", file=sys.stderr)
+    try:
+        backup_all(args.dest, echo=True)
+    except BackupError as e:
+        print(f"ERROR {e}", file=sys.stderr)
         return 1
     return 0
 

@@ -17,7 +17,7 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 >   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
 >   at all**, which silently disables every registered hook in Claude Code — conversation-history
 >   ingest, subconscious recall, memory recall, the session-start digest, the protocol
->   gate, the ticket-gate, the push guard, evidence capture and the verify-gate. Nothing
+>   gate, the ticket-gate, the push guard, the agent guard, evidence capture and the verify-gate. Nothing
 >   errors — the features just never fire.
 > - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
 >   PowerShell equivalent, so **any** agent (Codex, Cursor, Windsurf included) needs Git Bash
@@ -65,7 +65,7 @@ per computer), whether to install the cron jobs (recommended), and whether to ad
 subconscious audit (default no) — then runs `scripts/bootstrap.sh`. That one script switches
 the fresh clone from `master` to `develop`, builds the `venv/` (requirements + the `simplex`
 CLI), writes `projects.yaml`, creates the databases, builds the search index, installs the
-cron jobs and runs the health check. Success ends with `RESULT: HEALTHY with 2 warning(s)`
+cron jobs and runs the health check. Success ends with `RESULT: HEALTHY with 2 warning(s)` (3 when your Claude Code is newer than the version the brain was last checked against)
 and `simplex_mind is initialized on machine L1`.
 
 **Then quit Claude Code and start `claude` again in the repo.** The hooks and the session
@@ -137,7 +137,7 @@ simplex doctor
 This runs a battery of health checks — databases, config, hooks, search index, venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
 (exit 0). A fresh setup may warn `subconscious audit: never run`, `memory sweep: never run`
-(both clear after the first weekly run) and, on Windows, `git identity` (see SETUP-WINDOWS.md).
+(both clear after the first weekly run), `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against) and, on Windows, `git identity` (see SETUP-WINDOWS.md).
 
 Then see the digest your agent gets at session start:
 
@@ -177,6 +177,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   output. Run it, mark the boxes, paste what you saw, and send it back as
   `<name>_reviewed.md`. The ticket cannot close until you do; the session digest lists what
   is waiting under AWAITING YOUR CONFIRMATION with the file path.
+- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (the built-in `Explore`, `Plan` and `claude-code-guide` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done. The Superpowers plugin, if you have it, is switched off for sessions in this repo by `.claude/settings.json`.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
   with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or

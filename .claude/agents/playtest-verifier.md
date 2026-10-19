@@ -1,7 +1,7 @@
 ---
 name: playtest-verifier
 description: Runs engine-side verification of implemented work - executes tests, reads the editor console, inspects scenes/objects via engine MCP tools. Reports pass/fail with evidence. Use after implementation, before work is reported done.
-tools: Read, Grep, Glob, Bash, PowerShell, ToolSearch, mcp__UnityMCP__read_console, mcp__UnityMCP__manage_editor, mcp__UnityMCP__manage_scene, mcp__UnityMCP__manage_camera, mcp__UnityMCP__find_gameobjects, mcp__UnityMCP__manage_gameobject, mcp__UnityMCP__manage_components, mcp__UnityMCP__execute_code, mcp__UnityMCP__unity_reflect, mcp__UnityMCP__run_tests, mcp__UnityMCP__get_test_job, mcp__UnityMCP__refresh_unity, mcp__UnityMCP__validate_script, mcp__UnityMCP__manage_profiler, mcp__UnityMCP__unity_docs
+tools: Read, Grep, Glob, Bash, PowerShell, Write, ToolSearch, mcp__UnityMCP__read_console, mcp__UnityMCP__manage_editor, mcp__UnityMCP__manage_scene, mcp__UnityMCP__manage_camera, mcp__UnityMCP__find_gameobjects, mcp__UnityMCP__manage_gameobject, mcp__UnityMCP__manage_components, mcp__UnityMCP__execute_code, mcp__UnityMCP__unity_reflect, mcp__UnityMCP__run_tests, mcp__UnityMCP__get_test_job, mcp__UnityMCP__refresh_unity, mcp__UnityMCP__validate_script, mcp__UnityMCP__manage_profiler, mcp__UnityMCP__unity_docs
 model: opus
 effort: high
 ---
@@ -74,3 +74,7 @@ through `execute_code` or the shell; that defeats the point of the grant and hid
 - **Placeholder-only (not recorded):** problems that exist only because of placeholder content the project's ref file names, or of a rig you built for the test. One line each. They get no ticket, no finding and no fix — the line is there so nothing is dismissed unseen.
 - **Considerations:** problems seen on placeholder content that may still apply once real content replaces it. One line each, naming the placeholder. The orchestrator records each as a `consideration` ticket; it is not worked now.
 - **Blockers:** anything that prevented a criterion from being checked
+
+## Where the report goes (SIMP-D1-079)
+
+When the delegation prompt names a report file, write the full report there with the Write tool and reply in at most 15 lines: the verdict per criterion, the counts, what matters most, the file's path. The orchestrator opens the file only when it needs the detail. Your Write tool exists for that file alone: a hook refuses any Write-tool call of yours outside the scratch folders (`<repo>/.work/`, which git ignores; it does not see a file written through the shell, so write none that way), so saving the report is expected of you and changes nothing git tracks. When the prompt names no report file, the reply is the report.

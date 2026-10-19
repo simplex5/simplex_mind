@@ -43,6 +43,7 @@ try:
         get_active_project,
         infer_project_from_prefix,
         get_machine_id,
+        checklists_enabled_for_ticket,
     )
     from .._common import row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations
 except ImportError:
@@ -56,6 +57,7 @@ except ImportError:
         get_active_project,
         infer_project_from_prefix,
         get_machine_id,
+        checklists_enabled_for_ticket,
     )
     from _common import row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations
 
@@ -769,7 +771,9 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
     until a checklist path is recorded on the ticket (or passed in the same
     call); done/wont_fix additionally need --user-confirmed quoting the user's
     marks. Hard deny in the tool, because prose versions of this rule lost to
-    momentum (2026-09-05 report review).
+    momentum (2026-09-05 report review). Skipped for a project whose
+    projects.yaml entry says `checklists: false` (SIMP-L3-025); rules 1 and 3
+    still apply there.
 
     Fail-open: an internal error prints a visible degraded marker and allows
     the write — a broken guard must never block ticket operations.
@@ -795,7 +799,7 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
                 )}
         carried = (_carried_user_reports(cursor, tid)
                    if cursor is not None and new_status in TERMINAL_STATUSES else [])
-        if existing.get('user_facing'):
+        if existing.get('user_facing') and checklists_enabled_for_ticket(tid):
             if new_status == 'pending_user_verification' and not checklist_recorded:
                 _log_closure_guard(tid, 'denied', 'user_facing:no-checklist')
                 return {"success": False, "error": (

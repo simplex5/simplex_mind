@@ -61,3 +61,5 @@ testing/**/evidence/
 # Agent office page (SIMP-D2-161): office/dist IS committed (the office runs with no Node);
 # only the packages npm downloads to rebuild it stay local.
 office/node_modules/
+# Delegated-work papers: briefs, reports and review diffs, per ticket (SIMP-D1-088)
+.work/
