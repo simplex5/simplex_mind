@@ -38,10 +38,10 @@ This checklist covers the Board's new moves and card meta:
 **Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after 492188f: the Board's Still broken text now goes through Verify's `_text`, with the same result for F3, and the warning for a note that cannot be written is now tested on the Board (DASH-D1-050, done), so Known limits says so. P1 asks for db7a099.
-**Covers:** server/routes/tickets.py, server/spend.py, server/routes/issues.py, web/src/screens/BoardScreen.tsx, web/src/screens/boardDrag.tsx, simplex_mind src/utils/agent_skills/tickets/ticket_db.py
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Covers:** server/routes/tickets.py, server/spend.py, server/routes/issues.py, web/src/screens/BoardScreen.tsx, web/src/screens/boardDrag.tsx, <user>_mind src/utils/agent_skills/tickets/ticket_db.py
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code. The refusal texts are the
-brain's own, from the simplex_mind checkout the server imports (P2).
+brain's own, from the <user>_mind checkout the server imports (P2).
 **Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). An issue dropped
 out of Awaiting you now asks Still broken, Just move it or Cancel (ruling memory #412): the new
 F1 to F4 walk it on the throwaway bug, the old F1 to F3 are now F5 to F7, and the new G4 shows a
@@ -71,36 +71,36 @@ all six.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The brain checkout the server imports.**
       ```
-      git -C /home/simplex/projects/simplex_mind branch --show-current && git -C /home/simplex/projects/simplex_mind log -1 --format=%h
+      git -C /home/<user>/projects/<user>_mind branch --show-current && git -C /home/<user>/projects/<user>_mind log -1 --format=%h
       ```
-      Pass: `simplex_dashboard`, then `b386952` or a later commit. The refusal texts quoted in E and
+      Pass: `<user>_dashboard`, then `b386952` or a later commit. The refusal texts quoted in E and
       G come from that code (the brain's closure guard); a later brain may word them differently,
       and the page shows whatever the brain says.
-      <!-- src: CLAUDE.md.ref rule 5 (the server imports whatever brain code the simplex_mind checkout is on); simplex_mind ticket_db.py _closure_guard -->
+      <!-- src: CLAUDE.md.ref rule 5 (the server imports whatever brain code the <user>_mind checkout is on); <user>_mind ticket_db.py _closure_guard -->
       Fail: an error. Paste it.
 - [ ] **P3. The dashboard is restarted, so its server and pages are the same version.** In the
-      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      terminal where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: installing web packages (first run takes a minute)` (this
-      version adds the drag library) and `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
+      Pass: possibly `<user>-dashboard: installing web packages (first run takes a minute)` (this
+      version adds the drag library) and `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the browser
       opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "installing web packages (first run takes a minute)", "building the web app", "running on $BASE, press Ctrl-C to stop"; web/package.json @dnd-kit/core -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "installing web packages (first run takes a minute)", "building the web app", "running on $BASE, press Ctrl-C to stop"; web/package.json @dnd-kit/core -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
-- [ ] **P4. The circle limit for simplex_dashboard is the default.** In the second terminal:
+- [ ] **P4. The circle limit for <user>_dashboard is the default.** In the second terminal:
       ```
-      ~/projects/simplex_mind/venv/bin/python -c "import json,pathlib; p=pathlib.Path.home()/'projects/simplex_dashboard/data/settings.json'; d=json.loads(p.read_text()) if p.exists() else {}; print((d.get('circle_limit') or {}).get('simplex_dashboard') or 'no limit set for simplex_dashboard')"
+      ~/projects/<user>_mind/venv/bin/python -c "import json,pathlib; p=pathlib.Path.home()/'projects/<user>_dashboard/data/settings.json'; d=json.loads(p.read_text()) if p.exists() else {}; print((d.get('circle_limit') or {}).get('<user>_dashboard') or 'no limit set for <user>_dashboard')"
       ```
-      Pass: `no limit set for simplex_dashboard`, so the default applies: a ticket is going in circles
+      Pass: `no limit set for <user>_dashboard`, so the default applies: a ticket is going in circles
       at 3 attempts or 80k main-session tokens. The steps below quote 3 and 80k.
       <!-- src: server/settings.py CIRCLE_LIMIT_DEFAULT {"attempts": 3, "tokens_k": 80}, circle_limits; server/routes/tickets.py card_meta -->
       Fail: a line such as `{'attempts': 5, 'tokens_k': 120}`. Then C4's badge needs that many
@@ -113,25 +113,25 @@ all six.
 - [ ] **B1. Create the three throwaway tickets.** In the second terminal, run the three lines one
       after another:
       ```
-      cd ~/projects/simplex_mind && DB="file:$HOME/projects/simplex_dashboard/database/tickets.db?mode=ro" && TASK=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target simplex_dashboard --project simplex_dashboard --type task --priority low --title "Checklist probe drag: plain task" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "TASK=$TASK"
-      cd ~/projects/simplex_mind && BUG=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target simplex_dashboard --project simplex_dashboard --type bug --origin user_report --priority medium --title "Checklist probe drag: user-reported bug" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "BUG=$BUG"
-      cd ~/projects/simplex_mind && UF=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target simplex_dashboard --project simplex_dashboard --type task --user-facing --priority medium --title "Checklist probe drag: user-facing ticket" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "UF=$UF"
+      cd ~/projects/<user>_mind && DB="file:$HOME/projects/<user>_dashboard/database/tickets.db?mode=ro" && TASK=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target <user>_dashboard --project <user>_dashboard --type task --priority low --title "Checklist probe drag: plain task" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "TASK=$TASK"
+      cd ~/projects/<user>_mind && BUG=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target <user>_dashboard --project <user>_dashboard --type bug --origin user_report --priority medium --title "Checklist probe drag: user-reported bug" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "BUG=$BUG"
+      cd ~/projects/<user>_mind && UF=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --target <user>_dashboard --project <user>_dashboard --type task --user-facing --priority medium --title "Checklist probe drag: user-facing ticket" --description "Throwaway ticket for the Board drag checklist (DASH-D1-035); closed wont_fix at its end." | sed -n 's/^OK \(DASH-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "UF=$UF"
       ```
       Type the three ids in this step's Evidence box, as `TASK id, BUG id, UF id`.
       Pass: three lines `TASK=DASH-D1-0NN`, `BUG=DASH-D1-0NN`, `UF=DASH-D1-0NN`, the numbers
       rising by one.
-      <!-- src: simplex_mind ticket_create.py main cli_finish(ok=f"{result.get('id')} created"); _common.py cli_finish ("OK " + ok) -->
+      <!-- src: <user>_mind ticket_create.py main cli_finish(ok=f"{result.get('id')} created"); _common.py cli_finish ("OK " + ok) -->
       Fail: a line with nothing after `=` (the create printed an `ERROR`: run that line again without
       the `TASK=$(` … `)` wrapper to see it, and paste it).
       > If you lose this terminal later, the line below sets the four variables again from the
       > titles (it only reads). Do not run it otherwise.
       ```
-      DB="file:$HOME/projects/simplex_dashboard/database/tickets.db?mode=ro"; for V in "TASK:plain task" "BUG:user-reported bug" "UF:user-facing ticket"; do eval "${V%%:*}=$(sqlite3 "$DB" "SELECT id FROM tickets WHERE title='Checklist probe drag: ${V#*:}' ORDER BY rowid DESC LIMIT 1")"; done; echo "TASK=$TASK BUG=$BUG UF=$UF"
+      DB="file:$HOME/projects/<user>_dashboard/database/tickets.db?mode=ro"; for V in "TASK:plain task" "BUG:user-reported bug" "UF:user-facing ticket"; do eval "${V%%:*}=$(sqlite3 "$DB" "SELECT id FROM tickets WHERE title='Checklist probe drag: ${V#*:}' ORDER BY rowid DESC LIMIT 1")"; done; echo "TASK=$TASK BUG=$BUG UF=$UF"
       ```
 - [ ] **B2. They are on the Board, in the Open column.** In tab 2, click `Board` in the SideNav.
-      Choose `simplex_dashboard` in `Project`, and type `probe drag` in `Filter`.
+      Choose `<user>_dashboard` in `Project`, and type `probe drag` in `Filter`.
       Pass:
-      - The address holds `project=simplex_dashboard` and `q=probe+drag`.
+      - The address holds `project=<user>_dashboard` and `q=probe+drag`.
       - The line at the right of the toolbar reads `3 TICKETS · 0K TOKENS · DRAG CARDS BETWEEN COLUMNS`.
       - The `OPEN` column counts 3, in this order from the top: the bug, the user-facing ticket, the
         plain task (the default sort: priority, then oldest first; the plain task is low). Every
@@ -143,7 +143,7 @@ all six.
 
 - [ ] **C1. The meta row on each throwaway card.** Look at the three cards.
       Pass:
-      - Under each title, a small grey line: `simplex_dashboard`, a picture icon with `0` (captures),
+      - Under each title, a small grey line: `<user>_dashboard`, a picture icon with `0` (captures),
         a two-arrow icon with `0` (attempts), `0k` (tokens), and at the right the origin: `none` on
         the plain task and the user-facing ticket, `user_report` on the bug.
       - A second line: `task` on the plain task, `bug` on the bug, `task` and `UF` on the
@@ -155,11 +155,11 @@ all six.
       > ticket's id, and no session has named these ids yet.
 - [ ] **C2. Captures counts the screenshots linked to the ticket.** First, in the second terminal:
       ```
-      grep -l "\"issue\": \"$BUG\"" ~/projects/simplex_dashboard/data/captures/*.json | wc -l
+      grep -l "\"issue\": \"$BUG\"" ~/projects/<user>_dashboard/data/captures/*.json | wc -l
       ```
       Then click `Captures` in the SideNav and press F5. Pick a capture card whose select reads
       `Unassigned`, and choose `DASH-D1-0NN · Checklist probe drag: user-reported bug` in it (the BUG
-      id, under `simplex_dashboard`). Run the grep line again. Go back to the Board (`Board` in the
+      id, under `<user>_dashboard`). Run the grep line again. Go back to the Board (`Board` in the
       SideNav, still filtered on `probe drag`) and press F5.
       Pass:
       - The grep line prints `0` the first time and `1` the second.
@@ -170,19 +170,19 @@ all six.
       Fail: the count stays `0`, or no capture reads `Unassigned` (then write so and skip this step).
 - [ ] **C3. A Still broken note counts as an attempt.** In the second terminal:
       ```
-      cd ~/projects/simplex_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target simplex_dashboard --id "$TASK" --note "Still broken (2026-10-17 12:00): checklist probe, first round" | grep -E '^(OK|ERROR)'
+      cd ~/projects/<user>_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target <user>_dashboard --id "$TASK" --note "Still broken (2026-10-17 12:00): checklist probe, first round" | grep -E '^(OK|ERROR)'
       ```
       Then press F5 in tab 2.
       Pass: `OK DASH-D1-0NN updated`. The plain task's two-arrow icon reads `2` (it read `0`), and it
       has no badge yet.
-      <!-- src: server/routes/issues.py fix_rounds (not pending, one outcome: 1 + 1), STILL_BROKEN, _STILL_BROKEN_RE; simplex_mind ticket_update.py cli_finish ok=f"{ticket_id} updated" -->
+      <!-- src: server/routes/issues.py fix_rounds (not pending, one outcome: 1 + 1), STILL_BROKEN, _STILL_BROKEN_RE; <user>_mind ticket_update.py cli_finish ok=f"{ticket_id} updated" -->
       Fail: still `0`. Paste the terminal line.
       > Expected, do not report: the note is the same text the Issues page's Still broken writes.
       > The Board counts the fix rounds the user saw: one for being handed over, plus one per Still
       > broken.
 - [ ] **C4. The third attempt: Going in circles.** In the second terminal:
       ```
-      cd ~/projects/simplex_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target simplex_dashboard --id "$TASK" --note "Still broken (2026-10-17 12:00): checklist probe, second round" | grep -E '^(OK|ERROR)'
+      cd ~/projects/<user>_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target <user>_dashboard --id "$TASK" --note "Still broken (2026-10-17 12:00): checklist probe, second round" | grep -E '^(OK|ERROR)'
       ```
       Then press F5 in tab 2.
       Pass:
@@ -229,7 +229,7 @@ all six.
       <!-- src: web/src/router.tsx setQuery (replaceState for chips and sorts), openItem (push), closeItem; web/src/screens/BoardScreen.tsx openTicket -->
       Fail: Back drops the chip or the sort, or the reload does. Paste the address.
 - [ ] **C8. The Tokens sort and the badge on real tickets (read only: do not drag here).** Clear
-      the `Filter` box (keep `simplex_dashboard`). In the `AWAITING YOU` column head, pick `Tokens`.
+      the `Filter` box (keep `<user>_dashboard`). In the `AWAITING YOU` column head, pick `Tokens`.
       Pass:
       - The address holds `awaiting.sort=tokens`, and the token figures on the cards (`…k`) fall
         from the top. Click the arrow: `awaiting.dir=asc`, and they rise. Pick `Priority` again.
@@ -303,12 +303,12 @@ all six.
 
 - [ ] **E1. Give the plain task an open finding.** In the second terminal:
       ```
-      cd ~/projects/simplex_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target simplex_dashboard --id "$TASK" --finding "Checklist probe finding: holds the move to Done until it is resolved" --found-by checklist | grep -E '^(OK|ERROR)'
+      cd ~/projects/<user>_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target <user>_dashboard --id "$TASK" --finding "Checklist probe finding: holds the move to Done until it is resolved" --found-by checklist | grep -E '^(OK|ERROR)'
       ```
       Then press F5 in tab 2.
       Pass: `OK DASH-D1-0NN finding F1 added (open)` and `OK DASH-D1-0NN updated`. The card's second
       line now reads `task` and, in yellow, `1/1 findings`.
-      <!-- src: simplex_mind ticket_update.py (f"OK {ticket_id} finding F{res['seq']} added (open)"); web/src/screens/BoardScreen.tsx CardFace findings-meta (open + "/" + total + " findings", warn while open) -->
+      <!-- src: <user>_mind ticket_update.py (f"OK {ticket_id} finding F{res['seq']} added (open)"); web/src/screens/BoardScreen.tsx CardFace findings-meta (open + "/" + total + " findings", warn while open) -->
       Fail: an `ERROR` line. Paste it.
 - [ ] **E2. The drop on Done is refused, and the card goes back.** Drag the plain task with the
       mouse onto the `DONE` box and let go. Wait ten seconds, then, in the second terminal:
@@ -327,7 +327,7 @@ all six.
         (the last one wraps), and an x at the right.
       - After the ten seconds the toast is gone; the line under the toolbar is not.
       - The terminal prints `blocked`.
-      <!-- src: web/src/screens/BoardScreen.tsx useMoves (refusal: card back to the last answered move, setRefusal, toast "… refused: the reason is under the toolbar"), RefusalLine (head id · from → to refused, text pre-wrap); web/src/shell/toast.tsx TOAST_MS 3200; simplex_mind ticket_db.py _closure_guard rule 3 text -->
+      <!-- src: web/src/screens/BoardScreen.tsx useMoves (refusal: card back to the last answered move, setRefusal, toast "… refused: the reason is under the toolbar"), RefusalLine (head id · from → to refused, text pre-wrap); web/src/shell/toast.tsx TOAST_MS 3200; <user>_mind ticket_db.py _closure_guard rule 3 text -->
       Fail: the card stays in Done, or the text runs on one line. Paste the line under the toolbar.
       > Expected, do not report: the text names command-line flags. It is the brain's own refusal,
       > shown as the brain wrote it.
@@ -341,7 +341,7 @@ all six.
 - [ ] **E4. Resolve the finding; the next move succeeds and clears the line.** Leave the line
       open and do not reload tab 2. In the second terminal:
       ```
-      cd ~/projects/simplex_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target simplex_dashboard --id "$TASK" --resolve-finding 1 --as fixed | grep -E '^(OK|ERROR)'
+      cd ~/projects/<user>_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target <user>_dashboard --id "$TASK" --resolve-finding 1 --as fixed | grep -E '^(OK|ERROR)'
       ```
       Then drag the plain task onto `DONE` again, and in the terminal:
       ```
@@ -355,7 +355,7 @@ all six.
         (they turned yellow in C4), while the attempts still read `3`; the findings read
         `0/1 findings`, no longer yellow.
       - The terminal prints `done`.
-      <!-- src: web/src/screens/BoardScreen.tsx useMoves success (setRefusal clears a refusal of an earlier drop, toast, refresh), CardFace (circling = ticket.circling and not done and not wont_fix: the badge and the tokens' warn tone together); simplex_mind ticket_update.py (f"OK {ticket_id} finding F{seq} {res['was']} -> {res['state']}") -->
+      <!-- src: web/src/screens/BoardScreen.tsx useMoves success (setRefusal clears a refusal of an earlier drop, toast, refresh), CardFace (circling = ticket.circling and not done and not wont_fix: the badge and the tokens' warn tone together); <user>_mind ticket_update.py (f"OK {ticket_id} finding F{seq} {res['was']} -> {res['state']}") -->
       Fail: still refused (paste the line), the badge still shows in Done, or the `0k` is still
       yellow on the closed card (the page before the slice 3 branch fix).
       > Expected, do not report: the ticket is still over the limit (3 attempts). A closed ticket is
@@ -392,7 +392,7 @@ throwaway bug.
       - Its two-arrow icon reads `1` (it read `0` in `OPEN`): a ticket handed to you for a check
         counts its first round.
       - The terminal prints `pending_user_verification`.
-      <!-- src: web/src/screens/boardDrag.tsx needsWords (only done or wont_fix), asksStillBroken (only out of pending_user_verification); BoardScreen.tsx useMoves send (toast id + " → " + DROP_LABEL); server/routes/issues.py fix_rounds (1 at pending_user_verification); simplex_mind ticket_db.py _closure_guard (a park of a bug that is not user-facing needs no checklist) -->
+      <!-- src: web/src/screens/boardDrag.tsx needsWords (only done or wont_fix), asksStillBroken (only out of pending_user_verification); BoardScreen.tsx useMoves send (toast id + " → " + DROP_LABEL); server/routes/issues.py fix_rounds (1 at pending_user_verification); <user>_mind ticket_db.py _closure_guard (a park of a bug that is not user-facing needs no checklist) -->
       Fail: a dialog opens, or the card goes back with a refusal line. Paste it.
 - [ ] **F2. A drop out of Awaiting you asks first; Cancel leaves the card.** Drag the bug onto the
       `IN PROGRESS` column. Read the dialog, then press `CANCEL`. Then, in the second terminal:
@@ -473,7 +473,7 @@ throwaway bug.
       - The dialog closes, the card is in `DONE · 14 DAYS`, and a toast reads `DASH-D1-0NN → Done`.
       - The terminal prints `done`, then
         `CLOSURE CONFIRMED BY USER (verbatim): "<your words> (moved to done by the user on the dashboard Board)"`.
-      <!-- src: server/routes/tickets.py patch_ticket (BOARD_SUFFIX " (moved to {status} by the user on the dashboard Board)", user_confirmed only with confirmed); simplex_mind ticket_db.py update_ticket ('CLOSURE CONFIRMED BY USER (verbatim): "…"') -->
+      <!-- src: server/routes/tickets.py patch_ticket (BOARD_SUFFIX " (moved to {status} by the user on the dashboard Board)", user_confirmed only with confirmed); <user>_mind ticket_db.py update_ticket ('CLOSURE CONFIRMED BY USER (verbatim): "…"') -->
       Fail: a refusal line, or no CLOSURE line. Paste it.
 - [ ] **F7. Done to Won't fix asks again.** Drag the bug from the Done column onto `WON'T FIX`.
       Type your words and press the dialog's button. Then run the F6 command again:
@@ -499,9 +499,9 @@ throwaway bug.
       - No dialog. The card goes back to `OPEN`, a red toast reads
         `DASH-D1-0NN → Awaiting you refused: the reason is under the toolbar`, and the line under the
         toolbar reads `DASH-D1-0NN · OPEN → AWAITING YOU REFUSED` with the brain's text
-        `[closure-guard] DASH-D1-0NN is user-facing — it ships with a checkbox checklist the user runs (SIMP-D2-080). Write it first (simplex checklist new --feature <slug> --ticket DASH-D1-0NN --covers <paths>), then park with --checklist testing/<date>/NN-<date>_<slug>-manual-tests.md --status pending_user_verification.`
+        `[closure-guard] DASH-D1-0NN is user-facing — it ships with a checkbox checklist the user runs (SIMP-D2-080). Write it first (<user> checklist new --feature <slug> --ticket DASH-D1-0NN --covers <paths>), then park with --checklist testing/<date>/NN-<date>_<slug>-manual-tests.md --status pending_user_verification.`
       - The terminal prints `open`.
-      <!-- src: simplex_mind ticket_db.py _closure_guard rule 2 (pending_user_verification without a checklist); web/src/screens/boardDrag.tsx needsWords (only done or wont_fix) -->
+      <!-- src: <user>_mind ticket_db.py _closure_guard rule 2 (pending_user_verification without a checklist); web/src/screens/boardDrag.tsx needsWords (only done or wont_fix) -->
       Fail: the card stays in Awaiting you. Paste the line.
 - [ ] **G2. The dialog first, then the brain's refusal.** Drag the user-facing ticket onto the
       `DONE` box. Type your words and press `MOVE TO DONE`. Then, in the second terminal:
@@ -514,7 +514,7 @@ throwaway bug.
         `DASH-D1-0NN · OPEN → DONE REFUSED` with
         `[closure-guard] DASH-D1-0NN is user-facing and has no checklist recorded — the user's checklist marks are the only acceptance (SIMP-D2-080). Write the checklist, park at pending_user_verification, and close only with --user-confirmed quoting their marks.`
       - The terminal prints `open` and `0`.
-      <!-- src: simplex_mind ticket_db.py _closure_guard rule 2 (done without a checklist); web/src/screens/boardDrag.tsx needsWords (user_facing) -->
+      <!-- src: <user>_mind ticket_db.py _closure_guard rule 2 (done without a checklist); web/src/screens/boardDrag.tsx needsWords (user_facing) -->
       Fail: the ticket closes. Paste the output.
       > Expected, do not report: your words are not kept here. The brain refused the whole change,
       > so nothing was written.
@@ -522,7 +522,7 @@ throwaway bug.
       open and do not reload tab 2. In the second terminal (this records this checklist's path on
       the throwaway ticket):
       ```
-      cd ~/projects/simplex_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target simplex_dashboard --id "$UF" --checklist "$HOME/projects/simplex_dashboard/testing/2026-10-17/15-2026-10-17_board-drag-manual-tests.md" | grep -E '^(OK|ERROR)'
+      cd ~/projects/<user>_mind && venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --target <user>_dashboard --id "$UF" --checklist "$HOME/projects/<user>_dashboard/testing/2026-10-17/15-2026-10-17_board-drag-manual-tests.md" | grep -E '^(OK|ERROR)'
       ```
       Then drag the user-facing ticket onto `AWAITING YOU`, and in the terminal:
       ```
@@ -534,7 +534,7 @@ throwaway bug.
         under the toolbar is gone.
       - The card has an `OPEN CHECKLIST` button, and its attempts read `1`.
       - The terminal prints `pending_user_verification`.
-      <!-- src: simplex_mind ticket_db.py update_ticket (_validate_checklist_path), _closure_guard (park allowed with a checklist); web/src/screens/BoardScreen.tsx TicketCard (Open checklist at pending_user_verification); server/routes/issues.py fix_rounds (1 at pending_user_verification) -->
+      <!-- src: <user>_mind ticket_db.py update_ticket (_validate_checklist_path), _closure_guard (park allowed with a checklist); web/src/screens/BoardScreen.tsx TicketCard (Open checklist at pending_user_verification); server/routes/issues.py fix_rounds (1 at pending_user_verification) -->
       Fail: still refused (paste the line), or an `ERROR` in the terminal.
       > Do not click `OPEN CHECKLIST`: it would open this checklist in tab 2.
       > Expected, do not report: attempts `1`. A ticket handed to you for a check counts its first
@@ -563,7 +563,7 @@ throwaway bug.
       - A toast `DASH-D1-0NN → Won't fix`; the card is in the Done column.
       - The terminal prints `wont_fix` and one CLOSURE line ending
         `(moved to wont_fix by the user on the dashboard Board)"`.
-      <!-- src: simplex_mind ticket_db.py _closure_guard rule 2 (a checklist and the words: allowed), update_ticket CLOSURE note (user_facing) -->
+      <!-- src: <user>_mind ticket_db.py _closure_guard rule 2 (a checklist and the words: allowed), update_ticket CLOSURE note (user_facing) -->
       Fail: a refusal line. Paste it.
 
 ## H. Merged tickets (tab 2 and the terminal, read only)
@@ -583,7 +583,7 @@ throwaway bug.
       Fail: a SHOP-D1-359 card. Paste it.
 - [ ] **H2. The Board's route never sets merged.** In the second terminal:
       ```
-      TOKEN=$(cat ~/projects/simplex_dashboard/data/token); curl -s -X PATCH -H "X-SM-Token: $TOKEN" -H "Content-Type: application/json" -d '{"status": "merged"}' "http://127.0.0.1:4317/api/tickets/$TASK"; echo; sqlite3 "$DB" "SELECT status FROM tickets WHERE id='$TASK'"
+      TOKEN=$(cat ~/projects/<user>_dashboard/data/token); curl -s -X PATCH -H "X-SM-Token: $TOKEN" -H "Content-Type: application/json" -d '{"status": "merged"}' "http://127.0.0.1:4317/api/tickets/$TASK"; echo; sqlite3 "$DB" "SELECT status FROM tickets WHERE id='$TASK'"
       ```
       Pass: `{"error": "DASH-D1-0NN cannot be moved to merged from the Board: merging is done with the brain's merge tool (ask Claude)"}`, then `wont_fix`: unchanged.
       <!-- src: server/routes/tickets.py patch_ticket (status merged: 409 before update_ticket); server/routes/common.py answers ({"error": …}) -->
@@ -594,7 +594,7 @@ throwaway bug.
 - [ ] **I1. All three are closed, and only the guarded ones carry your words.** In the second
       terminal:
       ```
-      sqlite3 "$DB" "SELECT id, status, (length(COALESCE(notes, '')) - length(replace(COALESCE(notes, ''), 'CLOSURE CONFIRMED BY USER', ''))) / length('CLOSURE CONFIRMED BY USER') FROM tickets WHERE id IN ('$TASK', '$BUG', '$UF') ORDER BY rowid"; grep -l "\"issue\": \"$BUG\"" ~/projects/simplex_dashboard/data/captures/*.json | wc -l
+      sqlite3 "$DB" "SELECT id, status, (length(COALESCE(notes, '')) - length(replace(COALESCE(notes, ''), 'CLOSURE CONFIRMED BY USER', ''))) / length('CLOSURE CONFIRMED BY USER') FROM tickets WHERE id IN ('$TASK', '$BUG', '$UF') ORDER BY rowid"; grep -l "\"issue\": \"$BUG\"" ~/projects/<user>_dashboard/data/captures/*.json | wc -l
       ```
       Pass: the TASK id with `|wont_fix|0`, the BUG id with `|wont_fix|2`, the UF id with
       `|wont_fix|1`, then `0` (no capture is still linked to the bug).
@@ -637,10 +637,10 @@ throwaway bug.
 
 | Command | What it does |
 |---|---|
-| `git branch --show-current && git log -1 --format=%h`, `git -C … simplex_mind …` | Shows the dashboard's and the brain's branch and commit (P1, P2). Reads only. |
-| `simplex-dashboard` | Starts the dashboard server and opens the browser (P3). It may install the web packages and build first. |
-| `python -c "… settings.json …"` | Prints the stored circle limit for simplex_dashboard (P4). Reads only. |
-| `ticket_create.py --target simplex_dashboard … --title "Checklist probe drag: …"` | Creates one throwaway ticket in the DASH tickets.db (B1). Writes that database. |
+| `git branch --show-current && git log -1 --format=%h`, `git -C … <user>_mind …` | Shows the dashboard's and the brain's branch and commit (P1, P2). Reads only. |
+| `<user>-dashboard` | Starts the dashboard server and opens the browser (P3). It may install the web packages and build first. |
+| `python -c "… settings.json …"` | Prints the stored circle limit for <user>_dashboard (P4). Reads only. |
+| `ticket_create.py --target <user>_dashboard … --title "Checklist probe drag: …"` | Creates one throwaway ticket in the DASH tickets.db (B1). Writes that database. |
 | `for V in …; do eval …; done` | Sets TASK, BUG and UF again from the titles (B1, only if the terminal was lost). Reads only. |
 | `ticket_update.py --id "$TASK" --note "Still broken (…)…"` | Appends a note to the throwaway (C3, C4). Writes the DASH tickets.db. |
 | `ticket_update.py --id "$TASK" --finding …`, `--resolve-finding 1 --as fixed` | Adds and resolves a finding on the throwaway (E1, E4). Writes the DASH tickets.db. |

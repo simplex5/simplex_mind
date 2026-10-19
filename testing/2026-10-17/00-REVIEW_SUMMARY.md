@@ -86,3 +86,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-046 — Checklist runner hides text after an HTML comment marker written inside inline code or a ~~~ fence
 - DASH-D1-049 — Minor (re-review Sessions): web/src/sessions/usePages.ts:1829-1864 a live re-read can overwrite a L…
 
+## 15-2026-10-17_board-drag-manual-tests.md — 2026-10-19 02:25
+
+**Result:** All 38 steps passed: 37 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P3 the user's restart.
+
+**Tickets:**
+- DASH-D1-035 — Board: drag cards between columns to change status through the brain's ticket_update and closure guard, and card meta (captures, attempts, tokens, origin, going in circles) (hand-off README §8)
+
