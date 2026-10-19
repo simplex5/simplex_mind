@@ -41,3 +41,14 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-036 — Checklist runner: Open .md and Preview reviewed.md toolbar actions (hand-off README §2)
 - DASH-D1-042 — A long watched-folder path pushes the Captures badge out of the banner and adds a horizontal scrollbar
 
+## 06-2026-10-17_captures-issues-verify-manual-tests.md — 2026-10-19 02:10
+
+**Result:** 59 of 62 passed (53 by the agent pass, confirmed by the user's ticks; the user's own desktop steps A2, A5, C1, D3, F2 passed). Open: C6 and E20, stale quotes (the app works; rulings #441, #442), and B11 not run (the user read 'the next button' as a button). All three carried to 2026-10-19 re-test checklist 01.
+
+**Tickets:**
+- DASH-D1-008 — P5 captures: watch the screenshot folder, paste and drop anywhere on Review screens, the Captures grid with assign select (hand-off README §3, ARCHITECTURE §3)
+- DASH-D1-009 — P6 issues: the issue editor with pins, expected/actual, repro steps with dictation, attached docs, packet with templates, Copy and Send (a bug ticket, R-D16), batch send, Log issue with screenshot from a failed checklist step (README §1, §1b, §2; DATA_MODEL)
+- DASH-D1-010 — P7 Verify: the re-test queue and before/after compare (side by side, slider), auto-picked after-screenshot, Verified and Still broken through the ticket, spend and session history per issue (README §2b, §1b; ARCHITECTURE §5b)
+- DASH-D1-019 — Issues page: sort (date reported, last updated, severity, spend) and filters by variables (status, severity, area, project, has screenshot, circling), kept in the address
+- DASH-D1-028 — Verify queue: sort by date (fixed, reported), severity, waiting longest or project; filter by project and severity
+

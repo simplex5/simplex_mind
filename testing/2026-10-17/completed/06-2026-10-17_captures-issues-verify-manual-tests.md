@@ -16,13 +16,13 @@ your marks.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 after 492188f (the shared HTML-comment rule, DASH-D1-046): this file still parses to the same 62 steps and no step it quotes changed. P1 asks for db7a099.
 **Covers:** web/src/issues, web/src/verify, web/src/captures, web/src/checklist, web/src/screens/filters.tsx, web/src/shell/Shell.tsx, web/src/shell/back.tsx, server/routes/issues.py, server/routes/verify.py, server/spend.py, server/captures.py
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 **Corrected:** re-stamped against e7c3eb9 after checking every step whose cited code changed since
 befe668. The Issues chip groups now fold behind a `FILTERS` button and the set chips show as
 removable tags (72a74e1, DASH-D1-043): C6 and E17 open `FILTERS` first. P4: the side bar's REVIEW
 group ends with `Docs & notes`, the Docs tab has a count, and the callout about the header's case
-was wrong (only `simplex_mind` keeps its case) and is gone. A6: the Captures card's select lists
+was wrong (only `<user>_mind` keeps its case) and is gone. A6: the Captures card's select lists
 the issues not yet fixed and `+ New issue from this` can be chosen (7d9383b). B6 quotes the
 select's issue label, B12 the Attach doc field's new placeholder, and E1's Back-button callout
 follows back.tsx. Other checklists' throwaway issues can show in the list (a note before section
@@ -32,12 +32,12 @@ E14 hold). Earlier: re-stamped against befe668 (the runner now adopts marks save
 
 **What this changes. Read this before you start.**
 - **Two real bug tickets.** Section B creates one and section C creates another. Saving an issue
-  creates a real bug ticket in `simplex_dashboard`'s tickets, reported by you. Both are real: they
+  creates a real bug ticket in `<user>_dashboard`'s tickets, reported by you. Both are real: they
   show on the Board, and a Claude session's digest may list them while they wait for you. Section
   E closes the first as Done and section F closes the second as Won't fix.
 - **Five screenshots.** Section A, C1 and D3 make them. Section F moves all five to your desktop
   Trash with Delete. Use throwaway screenshots taken for this test (press PrtSc on anything).
-- **The circle limit.** Section E changes `simplex_dashboard`'s circle limit and puts it back.
+- **The circle limit.** Section E changes `<user>_dashboard`'s circle limit and puts it back.
 - **A scratch folder.** `~/dashboard-test` holds one copied picture until section F removes it.
 - **This checklist's marks** are saved as always. Step C2 is failed on purpose. Section E turns it
   back to a pass.
@@ -70,25 +70,25 @@ so there is nothing to pull.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the new build.** In the terminal
-      where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      Pass: possibly `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
 - [ ] **P3. Tab 1: this checklist in the runner.** If this checklist is not already open, paste this
       into the address bar and press Enter:
       ```
-      http://127.0.0.1:4317/checklists/simplex_dashboard/2026-10-17/06-2026-10-17_captures-issues-verify-manual-tests.md
+      http://127.0.0.1:4317/checklists/<user>_dashboard/2026-10-17/06-2026-10-17_captures-issues-verify-manual-tests.md
       ```
       Pass: this checklist, with the toolbar `N OF 62 MARKED`, `SAVED`, `OPEN .MD`,
       `PREVIEW REVIEWED.MD`, `DOWNLOAD`, `SEND BACK`.
@@ -96,15 +96,15 @@ so there is nothing to pull.
       Fail: an error line in place of the checklist. Paste it.
 - [ ] **P4. Tab 2: the Issues screen with the Verify tab.** Open a new tab, paste this and press Enter:
       ```
-      http://127.0.0.1:4317/review/issues?project=simplex_dashboard
+      http://127.0.0.1:4317/review/issues?project=<user>_dashboard
       ```
       Pass:
       - The side bar's REVIEW group reads `Issues`, `Checklists`, `Captures`, `Verify`,
         `Docs & notes`.
       - The tabs read `ISSUES`, `CHECKLIST`, `VERIFY`, `CAPTURES`, `DOCS`, each with a count (Docs
-        counts simplex_dashboard's docs: `0` on 2026-10-17).
+        counts <user>_dashboard's docs: `0` on 2026-10-17).
       - The header reads `SIMPLEX_DASHBOARD · DEVELOP @ ` and a commit.
-      <!-- src: web/src/shell/Shell.tsx navSections (Review: ... "/review/verify", "/review/docs" "Docs & notes"); web/src/issues/IssuesScreen.tsx Tabs (docs count: docsIndex of the chosen projects), headerLabel; web/src/shell/productName.tsx keepProductName (only "simplex_mind" keeps its case) -->
+      <!-- src: web/src/shell/Shell.tsx navSections (Review: ... "/review/verify", "/review/docs" "Docs & notes"); web/src/issues/IssuesScreen.tsx Tabs (docs count: docsIndex of the chosen projects), headerLabel; web/src/shell/productName.tsx keepProductName (only "<user>_mind" keeps its case) -->
       Fail: no `Verify` item or tab (the old build: reload the tab after P2). Paste the tab line.
 
 ---
@@ -168,8 +168,8 @@ so there is nothing to pull.
 
 ## B. The first issue (tab 2)
 
-- [ ] **B1. A new issue's form, in simplex_dashboard.** Click `Issues`, then `NEW ISSUE` in the top
-      bar. In the form's project select (top right of the form) choose `simplex_dashboard`.
+- [ ] **B1. A new issue's form, in <user>_dashboard.** Click `Issues`, then `NEW ISSUE` in the top
+      bar. In the form's project select (top right of the form) choose `<user>_dashboard`.
       Pass:
       - The form is labelled `NEW ISSUE`.
       - `PROJECT *` and `TITLE *` carry a star: both are required (DASH-D1-059).
@@ -194,7 +194,7 @@ so there is nothing to pull.
       > that mentions it, so its spend reads 0 (rulings R-D30 and R-D32).
 - [ ] **B3. The ticket is real.** Run:
       ```
-      cd ~/projects/simplex_mind && venv/bin/simplex ticket list --target simplex_dashboard --query "CL06 test issue" | head -3
+      cd ~/projects/<user>_mind && venv/bin/<user> ticket list --target <user>_dashboard --query "CL06 test issue" | head -3
       ```
       Pass: a header, a dashes line, and a row with your B2 id: `bug`, `open`, `medium`, `user_report`,
       and the title.
@@ -263,12 +263,12 @@ so there is nothing to pull.
       - The field reads `Or type a path relative to the project folder, e.g. docs/spec.md` before
         you type.
       - The first try shows a red line under the field:
-        `doc no-such-file.md is not a file inside the project's folder /home/simplex/projects/simplex_dashboard`.
+        `doc no-such-file.md is not a file inside the project's folder /home/<user>/projects/<user>_dashboard`.
       - The second adds a purple tag `CLAUDE.md.ref` after `CONTEXT`, and the field closes.
       <!-- src: server/routes/issues.py _check_doc; web/src/issues/IssueEditor.tsx ContextDocs (the doc select only when the project's docs index has docs; the typed path's Input placeholder, error under the field, Tag) -->
       Fail: the refusal shows as a toast as well, or the tag does not appear. Say which.
       > Expected, do not report: no doc select above the field. It lists the project's indexed
-      > docs, and simplex_dashboard has none (on 2026-10-17).
+      > docs, and <user>_dashboard has none (on 2026-10-17).
 - [ ] **B13. NOT SAVED shows only on a failed save, and Retry recovers.** Select the whole title (the
       big green line), delete it, and click an empty part of the page. Then type the title again,
       `CL06 test issue: the clock wraps under the title`, and click an empty part of the page.
@@ -285,11 +285,11 @@ so there is nothing to pull.
       - Badge `DRAFT`, and `TEMPLATE` reads `Fix this issue`.
       - The dark text starts `Fix the issue below.` and then has
         `## DASH-D1-NNN · CL06 test issue: the clock wraps under the title`, then
-        `simplex_dashboard @ develop (` and a commit, then `Severity: minor · Area: CL06 test`.
+        `<user>_dashboard @ develop (` and a commit, then `Severity: minor · Area: CL06 test`.
       - It holds `Expected`, `Actual` and `Repro steps` with their lines.
-      - It holds a `Screenshot: /home/simplex/projects/simplex_dashboard/data/captures/…` line, the
+      - It holds a `Screenshot: /home/<user>/projects/<user>_dashboard/data/captures/…` line, the
         two pins as `[1] at …%, …% - first pin` and `[2] at …%, …% - second pin`, and
-        `Pinned copy: /home/simplex/projects/simplex_dashboard/data/issues/DASH-D1-NNN-pins.png`.
+        `Pinned copy: /home/<user>/projects/<user>_dashboard/data/issues/DASH-D1-NNN-pins.png`.
       - It holds `Context` with `CLAUDE.md.ref`.
       - `SEND TO CLAUDE CODE` is greyed out. Resting the mouse on it shows
         `Sending arrives with the Claude runner (DASH-D1-037)`.
@@ -310,7 +310,7 @@ so there is nothing to pull.
 
 **Other checklists' throwaway issues.** The Issues list holds closed issues too. If you ran
 checklist 13 or 15 before this one, its closed throwaway issue (`CL13 test issue: …`,
-`Checklist probe drag: user-reported bug`) is in the simplex_dashboard list as well. The counts
+`Checklist probe drag: user-reported bug`) is in the <user>_dashboard list as well. The counts
 in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug can read
 `· circling` too (it has 2 attempts). Count only the B2 and C2 issues.
 
@@ -330,7 +330,7 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       into a pass.
 
       What to check: tab 1 now shows the Issues screen with the new issue open. The address ends in
-      `?project=simplex_dashboard&id=DASH-D1-NNN`. The issue has:
+      `?project=<user>_dashboard&id=DASH-D1-NNN`. The issue has:
       - the title `C2 failed: Fail this step on purpose.`;
       - severity `major`;
       - Expected `Log issue with screenshot opens the new issue, titled after this step.`;
@@ -348,9 +348,9 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       <!-- src: web/src/checklist/StepCard.tsx StepIssue chip (step-issue, issueHref); ChecklistRunner.tsx logIssue saves the mark with issue before navigating -->
       Fail: no chip, or C2 is no longer failed. Say which.
 - [ ] **C4. The list's sorts with two issues.** In tab 2, paste the P4 address again and press Enter,
-      so the list holds simplex_dashboard's issues only:
+      so the list holds <user>_dashboard's issues only:
       ```
-      http://127.0.0.1:4317/review/issues?project=simplex_dashboard
+      http://127.0.0.1:4317/review/issues?project=<user>_dashboard
       ```
       Open the `SORT` select and look at its options, then choose `Severity`.
       Pass:
@@ -428,15 +428,15 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
 - [ ] **D1. Park the first issue.** This finds the B2 issue by its title, then sets it to
       pending_user_verification with a note, the way a Claude session hands a fix to you:
       ```
-      cd ~/projects/simplex_mind && ID=$(venv/bin/simplex ticket list --target simplex_dashboard --type bug --query "CL06 test issue" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && echo "ID=$ID" && venv/bin/simplex ticket update --id "$ID" --status pending_user_verification --note "CL06 D1: parked by hand as if Claude had fixed it" | head -1
+      cd ~/projects/<user>_mind && ID=$(venv/bin/<user> ticket list --target <user>_dashboard --type bug --query "CL06 test issue" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && echo "ID=$ID" && venv/bin/<user> ticket update --id "$ID" --status pending_user_verification --note "CL06 D1: parked by hand as if Claude had fixed it" | head -1
       ```
       Pass: `ID=DASH-D1-NNN` with your B2 id, then `OK DASH-D1-NNN updated`.
-      <!-- src: simplex_mind src/utils/agent_skills/tickets/ticket_update.py cli_finish ok=f"{ticket_id} updated"; _common.py cli_finish "OK ..." -->
+      <!-- src: <user>_mind src/utils/agent_skills/tickets/ticket_update.py cli_finish ok=f"{ticket_id} updated"; _common.py cli_finish "OK ..." -->
       Fail: no `ID=` line (the search found nothing), another id, or a line starting `ERROR`. Paste
       the output.
 - [ ] **D2. Park the second issue.**
       ```
-      cd ~/projects/simplex_mind && ID=$(venv/bin/simplex ticket list --target simplex_dashboard --type bug --query "failed: Fail this step on purpose" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && echo "ID=$ID" && venv/bin/simplex ticket update --id "$ID" --status pending_user_verification --note "CL06 D2: parked by hand as if Claude had fixed it" | head -1
+      cd ~/projects/<user>_mind && ID=$(venv/bin/<user> ticket list --target <user>_dashboard --type bug --query "failed: Fail this step on purpose" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && echo "ID=$ID" && venv/bin/<user> ticket update --id "$ID" --status pending_user_verification --note "CL06 D2: parked by hand as if Claude had fixed it" | head -1
       ```
       Pass: `ID=DASH-D1-NNN` with your C2 id, then `OK DASH-D1-NNN updated`.
       Fail: as D1. Paste the output.
@@ -452,7 +452,7 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       Pass:
       - The left column is headed `FIXED · WAITING FOR YOU · 2` and lists the C2 issue, then the
         B2 issue. Each row has its id, a severity badge, `updated Nm ago`, the title and
-        `simplex_dashboard`.
+        `<user>_dashboard`.
       - The first row is open on the right, and the address ends in `?id=` and its id.
       <!-- src: web/src/verify/VerifyScreen.tsx queueTitle, QueueRow ("updated " + ago + " ago"), firstPick setQuery({id}); web/src/verify/model.ts QUEUE_SORTS default "updated" newest first -->
       Fail: a parked issue is missing, or no issue is open. Paste the header.
@@ -536,7 +536,7 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       Fail: the status, Actual, attempts or history differ. Paste what differs.
 - [ ] **E10. Park the first issue again.** This is Claude's second try:
       ```
-      cd ~/projects/simplex_mind && ID=$(venv/bin/simplex ticket list --target simplex_dashboard --type bug --query "CL06 test issue" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && echo "ID=$ID" && venv/bin/simplex ticket update --id "$ID" --status pending_user_verification --note "CL06 E10: parked again after Still broken" | head -1
+      cd ~/projects/<user>_mind && ID=$(venv/bin/<user> ticket list --target <user>_dashboard --type bug --query "CL06 test issue" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && echo "ID=$ID" && venv/bin/<user> ticket update --id "$ID" --status pending_user_verification --note "CL06 E10: parked again after Still broken" | head -1
       ```
       Pass: `ID=DASH-D1-NNN` with your B2 id, then `OK DASH-D1-NNN updated`.
       Fail: a line starting `ERROR`. Paste the output.
@@ -548,14 +548,14 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       Fail: a red box under the buttons (paste it), or a toast with another id.
 - [ ] **E12. The ticket is Done with your words.**
       ```
-      cd ~/projects/simplex_mind && ID=$(venv/bin/simplex ticket list --target simplex_dashboard --type bug --query "CL06 test issue" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && venv/bin/simplex ticket read --id "$ID" | sed '/^{$/,$d' | grep -E '\[BUG\]|CLOSURE CONFIRMED|Verified in the dashboard'
+      cd ~/projects/<user>_mind && ID=$(venv/bin/<user> ticket list --target <user>_dashboard --type bug --query "CL06 test issue" | awk '$1 ~ /^DASH-/ {print $1; exit}') && [ -n "$ID" ] && venv/bin/<user> ticket read --id "$ID" | sed '/^{$/,$d' | grep -E '\[BUG\]|CLOSURE CONFIRMED|Verified in the dashboard'
       ```
       Pass: three lines:
       - `DASH-D1-NNN  [BUG]  DONE  priority:medium` with your B2 id;
       - `[…] CLOSURE CONFIRMED BY USER (verbatim): "CL06: the clock fits on one line now"`;
       - `[…] Verified in the dashboard (YYYY-MM-DD HH:MM): CL06: the clock fits on one line now`,
         the time in UTC.
-      <!-- src: simplex_mind src/utils/agent_skills/tickets/ticket_read.py header line; ticket_db.py "CLOSURE CONFIRMED BY USER (verbatim): "; server/routes/issues.py verify_issue VERIFIED_NOTE + " (" + _stamp() + "): " -->
+      <!-- src: <user>_mind src/utils/agent_skills/tickets/ticket_read.py header line; ticket_db.py "CLOSURE CONFIRMED BY USER (verbatim): "; server/routes/issues.py verify_issue VERIFIED_NOTE + " (" + _stamp() + "): " -->
       Fail: another status, or no `Verified in the dashboard` line. Paste the output.
 - [ ] **E13. The history: order and Result chips.** Click `Issues`, open the B2 issue, and scroll to
       `SESSION HISTORY`.
@@ -616,13 +616,13 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       row no longer reads `· circling`.
       Fail: the box stays. Paste the limit line.
       > Expected, do not report: if your limit was the default 3 attempts and 80k tokens, it is now
-      > stored for `simplex_dashboard` with the same numbers, and it reads and works the same.
+      > stored for `<user>_dashboard` with the same numbers, and it reads and works the same.
 - [ ] **E19. The failed step, and Open step goes to it.** Click `Verify`. Under
       `FAILED STEPS TO RE-RUN`, find the `C2` row. In tab 1, first check the runner's badge reads
       `SAVED`. Then in tab 2 press `OPEN STEP` on the C2 row.
       Pass:
       - The row reads `C2` in red, `Fail this step on purpose.`, and
-        `simplex_dashboard · 06-2026-10-17_captures-issues-verify-manual-tests.md`.
+        `<user>_dashboard · 06-2026-10-17_captures-issues-verify-manual-tests.md`.
       - Open step opens this checklist in tab 2, scrolled so that C2's card sits just below the
         toolbar.
       - The address ends in the checklist's name, with no `?step=` left.
@@ -663,7 +663,7 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       Fail: an issue is still listed. Paste its id.
 - [ ] **F3. Both tickets are closed.**
       ```
-      cd ~/projects/simplex_mind && venv/bin/simplex ticket list --target simplex_dashboard --all --query "CL06" | grep -E "DASH-" ; venv/bin/simplex ticket list --target simplex_dashboard --all --query "failed: Fail this step on purpose" | grep -E "DASH-"
+      cd ~/projects/<user>_mind && venv/bin/<user> ticket list --target <user>_dashboard --all --query "CL06" | grep -E "DASH-" ; venv/bin/<user> ticket list --target <user>_dashboard --all --query "failed: Fail this step on purpose" | grep -E "DASH-"
       ```
       Pass: one row with your B2 id and `done`, and one row with your C2 id and `wont_fix`.
       Fail: an `open` or `pending_user_verification` row. Paste the rows.
@@ -689,7 +689,7 @@ in C4, C6 and E17 then include it, and in E16 and E17 the Checklist probe bug ca
       ```
       rm -r ~/dashboard-test && ls ~/dashboard-test
       ```
-      Pass: `ls: cannot access '/home/simplex/dashboard-test': No such file or directory`.
+      Pass: `ls: cannot access '/home/<user>/dashboard-test': No such file or directory`.
       Fail: an `rm:` error. Paste it.
       > Expected, do not report: `ls` prints its "cannot access" line on purpose. It proves the
       > folder is gone.
@@ -725,7 +725,7 @@ When everything is marked, close tab 2 and press `SEND BACK` in tab 1.
 **What this run leaves behind:**
 - **Pinned copies stay.** `data/issues/<B2 id>-pins.png` stays after the issue is closed, and both
   closed tickets still name their deleted screenshots.
-- **Your circle limit** is now stored for `simplex_dashboard` with the numbers you put back (E18).
+- **Your circle limit** is now stored for `<user>_dashboard` with the numbers you put back (E18).
 
 **Not covered here:**
 - **Run this checklist once.** The commands in D1, D2, E10 and E12 find the test issues by their
@@ -750,12 +750,12 @@ When everything is marked, close tab 2 and press `SEND BACK` in tab 1.
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | P1: shows the branch and commit under test; writes nothing |
-| `simplex-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
-| Ctrl-C in the `simplex-dashboard` terminal | P2: stops the running server |
+| `<user>-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| Ctrl-C in the `<user>-dashboard` terminal | P2: stops the running server |
 | `mkdir -p ~/dashboard-test && cp "$(ls -t ~/Pictures/Screenshots/*.png \| head -1)" ~/dashboard-test/cl06-drop.png` | A4: copies your newest screenshot to a scratch file for the drop |
-| `venv/bin/simplex ticket list --target simplex_dashboard --query "…"` | B3, F3: lists the tickets whose title or description holds the text; writes nothing |
-| `ID=$(… ticket list --type bug --query "…" \| awk …) && venv/bin/simplex ticket update --id "$ID" --status pending_user_verification --note "…"` | D1, D2, E10: finds a test issue's id and parks it with a note; writes that ticket only |
-| `venv/bin/simplex ticket read --id "$ID" \| grep -E …` | E12: shows the ticket's status and its closure lines; writes nothing |
+| `venv/bin/<user> ticket list --target <user>_dashboard --query "…"` | B3, F3: lists the tickets whose title or description holds the text; writes nothing |
+| `ID=$(… ticket list --type bug --query "…" \| awk …) && venv/bin/<user> ticket update --id "$ID" --status pending_user_verification --note "…"` | D1, D2, E10: finds a test issue's id and parks it with a note; writes that ticket only |
+| `venv/bin/<user> ticket read --id "$ID" \| grep -E …` | E12: shows the ticket's status and its closure lines; writes nothing |
 | `rm -r ~/dashboard-test` | F5: removes the scratch folder |
 
 No step spends money and nothing is pushed. The dashboard writes the following, and nothing else:
