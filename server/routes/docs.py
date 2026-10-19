@@ -17,12 +17,15 @@
   (CLAUDE.md.ref, Rules of the data 4). A path inside it that the index does not list is 404, so
   only what the Docs list shows can be read. text is the file's text as stored ("\\r\\n" kept);
   sha256 is the hex SHA-256 of its bytes.
-- Open in editor: the same path checks, then `xdg-open <file>` started in its own session on this
-  machine (Linux only: 501 elsewhere, and 501 when xdg-open is not installed). It is waited on for up
-  to OPEN_WAIT_S (2 s): a non-zero exit by then (no program for the file, no display) is 502 with
-  xdg-open's status and its last stderr line; still running or exit 0 is 200. The POST passes the Origin
-  check and needs the token like every write. Nothing is ever written to a doc: attaching one to an
-  issue is the issue's own PATCH (`docs`, routes/issues.py).
+- Open in editor: the same path checks, then the file is handed to this machine's opener (opener()):
+  `xdg-open <file>` on Linux and `open <file>` on macOS, each started in its own session, or
+  `os.startfile(<file>)` on Windows (DASH-D1-070); 501 on any other platform, and 501 when xdg-open or
+  open is not installed. A process opener is waited on for up to OPEN_WAIT_S (2 s): a non-zero exit by
+  then (no program for the file, no display) is 502 with its status and its last stderr line; still
+  running or exit 0 is 200. os.startfile returns at once: an error it raises (no program is associated
+  with the file) is 502 with its words. The POST passes the Origin check and needs the token like every
+  write. Nothing is ever written to a doc: attaching one to an issue is the issue's own PATCH (`docs`,
+  routes/issues.py).
 """
 
 import hashlib
@@ -116,16 +119,31 @@ def get_doc(req: Request) -> tuple[int, dict]:
     return 200, {**_row(doc), "sha256": hashlib.sha256(data).hexdigest(), "text": data.decode("utf-8", errors="replace")}
 
 
+STARTFILE = "os.startfile"   # opener() on Windows: the file's own program, no process to wait on
+
+
+def opener() -> str | None:
+    """What Open in editor hands a file to here: "xdg-open" (Linux), "open" (macOS), STARTFILE (Windows),
+    None on any other platform."""
+    if sys.platform.startswith("linux"):
+        return "xdg-open"
+    if sys.platform == "darwin":
+        return "open"
+    if sys.platform == "win32":
+        return STARTFILE
+    return None
+
+
 def opener_available() -> bool:
-    """Whether Open in editor can run here: xdg-open is a Linux desktop's."""
-    return sys.platform.startswith("linux")
+    """Whether Open in editor can run on this platform."""
+    return opener() is not None
 
 
-OPEN_WAIT_S = 2   # how long Open in editor waits for xdg-open to exit and report a failure
+OPEN_WAIT_S = 2   # how long Open in editor waits for a process opener to exit and report a failure
 
 
 class OpenFailed(Exception):
-    """xdg-open exited with a non-zero status within OPEN_WAIT_S; the message names it and its stderr."""
+    """The opener failed within OPEN_WAIT_S (a non-zero exit, or os.startfile's error); the message names it."""
 
 
 XDG_OPEN_EXITS = {1: "bad command line", 2: "the file does not exist", 3: "no program to open it was found",
@@ -133,12 +151,22 @@ XDG_OPEN_EXITS = {1: "bad command line", 2: "the file does not exist", 3: "no pr
 
 
 def launch(file: Path) -> None:
-    """`xdg-open <file>` in its own session, no terminal. It is waited on for OPEN_WAIT_S at most: an
-    exit with a non-zero status by then raises OpenFailed with xdg-open's own words; still running (the
-    editor it started holds it) or exit 0 is success. stderr goes to a temporary file, never a pipe, so
-    a long-running child can never block on it."""
+    """Hand `file` to opener(). On Windows os.startfile, which returns at once; any error it raises is
+    OpenFailed with its words (a missing file included, so it never reads as a missing opener).
+    Elsewhere `xdg-open <file>` or `open <file>` in its own session, no terminal (FileNotFoundError when
+    the program is not installed). It is waited on for OPEN_WAIT_S at most: an exit with a non-zero status
+    by then raises OpenFailed with the opener's own words; still running (the editor it started holds it)
+    or exit 0 is success. stderr goes to a temporary file, never a pipe, so a long-running child can never
+    block on it."""
+    program = opener()
+    if program == STARTFILE:
+        try:
+            os.startfile(str(file))
+        except OSError as exc:
+            raise OpenFailed(f"os.startfile failed: {exc.strerror or exc}") from None
+        return
     with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(["xdg-open", str(file)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen([program, str(file)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=err, start_new_session=True, close_fds=True)
         try:
             code = proc.wait(timeout=OPEN_WAIT_S)
@@ -149,8 +177,8 @@ def launch(file: Path) -> None:
         err.seek(0)
         said = err.read(4000).decode("utf-8", errors="replace").strip()
         last = said.splitlines()[-1].strip() if said else ""
-        what = XDG_OPEN_EXITS.get(code, "it failed")
-        raise OpenFailed(f"xdg-open exited with status {code} ({what})" + (f": {last}" if last else ""))
+        what = XDG_OPEN_EXITS.get(code, "it failed") if program == "xdg-open" else "it failed"
+        raise OpenFailed(f"{program} exited with status {code} ({what})" + (f": {last}" if last else ""))
 
 
 @answers
@@ -161,15 +189,16 @@ def open_doc(req: Request) -> tuple[int, dict]:
         raise Fail(400, 'body must be {"project": "<name>", "path_rel": "<path relative to the project folder>"}')
     _, doc, file = resolve_doc(body["project"], body["path_rel"], req.data_dir)
     if not opener_available():
-        raise Fail(501, f"Open in editor runs xdg-open, which this machine ({sys.platform}) does not have")
+        raise Fail(501, f"Open in editor has no program to open files with on this platform ({sys.platform})")
+    program = opener()
     try:
         launch(file)
     except FileNotFoundError:
-        raise Fail(501, "Open in editor runs xdg-open, which is not installed on this machine") from None
+        raise Fail(501, f"Open in editor runs {program}, which is not installed on this machine") from None
     except OpenFailed as exc:
         raise Fail(502, f"Could not open {doc['path_rel']}: {exc}") from None
     except OSError as exc:
-        raise Fail(500, f"xdg-open could not start: {exc}") from None
+        raise Fail(500, f"{program} could not start: {exc}") from None
     return 200, {"opened": doc["path_rel"]}
 
 

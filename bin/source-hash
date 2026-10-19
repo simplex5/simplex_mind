@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# source-hash: one hash of everything the web app is built from (DASH-D1-070).
+#
+# Prints the sha256 of the sorted list of the build inputs, each line the sha256 of a file's bytes
+# and its path from the repo root: every file under web/src (a Finder .DS_Store left out),
+# web/index.html, web/package.json, web/package-lock.json, web/vite.config.ts, web/tsconfig.json and
+# web/tsconfig.node.json. `--write` stores it in web/dist/.source-hash instead: npm run build's
+# postbuild step. bin/simplex-dashboard compares the two to tell whether web/dist was built from the
+# sources checked out, with no node: bash and sha256sum (shasum -a 256 on macOS) are all it needs.
+# .gitattributes keeps web/ byte for byte on Windows checkouts, so the hash is the same on every OS.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+if command -v sha256sum >/dev/null; then
+  sha() { sha256sum "$@"; }
+elif command -v shasum >/dev/null; then
+  sha() { shasum -a 256 "$@"; }
+else
+  echo "source-hash: neither sha256sum nor shasum is installed" >&2
+  exit 1
+fi
+
+inputs() {
+  find web/src -type f ! -name .DS_Store -print
+  for f in web/index.html web/package.json web/package-lock.json web/vite.config.ts web/tsconfig.json \
+      web/tsconfig.node.json; do
+    if [ -f "$f" ]; then printf '%s\n' "$f"; fi
+  done
+}
+
+# Listed first, so a failing find stops the script (set -e) instead of hashing half the inputs.
+list="$(inputs | LC_ALL=C sort)"
+files=()
+while IFS= read -r f; do files+=("$f"); done <<< "$list"
+
+# A tool may mark binary reads with "*" before the path ("<hash> *web/src/x.woff2"): one form for all.
+hash="$(sha "${files[@]}" | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' | sha | cut -c1-64)"
+
+case "${1:-}" in
+  "") printf '%s\n' "$hash" ;;
+  --write)
+    [ -d web/dist ] || { echo "source-hash: there is no web/dist to stamp" >&2; exit 1; }
+    printf '%s\n' "$hash" > web/dist/.source-hash
+    ;;
+  *) echo "usage: bin/source-hash [--write]" >&2; exit 2 ;;
+esac

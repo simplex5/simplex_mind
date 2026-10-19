@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# install: makes bin/simplex-dashboard callable as `simplex-dashboard` (DASH-D1-070).
+#
+# Linux and macOS: a symlink in ~/.local/bin. Windows Git Bash: a two-line wrapper in ~/bin that
+# execs this repo's launcher (symlinks are unreliable there). Creates the folder, and when it is not
+# on PATH prints the line to add to ~/.bashrc (~/.zshrc on macOS). Running it again is harmless: it
+# replaces its own link or wrapper.
+# The PATH line is printed for the user to paste, so its $HOME and ~ stay unexpanded:
+# shellcheck disable=SC2016,SC2088
+set -euo pipefail
+
+REPO="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LAUNCHER="$REPO/bin/simplex-dashboard"
+rc='~/.bashrc'
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    dir="$HOME/bin"
+    shown='$HOME/bin'
+    mkdir -p "$dir"
+    printf '#!/usr/bin/env bash\n# simplex-dashboard: written by %q; runs the dashboard'\''s launcher.\nexec %q "$@"\n' \
+      "$REPO/bin/install" "$LAUNCHER" > "$dir/simplex-dashboard"
+    chmod +x "$dir/simplex-dashboard"
+    ;;
+  *)
+    dir="$HOME/.local/bin"
+    shown='$HOME/.local/bin'
+    if [ "$(uname -s)" = Darwin ]; then rc='~/.zshrc'; fi
+    mkdir -p "$dir"
+    ln -sfn "$LAUNCHER" "$dir/simplex-dashboard"
+    ;;
+esac
+
+printf 'simplex-dashboard is installed in %s\n' "$dir"
+case ":$PATH:" in
+  *":$dir:"*) ;;
+  *)
+    printf '%s is not on your PATH: add this line to %s, then open a new terminal:\n' "$dir" "$rc"
+    printf '  export PATH="%s:$PATH"\n' "$shown"
+    ;;
+esac

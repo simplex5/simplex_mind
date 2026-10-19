@@ -3,7 +3,9 @@
     load(data_dir)                  {"watch_folder": "<abs path>"}, the default filled in
     unreadable(data_dir)            None, or why data/settings.json cannot be read (then every read is the defaults)
     save_watch_folder(data_dir, p)  check `p` is an existing folder, write it, return load()
-    default_watch_folder()          <xdg-user-dir PICTURES>/Screenshots if it exists, else ~/Pictures/Screenshots
+    default_watch_folder()          where this OS saves screenshots: ~/Desktop on macOS, ~/Pictures/Screenshots on
+                                    Windows, on Linux <xdg-user-dir PICTURES>/Screenshots if it exists, else
+                                    ~/Pictures/Screenshots
     display_path(p)                 `p` with the home folder written `~`
     circle_limit(data_dir, project) {attempts, tokens_k}: the project's circle limit, or CIRCLE_LIMIT_DEFAULT
     check_circle_limits(raw)        {project: {attempts, tokens_k} | None} checked, or BadLimit
@@ -35,6 +37,7 @@ project is indexed by server/docs.py DEFAULT_GLOBS.
 import json
 import os
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -67,6 +70,13 @@ def _xdg_pictures() -> Path | None:
 
 
 def default_watch_folder() -> Path:
+    """The folder this OS saves screenshots in, the watched folder until the user sets one (DASH-D1-070):
+    macOS ~/Desktop; Windows %USERPROFILE%\\Pictures\\Screenshots (where Win+PrintScreen saves them);
+    Linux <xdg-user-dir PICTURES>/Screenshots when that folder exists, else ~/Pictures/Screenshots."""
+    if sys.platform == "darwin":
+        return Path.home() / "Desktop"
+    if sys.platform == "win32":
+        return Path.home() / "Pictures" / "Screenshots"
     pictures = _xdg_pictures()
     if pictures is not None and (pictures / "Screenshots").is_dir():
         return pictures / "Screenshots"
