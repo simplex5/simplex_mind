@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-13_brain-implementer-manual-tests_reviewed.md`. Ticket SIMP-D1-085 closes only on your marks.
 
-**Verified against:** 697bd74aaded1bdf93768fc7877c85cdb5576505
+**Verified against:** 697bd74aaded1bdf93768fc7877c85cdb5576505; steps A1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
 **Covers:** .claude/agents/implementer.md, .claude/skills/delegated-work/SKILL.md, src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/agent_usage.py, CLAUDE.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -56,7 +56,7 @@ Section C depends on its own order. Sections A, B and E stand alone.
       ```
       venv/bin/python -m pytest
       ```
-      Pass: the last line reads `836 passed, 1 skipped in` followed by a time. <!-- src: run at 697bd74 on 2026-10-13 -->
+      Pass: the last line reads `N passed in` followed by a time, with no `failed` or `error` (N was 836 with 1 skipped at 697bd74 on Linux, 1098 on 2026-10-19 on macOS). <!-- src: pytest summary -->
       Fail: any `failed` or `error` count. Paste the last five lines.
 
 - [ ] **A2 [T]. The two tests this change added.**

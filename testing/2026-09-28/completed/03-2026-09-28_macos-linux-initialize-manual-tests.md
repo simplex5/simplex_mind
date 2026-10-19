@@ -129,7 +129,7 @@ Every step runs in **your own terminal**, except C1/C2, which run inside Claude 
 
 - [ ] **F2. The old placeholder cron instructions are gone.**
       ```
-      cd ~/projects/simplex_mind && git grep -n "Untested on Linux/macOS\|/home/YOU" -- '*.md' ':!testing' || echo "none found"
+      cd ~/projects/simplex_mind && git grep -n "Untested on Linux/macOS\|/home/<user>" -- '*.md' ':!testing' || echo "none found"
       ```
       Pass: `none found`
 

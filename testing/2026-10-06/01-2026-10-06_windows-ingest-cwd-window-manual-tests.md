@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-06_windows-ingest-cwd-window-manual-tests_reviewed.md`. Ticket SIMP-L3-016 closes only on your marks.
 
-**Verified against:** 985944c (fix commit; the checklist re-stamp follows it)
+**Verified against:** 985944c (fix commit; the checklist re-stamp follows it); steps A1, B1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
 **Covers:** src/utils/agent_skills/conversation/conversation_ingest.py, tests/test_conversation_ingest.py
 **Branch under test:** develop. This check is only valid on a checkout that carries the code
 (a different branch runs different code, so verify after the pull, not before).
@@ -44,9 +44,10 @@ reads `cwd` (it computes the folder name from the project path), so this check p
 
 - [ ] **A1. Pull the fix.**
       ```
-      git pull && git log --oneline -1 --grep=SIMP-L3-016
+      git pull && git log --oneline --grep=SIMP-L3-016 | grep "fix: Windows ingest"
       ```
       Pass: one line starting with a short sha and `fix: Windows ingest finds transcript folders`.
+      (Plain `-1` would now print the later merge commit 183a26a, which also names SIMP-L3-016.)
       (Before the pull this prints nothing, so the line only appears once the fix has arrived.)
       Fail: no line printed (the fix isn't on this checkout yet), or a merge conflict.
 
@@ -56,8 +57,8 @@ reads `cwd` (it computes the folder name from the project path), so this check p
       ```
       venv/Scripts/python.exe -m pytest tests/test_conversation_ingest.py
       ```
-      Pass: `15 passed in` (the old checkout had 10 tests; the 5 new ones cover the Windows discovery).
-      Fail: any `FAILED` line, or a count other than 15. Paste the summary.
+      Pass: `40 passed in` (15 when the fix landed; the merge 183a26a and 55f6b31 added the rest).
+      Fail: any `FAILED` line, or a count lower than 40. Paste the summary.
 
 - [ ] **B2. One ingest run picks up the missing folder.**
       ```

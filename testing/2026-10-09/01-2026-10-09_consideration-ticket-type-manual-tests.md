@@ -4,7 +4,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-09_consideration-ticket-type-manual-tests_reviewed.md`. SIMP-D2-157
 closes only on your marks; section H holds four questions only you can answer.
 
-**Verified against:** 0ff69f2a219d78741a856e6b70eeaeb9c38457c4
+**Verified against:** 0ff69f2a219d78741a856e6b70eeaeb9c38457c4; steps P3, E1, F2 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
 **Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_migrate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/doctor.py, scripts/statusline.sh, CLAUDE.md, AGENTS.md, AGENT_PROTOCOL.md, .claude/agents/gameplay-implementer.md, .claude/agents/playtest-verifier.md, .claude/agents/code-reviewer.md
 **Branch under test:** feature/SIMP-D2-157-consideration-type — this check is only valid on
 a checkout that carries the code (a different branch runs different code). That checkout is
@@ -70,11 +70,12 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       "$PY" "$SB/proof.py" live | tee "$SB/live_before.txt"
       ```
       Pass: two lines shaped
-      `SIMP version 4 | tickets 157 | findings 7 | considerations 0 | DEMO rows 0`
-      `ANML version 4 | tickets 1002 | findings 56 | considerations 0 | DEMO rows 0`
-      — the ticket and finding numbers will be whatever your databases hold today; both lines
-      must say `version 4`, `considerations 0` and `DEMO rows 0`.
-      Fail: a traceback, `version 5`, or a number above 0 after `considerations` or `DEMO rows`.
+      `SIMP version 5 | tickets 157 | findings 7 | considerations 0 | DEMO rows 0`
+      `ANML version 5 | tickets 1002 | findings 56 | considerations 0 | DEMO rows 0`
+      : the ticket and finding numbers will be whatever your databases hold today; both lines
+      must say `considerations 0` and `DEMO rows 0`. They say `version 5`: the merge a24d64b
+      already upgraded the real databases (it was `version 4` when this was written).
+      Fail: a traceback, or a number above 0 after `considerations` or `DEMO rows`.
       Paste it and stop.
       Write the ANML line here: ____
 
@@ -266,12 +267,14 @@ databases inside the sandbox and upgrades the copies.
       "$PY" "$SB/proof.py" migrate "$SB"
       ```
       Pass: two lines shaped
-      `SIMP copy: version 4 -> 5 | tickets 157 -> 157 | findings 7 -> 7 | rows kept: yes`
-      `ANML copy: version 4 -> 5 | tickets 1002 -> 1002 | findings 56 -> 56 | rows kept: yes`
+      `SIMP copy: version 5 -> 5 | tickets 157 -> 157 | findings 7 -> 7 | rows kept: yes`
+      `ANML copy: version 5 -> 5 | tickets 1002 -> 1002 | findings 56 -> 56 | rows kept: yes`
+      (`5 -> 5` because the real databases were already upgraded by the merge a24d64b; the
+      4 -> 5 upgrade itself is covered by the test_migration_5 tests in F2.)
       — your numbers may differ from these; on each line the number before and after each
       arrow must match, and both lines must end `rows kept: yes`.
       <!-- src: ticket_db.py _migration_5_consideration_type, get_connection -->
-      Fail: `rows kept: NO`, a traceback, or `version 4 -> 4`.
+      Fail: `rows kept: NO`, a traceback, or a version other than 5 after the arrow.
 
 ## F. Health check and the automated tests
 
@@ -288,7 +291,7 @@ databases inside the sandbox and upgrades the copies.
       ```
       cd /h/projects/simplex_mind_wt157 && /h/projects/simplex_mind/venv/Scripts/python.exe -m pytest tests/test_ticket_db.py tests/test_ticket_list.py tests/test_ticket_findings.py tests/test_closure_guard.py tests/test_session_digest.py; cd /h/projects/simplex_mind
       ```
-      Pass: the last line reads `183 passed in` followed by a time.
+      Pass: the last line reads `191 passed in` followed by a time (183 when this was written; tests were added since).
       Fail: any `failed` or `error` in the last line.
 - [ ] **F3. Your live statusline is the new version.**
       ```
