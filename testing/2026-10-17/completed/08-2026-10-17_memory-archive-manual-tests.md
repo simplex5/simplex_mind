@@ -22,14 +22,14 @@ marks.
   shows them.
 - At the end the second one is archived with the reason `checklist cleanup`. The first one is
   closed as replaced by the second.
-- Nothing is ever deleted. Both rows stay in memory.db, inactive, and `simplex memory read --id`
+- Nothing is ever deleted. Both rows stay in memory.db, inactive, and `<user> memory read --id`
   still shows them (F3).
 
 **Verified against:** 3f484d2c16cbcd6e1667de0a170d81a11ee4be7c
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Corrected:** re-stamped against db7a099 for Memory's Needs review (DASH-D1-034). The probe, written by the CLI with source `session`, now carries a yellow `REVIEW` badge in B1 and a dashed Correct / Fix it / Wrong box on its card in B2; B2, C1 and E3 say to press the `ARCHIVE` under the text, not `WRONG`; D4 quotes the Restore line as recall now judges the entry; E2 clicks `ALL ENTRIES`, the tab that replaced `ACTIVE`; the src comments name archiveLine() and restoreLine() in memoryModel.ts. P1 asks for db7a099.
 **Covers:** web/src/screens/MemoryScreen.tsx, web/src/screens/memoryModel.ts, web/src/screens/memoryDialogs.tsx, web/src/screens/memoryReview.tsx, server/routes/memory.py, server/memory_reviewed.py, web/src/shell/toast.tsx
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 
 **One terminal, two tabs.**
@@ -39,36 +39,36 @@ checkout that carries that code; another branch runs different code.
   Do the same for `M=` and the number from E1.
 - **Tab 1:** keep this checklist open in the runner and mark it there.
 - **Tab 2:** do the Memory steps in a second tab (B1).
-- **The simplex command:** it is `~/projects/simplex_mind/venv/bin/simplex`, the brain's venv. No
+- **The <user> command:** it is `~/projects/<user>_mind/venv/bin/<user>`, the brain's venv. No
   venv has to be activated. Inside a Claude session, type `!` before the command.
 
 ## Prerequisites
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `db7a099` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
-      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      terminal where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      Pass: possibly `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
 - [ ] **P3. The brain checkout's branch, which decides the memories' scope.** In the terminal you
       keep for this checklist (not the one running the dashboard):
       ```
-      git -C ~/projects/simplex_mind branch --show-current
+      git -C ~/projects/<user>_mind branch --show-current
       ```
-      Pass: one branch name; write it in this step's Evidence box. On `simplex_dashboard` the new memories get the
-      scope `simplex_dashboard`. On `master` or `develop` they are `global`.
-      <!-- src: simplex_mind memory_write.py --scope help "Default: the active project (else global)" -->
+      Pass: one branch name; write it in this step's Evidence box. On `<user>_dashboard` the new memories get the
+      scope `<user>_dashboard`. On `master` or `develop` they are `global`.
+      <!-- src: <user>_mind memory_write.py --scope help "Default: the active project (else global)" -->
       Fail: an error. Paste it.
       > Do not switch the brain's branch until E is done: recall (A2, E1, F1) only looks at the
       > memories of the branch's project and global ones.
@@ -79,21 +79,21 @@ checkout that carries that code; another branch runs different code.
 
 - [ ] **A1. Write the throwaway memory and keep its id.**
       ```
-      N=$(~/projects/simplex_mind/venv/bin/simplex memory write --content "Checklist probe for the dashboard archive test: the quokka lantern seven entry is a throwaway memory." --type fact --importance 6 | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
+      N=$(~/projects/<user>_mind/venv/bin/<user> memory write --content "Checklist probe for the dashboard archive test: the quokka lantern seven entry is a throwaway memory." --type fact --importance 6 | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "N=$N"
       ```
       Pass: `N=` followed by a number. Write it in this step's Evidence box
-      <!-- src: simplex_mind memory_db.add_entry "Memory entry created with ID {entry_id}"; _common.cli_finish "OK " + message -->
+      <!-- src: <user>_mind memory_db.add_entry "Memory entry created with ID {entry_id}"; _common.cli_finish "OK " + message -->
       Fail: `N=` with nothing after it. Run the command again without the `N=$(` and `| sed …)`
       parts and paste what it prints.
       > Expected, do not report: lines starting `SUGGEST --path` may print above `N=`. The memory
       > is not filed under the memory tree, which is fine for a throwaway.
 - [ ] **A2. Recall shows it.** Same terminal:
       ```
-      ~/projects/simplex_mind/venv/bin/simplex memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c "#$N "
+      ~/projects/<user>_mind/venv/bin/<user> memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c "#$N "
       ```
       Pass: `1`. The memory is among those recall would put into a Claude session for this prompt.
       This command only replays the decision; it writes nothing.
-      <!-- src: simplex_mind memory_recall.py explain() "ADMITTED:" lines, _verdict "#<id> …" -->
+      <!-- src: <user>_mind memory_recall.py explain() "ADMITTED:" lines, _verdict "#<id> …" -->
       Fail: `0`. Run it again without the `| sed … | grep …` part and paste the `ADMITTED:` block.
 
 ## B. The Memory screen (tab 2)
@@ -110,7 +110,7 @@ checkout that carries that code; another branch runs different code.
         yellow badge: the CLI writes with source `session`, and every active entry you did not
         write yourself waits for your review.
       - The address now holds `q=quokka`.
-      <!-- src: web/src/screens/MemoryScreen.tsx count line (pages.total === 1 ? "entry" : "entries"), MemoryRow (needs_review Badge "Review"); server/memory_reviewed.py needs_review; simplex_mind memory_write.py --source default 'session' -->
+      <!-- src: web/src/screens/MemoryScreen.tsx count line (pages.total === 1 ? "entry" : "entries"), MemoryRow (needs_review Badge "Review"); server/memory_reviewed.py needs_review; <user>_mind memory_write.py --source default 'session' -->
       Fail: `1 ENTRIES`, or no row. Paste the line and the row.
 - [ ] **B2. Open it.** Click the row.
       Pass:
@@ -229,11 +229,11 @@ checkout that carries that code; another branch runs different code.
 - [ ] **E1. Write a second wording that replaces the first, and see recall move to it.** Same
       terminal:
       ```
-      M=$(~/projects/simplex_mind/venv/bin/simplex memory write --content "Checklist probe, second wording: the quokka lantern seven entry replaced its first wording." --type fact --importance 6 --supersedes "$N" | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "M=$M"; ~/projects/simplex_mind/venv/bin/simplex memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c -e "#$M " -e "#$N "
+      M=$(~/projects/<user>_mind/venv/bin/<user> memory write --content "Checklist probe, second wording: the quokka lantern seven entry replaced its first wording." --type fact --importance 6 --supersedes "$N" | sed -n 's/^OK Memory entry created with ID \([0-9]*\).*/\1/p'); echo "M=$M"; ~/projects/<user>_mind/venv/bin/<user> memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c -e "#$M " -e "#$N "
       ```
       Pass: `M=` followed by a new number, which you write in this step's Evidence box. Then `1`: recall now shows
       the replacement, and not the first wording any more.
-      <!-- src: simplex_mind memory_db.supersede_entry "Memory entry created with ID {new_id}, superseding #{old_id}"; memory_recall candidates (active only) -->
+      <!-- src: <user>_mind memory_db.supersede_entry "Memory entry created with ID {new_id}, superseding #{old_id}"; memory_recall candidates (active only) -->
       Fail: `M=` with nothing after it, or a count of `2` or `0`. Paste the output. (The first
       wording must be active, as D4 left it; run the write without `M=$(` and `| sed …` to see a
       refusal.)
@@ -263,11 +263,11 @@ checkout that carries that code; another branch runs different code.
 
 - [ ] **F1. Recall shows neither.** Same terminal:
       ```
-      ~/projects/simplex_mind/venv/bin/simplex memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c -e "#$M " -e "#$N "
+      ~/projects/<user>_mind/venv/bin/<user> memory explain "what is the quokka lantern seven entry" | sed -n '/^ADMITTED:/,/^REJECTED/p' | grep -c -e "#$M " -e "#$N "
       ```
       Pass: `0`. In E1 the same command printed `1`. Archived and replaced memories are not
       candidates for recall.
-      <!-- src: simplex_mind memory_recall candidates() (active entries only) -->
+      <!-- src: <user>_mind memory_recall candidates() (active entries only) -->
       Fail: `1`. Run it without the `| sed … | grep …` part and paste the `ADMITTED:` block.
 - [ ] **F2. Nothing is left in the Archived view to clean up but the cleanup itself.** In tab 2
       click `ARCHIVED` and search `quokka`.
@@ -278,13 +278,13 @@ checkout that carries that code; another branch runs different code.
       Fail: two rows, or none. Paste the list.
 - [ ] **F3. Both rows are still in memory.db, inactive.** Same terminal:
       ```
-      ~/projects/simplex_mind/venv/bin/simplex memory read --id "$M" | grep -e '^#' -e '^  context:'; ~/projects/simplex_mind/venv/bin/simplex memory read --id "$N" | head -1
+      ~/projects/<user>_mind/venv/bin/<user> memory read --id "$M" | grep -e '^#' -e '^  context:'; ~/projects/<user>_mind/venv/bin/<user> memory read --id "$N" | head -1
       ```
       Pass, three lines:
       - `#<your M> [fact, importance 6, scope <the scope>, authored <date>, retired]`;
       - a `  context:` line ending in `retired <date>: checklist cleanup`;
       - `#<your N> [fact, importance 6, scope <the scope>, authored <date>, retired]`.
-      <!-- src: simplex_mind memory_read.py _entry_line ("active" if is_active else "retired"), describe_entry context line -->
+      <!-- src: <user>_mind memory_read.py _entry_line ("active" if is_active else "retired"), describe_entry context line -->
       Fail: `ERROR …` (the row is gone), or `active` on either. Paste the output.
       > Expected, do not report: nothing is ever deleted. Both throwaway memories stay in memory.db
       > as inactive rows, which recall and the Active view skip.
@@ -302,24 +302,24 @@ When everything is marked, press `SEND BACK` in tab 1, and close tab 2.
   listed with `Archived — · no reason recorded`. This is not walked; tests cover it.
 - A refused archive or restore (409: the memory changed meanwhile, from the CLI or another tab)
   shows a red toast and reloads the list and card. This is not walked; tests cover it.
-- Recall is checked with `simplex memory explain`, which replays recall's decision for a prompt.
+- Recall is checked with `<user> memory explain`, which replays recall's decision for a prompt.
   This checklist does not start a Claude session to watch the hook inject the memory.
 - The Undo toast's 8 seconds are counted by hand here; tests check the timer.
 - The two throwaway memories stay in memory.db as inactive rows (F3). The brain never deletes a
-  memory. `simplex memory restore` could bring the second one back, but nothing here asks you to.
+  memory. `<user> memory restore` could bring the second one back, but nothing here asks you to.
 
 ## Dev command appendix
 
 | Command | What it does |
 |---|---|
 | `git branch --show-current`, `git log -1 --format=%h` | P1: shows the dashboard's branch and commit; writes nothing |
-| `simplex-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
-| Ctrl-C in the `simplex-dashboard` terminal | P2: stops the running server |
-| `git -C ~/projects/simplex_mind branch --show-current` | P3: shows the brain's branch, which sets the new memories' scope; writes nothing |
-| `N=$(…/simplex memory write --content "…" --type fact --importance 6 \| sed …)` | A1: writes the throwaway memory to memory.db (and the brain's daily log) and keeps its id in `$N` |
-| `…/simplex memory explain "…" \| sed … \| grep -c …` | A2, E1, F1: replays recall for one prompt and counts the throwaway ids among ADMITTED; read only, no model call |
-| `M=$(…/simplex memory write … --supersedes "$N" \| sed …)` | E1: writes the second wording, which closes `$N` as replaced, and keeps its id in `$M` |
-| `…/simplex memory read --id "$M"` / `"$N"` | F3: shows one memory with its state and context; read only |
+| `<user>-dashboard` | P2: builds the web app if its code changed, starts the server on 127.0.0.1:4317, opens the browser |
+| Ctrl-C in the `<user>-dashboard` terminal | P2: stops the running server |
+| `git -C ~/projects/<user>_mind branch --show-current` | P3: shows the brain's branch, which sets the new memories' scope; writes nothing |
+| `N=$(…/<user> memory write --content "…" --type fact --importance 6 \| sed …)` | A1: writes the throwaway memory to memory.db (and the brain's daily log) and keeps its id in `$N` |
+| `…/<user> memory explain "…" \| sed … \| grep -c …` | A2, E1, F1: replays recall for one prompt and counts the throwaway ids among ADMITTED; read only, no model call |
+| `M=$(…/<user> memory write … --supersedes "$N" \| sed …)` | E1: writes the second wording, which closes `$N` as replaced, and keeps its id in `$M` |
+| `…/<user> memory read --id "$M"` / `"$N"` | F3: shows one memory with its state and context; read only |
 
 No step spends money and nothing is pushed. The writes are the two throwaway memories (A1, E1) and
 their archive and restore through the Memory screen (C, D, E). Nothing else in memory.db changes.

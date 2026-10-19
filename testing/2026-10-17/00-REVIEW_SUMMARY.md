@@ -124,3 +124,17 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - DASH-D1-032 — Docs & notes library: index each project's docs, notes, records and session logs, search them, read them, and attach them to an issue (hand-off README §4, ARCHITECTURE §4)
 
+## 09-2026-10-17_rounds-manual-tests.md — 2026-10-19 02:37
+
+**Result:** 29 of 30 passed (28 by the agent pass, confirmed by the user's ticks; P2 the user's). F1 open: stale LIVE badge (checklist 03 completed since); corrected as F1 of the 2026-10-19 re-test checklist 01.
+
+**Tickets:**
+- DASH-D1-031 — Rounds page as the design hand-off specifies (a ticket's manual-test rounds, pass/fail trend, step history, carried-over failures), with sort by date and the standing-rule filters
+
+## 08-2026-10-17_memory-archive-manual-tests.md — 2026-10-19 02:37
+
+**Result:** All 22 steps passed: 21 by the agent pass (DASH-D1-068) confirmed by the user's ticks; P2 the user's.
+
+**Tickets:**
+- DASH-D1-012 — Memory screen: an Archive button on a selected memory (the brain's retire, with a reason) and Restore on archived ones, so the user can read through and clean up memories
+

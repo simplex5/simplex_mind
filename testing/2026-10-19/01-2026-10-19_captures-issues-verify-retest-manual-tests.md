@@ -7,10 +7,10 @@ its evidence, starting `[agent]`: read it and tick the box if you accept it.
 
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-19_captures-issues-verify-retest-manual-tests_reviewed.md`. DASH-D1-010 and
-DASH-D1-019 close only on your marks of section A, DASH-D1-065 on B1, DASH-D1-034 on C1 and C2, DASH-D1-029 on D1, DASH-D1-043 on E1; A3 is DASH-D1-069 (deferred).
+DASH-D1-019 close only on your marks of section A, DASH-D1-065 on B1, DASH-D1-034 on C1 and C2, DASH-D1-029 on D1, DASH-D1-043 on E1, DASH-D1-031 on F1; A3 is DASH-D1-069 (deferred).
 
-**Verified against:** 369f323 (code unchanged since 63a9a40; sections B to E added 2026-10-19)
-**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, web/src/checklist/StepCard.tsx, web/src/issues/ReproSteps.tsx, web/src/issues/model.ts, web/src/screens/boardProfiles.tsx, web/src/screens/memoryReview.tsx, web/src/notes/NotesScreen.tsx
+**Verified against:** 369f323 (code unchanged since 63a9a40; sections B to F added 2026-10-19)
+**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, web/src/checklist/StepCard.tsx, web/src/issues/ReproSteps.tsx, web/src/issues/model.ts, web/src/screens/boardProfiles.tsx, web/src/screens/memoryReview.tsx, web/src/notes/NotesScreen.tsx, web/src/screens/BoardScreen.tsx, web/src/rounds/RoundsScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries this code, served by a dashboard started after it.
 
@@ -185,6 +185,27 @@ should on 2026-10-18; the list of groups was out of date (ORIGIN came with cd512
       Fail: a group missing, or the groups do not close. Say which.
       > Expected, do not report: `AREA` may hold no chips. Its chips are the areas your issues
       > name, and issues written outside the dashboard have none.
+
+---
+
+## F. Rounds (checklist 09, re-test of F1)
+
+Added 2026-10-19: checklist 09 came back with F1 open. Its last line expected a `LIVE` badge on
+DASH-D1-005's round 02, which was right while checklist 03 was pending; that checklist has been
+completed since, so no round of DASH-D1-005 is live. This step only reads.
+
+- [ ] **F1. A Board ticket panel with rounds shows `Rounds (N)` (corrected F1).** Open:
+      ```
+      http://127.0.0.1:4317/board?ticket=DASH-D1-005
+      ```
+      Pass:
+      - The ticket panel shows a `ROUNDS` section with a button `ROUNDS (2)`.
+      - Click it: the address becomes `/rounds?ticket=DASH-D1-005`, and the line reads
+        `DASH-D1-005 · 2 ROUNDS`.
+      - Neither card (`ROUND 02 · FILE 03`, `ROUND 01 · FILE 01`) has a `LIVE` badge: both
+        checklists are completed. `LIVE` marks only a round whose checklist is still pending.
+      <!-- src: web/src/screens/BoardScreen.tsx TicketPanel ("Rounds (" + n + ")"); web/src/rounds/RoundsScreen.tsx (the Live badge on a pending round) -->
+      Fail: no `ROUNDS` section, another count, or a `LIVE` badge. Paste the cards' first lines.
 
 ---
 
