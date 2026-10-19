@@ -54,6 +54,19 @@ def test_gate_hooks_get_thirty_seconds(script):
     assert hook["timeout"] >= 30
 
 
+def test_no_hook_script_starts_with_a_shebang():
+    """SIMP-D2-165: the Windows arm runs `py script.py`, and the py launcher follows a
+    `#!/usr/bin/env python3` line to the Microsoft Store alias - the hook exits 49
+    ("Python was not found") and never runs. agent_guard.py arrived with one."""
+    import re
+    scripts = sorted({m for cmd in _commands()
+                      for m in re.findall(r"agent_skills/[\w/]+\.py", cmd)})
+    assert scripts
+    for rel in scripts:
+        first = (ROOT / "src" / "utils" / rel).read_text(encoding="utf-8").splitlines()[0]
+        assert not first.startswith("#!"), f"{rel} starts with {first!r}"
+
+
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="POSIX shell arm")
 @pytest.mark.parametrize("with_venv", [True, False])
 def test_interpreter_selection(tmp_path, with_venv):

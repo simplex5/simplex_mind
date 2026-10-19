@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Tool: Agent Guard (PreToolUse hook - SIMP-D1-079)
 Purpose: Deterministic enforcement of how subagents are launched and what the
