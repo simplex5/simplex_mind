@@ -7,10 +7,10 @@ its evidence, starting `[agent]`: read it and tick the box if you accept it.
 
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-19_captures-issues-verify-retest-manual-tests_reviewed.md`. DASH-D1-010 and
-DASH-D1-019 close only on your marks of section A, DASH-D1-065 on B1; A3 is DASH-D1-069 (deferred).
+DASH-D1-019 close only on your marks of section A, DASH-D1-065 on B1, DASH-D1-034 on C1 and C2, DASH-D1-029 on D1, DASH-D1-043 on E1; A3 is DASH-D1-069 (deferred).
 
-**Verified against:** 6e7be9c (code unchanged since 63a9a40; section B added 2026-10-19)
-**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, web/src/checklist/StepCard.tsx, web/src/issues/ReproSteps.tsx, web/src/issues/model.ts, web/src/screens/boardProfiles.tsx
+**Verified against:** 369f323 (code unchanged since 63a9a40; sections B to E added 2026-10-19)
+**Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, web/src/checklist/StepCard.tsx, web/src/issues/ReproSteps.tsx, web/src/issues/model.ts, web/src/screens/boardProfiles.tsx, web/src/screens/memoryReview.tsx, web/src/notes/NotesScreen.tsx
 **Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
 checkout that carries this code, served by a dashboard started after it.
 
@@ -123,6 +123,68 @@ dashboard's `data/board-profiles.json` and deletes it again.
       <!-- src: web/src/screens/boardProfiles.tsx SAVE_PROJECT (disabled without a chosen project), create: toast "Profile " + name + " saved", apply keeps the project when the profile saved none (R-D49), delete toast "Profile " + name + " deleted" -->
       Fail: the box can be ticked with All projects, applying `all critical` changes the project,
       or the profile stays after Delete. Paste the address.
+
+---
+
+## C. Memory review (checklist 14, re-test of A2 and D3)
+
+Added 2026-10-19 when checklist 14 came back with A2 and D3 open. Only one line of each was
+wrong; everything else in them passed on 2026-10-18. Neither step below writes anything:
+searching only changes the address, and a Save correction on unchanged text sends nothing.
+
+- [ ] **C1. The search lists every entry holding the word (corrected A2).** Open:
+      ```
+      http://127.0.0.1:4317/memory?view=review
+      ```
+      Type `force-pushed` in `Search`.
+      Pass: after a moment the address holds `q=force-pushed` and the list holds two rows, `#143`
+      and `#132` (`2 TO REVIEW`): both entries contain the word, and the search ignores case. Old A2
+      said only `#143`; #132 has held the word since 2026-07-16. Clear the box afterwards.
+      <!-- src: web/src/screens/memoryReview.tsx reviewRows (q, case-blind) -->
+      Fail: a row without the word, or a row with it missing. Paste the ids.
+      > Expected, do not report: if you have already marked #143 or #132 Correct, that row has left
+      > Needs review and only the other shows.
+
+- [ ] **C2. Save correction says what it waits for (corrected D3).** Still in Needs review, open
+      any row and press `FIX IT` in its box. Press `SAVE CORRECTION` without changing the text,
+      then press `CANCEL`.
+      Pass: `SAVE CORRECTION` is lit, not greyed (since 151260f, DASH-D1-062). Pressing it sends
+      nothing, shows `REQUIRED: CHANGE THE TEXT` under the box and puts the cursor in it. `CANCEL`
+      closes the editor and the entry is unchanged.
+      <!-- src: web/src/screens/memoryReview.tsx FixEditor (Save correction enabled unless busy; correctionNeeds, fix-required line, focus) -->
+      Fail: a toast `corrected: now #...` (a correction was written: paste it), or no line appears.
+
+---
+
+## D. Notes (checklist 13, re-test of A1)
+
+Added 2026-10-19: checklist 13 came back with A1 open. All of A1 passed on 2026-10-18 except its
+last words, `a greyed SAVE NOTE`. This step writes nothing: an empty note is never saved.
+
+- [ ] **D1. SAVE NOTE says what it waits for (corrected end of A1).** Click `Notes` in the side
+      bar. Leave the composer empty and press `SAVE NOTE`.
+      Pass: `SAVE NOTE` is lit, not greyed (since 151260f, DASH-D1-062). Pressing it saves
+      nothing, shows `REQUIRED: WRITE THE NOTE` under the composer and puts the cursor in it.
+      <!-- src: web/src/notes/NotesScreen.tsx Composer ("Save note", the required line, focus) -->
+      Fail: a note appears in the list (paste it and delete it), or no line appears.
+
+---
+
+## E. Issues toolbar (checklist 12, re-test of A2)
+
+Added 2026-10-19: checklist 12 came back with A2 open. The groups opened and closed as they
+should on 2026-10-18; the list of groups was out of date (ORIGIN came with cd5124f, DASH-D1-009).
+
+- [ ] **E1. FILTERS opens and closes seven chip groups (corrected A2).** Click `Issues` in the
+      side bar, then `FILTERS`. Then click `FILTERS` again.
+      Pass:
+      - A row of groups opens under the toolbar: `STATUS`, `SEVERITY`, `AREA`, `PROJECT`,
+        `ORIGIN` (`+ REPORTED BY YOU`, `+ NO ORIGIN RECORDED`), `HAS SCREENSHOT`, `CIRCLING`.
+      - The second click closes them, and the toolbar is one row again.
+      <!-- src: web/src/issues/IssuesScreen.tsx (setFiltering toggle, aria-expanded); web/src/issues/model.ts issueFilters -->
+      Fail: a group missing, or the groups do not close. Say which.
+      > Expected, do not report: `AREA` may hold no chips. Its chips are the areas your issues
+      > name, and issues written outside the dashboard have none.
 
 ---
 

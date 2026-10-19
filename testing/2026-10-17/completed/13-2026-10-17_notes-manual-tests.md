@@ -28,12 +28,12 @@ This checklist covers the **Notes** page (Workspace > Notes), a scratchpad per p
 **Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against 3f484d2, the Evidence box on every step (DASH-D1-004, your decision of 2026-10-17): every value a step asks you to note now goes in that step's `EVIDENCE` box, which every step has, marked or not; the `____` blanks and `+ ADD EVIDENCE` clicks are gone. No step was added or renumbered.
 **Covers:** server/notes.py, server/routes/notes.py, server/routes/common.py, web/src/notes, web/src/issues/model.ts
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 **Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). The last edited
 note's copy is now cleared when you delete that note here (DASH-D1-029 F5), so the new step G3
 checks that Forward brings no editor back, and F5 is gone from Known limits. F4 is an accepted
-limit: Known limits quotes it as the ticket records it. Saving a simplex_mind note as global moved
+limit: Known limits quotes it as the ticket records it. Saving a <user>_mind note as global moved
 to a helper shared with New memory (`server/routes/common.py`); E1 and E2 read as before. Earlier:
 re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code).
 
@@ -52,26 +52,26 @@ write the same text again and be refused as a duplicate of the first run's archi
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
-      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      terminal where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      Pass: possibly `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
 - [ ] **P3. The terminal tools this checklist uses.** In a second terminal:
       ```
-      ~/projects/simplex_mind/venv/bin/simplex ticket list --help | head -1; sqlite3 --version | cut -c1-6
+      ~/projects/<user>_mind/venv/bin/<user> ticket list --help | head -1; sqlite3 --version | cut -c1-6
       ```
-      Pass: a line starting `usage: simplex ticket list`, then a version such as `3.45.1`.
+      Pass: a line starting `usage: <user> ticket list`, then a version such as `3.45.1`.
       Fail: `No such file or directory` or `command not found`. Paste it.
 
 ---
@@ -89,11 +89,11 @@ write the same text again and be refused as a duplicate of the first run's archi
         `CTRL+ENTER TO SAVE` and a greyed `SAVE NOTE`.
       <!-- src: web/src/shell/Shell.tsx navSections (Workspace ... "/notes" "Notes"); web/src/notes/NotesScreen.tsx (notes-projects "Projects", "All projects", Tabs notes/deleted, Input "Search", SortControls NOTE_SORTS, Switch "Pinned first", FilterRow [projectFilter, PINNED_FILTER, PROMOTED_FILTER], Composer SAVE_KEYS, "Save note") -->
       Fail: no Notes item, or an error card. Paste what you see.
-- [ ] **A2. A project in the left list targets the composer.** Click `simplex_dashboard` in the
+- [ ] **A2. A project in the left list targets the composer.** Click `<user>_dashboard` in the
       left list.
       Pass:
-      - The address holds `project=simplex_dashboard`, and the row is lit.
-      - The composer's placeholder reads `Jot something about simplex_dashboard…`.
+      - The address holds `project=<user>_dashboard`, and the row is lit.
+      - The composer's placeholder reads `Jot something about <user>_dashboard…`.
       - The composer has no project select (one project is chosen).
       <!-- src: web/src/notes/NotesScreen.tsx projectItem (setQuery project), Composer (placeholder "Jot something about " + target + "…", Select only when project === null) -->
       Fail: the placeholder names another project. Paste it.
@@ -109,7 +109,7 @@ write the same text again and be refused as a duplicate of the first run's archi
         left and the icons Edit, Pin and Delete at its top right.
       - Under the text: `MAKE ISSUE` and `SAVE TO MEMORY`.
       - The count line reads `1 NOTE`. If you have notes of your own, it reads one more
-        simplex_dashboard note than before, followed by `OF <all your notes>`.
+        <user>_dashboard note than before, followed by `OF <all your notes>`.
       <!-- src: web/src/notes/NotesScreen.tsx Composer (saveKeys Ctrl+Enter, setDraft("") after a save), NoteCard (CardHead localTime(note.time), IconButtons Edit / Pin / Delete, Make issue, Save to memory); server/routes/notes.py create_note -->
       Fail: a red toast, or the text stays in the composer. Paste the toast.
 - [ ] **B2. SAVE NOTE saves a note of two lines.** Type these two lines (Enter between them) and
@@ -129,19 +129,19 @@ write the same text again and be refused as a duplicate of the first run's archi
       Fail: another order, or the two lines run together. Paste the cards.
 - [ ] **B3. With every project shown, the composer asks which one.** Click `All projects` in the
       left list. In the composer's project select (bottom right of the composer) choose
-      `simplex_mind`, type `CL13 brain note: saved global` and press `SAVE NOTE`.
+      `<user>_mind`, type `CL13 brain note: saved global` and press `SAVE NOTE`.
       Pass:
-      - The select is there only now, and starts at `simplex_mind`.
-      - Every card now shows its project as a badge: the new one `simplex_mind`, the other three
+      - The select is there only now, and starts at `<user>_mind`.
+      - Every card now shows its project as a badge: the new one `<user>_mind`, the other three
         `SIMPLEX_DASHBOARD`.
       <!-- src: web/src/notes/NotesScreen.tsx Composer (picked defaults to BRAIN_PROJECT, Select "Note project" when project === null), CardHead (showProject Badge keepProductName) -->
       Fail: no select, or the note lands in another project. Paste the badge.
-      > Expected, do not report: the badge writes `simplex_mind` in lowercase and the other
+      > Expected, do not report: the badge writes `<user>_mind` in lowercase and the other
       > projects in capitals. Only the product name keeps its own case there (ruling R-D12).
 
 ## C. Edit, and two tabs on one note (tabs 2 and 3)
 
-- [ ] **C1. Edit opens an editor, and Back closes it.** Click `simplex_dashboard` in the left list
+- [ ] **C1. Edit opens an editor, and Back closes it.** Click `<user>_dashboard` in the left list
       again. On the `CL13 scratch` card, click the Edit (pencil) icon.
       Pass:
       - The address now also holds `id=n2026…`, and the card shows its text in an editor with
@@ -200,7 +200,7 @@ write the same text again and be refused as a duplicate of the first run's archi
       Fail: other cards stay. Paste the count line.
 - [ ] **D4. Reload keeps the view.** Click `+ NOT PROMOTED` in the `PROMOTED` chips and pick
       `Last edited`. Then press F5.
-      Pass: after the reload, the address still holds `project=simplex_dashboard`,
+      Pass: after the reload, the address still holds `project=<user>_dashboard`,
       `promoted=none` and `sort=edited`, and the list is the same. Remove the tag and pick
       `Date created`.
       <!-- src: web/src/notes/model.ts PROMOTED_FILTER (none "Not promoted"); NotesScreen.tsx (the view is the URL) -->
@@ -208,25 +208,25 @@ write the same text again and be refused as a duplicate of the first run's archi
 
 ## E. Save to memory (tab 2, then the terminal)
 
-- [ ] **E1. A simplex_mind note is saved global; the dialog says so.** Click `All projects`. On the
+- [ ] **E1. A <user>_mind note is saved global; the dialog says so.** Click `All projects`. On the
       `CL13 brain note: saved global` card, press `SAVE TO MEMORY`.
       Pass:
       - A dialog `SAVE NOTE TO MEMORY` shows the note's text, `Type` at `fact`, `Importance` at `5`.
-      - Its `SCOPE` line reads `global`, then `simplex_mind's own notes are global`.
-      - When your simplex_mind checkout is on the `simplex_dashboard` branch (as on 2026-10-17), a
-        last line reads `The brain also tags it project:simplex_dashboard, its own branch's project,
+      - Its `SCOPE` line reads `global`, then `<user>_mind's own notes are global`.
+      - When your <user>_mind checkout is on the `<user>_dashboard` branch (as on 2026-10-17), a
+        last line reads `The brain also tags it project:<user>_dashboard, its own branch's project,
         not the note's (SIMP-D1-104).`
       - Press `CANCEL`. Nothing is written.
-      <!-- src: web/src/notes/NotesScreen.tsx MemoryDialog (title "Save note to memory", type "fact", IMPORTANCE_DEFAULT 5, memory-scope, "simplex_mind's own notes are global", brainTagLine(activeProject) when activeProject !== note.project); web/src/notes/model.ts memoryScope; server/routes/common.py MEMORY_SCOPE_FOR_BRAIN, memory_scope (imported by server/routes/notes.py) -->
-      Fail: the scope reads `simplex_mind`. Paste the dialog.
-      > Expected, do not report: the tag line names the project of your simplex_mind checkout's
+      <!-- src: web/src/notes/NotesScreen.tsx MemoryDialog (title "Save note to memory", type "fact", IMPORTANCE_DEFAULT 5, memory-scope, "<user>_mind's own notes are global", brainTagLine(activeProject) when activeProject !== note.project); web/src/notes/model.ts memoryScope; server/routes/common.py MEMORY_SCOPE_FOR_BRAIN, memory_scope (imported by server/routes/notes.py) -->
+      Fail: the scope reads `<user>_mind`. Paste the dialog.
+      > Expected, do not report: the tag line names the project of your <user>_mind checkout's
       > branch, and is not shown when that branch is no project's. It is the brain's open bug
       > SIMP-D1-104, which the dialog only reports.
-- [ ] **E2. Save the walrus note to memory.** Click `simplex_dashboard` in the left list. On the
+- [ ] **E2. Save the walrus note to memory.** Click `<user>_dashboard` in the left list. On the
       pinned `Checklist probe …` card, press `SAVE TO MEMORY`. Leave `fact` and `5`, and press the
       dialog's `SAVE TO MEMORY`. Write the number from the toast in this step's Evidence box
       Pass:
-      - Before you press it: the `SCOPE` line reads `simplex_dashboard`, with no tag line.
+      - Before you press it: the `SCOPE` line reads `<user>_dashboard`, with no tag line.
       - After: a toast `Saved to memory as #<a number>`, the dialog closes, and the card shows a
         green badge `→ MEMORY #<that number>`.
       - The card's `MAKE ISSUE` and `SAVE TO MEMORY` are greyed: a note becomes one issue or one
@@ -235,22 +235,22 @@ write the same text again and be refused as a duplicate of the first run's archi
       Fail: a red box in the dialog, or no badge. Paste the dialog.
 - [ ] **E3. The memory is real, in the note's scope.** In the second terminal:
       ```
-      sqlite3 "file:$HOME/projects/simplex_mind/database/memory/memory.db?mode=ro" "SELECT id, type, importance, scope, source, is_active FROM memory_entries WHERE content LIKE 'Checklist probe for the dashboard notes test:%'"
+      sqlite3 "file:$HOME/projects/<user>_mind/database/memory/memory.db?mode=ro" "SELECT id, type, importance, scope, source, is_active FROM memory_entries WHERE content LIKE 'Checklist probe for the dashboard notes test:%'"
       ```
-      Pass: one line, `<the E2 number>|fact|5|simplex_dashboard|user|1`.
+      Pass: one line, `<the E2 number>|fact|5|<user>_dashboard|user|1`.
       <!-- src: server/routes/notes.py save_to_memory (entry_type, importance, scope, MEMORY_SOURCE "user") -->
       Fail: no line, or another scope. Paste the output.
 - [ ] **E4. The same text again is refused, naming the entry on file.** In the composer (still on
-      simplex_dashboard), paste the walrus text from B1 again and press Ctrl+Enter. On this new card,
+      <user>_dashboard), paste the walrus text from B1 again and press Ctrl+Enter. On this new card,
       press `SAVE TO MEMORY`, then the dialog's `SAVE TO MEMORY`.
       Pass:
       - The dialog stays open with a red box. Its text starts `Refused: near-duplicate of #<the E2
-        number> (100% of this entry's words are already in it, scope simplex_dashboard):`, quotes
+        number> (100% of this entry's words are already in it, scope <user>_dashboard):`, quotes
         the start of the walrus note, and ends `if both should exist, rerun with --allow-duplicate.`
       - Under it: `ALREADY ON FILE` and one red badge `#<the E2 number>`, and no other number.
       - Click the badge: the Memory page opens on that entry (`/memory?id=<the number>`). Press the
         browser's Back to come back to Notes, and the dialog is closed. The new card has no badge.
-      <!-- src: web/src/notes/NotesScreen.tsx MemoryDialog (refusal text + ids, "Already on file", AppLink "/memory?id="); server/routes/notes.py save_to_memory (409 {error, ids: _refused_ids: db_result duplicate_of / existing_id only}); simplex_mind memory_write.py check_duplicate ("Refused: near-duplicate of #N (P% of this entry's words are already in it, scope S): ...") -->
+      <!-- src: web/src/notes/NotesScreen.tsx MemoryDialog (refusal text + ids, "Already on file", AppLink "/memory?id="); server/routes/notes.py save_to_memory (409 {error, ids: _refused_ids: db_result duplicate_of / existing_id only}); <user>_mind memory_write.py check_duplicate ("Refused: near-duplicate of #N (P% of this entry's words are already in it, scope S): ...") -->
       Fail: the note is saved (a toast `Saved to memory as …`), or another id shows beside it. Paste
       the red box.
 
@@ -258,7 +258,7 @@ write the same text again and be refused as a duplicate of the first run's archi
 
 - [ ] **F1. An unsaved new issue is not replaced without asking.** Click `Issues`, then
       `NEW ISSUE`. In its title, type `CL13 unsaved draft`. Do not save. Click `Notes` and
-      `simplex_dashboard`, and on the `CL13 test issue …` card press `MAKE ISSUE`.
+      `<user>_dashboard`, and on the `CL13 test issue …` card press `MAKE ISSUE`.
       Pass:
       - A dialog `REPLACE THE UNSAVED NEW ISSUE?` with the line `You have an unsaved new issue. Make
         issue replaces it with this note, and the unsaved one is lost.`, and the buttons `CANCEL`
@@ -271,13 +271,13 @@ write the same text again and be refused as a duplicate of the first run's archi
       Pass:
       - The Issues screen opens on the new issue form, and the address holds `id=new` and
         `from_note=n2026…`.
-      - The project select reads `simplex_dashboard`.
+      - The project select reads `<user>_dashboard`.
       - The title reads `CL13 test issue: the clock wraps under the title` (the note's first line).
       - `Actual` holds the whole note, both lines. `CL13 unsaved draft` is gone.
       <!-- src: web/src/notes/NotesScreen.tsx openIssueFrom (writeIssueDraft(noteDraft(note)), navigate "/review/issues?id=new&from_note="); web/src/issues/model.ts noteDraft (project, title = first non-blank line up to NOTE_TITLE_MAX 80, actual = whole text) -->
       Fail: an empty form, or the old draft's title. Paste the title.
 - [ ] **F3. Saving the issue marks the note.** Press `SAVE`. Write the id from the form's label
-      in this step's Evidence box. Then click `Notes` and `simplex_dashboard`.
+      in this step's Evidence box. Then click `Notes` and `<user>_dashboard`.
       Pass:
       - The form's label reads `DASH-D1-NNN · SIMPLEX_DASHBOARD`, and the address has no
         `from_note=`.
@@ -329,7 +329,7 @@ write the same text again and be refused as a duplicate of the first run's archi
 - [ ] **H1. Back from an open editor returns to the list as it is.** Type `CL13` in `Search` and
       wait for `q=CL13` in the address. Click Edit on the `CL13 scratch` card, then the Back arrow
       in the top bar.
-      Pass: the editor closes, and the address still holds `project=simplex_dashboard` and
+      Pass: the editor closes, and the address still holds `project=<user>_dashboard` and
       `q=CL13`. Clear the search box.
       <!-- src: web/src/shell/back.tsx parentOf ("/notes" with id: without("id")), goBack (history.back) -->
       Fail: Back loses the search, or leaves Notes. Paste the address.
@@ -364,7 +364,7 @@ write the same text again and be refused as a duplicate of the first run's archi
       Fail: a card refuses to go (a red toast). Paste it.
 - [ ] **I4. The ticket is closed and the memory archived.** In the second terminal:
       ```
-      cd ~/projects/simplex_mind && venv/bin/simplex ticket list --target simplex_dashboard --all --query "CL13 test issue" | grep -E "^DASH-"; sqlite3 "file:$HOME/projects/simplex_mind/database/memory/memory.db?mode=ro" "SELECT id, is_active FROM memory_entries WHERE content LIKE 'Checklist probe for the dashboard notes test:%'"
+      cd ~/projects/<user>_mind && venv/bin/<user> ticket list --target <user>_dashboard --all --query "CL13 test issue" | grep -E "^DASH-"; sqlite3 "file:$HOME/projects/<user>_mind/database/memory/memory.db?mode=ro" "SELECT id, is_active FROM memory_entries WHERE content LIKE 'Checklist probe for the dashboard notes test:%'"
       ```
       Pass: one row with your F3 id and `wont_fix`, then one line `<the E2 number>|0`.
       Fail: an `open` row, or `|1`. Paste the output.
@@ -394,10 +394,10 @@ Not covered here:
 | Command | What it does |
 |---|---|
 | `git branch --show-current && git log -1 --format=%h` | Shows the dashboard folder's branch and commit (P1). Reads only. |
-| `simplex-dashboard` | Starts the dashboard server and opens the browser (P2). It may build the web app first. |
-| `simplex ticket list --help`, `sqlite3 --version` | Shows that the tools run (P3). Reads only. |
+| `<user>-dashboard` | Starts the dashboard server and opens the browser (P2). It may build the web app first. |
+| `<user> ticket list --help`, `sqlite3 --version` | Shows that the tools run (P3). Reads only. |
 | `sqlite3 "file:…/memory.db?mode=ro" "SELECT … LIKE 'Checklist probe for the dashboard notes test:%'"` | Reads the test memory, read-only (E3, I4). |
-| `simplex ticket list --target simplex_dashboard --all --query "CL13 test issue"` | Shows the test ticket's status (I4). Reads only. |
+| `<user> ticket list --target <user>_dashboard --all --query "CL13 test issue"` | Shows the test ticket's status (I4). Reads only. |
 
 No step spends money. The writes are the test notes (data/notes/), the one memory (E2, archived in
 I2), the one bug ticket (F3, closed in I1), and your marks.

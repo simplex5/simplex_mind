@@ -27,7 +27,7 @@ marks on this checklist, which the runner saves as it always does.
 **Corrected:** re-stamped against 3e00210 after the side menu that slides away and themed scrollbars (DASH-D1-054, 055), the Checklists list opening on All and reflowing (DASH-D1-056, 061), the Issues page's Save, required stars, Area hint, drop to attach and narrow list (DASH-D1-057..060), and lists keeping their scroll when they remount (router.tsx). No step needed a change.
 **Corrected:** re-stamped against db7a099 after 492188f, which changes nothing these steps read. A5's note now names DASH-D1-043 report F4, the implementer report's limit; the ticket's own findings stop at F1. P1 asks for db7a099.
 **Covers:** web/src/issues/IssuesScreen.tsx, web/src/screens/filters.tsx, server/routes/checklists.py, server/routes/checklist_write.py, server/routes/tickets.py, web/src/issues/model.ts, web/src/verify/model.ts, web/src/captures/model.ts, web/src/rounds/model.ts, web/src/sessions/model.ts, web/src/notes/model.ts, web/src/docs/model.ts
-**Branch under test:** develop of `~/projects/simplex_dashboard`. This check is only valid on a
+**Branch under test:** develop of `~/projects/<user>_dashboard`. This check is only valid on a
 checkout that carries that code; another branch runs different code.
 **Corrected:** re-stamped against e7c3eb9, the slice 3 branch fix (DASH-D1-048). The removable
 tags now write the group's name in capitals (DASH-D1-043 F1): A3 to A5 quote `STATUS:` and
@@ -49,20 +49,20 @@ line is gone from Known limits.
 
 - [ ] **P1. The dashboard folder is on develop at the tested commit or later.**
       ```
-      cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git log -1 --format=%h
       ```
       Pass: the first line is `develop`, the second `3e00210` or a later commit.
       Fail: another branch name, or an older commit. Paste both lines.
 - [ ] **P2. The dashboard is restarted, so its server and pages are the same version.** In the
-      terminal where `simplex-dashboard` runs, press Ctrl-C, then start it again:
+      terminal where `<user>-dashboard` runs, press Ctrl-C, then start it again:
       ```
-      simplex-dashboard
+      <user>-dashboard
       ```
-      Pass: possibly `simplex-dashboard: building the web app` first, then
-      `simplex-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
+      Pass: possibly `<user>-dashboard: building the web app` first, then
+      `<user>-dashboard: running on http://127.0.0.1:4317, press Ctrl-C to stop`, and the
       browser opens the dashboard.
-      <!-- src: bin/simplex-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
-      Fail: `simplex-dashboard: already running on http://127.0.0.1:4317, opening the browser`
+      <!-- src: bin/<user>-dashboard say "building the web app"; say "running on $BASE, press Ctrl-C to stop" -->
+      Fail: `<user>-dashboard: already running on http://127.0.0.1:4317, opening the browser`
       (the old server is still up: stop it in its own terminal first), or an error. Paste the output.
       > If you have just finished checklist 11, its H4 already restarted the dashboard on this
       > build. Restart it again anyway: it costs a few seconds.
@@ -101,13 +101,13 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
       > Expected, do not report: `AREA` may hold no chips. Its chips are the areas your issues
       > name, and issues written outside the dashboard have none.
 - [ ] **A3. Set chips show as removable tags while the groups are closed.** Click `FILTERS`. In
-      `STATUS` click `+ IN PROGRESS`, in `PROJECT` click `+ simplex_mind`, then click `FILTERS` to
+      `STATUS` click `+ IN PROGRESS`, in `PROJECT` click `+ <user>_mind`, then click `FILTERS` to
       close the groups.
       Pass:
       - The button reads `FILTERS · 2`.
-      - Beside it, two tags with an `×` each: `STATUS: In progress` and `PROJECT: simplex_mind`.
+      - Beside it, two tags with an `×` each: `STATUS: In progress` and `PROJECT: <user>_mind`.
         The group's name is in capitals, as in the open groups; the value keeps its own case.
-      - The address holds `status=in_progress` and `project=simplex_mind`.
+      - The address holds `status=in_progress` and `project=<user>_mind`.
       - Every row in the list has an `IN PROGRESS` badge and a `SIMP-` id (on 2026-10-17, one row:
         `SIMP-D1-074`).
       <!-- src: web/src/screens/filters.tsx ChosenTags (Tag per chosen value, the group's v.label + ": " in a span data-tag-group with textTransform uppercase, then the value, keepOwnCase for a project; removeLabel "Remove " + chipName), chosenCount; web/src/issues/IssuesScreen.tsx Filters button text; issues/model.ts STATUS_LABEL in_progress "In progress" -->
@@ -117,15 +117,15 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
 - [ ] **A4. Removing a tag removes the filter.** Click the `×` of `STATUS: In progress`.
       Pass:
       - The tag is gone, and the button reads `FILTERS · 1`.
-      - The address no longer holds `status=`, and still holds `project=simplex_mind`.
-      - The list now holds every simplex_mind issue, whatever its status.
+      - The address no longer holds `status=`, and still holds `project=<user>_mind`.
+      - The list now holds every <user>_mind issue, whatever its status.
       <!-- src: web/src/screens/filters.tsx ChosenTags onRemove flipChip (toggledValue, setQuery) -->
       Fail: the tag stays, or the list does not change. Paste the address.
 - [ ] **A5. Reload keeps the filter; the groups start closed.** Press F5.
       Pass:
-      - After the reload, the `PROJECT: simplex_mind` tag is still beside `FILTERS · 1`, and the list
+      - After the reload, the `PROJECT: <user>_mind` tag is still beside `FILTERS · 1`, and the list
         is the same.
-      - Click `FILTERS`: in the open `PROJECT` group, `simplex_mind` is a filled tag. While the groups
+      - Click `FILTERS`: in the open `PROJECT` group, `<user>_mind` is a filled tag. While the groups
         are open, no tags are shown beside the button, so none is shown twice.
       - Click `FILTERS` to close the groups again.
       <!-- src: web/src/issues/IssuesScreen.tsx ({!filtering && set > 0 && ChosenTags}); web/src/screens/filters.tsx FilterRow (a chosen value is a Tag); the chips write the URL with replaceState -->
@@ -151,7 +151,7 @@ project names read as they are registered (all of yours are lowercase), while th
 every other chip stay in capitals.
 
 - [ ] **B1. Issues.** Click `Issues` and then `FILTERS`.
-      Pass: the `PROJECT` group reads `+ simplex_mind`, `+ app_test2` and your other projects in
+      Pass: the `PROJECT` group reads `+ <user>_mind`, `+ app_test2` and your other projects in
       lowercase. The label `PROJECT` and the `STATUS` chips (`+ OPEN`, `+ IN PROGRESS`) are in
       capitals. Close `FILTERS`.
       <!-- src: web/src/issues/model.ts issueFilters (Project: projectValues(names)); web/src/screens/filters.tsx projectValues (ownCase: true), FilterRow shown (ownCase -> keepOwnCase) -->
@@ -159,12 +159,12 @@ every other chip stay in capitals.
 - [ ] **B2. Verify.** Click `Verify` in the SideNav. In the `FIXED · WAITING FOR YOU` head, click
       the filter button (the funnel icon beside the sort). Then do the same in the
       `FAILED STEPS TO RE-RUN` head.
-      Pass: in both, the `PROJECT` chips read in lowercase (`+ simplex_mind`). In the first, the
+      Pass: in both, the `PROJECT` chips read in lowercase (`+ <user>_mind`). In the first, the
       `SEVERITY` chips (`+ BLOCKER`, `+ MAJOR`) are in capitals.
       <!-- src: web/src/verify/model.ts queueFilters (Project: projectValues, Severity), stepFilters (steps.project: projectValues); web/src/verify/VerifyScreen.tsx QueueHead (filter button opens FilterRow) -->
       Fail: a project chip in capitals. Paste it.
 - [ ] **B3. Captures.** Click `Captures`, then the `FILTERS` button in its banner.
-      Pass: the `PROJECT` group's chips read in lowercase (`+ simplex_mind · <n>`). The `SOURCE` and
+      Pass: the `PROJECT` group's chips read in lowercase (`+ <user>_mind · <n>`). The `SOURCE` and
       `TICKET STATUS` chips are in capitals.
       <!-- src: web/src/captures/model.ts captureFilters (project: projectValues(names), via "Source", status "Ticket status") -->
       Fail: a project chip in capitals. Paste it.
@@ -179,7 +179,7 @@ every other chip stay in capitals.
 - [ ] **B5. Sessions, and the Overview's recent sessions.** Click `Sessions`. Then click `Overview`
       and look at the `RECENT SESSIONS` card.
       Pass:
-      - On Sessions, the `PROJECT` row's chips read in lowercase (`+ simplex_dashboard · <n>`).
+      - On Sessions, the `PROJECT` row's chips read in lowercase (`+ <user>_dashboard · <n>`).
       - `+ NO PROJECT · <n>` stays in capitals, like the `STATUS` chips.
       - In `RECENT SESSIONS`, its `PROJECT` chips read in lowercase too.
       <!-- src: web/src/sessions/model.ts projectFilter (ownCase: p.name !== null; "No project" not own case); web/src/sessions/RecentSessions.tsx (projectFilter(known, query, "rs.project")) -->
@@ -188,12 +188,12 @@ every other chip stay in capitals.
       > (DASH-D1-045 report F5).
 - [ ] **B6. Notes.** Click `Notes` in the SideNav.
       Pass: the `PROJECT` group starts with a filled `All` tag (lit while no project is chosen), then
-      your projects in lowercase (`+ simplex_mind`). The `PINNED` and `PROMOTED` chips
+      your projects in lowercase (`+ <user>_mind`). The `PINNED` and `PROMOTED` chips
       (`+ PINNED`, `+ TO ISSUE`) are in capitals.
       <!-- src: web/src/notes/model.ts projectFilter (projectValues(projects), all: "All"), PINNED_FILTER, PROMOTED_FILTER -->
       Fail: a project chip in capitals. Paste it.
 - [ ] **B7. Docs & notes.** Click `Docs & notes` in the SideNav.
-      Pass: the `PROJECT` chips read in lowercase (`+ simplex_mind`, `+ app_test2`). The `GROUP`
+      Pass: the `PROJECT` chips read in lowercase (`+ <user>_mind`, `+ app_test2`). The `GROUP`
       chips (`+ SPECS`, `+ RECORDS`) and the `ATTACHED` chips (`+ TO AN ISSUE`, `+ NOT ATTACHED`)
       are in capitals.
       <!-- src: web/src/docs/model.ts docFilters (Project: projectValues(names); Group DOC_GROUPS headings; Attached "To an issue", "Not attached") -->
@@ -212,7 +212,7 @@ checks whether you have such a project.
 - [ ] **C1. No project or testing folder is reached through a symlink: the test is skipped.**
       In any terminal:
       ```
-      ~/projects/simplex_mind/venv/bin/python -c "import os, yaml; y = yaml.safe_load(open(os.path.expanduser('~/projects/simplex_mind/projects.yaml'))); rows = [('simplex_mind', '~/projects/simplex_mind', None)] + [(n, c['path'], c.get('testing_dir')) for n, c in y['projects'].items()]; home = lambda p: os.path.abspath(os.path.expanduser(p)); link = [n for n, p, t in rows if os.path.realpath(home(p)) != home(p)]; tests = [(n, os.path.join(home(p), t or 'testing'), home(p)) for n, p, t in rows]; out = [n for n, d, r in tests if os.path.isdir(d) and not (os.path.realpath(d) + '/').startswith(os.path.realpath(r) + '/')]; print('projects registered through a symlink:', len(link), link); print('testing folders outside their project:', len(out), out)"
+      ~/projects/<user>_mind/venv/bin/python -c "import os, yaml; y = yaml.safe_load(open(os.path.expanduser('~/projects/<user>_mind/projects.yaml'))); rows = [('<user>_mind', '~/projects/<user>_mind', None)] + [(n, c['path'], c.get('testing_dir')) for n, c in y['projects'].items()]; home = lambda p: os.path.abspath(os.path.expanduser(p)); link = [n for n, p, t in rows if os.path.realpath(home(p)) != home(p)]; tests = [(n, os.path.join(home(p), t or 'testing'), home(p)) for n, p, t in rows]; out = [n for n, d, r in tests if os.path.isdir(d) and not (os.path.realpath(d) + '/').startswith(os.path.realpath(r) + '/')]; print('projects registered through a symlink:', len(link), link); print('testing folders outside their project:', len(out), out)"
       ```
       Pass: `projects registered through a symlink: 0 []` and
       `testing folders outside their project: 0 []`, as on 2026-10-17. There is then nothing on
@@ -234,7 +234,7 @@ any of your issues has an emoji in its title at all.
 - [ ] **D1. No issue title holds an emoji, so the label test is skipped.** In any terminal (it
       reads every registered project's tickets database, read-only):
       ```
-      ~/projects/simplex_mind/venv/bin/python -c "import os, sqlite3, yaml; y = yaml.safe_load(open(os.path.expanduser('~/projects/simplex_mind/projects.yaml'))); dbs = [os.path.expanduser(p) + '/database/tickets.db' for p in ['~/projects/simplex_mind'] + [c['path'] for c in y['projects'].values()]]; rows = [(i, t) for d in dbs if os.path.isfile(d) for i, t in sqlite3.connect('file:' + d + '?mode=ro', uri=True).execute(\"SELECT id, title FROM tickets WHERE ticket_type = 'bug' AND origin = 'user_report' AND status != 'merged'\") if any(ord(ch) > 0xFFFF for ch in t or '')]; print('issues with a two-unit character (most emoji) in the title:', len(rows), [i for i, t in rows])"
+      ~/projects/<user>_mind/venv/bin/python -c "import os, sqlite3, yaml; y = yaml.safe_load(open(os.path.expanduser('~/projects/<user>_mind/projects.yaml'))); dbs = [os.path.expanduser(p) + '/database/tickets.db' for p in ['~/projects/<user>_mind'] + [c['path'] for c in y['projects'].values()]]; rows = [(i, t) for d in dbs if os.path.isfile(d) for i, t in sqlite3.connect('file:' + d + '?mode=ro', uri=True).execute(\"SELECT id, title FROM tickets WHERE ticket_type = 'bug' AND origin = 'user_report' AND status != 'merged'\") if any(ord(ch) > 0xFFFF for ch in t or '')]; print('issues with a two-unit character (most emoji) in the title:', len(rows), [i for i, t in rows])"
       ```
       Pass: `issues with a two-unit character (most emoji) in the title: 0 []`, as on 2026-10-17.
       No label on this machine can be cut in half, and DASH-D1-047 rests on its automated test (an
@@ -271,9 +271,9 @@ Not covered here:
 | Command | What it does |
 |---|---|
 | `git branch --show-current && git log -1 --format=%h` | Shows the dashboard folder's branch and commit (P1). Reads only. |
-| `simplex-dashboard` | Starts the dashboard server and opens the browser (P2). It may build the web app first. |
+| `<user>-dashboard` | Starts the dashboard server and opens the browser (P2). It may build the web app first. |
 | `Math.round(document.querySelector(…).getBoundingClientRect().height)` | In the DevTools Console: the Issues toolbar's height in pixels (A1, A6). Reads only. |
-| `~/projects/simplex_mind/venv/bin/python -c "import os, yaml; …"` | Lists projects and testing folders reached through a symlink, from `projects.yaml` (C1). Reads only. |
-| `~/projects/simplex_mind/venv/bin/python -c "import os, sqlite3, yaml; …"` | Counts the issues whose title holds a two-unit character (most emoji), in every registered tickets database opened read-only (D1). Reads only. |
+| `~/projects/<user>_mind/venv/bin/python -c "import os, yaml; …"` | Lists projects and testing folders reached through a symlink, from `projects.yaml` (C1). Reads only. |
+| `~/projects/<user>_mind/venv/bin/python -c "import os, sqlite3, yaml; …"` | Counts the issues whose title holds a two-unit character (most emoji), in every registered tickets database opened read-only (D1). Reads only. |
 
 Nothing here writes anything except your marks. No step spends money.

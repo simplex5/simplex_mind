@@ -93,3 +93,27 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - DASH-D1-035 — Board: drag cards between columns to change status through the brain's ticket_update and closure guard, and card meta (captures, attempts, tokens, origin, going in circles) (hand-off README §8)
 
+## 14-2026-10-17_memory-review-manual-tests.md — 2026-10-19 02:31
+
+**Result:** 21 of 23 passed (20 by the agent pass, confirmed by the user's ticks; P2 the user's). A2 and D3 open: stale lines (the search finds #132 too; Save correction is never greyed since 151260f); corrected as C1 and C2 of the 2026-10-19 re-test checklist 01.
+
+**Tickets:**
+- DASH-D1-034 — Memory: Needs review tab (Correct / Fix it / Wrong) and a New memory dialog, mapped onto the brain's memory writes (hand-off README §7, ARCHITECTURE §5b)
+
+## 13-2026-10-17_notes-manual-tests.md — 2026-10-19 02:32
+
+**Result:** 28 of 29 passed (27 by the agent pass, confirmed by the user's ticks; P2 the user's). A1 open: stale 'greyed SAVE NOTE'; corrected as D1 of the 2026-10-19 re-test checklist 01.
+
+**Tickets:**
+- DASH-D1-029 — Notes page as the design hand-off specifies (per-project scratchpad, pin, Make issue, Save to memory), with sort by date and the standing-rule filters
+
+## 12-2026-10-17_small-bugs-manual-tests.md — 2026-10-19 02:32
+
+**Result:** 16 of 17 passed (15 by the agent pass, confirmed by the user's ticks; P2 the user's). A2 open: stale group list (ORIGIN added by cd5124f); corrected as E1 of the 2026-10-19 re-test checklist 01. Sections B, C, D all passed.
+
+**Tickets:**
+- DASH-D1-043 — Implementer (6b): the sort and filter toolbar takes about 400 px of height in a 1000 px tall window
+- DASH-D1-044 — Minor (re-review 7a, out of scope): checklist_write.py:189 and checklists.py:151 still compute path…
+- DASH-D1-045 — The shared filter row's Project chips show simplex_mind in uppercase (R-D12 says it keeps its lowercase)
+- DASH-D1-047 — Captures: the issue label on a capture card is cut by UTF-16 units and can show half an emoji (web/src/captures/model.ts:120)
+
