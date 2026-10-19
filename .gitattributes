@@ -1,0 +1,5 @@
+# Checked out byte for byte on every OS, whatever core.autocrlf says (Git for Windows defaults it to
+# true): bash cannot run a script with CRLF line ends, and bin/source-hash hashes web/'s bytes, so a
+# converted checkout would never match the committed web/dist/.source-hash (DASH-D1-070).
+bin/* text eol=lf
+web/** -text

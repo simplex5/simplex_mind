@@ -106,16 +106,21 @@ that exists only in that sample data is placeholder-only (simplex_mind Ticket Pr
 ## Commands
 
 ```bash
-simplex-dashboard                                        # the one command: builds if needed, starts the server, opens the browser linked (bin/simplex-dashboard, symlinked in ~/.local/bin)
+simplex-dashboard                                        # the one command: rebuilds web/dist when its .source-hash differs and npm exists, starts the server, opens the browser linked (bin/simplex-dashboard; Linux, macOS, Git Bash)
+SIMPLEX_DASHBOARD_PORT=4320 simplex-dashboard            # another port than 4317 (passed to the server as --port)
+~/projects/simplex_dashboard/bin/install                 # makes simplex-dashboard callable: symlink in ~/.local/bin (Linux, macOS), wrapper in ~/bin (Git Bash); README.md has the per-OS install
 cd ~/projects/simplex_dashboard/web && npm install      # once
 cd ~/projects/simplex_dashboard/web && npm run dev      # Vite dev server (proxies /api to 4317)
-cd ~/projects/simplex_dashboard/web && npm run build    # -> web/dist, served by the server
+cd ~/projects/simplex_dashboard/web && npm run build    # -> web/dist, served by the server; postbuild writes web/dist/.source-hash (bin/source-hash)
 cd ~/projects/simplex_dashboard/web && npx vitest run   # web tests
 cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m server   # start, prints the URL with token
 cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m pytest server/tests
 cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/ruff check server
 cd ~/projects/simplex_dashboard/extension && node --test   # the capture extension's tests (no dependencies; load it unpacked in Chrome, extension/README.md)
 ```
+
+Every merge to develop that changes web/ commits the rebuilt web/dist with its .source-hash (the
+other computers have no Node).
 
 ## Testing
 
@@ -131,8 +136,10 @@ cd ~/projects/simplex_dashboard/extension && node --test   # the capture extensi
 ```
 simplex_dashboard/
 ├── CLAUDE.md.ref          <- this file
+├── README.md              <- what it is and how to install it on another computer
+├── bin/                   <- simplex-dashboard (the launcher), install (makes it callable), source-hash (the build stamp)
 ├── design/                <- the user's design hand-off (reference, read-only)
-├── web/                   <- Vite + React + TS front end
+├── web/                   <- Vite + React + TS front end; web/dist (the build, with .source-hash) is committed
 ├── extension/             <- Chrome MV3 console/network capture extension, loaded unpacked (DASH-D1-011)
 ├── server/                <- Python stdlib server over the brain
 ├── testing/               <- manual-test checklists

@@ -382,6 +382,7 @@ def test_settings_writes_only_its_own_file(live, no_real_default, tmp_path):
 
 
 def test_the_default_is_the_xdg_pictures_screenshots_folder_when_it_exists(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.sys, "platform", "linux")
     pictures = tmp_path / "Bilder"
     monkeypatch.setattr(settings, "_xdg_pictures", lambda: pictures)
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
@@ -390,6 +391,21 @@ def test_the_default_is_the_xdg_pictures_screenshots_folder_when_it_exists(tmp_p
     assert settings.default_watch_folder() == pictures / "Screenshots"
     monkeypatch.setattr(settings, "_xdg_pictures", lambda: None)
     assert settings.default_watch_folder() == tmp_path / "home" / "Pictures" / "Screenshots"
+
+
+@pytest.mark.parametrize("platform, below_home", [("darwin", ("Desktop",)), ("win32", ("Pictures", "Screenshots"))])
+def test_the_default_off_linux_is_where_that_os_saves_screenshots(tmp_path, monkeypatch, platform, below_home):
+    """macOS saves screenshots on the Desktop, Windows (Win+PrintScreen) in Pictures/Screenshots; the
+    folder is the default whether or not it exists, and xdg-user-dir is never asked (DASH-D1-070)."""
+    monkeypatch.setattr(settings.sys, "platform", platform)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+    def no_xdg():
+        raise AssertionError("xdg-user-dir asked off Linux")
+    monkeypatch.setattr(settings, "_xdg_pictures", no_xdg)
+    assert settings.default_watch_folder() == Path(tmp_path / "home", *below_home)
+    (tmp_path / "Bilder" / "Screenshots").mkdir(parents=True)   # an xdg folder that would win on Linux
+    assert settings.default_watch_folder() == Path(tmp_path / "home", *below_home)
 
 
 # -- the watcher never watches its own store (review F1)

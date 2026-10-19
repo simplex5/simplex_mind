@@ -1,5 +1,6 @@
 """The docs index and its routes (DASH-D1-032) over temporary project folders in a temporary brain
-(conftest.py tmp_brain). Open in editor never runs xdg-open here: launch() is replaced."""
+(conftest.py tmp_brain). Open in editor never opens a file here: launch() is replaced, or its
+subprocess.Popen / os.startfile, or xdg-open is a stand-in script."""
 
 import hashlib
 import json
@@ -299,8 +300,10 @@ def test_open_runs_xdg_open_on_the_file(live, alpha, launched):
     assert launched == [alpha / "notes" / "todo.md"]
 
 
-def test_launch_starts_xdg_open_in_its_own_session(monkeypatch, tmp_path):
-    seen = {}
+@pytest.fixture
+def popen_seen(monkeypatch) -> dict:
+    """subprocess.Popen replaced: records the command and its options; the process exits 0 at once."""
+    seen: dict = {}
 
     class FakeProc:
         def wait(self, timeout):
@@ -311,10 +314,62 @@ def test_launch_starts_xdg_open_in_its_own_session(monkeypatch, tmp_path):
         seen["args"], seen["kw"] = args, kw
         return FakeProc()
     monkeypatch.setattr(doc_routes.subprocess, "Popen", fake_popen)
+    return seen
+
+
+def test_launch_starts_xdg_open_in_its_own_session(monkeypatch, tmp_path, popen_seen):
+    monkeypatch.setattr(doc_routes.sys, "platform", "linux")
     doc_routes.launch(tmp_path / "a.md")
-    assert seen["args"] == ["xdg-open", str(tmp_path / "a.md")]
-    assert seen["kw"]["start_new_session"] is True
-    assert seen["timeout"] == doc_routes.OPEN_WAIT_S == 2
+    assert popen_seen["args"] == ["xdg-open", str(tmp_path / "a.md")]
+    assert popen_seen["kw"]["start_new_session"] is True
+    assert popen_seen["timeout"] == doc_routes.OPEN_WAIT_S == 2
+
+
+def test_launch_on_macos_starts_open_in_its_own_session_and_waits(monkeypatch, tmp_path, popen_seen):
+    monkeypatch.setattr(doc_routes.sys, "platform", "darwin")
+    monkeypatch.setattr(doc_routes.os, "startfile", lambda *a: pytest.fail("os.startfile on macOS"), raising=False)
+    doc_routes.launch(tmp_path / "a.md")
+    assert popen_seen["args"] == ["open", str(tmp_path / "a.md")]
+    assert popen_seen["kw"]["start_new_session"] is True
+    assert popen_seen["timeout"] == doc_routes.OPEN_WAIT_S
+
+
+def test_launch_on_macos_reports_opens_failure_without_xdg_open_words(monkeypatch, tmp_path):
+    monkeypatch.setattr(doc_routes.sys, "platform", "darwin")
+
+    class FakeProc:
+        def __init__(self, err):
+            err.write(b"The file /x/a.md does not exist.\n")
+
+        def wait(self, timeout):
+            return 1
+    monkeypatch.setattr(doc_routes.subprocess, "Popen", lambda args, **kw: FakeProc(kw["stderr"]))
+    with pytest.raises(doc_routes.OpenFailed) as caught:
+        doc_routes.launch(tmp_path / "a.md")
+    assert str(caught.value) == "open exited with status 1 (it failed): The file /x/a.md does not exist."
+
+
+def test_launch_on_windows_calls_startfile_and_starts_no_process(monkeypatch, tmp_path, popen_seen):
+    monkeypatch.setattr(doc_routes.sys, "platform", "win32")
+    started: list[str] = []
+    monkeypatch.setattr(doc_routes.os, "startfile", started.append, raising=False)
+    doc_routes.launch(tmp_path / "a.md")
+    assert started == [str(tmp_path / "a.md")]
+    assert popen_seen == {}   # no process, so nothing waited on
+
+
+@pytest.mark.parametrize("error", [OSError(22, "No application is associated with the specified file"),
+                                   FileNotFoundError(2, "The system cannot find the file specified")])
+def test_launch_on_windows_turns_a_startfile_error_into_open_failed(monkeypatch, tmp_path, error):
+    """Even a FileNotFoundError: on Windows it is the file that is missing, never the opener (no 501)."""
+    monkeypatch.setattr(doc_routes.sys, "platform", "win32")
+
+    def failing(path):
+        raise error
+    monkeypatch.setattr(doc_routes.os, "startfile", failing, raising=False)
+    with pytest.raises(doc_routes.OpenFailed) as caught:
+        doc_routes.launch(tmp_path / "a.md")
+    assert str(caught.value) == f"os.startfile failed: {error.strerror}"
 
 
 def _fake_xdg_open(monkeypatch, tmp_path, script: str) -> Path:
@@ -329,6 +384,7 @@ def _fake_xdg_open(monkeypatch, tmp_path, script: str) -> Path:
 
 
 def test_launch_reports_an_early_failure_with_xdg_opens_words(monkeypatch, tmp_path):
+    monkeypatch.setattr(doc_routes.sys, "platform", "linux")
     _fake_xdg_open(monkeypatch, tmp_path, 'echo "xdg-open: no method available for opening \'$1\'" >&2; exit 3')
     with pytest.raises(doc_routes.OpenFailed) as caught:
         doc_routes.launch(tmp_path / "a.md")
@@ -338,6 +394,7 @@ def test_launch_reports_an_early_failure_with_xdg_opens_words(monkeypatch, tmp_p
 
 def test_launch_exit_0_and_a_child_still_running_are_success(monkeypatch, tmp_path):
     import time
+    monkeypatch.setattr(doc_routes.sys, "platform", "linux")
     _fake_xdg_open(monkeypatch, tmp_path, "exit 0")
     doc_routes.launch(tmp_path / "a.md")
     _fake_xdg_open(monkeypatch, tmp_path, "sleep 5; exit 4")
@@ -365,23 +422,35 @@ def test_open_refuses_a_path_outside_403(live, alpha, launched, path_rel):
     assert launched == []
 
 
-def test_open_is_501_off_linux(live, alpha, launched, monkeypatch):
+def test_open_is_501_on_a_platform_without_an_opener(live, alpha, launched, monkeypatch):
     monkeypatch.setattr(doc_routes, "opener_available", lambda: False)
     res = _open(live, {"project": "alpha", "path_rel": "notes/todo.md"})
     assert res.status == 501
-    assert "xdg-open" in json.loads(res.body)["error"]
+    assert json.loads(res.body)["error"].startswith("Open in editor has no program to open files with on this platform")
     assert launched == []
 
 
-def test_opener_available_reads_the_platform(monkeypatch):
+@pytest.mark.parametrize("platform, program", [("linux", "xdg-open"), ("darwin", "open"),
+                                               ("win32", doc_routes.STARTFILE), ("freebsd14", None)])
+def test_the_opener_is_the_platforms(monkeypatch, platform, program):
+    monkeypatch.setattr(doc_routes.sys, "platform", platform)
+    assert doc_routes.opener() == program
+    assert doc_routes.opener_available() is (program is not None)
+
+
+def test_open_on_macos_without_open_installed_names_open_501(live, alpha, monkeypatch):
     monkeypatch.setattr(doc_routes.sys, "platform", "darwin")
-    assert doc_routes.opener_available() is False
-    monkeypatch.setattr(doc_routes.sys, "platform", "linux")
-    assert doc_routes.opener_available() is True
+
+    def missing(file):
+        raise FileNotFoundError("open")
+    monkeypatch.setattr(doc_routes, "launch", missing)
+    res = _open(live, {"project": "alpha", "path_rel": "notes/todo.md"})
+    assert res.status == 501
+    assert json.loads(res.body) == {"error": "Open in editor runs open, which is not installed on this machine"}
 
 
 def test_open_without_xdg_open_installed_is_501(live, alpha, monkeypatch):
-    monkeypatch.setattr(doc_routes, "opener_available", lambda: True)
+    monkeypatch.setattr(doc_routes.sys, "platform", "linux")
 
     def missing(file):
         raise FileNotFoundError("xdg-open")

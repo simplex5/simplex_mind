@@ -28,7 +28,8 @@
     sessions    GET /api/sessions, /api/sessions/:id, /api/sessions/:id/events (the brain's conversation
                 history, read only through server/sessions.py; DASH-D1-030)
     docs        GET /api/docs, /api/docs/:project/:path, POST /api/docs/open (each project's docs index,
-                read only; open in editor runs xdg-open on this machine; DASH-D1-032)
+                read only; open in editor runs xdg-open, open (macOS) or os.startfile (Windows) on this
+                machine; DASH-D1-032, DASH-D1-070)
     notes       GET, POST /api/notes, PATCH, DELETE /api/notes/:id, POST /api/notes/:id/restore,
                 POST /api/notes/:id/memory (data/notes/, this repo's own state; Save to memory through
                 memory_write.write_to_memory with an explicit scope; DASH-D1-029)
