@@ -13,7 +13,7 @@
   A marks file that cannot be read is passed over.
 - step_id is the runner's step id, title the step's title as the runner shows it (bold markup
   kept), seen the evidence the user typed, issue the ticket id of the issue logged from the step,
-  or null. path_rel is relative to the project's folder as registered (not resolved), exactly as
+  or of the ticket Add finding added the step's finding to (DASH-D1-009 F29; any type), or null. path_rel is relative to the project's folder as registered (not resolved), exactly as
   the checklist list gives it (routes/checklists.py path_rel), also when that folder is a symlink.
 - Rows run newest checklist first (day, then name, highest first, as the checklist list), then in
   step order.

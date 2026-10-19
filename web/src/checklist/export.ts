@@ -28,8 +28,13 @@ export interface Mark {
   seen: string;
   /** Fingerprint of the step's text the mark was made on (marks.ts stepFingerprints). */
   fp?: string;
-  /** The ticket id of the issue logged from this step; not exported (R-D6: the twin is the original with marks only). */
+  /**
+   * The ticket of this failed step: the one Add finding added its finding to (with `finding`), or the
+   * issue logged from it before DASH-D1-009 F29. Not exported (R-D6: the twin is the original with marks only).
+   */
   issue?: string;
+  /** The number of the finding Add finding added to `issue` (F<n>); not exported either. */
+  finding?: number;
   /** When this step's change was made (ms since the epoch); the server merges marks step by step on it. Not exported. */
   saved_at?: number;
 }

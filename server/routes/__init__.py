@@ -8,6 +8,8 @@
     checklist_write
                 GET, PUT /api/checklists/:project/:date/:name/marks (data/marks/, this repo's own state)
                 POST /api/checklists/:project/:date/:name/reviewed  (the reviewed twin: the one write)
+                POST /api/checklists/:project/:date/:name/finding   (a failed step's finding on its ticket,
+                only through ticket_db.add_finding; DASH-D1-009 F29)
     memory      GET /api/memory, /api/memory/:id
                 POST /api/memory/:id/retire, /api/memory/:id/restore (archive and restore, DASH-D1-012)
     memory_review
@@ -47,7 +49,8 @@ memory_db.retire_entry() and restore_entry(), a note under data/notes/ and its S
 profiles in data/board-profiles.json, the reviewed memory ids in data/memory-reviewed.json, a memory's correction and a new memory, only through
 memory_write.write_to_memory(), a distiller candidate's approval or rejection, only through
 distiller.resolve(), a ticket's status from the Board and an issue's bug ticket, only through
-ticket_db.create_ticket(), update_ticket() and append_note() (CLAUDE.md.ref rule 1). An issue's
+ticket_db.create_ticket(), update_ticket() and append_note(), and a failed checklist step's finding on
+the ticket it refers to, only through ticket_db.add_finding() (CLAUDE.md.ref rule 1). An issue's
 spend is read from conversation_history.db only through agent_usage's read-only functions
 (server/spend.py), and so are the sessions (server/sessions.py), whose memory in context is read
 from hooks.db on a read-only connection.

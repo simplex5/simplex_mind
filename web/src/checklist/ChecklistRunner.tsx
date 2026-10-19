@@ -1,29 +1,29 @@
 import * as React from "react";
 import { Copy } from "lucide-react";
 import { ApiError, apiGet, apiPost, apiPut, apiPutKeepalive, usePoll } from "../api";
-import type { ChecklistFile, ChecklistMarks, Issue, IssueList, ReviewedWritten } from "../api/types";
+import type { ChecklistFile, ChecklistMarks, FindingAdded, IssueList, ReviewedWritten } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
 import { ISSUES_JOIN_POLL_MS } from "../captures/CapturesScreen";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Dialog } from "../components/feedback/Dialog";
 import { Icon } from "../components/Icon";
-import { navigate, setQuery, useSearchParams } from "../router";
+import { setQuery, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { keepOwnCase, keepProductName } from "../shell/productName";
 import { useCopy } from "../shell/copy";
 import { useToast } from "../shell/toast";
 import { useWidth } from "../shell/useWidth";
-import { plain } from "./blocks";
 import { exportReviewed, type Mark, type Marks } from "./export";
 import { clearDraft, draftKey, readDraft, writeDraft } from "./draft";
 import { adoptNewer, applySavedMarks, marksFromReviewed, newerDraftSteps, sameMark, stepFingerprints, stepTime, withFingerprints, withStepTimes } from "./marks";
-import { type ChecklistDoc, type ChecklistItem, parseChecklist } from "./parse";
+import { type ChecklistDoc, parseChecklist } from "./parse";
 import { LocalChecklist, type LocalFile, readLocal } from "./local";
 import { PreviewDialog } from "./preview";
 import { checklistApiPath } from "./route";
-import { issueHref, type LogIssue } from "./StepCard";
+import { findingFromStep, findingToast } from "./finding";
+import type { LogIssue } from "./StepCard";
 import { STEP_FILTER, useStepFilter } from "./stepFilter";
 import { ChecklistBody, downloadText, INDEX_MIN_WIDTH, jump, JUMP_GAP_PX, markCounts, reviewedName, RunnerToolbar, useToolbarHeight } from "./view";
 
@@ -56,22 +56,6 @@ interface Loaded {
   fps: Map<string, string>;
   /** Saved marks dropped because their step changed or vanished. */
   dropped: string[];
-}
-
-/**
- * The issue Log issue with screenshot creates from a failed step (README §2): title `<id> failed:
- * <title>`, severity major, expected the step's Pass criteria, actual what the user saw, the
- * checklist's path (relative to its project) as its context, and the chosen capture. A checklist
- * whose testing folder lies outside its project has a full path the server takes as no context
- * path (a doc is relative to the project), so it is left out rather than have the issue refused.
- */
-export function issueFromStep(project: string, pathRel: string, item: ChecklistItem, seen: string, capture: string | null) {
-  const pass = item.blocks.flatMap((b) => (b.type === "pass" ? [plain(b.text)] : [])).join("\n");
-  const relative = !/^(\/|[A-Za-z]:[\\/])/.test(pathRel);
-  return {
-    project, title: (item.id + " failed: " + plain(item.title)).trim(), severity: "major" as const,
-    expected: pass, actual: seen, docs: relative ? [pathRel] : [], capture,
-  };
 }
 
 /** A keepalive request body may be at most 64 KiB; keep a margin. */
@@ -280,7 +264,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
   const copy = useCopy();
   const w = useWidth();
   const { captures, refresh: refreshCaptures } = useCaptures();
-  // who holds each capture, for Log issue's screenshot select (heldBy); the Captures screen's interval
+  // who holds each capture, for Add finding's screenshot select (heldBy); the Captures screen's interval
   const issuesPoll = usePoll<IssueList>("/api/issues", ISSUES_JOIN_POLL_MS);
   const issues = issuesPoll.data && Array.isArray(issuesPoll.data.issues) ? issuesPoll.data.issues : [];
   const [loaded, setLoaded] = React.useState<Loaded | null>(null);
@@ -504,14 +488,16 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
       setSending(false);
     }
   };
-  // Log issue with screenshot: create the bug ticket, keep its id on the mark (saved before the page
-  // is left, so the link survives), then open it on the Issues screen
+  // Add finding with screenshot (DASH-D1-009 F29, ruling R-D51): the step's finding goes to its ticket
+  // (never a new ticket); the ticket and the finding's number are kept on the mark, saved at once, and
+  // the runner stays on the checklist. A refusal (the brain's, for a done, won't-fix or merged ticket)
+  // is toasted and nothing is saved on the mark.
   const logIssue: LogIssue = {
-    project, captures, issues,
-    onLog: async (item, capture) => {
-      let created: Issue;
+    project, doc: loaded.doc, candidates: Array.isArray(file.finding_tickets) ? file.finding_tickets : [], captures, issues,
+    onLog: async (item, ticket, capture) => {
+      let added: FindingAdded;
       try {
-        created = await apiPost<Issue>("/api/issues", issueFromStep(project, file.path_rel, item, marksRef.current[item.id]?.seen ?? "", capture));
+        added = await apiPost<FindingAdded>(filePath + "/finding", findingFromStep(item, ticket, marksRef.current[item.id]?.seen ?? "", capture));
       } catch (err) {
         toast(keepOwnCase(err instanceof ApiError ? err.message : String(err)), "danger");
         return;
@@ -521,12 +507,12 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
       const prev = marksRef.current;
       const at = stamp(stepTime(prev[item.id]));
       saver.touch(item.id, at);
-      const next: Marks = { ...prev, [item.id]: { ...(prev[item.id] ?? { state: null, seen: "" }), issue: created.id, ...(fp ? { fp } : {}), saved_at: at } };
+      const next: Marks = { ...prev, [item.id]: { ...(prev[item.id] ?? { state: null, seen: "" }), issue: added.ticket, finding: added.seq, ...(fp ? { fp } : {}), saved_at: at } };
       // saved here at once, not by the change effect
       setMarks(next);
       saver.save(next);
+      toast(findingToast(added.ticket, added.seq, Boolean(added.warning)), added.warning ? "warn" : "ok");
       await saver.flushNow();
-      navigate(issueHref(project, created.id));
     },
   };
   const saveBadge = SAVE_BADGE[saver.state];

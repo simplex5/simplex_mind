@@ -82,7 +82,9 @@ write.
   bug tickets, the read GET /api/issues makes every 5 s, with a substring test before any parse.
 - Every request that names `capture` (null included) relinks once the ticket is written, even when
   the write-up did not change: the named capture's issue is set to this ticket, and every other
-  capture whose issue names this ticket is cleared (a link to another ticket is left alone). So a
+  capture whose issue names this ticket is cleared (a link to another ticket is left alone), except a
+  finding's screenshot (its json holds `finding`: attached by the checklist runner's Add finding,
+  ruling R-D52), which is never cleared. So a
   link left out of step with the write-up is put right by naming the capture again.
 - A PATCH that changes the capture or the pins deletes data/issues/<id>-pins.png and its .for file
   (ruling R-D24), so pinned_image_path is null until the browser PUTs a fresh one after the save.
@@ -157,7 +159,8 @@ After (ruling R-D31 as amended): `since` is the time of the issue's before scree
 write-up's capture), or the ticket's created_at when it has none (or that capture is gone);
 `capture` is the newest capture (by its time) taken after `since` that does not belong to another
 issue, by its link or, with no link, by another open issue's write-up naming it (one belonging to
-this issue may be picked), and is not the before screenshot; null when there is none. No session
+this issue may be picked), and is not the before screenshot nor a finding's screenshot (its json holds
+`finding`, ruling R-D52: it shows what failed); null when there is none. No session
 time is read. The write-ups are read in one pass (open_writeups) only when some capture is taken
 after `since` and has no link.
 
@@ -477,9 +480,11 @@ def check_free(pr, store: captures.CaptureStore, ticket_id: str | None, new: str
 
 def relink(store: captures.CaptureStore, ticket_id: str, new: str | None) -> None:
     """Make `new` the one capture linked to the ticket: every other capture whose link names the ticket
-    is cleared (a link to another ticket is left alone), and `new`'s link is set when it is not yet."""
+    is cleared (a link to another ticket is left alone), and `new`'s link is set when it is not yet. A
+    finding's screenshot (its json holds `finding`, set by the runner's Add finding; ruling R-D52) is not
+    the issue's own and is never cleared."""
     for capture in store.list():
-        if capture.get("issue") == ticket_id and capture["id"] != new:
+        if capture.get("issue") == ticket_id and capture["id"] != new and capture.get("finding") is None:
             store.set_issue(capture["id"], None)
     if new and (store.get(new) or {}).get("issue") != ticket_id:
         store.set_issue(new, ticket_id)
@@ -764,6 +769,8 @@ def get_after(req: Request) -> tuple[int, dict]:
         taken = spend.instant(capture.get("time"))
         if taken is None or taken <= since or capture["id"] == before:
             continue
+        if capture.get("finding") is not None:
+            continue   # a finding's screenshot: what failed, never the proof of a fix (ruling R-D52)
         if capture.get("issue"):
             if capture["issue"] != ticket["id"]:
                 continue   # linked to another issue (ruling R-D23)

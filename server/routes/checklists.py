@@ -4,7 +4,7 @@
         [{project, name, date, path_rel, pending, ticket_ids, round_ticket_ids, verified_against,
           commits_since, cites_closed, reviewed_exists}]
     /api/checklists/:project/:date/:name
-        {project, path_rel, pending, sha256, text, reviewed_text}
+        {project, path_rel, pending, sha256, text, reviewed_text, finding_tickets}
 
 - Pending checklists, and their staleness, are checklist_audit.audit(project)'s: the
   `*-manual-tests.md` files not under a completed/ folder. commits_since is the number of
@@ -29,6 +29,11 @@
   kept (read_text() would turn "\r\n" into "\n"), so the reviewed twin the browser builds from
   text can equal the file byte for byte. sha256 is the hex SHA-256 of the file's bytes: Send back
   returns it, and a checklist changed on disk since is refused (ruling R-D10, memory #373).
+- finding_tickets are the checklist's own tickets, the ones a failed step's finding may be added to
+  (DASH-D1-009 F29, ruling R-D51) by own_tickets(): the ids its `# Title` line names, then every
+  ticket that records this file as its checklist (recorded_checklists), less every done, won't-fix or
+  merged ticket (R-D52: the brain refuses a finding on one). Unlike round_ticket_ids, the "closes only
+  on your marks" sentence is not read.
 """
 
 import hashlib
@@ -202,6 +207,33 @@ def round_ids(path: Path, text: str, recorded: dict[Path, list[str]]) -> list[st
     return ids + [tid for tid in recorded.get(path.resolve(), []) if tid not in ids]
 
 
+def _closed(pr, tid: str) -> bool:
+    """Whether the ticket is done, won't-fix or merged (the brain refuses a finding on any of them),
+    read through ticket_db.get_ticket. A ticket that cannot be read (an unknown prefix, no tickets.db,
+    a read that fails) is not known to be closed: the finding route answers for it."""
+    name = pr.infer_project_from_prefix(tid)
+    project = pr.get_project(name) if name else None
+    if not project or not has_tickets_db(pr, project):
+        return False
+    tdb = ticket_db()
+    try:
+        got = tdb.get_ticket(tid, target=name)
+    except Exception:   # one unreadable database must not hide the checklist's other tickets
+        return False
+    return bool(got.get("success")) and got["ticket"].get("status") in ("done", "wont_fix", tdb.MERGED_STATUS)
+
+
+def own_tickets(pr, path: Path, text: str, recorded: dict[Path, list[str]]) -> list[str]:
+    """The checklist's own tickets, those a failed step's finding may go to (DASH-D1-009 F29, rulings
+    R-D51, R-D52; the one rule for finding_tickets and the finding route): the ids its `# Title` line
+    names (rounds.doc_title, as the runner shows it), then the tickets that record this file
+    (recorded_checklists), each once, less every done, won't-fix or merged one (_closed: the brain
+    would refuse its finding). An id the file only mentions elsewhere is never one."""
+    ids = [tid for tid, _, _ in checklist_audit().ticket_refs(rounds.doc_title(text))]   # each once already
+    ids += [tid for tid in recorded.get(path.resolve(), []) if tid not in ids]
+    return [tid for tid in ids if not _closed(pr, tid)]
+
+
 def pending_count(project: dict) -> int:
     return len(pending_files(project))
 
@@ -246,7 +278,7 @@ def list_checklists(req: Request) -> tuple[int, list]:
 @answers
 def get_checklist(req: Request) -> tuple[int, dict]:
     p = req.params
-    fresh_resolver()   # a project added to projects.yaml since the last request is found
+    pr = fresh_resolver()   # a project added to projects.yaml since the last request is found
     try:
         project = paths.project_config(p["project"])
         file = paths.resolve_checklist(p["project"], p["date"], p["name"])
@@ -263,13 +295,15 @@ def get_checklist(req: Request) -> tuple[int, dict]:
     except FileNotFoundError as exc:
         raise Fail(404, str(exc)) from None
     data = file.read_bytes()   # one read: the hash and the text are of the same bytes
+    text = decode_exact(data)
     return 200, {
         "project": project["name"],
         "path_rel": path_rel(as_registered(project, file), Path(project["path"])),   # as the list gives it
         "pending": not paths.is_completed(project["name"], p["date"], file),
         "sha256": hashlib.sha256(data).hexdigest(),
-        "text": decode_exact(data),
+        "text": text,
         "reviewed_text": read_exact(twin) if twin else None,
+        "finding_tickets": own_tickets(pr, file, text, recorded_checklists(pr)),
     }
 
 

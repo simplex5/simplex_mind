@@ -16,7 +16,11 @@
   watched file's modification time, an upload's arrival, source the absolute path of the original a
   watched import was copied from (null for a paste, a drop and a duplicate; a json written before
   the key existed reads as null), and via how it came in (VIAS: `watched`, `pasted`, `dropped`,
-  `duplicate`; DASH-D1-022). A json written before `via` existed reads as `watched` when it has a
+  `duplicate`; DASH-D1-022). A capture attached through the checklist runner's Add finding also holds
+  `finding`, the number of the finding on its `issue` ticket (DASH-D1-009 F29, ruling R-D52): it is that
+  finding's screenshot, not the issue's own, so the Issues relink never clears it and Verify's After
+  suggestion never offers it; the key is absent on every other capture, and any other set_issue
+  removes it. A json written before `via` existed reads as `watched` when it has a
   source path or no `source` key at all, else `pasted`; it is never rewritten to add the key. The
   json is written last, so a capture is listed only once its image is complete. Captures are per
   machine; an issue gives them a project.
@@ -365,8 +369,11 @@ class CaptureStore:
             return None
         return self._read(self.root / f"{cid}.json")
 
-    def set_issue(self, cid: str, issue: str | None) -> dict | None:
-        """Set (or clear, with None) the capture's issue id; None when there is no such capture."""
+    def set_issue(self, cid: str, issue: str | None, finding: int | None = None) -> dict | None:
+        """Set (or clear, with None) the capture's issue id; None when there is no such capture. With
+        `finding` the capture is that finding's screenshot on the ticket (Add finding, ruling R-D52) and
+        its json keeps the number as `finding`; without it any `finding` is removed (the capture is the
+        issue's own, or nobody's)."""
         if not ID_RE.fullmatch(cid or ""):
             return None
         with _issue_lock:
@@ -375,6 +382,10 @@ class CaptureStore:
             if raw is None:
                 return None
             raw["issue"] = issue
+            if finding is None:
+                raw.pop("finding", None)
+            else:
+                raw["finding"] = finding
             _write_atomic(self.root / f"{cid}.json", (json.dumps(raw, ensure_ascii=False) + "\n").encode("utf-8"))
             return _filled(dict(raw))
 
