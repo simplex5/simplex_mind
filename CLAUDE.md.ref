@@ -148,6 +148,8 @@ simplex_dashboard/
 ├── extension/             <- Chrome MV3 console/network capture extension, loaded unpacked (DASH-D1-011)
 ├── server/                <- Python stdlib server over the brain
 ├── testing/               <- manual-test checklists
+├── tools/checklist-pass/  <- the agent checklist pass: make_sandbox.sh, steps.py, apply_marks.py, verifier-brief-template.md
+├── docs/handover/         <- hand-over notes for other sessions (2026-10-19-checklist-agent-pass.md: how checklists are run)
 ├── data/                  <- local state (git-ignored): marks/, captures/, issues/, notes/, memory-reviewed.json, board-profiles.json, settings.json, token
 └── database/tickets.db    <- DASH tickets, created by simplex_mind's ticket tools (git-ignored)
 ```
