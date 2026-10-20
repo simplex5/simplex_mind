@@ -3,24 +3,16 @@
 # which is exactly the state that bit the first external install (SIMP-D2-021).
 # The bootstrap job runs the real macOS/Linux installer end to end (SIMP-L3-005).
 #
-# A push or PR that changes only docs, checklists or top-level markdown runs
-# nothing: no test reads them, and macOS minutes count 10x against the
-# private-repo allowance (SIMP-L3-054). A newer push cancels the older run
-# on the same branch, except on master.
+# Manual only (SIMP-L3-059, user decision 2026-10-20): the repo is private, so
+# Actions minutes past the allowance are billed (macOS 10x, Windows 2x), about
+# 130 billed minutes per push (SIMP-L3-054). Each machine runs CI locally for
+# its own OS with `simplex ci` and posts a GitHub commit status local-ci/<os>;
+# merge-master needs all three green. Run this workflow by hand (Actions tab ->
+# CI -> Run workflow, or `gh workflow run CI --ref develop`) for a full cloud
+# check, e.g. of the Python 3.10 floor that the local runs do not cover.
 name: CI
 on:
-  push:
-    branches: [develop, master]
-    paths-ignore:
-      - "docs/**"
-      - "testing/**"
-      - "*.md"
-  pull_request:
-    branches: [develop, master]
-    paths-ignore:
-      - "docs/**"
-      - "testing/**"
-      - "*.md"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
