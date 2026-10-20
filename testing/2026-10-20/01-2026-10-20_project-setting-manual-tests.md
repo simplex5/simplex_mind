@@ -1,0 +1,241 @@
+# Project setting — manual tests (SIMP-D1-121)
+
+Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
+back as `01-2026-10-20_project-setting-manual-tests_reviewed.md`. Ticket SIMP-D1-121 closes only on your marks.
+
+**Verified against:** e5e4b8cfade45d14018cf2669d465cb9dbbb1ebb
+**Covers:** src/utils/agent_skills/project_resolver.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/memory/protocol_gate.py, src/simplex_cli/cli.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_bench.py, scripts/statusline.sh
+**Branch under test:** develop — this check is only valid on a checkout that carries the
+code (a different branch runs different code; verify after the merge, not before).
+
+What this step of the group plan changed (step C6): the project can now be chosen by a local setting,
+`active_project` in `database/config.json`, instead of by checking out a brain branch.
+- `simplex project use <name>` writes the setting and `simplex project use --clear` removes it. It never runs
+  `git checkout` any more.
+- A new session fixes its project at start. It shows a `Project:` line in the digest and exports
+  `SIMPLEX_PROJECT` to the agent's shell.
+- A change of the setting during a session raises `[setting-drift: …]`.
+- Doctor reports the setting and any branch that would erase `config.json`.
+- The status line follows the setting.
+- With no setting, everything works exactly as before (branch mode).
+
+This checklist uses the `dogsite` project because its old brain branch was archived in C5. The setting is the
+only way to select it now. Every step ends back in branch mode (section E).
+
+## Prerequisites
+
+- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+      ```
+      cd /home/simplex/projects/simplex_mind
+      source venv/bin/activate
+      ```
+      Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
+      of `! simplex ...`, and `venv/bin/python` instead of `python`.
+- [ ] `git branch --show-current` prints `develop`.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `e5e4b8c` or later.
+- [ ] No Claude Code session other than the ones this checklist asks for is open in `simplex_mind` while you run
+      sections C and D (a session left open would get the drift warnings these steps provoke).
+
+---
+
+## A. The tests
+
+- [ ] **A1. The tests of this step pass.**
+      ```
+      python -m pytest tests/test_active_project.py tests/test_cli.py tests/test_doctor.py tests/test_statusline.py tests/test_protocol_gate.py tests/test_session_digest.py
+      ```
+      Pass: the last line reads `249 passed in` followed by a time.
+      Fail: any `failed` or `error` in the last line. Paste the last 20 lines.
+
+## B. Branch mode is unchanged (no setting yet, read-only)
+
+- [ ] **B1. No setting is set, and the config keeps its other keys.**
+      ```
+      python -c "import json; print(sorted(json.load(open('database/config.json'))))"
+      ```
+      Pass: `['onboarding_complete', 'private_names']` (key names only; no `active_project`).
+      Fail: `active_project` in the list: run `simplex project use --clear` and start again.
+
+- [ ] **B2. Doctor reports branch mode and the archived branches.**
+      ```
+      simplex doctor | grep -E "active project|config.json branches|\] branch:"
+      ```
+      Pass: three lines <!-- src: doctor.py check_active_project, check_config_branches, check_branch_mapping -->
+      `[ OK ] branch: develop — no active project (brain/SIMP mode)`,
+      `[ OK ] active project: none — branch mode`,
+      `[ OK ] config.json branches: none (19 archived branches carry it; never check them out)`.
+      Fail: a `[WARN]` on either new line. Paste it.
+
+- [ ] **B3. `project list` says branch mode.**
+      ```
+      simplex project list | head -1
+      ```
+      Pass: `active_project: none (branch mode)` <!-- src: cli.py _project_list -->.
+      Fail: anything else.
+
+- [ ] **B4. The digest has no Project line in branch mode.**
+      ```
+      simplex digest | grep -c '^Project:'
+      ```
+      Pass: `0`.
+      Fail: `1` or more.
+
+## C. Setting mode with dogsite
+
+- [ ] **C1. Bad names are refused and write nothing.**
+      ```
+      simplex project use no_such_project; simplex project use simplex_mind; python -c "import json; print(sorted(json.load(open('database/config.json'))))"
+      ```
+      Pass: <!-- src: cli.py _project_use --> `ERROR unknown project 'no_such_project' — not registered in projects.yaml`, then
+      `ERROR simplex_mind is the brain, not a project — use simplex project use --clear for no project`, then
+      `['onboarding_complete', 'private_names']`.
+      Fail: an `OK` line, or `active_project` in the key list.
+
+- [ ] **C2. `project use dogsite` writes the setting and does not switch branches.**
+      ```
+      simplex project use dogsite; git branch --show-current; python -c "import json; print(sorted(json.load(open('database/config.json'))))"
+      ```
+      Pass: <!-- src: cli.py _project_use -->
+      `OK active_project: dogsite — start a new session (/clear or a fresh claude) for it to take effect; a resumed session keeps its project`,
+      then `develop`, then `['active_project', 'onboarding_complete', 'private_names']`.
+      Fail: a `git checkout` message, a branch other than `develop`, or a missing key.
+
+- [ ] **C3. Doctor and `project list` show the setting.**
+      ```
+      simplex doctor | grep -E "active project|\] branch:"; simplex project list | head -1
+      ```
+      Pass: `[ OK ] branch: develop — active project from setting: dogsite`,
+      `[ OK ] active project: dogsite (from database/config.json)`, `active_project: dogsite`.
+      Fail: a `[WARN]` or `none`.
+
+- [ ] **C4. A new session starts in dogsite.** In a second terminal, start a fresh session:
+      ```
+      cd /home/simplex/projects/simplex_mind && claude
+      ```
+      Pass, all three in the session's first screen or its digest (ask the agent "show me the Branch and Project
+      lines of your digest" if you cannot see them):
+      - the start-up marker reads `[ref-file: /home/simplex/projects/dogsite/CLAUDE.md.ref injected — N lines]`;
+      - the digest has ``Project: `dogsite` (active_project setting; this session's tickets and memory go to it)``
+        right under `` Branch: `develop` `` <!-- src: session_digest.py generate_digest -->;
+      - under Active Systems: `### dogsite (simplex-systems.md)` followed by `- (no simplex-systems.md in dogsite)`
+        <!-- src: session_digest.py _project_systems_block -->.
+      Fail: `[ref-file: none — branch develop, no active project]`, or no Project line.
+      Expected, do not report: "no simplex-systems.md in dogsite". The project's systems file is written when
+      dogsite is migrated (plan step C13); this step only reads it.
+
+- [ ] **C5. The status line follows the setting.** Look at that session's status line, TICKETS row.
+      Pass: it reads `TICKETS  dogsite  …`.
+      Fail: it reads `simplex_mind`. First check that the live copy is current:
+      `diff -q scripts/statusline.sh ~/.claude/statusline.sh && echo same` must print `same`.
+
+- [ ] **C6. The agent's shell sees `SIMPLEX_PROJECT` (the Linux check of plan spec 13 item 4).** In the dogsite
+      session, type this prompt:
+      ```
+      Run exactly this with your Bash tool and show me the output: echo "shell=$SIMPLEX_PROJECT"; venv/bin/python -c "import os; print('python=' + str(os.environ.get('SIMPLEX_PROJECT')))"
+      ```
+      Pass: two lines, `shell=dogsite` and `python=dogsite`.
+      Fail: `shell=` or `python=None`. Paste both lines.
+
+- [ ] **C7. Tickets made in that session go to dogsite.** In the same session, type:
+      ```
+      Run exactly this with your Bash tool and show me the output: venv/bin/python -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); import project_resolver as p; print(p.get_ticket_prefix(), p.active_source())"
+      ```
+      Pass: `DOGS env`.
+      Fail: `SIMP branch` or anything else.
+
+## D. Changing the setting during a session
+
+- [ ] **D1. Clearing the setting mid-session raises the drift marker.** Keep the dogsite session open. In your
+      first terminal:
+      ```
+      simplex project use --clear
+      ```
+      Pass: `OK active_project cleared — branch mode (the brain's branch picks the project); start a new session (/clear or a fresh claude)`.
+      Then send any prompt in the dogsite session (for example `hello`).
+      Pass: the marker line contains <!-- src: protocol_gate.py main -->
+      `[setting-drift: session started with dogsite, setting now none — start a new session (/clear or a fresh claude; a resumed session keeps its project)]`.
+      Fail: no `setting-drift` in the marker.
+
+- [ ] **D2. The running session keeps its project until a new session.** In the dogsite session, run the C7
+      prompt again.
+      Pass: still `DOGS env`.
+      Expected, do not report: the session's shell keeps `SIMPLEX_PROJECT=dogsite` until a new session; that is
+      why the marker asks for one (known limit F5).
+
+- [ ] **D3. A new session is back in branch mode.** In the dogsite session type `/clear`.
+      Pass: the start-up marker reads `[ref-file: none — branch develop, no active project]` and the digest has no
+      `Project:` line.
+      Fail: dogsite's ref file is injected again.
+
+- [ ] **D4. An unregistered setting is ignored and flagged once.** This writes a bad name on purpose. In your
+      first terminal:
+      ```
+      venv/bin/python -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); import project_resolver as p; p.set_active_setting('no_such_project')"; simplex doctor | grep "active project"; simplex project list | head -1
+      ```
+      Pass: `[WARN] active project: no_such_project is not a registered project (or not a slug); sessions ignore it and fall back to the branch`
+      and `active_project: no_such_project (ignored: not a registered project or not a slug)`.
+      Then send two prompts (for example `hello` twice) in the session from D3.
+      Pass: the first prompt's marker contains
+      `[setting-invalid: no_such_project is not a registered project; sessions ignore it — run simplex doctor]`
+      and no `setting-drift`. The second prompt shows no `setting-invalid`.
+      Fail: `setting-drift` appears, or `setting-invalid` repeats on every prompt.
+
+## E. Back to branch mode, and the gate check
+
+- [ ] **E1. Clear the setting; the config is as it was.**
+      ```
+      simplex project use --clear; python -c "import json; print(sorted(json.load(open('database/config.json'))))"; simplex project use --clear
+      ```
+      Pass: `OK active_project cleared — …`, then `['onboarding_complete', 'private_names']`, then
+      `OK no active_project set — already branch mode`.
+      Fail: `active_project` still in the key list. Close the D3 session (`/exit`).
+
+- [ ] **E2. Branch mode still works by plain checkout (gate G2 on this machine).**
+      ```
+      git checkout simplex_dashboard && claude
+      ```
+      Pass: the start-up marker reads `[ref-file: /home/simplex/projects/simplex_dashboard/CLAUDE.md.ref injected — N lines]`,
+      and the digest shows `` Branch: `simplex_dashboard` `` with no `Project:` line.
+      Fail: `none` or `MISSING` in the marker. Then `/exit` and go back:
+      ```
+      git checkout develop
+      ```
+      Pass: `Switched to branch 'develop'`.
+
+---
+
+## Known limits
+
+- Accepted limit (SIMP-D1-121 F5): an exported `SIMPLEX_PROJECT` is honoured even after the setting is cleared,
+  so a running session's shell tools stay on its project until a new session (D2 shows this).
+- Accepted limit (SIMP-D1-121 F6): the automated "unchanged when unset" test checks the new code alone; the
+  before/after proof is section B and step E2 (and the same check on the other two machines).
+- Accepted limit (SIMP-D1-121 F8): if the brain checkout itself sits on a branch that tracks `config.json`, doctor
+  does not say how to leave it; git refuses that checkout loudly, so nothing is lost silently.
+- Not built in C6 (plan step C8): `simplex project use` does not yet refuse a project whose old branch carries
+  hooks, agents or skills, and it generates no agent files. Until C8, do not switch to a project whose old brain
+  branch carried extras (the Unity project above all); dogsite's carried only a systems section.
+- A session that was already open before you first set the setting gets the `setting-drift` marker on every
+  prompt from then on; start a new session.
+- The status line reads the setting, not the session's own project, so after a mid-session change it shows the
+  new setting while the session still works in its old project.
+- Not covered here: the macOS and Windows runs of C6 (gate G2 on the Mac and the Windows machine, done by those
+  sessions), and a project with a real `simplex-systems.md` (first written at plan step C10).
+
+## Dev command appendix
+
+| Command | What it does |
+|---|---|
+| `source venv/bin/activate` | Puts `simplex` on PATH for this terminal window |
+| `python -m pytest <files>` | Runs the named test files; writes nothing outside temp folders |
+| `python -c "…sorted(json.load(…config.json))"` | Prints the key names of the local config, never their values |
+| `simplex doctor` | Health checks; read-only |
+| `simplex project list` | The setting and the registered projects; read-only |
+| `simplex digest` | Prints the session digest; read-only |
+| `simplex project use <name>` / `--clear` | Writes / removes `active_project` in `database/config.json` (C1, C2, D1, E1) |
+| `venv/bin/python -c "…set_active_setting('no_such_project')"` | Writes a bad setting on purpose (D4); E1 removes it |
+| `claude` | Starts a Claude Code session (uses your plan's usage, like any session) |
+| `git checkout simplex_dashboard` / `develop` | Switches the brain branch for the branch-mode check (E2) |
+| `diff -q scripts/statusline.sh ~/.claude/statusline.sh` | Compares the reference and live status line; read-only |
+
+Nothing here writes anything unless a step says so.
