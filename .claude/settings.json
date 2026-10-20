@@ -79,7 +79,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|PowerShell|Edit|Write|NotebookEdit|MultiEdit",
+        "matcher": "Bash|PowerShell|Edit|Write|NotebookEdit|MultiEdit|Read",
         "hooks": [
           {
             "type": "command",

@@ -5,7 +5,7 @@ Purpose: Record the verification evidence a session actually produced so the
          tests" from "edited code, then said done". Instructions carry
          routing; hooks carry enforcement (SIMP-D2-017).
 
-Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit calls
+Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit/Read calls
 (settings.json matcher) and appends one row to hooks.db `evidence`:
 
     edits           kind='edit',  scope=<file suffix>; docs-only suffixes
@@ -19,6 +19,12 @@ Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit calls
                     `pytest && git commit` is a test run and a commit. passed = 1
                     only when the output shows the commit itself. The protocol
                     gate reads these rows as "a piece of work was completed".
+    Read            no evidence row. When SessionStart left the session's ref
+                    file to be read (hook_state REF_FILE_HOOK mode 'read',
+                    SIMP-D2-176) and this is a whole read of that file, its
+                    read_at is set, which ends the protocol gate's demand. Any
+                    other Read, and every subagent's Read (the payload has
+                    agent_type), returns at once and writes nothing.
 
 Payload note (measured 2026-09-05 on a live pytest run): the harness's Bash
 tool_response is an object with keys interrupted, isImage, noOutputExpected,
@@ -34,6 +40,7 @@ degraded: …]` marker once per session.
 """
 
 import json
+import os
 import re
 import sys
 import time
@@ -46,6 +53,7 @@ except ImportError:
     from memory import hook_state
 
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+READ_TOOL = "Read"
 SHELL_TOOLS = {"Bash", "PowerShell"}
 DOC_SUFFIXES = {".md", ".txt", ".rst", ".adoc"}
 
@@ -178,6 +186,44 @@ def _edit_scope(tool_input: dict) -> str:
     return f"docs:{suffix}" if suffix in DOC_SUFFIXES else (suffix or "(no-suffix)")
 
 
+def _same_file(a, b) -> bool:
+    """True when two paths name one file: resolved, then case-folded the way
+    the platform compares paths (on Windows, backslashes and forward slashes
+    and either letter case match)."""
+    def norm(p):
+        return os.path.normcase(str(Path(str(p)).expanduser().resolve()))
+    return bool(a) and bool(b) and norm(a) == norm(b)
+
+
+def _whole_read(tool_input: dict) -> bool:
+    """A Read with no limit that starts at the top (no offset, or offset <= 1)."""
+    if tool_input.get("limit") is not None:
+        return False
+    offset = tool_input.get("offset")
+    try:
+        return offset is None or int(offset) <= 1
+    except (TypeError, ValueError):
+        return False
+
+
+def _ref_read(session_id: str, tool_input: dict, done) -> int:
+    """Record a whole read of the ref file SessionStart did not inject
+    (SIMP-D2-176). Writes nothing unless the session's ref-file state is mode
+    'read' with no read recorded; never prints, never blocks."""
+    try:
+        state = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id)
+        if not isinstance(state, dict) or state.get("mode") != "read" or state.get("read_at"):
+            return 0
+        if not (_same_file(tool_input.get("file_path"), state.get("path")) and _whole_read(tool_input)):
+            return done("skipped", "read-not-ref-file")
+        state["read_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        if not hook_state.set_state(hook_state.REF_FILE_HOOK, session_id, state):
+            return done("degraded", "ref-file read not recorded: hooks.db write failed")
+        return done("captured", f"ref-file read {state.get('path')}")
+    except Exception as e:
+        return done("degraded", f"ref-file read: {type(e).__name__}")
+
+
 def main() -> int:
     t0 = time.time()
     try:
@@ -194,6 +240,12 @@ def main() -> int:
 
     try:
         tool_input = data.get("tool_input") or {}
+        if tool == READ_TOOL:
+            # A subagent's call carries the parent's session id; only agent_type
+            # tells it apart. Its Read puts nothing in the main agent's context.
+            if data.get("agent_type"):
+                return 0
+            return _ref_read(session_id, tool_input, _done)
         if tool in EDIT_TOOLS:
             scope = _edit_scope(tool_input)
             hook_state.log_evidence(session_id, "edit", tool, None, scope)

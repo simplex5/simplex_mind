@@ -258,6 +258,11 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
 
 
 SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
+# The ref-file mode SessionStart chose (SIMP-D2-176): {"mode": "inline"}, or
+# {"mode": "read", "path", "lines", "read_at"} when the file was too large to
+# inject. Written by session_digest, read_at set by evidence_capture, read by
+# the protocol gate.
+REF_FILE_HOOK = "ref_file"
 
 
 def stamp_session_start(session_id: str, when: str = None, project: str = None) -> str:

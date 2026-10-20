@@ -907,3 +907,215 @@ def test_brain_systems_output_is_unchanged():
               "##### Deep\nline under five hashes\n# Top\n### After\n\n## Retired\n### Gone\nno.\n")
     assert session_digest._systems_summaries(sample) == _old_brain_parser(sample)
     assert _old_brain_parser(sample)    # the sample exercises the parser
+
+
+# ── SIMP-D2-176: the hook text fits Claude Code's 10,000-character limit ─────
+
+REF_SENTINEL = "ANIMAL-SIZED-RULE"
+
+
+def _big_ref(proj_dir, lines=434):
+    """A ref file of about 36,000 characters, every line marked so a leak shows."""
+    ref = proj_dir / "CLAUDE.md.ref"
+    ref.write_text("\n".join(f"{REF_SENTINEL} {i:03d} " + "r" * 60 for i in range(lines)) + "\n",
+                   encoding="utf-8")
+    assert len(ref.read_text(encoding="utf-8")) > 34_000
+    return ref
+
+
+def _awaiting_rows(n_rows, total, chars=200):
+    rows = [{"id": f"X-{i}", "title": f"t{i} " + "w" * (chars - 20), "priority": "low"}
+            for i in range(n_rows)]
+    return lambda **kw: {"success": True,
+                         "tickets": rows if kw.get("status") == "pending_user_verification" else [],
+                         "total": total if kw.get("status") == "pending_user_verification" else 0}
+
+
+def _decisions(n=5, chars=780):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    return lambda **kw: {"success": True, "entries": [
+        {"content": f"decision {i} " + "d" * chars,
+         "created_at": (now - timedelta(days=i)).strftime("%Y-%m-%d %H:%M:%S")} for i in range(n)]}
+
+
+@pytest.fixture
+def animal_sized(monkeypatch, fake_projects, on_branch, isolated_digest):
+    """An animal-town-sized session: a 36,000-character ref file, 50 awaiting
+    rows of ~200 characters (116 in the DB), 5 long decisions, 40 systems,
+    5 commits, a pending memory sweep and a stale ingest."""
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = _big_ref(fake_projects["proj_dir"])
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 116))
+    monkeypatch.setattr(session_digest, "get_recent", _decisions())
+    systems = isolated_digest / "database" / "memory" / "systems.md"
+    systems.write_text("## Active Systems\n" + "".join(
+        f"### System {i}\nDoes thing {i} " + "s" * 100 + ".\n" for i in range(40)), encoding="utf-8")
+    monkeypatch.setattr(session_digest, "SYSTEMS_FILE", systems)
+    monkeypatch.setattr(session_digest, "_get_recent_git",
+                        lambda count=5: ([f"abc{i:04d} commit {i} " + "c" * 180 for i in range(5)], None))
+    (isolated_digest / "database" / "memory" / "memory_sweep_state.json").write_text(_json.dumps(
+        {"last_run": "2026-10-18T04:30:00+00:00", "last_run_summary": "scanned 9: 2 queued",
+         "pending": [{"id": 1}, {"id": 2}]}), encoding="utf-8")
+    _ingest_reports(monkeypatch, stale=[{"dir": isolated_digest, "file": "s.jsonl", "behind_seconds": 7200}])
+    return ref
+
+
+def _hook_run(monkeypatch, capsys, sid="d176", source="startup"):
+    raw = _json.dumps({"session_id": sid, "hook_event_name": "SessionStart", "source": source}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    return _json.loads(capsys.readouterr().out)
+
+
+def _awaiting_kept(lines):
+    return sum(1 for ln in lines if ln.startswith("  X-"))
+
+
+def test_hook_text_is_measured_in_utf16_units():
+    assert session_digest.hook_text_len("abc") == 3
+    assert session_digest.hook_text_len("é—") == 2     # BMP: one unit each
+    assert session_digest.hook_text_len("a\U0001F600b") == 4     # an emoji is a surrogate pair
+
+
+def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_sized, monkeypatch, capsys):
+    from memory import hook_state
+    out = _hook_run(monkeypatch, capsys)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    shown = animal_sized.as_posix()
+    assert session_digest.hook_text_len(ctx) <= session_digest.HOOK_TEXT_BUDGET
+    directive = (f"[ref-file: {shown} — 434 lines, not injected: too large for Claude Code's "
+                 f"10,000-character hook limit] Read the whole file now with the Read tool, before "
+                 f"anything else, and follow it for the rest of the session; these are the active "
+                 f"project's standing instructions. The protocol gate repeats this demand on every "
+                 f"prompt until the read is recorded.")
+    assert directive in ctx and ctx.index(directive) + len(directive) < 2000
+    assert ctx.index(directive) < ctx.index("## Tickets")
+    assert REF_SENTINEL not in ctx and "<project-ref-file" not in ctx and "## Project Ref File" not in ctx
+    assert out["systemMessage"] == f"[ref-file: {shown} — 434 lines, too large to inject: the agent must Read it]"
+    # what must survive the shrinking
+    assert "## Memory Sweep" in ctx and "PENDING RETIRE CANDIDATES: 2" in ctx
+    assert "## Environment" in ctx and "INGEST STALE" in ctx
+    assert "AWAITING YOUR CONFIRMATION" in ctx
+    lines = ctx.rstrip("\n").splitlines()
+    assert lines[-1] == session_digest.SHORTENED_LINE
+    kept = _awaiting_kept(lines)
+    assert kept < 50
+    assert (f"  …and {116 - kept} more — run `simplex ticket list --status pending_user_verification "
+            f"--limit 0`") in lines
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176") == {
+        "mode": "read", "path": shown, "lines": 434, "read_at": None}
+
+
+def test_plain_mode_on_the_animal_sized_fixture_is_the_whole_digest(animal_sized, capsys):
+    session_digest.main([])
+    plain = capsys.readouterr().out
+    assert f"{REF_SENTINEL} 433 " in plain and "<project-ref-file" in plain
+    assert _awaiting_kept(plain.splitlines()) == 50
+    assert "not injected" not in plain and session_digest.SHORTENED_LINE not in plain
+
+
+def test_a_ref_file_that_fits_leaves_the_hook_output_as_it_was(monkeypatch, fake_projects, on_branch, capsys):
+    from memory import hook_state
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("# Alpha rules\nline two\n", encoding="utf-8")
+    text, marker = session_digest.render()
+    out = _hook_run(monkeypatch, capsys, sid="d176-small")
+    body = lambda s: s.split("\n", 1)[1]  # noqa: E731 (minus the clock)
+    assert body(out["hookSpecificOutput"]["additionalContext"]) == body(text)
+    assert out["systemMessage"] == marker and marker.endswith("injected — 2 lines]")
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-small") == {"mode": "inline"}
+
+
+def test_a_large_ref_with_a_small_digest_is_read_mode_without_shortening(monkeypatch, fake_projects,
+                                                                         on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = _big_ref(fake_projects["proj_dir"])
+    text, marker, state = session_digest.render_hook()
+    assert state == {"mode": "read", "path": ref.as_posix(), "lines": 434, "read_at": None}
+    assert REF_SENTINEL not in text and "## Project Ref File" not in text
+    assert session_digest.SHORTENED_LINE not in text
+    assert "## Tickets\nOpen: 0" in text
+
+
+def test_the_awaiting_rows_give_way_first(monkeypatch, fake_projects, on_branch):
+    """When cutting awaiting rows is enough, the decisions are untouched and the
+    more-line counts against the DB total, not against the rows fetched."""
+    _activate(monkeypatch, fake_projects, on_branch)
+    _big_ref(fake_projects["proj_dir"])
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 116))
+    monkeypatch.setattr(session_digest, "get_recent", _decisions(chars=300))
+    text, _, _ = session_digest.render_hook()
+    lines = text.rstrip("\n").splitlines()
+    kept = _awaiting_kept(lines)
+    assert 0 < kept < 50
+    assert f"  …and {116 - kept} more — run `simplex ticket list --status pending_user_verification --limit 0`" in lines
+    assert all(f"decision {i} " in text for i in range(5))
+    assert lines[-1] == session_digest.SHORTENED_LINE
+    # as many rows as fit: one more (~200 characters) would have broken the budget
+    assert session_digest.HOOK_TEXT_BUDGET - 200 < session_digest.hook_text_len(text) \
+        <= session_digest.HOOK_TEXT_BUDGET
+
+
+def test_decisions_give_way_from_the_oldest_end(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    _big_ref(fake_projects["proj_dir"])
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 50))
+    monkeypatch.setattr(session_digest, "get_recent", _decisions(n=5, chars=2000))   # cut to 800 each
+    many = [f"abc{i:04d} " + "c" * 1000 for i in range(5)]
+    monkeypatch.setattr(session_digest, "_get_recent_git", lambda count=5: (many, None))
+    text, _, _ = session_digest.render_hook()
+    assert _awaiting_kept(text.splitlines()) == 0 and "  …and 50 more" in text   # every row gone first
+    assert "decision 0 " in text and "decision 4 " not in text                  # newest kept
+    assert "abc0000" in text                                                    # commits not reached
+    assert session_digest.hook_text_len(text) <= session_digest.HOOK_TEXT_BUDGET
+
+
+def test_last_resort_cuts_whole_lines_and_keeps_the_directive(monkeypatch, fake_projects, on_branch):
+    """In-progress rows are not shrunk by steps 1-4; whole lines go from the end."""
+    _activate(monkeypatch, fake_projects, on_branch)
+    _big_ref(fake_projects["proj_dir"])
+    rows = [{"id": f"P-{i}", "title": "busy " + "\U0001F600" * 100, "priority": "low"} for i in range(60)]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        lambda **kw: {"success": True, "total": len(rows),
+                                      "tickets": rows if kw.get("status") == "in_progress" else []})
+    text, _, state = session_digest.render_hook()
+    assert session_digest.hook_text_len(text) <= session_digest.HOOK_TEXT_BUDGET
+    assert len(text) < session_digest.HOOK_TEXT_BUDGET - 4000     # each emoji counted as 2 units
+    assert "not injected: too large" in text and state["mode"] == "read"
+    assert text.rstrip("\n").splitlines()[-1] == session_digest.SHORTENED_LINE
+    assert "  P-0 — busy" in text and "  P-59 — busy" not in text
+
+
+def test_an_oversized_digest_without_a_project_keeps_its_ref_line(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch, branch="develop")
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 50, chars=400))
+    text, marker, state = session_digest.render_hook()
+    assert state == {"mode": "inline"} and marker == "[ref-file: none — branch develop, no active project]"
+    assert "No active project on branch `develop`" in text
+    assert session_digest.hook_text_len(text) <= session_digest.HOOK_TEXT_BUDGET
+    assert text.rstrip("\n").splitlines()[-1] == session_digest.SHORTENED_LINE
+
+
+def test_every_session_start_rewrites_the_ref_state(animal_sized, monkeypatch, capsys):
+    """A compaction drops the earlier read from context, so the read is owed again."""
+    from memory import hook_state
+    _hook_run(monkeypatch, capsys, sid="d176-c")
+    state = hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-c")
+    state["read_at"] = "2026-10-20 10:00:00"
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "d176-c", state)
+    _hook_run(monkeypatch, capsys, sid="d176-c", source="compact")
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-c")["read_at"] is None
+
+
+def test_a_failed_ref_state_write_is_logged_and_the_digest_unchanged(animal_sized, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "set_state", lambda *a, **kw: False)
+    out = _hook_run(monkeypatch, capsys, sid="d176-f")
+    assert "not injected: too large" in out["hookSpecificOutput"]["additionalContext"]
+    conn = hook_state.get_connection()
+    rows = conn.execute("SELECT outcome FROM hook_events WHERE hook = 'session_digest' "
+                        "AND check_name = 'ref_state' AND session_id = 'd176-f'").fetchall()
+    conn.close()
+    assert [r["outcome"] for r in rows] == ["degraded"]

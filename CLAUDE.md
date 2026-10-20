@@ -86,8 +86,10 @@ At the start of every new session:
    open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line —
    open considerations are left out of `Open: N` (SIMP-D2-157) — and open findings, recent
    decisions, active systems, recent git commits; under the Branch line, a `RESUME:` line when
-   a hand-over note is waiting, see Delegated Work). Verify it is present in context;
-   only if it is missing, run it manually:
+   a hand-over note is waiting, see Delegated Work). The hook keeps it within Claude Code's
+   10,000-character limit on hook text: when lists had to be cut, it ends with
+   a `(digest shortened to fit …)` line, and `simplex digest` prints all of it (SIMP-D2-176).
+   Verify it is present in context; only if it is missing, run it manually:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
    ```
@@ -97,8 +99,13 @@ At the start of every new session:
    shown as a `Project:` line under the digest's Branch line; otherwise the `projects.yaml` entry whose
    `branch:` matches the current simplex_mind git branch) and injects `<path>/<ref_file>` verbatim into the
    digest under a `[ref-file: <path> injected — N lines]` marker (SIMP-D2-062). Follow those
-   project-specific instructions for the remainder of the session. Only if the marker is absent
-   (or says MISSING), read `projects.yaml` and `<path>/<ref_file>` yourself and run `doctor.py`.
+   project-specific instructions for the remainder of the session. Claude Code passes at most
+   10,000 characters of hook text, so when the ref file does not fit, the digest says
+   `[ref-file: <path> — N lines, not injected: …]` near its top instead: Read that whole file at
+   once, before anything else; the protocol gate repeats the demand (`[ref-file-unread: …]`) on
+   every prompt until the read is recorded, and again after a compaction (SIMP-D2-176). Only if
+   the marker is absent (or says MISSING), read `projects.yaml` and `<path>/<ref_file>` yourself
+   and run `doctor.py`.
    The injected copy is a session-start snapshot; the protocol gate demands a re-read if the file
    changes mid-session, and prints `[branch-drift: …]` on every prompt if the checkout branch
    changes (SIMP-D2-061 — branch switches are session boundaries), or `[setting-drift: …]` if the
@@ -374,7 +381,8 @@ queryable systems stayed empty for five hours. SIMP-D2-017.)
 The `protocol_gate.py` UserPromptSubmit hook enforces this deterministically: it detects
 auto-memory-instead-of-memory.db substitution, overdue ticket-cadence summaries, pending
 distiller / retire-sweep / subconscious-audit candidates, an unsurfaced diagnosis reframe
-(split-from on a user-reported bug), ref-file, branch and setting drift, a user preference or
+(split-from on a user-reported bug), an oversized ref file not yet read (SIMP-D2-176), ref-file,
+branch and setting drift, a user preference or
 correction not yet written to memory.db (SIMP-D2-095), three or more agent launches with no
 ticket write since, and a piece of work completed in a large context (500,000 tokens, config
 `clear_context_tokens`; both SIMP-D1-079), and injects a demand when a condition holds.

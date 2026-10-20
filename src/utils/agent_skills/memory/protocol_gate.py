@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Thirteen checks per prompt, read-only on every protocol database:
+Fourteen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -29,6 +29,13 @@ Thirteen checks per prompt, read-only on every protocol database:
 5. Ref-file drift — the active project's ref file was modified after this
    session started (SIMP-D2-062): the SessionStart injection is a snapshot
    (prompt-cache law forbids re-injecting it), so demand a re-read once.
+   When the file was too large to inject (5b), the demand says so instead.
+5b. Ref file unread (SIMP-D2-176) — SessionStart left the ref file out
+   because it was too large for Claude Code's 10,000-character hook limit
+   (hooks.db REF_FILE_HOOK mode 'read') and evidence capture has recorded no
+   whole Read of it yet -> demand the read EVERY prompt, with a
+   `[ref-file-unread: …]` marker. A new SessionStart (a compaction included)
+   writes the state afresh, so the demand returns after one.
 6. Branch drift — the simplex_mind checkout is on a different branch than
    the one this session started on (SIMP-D2-061): ticket/memory routing now
    follows the new branch while the session's context (and any subagent
@@ -356,8 +363,10 @@ def check_reframe(state: dict) -> str:
     )
 
 
-def check_ref_drift(state: dict, active) -> str:
-    """Active project's ref file modified after session start -> re-read demand, once."""
+def check_ref_drift(state: dict, active, session_id: str = None) -> str:
+    """Active project's ref file modified after session start -> re-read demand, once.
+    In read mode (SIMP-D2-176) nothing was injected, so the demand says the
+    file must be read again rather than calling the copy a snapshot."""
     if "ref_drift" in state["once"]:
         return ""
     if not active or not active.get("ref_file"):
@@ -370,10 +379,33 @@ def check_ref_drift(state: dict, active) -> str:
     if path.stat().st_mtime <= start:
         return ""
     state["once"].append("ref_drift")
+    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id) if session_id else None
+    if isinstance(ref, dict) and ref.get("mode") == "read":
+        return (
+            f"- REF FILE CHANGED: {path.as_posix()} was modified after this session started. "
+            f"It was too large to inject at SessionStart, so a read of it from before the change "
+            f"is out of date — Read the whole file again now and follow the current version for "
+            f"the rest of the session."
+        )
     return (
         f"- REF FILE CHANGED: {path.as_posix()} was modified after this session started. "
         f"The copy injected at SessionStart is a snapshot — Read the file now and follow "
         f"the current version for the rest of the session."
+    )
+
+
+def check_ref_unread(session_id: str, state: dict) -> str:
+    """The ref file SessionStart could not inject has not been Read yet ->
+    demand every prompt until evidence capture records the read (SIMP-D2-176)."""
+    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id)
+    if not isinstance(ref, dict) or ref.get("mode") != "read" or ref.get("read_at"):
+        return ""
+    state["ref_unread"] = ref.get("path")
+    return (
+        f"- REF FILE NOT READ: {ref.get('path')} ({ref.get('lines')} lines) was too large for "
+        f"Claude Code's 10,000-character hook limit, so it was not injected at session start. "
+        f"Read the whole file now with the Read tool, before anything else, and follow it for "
+        f"the rest of the session."
     )
 
 
@@ -853,7 +885,8 @@ def main() -> int:
         ("sweep", lambda: check_sweep(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
-        ("ref_drift", lambda: check_ref_drift(state, active)),
+        ("ref_drift", lambda: check_ref_drift(state, active, session_id)),
+        ("ref_unread", lambda: check_ref_unread(session_id, state)),
         ("branch_drift", lambda: check_branch_drift(state, stamped)),
         ("setting_drift", lambda: check_setting_drift(state, stamped)),
         ("setting_invalid", lambda: check_setting_invalid(state)),
@@ -891,6 +924,8 @@ def main() -> int:
     out = {}
     if demands:
         out["systemMessage"] = "[protocol-gate: " + ", ".join(n for n, _ in demands) + "]"
+        if any(n == "ref_unread" for n, _ in demands):
+            out["systemMessage"] += f" [ref-file-unread: {state.get('ref_unread')}]"
         if any(n == "branch_drift" for n, _ in demands):
             a, b = state.get("branch_drift", ["?", "?"])
             # The marker names the remedy and the risk (SIMP-D2-160): a user who

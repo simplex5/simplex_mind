@@ -219,8 +219,27 @@ def test_ref_drift_demands_reread_once(gate_env, fake_projects):
     rc, out = gate_env.run("rd1")
     assert "ref_drift" in out["systemMessage"]
     assert "REF FILE CHANGED" in out["hookSpecificOutput"]["additionalContext"]
+    assert "The copy injected at SessionStart is a snapshot" in out["hookSpecificOutput"]["additionalContext"]
     rc, out = gate_env.run("rd1")
     assert out is None  # once per session
+
+
+def test_ref_drift_in_read_mode_does_not_speak_of_an_injected_copy(gate_env, fake_projects):
+    """SIMP-D2-176: a ref file too large to inject was read, not injected."""
+    import time
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    _ref_state("rd3", mode="read", path=ref.as_posix(), lines=434, read_at="2026-10-20 10:00:00")
+    rc, out = gate_env.run("rd3")
+    assert out is None
+    time.sleep(1.1)  # session_start has second resolution
+    ref.write_text("changed\n", encoding="utf-8")
+    rc, out = gate_env.run("rd3")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (f"- REF FILE CHANGED: {ref.as_posix()} was modified after this session started. It was "
+            f"too large to inject at SessionStart, so a read of it from before the change is out of "
+            f"date — Read the whole file again now and follow the current version for the rest of "
+            f"the session.") in ctx
+    assert "snapshot" not in ctx and "injected at SessionStart" not in ctx
 
 
 def test_ref_present_before_session_is_quiet(gate_env, fake_projects):
@@ -964,3 +983,76 @@ def test_gate_resolves_through_the_session_stamp(gate_env, on_branch, tmp_path):
     on_branch("develop")                               # no setting, no mapped branch: only the stamp
     rc, out = gate_env.run("rs1")
     assert "REF FILE CHANGED" in out["hookSpecificOutput"]["additionalContext"]
+
+
+# ── SIMP-D2-176: the ref file too large to inject is read before anything else ─
+
+REF_UNREAD_PATH = "/projects/alpha/CLAUDE.md.ref"
+
+
+def _ref_state(session_id, **state):
+    from memory import hook_state
+    hook_state.set_state(hook_state.REF_FILE_HOOK, session_id, state)
+
+
+def test_an_unread_ref_file_is_demanded_on_every_prompt(gate_env):
+    _ref_state("ru1", mode="read", path=REF_UNREAD_PATH, lines=434, read_at=None)
+    for _ in range(2):
+        rc, out = gate_env.run("ru1", prompt="what is next")
+        assert rc == 0
+        assert out["systemMessage"].startswith("[protocol-gate: ref_unread]")
+        assert f"[ref-file-unread: {REF_UNREAD_PATH}]" in out["systemMessage"]
+        assert (f"- REF FILE NOT READ: {REF_UNREAD_PATH} (434 lines) was too large for Claude Code's "
+                f"10,000-character hook limit, so it was not injected at session start. Read the whole "
+                f"file now with the Read tool, before anything else, and follow it for the rest of the "
+                f"session.") in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_recorded_read_ends_the_demand(gate_env):
+    _ref_state("ru2", mode="read", path=REF_UNREAD_PATH, lines=434, read_at=None)
+    rc, out = gate_env.run("ru2", prompt="what is next")
+    assert "ref_unread" in out["systemMessage"]
+    _ref_state("ru2", mode="read", path=REF_UNREAD_PATH, lines=434, read_at="2026-10-20 10:00:00")
+    rc, out = gate_env.run("ru2", prompt="what is next")
+    assert out is None
+
+
+@pytest.mark.parametrize("state", [None, {"mode": "inline"}])
+def test_inline_or_no_ref_state_is_quiet(gate_env, state):
+    if state is not None:
+        _ref_state("ru3", **state)
+    rc, out = gate_env.run("ru3", prompt="what is next")
+    assert out is None
+
+
+def test_a_new_session_start_after_a_read_brings_the_demand_back(gate_env, monkeypatch, capsys):
+    """A compaction drops the read from context; its SessionStart rewrites the state."""
+    from memory import session_digest
+    owed = {"mode": "read", "path": REF_UNREAD_PATH, "lines": 434, "read_at": None}
+    monkeypatch.setattr(session_digest, "render_hook", lambda: ("digest", "[ref-file: …]", dict(owed)))
+    monkeypatch.setattr(session_digest, "_export_session_project", lambda sid: None)
+
+    def session_start(source):
+        payload = json.dumps({"session_id": "ru4", "hook_event_name": "SessionStart",
+                              "source": source}).encode()
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload), isatty=lambda: False))
+        session_digest.main(["--hook"])
+        capsys.readouterr()
+
+    session_start("startup")
+    rc, out = gate_env.run("ru4", prompt="what is next")
+    assert "ref_unread" in out["systemMessage"]
+    _ref_state("ru4", **{**owed, "read_at": "2026-10-20 10:00:00"})     # the Read was recorded
+    rc, out = gate_env.run("ru4", prompt="what is next")
+    assert out is None
+    session_start("compact")
+    rc, out = gate_env.run("ru4", prompt="what is next")
+    assert f"[ref-file-unread: {REF_UNREAD_PATH}]" in out["systemMessage"]
+
+
+def test_a_broken_ref_unread_check_degrades_visibly(gate_env, monkeypatch):
+    def boom(session_id, state):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(protocol_gate, "check_ref_unread", boom)
+    rc, out = gate_env.run("ru5", prompt="what is next")
+    assert rc == 0 and "ref_unread check failed (RuntimeError)" in out["systemMessage"]

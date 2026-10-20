@@ -19,10 +19,10 @@ from memory import hook_state
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
 
-    def run(tool_name, tool_input, tool_response=None, session_id="s1"):
+    def run(tool_name, tool_input, tool_response=None, session_id="s1", **extra):
         payload = json.dumps({"session_id": session_id, "tool_name": tool_name,
                               "tool_input": tool_input, "tool_response": tool_response,
-                              "cwd": str(tmp_path)}).encode()
+                              "cwd": str(tmp_path), **extra}).encode()
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload)))
         import contextlib
         buf = io.StringIO()
@@ -189,3 +189,99 @@ def test_a_quoted_mention_of_a_commit_leaves_no_commit_row(env):
     env.run("Bash", {"command": "cat > p.py <<'EOF'\nprint(\"run git_commit.py commit -m x\")\nEOF\ntail -1 run.log"},
             {"stdout": "[INFO 20261013] starting", "stderr": "", "interrupted": False})
     assert env.rows() == []
+
+
+# ── SIMP-D2-176: a whole Read of the oversized ref file is recorded ──────────
+
+def _ref_owed(env, session_id="s1"):
+    ref = env.tmp / "proj" / "CLAUDE.md.ref"
+    ref.parent.mkdir(exist_ok=True)
+    ref.write_text("rules\n", encoding="utf-8")
+    hook_state.set_state(hook_state.REF_FILE_HOOK, session_id,
+                         {"mode": "read", "path": ref.as_posix(), "lines": 1, "read_at": None})
+    return ref
+
+
+def _read_at(session_id="s1"):
+    return hook_state.get_state(hook_state.REF_FILE_HOOK, session_id)["read_at"]
+
+
+def _db_rows(env):
+    con = hook_state.get_connection()
+    n = sum(con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("hook_events", "hook_session_state", "evidence"))
+    con.close()
+    return n
+
+
+@pytest.mark.parametrize("style", ["native", "posix"])
+def test_a_whole_read_of_the_ref_file_is_recorded(env, style):
+    ref = _ref_owed(env)
+    path = str(ref) if style == "native" else ref.as_posix()     # H:\a\b and H:/a/b on Windows
+    rc, out = env.run("Read", {"file_path": path})
+    assert rc == 0 and out is None
+    assert _read_at() and len(_read_at()) == 19
+    assert env.rows() == []                                       # no evidence row for a Read
+
+
+def test_a_read_from_the_top_with_offset_one_counts(env):
+    ref = _ref_owed(env)
+    env.run("Read", {"file_path": str(ref), "offset": 1})
+    assert _read_at()
+
+
+@pytest.mark.parametrize("extra", [{"offset": 50}, {"limit": 100}, {"offset": 1, "limit": 2000}])
+def test_a_partial_read_records_nothing(env, extra):
+    ref = _ref_owed(env)
+    rc, out = env.run("Read", {"file_path": str(ref), **extra})
+    assert rc == 0 and out is None and _read_at() is None
+
+
+def test_a_read_of_another_file_records_nothing(env):
+    _ref_owed(env)
+    other = env.tmp / "proj" / "README.md"
+    other.write_text("x\n", encoding="utf-8")
+    rc, out = env.run("Read", {"file_path": str(other)})
+    assert rc == 0 and out is None and _read_at() is None
+
+
+def test_a_subagents_read_records_nothing(env):
+    """A subagent's call carries the parent's session id; agent_type tells it apart.
+    Its Read put the file in the subagent's context, not the main agent's."""
+    ref = _ref_owed(env)
+    before = _db_rows(env)
+    rc, out = env.run("Read", {"file_path": str(ref)}, agent_type="scribe")
+    assert rc == 0 and out is None and _read_at() is None and _db_rows(env) == before
+    env.run("Read", {"file_path": str(ref)})                      # the main agent's own Read
+    assert _read_at()
+
+
+def test_a_read_in_another_session_records_nothing(env):
+    ref = _ref_owed(env, "s1")
+    env.run("Read", {"file_path": str(ref)}, session_id="s2")
+    assert _read_at("s1") is None
+
+
+@pytest.mark.parametrize("state", [None, {"mode": "inline"},
+                                   {"mode": "read", "path": "/x", "lines": 1, "read_at": "2026-10-20 10:00:00"}])
+def test_a_read_with_nothing_owed_writes_nothing(env, state):
+    if state is not None:
+        hook_state.set_state(hook_state.REF_FILE_HOOK, "s1", state)
+    before = _db_rows(env)
+    rc, out = env.run("Read", {"file_path": str(env.tmp / "any.py")})
+    assert rc == 0 and out is None and _db_rows(env) == before
+
+
+def test_a_broken_state_store_never_prints_on_a_read(env, monkeypatch):
+    ref = _ref_owed(env)
+
+    def boom(*a, **kw):
+        raise RuntimeError("hooks.db exploded")
+    monkeypatch.setattr(hook_state, "get_state", boom)
+    rc, out = env.run("Read", {"file_path": str(ref)})
+    assert rc == 0 and out is None
+    con = sqlite3.connect(env.tmp / "hooks.db")
+    (outcome,) = con.execute("SELECT outcome FROM hook_events WHERE hook='evidence_capture' "
+                             "ORDER BY id DESC LIMIT 1").fetchone()
+    con.close()
+    assert outcome == "degraded"

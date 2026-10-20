@@ -12,6 +12,10 @@ Unlike memory_read.py which dumps everything, this produces focused output:
    (SIMP-D2-062): the ref-file load was the only session-start step with zero
    machine enforcement, and a task-shaped first prompt made a session skip it.
    Appended AFTER the 200-line cap (the animal-town ref alone is 214 lines).
+   In hook mode the whole text stays within HOOK_TEXT_BUDGET (SIMP-D2-176):
+   Claude Code shows a longer hook string only as a 2,000-character preview.
+   A ref file that does not fit is replaced by a directive to Read it, which
+   the protocol gate repeats until evidence capture records the read.
 7. RESUME line — under the Branch line, the newest `HAND-OVER:` note on an
    open, in-progress, blocked or parked ticket, with the time it was written
    (SIMP-D1-079): SessionStart also fires after /clear, so the session that
@@ -679,7 +683,11 @@ def ref_section():
     """Render the project ref-file section. Returns (section_text, marker):
     the marker is the one-line terminal notice (systemMessage) so the user can
     see the injection happen (visible-markers rule, memory #78)."""
-    info = _get_ref_file()
+    return _ref_section_for(_get_ref_file())
+
+
+def _ref_section_for(info):
+    """ref_section() for an already-read _get_ref_file() result."""
     branch = _get_current_branch()
     if info is None:
         return (f"## Project Ref File\nNo active project on branch `{branch}` — brain tools only "
@@ -702,22 +710,50 @@ def ref_section():
             f"[ref-file: {shown} injected — {n} lines]")
 
 
-def generate_digest() -> str:
-    """Generate the session digest."""
+def _collect() -> Dict[str, Any]:
+    """Everything the digest shows, gathered once, in the order the sections
+    are written. _compose renders it; the hook path renders it again with
+    fewer rows when the text must shrink (SIMP-D2-176)."""
+    data: Dict[str, Any] = {
+        "title": f"# Session Digest — {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "branch": _get_current_branch(),
+    }
+    data["setting_project"] = _setting_project()
+    data["resume"] = _get_resume_line()
+    data["tickets"] = _get_open_tickets()
+    data["checklist"] = _get_checklist_line()
+    data["decisions"], data["decisions_error"] = _get_recent_decisions()
+    data["systems"] = _get_active_systems_summary()
+    data["project_systems"] = (_project_systems_block(data["setting_project"])
+                               if data["setting_project"] else [])
+    data["commits"], data["git_error"] = _get_recent_git()
+    data["subconscious"] = _get_subconscious_status()
+    data["distiller"] = _get_distiller_status()
+    data["sweep"] = _get_sweep_status()
+    data["env"] = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
+    return data
+
+
+def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions=None,
+             systems=None, commits=None) -> str:
+    """The digest text from _collect's data. `directive` is a line placed
+    under the Branch / Project / RESUME lines. awaiting, decisions, systems
+    and commits keep only that many rows of their list (None: all of them)."""
     parts = []
-    parts.append(f"# Session Digest — {datetime.now().strftime('%Y-%m-%d %H:%M')}")
-    parts.append(f"Branch: `{_get_current_branch()}`")
-    setting_project = _setting_project()
+    parts.append(data["title"])
+    parts.append(f"Branch: `{data['branch']}`")
+    setting_project = data["setting_project"]
     if setting_project:
         parts.append(f"Project: `{setting_project.get('name')}` (active_project setting; "
                      f"this session's tickets and memory go to it)")
-    resume_line = _get_resume_line()
-    if resume_line:
-        parts.append(resume_line)
+    if data["resume"]:
+        parts.append(data["resume"])
+    if directive:
+        parts.append(directive)
     parts.append("")
 
     # 1. Open tickets
-    tickets = _get_open_tickets()
+    tickets = data["tickets"]
     parts.append("## Tickets")
     if tickets.get("error"):
         parts.append(f"Open: UNAVAILABLE — {tickets['error']} (run doctor.py)")
@@ -742,29 +778,31 @@ def generate_digest() -> str:
             parts.append(f"  {t.get('id')} — {t.get('title')}")
     if tickets.get('pending_user'):
         parts.append("AWAITING YOUR CONFIRMATION (user-reported fixes — please test):")
-        for t in tickets['pending_user']:
+        shown = tickets['pending_user'][:awaiting]
+        for t in shown:
             line = f"  {t.get('id')} — {t.get('title')}"
             if t.get('checklist'):  # the file to run (SIMP-D2-080)
                 line += f" — checklist: {t['checklist']}"
             parts.append(line)
-        hidden = tickets.get('pending_total', 0) - len(tickets['pending_user'])
+        # counted against the uncapped total, so a list cut here or by the DB cap reads the same
+        total = max(tickets.get('pending_total', 0), len(tickets['pending_user']))
+        hidden = total - len(shown)
         if hidden > 0:  # a cut list must say so (SIMP-D2-135: 116 awaiting rendered as 50)
             parts.append(f"  …and {hidden} more — run "
                          f"`simplex ticket list --status pending_user_verification --limit 0`")
-    checklist_line = _get_checklist_line()
-    if checklist_line:
-        parts.append(checklist_line)
+    if data["checklist"]:
+        parts.append(data["checklist"])
     parts.append("")
 
-    # 2. Recent decisions
-    decisions, decisions_error = _get_recent_decisions()
-    if decisions_error:
+    # 2. Recent decisions (newest first: a cut drops the oldest)
+    decision_rows = data["decisions"][:decisions]
+    if data["decisions_error"]:
         parts.append("## Recent Decisions (14d)")
-        parts.append(f"UNAVAILABLE — {decisions_error} (run doctor.py)")
+        parts.append(f"UNAVAILABLE — {data['decisions_error']} (run doctor.py)")
         parts.append("")
-    elif decisions:
+    elif decision_rows:
         parts.append("## Recent Decisions (14d)")
-        for d in decisions:
+        for d in decision_rows:
             created = _decided_at(d)[:10]
             content = d.get('content', '')
             if len(content) > DECISION_CHARS:
@@ -773,78 +811,164 @@ def generate_digest() -> str:
         parts.append("")
 
     # 3. Active systems summary
-    systems = _get_active_systems_summary()
-    project_systems = _project_systems_block(setting_project) if setting_project else []
-    if systems or project_systems:
+    system_lines = list(data["systems"])
+    if data["project_systems"]:
+        if system_lines:
+            system_lines.append("")
+        system_lines.extend(data["project_systems"])
+    system_lines = system_lines[:systems]
+    while system_lines and not system_lines[-1]:
+        system_lines.pop()
+    if system_lines:
         parts.append("## Active Systems")
-        for s in systems:
-            parts.append(s)
-        if project_systems:
-            if systems:
-                parts.append("")
-            parts.extend(project_systems)
+        parts.extend(system_lines)
         parts.append("")
 
     # 4. Recent git
-    commits, git_error = _get_recent_git()
-    if git_error:
+    commit_rows = data["commits"][:commits]
+    if data["git_error"]:
         parts.append("## Recent Commits")
-        parts.append(f"UNAVAILABLE — {git_error}")
+        parts.append(f"UNAVAILABLE — {data['git_error']}")
         parts.append("")
-    elif commits:
+    elif commit_rows:
         parts.append("## Recent Commits")
-        for c in commits:
+        for c in commit_rows:
             parts.append(f"- {c}")
         parts.append("")
 
     # 5. Subconscious miss audit — only when there is something to act on
-    sub = _get_subconscious_status()
-    if sub:
+    if data["subconscious"]:
         parts.append("## Subconscious")
-        for line in sub:
+        for line in data["subconscious"]:
             parts.append(line)
         parts.append("")
 
     # 6. Distiller queue — only when candidates await review
-    pending_mem = _get_distiller_status()
-    if pending_mem:
+    if data["distiller"]:
         parts.append("## Memory Candidates")
-        parts.extend(pending_mem)
+        parts.extend(data["distiller"])
         parts.append("")
 
     # 7. Retire sweep — only once the weekly job has run (SIMP-D2-102)
-    sweep = _get_sweep_status()
-    if sweep:
+    if data["sweep"]:
         parts.append("## Memory Sweep")
-        parts.extend(sweep)
+        parts.extend(data["sweep"])
         parts.append("")
 
-    env_issues = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
-    if env_issues:
+    if data["env"]:
         parts.append("## Environment")
-        for line in env_issues:
+        for line in data["env"]:
             parts.append(line)
         parts.append("")
 
     return '\n'.join(parts)
 
 
-def render(include_ref: bool = True):
-    """Digest body (capped at 200 lines) + the ref-file section appended
-    AFTER the cap. Returns (text, marker)."""
-    digest = generate_digest()
-    line_count = len(digest.split('\n'))
+def generate_digest() -> str:
+    """Generate the session digest."""
+    return _compose(_collect())
 
-    if line_count > 200:
+
+def _cap_lines(digest: str) -> str:
+    """The digest body capped at 200 lines; the ref section is appended after."""
+    if len(digest.split('\n')) > 200:
         # Trim to keep under 200 lines — the ref section below is exempt
         lines = digest.split('\n')[:200]
         lines.append("\n*[truncated — digest exceeded 200 lines]*")
         digest = '\n'.join(lines)
+    return digest
 
+
+def render(include_ref: bool = True):
+    """Digest body (capped at 200 lines) + the ref-file section appended
+    AFTER the cap. Returns (text, marker)."""
+    digest = _cap_lines(generate_digest())
     if not include_ref:
         return digest, ""
     section, marker = ref_section()
     return digest.rstrip('\n') + '\n\n' + section, marker
+
+
+# Claude Code caps every hook string at 10,000 characters: a longer one is
+# saved to a file and Claude gets its path and a 2,000-character preview, with
+# no request to read it (SIMP-D2-176; the animal-town digest was ~56,000).
+HOOK_TEXT_LIMIT = 10_000
+HOOK_TEXT_BUDGET = 9_500
+SHORTENED_LINE = ("(digest shortened to fit Claude Code's 10,000-character hook limit — "
+                  "run `simplex digest` to see all of it)")
+# What gives way, in order, when the hook text is over budget: a _compose
+# keyword and the _collect list it cuts.
+SHRINK_ORDER = (("awaiting", lambda d: d["tickets"].get("pending_user") or []),
+                ("decisions", lambda d: d["decisions"]),
+                ("systems", lambda d: d["systems"] + ([""] if d["systems"] and d["project_systems"] else [])
+                 + d["project_systems"]),
+                ("commits", lambda d: d["commits"]))
+
+
+def hook_text_len(text: str) -> int:
+    """Length as Claude Code measures it: JavaScript string length, in UTF-16
+    code units (a character outside the BMP, e.g. an emoji, counts 2)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def ref_read_directive(path: Path, lines: int) -> str:
+    """The line that replaces an oversized ref file near the digest's top."""
+    return (f"[ref-file: {path.as_posix()} — {lines} lines, not injected: too large for Claude "
+            f"Code's 10,000-character hook limit] Read the whole file now with the Read tool, "
+            f"before anything else, and follow it for the rest of the session; these are the "
+            f"active project's standing instructions. The protocol gate repeats this demand on "
+            f"every prompt until the read is recorded.")
+
+
+def render_hook():
+    """The SessionStart hook text within HOOK_TEXT_BUDGET. Returns (text,
+    marker, ref_state), ref_state being what the protocol gate reads.
+
+    When the digest and the whole ref section fit, the output is render()'s.
+    Otherwise the ref file is left out and a directive to Read it goes under
+    the Branch lines (read mode), and if the text is still over budget the
+    awaiting rows, decisions, systems and commits give way in that order,
+    then whole lines from the end; a shortened digest ends with SHORTENED_LINE."""
+    data = _collect()
+    info = _get_ref_file()
+    section, marker = _ref_section_for(info)
+    text = _cap_lines(_compose(data)).rstrip('\n') + '\n\n' + section
+    if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+        return text, marker, {"mode": "inline"}
+
+    directive, tail, ref_state = "", section, {"mode": "inline"}
+    if info is not None and info[1] is not None:   # a ref file that was read: Read it instead
+        path, content, _ = info
+        n = len(content.splitlines())
+        directive, tail = ref_read_directive(path, n), ""
+        marker = f"[ref-file: {path.as_posix()} — {n} lines, too large to inject: the agent must Read it]"
+        ref_state = {"mode": "read", "path": path.as_posix(), "lines": n, "read_at": None}
+
+    limits: Dict[str, Any] = {}
+
+    def build(shortened: bool) -> str:
+        body = _cap_lines(_compose(data, directive, **limits)).rstrip('\n')
+        if tail:
+            body += '\n\n' + tail.rstrip('\n')
+        return body + ('\n\n' + SHORTENED_LINE if shortened else '') + '\n'
+
+    text = build(False)
+    if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+        return text, marker, ref_state
+    for key, rows in SHRINK_ORDER:
+        for keep in range(len(rows(data)) - 1, -1, -1):
+            limits[key] = keep
+            text = build(True)
+            if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+                return text, marker, ref_state
+    # Last resort: whole lines from the end, the directive near the top stays.
+    lines = build(False).rstrip('\n').split('\n')
+    while lines:
+        text = '\n'.join(lines) + '\n\n' + SHORTENED_LINE + '\n'
+        if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+            break
+        lines.pop()
+    return text, marker, ref_state
 
 
 def _hook_state():
@@ -933,16 +1057,36 @@ def _export_session_project(sid: str) -> None:
                              reason=f"{type(e).__name__}: {e}")
 
 
+def _record_ref_state(sid: str, ref_state) -> None:
+    """Write this SessionStart's ref-file mode to hooks.db for the protocol
+    gate and evidence capture (SIMP-D2-176). Every SessionStart rewrites it,
+    so a compaction, which drops an earlier read from context, makes the gate
+    demand the read again. A failure is logged and never reaches the digest."""
+    if not sid:
+        return
+    hook_state = _hook_state()
+    try:
+        if not hook_state.set_state(hook_state.REF_FILE_HOOK, sid, ref_state):
+            raise RuntimeError("hooks.db write failed")
+    except Exception as e:
+        hook_state.log_event("session_digest", sid, "ref_state", "degraded",
+                             reason=f"{type(e).__name__}: {e}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Session-start digest")
     ap.add_argument('--hook', action='store_true',
                     help='SessionStart hook mode: JSON envelope with additionalContext + a '
-                         'visible systemMessage marker (plain text otherwise)')
+                         'visible systemMessage marker, within Claude Code\'s hook-text limit '
+                         '(plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
         sid = _stamp_session_start_from_stdin()
         _export_session_project(sid)
-    text, marker = render()
+        text, marker, ref_state = render_hook()
+        _record_ref_state(sid, ref_state)
+    else:
+        text, marker = render()
     if args.hook:
         print(json.dumps({
             "systemMessage": marker,
