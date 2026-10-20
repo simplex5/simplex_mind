@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -210,6 +211,27 @@ def test_requests_another_site_makes_through_the_browser_are_refused(running):
 
 def test_server_binds_loopback_only(running):
     assert running.httpd.server_address[0] == "127.0.0.1"
+
+
+def test_server_binds_without_a_reverse_dns_lookup(office_dir, monkeypatch):
+    """HTTPServer.server_bind calls socket.getfqdn() between bind and listen; where
+    reverse DNS is slow the port refuses every connection meanwhile (SIMP-D2-173)."""
+    def no_dns(*_):
+        raise AssertionError("socket.getfqdn was called")
+
+    monkeypatch.setattr(socket, "getfqdn", no_dns)
+    office = office_server.Office(FakeWatcher(), office_dir=office_dir, instance_id="test-instance")
+    httpd = office_server.build_server(office, 0)
+    thread = threading.Thread(target=office_server.serve, args=(httpd, 0.05), daemon=True)
+    thread.start()
+    try:
+        assert httpd.server_name == "127.0.0.1"
+        assert httpd.server_port == httpd.server_address[1]
+        assert _request(httpd.server_address[1], "GET", "/health")[0] == 200
+    finally:
+        office.close()
+        httpd.shutdown()
+        thread.join(timeout=5)
 
 
 # ── the event stream ────────────────────────────────────────────────────────
@@ -446,15 +468,36 @@ def test_spawn_starts_a_detached_process_that_writes_to_the_log(tmp_path):
     assert b"office-spawn-ok" in log_path.read_bytes()
 
 
-def test_up_status_down_with_a_real_background_office(cmd_env, office_dir, capsys):
+def _office_log_tail(lines: int = 40) -> str:
+    """The background office's own output, so a failed start shows why on CI."""
+    try:
+        text = office_cmd.LOG_FILE.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"no log written ({office_cmd.LOG_FILE})"
+    tail = text.splitlines()[-lines:]
+    if not tail:
+        return f"the log is empty ({office_cmd.LOG_FILE})"
+    return f"last {len(tail)} line(s) of {office_cmd.LOG_FILE}:\n" + "\n".join(tail)
+
+
+def test_up_status_down_with_a_real_background_office(cmd_env, office_dir, capsys, monkeypatch):
     """The whole path once for real: spawn, state file, /health, stop. --only
     keeps the child off this machine's real transcript folders."""
     watched = cmd_env.tmp / "transcripts"
     watched.mkdir()
     port = _free_port()
+    spawned = []
+    real_spawn = office_cmd._spawn
+
+    def spawn(*args):
+        spawned.append(real_spawn(*args))
+        return spawned[-1]
+
+    monkeypatch.setattr(office_cmd, "_spawn", spawn)
     try:
-        assert cmd_env.run("up", "--port", str(port), "--office-dir", str(office_dir),
-                           "--dir", str(watched), "--only") == 0
+        code = cmd_env.run("up", "--port", str(port), "--office-dir", str(office_dir),
+                           "--dir", str(watched), "--only")
+        assert code == 0, _office_log_tail()
         out = capsys.readouterr().out
         assert f"OK office running at http://127.0.0.1:{port} (pid " in out and "WARN" not in out
         state = json.loads(cmd_env.state.read_text(encoding="utf-8"))
@@ -471,9 +514,18 @@ def test_up_status_down_with_a_real_background_office(cmd_env, office_dir, capsy
         assert capsys.readouterr().out.strip() == "OK office stopped"
         assert not cmd_env.state.exists()
         assert office_cmd.probe(port)[0] == office_cmd.FREE
-    finally:
-        if office_cmd.probe(port)[0] != office_cmd.FREE:  # a failed assert must not leave it running
+    finally:  # a failed assert must not leave it running
+        if office_cmd.probe(port)[0] != office_cmd.FREE:
             office_cmd._request_shutdown(port, str(office_cmd.read_state().get("instance", "")))
+        # A child that never answered (bound but not listening reads as FREE) gets no
+        # shutdown request: end the process `up` started. On Windows that is the venv
+        # launcher, and ending it ends the server under it.
+        for process in spawned:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
 
 
 # ── the committed page bundle ───────────────────────────────────────────────

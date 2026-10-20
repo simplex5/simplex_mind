@@ -1,14 +1,19 @@
 # Project layer spec: the project manifest and the hook relay
 
-**Status:** DRAFT v1, for agreement by all three machines (D2, D1, L3) before any relay code is written.
-**Written by:** the session on the user's Windows machine (`D2`), ticket SIMP-D2-170.
-**Decision it implements:** `docs/handover/2026-10-19-joint-decision-project-layer.md`. Since then it has folded in
-`2026-10-19-linux-confirms-joint-decision.md` (gaps 1 to 3) and `2026-10-19-mac-answers-joint-decision.md`
-(findings A to D, the `mcp_servers` change, the generic implementer).
+**Status:** FINAL v1. Agreed by the Windows (D2), Linux (D1) and Mac (L3) sessions on 2026-10-19 through the
+group plan `docs/plans/2026-10-19-project-layer-group-plan.md` (steps A1 to A4).
+**Written by:** the D2 session, ticket SIMP-D2-170; finalized in plan step C1 (SIMP-D2-173).
+**Folds in:**
+- the decision `docs/handover/2026-10-19-joint-decision-project-layer.md`;
+- Linux's gaps 1 to 3 and its six review changes (`2026-10-19-linux-confirms-joint-decision.md`,
+  `2026-10-19-linux-review-project-layer-spec.md`);
+- the Mac's findings A to D, its `mcp_servers` change and its review (`2026-10-19-mac-answers-joint-decision.md`,
+  `2026-10-19-mac-review-project-layer-spec.md`);
+- D2's Windows notes;
+- the plan's safety rules.
 
-**How to answer:** a hand-over doc in `docs/handover/` that agrees, or names the section number and the change.
-After agreement this file loses its DRAFT status. It stays in `docs/` as the reference that relay, generator
-and doctor code is reviewed against.
+This file is the reference that relay, generator, setting and doctor code is reviewed against. A change to it
+after FINAL is agreed the same way as the plan: an edit pushed to develop and marked by every session.
 
 Words used here:
 - **Brain:** simplex_mind.
@@ -22,28 +27,48 @@ Words used here:
 ## 1. What the project layer is
 
 1. The brain always runs `develop`. The current project is the `active_project` key in the local, untracked
-   `database/config.json`, written by `simplex project use <name>` (D1, piece 1).
+   `database/config.json`, written by `simplex project use <name>` and removed by `simplex project use --clear`
+   (plan step C6).
 2. A project that needs extras describes them in **one manifest file in its own repository**. A project with no
    extras needs no manifest and nothing else.
-3. Extras are of six kinds:
+3. Extras are of seven kinds:
    - **hooks:** commands run at fixed moments.
    - **roles:** agent definitions.
    - **procedures:** today's skills.
    - **mcp_servers.**
    - **requires:** things installed on the machine by someone else.
    - **agent-specific settings:** fenced by agent name.
+   - **the project's systems file:** what used to be its `systems.md` section on its brain branch.
 4. **Hooks** go through the **relay**: one brain program registered with the agent for every brain event. The
    relay translates the agent's hook input into the brain's input (section 4), runs the project's commands, and
    translates their answers back. Project commands never see the agent's format.
 5. **Everything else** is turned into the agent's own files by the **generator**, which runs only on
    `simplex project use`. The generated files are git-ignored and never committed (section 7).
-6. The manifest is the only source. Generated files are copies, and doctor checks they still match.
+6. The manifest and the files it names are the only source. Generated files are copies, and doctor checks they
+   still match.
+7. **Which project a session belongs to is fixed at session start** (section 4.4), for every brain component
+   that runs in the session: the relay, the brain's own hooks (ticket gate, memory recall, protocol gate,
+   evidence capture, the digest) and the brain tools the agent runs through the shell. The resolver
+   (`project_resolver.py`) answers in this order:
+   1. **the session's stamp**, when the caller knows its session id: the project recorded in hooks.db by the
+      SessionStart stamp. Hooks know their session id (it is in every hook's input), so they pass it;
+   2. `SIMPLEX_PROJECT`, exported into the agent's shell at session start, for shell-run brain tools, which do
+      not know their session id;
+
+   **Steps 1 and 2 exist only when `active_project` is set at session start.** In branch mode (no setting)
+   the SessionStart hook stamps no project and exports no `SIMPLEX_PROJECT`, so every caller falls through to
+   step 4 and a mid-session `git checkout` moves hooks and tools to the new branch's project exactly as today;
+   only the branch-drift marker warns, as it does now. This keeps new code inert until the setting is used
+   (section 12, rule 3).
+   3. the `active_project` setting, for anything outside a session (scheduled tasks, a terminal) and as the
+      fallback when steps 1 and 2 give nothing;
+   4. the brain branch, as today. This is branch mode, kept during the changeover (section 6).
 
 ## 2. Where the manifest lives
 
 - `projects.yaml` entry key `manifest:`, a path relative to the project's `path`. The default is `simplex.yaml`
-  in the project root. The relay and generator **MUST** refuse a manifest path that resolves outside the
-  project's folder (D1 note).
+  in the project root.
+- The relay and generator **MUST** refuse a manifest path that resolves outside the project's folder.
 - A missing default file means "no extras". A `manifest:` key naming a missing file is an error that doctor
   reports.
 
@@ -53,6 +78,8 @@ YAML. Every relative path in it resolves inside the project's folder, except ref
 
 ```yaml
 version: 1                      # manifest format version; the relay refuses a major version it does not know
+
+systems: simplex-systems.md     # section 3.10; default shown; relative to the manifest's folder
 
 hooks:                          # section 3.1
   <brain event>:                # session_start | prompt | before_tool | after_tool | stop | subagent_stop
@@ -94,16 +121,53 @@ claude_code:                    # section 3.9, Claude Code only, fenced by name
 - A project that declares nothing for an event costs one relay start-up and an immediate exit. Measured on D2:
   about 85 ms. Hooks for one event run side by side, so in practice there is no added wait.
 
-### 3.2 How a command runs (Linux gap 1, Mac and D2 additions)
+### 3.2 How a command runs
 
 | `run:` | Interpreter | Rule |
 |---|---|---|
-| `brain-python` (default) | the interpreter the relay itself runs under | for stdlib-only scripts; no `py` launcher involved, so no shebang trap (SIMP-D2-165) |
-| `project-python` | the manifest's `python:` path | **MUST** resolve inside the project folder; for scripts that need the project's own packages |
-| `program` | a name from the manifest's `programs:` list, resolved on PATH | the relay logs the **resolved absolute path** of every run to hooks.db, and doctor prints it, so a changed PATH shows (Mac). **On Windows only `.exe` is accepted**: `.cmd`/`.bat` run through `cmd.exe`, which re-parses arguments and can be made to run extra commands, so the relay refuses them (D2). A tool shipped as a `.cmd` shim, such as `npx`, is declared as `node.exe` plus its script. |
+| `brain-python` (default) | the interpreter the relay itself runs under, started with **`-S`** | standard library only (below) |
+| `project-python` | the manifest's `python:` path | for scripts that need the project's own packages |
+| `program` | a name from the manifest's `programs:` list, resolved on the hook's PATH | for tools (`uv`, `node`, `adb`, ...) |
 
-For every kind:
-- `script:` **MUST** resolve inside the project folder, or the owner's folder for a reference (3.6).
+**`brain-python`:**
+- **`-S` (no site packages) is the only flag**, so a script can import the standard library and nothing from
+  the brain's venv. A hidden dependency then fails at once in the project's own testing, not later when a brain
+  dependency changes.
+- **Never `-I` or `-E`:** they also drop environment variables, and the brain on Windows relies on
+  `PYTHONUTF8=1` (set in `.claude/settings.json`); without it Windows Python decodes with the machine's code
+  page.
+- **The interpreter is not the same on every machine.** Hooks run through `py` on Windows (the system Python)
+  and through the brain's `venv/bin/python` on macOS and Linux, so the Python version can differ by machine.
+  Doctor prints the version the relay will use. A script **MUST NOT** rely on a newer Python than doctor reports
+  on every machine.
+
+**`project-python`:**
+- The `python:` path is checked **as written**: normalized, symlinks not followed. It **MUST** lie inside the
+  project folder, and a `pyvenv.cfg` **MUST** sit in the venv folder above it.
+- The path is not resolved, because a venv's interpreter on macOS and Linux is a symlink to the system Python,
+  outside every project folder. Following it would refuse every venv there.
+
+**`program`:**
+- The relay resolves the name in **the hook's own environment** (its PATH can differ from a terminal's, for
+  example without Homebrew's `/opt/homebrew/bin` on a Mac). It logs the **resolved absolute path** of every run
+  to hooks.db. Doctor resolves the same way and prints the same path, so a changed PATH shows.
+- **On Windows only `.exe` is accepted.** `.cmd` and `.bat` files run through `cmd.exe`, which re-parses
+  arguments and can be made to run extra commands, so the relay refuses them. A tool shipped as a `.cmd` shim,
+  such as `npx`, is declared as `node.exe` plus its script.
+- **Packages for a project command:** the recommended route is `uv`:
+
+  ```yaml
+  programs: [uv]
+  # args: ["run", "--no-project", "--with", "<pkg>==<ver>", "python", "<script>"]
+  ```
+
+  It builds a cached, pinned environment per command and needs no venv. The alternative is `project-python`
+  with a venv in the project folder. Project packages never go into the brain's venv; `pip_guard` (plan step C9)
+  refuses that.
+
+**For every kind:**
+- `script:` **MUST** resolve (symlinks followed) inside the project folder, or inside the owner's folder for a
+  reference (3.6).
 - Arguments are an argument list, never a shell string.
 - The working directory is the project folder.
 
@@ -118,8 +182,6 @@ For every kind:
 | `agent` | Agent |
 | `mcp:<server>/<tool>` or `mcp:<server>/*` | `mcp__<server>__<tool>` |
 | `any` | every tool (default when `tools:` is omitted) |
-
-An agent-specific tool name may be given under `claude_code:` (3.9) if ever needed; v1 has no case for it.
 
 ### 3.4 Roles
 
@@ -142,56 +204,79 @@ claude_code:
 - The generator writes `.claude/agents/<project>--<name>.md`. It sets `name: <project>--<name>` and lifts the
   `claude_code:` fields into Claude Code's own front matter.
 - `agent_guard.py` keeps working, because the generated file is a definition file.
-- **develop keeps a generic `project-implementer`** with no engine tools, beside the generic reviewer (Mac,
-  section 4 of its answers). A project declares its own implementer role only when it needs special tools.
+- A project's ref file that names its agents uses the generated names (`<project>--<name>`). The migration
+  rewrites them (section 10).
+- **develop keeps a generic `project-implementer`** with no engine tools, beside the generic reviewer. Most
+  projects are plain code and need no role of their own. A project declares its own implementer only when it
+  needs special tools. develop's Unity-flavoured `gameplay-implementer` and `playtest-verifier` move to the
+  Unity project as its roles (plan steps C7 and C11).
 
 ### 3.5 Procedures
 
 - A folder holding a `SKILL.md` (name, description, body) and any files it uses. The layout is kept as-is so it
   copies without change.
 - The generator writes `.claude/skills/<project>--<name>/`.
+- **A skill whose source lives in a project's repo is a procedure** of that project, even when an installer
+  copies it into `~/.claude/skills/` today. The installer retires when the procedure lands.
 
-### 3.6 References by owner (Mac finding B)
+### 3.6 References by owner
 
 - Each role, procedure and MCP server has **one owning project**: the one whose repo holds its source.
 - Another registered project lists it under `uses:` as `<owner>/<name>`. It is resolved inside the owner's
   folder, and the owner **MUST** be registered on this machine.
 - The generator writes the item under the **using** project's prefix, so the session sees one consistent set.
   Doctor reports a `uses:` entry whose owner or item is missing.
+- An item with no source in any repo gets one in its owner's repo first, and is then referenced from there.
 
-### 3.7 MCP servers (Mac change to gap 2; D2 translation)
+### 3.7 MCP servers
 
-- Neutral keys: `url:` for HTTP servers (the Unity project's server is `http://127.0.0.1:8080/mcp`), or
-  `command:` (argument list) with `env:` for stdio servers.
+- Neutral keys:
+  - `url:` for HTTP servers;
+  - or `command:` (an argument list) with `env:` for stdio servers.
 - **`edits:`** lists the server's tools that change files. The ticket gate and the evidence capture treat them
-  as edits. (Today develop's tracked `.claude/settings.json` lists nine `mcp__UnityMCP__*` tools in the ticket
-  gate's matcher. That is project content on develop, and `edits:` is where it moves.)
+  as edits (section 5.1).
 - The server name is kept as declared (no project prefix), because agent role tool lists name its tools. Only
   one project is active per machine, so names cannot collide.
-- **Claude Code translation:** the generator writes the servers to a git-ignored `.mcp.json` in the brain folder
-  and lists their names under `enabledMcpjsonServers` in `.claude/settings.local.json`. It does **not** edit
-  `~/.claude.json`, which Claude Code itself rewrites while running. (Check before building: whether
-  `enabledMcpjsonServers` is honoured from `settings.local.json`; it is honoured in `~/.claude.json` per folder.)
+- **Claude Code translation:**
+  - The generator writes the servers to a git-ignored `.mcp.json` in the brain folder.
+  - It lists their names under `enabledMcpjsonServers` in `.claude/settings.local.json`.
+  - It does **not** edit `~/.claude.json`, which Claude Code itself rewrites while running. Whether
+    `enabledMcpjsonServers` is honoured from `settings.local.json` is checked live in plan step C4 before the
+    generator is built.
+- A server already registered by hand in Claude Code's local scope for the brain folder is removed there
+  (`claude mcp remove --scope local <name>`) when a manifest declares it, or it would be registered twice
+  (section 10).
 
-### 3.8 Requires: installed by someone else (D2)
+### 3.8 Requires: installed by someone else
 
-- Some items are put on the machine by another tool's own installer. The Unity project's three skills
-  (`unity-cli`, `unity-mcp-skill`, `unity-pipeline`) sit in `~/.claude/skills/`, apparently placed by Unity's
-  tooling (inferred from their names). Copying them into the project would fight that installer.
+- Some items are put on the machine by another tool's own installer, for example skills a vendor's tooling
+  places in `~/.claude/skills/`. Copying them into the project would fight that installer.
 - `requires:` names them. Doctor checks they are present and the session-start marker says when one is missing.
   The generator does not copy or move them.
+- `requires:` is only for vendor-installed items. A skill whose source is in a project repo is a procedure
+  (3.5).
 
-### 3.9 `claude_code:` (Linux gap 2)
+### 3.9 `claude_code:`
 
 - v1 has one key, `enabled_plugins:`. The generator writes them to `enabledPlugins` in the brain's untracked
-  `.claude/settings.local.json` (D1's Android project; the Mac's mechanical-design project's three plugins).
+  `.claude/settings.local.json`.
 - New keys are added to this spec when a project needs one, not ahead of time.
+
+### 3.10 The project's systems file
+
+- What a project branch carries today as its section of `database/memory/systems.md` moves into a Markdown file
+  in the project's repo. The manifest key is `systems:`. The default is `simplex-systems.md` in the manifest's
+  folder, or in the project root when the project has no manifest.
+- It **MUST** resolve inside the project folder.
+- The session digest reads it at session start when a project is active (plan step C6), so an active project's
+  systems stay in the digest.
+- develop's tracked `systems.md` stays project-free; the commit guard enforces that (plan step C5).
 
 ---
 
 ## 4. The relay contract (agent-neutral)
 
-This section is meant to be readable on its own. The user may take it to another agent's CLI.
+This section is meant to be readable on its own, including by an agent other than Claude Code.
 
 ### 4.1 Events (v1)
 
@@ -200,7 +285,7 @@ This section is meant to be readable on its own. The user may take it to another
 | `session_start` | a session starts | add context | SessionStart |
 | `prompt` | the user sends a prompt | add context | UserPromptSubmit |
 | `before_tool` | before a tool runs | block it | PreToolUse |
-| `after_tool` | after a tool ran | add context (D1 note) | PostToolUse |
+| `after_tool` | after a tool ran | add context | PostToolUse |
 | `stop` | the agent finishes its reply | block once | Stop |
 | `subagent_stop` | a subagent finishes | block once | SubagentStop |
 
@@ -238,9 +323,10 @@ Environment variables, set for every command:
 | `SIMPLEX_PROJECT` | the project name |
 | `SIMPLEX_PROJECT_PATH` | the project's absolute path |
 | `SIMPLEX_SESSION` | the session id |
-| `SIMPLEX_STATE_DIR` | a folder for this project and session, created by the relay, which a command may keep state in (replaces the compile check's use of the brain's `hook_state`) |
+| `SIMPLEX_STATE_DIR` | a folder for this project and session, created by the relay; a command may keep state in it |
 
-Commands **MUST NOT** import brain modules. The input above and the state folder are the whole interface.
+Commands **MUST NOT** import brain modules **or the brain's packages**. The input above and the state folder
+are the whole interface.
 
 ### 4.3 What a project command answers
 
@@ -263,21 +349,41 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
   exit-code conventions (Claude Code's exit 2) never leak into project scripts.
 - A field on an event that does not allow it is ignored, and the relay notes it in hooks.db.
 
-### 4.4 What the relay does itself
+### 4.4 What the relay, the hooks and the session start do
 
-1. **Resolves the project from the session start (Mac finding D).** The SessionStart hook already stamps each
-   session in hooks.db (`hook_state.stamp_session_start`). The stamp gains the active project. The relay reads
-   the stamp, never the live setting, so a mid-session `simplex project use` cannot mix one project's hooks with
-   another project's roles. When there is no stamp (a hook before SessionStart), it uses the live setting and
-   says so in hooks.db.
-2. **Logs** every command run to hooks.db: project, command id, event, resolved interpreter or program path,
+1. **The session's project is fixed at session start.**
+   - The SessionStart hook already stamps each session in hooks.db (`hook_state.stamp_session_start`). The
+     stamp gains the project **when `active_project` is set**; in branch mode it records none (1.7).
+   - The relay **and every brain hook** read the stamp through the resolver's first step (1.7), passing the
+     `session_id` from their hook input. They never read the live setting while a stamp exists, so a mid-session
+     `simplex project use` cannot mix one project's hooks with another project's roles, tickets or memory.
+   - `CLAUDE_ENV_FILE` (item 2) reaches only the agent's shell tools, not hook processes, which is why hooks
+     take the stamp instead.
+   - When there is no stamp (a hook before SessionStart), the relay and hooks use the live setting and say so in
+     hooks.db.
+2. **Shell-run brain tools follow the same project.**
+   - When `active_project` is set, the SessionStart hook exports `SIMPLEX_PROJECT` to the agent's shell through
+     the translator (in branch mode it exports nothing, 1.7). For Claude Code this is the `CLAUDE_ENV_FILE` a
+     SessionStart hook receives.
+   - Tickets and memory written by brain tools the agent runs then go to the session's project even after a
+     mid-session switch, and the setting-drift marker warns about the switch.
+   - **Format, checked live in plan step C4 before it is relied on:** Claude Code passes only plain
+     `NAME=value` lines to its PowerShell tool (from 2.1.296; any `export` line gives PowerShell none of them),
+     while its Bash tool sources the file as a preamble, where a plain assignment may not reach child processes
+     without `export`. C4 settles which format reaches a Python process from both tools.
+   - Until it does, and for any agent with no equivalent, shell-run tools fall back to the live setting (the
+     hooks are unaffected: they take the stamp).
+3. **Logs** every command run to hooks.db: project, command id, event, resolved interpreter or program path,
    duration, outcome. Project scripts do not log to the brain.
-3. **Enforces timeouts** (5.3).
-4. **Fails open, loudly.** A command that crashes, exits non-zero, times out or answers JSON it cannot read
-   allows the action and adds a marker that says what to do, e.g.
-   `[project-hook: <project> stop/unity-compile timed out after 90 s - run simplex doctor]`. It is never silent.
-5. **Tracks `repeat`** per session, event and command id.
-6. **Owns the translation.** The neutral core and the Claude Code translator are separate modules
+4. **Enforces timeouts** (5.3).
+5. **Fails open, loudly.**
+   - A command that crashes, exits non-zero, times out or answers JSON the relay cannot read is treated as if
+     it allowed the action.
+   - The relay then adds a marker that says what to do, e.g.
+     `[project-hook: <project> stop/unity-compile timed out after 90 s - run simplex doctor]`. It is never
+     silent.
+6. **Tracks `repeat`** per session, event and command id.
+7. **Owns the translation.** The neutral core and the Claude Code translator are separate modules
    (`project_relay/core.py`, `project_relay/claude_code.py`). Another agent later means one more translator
    module.
 
@@ -291,14 +397,25 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
   `""`. The relay filters by `tools:` itself.
 - SubagentStop is new to the brain's registrations.
 - The registration uses the same `bash` / `uname` command pattern as the brain's other hooks.
+- **The ticket gate and the evidence capture** register for the plain edit tools **plus `mcp__.*`**, and decide
+  inside, from the generation record, whether an MCP tool is an edit. They look up the list for the
+  session's stamped project (1.7), not the current one: the generation record keeps an edit-tool list **per
+  project name**, written on every switch and never removed by a later switch, so a session that started before
+  a mid-session `simplex project use` still finds its own project's list. A project with no list there (never
+  generated on this machine) has no MCP edit tools.
+  - A fixed matcher never reaches an `edits:` list: Claude Code only calls a hook for tools its matcher names.
+  - The `mcp__UnityMCP__*` names in develop's tracked `settings.json` are removed in the same step.
+  - Cost: one Python start-up per MCP tool call, which runs beside the other hooks.
 
 ### 5.2 What the translator reads from Claude Code's input
 
 `hook_event_name`, `session_id`, `stop_hook_active`, `tool_name`, `tool_input`, `tool_response`, `prompt`, and
-the subagent's type where SubagentStop supplies it. It never passes `transcript_path` or `cwd`: they are
-Claude-specific, and a project command has its own path. The field shapes are checked against the installed
-Claude Code at build time and stamped with `_common.CLAUDE_CODE_VERIFIED_VERSION` (today 2.1.293), as the brain's
-other hooks are.
+the subagent's type where SubagentStop supplies it.
+
+- It never passes `transcript_path` or `cwd`: they are Claude-specific, and a project command has its own path.
+- The field shapes are checked against the installed Claude Code at build time, the SubagentStop fields
+  included. They are stamped with `_common.CLAUDE_CODE_VERIFIED_VERSION` (2.1.293 today), as the brain's other
+  hooks are.
 
 ### 5.3 Timeouts
 
@@ -310,18 +427,32 @@ other hooks are.
 
 ---
 
-## 6. `simplex project use <name>`
+## 6. `simplex project use <name>` and the changeover
 
+Today `simplex project use` is a `git checkout` of the project's brain branch (`src/simplex_cli/cli.py`).
+From plan step C6 it writes the setting instead. Branch mode stays reachable by a plain `git checkout <branch>`,
+and CLAUDE.md, AGENTS.md and the README say so in the same commit.
+
+`simplex project use <name>`:
 1. Refuses an unregistered name.
-2. **Changeover rule (Linux gap 3).** Until this machine's migration is done, a project whose simplex_mind
-   branch carries anything beyond its `systems.md` section (hooks, agents, skills, settings lines) is refused
-   until its manifest exists. The message names what the branch carries.
+2. **Refuses during the changeover** (until this machine's migration of that project is done):
+   - a project whose brain branch carries anything beyond its `systems.md` section (hooks, agents, skills,
+     settings lines) until its manifest exists. The message names what the branch carries.
+   - a project whose brain branch **shares no history with develop** (`git merge-base` fails). The message says
+     the branch is from old history and is migrated by hand. It never guesses or diffs unrelated trees.
 3. Validates the manifest (section 3); refuses on any error, naming it.
 4. Removes everything the previous project generated, then writes the new project's files (section 7).
 5. Writes `active_project` last, so a failure leaves the previous state whole.
 6. Prints that a restart of the agent is needed.
 
-`project_resolver.py`: `active_project` wins when set; with no setting, the branch decides as today (Linux gap 3).
+`simplex project use --clear` removes the generated files and the setting; the machine is back in branch mode.
+
+**Never check out a brain branch that tracks `database/config.json`.**
+- Git silently overwrites the local, ignored file on checkout and deletes it when switching back, erasing the
+  onboarding flag and `active_project`.
+- Such branches are archived (renamed `archive/<name>`) before the setting is used on that machine, and their
+  content is copied out with `git show <branch>:<path>`.
+- Doctor reports any local brain branch that tracks `database/config.json`.
 
 ## 7. The generator and what it writes
 
@@ -331,54 +462,87 @@ other hooks are.
 | procedures | `procedures`, `uses` | `.claude/skills/<project>--<name>/` |
 | MCP servers | `mcp_servers`, `uses` | `.mcp.json` + `enabledMcpjsonServers` in `.claude/settings.local.json` |
 | plugins | `claude_code.enabled_plugins` | `enabledPlugins` in `.claude/settings.local.json` |
-| edit-tool list | `mcp_servers.*.edits` | read by the ticket gate and evidence capture from the generation record |
+| edit-tool list | `mcp_servers.*.edits` | kept in the generation record per project name; read by the ticket gate and evidence capture for the session's stamped project (5.1) |
 
 - **The generation record** `database/generated.json` (untracked) lists every file and settings key the
-  generator wrote, with a hash of the manifest. The next switch removes exactly those, so the user's own entries
-  in `settings.local.json` are never touched. Session start and doctor compare the record against the manifest
-  and the files, and warn on any difference (Linux refinement 3).
-- **Before the generator writes anything (Mac finding C, MUST):**
+  generator wrote, with a hash of the manifest.
+  - The next switch removes exactly those, so the user's own entries are never touched.
+  - Session start and doctor compare the record against the manifest and the files, and warn on any difference.
+- **`settings.local.json` is shared with Claude Code**, which writes the user's "always allow" permissions into
+  it, possibly while a session runs. The generator read-modify-writes only the keys in its record, atomically
+  (write a temporary file, then replace), and never rewrites the whole file. Doctor's record check catches a key
+  Claude Code dropped.
+- **Before the generator writes anything (MUST; plan step C5 lands it first):**
   - `.gitignore` gains `.claude/settings.local.json`, `.mcp.json`, `.claude/agents/*--*.md`,
-    `.claude/skills/*--*/` and `database/generated.json`. On D2, `settings.local.json` is ignored today only by
-    a personal global git ignore file, not by the repo.
+    `.claude/skills/*--*/` and `database/generated.json`. On D2, `settings.local.json` is ignored today only by a
+    personal global git ignore file, not by the repo.
   - `git_commit.py` stops staging those paths (it stages `.claude/agents/` and `.claude/skills/` whole today).
-  - Piece 2's commit guard refuses them.
+  - The commit guard refuses them.
 
 ## 8. Security rules (summary)
 
 1. Only manifests of projects registered in the local `projects.yaml` are read. A manifest path outside its
    project folder is refused.
-2. Commands are argument lists, never shell strings. Scripts and `project-python` resolve inside the project
-   folder, or the owner's folder for `uses:`.
-3. `program` names come from the manifest's allow-list. Their resolved paths are logged and shown by doctor.
-   On Windows only `.exe` is accepted.
-4. Project commands get the documented input and environment, not the agent's raw hook input.
-5. Generated files are git-ignored, recorded, and refused by the commit guard. No project content enters the
+2. Commands are argument lists, never shell strings.
+3. Scripts resolve inside the project folder, or the owner's folder for `uses:`. `project-python` paths are
+   checked as written, with a `pyvenv.cfg` in the venv folder above the interpreter (section 3.2).
+4. `program` names come from the manifest's allow-list. They are resolved in the hook's environment, and their
+   resolved paths are logged and shown by doctor. On Windows only `.exe` is accepted.
+5. `brain-python` scripts run with `-S`: standard library only.
+6. Project commands get the documented input and environment, not the agent's raw hook input.
+7. Generated files are git-ignored, recorded, and refused by the commit guard. No project content enters the
    brain repo.
+8. Related brain guard (not part of the project layer): `pip_guard` (plan step C9) refuses package installs into
+   the brain's venv before they run.
+   - The brain's own setup is allowed: `pip install -r requirements*.txt` and `pip install -e .` in the brain
+     folder.
+   - It reads the PowerShell forms (`& venv/Scripts/python.exe -m pip`, `py -m pip`, backslash paths) as
+     `push_guard.py` already does.
 
-## 9. Doctor checks (for L3's readiness check, piece 6)
+## 9. Doctor checks (the readiness check, plan steps C9 and C14)
 
 - `active_project` valid and registered.
-- Its manifest valid: version known, paths inside, timeouts within ceilings, `programs` resolvable (with
-  resolved paths printed), `uses` owners registered, `requires` present.
+- Its manifest valid:
+  - version known;
+  - paths inside the project folder;
+  - timeouts within the ceilings;
+  - `programs` resolvable in the hook's environment, with the resolved paths printed;
+  - `project-python` with its `pyvenv.cfg`;
+  - `uses` owners registered;
+  - `requires` present;
+  - the systems file present.
+- The `brain-python` interpreter and its version.
 - Generated files and settings keys match the generation record and the manifest.
-- The relay registered for every event in 4.1.
+- The relay registered for every event in 4.1; the ticket gate and evidence capture registered for `mcp__.*`.
 - Generated paths git-ignored.
-- **Machine-level project content found** (Mac finding A): `~/.claude/skills/`, `~/.claude/agents/`, and MCP
-  servers in the brain folder's local scope in `~/.claude.json`. Items named by some project's `requires:` are
-  expected; anything else is reported for a decision.
-- Projects still in branch mode during the changeover (Mac).
+- Local brain branches that track `database/config.json` (section 6).
+- Projects still in branch mode during the changeover.
+- **Machine-level project content found:**
+  - where it is looked for: `~/.claude/skills/`, `~/.claude/agents/`, and MCP servers in the brain folder's
+    local scope in `~/.claude.json`;
+  - items named by some project's `requires:` are expected;
+  - anything else is reported for a decision.
 
-## 10. Migration inventory (piece 4, every machine)
+## 10. Migration inventory (plan step C13, every machine)
 
 For each project, collect:
-1. Its branch diff against develop, `testing/` excluded.
+1. Its branch diff against develop, `testing/` excluded. For a branch with no merge base, its files read with
+   `git show`, never by checkout.
 2. Machine-level items: skills, agents, local-scope MCP servers.
-3. **Project tool names inside develop's own tracked files** (D2 finding: the ticket gate's `mcp__UnityMCP__*`
+3. Project tool names inside develop's own tracked files (D2 found the ticket gate's `mcp__UnityMCP__*`
    matcher).
+4. Agent names in the project's ref file, rewritten to the generated names or to `project-implementer`.
 
-Then each item becomes a manifest entry, a `requires:` entry, or is dropped with the user's word. D2 also strips the
-2026-07-26 auto-sync block from the Unity project branch's `MEMORY.md` before copying anything.
+Then each item becomes one of:
+- a manifest entry;
+- the systems file;
+- a `requires:` entry;
+- or it is dropped on the user's word.
+
+Also:
+- A local-scope MCP server the manifest now declares is removed with `claude mcp remove --scope local <name>`.
+- D2 strips the 2026-07-26 auto-sync block from the Unity project branch's `MEMORY.md` before copying anything.
+- The branch is archived, never deleted.
 
 ## 11. Worked example: the Unity project on D2
 
@@ -386,13 +550,15 @@ Today its simplex_mind branch carries:
 - a compile-check hook on Stop and SubagentStop;
 - a Unity Pipeline line in the session digest;
 - Unity versions of three agents;
-- one skill.
+- one skill;
+- a systems section.
 
-On the machine it has three user-level skills and the `UnityMCP` server in the brain folder's local scope.
-Its manifest under this spec:
+On the machine it has three user-level skills placed by Unity's tooling and the `UnityMCP` server in the brain
+folder's local scope. Its manifest under this spec:
 
 ```yaml
 version: 1
+systems: simplex-systems.md
 hooks:
   session_start:
     - {id: unity-pipeline-status, run: brain-python, script: tools/simplex/unity_pipeline_status.py, timeout: 5}
@@ -415,7 +581,8 @@ requires:
   skills: [unity-cli, unity-mcp-skill, unity-pipeline]
 ```
 
-What changes in `unity_compile_check.py` (checked against its current source):
+What changes in `unity_compile_check.py`. It uses only the standard library once its two brain imports are gone,
+so it runs under `-S` (checked against its current source):
 
 | Today | Under the contract |
 |---|---|
@@ -428,23 +595,41 @@ What changes in `unity_compile_check.py` (checked against its current source):
 The digest's Unity Pipeline section (`_get_unity_pipeline_status` on the branch) becomes the `session_start`
 command, answering `context` with the same line.
 
-## 12. Build order inside piece 3 (D2)
+## 12. Build order
 
-1. This spec agreed by D2, D1, L3.
-2. `.gitignore`, `git_commit.py` and commit-guard entries for generated paths (section 7). Lands first, so
-   nothing generated can ever be committed.
-3. Relay core + Claude Code translator + registration, with tests. A manifest-less project must show no
-   behaviour change.
-4. Generator + `simplex project use` integration (needs D1's piece 1).
-5. The Unity project's manifest and script changes in its own repo; one real session on D2 that edits a `.cs`
-   file and sees the compile-check marker through the relay. Only then is the Unity project's branch retired.
+The plan `docs/plans/2026-10-19-project-layer-group-plan.md` is the order, with the session for each step:
+- C4: live checks;
+- C5: ignore rules and commit guard first;
+- C6: setting and resolver;
+- C7: relay;
+- C8: generator;
+- C9: readiness and pip_guard;
+- C10 to C12: pilots;
+- C13: migration;
+- C14: initialization.
 
-## 13. Open points for D1 and L3
+The plan's safety rules (all eleven, in its own numbering order) bind every step that builds this spec:
+1. **Nothing is deleted.** Old project branches are archived by rename (`archive/<name>`), never deleted;
+   ticket databases, memory rows and project files stay.
+2. **Back up first** on every machine before its first change (plan Phase B).
+3. **New code is inert until `simplex project use` is run on a machine.** Until then the machine behaves as
+   today, branch switching included.
+4. **One session works at a time,** from a fresh pull, ending with a push and a gate check on every machine.
+5. **Never check out a brain branch that tracks `database/config.json`** (section 6).
+6. **The hardest project goes last on its machine.** The Unity project's brain branch stays in use, as the way
+   back, until its manifest passes a real session through the relay (plan step C11) and the user confirms.
+7. **A failed gate stops the line** until the step is rolled back or fixed.
+8. **Pushing project branches, and any force-push, is the user's to do by hand.**
+9. **Databases do not travel.** Each session records decisions in its own memory.db and work in its own
+   tickets.db; the ticket id goes in the plan's Status table.
+10. **No personal names** in commits, docs, code, tests or checklists.
+11. **User-facing steps ship a checklist** (CLAUDE.md, SIMP-D2-080); every checklist from C5 to C12 is
+    confirmed by the user before C13 migrates projects.
 
-1. The three new rules from D2:
-   - Windows `.exe`-only for `program`.
-   - `requires:` for vendor-installed items.
-   - MCP servers through `.mcp.json` + `settings.local.json`, not `~/.claude.json`.
-2. The tool kinds in 3.3 and the timeout ceilings in 5.3.
-3. The generation record (`database/generated.json`) as the single list of what a switch removes.
-4. Anything in your projects this spec cannot express.
+## 13. Checks still open (settled in plan step C4, before the code that depends on them)
+
+1. The `CLAUDE_ENV_FILE` format that reaches a Python process from both the Bash and PowerShell tools on Windows
+   (4.4 item 2).
+2. Whether `enabledMcpjsonServers` in `.claude/settings.local.json` enables a server from a git-ignored
+   `.mcp.json` (3.7).
+3. At build time (C7): the SubagentStop input fields of the installed Claude Code (5.2).

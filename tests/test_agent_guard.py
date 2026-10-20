@@ -40,6 +40,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    monkeypatch.setattr(review_package, "ROOT", brain)  # not this machine's real checkout and its worktrees
     monkeypatch.setattr(review_package, "_repos", lambda: [("ALPH", tmp_path / "proj")])
     monkeypatch.setattr(review_package, "CONFIG_PATH", tmp_path / "no-config.json")
 
@@ -202,7 +203,10 @@ def test_report_only_agent_is_refused_outside_the_scratch_folder(env, path):
     target = path.format(brain=env.brain, work=env.work)
     _, out = env.run("Write", {"file_path": target, "content": "x"}, agent_type="code-reviewer")
     assert _is_deny(out)
-    assert "may write only its report" in _reason(out) and str(env.work) in _reason(out)
+    assert "may write only its report" in _reason(out)
+    # The folder list itself must name the scratch folder - not just the refused path, which can contain it.
+    roots_part = _reason(out).split(" under ", 1)[1].split(". '", 1)[0]
+    assert str(env.work) in roots_part
     assert env.events()[-1] == ("fired", "write:code-reviewer:outside-scratch")
 
 

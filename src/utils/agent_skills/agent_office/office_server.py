@@ -30,6 +30,7 @@ import os
 import queue
 import secrets
 import shutil
+import socketserver
 import sys
 import threading
 import time
@@ -348,6 +349,15 @@ class _Server(ThreadingHTTPServer):
     # is set; two offices on one port would each see half the requests.
     allow_reuse_address = os.name != "nt"
     allow_reuse_port = False
+
+    def server_bind(self):
+        """HTTPServer.server_bind without its socket.getfqdn(): that reverse DNS
+        lookup runs after the bind and before listen(), and where it is slow the
+        port stays bound but refuses every connection (SIMP-D2-173)."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
     def handle_error(self, request, client_address):
         error = sys.exc_info()[1]
