@@ -200,7 +200,7 @@ file contents across history.
 | B-D1 | done (local, same disk: the backup guards against the update, per the user); 17 GB in `~/backups/project-layer-2026-10-19/` | n/a | 23 bundles verified (brain: 40 refs incl. the 19 config.json branches); 20 project tickets.db copies pass integrity_check with equal counts; brain DB snapshot passes | D1: SIMP-D1-118 | |
 | A3 | done | the A3 commit | n/a | L3: SIMP-L3-052 | D2 (step A4) |
 | A4 | done: all three sessions agree; waiting for the user's **go** | the A4 commit | n/a | D2: SIMP-D2-171 | the user, then D2 (step C1) |
-| B-L3 | pending (must be done before L3's first Phase C step, C3) | | | | |
+| B-L3 | done (local, same disk, per the user's rule); 796 MB in `~/backups/project-layer-2026-10-19/`: 6 git bundles (brain, 4 projects, simplex_dashboard; every local branch), each project's untracked, ignored and modified files (bulk design data, venvs, caches and report outputs left out: the update never touches them), the brain's DB snapshot plus hooks.db, and machine-level agent config (`~/.claude/skills`, `~/.claude.json`, user settings, statusline) | n/a | 6 bundles verified, heads equal every local branch; brain and 4 project tickets.db copies pass integrity_check with counts equal to live; memory.db and conversation history equal; hooks.db differs only by this session's own later events | L3: SIMP-L3-053 | |
 | S1 | ticketed, waits for C15 | | | D2: SIMP-D2-172 | |
 
 ## Open disagreements
