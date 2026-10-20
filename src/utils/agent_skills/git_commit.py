@@ -13,17 +13,32 @@ Usage:
     python src/utils/agent_skills/git_commit.py commit -m "add new tool"
     python src/utils/agent_skills/git_commit.py commit -m "fix parser" --paths src/utils/parser.py
     python src/utils/agent_skills/git_commit.py diff
+
+Commit guard (SIMP-D1-120): `commit` refuses, after staging and before
+`git commit`, a staged generated path, project content added to the tracked
+MEMORY.md / systems.md, and any term of the local `private_names` list in
+database/config.json. There is no override flag.
 """
 
 import argparse
+import json
+import os
+import re
 import subprocess
 import sys
 import time
+from fnmatch import fnmatchcase
+from pathlib import Path
 
 try:
     from ._common import REPO_ROOT as _PROJECT_ROOT
 except ImportError:
     from _common import REPO_ROOT as _PROJECT_ROOT
+
+try:
+    from . import project_resolver
+except ImportError:
+    import project_resolver
 
 # Directories that are framework source
 FRAMEWORK_DIRS = [
@@ -71,6 +86,26 @@ FRAMEWORK_FILES = [
 ]
 
 
+# Files `simplex project use` generates (docs/project-layer-spec.md section 7):
+# git-ignored, never staged by this tool, refused by the commit guard. The five
+# .gitignore patterns, with .gitignore's meaning (`.mcp.json` has no slash, so it
+# matches at any depth; `*` never crosses a `/`); _is_generated() matches them.
+# Not as `:(exclude)` pathspecs on `git add`: git rejects those when they name an
+# existing ignored file ("paths are ignored", F8), so _git_add filters explicit
+# arguments and unstages what a directory argument swept in.
+GENERATED_PATTERNS = [
+    ".claude/settings.local.json",
+    ".mcp.json",
+    ".claude/agents/*--*.md",
+    ".claude/skills/*--*/",
+    "database/generated.json",
+]
+
+# Tracked files that must stay project-free (spec 3.10): the guard's
+# project-content rule reads the lines added to these two only.
+PROJECT_FREE_FILES = ["database/memory/MEMORY.md", "database/memory/systems.md"]
+
+
 def _run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
     """Run a git command from the project root."""
     return subprocess.run(
@@ -90,18 +125,45 @@ def _git_add(paths: list[str]) -> None:
     process (a `git mv` that just finished, an editor, a hook) still holding
     .git/index.lock — used to surface as a CalledProcessError traceback with
     git's message hidden. Retry once when the lock is the reason; otherwise
-    print git's stderr and exit 1."""
-    res = _git("add", *paths, check=False)
-    if res.returncode == 0:
+    print git's stderr and exit 1.
+
+    Generated paths are never staged (SIMP-D1-120), whatever the arguments: an
+    explicit one is dropped, and one a directory argument swept in is unstaged
+    again. One that was already staged before this call is left as it was, so
+    the commit guard refuses it and the index stays as the user had it."""
+    paths = [p for p in paths if not _is_generated(p)]
+    if not paths:
         return
-    if "index.lock" in (res.stderr or ""):
+    before = set(_staged_generated())
+    res = _git("add", *paths, check=False)
+    if res.returncode != 0 and "index.lock" in (res.stderr or ""):
         time.sleep(ADD_RETRY_DELAY)
         res = _git("add", *paths, check=False)
-        if res.returncode == 0:
-            return
-    print(f"[git_commit] git add failed (exit {res.returncode}): "
-          f"{(res.stderr or res.stdout).strip() or 'no message'}", file=sys.stderr)
-    sys.exit(1)
+    if res.returncode != 0:
+        print(f"[git_commit] git add failed (exit {res.returncode}): "
+              f"{(res.stderr or res.stdout).strip() or 'no message'}", file=sys.stderr)
+        sys.exit(1)
+    swept = [p for p in _staged_generated() if p not in before]
+    if swept:
+        _unstage(swept)
+
+
+def _staged_generated() -> list[str]:
+    """Staged paths (added, modified, renamed to) that are generated."""
+    return [p for p in _staged_paths() if _is_generated(p)]
+
+
+def _unstage(paths: list[str]) -> None:
+    """Put the index entries of `paths` back to HEAD (removed when HEAD lacks
+    them); on a repo with no commit yet, take them out of the index."""
+    if _git("rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0:
+        res = _git("reset", "-q", "HEAD", "--", *paths, check=False)
+    else:
+        res = _git("rm", "-q", "--cached", "--", *paths, check=False)
+    if res.returncode != 0:
+        print(f"[git_commit] could not unstage generated paths (exit {res.returncode}): "
+              f"{(res.stderr or res.stdout).strip() or 'no message'}", file=sys.stderr)
+        sys.exit(1)
 
 
 def _current_branch() -> str:
@@ -135,6 +197,178 @@ def _collect_framework_paths() -> list[str]:
         if full.is_file():
             paths.append(f)
     return paths
+
+
+# ── Commit guard (SIMP-D1-120) ───────────────────────────────────────────────
+
+def _is_generated(path: str) -> bool:
+    """True when `path` (repo-relative, file or directory) matches one of the
+    five GENERATED_PATTERNS. Case-insensitive: on Windows and macOS a
+    differently cased spelling names the same file."""
+    p = path.replace("\\", "/").lower()
+    while p.startswith("./"):
+        p = p[2:]
+    p = p.rstrip("/")
+    parts = p.split("/")
+    if p in (".claude/settings.local.json", "database/generated.json"):
+        return True
+    if parts[-1] == ".mcp.json":
+        return True
+    if len(parts) == 3 and parts[:2] == [".claude", "agents"]:
+        return fnmatchcase(parts[2], "*--*.md")
+    if len(parts) >= 3 and parts[:2] == [".claude", "skills"]:
+        return fnmatchcase(parts[2], "*--*")
+    return False
+
+
+def _word_re(term: str, flags: int = re.IGNORECASE) -> "re.Pattern[str]":
+    """Whole-word match of `term`: no letter or digit on either side. An
+    underscore separates words, as in file names (`<name>_notes.md`)."""
+    return re.compile(r"(?<![^\W_])" + re.escape(term) + r"(?![^\W_])", flags)
+
+
+# A project path ends where the text ends or a separator follows, not where a
+# longer name goes on: `~/x/comfy` must not match `~/x/comfyui-tools`, but a
+# sentence's full stop after the path still ends it.
+_PATH_END = r"(?![\w-]|\.[\w-])"
+
+
+def _guard_projects(root: Path | None = None) -> tuple[list[tuple[str, "re.Pattern[str]"]], str | None]:
+    """(label, pattern) pairs for the project-content rule, from the local
+    projects.yaml at `root` (default: this repo); (patterns, error) with error set
+    when the file exists but cannot be parsed. Parsed with project_resolver's own
+    parser: its load_projects() expands `path:`, and the rule needs the path as
+    written too."""
+    yaml_path = (root or _PROJECT_ROOT) / "projects.yaml"
+    if not yaml_path.is_file():
+        return [], None
+    try:
+        data = project_resolver._parse_yaml(yaml_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("top level is not a mapping")
+        projects = data.get("projects") or {}
+        if not isinstance(projects, dict):
+            raise ValueError("'projects' is not a mapping")
+        patterns = []
+        for name, cfg in projects.items():
+            cfg = cfg or {}
+            if not isinstance(cfg, dict):
+                raise ValueError(f"entry '{name}' is not a mapping")
+            name = str(name)
+            patterns.append((f"project {name}: name '{name}'", _word_re(name)))
+            branch = cfg.get("branch")
+            if branch:
+                patterns.append((f"project {name}: branch '{branch}'", _word_re(str(branch))))
+            # Same default as project_resolver.load_projects.
+            prefix = str(cfg.get("ticket_prefix") or name.upper()[:4])
+            patterns.append((f"project {name}: ticket prefix '{prefix}-'",
+                             re.compile(r"(?<![^\W_])" + re.escape(prefix) + "-")))
+            path_str = str(cfg.get("path") or "").strip().rstrip("/\\")
+            if path_str:
+                for form in dict.fromkeys([path_str, os.path.expanduser(path_str)]):
+                    patterns.append((f"project {name}: path '{form}'",
+                                     re.compile(re.escape(form) + _PATH_END)))
+        return patterns, None
+    except Exception as e:  # any parse failure: the guard fails closed
+        return [], f"projects.yaml cannot be parsed ({e})"
+
+
+def _guard_private_names(root: Path | None = None) -> tuple[list[tuple[str, "re.Pattern[str]"]], str | None]:
+    """(term, pattern) pairs from `private_names` in the local database/config.json
+    at `root` (default: this repo); a missing file or key is an empty list, a file
+    that exists but cannot be read as that shape is an error (the guard fails closed)."""
+    cfg_path = (root or _PROJECT_ROOT) / "database" / "config.json"
+    if not cfg_path.is_file():
+        return [], None
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("top level is not an object")
+        names = cfg.get("private_names") or []
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError("'private_names' is not a list of strings")
+    except Exception as e:
+        return [], f"database/config.json cannot be parsed ({e})"
+    return [(n.strip(), _word_re(n.strip())) for n in names if n.strip()], None
+
+
+def load_guard_terms(root: Path | None = None):
+    """The guard's matchers, for the guard and for memory_sync (which keeps out of
+    the tracked MEMORY.md every entry the guard would refuse, SIMP-D1-120):
+    (project patterns, private-name patterns, errors). Each pattern list holds
+    (label, compiled pattern); an error names a file that cannot be parsed."""
+    projects, proj_err = _guard_projects(root)
+    names, names_err = _guard_private_names(root)
+    return projects, names, [e for e in (proj_err, names_err) if e]
+
+
+def text_hits(text: str, patterns) -> list[str]:
+    """The labels of `patterns` (from load_guard_terms) that match `text`."""
+    return [label for label, rx in patterns if rx.search(text)]
+
+
+def _staged_paths() -> list[str]:
+    """Paths the staged change adds, modifies or renames to (deletions excluded:
+    removing a file must always be possible)."""
+    res = _git("-c", "core.quotePath=false", "diff", "--cached", "--name-only",
+               "--diff-filter=ACMRT", "-z", check=False)
+    return [p for p in (res.stdout or "").split("\0") if p]
+
+
+def _staged_added_lines() -> list[tuple[str, int, str]]:
+    """(path, line number in the new file, text) for every added line of the
+    staged change. Removed lines never count."""
+    res = _git("-c", "core.quotePath=false", "diff", "--cached", "-U0", "--no-color",
+               "--no-ext-diff", "--no-textconv", "--no-prefix", check=False)
+    out: list[tuple[str, int, str]] = []
+    path, lineno, in_hunk = None, 0, False
+    for line in (res.stdout or "").splitlines():
+        if line.startswith("diff --git "):
+            path, in_hunk = None, False
+        elif not in_hunk and line.startswith("+++ "):
+            # git ends the header with a TAB when the path holds a space
+            target = line[4:].rstrip("\t")
+            if target.startswith('"') and target.endswith('"'):
+                target = target[1:-1]
+            path = None if target == "/dev/null" else target
+        elif line.startswith("@@"):
+            m = re.match(r"@@ -\S+ \+(\d+)", line)
+            lineno, in_hunk = (int(m.group(1)) if m else 0), True
+        elif in_hunk and line.startswith("+"):
+            if path is not None:
+                out.append((path, lineno, line[1:]))
+            lineno += 1
+        elif in_hunk and line.startswith(" "):
+            lineno += 1
+    return out
+
+
+def _commit_guard(message: str) -> list[str]:
+    """The REFUSED lines for the staged change and `message`; empty = allowed.
+    Rules (memory #461): generated path, project content in the project-free
+    files, private name. No override flag (ruling R4)."""
+    hits: list[str] = []
+    projects, names, errors = load_guard_terms()
+    for err in errors:
+        hits.append(f"REFUSED broken file: {err} - fix the file, the guard cannot check without it")
+
+    paths = _staged_paths()
+    for p in paths:
+        if _is_generated(p):
+            hits.append(f"REFUSED generated path: {p} - generated by simplex project use, never committed")
+        for term in text_hits(p, names):
+            hits.append(f"REFUSED private name: path {p} - term '{term}'")
+
+    for path, lineno, text in _staged_added_lines():
+        if path in PROJECT_FREE_FILES:
+            for label in text_hits(text, projects):
+                hits.append(f"REFUSED project content: {path}:{lineno} - {label}")
+        for term in text_hits(text, names):
+            hits.append(f"REFUSED private name: {path}:{lineno} - term '{term}'")
+
+    for term in text_hits(message, names):
+        hits.append(f"REFUSED private name: commit message - term '{term}'")
+    return hits
 
 
 def cmd_init(_args: argparse.Namespace) -> None:
@@ -200,8 +434,13 @@ def cmd_commit(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     if args.paths:
-        # Stage only specified paths
-        paths = args.paths
+        # Stage only specified paths; never a generated one (SIMP-D1-120)
+        paths = []
+        for p in args.paths:
+            if _is_generated(p):
+                print(f"[git_commit] Skipping {p}: generated by simplex project use, never committed")
+            else:
+                paths.append(p)
     else:
         # Stage all framework paths
         paths = _collect_framework_paths()
@@ -238,6 +477,18 @@ def cmd_commit(args: argparse.Namespace) -> None:
         print("[git_commit] NOT staged (untracked — add a framework path or use --paths):")
         for line in untracked_out.splitlines():
             print(f"  {line}")
+
+    # Commit guard (SIMP-D1-120): nothing is committed and the index stays as
+    # staged, so the user can unstage the path or reword the line. With nothing
+    # staged there is nothing to guard: git's clean-tree message below stands.
+    refused = _commit_guard(args.message) if staged_out else []
+    if refused:
+        for line in refused:
+            print(f"[git_commit] {line}", file=sys.stderr)
+        print("[git_commit] Nothing committed; the index is left as staged. Unstage the path "
+              "(git restore --staged <path>) or reword the line, then commit again. "
+              "No flag overrides this guard.", file=sys.stderr)
+        sys.exit(1)
 
     result = _git("commit", "-m", args.message, check=False)
     if result.returncode == 0:
