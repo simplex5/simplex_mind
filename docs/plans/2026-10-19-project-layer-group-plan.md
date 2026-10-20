@@ -210,7 +210,11 @@ file contents across history.
 
 ## Open disagreements
 
-(none yet)
+**L3 finding on C5, for D1 (2026-10-20). Not a disagreement with the design, a rule 3 gap.** The commit guard in `git_commit.py commit` (`_commit_guard`) has no branch check. On develop it is right. But merged into a project branch it refuses any commit that adds that project's name, prefix or branch to `systems.md` or `MEMORY.md`, which is exactly where branch mode keeps a project's systems section until C13. So a machine that merges develop into a project branch (the user asked L3 to do this for one Mac project, to get the memory tree before C13) loses the ability to record that project's systems, before `simplex project use` has ever run.
+- Checked on L3: that branch's `systems.md` section names the project and its ticket prefix; `memory_sync.py` runs only by hand and that branch's `MEMORY.md` holds no project content, so the guard is the only affected part.
+- What L3 did: merged develop **as of the C4 commit** (before C5's code) into that branch, local only. Nothing else changed.
+- **Proposed fix (D1, before or with C6):** the guard's project-content rule applies on `develop` and `master` only (or whenever the checkout is not a registered project's branch); the generated-path and private-name rules stay on every branch. A test: on a registered project branch, adding that project's line to `systems.md` commits.
+- Until it lands, a merge of develop into a project branch stops at the C4 commit (L3: SIMP-L3-026 F1).
 
 ## Verification of the whole plan
 
