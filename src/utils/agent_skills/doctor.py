@@ -627,6 +627,19 @@ def check_claude_code_version(root: Path) -> dict:
     return _result("claude code", OK, f"verified against {verified}, installed {shown}")
 
 
+def check_local_ci(root: Path) -> dict:
+    """simplex ci posts this machine's result as a GitHub commit status (SIMP-L3-059).
+    Without a gh login it cannot: a WARN, never a failure — a CI runner has no login."""
+    try:
+        from . import local_ci
+    except ImportError:
+        import local_ci
+    if local_ci.gh_problem() is None:
+        return _result("local ci", OK, f"gh logged in (reports as {local_ci.os_context()})")
+    return _result("local ci", WARN,
+                   "gh not found / not logged in — simplex ci cannot report; run: gh auth login")
+
+
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
@@ -643,6 +656,7 @@ CHECKS = [
     check_hooks,
     check_hook_events,
     check_claude_code_version,
+    check_local_ci,
     check_db_integrity,
     check_git_identity,
     check_branch_mapping,

@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""simplex ci - local CI per machine, posted to GitHub as a commit status (SIMP-L3-059).
+
+GitHub Actions CI on the private repo is billed (macOS minutes 10x, Windows 2x), so the
+cloud workflow runs only by hand. Each machine instead tests a commit for its own OS and
+posts the result as a commit status `local-ci/<os>` (free, no Actions minutes), so the
+other machines see it; merge-master needs all three green.
+
+    simplex ci [--ref REF] [--keep] [--bootstrap]
+        test one commit (default HEAD of this checkout) as the cloud job does, in a fresh
+        clone in a temp folder: ruff, pytest, the fresh-clone doctor check, and with
+        --bootstrap the installer run (macOS/Linux). Records the result under
+        database/ci/ (env SIMPLEX_CI_DIR overrides) and posts it. Exit 0 green, 1 red;
+        a reporting problem is a WARN line and never changes the exit code.
+    simplex ci report [--ref REF]
+        (re)post the saved record for that commit and this OS. Exit 0 posted, 1 not.
+    simplex ci status [--ref REF]
+        the newest local-ci state per OS for that commit (default develop). Exit 0 when
+        all three are green, 1 otherwise, 2 when GitHub cannot be asked.
+
+The bootstrap step is opt-in: scripts/bootstrap.sh fills the user's pip cache and the
+embedding-model cache (~/.cache/simplex_mind/fastembed) outside its clone folder.
+
+Every gh call goes through _gh(). Nothing is pip-installed into the clone: the venv running
+this tool runs the clone's code with PYTHONPATH=<clone>/src, as the brain sandbox does.
+"""
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from . import project_resolver
+except ImportError:
+    import project_resolver
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+REQUIRED_CONTEXTS = ("local-ci/macos", "local-ci/linux", "local-ci/windows")
+DESCRIPTION_LIMIT = 140
+GH_TIMEOUT = 60
+FAIL_TAIL_LINES = 30
+# A runner has none of these; inherited from the user's shell they would steer the clone's
+# doctor and tests towards the live checkout's projects (SIMP-D1-121).
+_RUNNER_UNSET = ("SIMPLEX_PROJECT", "CLAUDE_ENV_FILE", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID",
+                 "SIMPLEX_CI_DIR")
+_GH_LOGIN = "run: gh auth login"
+
+
+class CIUnavailable(Exception):
+    """gh is missing, not logged in, or the GitHub API call failed."""
+
+
+# ── GitHub ───────────────────────────────────────────────────────────────────
+
+def os_context() -> str:
+    system = platform.system()
+    if system == "Darwin":
+        return "local-ci/macos"
+    if system == "Windows":
+        return "local-ci/windows"
+    return "local-ci/linux"
+
+
+def _gh(args: List[str]) -> subprocess.CompletedProcess:
+    """The one way gh is run. Raises CIUnavailable when gh is missing or does not answer."""
+    exe = shutil.which("gh")
+    if not exe:
+        raise CIUnavailable(f"gh not found — install the GitHub CLI, then {_GH_LOGIN}")
+    try:
+        return subprocess.run([exe] + list(args), capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CIUnavailable(f"gh {' '.join(args[:2])} failed ({type(e).__name__}: {e})")
+
+
+def gh_problem() -> Optional[str]:
+    """None when gh is installed and logged in, otherwise what is wrong (names gh auth login)."""
+    try:
+        result = _gh(["auth", "status"])
+    except CIUnavailable as e:
+        return str(e)
+    if result.returncode != 0:
+        return f"gh is not logged in — {_GH_LOGIN}"
+    return None
+
+
+def parse_github_slug(url: str) -> Optional[str]:
+    """'owner/repo' from git@github.com:o/r(.git) or https://github.com/o/r(.git); None otherwise."""
+    m = re.search(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/*$", (url or "").strip())
+    return f"{m.group(1)}/{m.group(2)}" if m else None
+
+
+def github_slug(repo_root: Path) -> str:
+    out = _git(repo_root, "remote", "get-url", "origin")
+    if out.returncode != 0:
+        raise CIUnavailable(f"no origin remote in {repo_root}")
+    slug = parse_github_slug(out.stdout)
+    if not slug:
+        raise CIUnavailable(f"origin is not a GitHub URL: {out.stdout.strip()}")
+    return slug
+
+
+def _api_error(result: subprocess.CompletedProcess) -> str:
+    lines = [ln for ln in (result.stderr or result.stdout or "").splitlines() if ln.strip()]
+    return lines[-1].strip() if lines else f"exit {result.returncode}"
+
+
+def _latest_statuses(sha: str, repo_root: Optional[Path] = None) -> Dict[str, Optional[dict]]:
+    """The newest status object per required context (GitHub lists newest first), or None."""
+    slug = github_slug(Path(repo_root or REPO_ROOT))
+    result = _gh(["api", f"repos/{slug}/commits/{sha}/statuses?per_page=100"])
+    if result.returncode != 0:
+        problem = gh_problem()
+        raise CIUnavailable(problem or f"GitHub API call failed: {_api_error(result)}")
+    try:
+        items = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError as e:
+        raise CIUnavailable(f"GitHub API answer unreadable ({e})")
+    latest: Dict[str, Optional[dict]] = {ctx: None for ctx in REQUIRED_CONTEXTS}
+    for item in items if isinstance(items, list) else []:
+        ctx = item.get("context") if isinstance(item, dict) else None
+        if ctx in latest and latest[ctx] is None:
+            latest[ctx] = item
+    return latest
+
+
+def ci_states(sha: str, repo_root: Optional[Path] = None) -> Dict[str, Optional[str]]:
+    """The newest state per required context for that sha (success, failure, error, pending),
+    or None when the context was never reported. Raises CIUnavailable."""
+    return {ctx: item.get("state") if item else None
+            for ctx, item in _latest_statuses(sha, repo_root).items()}
+
+
+# ── git and the clone ────────────────────────────────────────────────────────
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def resolve_sha(repo_root: Path, ref: str) -> Optional[str]:
+    out = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+
+def clone_at(repo_root: Path, sha: str, dest: Path) -> Path:
+    """A fresh clone of repo_root at sha: committed files only, no local config or DBs."""
+    for cmd in (["git", "clone", "--local", "--no-hardlinks", "--quiet", str(repo_root), str(dest)],
+                ["git", "-C", str(dest), "checkout", "--quiet", "--detach", sha]):
+        out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if out.returncode != 0:
+            raise RuntimeError(f"{' '.join(cmd[:4])} failed: {(out.stderr or out.stdout).strip()}")
+    return dest
+
+
+def _remove_tree(path: Path) -> None:
+    """rmtree that also clears read-only git objects (Windows)."""
+    def _retry(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_retry)
+    else:
+        shutil.rmtree(path, onerror=_retry)
+
+
+# ── steps ────────────────────────────────────────────────────────────────────
+
+class StepResult:
+    def __init__(self, ok: bool, detail: str = "", output: str = "", skipped: bool = False):
+        self.ok, self.detail, self.output, self.skipped = ok, detail, output, skipped
+
+
+def _clone_env(clone: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if k not in _RUNNER_UNSET}
+    src = str(clone / "src")
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return env
+
+
+def _run(cmd: List[str], cwd: Path, env: dict, stdin_text: Optional[str] = None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=str(cwd), env=env, input=stdin_text if stdin_text is not None else None,
+                          stdin=subprocess.DEVNULL if stdin_text is None else None,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def _last_line(text: str) -> str:
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return lines[-1][:80] if lines else ""
+
+
+def _ruff_cmd() -> List[str]:
+    exe_dir = Path(sys.executable).parent
+    for name in ("ruff", "ruff.exe"):
+        if (exe_dir / name).is_file():
+            return [str(exe_dir / name)]
+    return [sys.executable, "-m", "ruff"]
+
+
+def step_ruff(ctx: dict) -> StepResult:
+    out = _run(_ruff_cmd() + ["check", "."], ctx["clone"], ctx["env"])
+    return StepResult(out.returncode == 0, "" if out.returncode == 0 else _last_line(out.stdout), out.stdout)
+
+
+_COUNT_RE = re.compile(r"(\d+) (failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)\b")
+
+
+def pytest_summary(output: str) -> str:
+    """'3 failed, 1420 passed' from the last pytest summary line ('' when there is none)."""
+    for line in reversed((output or "").splitlines()):
+        if re.search(r"\bin \d+(\.\d+)?s\b", line) and _COUNT_RE.search(line):
+            return ", ".join(f"{n} {word}" for n, word in _COUNT_RE.findall(line))
+    return ""
+
+
+def step_pytest(ctx: dict) -> StepResult:
+    # Never add -q: pyproject's addopts already carries it, and a second one hides the summary.
+    out = _run([sys.executable, "-m", "pytest"], ctx["clone"], ctx["env"])
+    summary = pytest_summary(out.stdout)
+    return StepResult(out.returncode == 0, summary or f"exit {out.returncode}", out.stdout)
+
+
+def step_fresh_clone(ctx: dict) -> StepResult:
+    # The SessionStart hook first, as Claude Code runs it: it creates empty DBs, which must NOT
+    # flip the verdict to "lost config" (SIMP-L3-002). Then doctor must exit non-zero and say
+    # "fresh clone": a bare checkout that doctor calls healthy is degraded state gone invisible.
+    clone, env = ctx["clone"], ctx["env"]
+    hook = _run([sys.executable, "src/utils/agent_skills/memory/session_digest.py", "--hook"], clone, env,
+                stdin_text='{"session_id":"local-ci","source":"startup"}')
+    doc = _run([sys.executable, "-m", "simplex_cli", "doctor"], clone, env)
+    output = f"$ session_digest.py --hook (exit {hook.returncode})\n$ simplex doctor (exit {doc.returncode})\n" \
+             + doc.stdout
+    if doc.returncode == 0:
+        return StepResult(False, "doctor exited 0 on a bare checkout", output)
+    if "fresh clone" not in doc.stdout.lower():
+        return StepResult(False, "doctor did not say fresh clone", output)
+    return StepResult(True, "", output)
+
+
+_HOOK_INTERPRETER = ('P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P=python3; '
+                     '"$P" -c "import sys, yaml, fastembed; print(sys.prefix)"')
+
+
+def step_bootstrap(ctx: dict) -> StepResult:
+    """The cloud bootstrap job, in its own fresh clone: the installer twice (the second run
+    proves it is idempotent), doctor healthy, the hook interpreter is the venv, cron --print."""
+    if platform.system() == "Windows":
+        return StepResult(True, "on Windows (as the cloud job)", skipped=True)
+    if not ctx.get("bootstrap"):
+        return StepResult(True, "not asked (--bootstrap)", skipped=True)
+    clone = clone_at(ctx["repo_root"], ctx["sha"], ctx["tmp"] / "bootstrap")
+    env = {k: v for k, v in os.environ.items() if k not in _RUNNER_UNSET}
+    log = []
+    stages = [("bootstrap (first run)", ["bash", "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",
+                                         "--stay-on-branch"]),
+              ("bootstrap (re-run)", ["bash", "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",
+                                      "--stay-on-branch"]),
+              ("doctor", [str(clone / "venv" / "bin" / "python"), "src/utils/agent_skills/doctor.py"])]
+    for label, cmd in stages:
+        out = _run(cmd, clone, env)
+        log.append(f"$ {label} (exit {out.returncode})\n{out.stdout}")
+        if out.returncode != 0:
+            return StepResult(False, f"{label} exit {out.returncode}", "\n".join(log))
+    out = _run(["sh", "-c", _HOOK_INTERPRETER], clone, {**env, "CLAUDE_PROJECT_DIR": str(clone)})
+    log.append(f"$ hook interpreter (exit {out.returncode})\n{out.stdout}")
+    prefix = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ""
+    if out.returncode != 0 or os.path.realpath(prefix) != os.path.realpath(str(clone / "venv")):
+        return StepResult(False, "hook interpreter is not the venv", "\n".join(log))
+    out = _run(["bash", "scripts/setup_cron.sh", "--print"], clone, env)
+    log.append(f"$ setup_cron.sh --print (exit {out.returncode})\n{out.stdout}")
+    if out.returncode != 0:
+        return StepResult(False, f"setup_cron.sh --print exit {out.returncode}", "\n".join(log))
+    return StepResult(True, "", "\n".join(log))
+
+
+STEPS = [("ruff", step_ruff), ("pytest", step_pytest), ("fresh-clone", step_fresh_clone),
+         ("bootstrap", step_bootstrap)]
+
+
+# ── description, record, report ──────────────────────────────────────────────
+
+def _duration(seconds: float) -> str:
+    seconds = int(round(seconds))
+    return f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def describe(machine: str, python: str, steps: List[dict], seconds: float) -> str:
+    """'L3 py3.13.1: ruff ok, pytest 1423 passed, ... (3m05s)' or 'L3 py3.13.1: FAILED pytest (...)',
+    cut to GitHub's 140 characters."""
+    head = f"{machine} py{python}: "
+    failed = next((s for s in steps if s["state"] == "failed"), None)
+    if failed:
+        body = f"FAILED {failed['name']}" + (f" ({failed['detail']})" if failed["detail"] else "")
+    else:
+        parts = []
+        for s in steps:
+            word = "skipped" if s["state"] == "skipped" else (s["detail"] or "ok")
+            parts.append(f"{s['name']} {word}")
+        body = ", ".join(parts) + f" ({_duration(seconds)})"
+    text = head + body
+    return text if len(text) <= DESCRIPTION_LIMIT else text[:DESCRIPTION_LIMIT - 3] + "..."
+
+
+def records_dir(repo_root: Optional[Path] = None) -> Path:
+    override = os.environ.get("SIMPLEX_CI_DIR")
+    return Path(override) if override else Path(repo_root or REPO_ROOT) / "database" / "ci"
+
+
+def record_path(sha: str, context: str, repo_root: Optional[Path] = None) -> Path:
+    return records_dir(repo_root) / f"{sha}-{context.split('/')[-1]}.json"
+
+
+def _machine() -> str:
+    try:
+        return project_resolver.get_machine_id() or "?"
+    except Exception:
+        return "?"
+
+
+def report_record(record: dict, repo_root: Path, ref: str = "HEAD", out: Callable = print) -> bool:
+    """Post one saved record as a commit status. Every problem is a WARN line; True when posted."""
+    sha, short = record["sha"], record["sha"][:12]
+    again = "simplex ci report" + ("" if ref == "HEAD" else f" --ref {short}")
+    problem = gh_problem()
+    if problem:
+        out(f"WARN not reported: {problem}, then: {again}")
+        return False
+    try:
+        slug = github_slug(repo_root)
+        known = _gh(["api", f"repos/{slug}/commits/{sha}"])
+        if known.returncode != 0:
+            out(f"WARN {short} is not on GitHub yet — push it, then run: {again}")
+            return False
+        posted = _gh(["api", "-X", "POST", f"repos/{slug}/statuses/{sha}",
+                      "-f", f"state={record['state']}", "-f", f"context={record['context']}",
+                      "-f", f"description={record['description']}"])
+    except CIUnavailable as e:
+        out(f"WARN not reported: {e} — afterwards run: {again}")
+        return False
+    if posted.returncode != 0:
+        out(f"WARN not reported: GitHub refused the status ({_api_error(posted)}) — afterwards run: {again}")
+        return False
+    out(f"OK reported {record['context']} {record['state']} for {short} on {slug}")
+    return True
+
+
+def run_ci(repo_root: Path = REPO_ROOT, ref: str = "HEAD", steps=None, keep: bool = False,
+           bootstrap: bool = False, out: Callable = print) -> int:
+    """Test one commit in a fresh clone, record it, report it. 0 green, 1 red."""
+    repo_root = Path(repo_root)
+    sha = resolve_sha(repo_root, ref)
+    if not sha:
+        out(f"ERROR {ref} is not a commit in {repo_root}")
+        return 1
+    context = os_context()
+    machine = _machine()
+    python = platform.python_version()
+    tmp = Path(tempfile.mkdtemp(prefix="simplex-ci-")).resolve()
+    out(f"local CI {sha[:12]} ({ref}) as {context} on {machine}, python {python}")
+    results: List[dict] = []
+    started = time.monotonic()
+    try:
+        try:
+            clone = clone_at(repo_root, sha, tmp / "brain")
+        except RuntimeError as e:
+            results.append({"name": "clone", "state": "failed", "seconds": 0.0, "detail": str(e)[:80]})
+            out(f"[FAIL] clone: {e}")
+            clone = None
+        if clone is not None:
+            ctx = {"repo_root": repo_root, "sha": sha, "clone": clone, "tmp": tmp,
+                   "env": _clone_env(clone), "bootstrap": bootstrap}
+            for name, fn in (STEPS if steps is None else steps):
+                t0 = time.monotonic()
+                try:
+                    res = fn(ctx)
+                except Exception as e:   # a crashing step is a failed step, never a silent pass
+                    res = StepResult(False, f"crashed ({type(e).__name__})", str(e))
+                secs = round(time.monotonic() - t0, 1)
+                state = "skipped" if res.skipped else ("ok" if res.ok else "failed")
+                results.append({"name": name, "state": state, "seconds": secs, "detail": res.detail})
+                label = {"ok": "[ OK ]", "failed": "[FAIL]", "skipped": "[SKIP]"}[state]
+                out(f"{label} {name}" + (f" {res.detail}" if res.detail else "") + f" ({secs}s)")
+                if state == "failed":
+                    tail = (res.output or "").splitlines()[-FAIL_TAIL_LINES:]
+                    for line in tail:
+                        out(f"       {line}")
+                    break
+    finally:
+        if keep:
+            out(f"kept: {tmp}")
+        else:
+            _remove_tree(tmp)
+    seconds = time.monotonic() - started
+    green = bool(results) and all(r["state"] != "failed" for r in results)
+    state = "success" if green else "failure"
+    record = {"sha": sha, "ref": ref, "context": context, "machine": machine, "python": python,
+              "steps": results, "state": state,
+              "description": describe(machine, python, results, seconds),
+              "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    out(f"RESULT: {'GREEN' if green else 'RED'} — {record['description']}")
+    path = record_path(sha, context, repo_root)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        out(f"recorded: {path}")
+    except OSError as e:
+        out(f"WARN the record was not written ({e})")
+    report_record(record, repo_root, ref=ref, out=out)
+    return 0 if green else 1
+
+
+def report_cmd(repo_root: Path = REPO_ROOT, ref: str = "HEAD", out: Callable = print) -> int:
+    repo_root = Path(repo_root)
+    sha = resolve_sha(repo_root, ref)
+    if not sha:
+        out(f"ERROR {ref} is not a commit in {repo_root}")
+        return 1
+    path = record_path(sha, os_context(), repo_root)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        out(f"ERROR no saved local CI record for {sha[:12]} as {os_context()} ({path}) — run: simplex ci")
+        return 1
+    return 0 if report_record(record, repo_root, ref=ref, out=out) else 1
+
+
+def status_cmd(repo_root: Path = REPO_ROOT, ref: str = "develop", out: Callable = print) -> int:
+    repo_root = Path(repo_root)
+    sha = resolve_sha(repo_root, ref)
+    if not sha:
+        out(f"ERROR {ref} is not a commit in {repo_root}")
+        return 1
+    try:
+        latest = _latest_statuses(sha, repo_root)
+    except CIUnavailable as e:
+        out(f"ERROR GitHub cannot be asked: {e}")
+        return 2
+    out(f"local CI for {ref} {sha[:12]}")
+    width = max(len(c) for c in REQUIRED_CONTEXTS)
+    bad = []
+    for ctx in REQUIRED_CONTEXTS:
+        item = latest[ctx]
+        if item is None:
+            out(f"  {ctx:<{width}}  not reported")
+            bad.append(ctx)
+            continue
+        state = item.get("state") or "?"
+        when = item.get("updated_at") or item.get("created_at") or ""
+        out(f"  {ctx:<{width}}  {state:<8} {when}  {item.get('description') or ''}".rstrip())
+        if state != "success":
+            bad.append(ctx)
+    if bad:
+        out("missing/red: " + ", ".join(c.split("/")[-1] for c in bad))
+        return 1
+    out("all three green")
+    return 0
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] not in ("run", "report", "status", "-h", "--help"):
+        argv = ["run"] + argv
+    parser = argparse.ArgumentParser(prog="simplex ci", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="cmd")
+    p_run = sub.add_parser("run", help="test one commit in a fresh clone, record and report it")
+    p_run.add_argument("--ref", default="HEAD", help="the commit to test (default HEAD)")
+    p_run.add_argument("--keep", action="store_true", help="keep the temp folder")
+    p_run.add_argument("--bootstrap", action="store_true",
+                       help="also run scripts/bootstrap.sh in a second clone (macOS/Linux; fills the pip "
+                            "and embedding-model caches in your home folder)")
+    p_rep = sub.add_parser("report", help="(re)post the saved record for a commit and this OS")
+    p_rep.add_argument("--ref", default="HEAD")
+    p_st = sub.add_parser("status", help="the local-ci state per OS for a commit on GitHub")
+    p_st.add_argument("--ref", default="develop")
+    args = parser.parse_args(argv)
+    if args.cmd == "report":
+        return report_cmd(ref=args.ref)
+    if args.cmd == "status":
+        return status_cmd(ref=args.ref)
+    return run_ci(ref=args.ref, keep=args.keep, bootstrap=args.bootstrap)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

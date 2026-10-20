@@ -62,6 +62,9 @@ COMMANDS = {
     ("review-package",): ("review_package", []),
     ("agents",): ("agent_usage", ["launches"]),
     ("cost",): ("agent_usage", ["cost"]),
+    ("ci",): ("local_ci", ["run"]),
+    ("ci", "status"): ("local_ci", ["status"]),
+    ("ci", "report"): ("local_ci", ["report"]),
 }
 
 

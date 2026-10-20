@@ -1,0 +1,374 @@
+"""simplex ci: local CI per machine, posted as a GitHub commit status (SIMP-L3-059).
+
+No nested pytest of the brain and no network: the steps are injected and every gh call
+goes through a fake _gh."""
+import json
+import subprocess
+
+import pytest
+
+import local_ci
+from simplex_cli import cli
+
+
+def _git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A one-commit repo with a GitHub origin and an untracked file; records go to tmp."""
+    r = tmp_path / "repo"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "main")
+    _git(r, "config", "user.email", "t@example.com")
+    _git(r, "config", "user.name", "t")
+    _git(r, "remote", "add", "origin", "git@github.com:acme/brain.git")
+    (r / "committed.txt").write_text("in git\n", encoding="utf-8")
+    _git(r, "add", "committed.txt")
+    _git(r, "commit", "-q", "-m", "first")
+    (r / "untracked.txt").write_text("not in git\n", encoding="utf-8")
+    monkeypatch.setenv("SIMPLEX_CI_DIR", str(tmp_path / "ci-records"))
+    # run_ci's mkdtemp lands in tmp_path: a --keep run must not leave a folder in the real temp dir
+    monkeypatch.setattr(local_ci.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(local_ci, "_machine", lambda: "T9")
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(local_ci.platform, "python_version", lambda: "3.13.1")
+    return {"path": r, "sha": _git(r, "rev-parse", "HEAD"), "records": tmp_path / "ci-records"}
+
+
+class FakeGH:
+    """Stands in for _gh: logged in or not, installed or not, commits GitHub knows, statuses."""
+
+    def __init__(self, installed=True, logged_in=True, known=(), statuses=None, api_ok=True):
+        self.installed, self.logged_in, self.known = installed, logged_in, set(known)
+        self.statuses, self.api_ok, self.calls = statuses or [], api_ok, []
+
+    def __call__(self, args):
+        self.calls.append(list(args))
+        if not self.installed:
+            raise local_ci.CIUnavailable("gh not found — install the GitHub CLI, then run: gh auth login")
+        if args[:2] == ["auth", "status"]:
+            return subprocess.CompletedProcess(args, 0 if self.logged_in else 1, "", "")
+        if not self.logged_in or not self.api_ok:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 500: boom")
+        if args[1] == "-X":
+            return subprocess.CompletedProcess(args, 0, "{}", "")
+        path = args[1]
+        if path.endswith("/statuses?per_page=100"):
+            return subprocess.CompletedProcess(args, 0, json.dumps(self.statuses), "")
+        sha = path.rsplit("/", 1)[-1]
+        return subprocess.CompletedProcess(args, 0 if sha in self.known else 1, "{}", "HTTP 422")
+
+    def posts(self):
+        return [c for c in self.calls if c[:3] == ["api", "-X", "POST"]]
+
+
+def _ok(detail=""):
+    return lambda ctx: local_ci.StepResult(True, detail, "fine")
+
+
+def _bad(detail):
+    return lambda ctx: local_ci.StepResult(False, detail, "line a\nline b\nE   assert 1 == 2")
+
+
+def _run(repo, steps, **kw):
+    lines = []
+    rc = local_ci.run_ci(repo["path"], steps=steps, out=lines.append, **kw)
+    return rc, "\n".join(lines)
+
+
+def _field(post, name):
+    return next(a.split("=", 1)[1] for a in post if a.startswith(f"{name}="))
+
+
+# ── os, origin, clone ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("system,context", [("Darwin", "local-ci/macos"), ("Linux", "local-ci/linux"),
+                                            ("Windows", "local-ci/windows")])
+def test_os_context_maps_the_platform(monkeypatch, system, context):
+    monkeypatch.setattr(local_ci.platform, "system", lambda: system)
+    assert local_ci.os_context() == context
+    assert context in local_ci.REQUIRED_CONTEXTS
+
+
+@pytest.mark.parametrize("url", ["git@github.com:acme/brain.git", "git@github.com:acme/brain",
+                                 "https://github.com/acme/brain.git", "https://github.com/acme/brain\n",
+                                 "https://github.com/acme/brain/"])
+def test_both_origin_forms_parse(url):
+    assert local_ci.parse_github_slug(url) == "acme/brain"
+
+
+def test_a_non_github_origin_does_not_parse():
+    assert local_ci.parse_github_slug("https://gitlab.com/acme/brain.git") is None
+
+
+def test_clone_holds_committed_files_only_at_the_sha(repo, tmp_path):
+    (repo["path"] / "committed.txt").write_text("second\n", encoding="utf-8")
+    _git(repo["path"], "commit", "-q", "-am", "second")                       # HEAD moves past the sha
+    (repo["path"] / "committed.txt").write_text("edited, uncommitted\n", encoding="utf-8")
+    clone = local_ci.clone_at(repo["path"], repo["sha"], tmp_path / "clone")
+    assert (clone / "committed.txt").read_text(encoding="utf-8") == "in git\n"
+    assert not (clone / "untracked.txt").exists()
+    assert _git(clone, "rev-parse", "HEAD") == repo["sha"]
+
+
+# ── the step runner ──────────────────────────────────────────────────────────
+
+def test_green_run_records_posts_success_and_exits_0(repo, monkeypatch):
+    gh = FakeGH(known={repo["sha"]})
+    monkeypatch.setattr(local_ci, "_gh", gh)
+    seen = []
+
+    def look(ctx):
+        seen.append(sorted(p.name for p in ctx["clone"].iterdir()))
+        return local_ci.StepResult(True, "1423 passed")
+    rc, out = _run(repo, [("ruff", _ok()), ("pytest", look), ("fresh-clone", _ok())])
+    assert rc == 0
+    assert "committed.txt" in seen[0] and "untracked.txt" not in seen[0]      # steps ran in the clone
+    assert "[ OK ] pytest 1423 passed (" in out and "RESULT: GREEN" in out
+    record = json.loads((repo["records"] / f"{repo['sha']}-linux.json").read_text(encoding="utf-8"))
+    assert record["state"] == "success" and record["context"] == "local-ci/linux"
+    assert record["machine"] == "T9" and record["python"] == "3.13.1" and record["ref"] == "HEAD"
+    assert [s["name"] for s in record["steps"]] == ["ruff", "pytest", "fresh-clone"]
+    assert record["description"].startswith("T9 py3.13.1: ruff ok, pytest 1423 passed, fresh-clone ok (")
+    [post] = gh.posts()
+    assert post[3] == f"repos/acme/brain/statuses/{repo['sha']}"
+    assert _field(post, "state") == "success" and _field(post, "context") == "local-ci/linux"
+    assert _field(post, "description") == record["description"]
+
+
+def test_red_run_stops_at_the_failing_step_and_exits_1(repo, monkeypatch):
+    gh = FakeGH(known={repo["sha"]})
+    monkeypatch.setattr(local_ci, "_gh", gh)
+    later = []
+    rc, out = _run(repo, [("ruff", _ok()), ("pytest", _bad("3 failed, 1420 passed")),
+                          ("fresh-clone", lambda ctx: later.append(1))])
+    assert rc == 1 and later == []
+    assert "[FAIL] pytest 3 failed, 1420 passed (" in out and "E   assert 1 == 2" in out
+    [post] = gh.posts()
+    assert _field(post, "state") == "failure"
+    assert _field(post, "description") == "T9 py3.13.1: FAILED pytest (3 failed, 1420 passed)"
+    record = json.loads((repo["records"] / f"{repo['sha']}-linux.json").read_text(encoding="utf-8"))
+    assert [s["state"] for s in record["steps"]] == ["ok", "failed"]
+
+
+def test_a_crashing_step_is_a_failure(repo, monkeypatch):
+    gh = FakeGH(known={repo["sha"]})
+    monkeypatch.setattr(local_ci, "_gh", gh)
+
+    def boom(ctx):
+        raise RuntimeError("kaput")
+    rc, out = _run(repo, [("ruff", boom)])
+    assert rc == 1 and "FAILED ruff (crashed (RuntimeError))" in _field(gh.posts()[0], "description")
+
+
+def test_temp_folder_is_removed_unless_kept(repo, monkeypatch, tmp_path):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(known={repo["sha"]}))
+    clones = []
+    step = [("ruff", lambda ctx: clones.append(ctx["tmp"]) or local_ci.StepResult(True))]
+    _run(repo, step)
+    assert not clones[0].exists()
+    rc, out = _run(repo, step, keep=True)
+    assert clones[1].exists() and f"kept: {clones[1]}" in out
+    assert clones[1].parent == tmp_path.resolve()               # the kept folder is the test's own
+
+
+def test_description_stays_within_140_characters():
+    steps = [{"name": "pytest", "state": "failed", "seconds": 1.0, "detail": "x" * 400}]
+    text = local_ci.describe("L3", "3.13.1", steps, 10)
+    assert len(text) == 140 and text.startswith("L3 py3.13.1: FAILED pytest (xxx") and text.endswith("...")
+    green = [{"name": "ruff", "state": "ok", "seconds": 1.0, "detail": ""},
+             {"name": "bootstrap", "state": "skipped", "seconds": 0.0, "detail": "skipped"}]
+    assert local_ci.describe("L3", "3.13.1", green, 185) == "L3 py3.13.1: ruff ok, bootstrap skipped (3m05s)"
+
+
+def test_pytest_summary_reads_the_last_summary_line():
+    out = "....F\nFAILED tests/x.py::t\n3 failed, 1420 passed, 2 warnings in 50.12s\n"
+    assert local_ci.pytest_summary(out) == "3 failed, 1420 passed, 2 warnings"
+    assert local_ci.pytest_summary("....\n1423 passed in 49.61s\n") == "1423 passed"
+    assert local_ci.pytest_summary("no summary here") == ""
+
+
+def _fake_run(answers, calls):
+    def fake(cmd, cwd, env, stdin_text=None):
+        calls.append(cmd)
+        code, text = answers.pop(0)
+        return subprocess.CompletedProcess(cmd, code, text, None)
+    return fake
+
+
+@pytest.mark.parametrize("code,text,ok,detail", [
+    (1, "[FAIL] onboarding: fresh clone detected", True, ""),
+    (0, "RESULT: HEALTHY", False, "doctor exited 0 on a bare checkout"),
+    (1, "[FAIL] onboarding: config.json missing", False, "doctor did not say fresh clone")])
+def test_fresh_clone_step_needs_a_nonzero_doctor_that_says_fresh_clone(monkeypatch, tmp_path, code, text,
+                                                                       ok, detail):
+    calls = []
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(0, ""), (code, text)], calls))
+    res = local_ci.step_fresh_clone({"clone": tmp_path, "env": {}})
+    assert (res.ok, res.detail) == (ok, detail)
+    assert calls[0][1:] == ["src/utils/agent_skills/memory/session_digest.py", "--hook"]
+    assert calls[1][1:] == ["-m", "simplex_cli", "doctor"]
+
+
+def test_pytest_step_never_adds_q_and_reports_the_counts(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(1, "F.\n1 failed, 1 passed in 0.10s\n")], calls))
+    res = local_ci.step_pytest({"clone": tmp_path, "env": {}})
+    assert (res.ok, res.detail) == (False, "1 failed, 1 passed")
+    assert calls[0][1:] == ["-m", "pytest"]
+
+
+def test_bootstrap_step_is_opt_in_and_skipped_on_windows(monkeypatch, tmp_path):
+    assert local_ci.step_bootstrap({"bootstrap": False}).skipped
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Windows")
+    assert local_ci.step_bootstrap({"bootstrap": True}).skipped
+
+
+def test_bootstrap_step_runs_the_cloud_job_in_its_own_clone(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Linux")
+    clone = tmp_path / "bootstrap"
+    monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: dest)
+    calls = []
+    answers = [(0, "")] * 3 + [(0, str(clone / "venv") + "\n"), (0, "# >>> block")]
+    monkeypatch.setattr(local_ci, "_run", _fake_run(list(answers), calls))
+    ctx = {"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": tmp_path}
+    res = local_ci.step_bootstrap(ctx)
+    assert res.ok and not res.skipped
+    boot = ["bash", "scripts/bootstrap.sh", "--machine", "C1", "--no-cron", "--stay-on-branch"]
+    assert calls[0] == boot and calls[1] == boot
+    assert calls[2][1:] == ["src/utils/agent_skills/doctor.py"]
+    assert calls[4] == ["bash", "scripts/setup_cron.sh", "--print"]
+    calls.clear()                                            # the hook interpreter is not the venv
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "")] * 3 + [(0, "/usr\n")], calls))
+    res = local_ci.step_bootstrap(ctx)
+    assert (res.ok, res.detail) == (False, "hook interpreter is not the venv")
+
+
+# ── reporting ────────────────────────────────────────────────────────────────
+
+def test_unknown_commit_warns_push_first_and_report_posts_it_later(repo, monkeypatch):
+    gh = FakeGH(known=())
+    monkeypatch.setattr(local_ci, "_gh", gh)
+    rc, out = _run(repo, [("ruff", _ok())])
+    assert rc == 0                                          # the tests decide the exit code
+    assert f"WARN {repo['sha'][:12]} is not on GitHub yet — push it, then run: simplex ci report" in out
+    assert gh.posts() == []
+    gh.known.add(repo["sha"])                               # pushed
+    lines = []
+    assert local_ci.report_cmd(repo["path"], out=lines.append) == 0
+    [post] = gh.posts()
+    assert _field(post, "state") == "success" and post[3].endswith(repo["sha"])
+    assert any(line.startswith("OK reported local-ci/linux success") for line in lines)
+
+
+def test_gh_missing_still_records_warns_and_exits_by_the_tests(repo, monkeypatch):
+    gh = FakeGH(installed=False)
+    monkeypatch.setattr(local_ci, "_gh", gh)
+    rc, out = _run(repo, [("ruff", _bad("Found 2 errors."))])
+    assert rc == 1
+    assert "WARN not reported:" in out and "gh auth login" in out
+    assert (repo["records"] / f"{repo['sha']}-linux.json").exists()
+
+
+def test_gh_not_logged_in_warns_with_the_login_command(repo, monkeypatch):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(logged_in=False, known={repo["sha"]}))
+    rc, out = _run(repo, [("ruff", _ok())])
+    assert rc == 0 and "WARN not reported: gh is not logged in — run: gh auth login, then: simplex ci report" in out
+
+
+def test_report_without_a_saved_record_is_an_error(repo, monkeypatch):
+    gh = FakeGH(known={repo["sha"]})
+    monkeypatch.setattr(local_ci, "_gh", gh)
+    lines = []
+    assert local_ci.report_cmd(repo["path"], out=lines.append) == 1
+    assert lines[0].startswith("ERROR no saved local CI record") and gh.posts() == []
+
+
+def test_gh_binary_missing_raises_ci_unavailable(monkeypatch):
+    monkeypatch.setattr(local_ci.shutil, "which", lambda name: None)
+    with pytest.raises(local_ci.CIUnavailable, match="gh auth login"):
+        local_ci._gh(["auth", "status"])
+    assert "gh auth login" in local_ci.gh_problem()
+
+
+# ── ci_states and status ─────────────────────────────────────────────────────
+
+def _status(ctx, state, when="2026-10-20T10:00:00Z", desc="d"):
+    return {"context": ctx, "state": state, "updated_at": when, "description": desc}
+
+
+NEWEST_FIRST = [
+    _status("local-ci/macos", "success", "2026-10-20T12:00:00Z", "L3 py3.13.1: green"),
+    _status("local-ci/linux", "failure", "2026-10-20T11:00:00Z"),
+    _status("local-ci/macos", "failure", "2026-10-20T09:00:00Z"),
+    _status("local-ci/linux", "success", "2026-10-20T08:00:00Z"),
+    _status("ci/other", "success"),
+]
+
+
+def test_ci_states_takes_the_newest_state_per_context(repo, monkeypatch):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(statuses=NEWEST_FIRST))
+    assert local_ci.ci_states(repo["sha"], repo["path"]) == {
+        "local-ci/macos": "success", "local-ci/linux": "failure", "local-ci/windows": None}
+
+
+def test_ci_states_raises_when_github_cannot_be_asked(repo, monkeypatch):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(installed=False))
+    with pytest.raises(local_ci.CIUnavailable, match="gh auth login"):
+        local_ci.ci_states(repo["sha"], repo["path"])
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(logged_in=False))
+    with pytest.raises(local_ci.CIUnavailable, match="gh auth login"):
+        local_ci.ci_states(repo["sha"], repo["path"])
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(api_ok=False))
+    with pytest.raises(local_ci.CIUnavailable, match="GitHub API call failed: HTTP 500"):
+        local_ci.ci_states(repo["sha"], repo["path"])
+
+
+def test_status_red_or_missing_exits_1(repo, monkeypatch):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(statuses=NEWEST_FIRST))
+    lines = []
+    assert local_ci.status_cmd(repo["path"], ref="main", out=lines.append) == 1
+    text = "\n".join(lines)
+    assert "local-ci/macos    success  2026-10-20T12:00:00Z  L3 py3.13.1: green" in text
+    assert "local-ci/windows  not reported" in text
+    assert lines[-1] == "missing/red: linux, windows"
+
+
+def test_status_all_green_exits_0(repo, monkeypatch):
+    green = [_status(c, "success") for c in local_ci.REQUIRED_CONTEXTS]
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(statuses=green))
+    lines = []
+    assert local_ci.status_cmd(repo["path"], ref="main", out=lines.append) == 0
+    assert lines[-1] == "all three green"
+
+
+def test_status_exits_2_when_github_cannot_be_asked(repo, monkeypatch):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(installed=False))
+    lines = []
+    assert local_ci.status_cmd(repo["path"], ref="main", out=lines.append) == 2
+    assert lines[0].startswith("ERROR GitHub cannot be asked: gh not found") and "gh auth login" in lines[0]
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("words,injected", [(["ci", "status"], "status"), (["ci", "report"], "report"),
+                                            (["ci"], "run")])
+def test_simplex_ci_dispatches_to_local_ci(monkeypatch, words, injected):
+    seen = {}
+
+    def fake_main():
+        seen["argv"] = cli.sys.argv[1:]
+        return 0
+    monkeypatch.setattr(local_ci, "main", fake_main)
+    assert cli.main(words + ["--ref", "x"]) == 0
+    assert seen["argv"] == [injected, "--ref", "x"]
+
+
+def test_main_defaults_to_run(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(local_ci, "run_ci", lambda **kw: seen.update(kw) or 0)
+    assert local_ci.main(["--ref", "abc", "--keep"]) == 0
+    assert seen == {"ref": "abc", "keep": True, "bootstrap": False}

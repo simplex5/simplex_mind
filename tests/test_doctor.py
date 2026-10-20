@@ -7,12 +7,25 @@ import doctor
 _REAL_VERSION_PROBE = doctor._installed_claude_version
 
 
+def _gh_answers(installed=True, logged_in=True):
+    import subprocess
+    import local_ci
+
+    def fake(args):
+        if not installed:
+            raise local_ci.CIUnavailable("gh not found — install the GitHub CLI, then run: gh auth login")
+        return subprocess.CompletedProcess(args, 0 if logged_in else 1, "", "")
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def _no_machine_probes(monkeypatch):
     """Whole-doctor runs must not shell out to the installed `claude` nor scan the
     real ~/.claude/projects; the tests of those checks stub what they need."""
     from conversation import conversation_ingest
+    import local_ci
     monkeypatch.setattr(doctor, "_installed_claude_version", lambda: None)
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed=False))   # no real gh auth status
     monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
     monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
 
@@ -258,6 +271,29 @@ def test_a_newer_claude_is_a_warning_and_never_changes_the_exit_code(fake_repo, 
     out = capsys.readouterr().out
     assert rc == 0
     assert "[WARN] claude code: verified against" in out and "RESULT: HEALTHY with 1 warning(s)" in out
+
+
+# ── SIMP-L3-059: local ci can report ──────────────────────────────────────────
+
+def test_local_ci_ok_when_gh_is_logged_in(fake_repo, monkeypatch, capsys):
+    import local_ci
+    assert doctor.check_local_ci in doctor.CHECKS
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers())
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    assert _run_main(monkeypatch, ["--root", str(fake_repo())]) == 0
+    assert "[ OK ] local ci: gh logged in (reports as local-ci/macos)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("installed,logged_in", [(False, False), (True, False)])
+def test_local_ci_warns_and_never_fails_without_gh(fake_repo, monkeypatch, capsys, installed, logged_in):
+    import local_ci
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed, logged_in))
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    assert _run_main(monkeypatch, ["--root", str(fake_repo())]) == 0
+    out = capsys.readouterr().out
+    assert ("[WARN] local ci: gh not found / not logged in — simplex ci cannot report; run: gh auth login"
+            in out) and "RESULT: HEALTHY with 1 warning(s)" in out
 
 
 # ── SIMP-D2-147: ingest staleness and discovery ──────────────────────────────
