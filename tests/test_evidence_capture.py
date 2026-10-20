@@ -7,6 +7,7 @@ import io
 import json
 import sqlite3
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -285,3 +286,95 @@ def test_a_broken_state_store_never_prints_on_a_read(env, monkeypatch):
                              "ORDER BY id DESC LIMIT 1").fetchone()
     con.close()
     assert outcome == "degraded"
+
+
+# ── SIMP-D2-177: MCP edit tools from the generation record (spec 5.1) ─────────
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def record(env, monkeypatch):
+    """A temp generation record listing mcp__Foo__write_thing as alpha's edit tool."""
+    path = env.tmp / "brain-database" / "generated.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__Foo__write_thing"]}}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(evidence_capture.generated, "GENERATED_JSON", path)
+    return path
+
+
+def _events(env):
+    con = sqlite3.connect(env.tmp / "hooks.db")
+    n = con.execute("SELECT COUNT(*) FROM hook_events WHERE hook='evidence_capture'").fetchone()[0]
+    con.close()
+    return n
+
+
+def test_settings_runs_evidence_capture_on_the_exact_tools_and_every_mcp_tool():
+    """SIMP-D2-177 review I1: one pure alternation (exact names) and a separate
+    group anchored with ^ for the MCP tools (the gate's settings test says why)."""
+    import re
+    text = (ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
+    groups = [(g.get("matcher", ""), g["hooks"]) for g in json.loads(text)["hooks"]["PostToolUse"]
+              if any("evidence_capture.py" in h["command"] for h in g["hooks"])]
+    (plain_matcher, plain_hooks), (mcp_matcher, mcp_hooks) = groups
+    assert plain_matcher == "Bash|PowerShell|Edit|Write|NotebookEdit|MultiEdit|Read"
+    assert re.fullmatch(r"[A-Za-z0-9_|]+", plain_matcher)
+    assert mcp_matcher == "^mcp__" and plain_hooks == mcp_hooks      # same command, shell, timeout
+    assert "mcp__UnityMCP__" not in text
+
+
+def test_a_listed_mcp_tool_in_a_stamped_session_is_an_edit(env, record):
+    hook_state.stamp_session_start("s1", project="alpha")
+    rc, out = env.run("mcp__Foo__write_thing", {"path": "Assets/Scripts/A.cs"}, {})
+    assert rc == 0 and out is None
+    assert env.rows() == [("edit", "mcp__Foo__write_thing", None, ".cs")]
+    env.run("mcp__Foo__write_thing", {"code": "x"}, {})                    # no path: the tool name
+    env.run("mcp__Foo__write_thing", {"uri": "file:///notes/plan.md"}, {}, agent_type="scribe")
+    assert env.rows()[1:] == [("edit", "mcp__Foo__write_thing", None, "mcp__Foo__write_thing"),
+                              ("edit", "mcp__Foo__write_thing", None, "docs:.md")]
+
+
+@pytest.mark.parametrize("tool,project", [("mcp__Foo__read_thing", "alpha"),
+                                          ("mcp__Foo__write_thing", None)])
+def test_an_unlisted_or_unstamped_mcp_tool_writes_nothing(env, record, tool, project):
+    hook_state.stamp_session_start("s1", project=project)
+    rc, out = env.run(tool, {"path": "Assets/Scripts/A.cs"}, {})
+    assert rc == 0 and out is None
+    assert env.rows() == [] and _events(env) == 0
+
+
+# ── memory #575: an MCP call that is no edit never loads the memory package ───
+
+EVIDENCE_FILE = ROOT / "src" / "utils" / "agent_skills" / "evidence_capture.py"
+
+
+@pytest.mark.parametrize("tool,stamp", [("mcp__Foo__read_thing", "alpha"),     # not listed
+                                        ("mcp__Foo__write_thing", ""),         # branch-mode stamp
+                                        ("mcp__Foo__write_thing", None)])      # no hooks.db
+def test_an_mcp_call_that_is_no_edit_exits_before_the_memory_package(fast_probe, tool, stamp):
+    got = fast_probe(EVIDENCE_FILE, tool, stamp)
+    assert got == {"rc": 0, "loaded": [], "tried": []}
+
+
+@pytest.mark.parametrize("tool,stamp", [("mcp__Foo__write_thing", "alpha"), ("Edit", None),
+                                        ("Bash", None), ("Read", None)])
+def test_an_edit_shell_or_read_call_goes_on_to_the_full_path(fast_probe, tool, stamp):
+    """Positive control: the same probe sees the memory package import being tried."""
+    got = fast_probe(EVIDENCE_FILE, tool, stamp)
+    assert got["rc"] == "blocked" and got["tried"][:1] == ["memory"], got
+
+
+def test_the_fast_check_finds_the_stamp_hook_state_writes(env, record, monkeypatch):
+    """SIMP-D2-177 review I2: the stamp is written the real way, through
+    hook_state, and evidence capture's fast check reads that project back: the
+    listed tool is not skipped, an unlisted one is."""
+    monkeypatch.setattr(evidence_capture.fastcheck, "HOOKS_DB", str(hook_state.DB_PATH))
+    hook_state.stamp_session_start("tie-1", project="alpha")
+    assert evidence_capture.fastcheck.stamped_project("tie-1") == "alpha"
+
+    def payload(tool):
+        return json.dumps({"session_id": "tie-1", "tool_name": tool, "tool_input": {}}).encode()
+    assert evidence_capture.fast_not_an_edit(payload("mcp__Foo__write_thing")) is False
+    assert evidence_capture.fast_not_an_edit(payload("mcp__Foo__read_thing")) is True

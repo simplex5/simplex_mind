@@ -6,14 +6,24 @@ Purpose: Deterministic enforcement of the hardest rule in CLAUDE.md — "create 
          condition-shaped instructions fire ~0% of the time. protocol_gate
          proved the fix: detect the condition in code, inject the demand.
 
-Fires on Edit/Write/NotebookEdit tool calls AND the Unity MCP authoring tools
-(apply_text_edits, script_apply_edits, create/delete/manage_script,
-manage_asset, manage_prefabs, manage_material, execute_code — SIMP-D2-049:
-the gameplay-implementer's main write surface bypassed the gate entirely).
-Read-only MCP actions (manage_asset search/get_info, manage_script read, …)
-are skipped. MCP paths are Assets-relative, never absolute, so they cannot be
-containment-checked — the Unity project is always a managed path, the gate
-runs.
+Fires on the plain edit tools (Edit/Write/NotebookEdit/MultiEdit) and every
+mcp__ tool (settings.json: an exact list and a separate `^mcp__` group). Of the
+MCP tools it gates two kinds:
+- the Unity MCP authoring tools (apply_text_edits, script_apply_edits,
+  create/delete/manage_script, manage_asset, manage_prefabs, manage_material,
+  execute_code — SIMP-D2-049: the gameplay-implementer's main write surface
+  bypassed the gate entirely), kept until plan step C13 (memory #574).
+  Read-only actions (manage_asset search/get_info, manage_script read, …) are
+  skipped;
+- the project's MCP edit tools (project layer spec 5.1, SIMP-D2-177): those the
+  generation record (project_relay/generated.py) lists as edits for the project
+  this session's SessionStart stamp names. A session with no stamped project
+  (branch mode) has none.
+Any other MCP tool is not gated. Run as the hook, such a call is told apart by
+fast_not_an_edit() (project_relay/fastcheck.py) before the memory package and
+the resolver load, and exits writing nothing (memory #575). MCP paths are
+Assets-relative or scheme-qualified, never absolute, so they cannot be
+containment-checked: a gated MCP tool's relative target runs the gate.
 
 Subagent semantics (measured 2026-09-05, SIMP-D2-049): a subagent's PreToolUse
 payload carries the PARENT session_id (a haiku subagent's Write landed in
@@ -55,6 +65,48 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# Standard library only: the fast check below runs before anything heavy loads.
+try:
+    from ..project_relay import fastcheck, generated
+except ImportError:
+    from project_relay import fastcheck, generated
+
+MCP_AUTHORING_TOOLS = {
+    "mcp__UnityMCP__apply_text_edits", "mcp__UnityMCP__script_apply_edits",
+    "mcp__UnityMCP__create_script", "mcp__UnityMCP__delete_script",
+    "mcp__UnityMCP__manage_script", "mcp__UnityMCP__manage_asset",
+    "mcp__UnityMCP__manage_prefabs", "mcp__UnityMCP__manage_material",
+    "mcp__UnityMCP__execute_code",
+}
+
+
+def fast_not_an_edit(raw: bytes) -> bool:
+    """True only for an MCP call that cannot be gated: not in MCP_AUTHORING_TOOLS
+    and not in the generation record's edit list for the project this session's
+    SessionStart stamp names (none in branch mode). Decided by
+    project_relay/fastcheck.py, standard library only (memory #575), so the memory
+    package, which loads fastembed (about 0.5 s), the resolver and PyYAML are never
+    imported for it. Any doubt or failure answers False and the full path decides."""
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+        return fastcheck.not_an_mcp_edit(data.get("tool_name"),
+                                         fastcheck.clean_session(data.get("session_id", "unknown")),
+                                         always=MCP_AUTHORING_TOOLS)
+    except Exception:
+        return False
+
+
+# Run as the hook (every MCP call reaches it, SIMP-D2-177): an MCP call that
+# cannot be gated exits here, writing nothing, before the heavy imports below.
+_HOOK_INPUT = None
+if __name__ == "__main__":
+    try:
+        _HOOK_INPUT = sys.stdin.buffer.read()
+    except Exception:
+        sys.exit(0)
+    if fast_not_an_edit(_HOOK_INPUT):
+        sys.exit(0)
+
 try:
     from .. import project_resolver
     from ..memory import hook_state
@@ -64,13 +116,6 @@ except ImportError:
     from _common import REPO_ROOT as _REPO_ROOT
     from memory import hook_state
 
-MCP_AUTHORING_TOOLS = {
-    "mcp__UnityMCP__apply_text_edits", "mcp__UnityMCP__script_apply_edits",
-    "mcp__UnityMCP__create_script", "mcp__UnityMCP__delete_script",
-    "mcp__UnityMCP__manage_script", "mcp__UnityMCP__manage_asset",
-    "mcp__UnityMCP__manage_prefabs", "mcp__UnityMCP__manage_material",
-    "mcp__UnityMCP__execute_code",
-}
 GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"} | MCP_AUTHORING_TOOLS
 # action= values on the routed MCP tools that never mutate the project
 READ_ONLY_ACTIONS = {
@@ -112,6 +157,25 @@ def _managed_roots() -> list:
     return roots
 
 
+def _stamped_project(session_id: str):
+    """The project this session's SessionStart stamp names, or None (branch
+    mode, no stamp). Read from the stamp alone, as protocol_gate.stamped_project
+    does: the live setting and SIMPLEX_PROJECT never choose the edit list (spec
+    5.1), and no git call is spent on every MCP tool call."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    project = stamp.get("project") if isinstance(stamp, dict) else None
+    return project if isinstance(project, str) and project else None
+
+
+def _manifest_edit_tool(session_id: str, tool) -> bool:
+    """True for an MCP tool the generation record lists as an edit for this
+    session's stamped project (SIMP-D2-177)."""
+    if not (isinstance(tool, str) and tool.startswith("mcp__")):
+        return False
+    project = _stamped_project(session_id)
+    return bool(project) and tool in generated.edit_tools(project)
+
+
 def _read_only_action(data: dict) -> bool:
     """True for MCP calls whose action= cannot mutate the project (SIMP-D2-049)."""
     ro = READ_ONLY_ACTIONS.get(data.get("tool_name"))
@@ -124,7 +188,8 @@ def _target_path(data: dict) -> Path:
     """Best-effort path of the file being edited, resolved against the hook's cwd.
     MCP payloads carry uri/path/prefab_path (Assets-relative or
     mcpforunity://path/…); a relative MCP target returns None so the gate runs
-    — the Unity project is always inside a registered project path."""
+    — the Unity project is always inside a registered project path. Only gated
+    tools get here, so an MCP tool is the Unity set or a manifest edit tool."""
     tool_input = data.get("tool_input") or {}
     raw = (tool_input.get("file_path") or tool_input.get("notebook_path")
            or tool_input.get("uri") or tool_input.get("path")
@@ -136,7 +201,7 @@ def _target_path(data: dict) -> Path:
             raw = raw[len(prefix):]
     p = Path(raw)
     if not p.is_absolute():
-        if data.get("tool_name") in MCP_AUTHORING_TOOLS:
+        if str(data.get("tool_name") or "").startswith("mcp__"):
             return None
         p = Path(data.get("cwd") or ".") / p
     return p.resolve()
@@ -199,7 +264,8 @@ def _has_session_ticket(session_start: str) -> list:
 def main() -> int:
     t0 = time.time()
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        raw = _HOOK_INPUT if _HOOK_INPUT is not None else sys.stdin.buffer.read()
+        data = json.loads(raw.decode("utf-8-sig"))
     except Exception:
         return 0  # unparseable hook payload — nothing sane to do, fail open
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
@@ -210,7 +276,8 @@ def main() -> int:
                              reason=reason, duration_ms=int((time.time() - t0) * 1000))
         return 0
 
-    if data.get("tool_name") not in GATED_TOOLS:
+    tool = data.get("tool_name")
+    if tool not in GATED_TOOLS and not _manifest_edit_tool(session_id, tool):
         return _done("skipped", "ungated-tool")
     if _read_only_action(data):
         return _done("skipped", "read-only-action")

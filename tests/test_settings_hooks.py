@@ -49,9 +49,12 @@ def test_push_guard_matcher_names_every_gated_tool():
 @pytest.mark.parametrize("script", ["push_guard.py", "pretooluse_gate.py", "protocol_gate.py"])
 def test_gate_hooks_get_thirty_seconds(script):
     """Measured cancellations at the old limits: push_guard at 10 s (4x on 2026-09-27 — a
-    timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s."""
-    (_, hook), = _hooks_running(script)
-    assert hook["timeout"] >= 30
+    timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s.
+    pretooluse_gate is registered twice (the exact edit tools, and ^mcp__; SIMP-D2-177): both count."""
+    registrations = _hooks_running(script)
+    assert registrations
+    for _, hook in registrations:
+        assert hook["timeout"] >= 30
 
 
 def test_no_hook_script_starts_with_a_shebang():

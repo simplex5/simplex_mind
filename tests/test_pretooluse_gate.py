@@ -7,6 +7,7 @@ import json
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -249,3 +250,119 @@ def test_mcp_prefab_path_is_gated(ticket_gate_env):
     rc, out = _mcp(ticket_gate_env, "m4", "mcp__UnityMCP__manage_prefabs",
                    {"action": "modify_contents", "prefab_path": "Assets/Prefabs/P.prefab"})
     assert "[ticket-gate:" in out["systemMessage"]
+
+
+# ── SIMP-D2-177: MCP edit tools from the generation record (spec 5.1) ─────────
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _record(env, monkeypatch, tools=("mcp__Foo__write_thing",)):
+    """A temp generation record listing `tools` as alpha's edit tools."""
+    path = env.tmp / "brain-database" / "generated.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "projects": {"alpha": {"edit_tools": list(tools)}}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", path)
+
+
+def test_settings_runs_the_gate_on_the_exact_edit_tools_and_every_mcp_tool():
+    """SIMP-D2-177 review I1: Claude Code compares a matcher made only of letters,
+    digits, _ and | exactly, name by name; any other matcher is an unanchored
+    regex (`mcp__.*` in one matcher let TodoWrite through). So the plain tools
+    are one pure alternation, and the MCP tools a separate group anchored with ^."""
+    import re
+    text = (ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
+    groups = [(g.get("matcher", ""), g["hooks"]) for g in json.loads(text)["hooks"]["PreToolUse"]
+              if any("pretooluse_gate.py" in h["command"] for h in g["hooks"])]
+    (plain_matcher, plain_hooks), (mcp_matcher, mcp_hooks) = groups
+    assert plain_matcher == "Edit|Write|NotebookEdit|MultiEdit"
+    assert re.fullmatch(r"[A-Za-z0-9_|]+", plain_matcher)
+    assert mcp_matcher == "^mcp__" and plain_hooks == mcp_hooks      # same command, shell, timeout
+    assert "mcp__UnityMCP__" not in text
+
+
+def test_manifest_edit_tool_is_gated_in_a_stamped_session(ticket_gate_env, monkeypatch):
+    _record(ticket_gate_env, monkeypatch)
+    hook_state.stamp_session_start("g1", project="alpha")
+    rc, out = _mcp(ticket_gate_env, "g1", "mcp__Foo__write_thing", {"path": "Assets/A.cs"})
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+    assert "<ticket-gate>" in out["hookSpecificOutput"]["additionalContext"]
+    assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
+
+
+def test_manifest_edit_tool_is_not_gated_without_a_stamped_project(ticket_gate_env, monkeypatch):
+    _record(ticket_gate_env, monkeypatch)
+    hook_state.stamp_session_start("g2")                     # branch mode: no project stamped
+    rc, out = _mcp(ticket_gate_env, "g2", "mcp__Foo__write_thing", {"path": "Assets/A.cs"})
+    assert rc == 0 and out is None
+    assert _events(ticket_gate_env.tmp) == [("skipped", "ungated-tool")]
+
+
+def test_unlisted_mcp_tool_is_not_gated(ticket_gate_env, monkeypatch):
+    _record(ticket_gate_env, monkeypatch)
+    hook_state.stamp_session_start("g3", project="alpha")
+    rc, out = _mcp(ticket_gate_env, "g3", "mcp__Foo__read_thing", {"path": "Assets/A.cs"})
+    assert rc == 0 and out is None
+    assert _events(ticket_gate_env.tmp) == [("skipped", "ungated-tool")]
+
+
+def test_legacy_unity_tool_is_gated_with_no_stamp_and_no_record(ticket_gate_env, monkeypatch):
+    missing = ticket_gate_env.tmp / "no-database" / "generated.json"
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", missing)
+    rc, out = _mcp(ticket_gate_env, "g4", "mcp__UnityMCP__apply_text_edits",
+                   {"uri": "mcpforunity://path/Assets/Scripts/A.cs", "edits": []})
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+    assert not missing.exists()
+
+
+# ── memory #575: a call that cannot be gated never loads the heavy modules ────
+
+GATE_FILE = ROOT / "src" / "utils" / "agent_skills" / "tickets" / "pretooluse_gate.py"
+
+
+@pytest.mark.parametrize("tool,stamp", [("mcp__Foo__read_thing", "alpha"),     # not listed
+                                        ("mcp__Foo__write_thing", ""),         # branch-mode stamp
+                                        ("mcp__Foo__write_thing", None)])      # no hooks.db
+def test_an_mcp_call_that_cannot_be_gated_exits_before_the_heavy_imports(fast_probe, tool, stamp):
+    got = fast_probe(GATE_FILE, tool, stamp)
+    assert got == {"rc": 0, "loaded": [], "tried": []}
+
+
+@pytest.mark.parametrize("tool,stamp", [("mcp__Foo__write_thing", "alpha"),   # listed, stamped
+                                        ("mcp__UnityMCP__apply_text_edits", None),
+                                        ("Edit", None)])
+def test_a_call_that_may_be_gated_goes_on_to_the_full_path(fast_probe, tool, stamp):
+    """Positive control: the same probe sees the resolver import being tried."""
+    got = fast_probe(GATE_FILE, tool, stamp)
+    assert got["rc"] == "blocked" and got["tried"][:1] == ["project_resolver"], got
+
+
+@pytest.mark.parametrize("payload", [b"{not json", b'{"session_id": "probe", "tool_name": "mcp__Foo__x"}'])
+def test_a_failing_fast_check_falls_through_to_the_full_path(tmp_path, monkeypatch, payload):
+    """An unreadable hooks.db (or payload) never skips a possible edit: the
+    fast check answers False in both hooks and the full path decides."""
+    import evidence_capture
+    corrupt = tmp_path / "corrupt-hooks.db"
+    corrupt.write_bytes(b"this is not a database")
+    for mod in (pretooluse_gate, evidence_capture):
+        monkeypatch.setattr(mod.fastcheck, "HOOKS_DB", str(corrupt))
+        assert mod.fast_not_an_edit(payload) is False
+
+
+def test_the_fast_check_finds_the_stamp_hook_state_writes(tmp_path, monkeypatch):
+    """SIMP-D2-177 review I2: the stamp is written the real way, through
+    hook_state, and the gate's fast check reads that project back: the listed
+    tool is not skipped, an unlisted one is."""
+    record = tmp_path / "generated.json"
+    record.write_text(json.dumps({"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__Foo__write_thing"]}}}),
+                      encoding="utf-8")
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", record)
+    monkeypatch.setattr(pretooluse_gate.fastcheck, "HOOKS_DB", str(hook_state.DB_PATH))
+    hook_state.stamp_session_start("tie-1", project="alpha")
+    assert pretooluse_gate.fastcheck.stamped_project("tie-1") == "alpha"
+
+    def payload(tool):
+        return json.dumps({"session_id": "tie-1", "tool_name": tool, "tool_input": {}}).encode()
+    assert pretooluse_gate.fast_not_an_edit(payload("mcp__Foo__write_thing")) is False
+    assert pretooluse_gate.fast_not_an_edit(payload("mcp__Foo__read_thing")) is True

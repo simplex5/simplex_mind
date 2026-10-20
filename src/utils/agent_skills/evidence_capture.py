@@ -5,11 +5,20 @@ Purpose: Record the verification evidence a session actually produced so the
          tests" from "edited code, then said done". Instructions carry
          routing; hooks carry enforcement (SIMP-D2-017).
 
-Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit/Read calls
-(settings.json matcher) and appends one row to hooks.db `evidence`:
+Fires after Bash/PowerShell/Edit/Write/NotebookEdit/MultiEdit/Read and every
+mcp__ tool call (settings.json matcher) and appends one row to hooks.db `evidence`:
 
     edits           kind='edit',  scope=<file suffix>; docs-only suffixes
                     (.md/.txt/.rst/.adoc) are what verification_stop exempts
+    MCP tools       an edit like the above when the generation record
+                    (project_relay/generated.py) lists the tool as an edit for
+                    the project this session's SessionStart stamp names (project
+                    layer spec 5.1, SIMP-D2-177); the suffix comes from the
+                    file_path, path, uri or prefab_path input, scope=<tool name>
+                    when none is given. Every other MCP call (and every one in a
+                    session with no stamped project) returns at once and writes
+                    nothing; run as the hook, fast_not_an_edit() tells it apart
+                    before the memory package loads (memory #575).
     Bash/PowerShell kind='test' | 'lint' | 'build' when the command matches
                     the classifier table, passed = 1/0/NULL from the tool
                     response (exit status when the payload carries one, else
@@ -47,6 +56,39 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Standard library only: the fast check below runs before anything heavy loads.
+try:
+    from .project_relay import fastcheck, generated
+except ImportError:
+    from project_relay import fastcheck, generated
+
+
+def fast_not_an_edit(raw: bytes) -> bool:
+    """True only for an MCP call that is no edit: not in the generation record's
+    edit list for the project this session's SessionStart stamp names (none in
+    branch mode). Decided by project_relay/fastcheck.py, standard library only
+    (memory #575), so the memory package, which loads fastembed (about 0.5 s), is
+    never imported for it. Any doubt or failure answers False and the full path
+    decides."""
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+        return fastcheck.not_an_mcp_edit(data.get("tool_name"),
+                                         fastcheck.clean_session(data.get("session_id", "unknown")))
+    except Exception:
+        return False
+
+
+# Run as the hook (every MCP call reaches it, SIMP-D2-177): an MCP call that is
+# no edit exits here, writing nothing, before the memory package loads.
+_HOOK_INPUT = None
+if __name__ == "__main__":
+    try:
+        _HOOK_INPUT = sys.stdin.buffer.read()
+    except Exception:
+        sys.exit(0)
+    if fast_not_an_edit(_HOOK_INPUT):
+        sys.exit(0)
+
 try:
     from .memory import hook_state
 except ImportError:
@@ -186,6 +228,25 @@ def _edit_scope(tool_input: dict) -> str:
     return f"docs:{suffix}" if suffix in DOC_SUFFIXES else (suffix or "(no-suffix)")
 
 
+def _mcp_edit_scope(tool: str, tool_input: dict) -> str:
+    """An MCP edit's scope: as an Edit's, from the first path-like input the
+    call carries; the tool name when it carries none."""
+    for key in ("file_path", "path", "uri", "prefab_path"):
+        raw = tool_input.get(key)
+        if isinstance(raw, str) and raw:
+            return _edit_scope({"file_path": raw})
+    return tool
+
+
+def _manifest_edit_tool(session_id: str, tool: str) -> bool:
+    """True when the generation record lists `tool` as an edit for the project
+    this session's SessionStart stamp names (SIMP-D2-177). Read from the stamp
+    alone: the live setting and SIMPLEX_PROJECT never choose the list (spec 5.1)."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    project = stamp.get("project") if isinstance(stamp, dict) else None
+    return isinstance(project, str) and bool(project) and tool in generated.edit_tools(project)
+
+
 def _same_file(a, b) -> bool:
     """True when two paths name one file: resolved, then case-folded the way
     the platform compares paths (on Windows, backslashes and forward slashes
@@ -227,7 +288,8 @@ def _ref_read(session_id: str, tool_input: dict, done) -> int:
 def main() -> int:
     t0 = time.time()
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        raw = _HOOK_INPUT if _HOOK_INPUT is not None else sys.stdin.buffer.read()
+        data = json.loads(raw.decode("utf-8-sig"))
     except Exception:
         return 0
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
@@ -248,6 +310,13 @@ def main() -> int:
             return _ref_read(session_id, tool_input, _done)
         if tool in EDIT_TOOLS:
             scope = _edit_scope(tool_input)
+            hook_state.log_evidence(session_id, "edit", tool, None, scope)
+            return _done("captured", f"edit {scope}")
+        if isinstance(tool, str) and tool.startswith("mcp__"):
+            # Every MCP call reaches this hook; only a manifest edit tool is evidence.
+            if not _manifest_edit_tool(session_id, tool):
+                return 0
+            scope = _mcp_edit_scope(tool, tool_input)
             hook_state.log_evidence(session_id, "edit", tool, None, scope)
             return _done("captured", f"edit {scope}")
         if tool in SHELL_TOOLS:

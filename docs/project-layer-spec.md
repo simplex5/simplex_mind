@@ -414,7 +414,7 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
   `""`. The relay filters by `tools:` itself.
 - SubagentStop is new to the brain's registrations.
 - The registration uses the same `bash` / `uname` command pattern as the brain's other hooks.
-- **The ticket gate and the evidence capture** register for the plain edit tools **plus `mcp__.*`**, and decide
+- **The ticket gate and the evidence capture** register for the plain edit tools **plus every MCP tool**, and decide
   inside, from the generation record, whether an MCP tool is an edit. They look up the list for the
   session's stamped project (1.7), not the current one: the generation record keeps an edit-tool list **per
   project name**, written on every switch and never removed by a later switch, so a session that started before
@@ -422,6 +422,11 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
   generated on this machine) has no MCP edit tools.
   - A fixed matcher never reaches an `edits:` list: Claude Code only calls a hook for tools its matcher names.
   - The `mcp__UnityMCP__*` names in develop's tracked `settings.json` are removed in the same step.
+  - **Matcher shape (plan step C7):** each hook has two groups running the same command: the plain tools as an
+    exact list (`Edit|Write|NotebookEdit|MultiEdit`, which Claude Code compares name by name) and a separate
+    `^mcp__` group. Claude Code tests any matcher holding other characters as an unanchored regular expression,
+    against old tool alias names too, so a single `…|mcp__.*` matcher also started the hooks for `TodoWrite`,
+    `ReadMcpResourceTool` and `TaskStop`.
   - Cost: one Python start-up per MCP tool call, which runs beside the other hooks.
 
 ### 5.2 What the translator reads from Claude Code's input
@@ -530,7 +535,7 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
   - the systems file present.
 - The `brain-python` interpreter and its version.
 - Generated files and settings keys match the generation record and the manifest.
-- The relay registered for every event in 4.1; the ticket gate and evidence capture registered for `mcp__.*`.
+- The relay registered for every event in 4.1; the ticket gate and evidence capture registered for `^mcp__`.
 - Generated paths git-ignored.
 - Local brain branches that track `database/config.json` (section 6).
 - Projects still in branch mode during the changeover.

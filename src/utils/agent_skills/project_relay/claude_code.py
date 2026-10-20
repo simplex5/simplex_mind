@@ -12,9 +12,9 @@ mode, or with no project, it prints nothing and exits at once; a manifest in
 the branch's project folder is never run. The relay is registered with matcher
 "" on every tool call, so the inert path is kept to a bare Python start-up:
 setting_possible() looks at SIMPLEX_PROJECT, config.json's active_project and
-this session's stamp (sqlite3, read-only), and when none names a project the
-relay exits before json, pathlib, the resolver, PyYAML, _common or the core are
-imported.
+this session's stamp (fastcheck.stamped_project, sqlite3, read-only), and when
+none names a project the relay exits before json, pathlib, the resolver, PyYAML,
+_common or the core are imported.
 
     reads    hook_event_name, session_id, stop_hook_active, tool_name, tool_input,
              tool_response, prompt, and agent_type on SubagentStop. Never
@@ -43,11 +43,11 @@ _AGENT_SKILLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _AGENT_SKILLS)
 _DATABASE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(_AGENT_SKILLS))), "database")
 
-# What setting_possible() reads, the same files the resolver and hook_state use.
+# The stamp read, shared with the ticket gate and evidence capture; imports os only.
+from project_relay import fastcheck     # noqa: E402
+
+# What setting_possible() reads beside the stamp, the same file the resolver uses.
 CONFIG_JSON = os.path.join(_DATABASE, "config.json")      # project_resolver._CONFIG_JSON
-HOOKS_DB = os.path.join(_DATABASE, "hooks.db")            # hook_state.DB_PATH
-STAMP_HOOK = "session"                                    # hook_state.SESSION_HOOK
-_SESSION_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 
 EVENTS = {
     "SessionStart": "session_start",
@@ -68,13 +68,8 @@ MCP_PREFIX = "mcp__"
 CUT_NOTE = "… (cut to fit Claude Code's 10,000-character hook limit)"
 
 
-def _clean_session(value) -> str:
-    """The hooks' session id spelling (re.sub(r"[^A-Za-z0-9_-]", "_", ...)[:64]), without re."""
-    return "".join(c if c in _SESSION_CHARS else "_" for c in str(value))[:64]
-
-
 def _session_id(data) -> str:
-    return _clean_session(data.get("session_id", "unknown"))
+    return fastcheck.clean_session(data.get("session_id", "unknown"))
 
 
 def leading_session_id(raw: str):
@@ -99,15 +94,7 @@ def leading_session_id(raw: str):
     value = rest[1:end] if end > 0 else ""
     if not value or "\\" in value:
         return None
-    return _clean_session(value)
-
-
-def _sqlite_uri(path: str) -> str:
-    """A read-only SQLite URI for a file path, without pathlib or urllib."""
-    path = os.path.abspath(path).replace("\\", "/")
-    for char, code in (("%", "%25"), ("?", "%3f"), ("#", "%23")):
-        path = path.replace(char, code)
-    return ("file://" if path.startswith("/") else "file:///") + path + "?mode=ro"
+    return fastcheck.clean_session(value)
 
 
 def setting_possible(session_id: str) -> bool:
@@ -128,17 +115,8 @@ def setting_possible(session_id: str) -> bool:
         pass
     except Exception:
         return True
-    if not os.path.isfile(HOOKS_DB):
-        return False
     try:
-        import sqlite3
-        conn = sqlite3.connect(_sqlite_uri(HOOKS_DB), uri=True)
-        try:
-            row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
-                               (session_id, STAMP_HOOK)).fetchone()
-        finally:
-            conn.close()
-        return bool(row) and '"project"' in str(row[0])
+        return fastcheck.stamped_project(session_id) is not None
     except Exception:
         return True
 

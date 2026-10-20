@@ -19,7 +19,7 @@ import yaml
 import _common
 import project_resolver as pr
 from memory import hook_state
-from project_relay import claude_code, core, generated
+from project_relay import claude_code, core, fastcheck, generated
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,7 +70,7 @@ def relay(tmp_path, monkeypatch):
     monkeypatch.setattr(generated, "GENERATED_JSON", brain / "database" / "generated.json")
     # The translator's fast inert check reads the same two files as the resolver and hook_state.
     monkeypatch.setattr(claude_code, "CONFIG_JSON", str(pr._CONFIG_JSON))
-    monkeypatch.setattr(claude_code, "HOOKS_DB", str(hook_state.DB_PATH))
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(hook_state.DB_PATH))
 
     def manifest(hooks, **top):
         doc = {"version": 1, "hooks": hooks, **top}
@@ -559,7 +559,7 @@ def test_broken_fast_check_falls_through_to_the_full_path(relay, monkeypatch):
 def test_unreadable_hooks_db_counts_as_possible(relay, monkeypatch, tmp_path):
     bad = tmp_path / "not-a-db.db"
     bad.write_bytes(b"this is not sqlite" * 100)
-    monkeypatch.setattr(claude_code, "HOOKS_DB", str(bad))
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
     assert claude_code.setting_possible("s1") is True
 
 
@@ -577,14 +577,32 @@ def test_leading_session_id(raw, want):
 
 
 def test_stamp_key_matches_hook_state():
-    assert claude_code.STAMP_HOOK == hook_state.SESSION_HOOK
+    assert fastcheck.STAMP_HOOK == hook_state.SESSION_HOOK
+
+
+def test_fastcheck_reads_the_hooks_db_hook_state_writes():
+    """Unpatched, the fast stamp read opens hook_state's own file (the suite
+    redirects hook_state.DB_PATH, so compare with the path it is built from)."""
+    assert Path(fastcheck.HOOKS_DB) == hook_state._REPO_ROOT / "database" / "hooks.db"
+
+
+def test_the_stamp_hook_state_writes_is_the_one_the_relay_reads(relay):
+    """SIMP-D2-177 review I2: the fast stamp read is tied to the writer, not to a
+    hand-built table: a stamp written by hook_state.stamp_session_start is found
+    by fastcheck and by the relay."""
+    hook_state.stamp_session_start("tie-1", "2026-10-20 08:00:00", project="alpha")
+    hook_state.stamp_session_start("tie-2", "2026-10-20 08:00:00")
+    assert fastcheck.stamped_project("tie-1") == "alpha"
+    assert fastcheck.stamped_project("tie-2") is None
+    assert claude_code.setting_possible("tie-1") is True
+    assert claude_code.setting_possible("tie-2") is False
 
 
 INERT_PROBE = textwrap.dedent("""    import io, sys
     sys.path.insert(0, sys.argv[1])
-    from project_relay import claude_code
+    from project_relay import claude_code, fastcheck
     claude_code.CONFIG_JSON = sys.argv[2]
-    claude_code.HOOKS_DB = sys.argv[3]
+    fastcheck.HOOKS_DB = sys.argv[3]
     sys.stdin = io.TextIOWrapper(io.BytesIO(
         b'{"session_id":"probe","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}'))
     rc = claude_code.main()
