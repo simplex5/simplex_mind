@@ -47,6 +47,14 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "isolated-memory.db")
     monkeypatch.setattr(memory_db, "_schema_ready", False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "isolated-hooks.db")
+    # The project relay's live paths (SIMP-D2-177): the fast stamp read (the same temp
+    # hooks.db), the generation record, the relay's own config.json read (the same temp
+    # config.json) and the state folders it creates under database/relay-state/.
+    from project_relay import claude_code, core, fastcheck, generated
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(tmp_path / "isolated-hooks.db"))
+    monkeypatch.setattr(generated, "GENERATED_JSON", tmp_path / "isolated-generated.json")
+    monkeypatch.setattr(claude_code, "CONFIG_JSON", str(tmp_path / "isolated-config" / "config.json"))
+    monkeypatch.setattr(core, "STATE_ROOT", tmp_path / "isolated-relay-state")
     for name in ("memory_db", "hook_state"):
         mod = sys.modules.get(name)
         if mod is not None and mod is not memory_db and mod is not hook_state:

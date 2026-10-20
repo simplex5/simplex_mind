@@ -65,12 +65,8 @@ def relay(tmp_path, monkeypatch):
     monkeypatch.setattr(pr, "_projects_cache", None)
     monkeypatch.setattr(pr, "_machine_cache", ...)
     monkeypatch.setattr(pr, "_branch_cache", "alpha-branch")
-    brain = tmp_path / "brain"
-    monkeypatch.setattr(core, "STATE_ROOT", brain / "database" / "relay-state")
-    monkeypatch.setattr(generated, "GENERATED_JSON", brain / "database" / "generated.json")
-    # The translator's fast inert check reads the same two files as the resolver and hook_state.
-    monkeypatch.setattr(claude_code, "CONFIG_JSON", str(pr._CONFIG_JSON))
-    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(hook_state.DB_PATH))
+    # core.STATE_ROOT, generated.GENERATED_JSON, claude_code.CONFIG_JSON and
+    # fastcheck.HOOKS_DB are redirected for every test by conftest._isolate_live_dbs.
 
     def manifest(hooks, **top):
         doc = {"version": 1, "hooks": hooks, **top}
@@ -92,7 +88,7 @@ def relay(tmp_path, monkeypatch):
         text = out.getvalue().strip()
         return json.loads(text) if text else None
 
-    return SimpleNamespace(proj=proj, brain=brain, manifest=manifest, runs=runs, run=run)
+    return SimpleNamespace(proj=proj, manifest=manifest, runs=runs, run=run)
 
 
 def cmd(cid, *args, script="hooks/record.py", timeout=10, **extra):
@@ -136,6 +132,7 @@ def test_no_project_at_all_is_inert(relay):
 
 def test_setting_mode_without_a_manifest_prints_nothing(relay):
     pr.set_active_setting("alpha")
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project="alpha")
     for event in claude_code.EVENTS:
         assert relay.run(event, tool_name="Edit", tool_input={}) is None
     assert events() == []
@@ -192,7 +189,7 @@ def test_mcp_server_glob_matches_its_tools_only(relay):
 
 def test_generated_edit_tool_counts_as_edit(relay):
     pr.set_active_setting("alpha")
-    generated.GENERATED_JSON.parent.mkdir(parents=True)
+    generated.GENERATED_JSON.parent.mkdir(parents=True, exist_ok=True)
     generated.GENERATED_JSON.write_text(json.dumps(
         {"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__UnityMCP__apply_text_edits"]}}}),
         encoding="utf-8")
@@ -501,13 +498,154 @@ def test_error_after_the_fast_check_is_logged_and_marked(relay, monkeypatch):
     project is logged and marked, never silent."""
     pr.set_active_setting("alpha")
 
-    def boom(session_id):
+    def boom(session_id, event=None):
         raise OSError("projects.yaml unreadable")
     monkeypatch.setattr(claude_code, "setting_project", boom)
     assert relay.run("UserPromptSubmit", prompt="hi") == {
         "systemMessage": "[project-hook degraded: OSError - run simplex doctor]"}
     (row,) = events("prompt/relay", "degraded")
     assert "projects.yaml unreadable" in row["reason"]
+
+
+# ── a branch-mode session stays branch mode (whole-review I1) ────────────────
+
+def test_branch_mode_session_ignores_a_setting_written_later(relay):
+    """Spec 4.4 item 1: a session stamped without a project (it started in branch
+    mode) does not start running a project's commands when `simplex project use`
+    writes the setting mid-session, on any event."""
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00")          # branch mode: no project
+    relay.manifest({"stop": [cmd("gate", answer(block=True, reason="cad says no"))],
+                    "before_tool": [cmd("pre", answer(block=True, reason="no"))]})
+    pr.set_active_setting("alpha")                                         # the switch, elsewhere
+    assert pr.active_source() == "setting"                                 # the resolver's C6 fallback
+    assert claude_code.setting_possible("s1") is False                     # the fast check: inert
+    assert relay.run("Stop", session="s1", stop_hook_active=False) is None
+    assert relay.run("PreToolUse", session="s1", tool_name="Edit", tool_input={}) is None
+    assert relay.runs() == []
+    assert events() == []
+
+
+def test_branch_mode_session_full_path_also_refuses_the_setting(relay, monkeypatch):
+    """The same with the fast check out of the way (a hooks.db the fast read
+    could not open): the full path sees the stamp and stays inert."""
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00")
+    relay.manifest({"stop": [cmd("gate", answer(block=True, reason="no"))]})
+    pr.set_active_setting("alpha")
+    monkeypatch.setattr(claude_code, "setting_possible", lambda session_id: True)
+    assert relay.run("Stop", session="s1") is None
+    assert relay.runs() == []
+
+
+def test_no_stamp_uses_the_setting_and_says_so(relay):
+    """A hook before SessionStart (no stamp at all): the live setting is used and
+    hooks.db records the fallback."""
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("gate", answer(marker="[ran]"))]})
+    assert relay.run("Stop", session="fresh") == {"systemMessage": "[ran]"}
+    assert [r["id"] for r in relay.runs()] == ["gate"]
+    (row,) = events("stop/relay", "no-stamp")
+    assert row["reason"] == "no session stamp: using setting project alpha"
+
+
+def test_no_stamp_uses_simplex_project_and_says_so(relay, monkeypatch):
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    relay.manifest({"stop": [cmd("gate", answer(marker="[ran]"))]})
+    assert relay.run("Stop", session="fresh") == {"systemMessage": "[ran]"}
+    (row,) = events("stop/relay", "no-stamp")
+    assert row["reason"] == "no session stamp: using env project alpha"
+
+
+def test_stamped_project_wins_and_logs_no_fallback(relay):
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project="alpha")
+    relay.manifest({"stop": [cmd("gate", answer(marker="[ran]"))]})
+    assert relay.run("Stop", session="s1") == {"systemMessage": "[ran]"}
+    assert events(outcome="no-stamp") == []
+
+
+# ── the stamp lands while the relay runs (whole-rereview N1) ─────────────────
+
+@pytest.mark.parametrize("after_read", [0, 1, 2, 3, None])
+def test_session_start_runs_wherever_the_stamp_lands(relay, monkeypatch, after_read):
+    """The digest's SessionStart writes the stamp beside the relay's SessionStart.
+    Wherever the write lands among the relay's reads of the stamp (before the
+    first, after the 1st, 2nd or 3rd, or not before the relay ends), a
+    setting-mode session runs its session_start command once, never silently
+    drops it. Every stamp read counts, through fastcheck or hook_state."""
+    pr.set_active_setting("alpha")
+    relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))]})
+    reads, writing = [], []
+    real_stamp_state, real_get_state = fastcheck.stamp_state, hook_state.get_state
+
+    def digest_stamps():            # what session_digest writes: the setting it read at start
+        writing.append(True)
+        hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project=pr.get_active_setting())
+        writing.clear()
+
+    def counted(value):
+        if not writing:
+            reads.append(value)
+            if len(reads) == after_read:
+                digest_stamps()
+        return value
+
+    def get_state(hook, session_id, default=None):
+        value = real_get_state(hook, session_id, default)
+        return counted(value) if hook == hook_state.SESSION_HOOK else value
+    monkeypatch.setattr(fastcheck, "stamp_state", lambda session_id: counted(real_stamp_state(session_id)))
+    monkeypatch.setattr(hook_state, "get_state", get_state)
+    if after_read == 0:
+        digest_stamps()
+    assert relay.run("SessionStart") == {"systemMessage": "[m]"}
+    assert [r["id"] for r in relay.runs()] == ["hello"]
+    assert events(outcome="degraded") == []
+
+
+def test_session_start_without_a_stamp_reads_what_the_digest_stamps(relay, monkeypatch):
+    """No stamp yet on SessionStart: the relay decides as the digest is about to
+    stamp, from the setting alone. SIMPLEX_PROJECT without a setting is a
+    branch-mode session (the digest stamps no project), so session_start stays
+    inert, before the stamp lands and after. A later event with no stamp at all
+    still falls back to SIMPLEX_PROJECT (spec 4.4 item 1)."""
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))],
+                    "stop": [cmd("gate", answer(marker="[ran]"))]})
+    assert relay.run("SessionStart", session="s1") is None
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project=pr.get_active_setting())
+    assert relay.run("SessionStart", session="s1") is None
+    assert relay.run("Stop", session="s1") is None
+    assert relay.runs() == []
+    assert relay.run("Stop", session="unstamped") == {"systemMessage": "[ran]"}
+
+
+def test_unreadable_hooks_db_is_degraded_not_the_live_setting(relay, monkeypatch, tmp_path):
+    """Whole-rereview N1 sibling: a hooks.db that cannot be read is not "no stamp".
+    The relay shows the degraded marker and runs nothing, so a branch-mode
+    session never runs the live setting's project because its stamp was unreadable."""
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("gate", answer(block=True, reason="no"))]})
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    monkeypatch.setattr(hook_state, "DB_PATH", bad)
+    assert relay.run("Stop", session="s1") == {
+        "systemMessage": "[project-hook degraded: DatabaseError - run simplex doctor]"}
+    assert relay.runs() == []
+
+
+def test_stamp_naming_an_unregistered_project_is_inert(relay):
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project="gone")
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("gate", answer(marker="[ran]"))]})
+    assert relay.run("Stop", session="s1") is None
+    assert relay.runs() == []
+
+
+def test_stamp_state_tells_no_stamp_from_branch_mode(relay):
+    assert fastcheck.stamp_state("s1") is None                 # no hooks.db
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00")
+    hook_state.stamp_session_start("s2", "2026-10-20 08:00:00", project="alpha")
+    assert (fastcheck.stamp_state("s1"), fastcheck.stamp_state("s2"), fastcheck.stamp_state("s3"))         == ("", "alpha", None)
+    assert (fastcheck.stamped_project("s1"), fastcheck.stamped_project("s2")) == (None, "alpha")
 
 
 # ── the fast inert check ──────────────────────────────────────────────────────
@@ -519,10 +657,12 @@ def test_setting_possible_reads_env_setting_and_stamp(relay, monkeypatch):
     hook_state.stamp_session_start("s2", "2026-10-20 08:00:00", project="alpha")
     assert claude_code.setting_possible("s2") is True
     monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
-    assert claude_code.setting_possible("s1") is True
+    assert claude_code.setting_possible("s3") is True              # no stamp: the env counts
+    assert claude_code.setting_possible("s1") is False             # a branch-mode stamp beats it (I1)
     monkeypatch.delenv("SIMPLEX_PROJECT")
     pr.set_active_setting("alpha")
-    assert claude_code.setting_possible("s1") is True
+    assert claude_code.setting_possible("s3") is True              # no stamp: the setting counts
+    assert claude_code.setting_possible("s1") is False             # a branch-mode stamp beats it (I1)
 
 
 def test_config_json_not_utf8_still_runs_a_stamped_session(relay):
@@ -582,8 +722,19 @@ def test_stamp_key_matches_hook_state():
 
 def test_fastcheck_reads_the_hooks_db_hook_state_writes():
     """Unpatched, the fast stamp read opens hook_state's own file (the suite
-    redirects hook_state.DB_PATH, so compare with the path it is built from)."""
-    assert Path(fastcheck.HOOKS_DB) == hook_state._REPO_ROOT / "database" / "hooks.db"
+    redirects both HOOKS_DB and hook_state.DB_PATH, so compare the roots they are
+    built from), and the relay's config.json is the resolver's."""
+    assert Path(fastcheck._REPO_ROOT) / "database" / "hooks.db" == hook_state._REPO_ROOT / "database" / "hooks.db"
+    assert Path(claude_code._DATABASE) / "config.json" == Path(pr.__file__).resolve().parents[3] / "database" / "config.json"
+
+
+def test_suite_isolates_the_relay_paths(tmp_path):
+    """F14: every test, not only the relay fixture's, sees temp relay paths."""
+    assert Path(fastcheck.HOOKS_DB) == hook_state.DB_PATH
+    assert Path(claude_code.CONFIG_JSON) == pr._CONFIG_JSON
+    for path in (Path(fastcheck.HOOKS_DB), generated.GENERATED_JSON, Path(claude_code.CONFIG_JSON),
+                 core.STATE_ROOT):
+        assert path.is_relative_to(tmp_path), path
 
 
 def test_the_stamp_hook_state_writes_is_the_one_the_relay_reads(relay):
@@ -612,19 +763,21 @@ INERT_PROBE = textwrap.dedent("""    import io, sys
 """)
 
 
-@pytest.mark.parametrize("env_project", [None, "nobody"])
-def test_inert_path_never_imports_the_resolver(tmp_path, env_project):
-    """A fresh interpreter, as the hook runs: with no setting, no SIMPLEX_PROJECT
-    and a stamp without a project, main() returns before the resolver, PyYAML,
-    _common or the core load. The second case is the positive control: with
-    SIMPLEX_PROJECT set the resolver is imported (the name is unregistered, so
-    the relay still does nothing)."""
+@pytest.mark.parametrize("env_project,stamp_row,resolver", [(None, True, False), ("nobody", True, False),
+                                                           ("nobody", False, True)])
+def test_inert_path_never_imports_the_resolver(tmp_path, env_project, stamp_row, resolver):
+    """A fresh interpreter, as the hook runs: with a stamp without a project
+    (branch mode), main() returns before the resolver, PyYAML, _common or the
+    core load, with or without SIMPLEX_PROJECT (I1). The last case is the
+    positive control: no stamp and SIMPLEX_PROJECT set, so the resolver is
+    imported (the name is unregistered, so the relay still does nothing)."""
     import sqlite3
     import subprocess
     db = tmp_path / "hooks.db"
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE hook_session_state (session_id TEXT, hook TEXT, state TEXT)")
-    conn.execute("INSERT INTO hook_session_state VALUES ('probe', 'session', '{\"session_start\": \"x\"}')")
+    if stamp_row:
+        conn.execute("INSERT INTO hook_session_state VALUES ('probe', 'session', '{\"session_start\": \"x\"}')")
     conn.commit()
     conn.close()
     env = {k: v for k, v in os.environ.items() if k != "SIMPLEX_PROJECT"}
@@ -635,7 +788,7 @@ def test_inert_path_never_imports_the_resolver(tmp_path, env_project):
                          capture_output=True, text=True, env=env, timeout=60)
     assert out.stdout.startswith("rc=0 heavy="), out.stdout + out.stderr
     heavy = [m for m in out.stdout[len("rc=0 heavy="):].split(",") if m]
-    if env_project is None:
+    if not resolver:
         assert heavy == [], out.stdout             # nothing heavy loaded on the inert path
     else:
         assert "project_resolver" in heavy, out.stdout     # the check can fail: here it must
@@ -648,13 +801,13 @@ def test_inert_path_never_imports_the_resolver(tmp_path, env_project):
                                      json.dumps({"version": True, "projects": {"alpha": {"edit_tools": ["x"]}}})])
 def test_generated_edit_tools_empty_when_unusable(relay, content):
     if content is not None:
-        generated.GENERATED_JSON.parent.mkdir(parents=True)
+        generated.GENERATED_JSON.parent.mkdir(parents=True, exist_ok=True)
         generated.GENERATED_JSON.write_text(content, encoding="utf-8")
     assert generated.edit_tools("alpha") == frozenset()
 
 
 def test_generated_edit_tools_reads_the_project_list(relay):
-    generated.GENERATED_JSON.parent.mkdir(parents=True)
+    generated.GENERATED_JSON.parent.mkdir(parents=True, exist_ok=True)
     generated.GENERATED_JSON.write_text(json.dumps({"version": 1, "projects": {
         "alpha": {"edit_tools": ["mcp__S__a", "mcp__S__b", 3]}}}), encoding="utf-8")
     assert generated.edit_tools("alpha") == frozenset({"mcp__S__a", "mcp__S__b"})

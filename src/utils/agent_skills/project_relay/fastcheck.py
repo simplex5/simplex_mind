@@ -35,9 +35,10 @@ def sqlite_uri(path: str) -> str:
     return ("file://" if path.startswith("/") else "file:///") + path + "?mode=ro"
 
 
-def stamped_project(session_id: str):
-    """The project this session's SessionStart stamp names, or None: no hooks.db,
-    no stamp, or a stamp without a project (branch mode). Raises when hooks.db
+def stamp_state(session_id: str):
+    """This session's SessionStart stamp: None when there is none (no hooks.db,
+    no row: a hook before SessionStart), "" for a stamp that names no project
+    (a branch-mode session), else the project it names. Raises when hooks.db
     exists but cannot be read; each caller decides what that means."""
     if not os.path.isfile(HOOKS_DB):
         return None
@@ -48,12 +49,21 @@ def stamped_project(session_id: str):
                            (session_id, STAMP_HOOK)).fetchone()
     finally:
         conn.close()
-    if not row or '"project"' not in str(row[0]):
-        return None                     # branch mode: decided without json
+    if not row:
+        return None
+    if '"project"' not in str(row[0]):
+        return ""                       # branch mode: decided without json
     import json
     state = json.loads(row[0])
     project = state.get("project") if isinstance(state, dict) else None
-    return project if isinstance(project, str) and project else None
+    return project if isinstance(project, str) and project else ""
+
+
+def stamped_project(session_id: str):
+    """The project this session's SessionStart stamp names, or None: no hooks.db,
+    no stamp, or a stamp without a project (branch mode). Raises when hooks.db
+    exists but cannot be read; each caller decides what that means."""
+    return stamp_state(session_id) or None
 
 
 def not_an_mcp_edit(tool, session_id: str, always=frozenset()) -> bool:

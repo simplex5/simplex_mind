@@ -448,6 +448,20 @@ in setting mode; protocol_gate adds `[setting-drift: …]` (every prompt) and `[
 (once). `simplex project use <name>` / `--clear` writes the setting and never runs `git checkout`;
 doctor reports the setting and branches tracking `config.json`; the status line reads the setting.
 
+**Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
+`src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands
+run in order under `-S` brain-python, project-python or an allow-listed `.exe` program, first block ends
+the chain, timeouts kill the whole process tree, every failure fails open with a `[project-hook: …]`
+marker, repeat per command, hooks.db logging, output within the 9,500-unit hook-text budget),
+`claude_code.py` (the translator and hook entry, registered on all six events incl. SubagentStop),
+`generated.py` (reads the edit-tool list per project from `database/generated.json`, which C8 writes),
+`fastcheck.py` (the standard-library stamp and MCP-edit check shared by the relay, the ticket gate and
+evidence capture). Inert unless the session started with the project setting: it exits in about 12 ms
+over a bare Python start otherwise, and never runs in branch mode. The ticket gate and evidence capture
+run for every MCP tool (an exact plain-tool group plus an anchored `^mcp__` group) and count one as an
+edit from the session's generated list; the gate keeps its in-code Unity set until C13. develop gained the
+generic `project-implementer` agent.
+
 **Checklist agent pass** (SIMP-D1-110, 2026-10-20). After a checklist is written the agent runs it first: the
 `checklist-pass` skill (`.claude/skills/checklist-pass/`: procedure, verifier brief, `make_brain_sandbox.sh` for a
 copy cut off from live data and the runner) and `simplex checklist marks <results.json>`, which puts the results
