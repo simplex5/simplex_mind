@@ -33,9 +33,7 @@ Spend: none. Nothing is written.
       ```
       cd /home/simplex/projects/simplex_mind
       ```
-      [agent] PASS: (live, read-only) a shell in /home/simplex/projects/simplex_mind.
 - [ ] **P2.** `git branch --show-current` prints `develop`.
-      [agent] PASS: (live, read-only) `git branch --show-current` printed `develop` (HEAD 26b85aa).
 
 ---
 
@@ -48,9 +46,6 @@ Spend: none. Nothing is written.
       ```
       Pass: `IDENTICAL`
       Fail: a line `... differ: byte ..., line ...`. Paste it.
-      [agent] PASS: (live, read-only) `cmp ~/.claude/statusline.sh scripts/statusline.sh && echo IDENTICAL` printed:
-      IDENTICAL
-      Both files 26616 bytes, dated Oct 20 00:55; the repo copy changed after this checklist was written (61b9935, C6: the status line reads the project setting) and the live copy was brought level with it too.
 
 - [ ] **S2. The old copy is kept.**
       ```
@@ -58,9 +53,6 @@ Spend: none. Nothing is written.
       ```
       Pass: one line ending `statusline.sh.live-2026-10-03.bak`, size `23542`.
       Fail: `No such file or directory`.
-      [agent] PASS (after the agent corrected this step's stale text on 2026-10-20; the output below matches the corrected Pass line): (live, read-only) the old command `ls -l ~/.simplex-work/SIMP-D1-087/statusline.sh.live-2026-10-03.bak` printed `No such file or directory` (~/.simplex-work no longer exists). The backup is kept, at the new scratch location from SIMP-D1-088 (4b68b7a, papers moved into <repo>/.work):
-      -rwxr-xr-x 1 simplex simplex 23542 Oct  3 12:32 /home/simplex/projects/simplex_mind/.work/SIMP-D1-087/statusline.sh.live-2026-10-03.bak
-      Size 23542 as the Pass line expects; only the path in the step and in "What changed" is old (fa18106 corrected .work paths in other checklists but not this one).
 
 - [ ] **S3. The statusline works in Claude Code.** Look at the bottom of any Claude Code
       window on this machine (this one will do). No command.
@@ -71,7 +63,6 @@ Spend: none. Nothing is written.
       > **Expected, do not report:** no `considerations` appears on the TICKETS line. It
       > shows only when the active project's ticket database has an open consideration, and
       > none on this machine has one.
-      [agent] For you: a look at a running Claude Code window. Not run by the agent: the live script overwrites /tmp/claude_session_state.json (read by track_tokens.py) and its usage cache on every run, so feeding it test input would disturb your live session state.
 
 ---
 

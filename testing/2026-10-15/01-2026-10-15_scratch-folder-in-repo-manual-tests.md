@@ -24,14 +24,12 @@ Sections A and B need no pull: `app_test2` is local. Section C has its own pull 
   cd ~/projects/simplex_mind && python -m pytest tests/test_review_package.py tests/test_agent_guard.py
   ```
   **Pass:** the last line starts `73 passed in` (65 at 718535c; the evening fix of 334ebbc, merged by 7df19a6, added 8 tests). **Fail:** any `failed` or `error` count.
-  [agent] PASS (after the agent corrected this step's stale text on 2026-10-20; the output below matches the corrected Pass line): on app_test2 today (7df19a6) the last line is `73 passed in 11.40s`, not 65 (sandbox). The merge 7df19a6 (develop into app_test2) brought the 334ebbc fix and its 8 tests. At the commit the step was written for, 718535c, the same command prints `65 passed in 10.65s` (sandbox), so the code is fine and the count is out of date.
 
 - [ ] A2. The old folder outside the projects is gone.
   ```bash
   ls ~/.simplex-work
   ```
   **Pass:** `ls: cannot access '/home/<you>/.simplex-work': No such file or directory`. **Fail:** a listing.
-  [agent] PASS: `ls: cannot access '/home/simplex/.simplex-work': No such file or directory` (live, read-only)
 
 - [ ] A3. The Shop Smart papers are inside the project, and git does not see them.
   ```bash
@@ -39,7 +37,6 @@ Sections A and B need no pull: `app_test2` is local. Section C has its own pull 
   ```
   **Pass:** the listing shows `SHOP-D1-289 SHOP-D1-290 SHOP-D1-337 SHOP-D1-346 SHOP-D1-347 SHOP-D1-348 SHOP-D1-349`, then `.gitignore:101:/.work/	.work/SHOP-D1-289`, then `0`. **Fail:** no listing, no `.gitignore` line, or a number above 0.
   <!-- src: app_test2 .gitignore line 101 -->
-  [agent] PASS: the listing shows all seven named folders plus a newer one, SHOP-D1-364 (the live project gained a ticket folder since): `SHOP-D1-289 SHOP-D1-290 SHOP-D1-337 SHOP-D1-346 SHOP-D1-347 SHOP-D1-348 SHOP-D1-349 SHOP-D1-364`, then `.gitignore:101:/.work/	.work/SHOP-D1-289`, then `0` (live, read-only)
 
 - [ ] A4. The review tool makes a ticket's folder in its own project.
   ```bash
@@ -47,7 +44,6 @@ Sections A and B need no pull: `app_test2` is local. Section C has its own pull 
   ```
   **Pass:** the first line is `scratch: /home/<you>/projects/app_test2/.work/SHOP-D1-290`; the second is `checkout: /home/<you>/projects/app_test2`; the third starts `base:`. **Fail:** a path under `.simplex-work`, or an `ERROR` line.
   <!-- src: review_package.py main, ticket_dir -->
-  [agent] PASS (after the agent corrected this step's stale text on 2026-10-20; the output below matches the corrected Pass line): the folder is made in the project (`scratch: .../sb3/app_test2/.work/SHOP-D1-290`, and before the run that copy had no `.work`), but the second line is now `checkout: .../sb3/app_test2` and `base: 36b0abf... (working tree snapshot)` comes third. The `checkout:` line was added by 334ebbc (SIMP-D1-088 F1-F4), merged into app_test2 by 7df19a6. No ERROR line (sandbox; the project copy omits git-ignored build folders)
 
 - [ ] A5. The tool refuses to write a paper where git would track it.
   ```bash
@@ -56,14 +52,12 @@ Sections A and B need no pull: `app_test2` is local. Section C has its own pull 
   **Pass:** `ERROR refusing to write where git would track it: /home/<you>/projects/app_test2/docs/check-review.diff (papers are never committed; add `.work/` to /home/<you>/projects/app_test2/.gitignore)`, then `refused, exit=2`, then `ls: cannot access … No such file or directory`. **Fail:** a `wrote …` line, or the file exists.
   <!-- src: review_package.py _refuse_tracked -->
   Expected, do not report: the message suggests adding `.work/` to `.gitignore` even though the file was aimed at `docs/`. The suggestion is the general fix; the point of the step is the refusal.
-  [agent] PASS: `ERROR refusing to write where git would track it: .../sb3/app_test2/docs/check-review.diff (papers are never committed; add `.work/` to .../sb3/app_test2/.gitignore)`, then `refused, exit=2`, then `ls: cannot access '.../sb3/app_test2/docs/check-review.diff': No such file or directory`. The file did not exist before either (sandbox)
 
 - [ ] A6. Jest and TypeScript leave the papers out (phase 3's papers alone hold 134 copies of test files).
   ```bash
   cd ~/projects/app_test2 && npx jest --listTests | grep -c "/.work/"; npx tsc --listFilesOnly | grep -c "/.work/"
   ```
   **Pass:** `0` twice. **Fail:** any number above 0.
-  [agent] PASS: `0` twice. jest --listTests listed 398 tests and tsc --listFilesOnly listed 1958 files with none under `/.work/`, while the project's `.work` holds 160 `*.test.*` files and 398 .ts/.tsx files, so the 0 is meaningful. Both exited 0; the project's git status hash was the same before and after (live, read-only)
 
 ## B. What to read
 
@@ -72,7 +66,6 @@ Sections A and B need no pull: `app_test2` is local. Section C has its own pull 
   cd ~/projects/simplex_mind && grep -n "<repo>/.work/<TICKET-ID>/" CLAUDE.md
   ```
   **Pass:** two lines: one starting `The scratch folder, ` (under Delegated Work) and the `review_package.py` line of the file tree. Read the first: it says the folder is ignored by git and that a project's tools leave `.work/` out. **Fail:** no line, or a line that still names `~/.simplex-work`.
-  [agent] PASS: two lines on app_test2 (sandbox copy): `786:  The scratch folder, `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to and ignored by git there ... A project whose tools scan the whole tree (tests, type checks, lint, a bundler) excludes `.work/` from them` and `1064: ... review_package.py ... <repo>/.work/<TICKET-ID>/`. `grep -c simplex-work CLAUDE.md` prints 0 (sandbox)
 
 ## C. The fix of 2026-10-15 evening (findings F1 to F5): run on develop
 
@@ -88,7 +81,6 @@ cd ~/projects/simplex_mind && git checkout develop && git pull && source venv/bi
   cd ~/projects/simplex_mind && python -m pytest tests/test_review_package.py tests/test_agent_guard.py
   ```
   **Pass:** the last line starts `73 passed in`. **Fail:** any `failed` or `error` count, or `65 passed` (the code before the fix).
-  [agent] PASS: on develop 26b85aa, `73 passed in 12.38s` (sandbox). The pull step was skipped (the copy is at 26b85aa); `git log --grep "SIMP-D1-088 F1"` shows `334ebbc fix: simplex review-package takes the base and the diff from the ticket's own checkout...`
 
 - [ ] C2. Run from another git folder, the tool takes the base from the ticket's own checkout (F1).
   ```bash
@@ -97,7 +89,6 @@ cd ~/projects/simplex_mind && git checkout develop && git pull && source venv/bi
   **Pass:** three lines `scratch: /home/<you>/projects/simplex_mind/.work/SIMP-L1-999`, `checkout: /home/<you>/projects/simplex_mind`, `base: …`, then `BASE FROM BRAIN`. **Fail:** `checkout: /tmp/rp-check`, no `checkout:` line, or `FAIL base not in brain` (the old code took the base from the folder you ran it in).
   <!-- src: review_package.py main, checkout_for -->
   Expected, do not report: SIMP-L1-999 is a made-up ticket id; C5 removes its folder.
-  [agent] PASS: run from a fresh git folder `$SB/rp-check` (HEAD f54b040), standing in for /tmp/rp-check: `scratch: .../sb3/brain/.work/SIMP-L1-999`, `checkout: .../sb3/brain`, `base: 26b85aa0e5154c312be82cfda088ca26f59ccc56 (commit)`, `BASE FROM BRAIN`. The base is the brain's HEAD, not rp-check's (sandbox)
 
 - [ ] C3. A worktree's `.work` folder counts as a scratch folder (F2).
   ```bash
@@ -105,21 +96,18 @@ cd ~/projects/simplex_mind && git checkout develop && git pull && source venv/bi
   ```
   **Pass:** `1`. **Fail:** `0` (the old code listed only the main checkout's `.work`).
   <!-- src: review_package.py work_roots, _worktrees -->
-  [agent] PASS: `1` with the worktree added; before it was added the same python line gave `0`; `git worktree remove ../rp-wt` left only the main checkout in `git worktree list` (sandbox)
 
 - [ ] C4. The skill tells the orchestrator to check the `checkout:` line (F3).
   ```bash
   cd ~/projects/simplex_mind && grep -c "checkout:" .claude/skills/delegated-work/SKILL.md
   ```
   **Pass:** `2` (step 1, Base, and step 5, Review). **Fail:** `0` or `1`.
-  [agent] PASS: `2`. Line 47 (step 1): `run the command from that worktree or pass `--repo <worktree>`. The `checkout:` line`; line 69 (step 5): `prints the head; run it from the same checkout as step 1 and check that its `checkout:`` (sandbox)
 
 - [ ] C5. Clean up what C2 made.
   ```bash
   rm -rf ~/projects/simplex_mind/.work/SIMP-L1-999 /tmp/rp-check && ls ~/projects/simplex_mind/.work | grep -c SIMP-L1-999
   ```
   **Pass:** `0`.
-  [agent] PASS: `0` after removing `.../sb3/brain/.work/SIMP-L1-999` and `$SB/rp-check` (sandbox)
 
 ## Dev-command appendix
 
