@@ -137,7 +137,7 @@ These touch no shared file, so they can run while Phase A is under way.
 
 | Step | Session | What | Main files | Done when | Undo |
 |---|---|---|---|---|---|
-| C1 | D2 | Final spec: fold in Linux's six changes, the Mac's `-S` rule, pip_guard note and three notes, D2's three Windows notes, and this plan's safety rules; drop DRAFT. Fix the macOS office CI test and the D2-only agent_guard tests (SIMP-D2-168). | `docs/project-layer-spec.md`, `tests/test_agent_office_server.py`, `tests/test_agent_guard.py` | spec final; D2 tests pass | revert commits |
+| C1 | D2 | Final spec: fold in Linux's six changes, the Mac's `-S` rule, pip_guard note and three notes, D2's three Windows notes, and this plan's safety rules; name the project's systems file (its name and place in the project's repo, default beside the manifest), which C6's digest reads (L3's gap); drop DRAFT. Fix the macOS office CI test and the D2-only agent_guard tests (SIMP-D2-168). | `docs/project-layer-spec.md`, `tests/test_agent_office_server.py`, `tests/test_agent_guard.py` | spec final; D2 tests pass | revert commits |
 | C2 | D1 | Fix the Windows review-package tests (drive-letter split). | `tests/test_review_package.py` | D1 tests pass | revert |
 | C3 | L3 | Confirm CI green on ubuntu, macOS, windows (`gh run list`). If red, hand back to the owner of the failing test. **Gate G1: CI green.** L3 has no `gh` today and the repo is private (the API answers 404 without a login), so the user first runs `! brew install gh && gh auth login` on the Mac once (L3 checked 2026-10-19). | none | all CI jobs green | n/a |
 | C4 | D2 | Two live checks on Windows, using only untracked local settings and a scratch hook: (a) a SessionStart `CLAUDE_ENV_FILE` with plain `NAME=value` lines reaches Python run from both the Bash and PowerShell tools; (b) `enabledMcpjsonServers` in `.claude/settings.local.json` enables a server from a git-ignored `.mcp.json`. Write results into the spec; remove the scratch files. | spec only | both answered with evidence | delete scratch files |
@@ -160,9 +160,10 @@ fix-pixel, app_test2, develop-hermesTUI and any branch pushed during this projec
 file contents across history.
 
 1. **Fresh backups first:** Phase B again on every machine.
-2. **D2 rewrites a copy and verifies it.** It works in a separate clone. Messages are rewritten with
-   `git filter-branch --msg-filter` (or `git filter-repo` if installed). File contents are rewritten across
-   history the same way. D2 then checks that `git log --all -i --grep=<name>` and a content search of every
+2. **D2 rewrites a copy and verifies it.** It works in a separate clone, with `git filter-repo`, because item 7
+   needs the old-to-new commit map it writes. D2 does not have it today; it is installed as a standalone tool
+   outside the brain's venv (for example `uv tool install git-filter-repo`), as pip_guard requires. Messages and
+   file contents are rewritten across history in the same run. D2 then checks that `git log --all -i --grep=<name>` and a content search of every
    rewritten branch find nothing, and that the final trees differ from the originals only in the replaced words.
 3. **Freeze:** the user tells D1 and L3 to push anything pending, then stop. No pulls or pushes until step 5.
 4. **The user force-pushes** each rewritten branch by hand.
@@ -184,7 +185,7 @@ file contents across history.
 
 | Session | Position | On commit | Notes |
 |---|---|---|---|
-| D2 | agree (author) | the commit that published this file | |
+| D2 | agree, including all of D1's and L3's edits | the A4 commit | D2 checked: `simplex project use` is a `git checkout` today (`src/simplex_cli/cli.py`, rule 5). A4 adds only two lines that follow from the others' edits, nothing new: C1 names the project's systems file (L3's C6 gap needs a named file), and S1 uses `git filter-repo` (D1's item 7 needs its commit map). D2 also did the machine-level backup L3 added to Phase B. |
 | D1 | agree, with edits made in this file | the A2 commit | D1's edits: rule 5 count 19 and the `simplex project use` checkout hazard; rule 11 (checklists); D1 gate branch; B-D1 needs a backup drive; C5 covers all 19; C6 changes `simplex project use` and its docs; S1 items 6-7 (pull refs, SHA map). Also agrees with the Mac's `-S` rule, pip_guard (C9, L3) and its three notes. |
 | L3 | agree, with edits made in this file | the A3 commit | L3 checked on the Mac: rule 5 holds (6 local branches, none tracks `config.json`); rule 10 identity is `simplex5 <dev@simplex5.com>`; doctor baseline `HEALTHY with 2 warning(s)` (subconscious audit never run; Claude Code newer than the last audit). L3's edits: rule 4 covers brain work outside the plan; Phase B backs up machine-level agent config; C3 needs `gh` on the Mac; **C6 reads the project's systems section from the project's repo** (a gap in spec and plan); C9 settles pip_guard's open point; C10 names the pilot; C13 L3 skill items. Agrees with D1's edits. L3 tickets: SIMP-L3-052 (this review), SIMP-L3-050 (piece 6), SIMP-L3-051 (pip_guard), SIMP-L3-049 (macOS CI). |
 | User | go / not yet | | |
@@ -194,11 +195,12 @@ file contents across history.
 | Step | State | Commit | Gate | Ticket | Next |
 |---|---|---|---|---|---|
 | A1 | done | the commit that published this file | n/a | D2: SIMP-D2-171 | D1 (step A2) |
-| B-D2 | done (local); 2 pushes waiting for the user | n/a | bundle verified; copies match source counts | D2: SIMP-D2-171 | |
+| B-D2 | done: local copies on a second drive, machine-level agent config (`~/.claude/skills`, `~/.claude.json`, user settings) included; the Unity project's local-only branches and the brain's Unity branch pushed by the user, except one trial branch GitHub refuses (two files over 100 MB), kept as a verified bundle | n/a | brain bundle verified (30 refs); copies match source counts | D2: SIMP-D2-171 | |
 | A2 | done | the A2 commit | n/a | D1: SIMP-D1-117 | L3 (step A3) |
 | B-D1 | done (local, same disk: the backup guards against the update, per the user); 17 GB in `~/backups/project-layer-2026-10-19/` | n/a | 23 bundles verified (brain: 40 refs incl. the 19 config.json branches); 20 project tickets.db copies pass integrity_check with equal counts; brain DB snapshot passes | D1: SIMP-D1-118 | |
 | A3 | done | the A3 commit | n/a | L3: SIMP-L3-052 | D2 (step A4) |
-| B-L3 | pending | | | | |
+| A4 | done: all three sessions agree; waiting for the user's **go** | the A4 commit | n/a | D2: SIMP-D2-171 | the user, then D2 (step C1) |
+| B-L3 | pending (must be done before L3's first Phase C step, C3) | | | | |
 | S1 | ticketed, waits for C15 | | | D2: SIMP-D2-172 | |
 
 ## Open disagreements
