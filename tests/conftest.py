@@ -55,6 +55,12 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     monkeypatch.setattr(generated, "GENERATED_JSON", tmp_path / "isolated-generated.json")
     monkeypatch.setattr(claude_code, "CONFIG_JSON", str(tmp_path / "isolated-config" / "config.json"))
     monkeypatch.setattr(core, "STATE_ROOT", tmp_path / "isolated-relay-state")
+    # The generator's outputs (SIMP-D2-179): .claude/agents|skills, .mcp.json and
+    # settings.local.json under a temp brain folder, ~/.claude.json and ~/.claude/skills
+    # under a temp home; its record is generated.GENERATED_JSON above.
+    from project_relay import generator
+    monkeypatch.setattr(generator, "BRAIN_ROOT", tmp_path / "isolated-brain")
+    monkeypatch.setattr(generator, "HOME", tmp_path / "isolated-home")
     for name in ("memory_db", "hook_state"):
         mod = sys.modules.get(name)
         if mod is not None and mod is not memory_db and mod is not hook_state:
