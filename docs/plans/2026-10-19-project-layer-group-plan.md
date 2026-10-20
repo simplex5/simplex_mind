@@ -1,0 +1,195 @@
+# Group plan: moving simplex_mind off project branches (the project layer)
+
+**Published copy:** `docs/plans/2026-10-19-project-layer-group-plan.md` on `develop`. Each session edits that file
+directly, pushes it, and marks its row in the Consensus table.
+**Starting point (agreed by the user, 2026-10-19):** the Windows session (`D2`). It holds the plan until all three
+sessions agree, then execution goes **one step at a time** in the order below.
+**Spec this plan carries out:** `docs/project-layer-spec.md` (DRAFT v1), plus the reviews
+`docs/handover/2026-10-19-linux-review-project-layer-spec.md` and `…-mac-review-project-layer-spec.md`.
+
+## Context
+
+Today a simplex_mind project is chosen by checking out its own brain branch. Each branch is an aging copy of the
+whole brain, so new brain features (simplex_dashboard, the memory tree) break whenever a project is active. All
+three machines agreed on the fix:
+- The brain always runs `develop`.
+- The current project is a local setting.
+- Each project describes its own extras (hooks, agent roles, procedures, MCP servers) in a manifest in its own
+  repo.
+- One brain hook relay runs the project's hooks and translates between Claude Code and the project.
+
+The user's conditions:
+- **No data lost.**
+- **Nothing breaks while the change is under way.**
+- **A clear order between the three sessions.**
+- **The user's personal name appears nowhere in the repo** (see rule 10 and step S1).
+
+## Sessions
+
+| ID | Machine | Owns |
+|---|---|---|
+| D2 | the user's Windows machine | starting point; the spec; the relay, translator and generator (piece 3); the Unity project (hardest case); macOS office CI test; the name scrub after the project |
+| D1 | the user's Linux machine | the project setting and resolver (piece 1); project content out of git and the commit guard (piece 2); dashboard startup check (piece 5); small fixes (piece 7); most branches (20) |
+| L3 | the user's Mac | readiness check and initialization (piece 6); pip_guard; first live pilot (simplest projects) |
+
+## Safety rules (every session, every step)
+
+1. **Nothing is deleted.**
+   - Old project branches are *archived*: renamed to `archive/<name>` with `git branch -m`. They are never deleted.
+   - Ticket databases, memory.db rows, project files and hand-over docs stay until the user says otherwise.
+2. **Back up before anything changes** (Phase B). The brain's project branches are local-only on most machines;
+   a git bundle protects them.
+3. **New code is inert until switched on.**
+   - Until `simplex project use` is run on a machine, that machine behaves exactly as today, branch switching
+     included.
+   - Every code step must prove this in its gate.
+4. **One session works at a time.**
+   - It starts from a fresh `git pull` of develop and ends with a push.
+   - No two sessions edit at once, so the owner column says who answers for a file, not who may touch it.
+5. **Never check out a brain branch that tracks `database/config.json`.** Git silently overwrites and then deletes
+   the local file, erasing the onboarding flag and the project setting.
+   - D1 has 15 such branches; D2 has 1 (an unregistered old branch); L3 has none.
+   - Their content is copied out with `git show <branch>:<path>`, never by checkout.
+6. **The hardest project goes last on its machine.**
+   - The Unity project's brain branch stays in use until its manifest passes a real session through the relay
+     (step C11) and the user confirms.
+7. **A failed gate stops the line.** The session holding the step rolls it back, fixes it, re-runs the gate, and
+   only then hands over.
+8. **Pushing project branches to GitHub, and any force-push, is the user's to do by hand.** The push guard denies
+   agents.
+9. **Databases do not travel.**
+   - Each session records each decision in its own memory.db and its work in its own tickets.db.
+   - The ticket id goes in the Status table.
+10. **No personal names, from now on.**
+    - Commits are authored as `simplex5 <dev@simplex5.com>` only.
+    - Commit messages, docs, code comments, tests and checklists say "the user" or "the owner", never the user's
+      name. Machines are "the Windows / Linux / Mac machine" or D2 / D1 / L3.
+    - Test sample data uses fictional names.
+    - Older history still carries the name; it is removed once, after this project, in step S1. Every new commit
+      that breaks this rule makes that step bigger.
+
+## How a step is handed over
+
+1. **Finish:**
+   - Push to develop.
+   - In this plan's Status table, set the step to `done`, with the commit and the gate result, and name the next
+     session.
+   - Write a `HAND-OVER:` note on your own ticket.
+2. **The user tells the next session:** "pull develop and do step `<id>`".
+3. **The next session:**
+   - pulls;
+   - reads this plan and the latest hand-over doc;
+   - runs the **gate check** below on its own machine;
+   - starts its step only if the gate passes.
+
+**Gate check** (each machine, after each step that changes code):
+- `git pull` on develop.
+- The test suite passes (`venv/bin/python -m pytest`; Windows: `venv/Scripts/python.exe -m pytest`).
+- `simplex doctor` prints no new failures.
+- A **new** Claude Code session on one project branch still shows `[ref-file: … injected` and the same digest as
+  before. This proves branch mode is untouched.
+- From step C10 on, also: switch a pilot project on with `simplex project use`, start a session, then switch it
+  off and confirm the branch path still works.
+
+## Phase A: consensus on this plan (no code)
+
+| Step | Session | Does |
+|---|---|---|
+| A1 | D2 | publishes this plan to develop |
+| A2 | D1 | reviews, edits this file directly, pushes, marks Consensus |
+| A3 | L3 | reviews, edits this file directly, pushes, marks Consensus |
+| A4 | D2 | folds in any edits; when all three rows say `agree` on the same commit, asks the user for **go** |
+
+If two sessions disagree, the file records both positions under **Open disagreements** and the user decides.
+
+## Phase B: backups (local only, each machine, before Phase C on that machine)
+
+These touch no shared file, so they can run while Phase A is under way.
+- **Brain:**
+  - `git bundle create <backup dir>/simplex_mind-all-<date>.bundle --all`, then `git bundle verify` on it.
+  - `simplex backup`, then copy the new snapshot folder to the backup drive.
+- **Each project:** what git does not hold.
+  - Its `database/` folder (the ticket DB is git-ignored).
+  - Untracked files.
+  - Any local-only branches.
+  - Small projects may be copied whole. Large ones are pushed to their own remote plus a copy of the untracked
+    and ignored data.
+- Record in the Status table: `B-<machine> done`, with the backup location.
+
+## Phase C: execution, one step at a time
+
+| Step | Session | What | Main files | Done when | Undo |
+|---|---|---|---|---|---|
+| C1 | D2 | Final spec: fold in Linux's six changes, the Mac's `-S` rule, pip_guard note and three notes, D2's three Windows notes, and this plan's safety rules; drop DRAFT. Fix the macOS office CI test and the D2-only agent_guard tests (SIMP-D2-168). | `docs/project-layer-spec.md`, `tests/test_agent_office_server.py`, `tests/test_agent_guard.py` | spec final; D2 tests pass | revert commits |
+| C2 | D1 | Fix the Windows review-package tests (drive-letter split). | `tests/test_review_package.py` | D1 tests pass | revert |
+| C3 | L3 | Confirm CI green on ubuntu, macOS, windows (`gh run list`). If red, hand back to the owner of the failing test. **Gate G1: CI green.** | none | all CI jobs green | n/a |
+| C4 | D2 | Two live checks on Windows, using only untracked local settings and a scratch hook: (a) a SessionStart `CLAUDE_ENV_FILE` with plain `NAME=value` lines reaches Python run from both the Bash and PowerShell tools; (b) `enabledMcpjsonServers` in `.claude/settings.local.json` enables a server from a git-ignored `.mcp.json`. Write results into the spec; remove the scratch files. | spec only | both answered with evidence | delete scratch files |
+| C5 | D1 | Archive D1's 15 branches that track `config.json` (rename only, no checkout; copy their `systems.md` sections out with `git show`). Then piece 2a: `.gitignore` and `git_commit.py` exclusions for generated paths; commit guard refusing generated paths, project content in `MEMORY.md`/`systems.md`, and any term on a local, untracked private-names list (rule 10; the list lives in `database/config.json`, never in the repo); `memory_sync.py` global-only. | `.gitignore`, `src/utils/agent_skills/git_commit.py`, `memory/memory_sync.py` | tests; a commit of a generated path or a listed name is refused | revert; `git branch -m` back |
+| C6 | D1 | Piece 1: `active_project` in `database/config.json`; `project_resolver.py` order `SIMPLEX_PROJECT` → `active_project` → branch; session-start stamp records the project and exports `SIMPLEX_PROJECT` (per C4's result); setting-drift marker; `simplex project use <name>` / `--clear` writing the setting; doctor reports branches tracking `config.json`. **Inert when unset.** **Gate G2 on all three machines.** | `project_resolver.py`, `memory/session_digest.py`, `memory/protocol_gate.py`, `src/simplex_cli/`, `doctor.py` | gate passes everywhere | revert |
+| C7 | D2 | Piece 3a: relay core + Claude Code translator, registered for six events incl. SubagentStop; ticket gate and evidence capture register plain edit tools + `mcp__.*` and decide inside; Unity tool names removed from tracked settings; generic `project-implementer` agent on develop. **Inert with no manifest.** | `src/utils/agent_skills/project_relay/`, `.claude/settings.json`, `tickets/pretooluse_gate.py`, `evidence_capture.py`, `.claude/agents/project-implementer.md` | tests; manifest-less session unchanged | revert |
+| C8 | D2 | Piece 3b: generator, generation record `database/generated.json`, `simplex project use` integration, changeover refusals (extra branch content; no merge base). **Gate G3 on all three machines.** | `project_relay/`, `src/simplex_cli/` | gate passes everywhere | revert |
+| C9 | L3 | Piece 6a: doctor readiness checks for everything built so far; pip_guard (PreToolUse on shell tools, PowerShell forms included). | `doctor.py`, `pip_guard.py`, `.claude/settings.json` (one entry) | tests; a wrong `pip install` is refused | revert |
+| C10 | L3 | **Pilot 1:** one Mac project that carries only a `systems.md` section. Write its manifest (or none), `simplex project use`, work one real session, `--clear`, back to its branch. **Gate G4.** | that project's repo | pilot session normal both ways | `--clear`, checkout branch |
+| C11 | D2 | **Pilot 2, the Unity project:** manifest, roles, procedure, MCP server, `requires:`; compile check and pipeline-status scripts moved into the project repo on the contract (project code goes through the project's own implementer agent, per its ref file). A real session edits a `.cs` file and shows the compile marker through the relay. Its brain branch stays. **Gate G5, and the user confirms.** | the Unity project's repo | compile marker seen; the user's word | `--clear`, checkout branch |
+| C12 | D1 | **Pilot 3, the Android project** (roles + one plugin); piece 5, dashboard startup check. | that project's repo, simplex_dashboard | pilot normal; dashboard refuses a stale brain clearly | `--clear`; revert |
+| C13 | D1, then L3, then D2 | Migrate the remaining projects **one at a time per machine**:<br>- `systems.md` section into the project folder<br>- ref-file agent names rewritten<br>- machine-level items (`~/.claude/skills`, local-scope MCP servers) into the manifest or `requires:`; L3 removes its FreeCAD server with `claude mcp remove --scope local`<br>- D2 strips the 2026-07-26 auto-sync block from the Unity branch's `MEMORY.md` copy<br>- each branch archived, never deleted<br>The Unity project is D2's last. | project repos; local branch names | each project works on develop | rename branch back, `--clear` |
+| C14 | L3 | Piece 6b: one initialization procedure (SETUP, SETUP-WINDOWS, bootstrap); full readiness check run by CI's bootstrap job. | `scripts/bootstrap.sh`, `SETUP*.md`, `.github/workflows/ci.yml` | CI bootstrap job passes readiness | revert |
+| C15 | D1 | Piece 7 small fixes; spec and plan marked complete; the user decides which hand-over docs to delete and the develop→master merge. | various | the user's word | n/a |
+
+## After the project: S1, the name scrub (ticketed now, done after C15)
+
+The user's personal name is removed from **everything on GitHub**: every branch on origin (today develop, master,
+fix-pixel, app_test2, develop-hermesTUI and any branch pushed during this project), in both commit messages and
+file contents across history.
+
+1. **Fresh backups first:** Phase B again on every machine.
+2. **D2 rewrites a copy and verifies it.** It works in a separate clone. Messages are rewritten with
+   `git filter-branch --msg-filter` (or `git filter-repo` if installed). File contents are rewritten across
+   history the same way. D2 then checks that `git log --all -i --grep=<name>` and a content search of every
+   rewritten branch find nothing, and that the final trees differ from the originals only in the replaced words.
+3. **Freeze:** the user tells D1 and L3 to push anything pending, then stop. No pulls or pushes until step 5.
+4. **The user force-pushes** each rewritten branch by hand.
+5. **D1 and L3 re-sync without merging.**
+   - Check `git log origin/develop..develop` is empty (no unpushed work).
+   - `git fetch`, then `git reset --hard origin/<branch>` for each public branch.
+   - **Never `git pull` (merge) the old copy**: a merge would bring every old commit back.
+   - Local archived project branches keep their old history. They stay local and are never pushed.
+6. **Known limit:** GitHub can keep old commits reachable by their SHA in its caches for a while. A full purge
+   needs a request to GitHub Support.
+
+## Consensus
+
+| Session | Position | On commit | Notes |
+|---|---|---|---|
+| D2 | agree (author) | the commit that published this file | |
+| D1 | | | |
+| L3 | | | |
+| User | go / not yet | | |
+
+## Status
+
+| Step | State | Commit | Gate | Ticket | Next |
+|---|---|---|---|---|---|
+| A1 | done | the commit that published this file | n/a | D2: SIMP-D2-171 | D1 (step A2) |
+| B-D2 | done (local); 2 pushes waiting for the user | n/a | bundle verified; copies match source counts | D2: SIMP-D2-171 | |
+| B-D1 | pending | | | | |
+| B-L3 | pending | | | | |
+| S1 | ticketed, waits for C15 | | | D2: SIMP-D2-172 | |
+
+## Open disagreements
+
+(none yet)
+
+## Verification of the whole plan
+
+When C15 is done:
+- every machine runs develop;
+- `simplex project use` switches every registered project;
+- the Unity compile check fires through the relay;
+- `simplex doctor` passes the readiness check;
+- CI is green on all three OS;
+- every old project branch exists as `archive/<name>`;
+- every ticket DB and memory.db is intact. Row counts are compared with the Phase B backups.
+
+After S1: no branch on GitHub carries the user's name in any message or file.
+
