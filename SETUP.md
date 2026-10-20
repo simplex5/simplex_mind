@@ -204,7 +204,7 @@ projects:
     branch: my-project
 ```
 
-Now the project is active (the branch matches). Create the first ticket for the onboarding work
+Now the project is active (the branch matches; this holds in branch mode, with no `active_project` setting — `simplex project list` shows `active_project: none (branch mode)`). Create the first ticket for the onboarding work
 itself before editing files.
 
 **Step 4 — Project goals:** top 1–3 goals, one sentence each.
@@ -323,7 +323,7 @@ Rules:
 - Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
 - Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
 - Plans must include a Maintenance section listing: ticket ID, branch decision (stay or create), and commit strategy.
-- `projects.yaml` is local config (gitignored). Never commit it. The active project is derived from the current simplex_mind git branch — to switch projects, just `git checkout <branch>`.
+- `projects.yaml` is local config (gitignored). Never commit it. The active project is the local `active_project` setting in `database/config.json` when set (`simplex project use <name>` / `--clear`), otherwise the current simplex_mind git branch (branch mode: `git checkout <branch>`).
 - `database/config.json` is local onboarding/config state (gitignored). Never commit it — a committed config made every fresh clone skip onboarding (SIMP-D2-021).
 - Protocol changes to shared instruction files land on develop and merge to master once verified; project branches then merge from master.
 - A user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).

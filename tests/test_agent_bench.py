@@ -233,13 +233,15 @@ def test_child_env_drops_parent_state_and_real_brain_path(tmp_path, monkeypatch)
     monkeypatch.setenv("CLAUDE_CODE_GIT_BASH_PATH", "bash.exe")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setenv("VIRTUAL_ENV", str(real_scripts.parent))
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")   # a setting-mode session's export (SIMP-D1-121)
     # keep the real PATH after the planted entries: main_checkout() needs git
     monkeypatch.setenv("PATH", os.pathsep.join([str(real_scripts), str(tmp_path / "other"),
                                                 os.environ.get("PATH", "")]))
     ctx = agent_bench.Ctx(root=tmp_path, brain=tmp_path / "brain", proj=tmp_path, today="x")
     env = agent_bench.child_env(agent_bench._write_shim(ctx))
-    for k in ("CLAUDE_EFFORT", "CLAUDECODE", "OPENAI_API_KEY", "VIRTUAL_ENV"):
+    for k in ("CLAUDE_EFFORT", "CLAUDECODE", "OPENAI_API_KEY", "VIRTUAL_ENV", "SIMPLEX_PROJECT"):
         assert k not in env
+    assert "SIMPLEX_PROJECT" not in agent_bench._tool_env()
     assert env["CLAUDE_CODE_GIT_BASH_PATH"] == "bash.exe"
     path_key = next(k for k in env if k.upper() == "PATH")
     parts = env[path_key].split(os.pathsep)

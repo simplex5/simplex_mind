@@ -260,15 +260,20 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
 SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
 
 
-def stamp_session_start(session_id: str, when: str = None) -> str:
+def stamp_session_start(session_id: str, when: str = None, project: str = None) -> str:
     """Record the one authoritative session_start for a session (SIMP-D2-108).
     Written by the SessionStart hook (session_digest --hook), read by every
     gate that scopes "this session". Idempotent: a resume re-fires SessionStart
     with the same id and must keep the original start. Fail-open: returns the
-    stamp it holds (or just computed) even if the write failed."""
+    stamp it holds (or just computed) even if the write failed.
+    `project` (SIMP-D1-121) is the active_project setting at session start; it
+    is recorded only on the first stamp, so the session keeps its project
+    through a resume. None (branch mode) records no `project` key."""
     state = get_state(SESSION_HOOK, session_id) or {}
     if not state.get("session_start"):
         state["session_start"] = when or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        if project:
+            state["project"] = project
         set_state(SESSION_HOOK, session_id, state)
     return state["session_start"]
 

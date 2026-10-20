@@ -76,15 +76,18 @@ except ImportError:
 # Import ticket_db and project_resolver
 _ticket_list = None
 _get_active = None
+_resolver = None   # project_resolver itself: the setting, the session pin, the answer's source
 try:
     from ..tickets.ticket_db import list_tickets as _ticket_list
     from ..project_resolver import get_active_project as _get_active
+    from .. import project_resolver as _resolver
 except ImportError:
     try:
         sys.path.insert(0, str(Path(__file__).parent.parent / "tickets"))
         from ticket_db import list_tickets as _ticket_list
         sys.path.insert(0, str(Path(__file__).parent.parent))
         from project_resolver import get_active_project as _get_active
+        import project_resolver as _resolver
     except ImportError:
         pass
 
@@ -317,32 +320,38 @@ def _get_recent_decisions(days: int = 14):
         return [], f"{type(e).__name__}: {e}"
 
 
-def _get_active_systems_summary() -> List[str]:
-    """Get one-line summaries from systems.md Active Systems section.
-
-    systems.md entries are prose paragraphs under ###/#### headings — take
-    each heading plus the first non-empty line beneath it as the summary.
-    """
-    if not SYSTEMS_FILE.exists():
-        return []
-
-    content = SYSTEMS_FILE.read_text(encoding='utf-8')
+def _systems_summaries(content: str, whole_file: bool = False) -> List[str]:
+    """One-line summaries of a systems file: each ###/#### heading plus the
+    first non-empty line beneath it. The brain's systems.md is read inside its
+    `## Active Systems` section only. With whole_file (a project's
+    simplex-systems.md, SIMP-D1-121) the whole file is read when it has no such
+    section, and a heading with no qualifying line is still listed as
+    `- **<heading>**`."""
     lines = content.split('\n')
+    # The whole file is read when a project's file has no Active Systems section.
+    whole = whole_file and not any(line.strip() == '## Active Systems' for line in lines)
     summaries = []
-    in_active = False
+    in_active = whole
     current_name = None
 
     for line in lines:
         if line.strip() == '## Active Systems':
             in_active = True
             continue
-        if line.startswith('## ') and in_active:
+        if line.startswith('## ') and in_active and not whole:
             break
         if not in_active:
             continue
 
         if line.startswith('### ') or line.startswith('#### '):
+            if whole_file and current_name:
+                summaries.append(f"- **{current_name}**")
             current_name = line.lstrip('#').strip()
+        elif whole_file and line.startswith('#'):
+            # another heading level ends the system above and is no summary line
+            if current_name:
+                summaries.append(f"- **{current_name}**")
+            current_name = None
         elif current_name and line.strip() and not line.strip().startswith('*'):
             first_line = line.strip()
             # Legacy '- **Purpose:**' bullets stay supported
@@ -353,7 +362,65 @@ def _get_active_systems_summary() -> List[str]:
             summaries.append(f"- **{current_name}**: {first_line}")
             current_name = None
 
+    if whole_file and current_name:
+        summaries.append(f"- **{current_name}**")
     return summaries
+
+
+def _get_active_systems_summary() -> List[str]:
+    """Get one-line summaries from systems.md Active Systems section.
+
+    systems.md entries are prose paragraphs under ###/#### headings — take
+    each heading plus the first non-empty line beneath it as the summary.
+    """
+    if not SYSTEMS_FILE.exists():
+        return []
+    return _systems_summaries(SYSTEMS_FILE.read_text(encoding='utf-8'))
+
+
+PROJECT_SYSTEMS_FILE = 'simplex-systems.md'   # a project's systems file (spec 3.10)
+
+
+def _setting_project():
+    """The active project's config when it came from this session's stamp,
+    SIMPLEX_PROJECT or the active_project setting (SIMP-D1-121), else None: in
+    branch mode the digest adds no Project line and no project systems block."""
+    if not _get_active or not _resolver:
+        return None
+    try:
+        if _resolver.active_source() not in ('session', 'env', 'setting'):
+            return None
+        return _get_active()
+    except Exception as e:
+        log.warning("digest: active project source unavailable (%s)", e)
+        return None
+
+
+def _project_systems_block(project) -> List[str]:
+    """`### <name> (simplex-systems.md)` and the summaries of the project's
+    systems file (spec 3.10): <project path>/simplex-systems.md, or the same
+    name in the folder of the project's `manifest:` when it has one. A path
+    that resolves outside the project folder is refused."""
+    name = project.get('name')
+    lines = [f"### {name} ({PROJECT_SYSTEMS_FILE})"]
+    try:
+        root = Path(project['path']).expanduser()
+        folder = root
+        if project.get('manifest'):
+            manifest = Path(str(project['manifest'])).expanduser()
+            folder = (manifest if manifest.is_absolute() else root / manifest).parent
+        path = folder / PROJECT_SYSTEMS_FILE
+        if not path.resolve().is_relative_to(root.resolve()):
+            lines.append(f"- (systems file outside the project folder: {path.as_posix()})")
+            return lines
+        if not path.is_file():
+            lines.append(f"- (no {PROJECT_SYSTEMS_FILE} in {name})")
+            return lines
+        lines.extend(_systems_summaries(path.read_text(encoding='utf-8'), whole_file=True))
+    except Exception as e:
+        log.warning("digest: project systems file unreadable (%s)", e)
+        lines.append(f"- ({PROJECT_SYSTEMS_FILE} unreadable: {type(e).__name__}: {e})")
+    return lines
 
 
 def _get_recent_git(count: int = 5):
@@ -640,6 +707,10 @@ def generate_digest() -> str:
     parts = []
     parts.append(f"# Session Digest — {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     parts.append(f"Branch: `{_get_current_branch()}`")
+    setting_project = _setting_project()
+    if setting_project:
+        parts.append(f"Project: `{setting_project.get('name')}` (active_project setting; "
+                     f"this session's tickets and memory go to it)")
     resume_line = _get_resume_line()
     if resume_line:
         parts.append(resume_line)
@@ -703,10 +774,15 @@ def generate_digest() -> str:
 
     # 3. Active systems summary
     systems = _get_active_systems_summary()
-    if systems:
+    project_systems = _project_systems_block(setting_project) if setting_project else []
+    if systems or project_systems:
         parts.append("## Active Systems")
         for s in systems:
             parts.append(s)
+        if project_systems:
+            if systems:
+                parts.append("")
+            parts.extend(project_systems)
         parts.append("")
 
     # 4. Recent git
@@ -771,6 +847,14 @@ def render(include_ref: bool = True):
     return digest.rstrip('\n') + '\n\n' + section, marker
 
 
+def _hook_state():
+    try:
+        from . import hook_state
+    except ImportError:
+        import hook_state
+    return hook_state
+
+
 def _stamp_session_start_from_stdin() -> str:
     """SIMP-D2-108: the SessionStart hook is the only event guaranteed to run
     before any work, so it writes the session's authoritative session_start
@@ -781,24 +865,72 @@ def _stamp_session_start_from_stdin() -> str:
     gate's first-call-minus-120 s fallback missed a touch 135 s earlier
     (round 16, 2026-09-07). Reads the harness payload from stdin; a tty,
     empty, or malformed stdin stamps nothing and never blocks. Output is
-    untouched (the digest stays byte-stable, SIMP-D2-036)."""
+    untouched (the digest stays byte-stable, SIMP-D2-036).
+    SIMP-D1-121: the stamp also records the active_project setting when it is
+    set and names a registered project, and this process is pinned to the
+    session, so the digest resolves through the stamp just written. Returns
+    the session id ('' when there is none)."""
     try:
-        try:
-            from . import hook_state
-        except ImportError:
-            import hook_state
+        hook_state = _hook_state()
         stdin = sys.stdin
         if stdin is None or stdin.isatty():
             return ""
         raw = stdin.buffer.read().decode("utf-8-sig")
         data = json.loads(raw) if raw.strip() else {}
-        import re
         sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id") or ""))[:64]
         if not sid:
             return ""
-        return hook_state.stamp_session_start(sid) or ""
+        setting = None
+        if _resolver:
+            try:
+                setting = _resolver.get_active_setting()
+                if not _resolver.is_valid_project_name(setting):
+                    setting = None
+            except Exception:
+                setting = None
+        hook_state.stamp_session_start(sid, project=setting)
+        if _resolver:
+            _resolver.use_session(sid)
+        return sid
     except Exception:
         return ""
+
+
+def _export_session_project(sid: str) -> None:
+    """Spec 4.4 item 2 (SIMP-D1-121): when this session's stamp names a
+    project, append `export SIMPLEX_PROJECT=<name>` to the file Claude Code
+    names in CLAUDE_ENV_FILE, so brain tools the agent runs through its shell
+    follow the session's project. Read back from the stamp, so a resumed
+    session exports the project it started with. A literal value only: no
+    quotes, no `$` (checked live in plan step C4). In branch mode the stamp
+    has no project and nothing is written. A failure never reaches the
+    digest; it is logged to hooks.db."""
+    if not sid:
+        return
+    hook_state = _hook_state()
+    try:
+        state = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        project = state.get("project") if isinstance(state, dict) else None
+        if not project:
+            return
+        target = os.environ.get("CLAUDE_ENV_FILE")
+        if not target:
+            return
+        if not (_resolver and _resolver.is_valid_project_name(project)):
+            raise ValueError(f"stamped project {project!r} is not a registered project")
+        path = Path(target)
+        lead = ""
+        if path.is_file():
+            with open(path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                if size:
+                    f.seek(size - 1)
+                    lead = "" if f.read(1) == b"\n" else "\n"
+        with open(path, "a", encoding="utf-8", newline="") as f:
+            f.write(f"{lead}export SIMPLEX_PROJECT={project}\n")
+    except Exception as e:
+        hook_state.log_event("session_digest", sid, "env_export", "degraded",
+                             reason=f"{type(e).__name__}: {e}")
 
 
 def main(argv=None):
@@ -808,7 +940,8 @@ def main(argv=None):
                          'visible systemMessage marker (plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
-        _stamp_session_start_from_stdin()
+        sid = _stamp_session_start_from_stdin()
+        _export_session_project(sid)
     text, marker = render()
     if args.hook:
         print(json.dumps({

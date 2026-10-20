@@ -1,9 +1,16 @@
 """simplex CLI dispatcher contract (SIMP-D2-023): every mapped subcommand
-reaches its module, --help exits 0, unknown commands exit 2, project use is
-a pure git-checkout wrapper."""
+reaches its module, --help exits 0, unknown commands exit 2; project use
+writes the local active_project setting and never runs git checkout
+(SIMP-D1-121)."""
+import json
+import os
+import subprocess
 import sys
 import types
 
+import pytest
+
+import project_resolver
 from simplex_cli import cli
 
 
@@ -86,23 +93,138 @@ def test_memory_tree_reaches_its_module(monkeypatch):
     assert seen["argv"] == ["show", "global", "--members"]
 
 
-def test_project_use_checks_out_mapped_branch(fake_projects, monkeypatch, capsys):
-    calls = {}
+@pytest.fixture
+def no_checkout(monkeypatch):
+    """Fail the test on any git checkout; every other subprocess runs as usual."""
+    real_run = subprocess.run
 
-    def fake_run(cmd, cwd=None, **kw):
-        calls["cmd"], calls["cwd"] = cmd, cwd
-        return types.SimpleNamespace(returncode=0)
-    monkeypatch.setattr(cli.subprocess, "run", fake_run)
-    rc = cli.main(["project", "use", "alpha"])
-    assert rc == 0
-    assert calls["cmd"] == ["git", "checkout", "alpha-branch"]
-    assert calls["cwd"] == str(cli.REPO_ROOT)
-    assert "OK active project: alpha" in capsys.readouterr().out
+    def guarded(cmd, *a, **kw):
+        if isinstance(cmd, (list, tuple)) and "checkout" in cmd:
+            pytest.fail(f"project use ran {cmd}")
+        return real_run(cmd, *a, **kw)
+    monkeypatch.setattr(subprocess, "run", guarded)
 
 
-def test_project_use_unknown_project_exits_1(fake_projects, capsys):
+def _config():
+    return project_resolver._CONFIG_JSON
+
+
+def test_project_use_writes_the_setting_and_never_checks_out(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    _config().parent.mkdir(parents=True)
+    _config().write_text(json.dumps({"onboarding_complete": True}), encoding="utf-8")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert out == ("OK active_project: alpha — start a new session (/clear or a fresh claude) for it to "
+                   "take effect; a resumed session keeps its project\n")
+    assert json.loads(_config().read_text(encoding="utf-8")) == {
+        "onboarding_complete": True, "active_project": "alpha"}
+
+
+def test_project_use_same_name_says_already(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    project_resolver.set_active_setting("alpha")
+    before = _config().read_bytes()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == "OK active_project already alpha\n"
+    assert _config().read_bytes() == before
+
+
+def test_project_use_off_develop_warns_and_still_writes(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("alpha-branch")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0].startswith("OK active_project: alpha")
+    assert ("WARN the brain is on branch alpha-branch; the setting overrides that branch's project. "
+            "The project layer expects develop: git checkout develop") in out
+    assert project_resolver.get_active_setting() == "alpha"
+
+
+def test_project_use_on_develop_prints_no_warn(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert "WARN" not in capsys.readouterr().out
+
+
+def test_project_use_clear_removes_the_setting_and_keeps_other_keys(fake_projects, no_checkout, capsys):
+    _config().parent.mkdir(parents=True)
+    _config().write_text(json.dumps({"onboarding_complete": True, "active_project": "alpha"}),
+                         encoding="utf-8")
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == ("OK active_project cleared — branch mode (the brain's branch "
+                                       "picks the project); start a new session (/clear or a fresh "
+                                       "claude)\n")
+    assert json.loads(_config().read_text(encoding="utf-8")) == {"onboarding_complete": True}
+
+
+def test_project_use_clear_with_no_setting(fake_projects, no_checkout, capsys):
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n"
+    assert not _config().exists()   # a missing config.json is not created
+    _config().parent.mkdir(parents=True)
+    # compact JSON, which a rewrite would reformat to indent=2 (F7)
+    _config().write_text(json.dumps({"onboarding_complete": True, "private_names": ["x"]}), encoding="utf-8")
+    before = _config().read_bytes()
+    os.utime(_config(), (1_600_000_000, 1_600_000_000))
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n"
+    assert _config().read_bytes() == before
+    assert _config().stat().st_mtime == 1_600_000_000
+
+
+@pytest.mark.parametrize("args", [[], ["alpha", "--clear"], ["--clear", "alpha"], ["alpha", "beta"]])
+def test_project_use_usage_errors_exit_2(fake_projects, no_checkout, capsys, args):
+    assert cli.main(["project", "use", *args]) == 2
+    assert capsys.readouterr().err == "usage: simplex project use <name> | --clear\n"
+    assert not _config().exists()
+
+
+def _seed_config():
+    _config().parent.mkdir(parents=True)
+    _config().write_text(json.dumps({"onboarding_complete": True}), encoding="utf-8")
+    return _config().read_bytes()
+
+
+def test_project_use_refuses_the_implicit_brain(fake_projects, no_checkout, capsys):
+    before = _seed_config()
+    assert cli.main(["project", "use", "simplex_mind"]) == 1
+    assert capsys.readouterr().err == ("ERROR simplex_mind is the brain, not a project — use "
+                                       "simplex project use --clear for no project\n")
+    assert _config().read_bytes() == before
+
+
+def test_project_use_refuses_a_registered_non_slug(fake_projects, no_checkout, capsys):
+    with open(fake_projects["yaml"], "a", encoding="utf-8") as f:
+        f.write("  bad+name:\n    path: /nowhere\n    branch: bad-branch\n")
+    project_resolver._projects_cache = None
+    assert project_resolver.get_project("bad+name")   # registered, so not "unknown"
+    before = _seed_config()
+    assert cli.main(["project", "use", "bad+name"]) == 1
+    assert capsys.readouterr().err == ("ERROR project name 'bad+name' must be a slug (letters, digits, "
+                                       ". _ -) to be exported as SIMPLEX_PROJECT\n")
+    assert _config().read_bytes() == before
+
+
+def test_project_use_unknown_leaves_config_untouched(fake_projects, no_checkout, capsys):
+    before = _seed_config()
     assert cli.main(["project", "use", "nope"]) == 1
-    assert "not registered" in capsys.readouterr().err
+    assert capsys.readouterr().err == "ERROR unknown project 'nope' — not registered in projects.yaml\n"
+    assert _config().read_bytes() == before
+
+
+@pytest.mark.parametrize("args", [["alpha"], ["--clear"]])
+def test_project_use_unparseable_config_is_refused_byte_identical(fake_projects, on_branch, no_checkout,
+                                                                  capsys, args):
+    on_branch("develop")
+    _config().parent.mkdir(parents=True)
+    _config().write_bytes(b'{"onboarding_complete": true,, \n')
+    before = _config().read_bytes()
+    assert cli.main(["project", "use", *args]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("ERROR database/config.json cannot be read (")
+    assert captured.err.endswith("); the setting was not written\n")
+    assert captured.out == ""
+    assert _config().read_bytes() == before
 
 
 def test_project_list_marks_active(fake_projects, on_branch, capsys):
@@ -111,6 +233,28 @@ def test_project_list_marks_active(fake_projects, on_branch, capsys):
     out = capsys.readouterr().out
     assert "* alpha" in out
     assert "simplex_mind" in out
+    assert out.splitlines()[0] == "active_project: none (branch mode)"
+
+
+def test_project_list_header_names_the_setting_and_stars_it(fake_projects, on_branch, capsys):
+    on_branch("develop")
+    project_resolver.set_active_setting("alpha")
+    assert cli.main(["project", "list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "active_project: alpha"
+    assert any(line.startswith("* alpha") for line in lines[1:])
+
+
+@pytest.mark.parametrize("setting", ["nope", "simplex_mind"])
+def test_project_list_header_marks_an_invalid_setting_ignored(fake_projects, on_branch, capsys, setting):
+    """R15: an unregistered, non-slug or implicit-brain setting is shown as ignored;
+    the star stays on the branch's project."""
+    on_branch("alpha-branch")
+    project_resolver.set_active_setting(setting)
+    assert cli.main(["project", "list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"active_project: {setting} (ignored: not a registered project or not a slug)"
+    assert any(line.startswith("* alpha") for line in lines[1:])
 
 
 # ── SIMP-D2-104: piped output is UTF-8 regardless of the shell ───────────────

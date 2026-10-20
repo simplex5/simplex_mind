@@ -160,10 +160,12 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 
 - **Start every session in `simplex_mind`**, not in your project folder. The agent reads the
   session digest, works out which project is active, and loads that project's instructions.
-- **Which project is active is derived from the git branch** in `simplex_mind`. To switch
-  projects, `git checkout <branch>` — or the friendlier `simplex project use <name>`
-  (`simplex project list` shows the registered projects with the active one starred), which
-  looks the branch up for you. On `master` or `develop`, no project is active; a freshly
+- **Which project is active:** the local `active_project` setting when one is set, otherwise
+  the git branch in `simplex_mind` (branch mode). `simplex project use <name>` writes the setting
+  and `simplex project use --clear` removes it; start a new session after either (`/clear` or a
+  fresh `claude`). In branch mode, `git checkout <branch>` switches projects as before.
+  `simplex project list` shows the setting and the registered projects with the active one
+  starred. On `master` or `develop` with no setting, no project is active; a freshly
   initialized machine works on `develop` (`bootstrap.sh` switches the clone there).
 - **To add another project**, see [Adding a Project](README.md#adding-a-project) — one brain
   serves all of them.

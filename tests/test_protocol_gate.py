@@ -829,3 +829,138 @@ def test_a_named_ticket_whose_db_is_missing_or_unknown_is_left_out(gate_env, tem
     rc, out = gate_env.run("dg1", prompt=NEUTRAL)
     assert rc == 0 and "DELEGATION: 3 agents" in _ctx(out) and "degraded" not in out["systemMessage"]
 
+
+
+# ── SIMP-D1-121 setting drift / branch drift in setting mode ─────────────────
+
+def _register_beta(fake_projects):
+    import project_resolver
+    beta = fake_projects["root"] / "proj_beta"
+    (beta / "database").mkdir(parents=True, exist_ok=True)
+    with open(fake_projects["yaml"], "a", encoding="utf-8") as f:
+        f.write(f"  beta:\n    path: {beta}\n    ticket_prefix: BETA\n    branch: beta-branch\n")
+    project_resolver._projects_cache = None
+
+
+@pytest.mark.parametrize("start,live", [(None, "beta"), ("alpha", None), ("alpha", "beta")])
+def test_setting_drift_fires_every_prompt_for_each_mismatch(gate_env, fake_projects, start, live):
+    import project_resolver
+    from memory import hook_state
+    _register_beta(fake_projects)
+    hook_state.stamp_session_start("sd1", "2026-10-19 08:00:00", project=start)
+    if live:
+        project_resolver.set_active_setting(live)
+    for _ in range(2):   # no once-guard: every prompt while drifted
+        rc, out = gate_env.run("sd1")
+        assert rc == 0
+        assert (f"[setting-drift: session started with {start or 'no project'}, setting now "
+                f"{live or 'none'} — start a new session (/clear or a fresh claude; a resumed session "
+                f"keeps its project)]") in out["systemMessage"]
+        assert "setting_drift" in out["systemMessage"] and "setting-invalid" not in out["systemMessage"]
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        assert "SETTING DRIFT" in ctx and ("Start a new session to pick up the new setting (/clear or a "
+                                           "fresh claude; a resumed session keeps its project).") in ctx
+        assert "Restart Claude Code" not in ctx
+        if start:
+            assert f"keep routing tickets and memory to this session's project '{start}'" in ctx
+        else:
+            assert "hooks now follow the new setting while the context does not" in ctx
+    assert hook_state.get_state("protocol_gate", "sd1")["setting_drift"] == [start, live]
+
+
+@pytest.mark.parametrize("project", [None, "alpha"])
+def test_setting_drift_quiet_when_the_setting_matches_the_stamp(gate_env, project):
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("sq1", "2026-10-19 08:00:00", project=project)
+    if project:
+        project_resolver.set_active_setting(project)
+    rc, out = gate_env.run("sq1")
+    assert out is None
+
+
+INVALID_MARKER = ("[setting-invalid: gone is not a registered project; sessions ignore it"
+                  " — run simplex doctor]")
+
+
+def test_invalid_setting_without_a_stamp_demands_once_and_is_no_drift(gate_env):
+    """R12: a setting naming no registered project is ignored by every session,
+    so it is not drift (a restart changes nothing); it is said once per session."""
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("si1", "2026-10-19 08:00:00")
+    project_resolver.set_active_setting("gone")
+    rc, out = gate_env.run("si1")
+    assert INVALID_MARKER in out["systemMessage"] and "setting-drift" not in out["systemMessage"]
+    assert "[protocol-gate: setting_invalid]" in out["systemMessage"]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "SETTING INVALID" in ctx and "'gone', which is not a registered project" in ctx
+    assert "SETTING DRIFT" not in ctx
+    rc, out = gate_env.run("si1")
+    assert out is None                                   # once per session
+    rc, out = gate_env.run("si2")                        # another session hears it once too
+    assert INVALID_MARKER in out["systemMessage"]
+
+
+def test_stamp_and_invalid_setting_is_drift_to_none_plus_invalid_once(gate_env):
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("si3", "2026-10-19 08:00:00", project="alpha")
+    project_resolver.set_active_setting("gone")
+    rc, out = gate_env.run("si3")
+    drift = ("[setting-drift: session started with alpha, setting now none — start a new session "
+             "(/clear or a fresh claude; a resumed session keeps its project)]")
+    assert drift in out["systemMessage"] and INVALID_MARKER in out["systemMessage"]
+    assert hook_state.get_state("protocol_gate", "si3")["setting_drift"] == ["alpha", None]
+    rc, out = gate_env.run("si3")
+    assert drift in out["systemMessage"] and "setting-invalid" not in out["systemMessage"]
+
+
+def test_branch_drift_in_setting_mode_says_routing_stays_with_the_stamp(gate_env, on_branch):
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("bs1", "2026-10-19 08:00:00", project="alpha")
+    project_resolver.set_active_setting("alpha")
+    rc, out = gate_env.run("bs1")
+    assert out is None
+    on_branch("other-branch")
+    rc, out = gate_env.run("bs1")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "BRANCH DRIFT" in ctx and "route by the CURRENT" not in ctx
+    assert ("Ticket and memory routing stays with this session's project 'alpha', but the brain "
+            "code that runs changed with the checkout") in ctx
+    assert "Return to 'alpha-branch', or start a new session (/clear or a fresh claude;" in ctx
+    assert ("[branch-drift: session started on alpha-branch, now on other-branch — start a new session;"
+            " tickets and memory stay with this session's project alpha]") in out["systemMessage"]
+    assert "filed under the wrong project" not in out["systemMessage"]
+
+
+def test_branch_drift_wording_unchanged_in_branch_mode(gate_env, on_branch):
+    rc, out = gate_env.run("bb1")
+    on_branch("other-branch")
+    rc, out = gate_env.run("bb1")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (
+        "- BRANCH DRIFT: this session started on simplex_mind branch 'alpha-branch' but "
+        "the checkout is now on 'other-branch'. Ticket and memory writes route by the CURRENT "
+        "branch, while your context (and any subagent definitions loaded at launch) belong "
+        "to 'alpha-branch'. Branch switches are session boundaries: return to "
+        "'alpha-branch', or start a new session on 'other-branch'. Until then pass explicit "
+        "--target/--scope on every write and expect recall to differ.") in ctx
+    assert "setting-drift" not in out["systemMessage"]
+    assert (" [branch-drift: session started on alpha-branch, now on other-branch — restart Claude Code,"
+            " or tickets and memory may be filed under the wrong project]") in out["systemMessage"]
+
+
+def test_gate_resolves_through_the_session_stamp(gate_env, on_branch, tmp_path):
+    """The gate pins its session: with the checkout on an unmapped branch and the
+    stamp naming alpha, the ref-drift check still sees alpha's ref file."""
+    import os
+    from memory import hook_state
+    ref = gate_env.tmp / "proj_alpha" / "CLAUDE.md.ref"
+    ref.write_text("rules\n", encoding="utf-8")
+    os.utime(ref, (2_000_000_000, 2_000_000_000))      # modified after the stamp below
+    hook_state.stamp_session_start("rs1", "2026-10-19 08:00:00", project="alpha")
+    on_branch("develop")                               # no setting, no mapped branch: only the stamp
+    rc, out = gate_env.run("rs1")
+    assert "REF FILE CHANGED" in out["hookSpecificOutput"]["additionalContext"]

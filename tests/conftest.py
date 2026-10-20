@@ -27,6 +27,16 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     # keys on it, so a run inside a session must not differ from CI (SIMP-L3-030).
     # Tests that need it set it themselves.
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    # The active-project setting, its shell export and the session pin (SIMP-D1-121):
+    # a machine with active_project set in its live database/config.json, or a shell
+    # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does.
+    monkeypatch.delenv("SIMPLEX_PROJECT", raising=False)
+    monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+    monkeypatch.setattr(project_resolver, "_CONFIG_JSON", tmp_path / "isolated-config" / "config.json")
+    monkeypatch.setattr(project_resolver, "_session_id", None)
+    monkeypatch.setattr(project_resolver, "_stamp_cache", ...)
+    monkeypatch.setattr(project_resolver, "_warned", set())
+    monkeypatch.setattr(project_resolver, "_no_stamp_logged", False)
     # conversation_history.db too (SIMP-D1-079): conversation_ingest and conversation_read
     # import the bare `conversation_db`, a second module object with its own DB_PATH, and a
     # test that redirects only one of the two writes to the live database.

@@ -146,3 +146,57 @@ def test_statusline_parses_the_consideration_rows(tmp_path):
                           text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == "5|4|feat 0 · bug 5 · impr 0 · task 0 · docs 0 · cons 1"
+
+
+def _resolve_active(tmp_path, branch, config=None):
+    """The active-project block, run on its own (SIMP-D1-121): a temp brain folder as
+    CWD, git stubbed to report `branch`. Returns 'name|path'."""
+    bash = _bash()
+    if not bash:
+        pytest.skip("no bash available")
+    brain = tmp_path / "brain"
+    (brain / "database").mkdir(parents=True, exist_ok=True)
+    (brain / "projects.yaml").write_text(
+        "machine: T9\nprojects:\n"
+        "  alpha:\n    path: /work/alpha\n    ticket_prefix: ALPH\n    branch: alpha-branch\n"
+        "  beta:\n    path: /work/beta\n    ticket_prefix: BETA\n    branch: beta-branch\n",
+        encoding="utf-8", newline="\n")
+    config_json = brain / "database" / "config.json"
+    if config is None:
+        config_json.unlink(missing_ok=True)
+    else:
+        config_json.write_text(config, encoding="utf-8", newline="\n")
+    text = SCRIPT.read_text(encoding="utf-8")
+    block = text[text.index("# Active project resolution"):text.index("# Git info")]
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        "set -euo pipefail\n"
+        f"git() {{ printf '%s\\n' '{branch}'; }}\n"
+        f"CWD='{brain.as_posix()}'\nPROJECT=brain\n"
+        + block +
+        "printf '%s|%s' \"$ACTIVE_PROJECT_NAME\" \"$ACTIVE_PROJECT_PATH\"\n",
+        encoding="utf-8", newline="\n")
+    proc = subprocess.run([bash, "probe.sh"], cwd=tmp_path, capture_output=True,
+                          text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout, brain.as_posix()
+
+
+def test_statusline_setting_wins_over_the_branch(tmp_path):
+    out, _ = _resolve_active(tmp_path, "alpha-branch",
+                             '{\n  "onboarding_complete": true,\n  "active_project": "beta"\n}\n')
+    assert out == "beta|/work/beta"
+
+
+def test_statusline_unregistered_setting_falls_back_to_the_branch(tmp_path):
+    for setting in ("nope", "simplex_mind", "bad name"):
+        out, _ = _resolve_active(tmp_path, "alpha-branch", '{"active_project": "%s"}' % setting)
+        assert out == "alpha|/work/alpha", setting
+
+
+def test_statusline_without_a_setting_reads_the_branch_as_before(tmp_path):
+    for config in (None, '{"onboarding_complete": true}'):
+        out, _ = _resolve_active(tmp_path, "beta-branch", config)
+        assert out == "beta|/work/beta"
+        out, brain = _resolve_active(tmp_path, "develop", config)
+        assert out == f"brain|{brain}"

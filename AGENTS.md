@@ -92,7 +92,7 @@ At the start of every new session:
 
 2. **Load project config:**
    The digest from step 1 already includes the active project's ref file verbatim under a `[ref-file: … injected — N lines]` marker. Follow it. Only if that says MISSING or none, read `projects.yaml` and `<path>/<ref_file>` yourself and run `doctor.py`.
-   **On `master` or `develop`:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
+   **On `master` or `develop` with no `active_project` setting:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
 
 3. **Report readiness:**
    Report the open ticket count, any critical/high items, and confirm which project is active (or that you're on master with no active project).
@@ -112,8 +112,8 @@ projects:
     branch: my-project        # simplex_mind branch for this project
 ```
 
-- The active project is **derived** from the current simplex_mind git branch: whichever project's `branch:` matches. No flag to toggle.
-- **To switch projects:** `git checkout <branch>` in simplex_mind. On `master` or `develop`, no project is active.
+- The active project is resolved in this order (SIMP-D1-121): this session's project, fixed at session start when the setting below is set (Claude Code only: its SessionStart hook records it); `SIMPLEX_PROJECT` in the environment (exported by that same hook); the `active_project` setting in the local `database/config.json`; and last the current simplex_mind git branch (whichever project's `branch:` matches). With no setting the branch alone decides, as before (branch mode).
+- **To switch projects:** `simplex project use <name>` writes the setting, `simplex project use --clear` removes it. In Claude Code, start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project). **Outside Claude Code no hook fixes a session's project:** the brain tools you run follow the live setting at once, so a `simplex project use` in another terminal moves your next ticket and memory writes to the new project; switch only between sessions. Branch mode stays reachable: with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
 - To add a project: add an entry with `path`, `ref_file`, `ticket_prefix`, and `branch`.
 
 ### Ref files are agent-agnostic
@@ -710,7 +710,7 @@ The venv installs a `simplex` command (`pip install -e .`) fronting every brain 
 `simplex doctor`, `status`, `digest`, `init`, `backup`, `distill`, `bench` (spends money),
 `ticket create|list|read|update|merge`, `memory write|search|read|sync|retire|restore|sweep|explain`,
 `history ingest|search|stats|purge`, `checklist new|complete|audit`,
-`subconscious audit|index`, `agents`, `cost`, `review-package` (Claude Code's review hand-over), `project use|list` (`project use` is a git-checkout wrapper);
+`subconscious audit|index`, `agents`, `cost`, `review-package` (Claude Code's review hand-over), `project use|list` (`project use <name>` / `--clear` writes the local `active_project` setting);
 `simplex --help` lists the full table. The CLI forces UTF-8 output, so piping it in Git Bash
 is safe (SIMP-D2-104). For agents without a hook system this CLI is the most convenient entry point. The
 script paths in this file remain canonical and always work without the install.
@@ -910,7 +910,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 - Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
 - Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
 - A user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
-- `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is derived from the current simplex_mind git branch — to switch projects, just `git checkout <branch>` (or `simplex project use <name>`).
+- `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is the session's project from the `active_project` setting (`simplex project use <name>` / `--clear`), else the current simplex_mind git branch (branch mode: `git checkout <branch>`).
 - Never assume the user is following along during multi-step execution. Present one step at a time, explain what success/failure looks like, and wait for confirmation before proceeding.
 - Protocol changes land on `develop` and merge to `master` once verified; project branches then merge from `master` (ask the user which — see the post-pull guardrail below).
 - `master` and `develop` are the only branches pushed online and both must stay project-free: never merge project branches into them, and never let project registrations (systems.md/MEMORY.md/config entries naming a project) land on them. Framework work reaches master by merging develop once verified. User-preference config lives outside the repo; the one exception is `scripts/statusline.sh`, the reference copy of the Claude Code statusline, whose live copy is `~/.claude/statusline.sh`: an edit to either is copied to the other (SIMP-D2-143).

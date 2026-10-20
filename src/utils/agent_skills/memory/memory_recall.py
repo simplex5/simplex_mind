@@ -55,6 +55,11 @@ except ImportError:
     import memory_db
     from hybrid_search import tokenize, simple_bm25_score
 
+try:
+    from .. import project_resolver
+except ImportError:
+    import project_resolver
+
 MAX_ENTRIES = 4            # injected per prompt
 MAX_CHARS = 4000           # ...and about this many characters of entries in all (SIMP-L3-033)
 MAX_PER_NODE = 2           # ...and at most this many sorted memories per tree node (memory #226)
@@ -968,6 +973,7 @@ def main() -> int:
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     prompt = (data.get("user_input") or data.get("prompt") or "").strip()
     session_id = sanitize_session_id(data.get("session_id", "unknown"))
+    project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
 
     def _done(outcome: str, reason: str = "") -> int:
         hook_state.log_event("memory_recall", session_id, "invocation", outcome,

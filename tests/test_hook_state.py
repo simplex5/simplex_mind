@@ -177,3 +177,16 @@ def test_hooks_carry_no_tempfile_state():
     from subconscious import subconscious_recall
     assert "tempfile" not in inspect.getsource(protocol_gate)
     assert "tempfile" not in inspect.getsource(subconscious_recall)
+
+
+def test_stamp_records_the_project_on_the_first_stamp_only(hooks_db):
+    """SIMP-D1-121: the session keeps the project it started with through a
+    resume; branch mode (no project) records no project key."""
+    hooks_db.stamp_session_start("p1", "2026-10-19 08:00:00", project="alpha")
+    hooks_db.stamp_session_start("p1", "2026-10-19 09:00:00", project="beta")   # resume
+    hooks_db.stamp_session_start("p1")
+    assert hooks_db.get_state(hooks_db.SESSION_HOOK, "p1") == {
+        "session_start": "2026-10-19 08:00:00", "project": "alpha"}
+    hooks_db.stamp_session_start("p2", "2026-10-19 08:00:00")
+    hooks_db.stamp_session_start("p2", "2026-10-19 09:00:00", project="beta")    # set later: not recorded
+    assert hooks_db.get_state(hooks_db.SESSION_HOOK, "p2") == {"session_start": "2026-10-19 08:00:00"}

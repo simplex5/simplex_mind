@@ -38,7 +38,7 @@ pip install -e .
 # simplex memory write|search|read|sync|explain|retire|restore|sweep
 # simplex history ingest|search|stats|purge
 # simplex checklist new|complete|audit
-# simplex project use <name> (= git checkout of the project's branch) / project list
+# simplex project use <name> | --clear (writes the local active_project setting) / project list
 # simplex subconscious audit|index
 # simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
 # simplex agents (the subagent launches the Claude Code agent guard logged: type, ticket, model/effort, launched or refused)
@@ -121,8 +121,8 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 No exceptions. Pure questions (using the `question:` prefix) are the only exemption.
 
 **Routing:** Each registered project has its own ticket database at
-`<project_path>/database/tickets.db`. Commands auto-target the active project (derived from
-the current simplex_mind git branch); use `--target <name>` to override. Ticket ID prefix is
+`<project_path>/database/tickets.db`. Commands auto-target the active project (the session's
+`active_project` setting, else the current simplex_mind git branch); use `--target <name>` to override. Ticket ID prefix is
 auto-inferred for read/update operations (e.g. PROJ-L1-122 → my-project). On `master` or `develop`
 (no active project), tickets fall through to simplex_mind's own `database/tickets.db` under prefix `SIMP`.
 

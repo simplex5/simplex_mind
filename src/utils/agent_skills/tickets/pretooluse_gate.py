@@ -203,6 +203,7 @@ def main() -> int:
     except Exception:
         return 0  # unparseable hook payload — nothing sane to do, fail open
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
 
     def _done(outcome: str, reason: str = "") -> int:
         hook_state.log_event("ticket_gate", session_id, "invocation", outcome,

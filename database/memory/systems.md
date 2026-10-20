@@ -437,6 +437,17 @@ shows tokens per session, per agent and per ticket. A machine updated from befor
 A forced ingest re-reads every transcript still on disk, so a session removed with
 `simplex history purge` comes back unless its JSONL file was deleted first (PRIVACY.md).
 
+**Project layer, step C6: the project setting** (SIMP-D1-121, 2026-10-20; group plan
+`docs/plans/2026-10-19-project-layer-group-plan.md`, spec `docs/project-layer-spec.md` 1.7, 3.10, 4.4).
+`project_resolver.get_active_project()` answers in order: the session's stamp in hooks.db (hooks pin
+their session with `use_session`), `SIMPLEX_PROJECT`, the local `active_project` in
+`database/config.json`, the brain branch. The SessionStart stamp records the project and the hook
+exports `export SIMPLEX_PROJECT=<name>` through `CLAUDE_ENV_FILE` only when the setting is set, so
+branch mode is unchanged. The digest adds a `Project:` line and the project's `simplex-systems.md`
+in setting mode; protocol_gate adds `[setting-drift: …]` (every prompt) and `[setting-invalid: …]`
+(once). `simplex project use <name>` / `--clear` writes the setting and never runs `git checkout`;
+doctor reports the setting and branches tracking `config.json`; the status line reads the setting.
+
 ---
 
 ## Retired Systems

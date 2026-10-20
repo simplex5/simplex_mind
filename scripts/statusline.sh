@@ -120,11 +120,44 @@ CWD="${CWD/#$HOME/$TILDE}"
 
 PROJECT=$(basename "${CWD/#\~/$HOME}" 2>/dev/null || printf '%s' "$CWD")
 
-# Active project resolution (from projects.yaml, matched by simplex_mind git branch)
-# Logic mirrors project_resolver.py:get_active_project() — SIMP-014.
+# Active project resolution: the active_project setting in database/config.json when it
+# names a project in projects.yaml, else the project whose branch: is the simplex_mind git
+# branch. Mirrors steps 3 and 4 of project_resolver.py:get_active_project() (SIMP-014,
+# SIMP-D1-121); its steps 1 and 2, the session's stamp and SIMPLEX_PROJECT, are not
+# visible to the status line, so a setting changed mid-session shows here before the
+# session follows it.
 ACTIVE_PROJECT_NAME=""
 ACTIVE_PROJECT_PATH=""
 PROJECTS_YAML="${CWD/#\~/$HOME}/projects.yaml"
+CONFIG_JSON="${CWD/#\~/$HOME}/database/config.json"
+
+# The setting: a slug only, as the resolver accepts (anything else falls to the branch)
+_SETTING=""
+if [[ -f "$CONFIG_JSON" ]]; then
+    _config_text=$(cat "$CONFIG_JSON" 2>/dev/null || true)
+    _setting_re='"active_project"[[:space:]]*:[[:space:]]*"([A-Za-z0-9][A-Za-z0-9_.-]*)"'
+    if [[ "$_config_text" =~ $_setting_re ]]; then
+        _SETTING="${BASH_REMATCH[1]}"
+    fi
+fi
+if [[ -n "$_SETTING" ]] && [[ -f "$PROJECTS_YAML" ]]; then
+    _current_name=""
+    _current_path=""
+    while IFS= read -r line; do
+        line=${line%$'\r'}
+        if [[ "$line" =~ ^[[:space:]]{2}([a-zA-Z0-9_.-]+):$ ]]; then
+            [[ "$_current_name" == "$_SETTING" ]] && break
+            _current_name="${BASH_REMATCH[1]}"
+            _current_path=""
+        elif [[ "$line" =~ ^[[:space:]]+path:[[:space:]]*(.+)$ ]]; then
+            _current_path="${BASH_REMATCH[1]}"
+        fi
+    done < "$PROJECTS_YAML"
+    if [[ "$_current_name" == "$_SETTING" ]]; then
+        ACTIVE_PROJECT_NAME="$_SETTING"
+        ACTIVE_PROJECT_PATH="${_current_path/#\~/$HOME}"
+    fi
+fi
 
 # Current git branch of the simplex_mind workspace
 _CURRENT_BRANCH=""
@@ -132,7 +165,7 @@ if command -v git &>/dev/null; then
     _CURRENT_BRANCH=$(git -C "${CWD/#\~/$HOME}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
 fi
 
-if [[ -f "$PROJECTS_YAML" ]] && [[ -n "$_CURRENT_BRANCH" ]]; then
+if [[ -z "$ACTIVE_PROJECT_NAME" ]] && [[ -f "$PROJECTS_YAML" ]] && [[ -n "$_CURRENT_BRANCH" ]]; then
     _current_name=""
     _current_path=""
     while IFS= read -r line; do

@@ -373,22 +373,98 @@ def check_git_identity(root: Path) -> dict:
     return _result("git identity", OK, f"{name} <{email}>")
 
 
-def check_branch_mapping(root: Path) -> dict:
+def _current_branch(root: Path) -> str:
     try:
         r = subprocess.run(["git", "-C", str(root), "branch", "--show-current"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-        branch = r.stdout.strip()
+        return r.stdout.strip()
     except Exception:
-        branch = ""
+        return ""
+
+
+def _active_setting(root: Path):
+    """(name, valid) for the `active_project` key of <root>/database/config.json;
+    (None, False) when there is none. Read as project_resolver.get_active_setting
+    reads it (an unreadable file counts as none) and judged as is_valid_project_name
+    judges it, against <root>/projects.yaml: a slug registered there. The implicit
+    simplex_mind entry is never in the file, so it is never valid by itself."""
+    try:
+        data = json.loads((root / "database" / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None, False
+    name = data.get("active_project") if isinstance(data, dict) else None
+    if not isinstance(name, str) or not name:
+        return None, False
+    try:
+        registered = name in (_parsed_yaml(root).get("projects") or {})
+    except Exception:
+        registered = False
+    return name, bool(project_resolver._PROJECT_NAME_RE.fullmatch(name)) and registered
+
+
+def check_active_project(root: Path) -> dict:
+    """The active-project setting (project layer spec 9, SIMP-D1-121)."""
+    name, valid = _active_setting(root)
+    if name is None:
+        return _result("active project", OK, "none — branch mode")
+    if not valid:
+        return _result("active project", WARN,
+                       f"{name} is not a registered project (or not a slug); sessions ignore it and "
+                       "fall back to the branch",
+                       f"simplex project use {name} with a registered name, or simplex project use --clear")
+    branch = _current_branch(root)
+    if branch and branch != "develop":
+        return _result("active project", WARN,
+                       f"{name} is set while the brain is on {branch}; the setting overrides the branch",
+                       "git checkout develop")
+    return _result("active project", OK, f"{name} (from database/config.json)")
+
+
+def check_config_branches(root: Path) -> dict:
+    """Local branches that track database/config.json (project layer spec 6): checking
+    one out overwrites the local, ignored file and switching back deletes it, erasing
+    the onboarding flag and active_project. archive/* branches are counted only."""
+    name = "config.json branches"
+
+    def _git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=5)
+    try:
+        refs = _git("for-each-ref", "--format=%(refname:short)", "refs/heads")
+        if refs.returncode != 0:
+            return _result(name, WARN, "cannot list local branches", "run doctor inside the git repo")
+        tracking = [b for b in refs.stdout.split()
+                    if _git("cat-file", "-e", f"{b}:database/config.json").returncode == 0]
+    except Exception as e:
+        return _result(name, WARN, f"cannot probe branches ({type(e).__name__})", "run doctor inside the git repo")
+    archived = [b for b in tracking if b.startswith("archive/")]
+    live = [b for b in tracking if not b.startswith("archive/")]
+    if live:
+        return _result(name, WARN,
+                       f"{len(live)} branch(es) track database/config.json: {', '.join(live)}",
+                       "never check them out (git erases the local config.json); "
+                       "archive: git branch -m <name> archive/<name>")
+    detail = "none"
+    if archived:
+        detail += f" ({len(archived)} archived branches carry it; never check them out)"
+    return _result(name, OK, detail)
+
+
+def check_branch_mapping(root: Path) -> dict:
+    branch = _current_branch(root)
     if not branch:
         return _result("branch", WARN, "cannot determine current branch", "run doctor inside the git repo")
+    setting, valid = _active_setting(root)
+    if valid:
+        return _result("branch", OK, f"{branch} — active project from setting: {setting}")
     if branch in ("master", "main", "develop"):
         return _result("branch", OK, f"{branch} — no active project (brain/SIMP mode)")
     for name, cfg in (_parsed_yaml(root).get("projects") or {}).items():
         if cfg.get("branch") == branch:
             return _result("branch", OK, f"{branch} — active project: {name}")
     return _result("branch", WARN, f"{branch} is not mapped to any project in projects.yaml",
-                   "add a projects.yaml entry or checkout a mapped branch (simplex project use <name>)")
+                   "add a projects.yaml entry, checkout a mapped branch (git checkout <branch>) "
+                   "or set a project (simplex project use <name>)")
 
 
 def check_closure_guard(root: Path) -> dict:
@@ -570,6 +646,8 @@ CHECKS = [
     check_db_integrity,
     check_git_identity,
     check_branch_mapping,
+    check_active_project,
+    check_config_branches,
     check_master_develop_only,
 ]
 

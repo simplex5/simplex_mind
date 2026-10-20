@@ -676,3 +676,234 @@ def test_resume_line_from_a_real_ticket_db(monkeypatch, fake_projects):
     assert resume[0].endswith(" UTC: piece 1 done. Next: piece 2.")
     ticket_db.update_ticket(a, status="done")
     assert "RESUME" not in session_digest.generate_digest()          # closed: nothing to resume
+
+
+# ── SIMP-D1-121: the active_project setting at session start ─────────────────
+
+import io as _io  # noqa: E402
+import json as _json  # noqa: E402
+import sys as _sys  # noqa: E402
+from types import SimpleNamespace as _NS  # noqa: E402
+
+PROJECT_LINE = "Project: `{}` (active_project setting; this session's tickets and memory go to it)"
+
+
+@pytest.fixture
+def setting_env(monkeypatch, fake_projects, on_branch, isolated_digest, tmp_path, capsys):
+    """alpha (branch alpha-branch, the checkout) and beta registered; the
+    digest resolves through the real resolver; a brain systems.md with one
+    system; an env file path for the SessionStart export."""
+    import project_resolver
+    beta = tmp_path / "proj_beta"
+    beta.mkdir()
+    with open(fake_projects["yaml"], "a", encoding="utf-8") as f:
+        f.write(f"  beta:\n    path: {beta}\n    ref_file: CLAUDE.md.ref\n    ticket_prefix: BETA\n"
+                f"    branch: beta-branch\n")
+    for proj in (fake_projects["proj_dir"], beta):
+        (proj / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    on_branch("alpha-branch")
+    monkeypatch.setattr(session_digest, "_get_active", project_resolver.get_active_project)
+    monkeypatch.setattr(session_digest, "_resolver", project_resolver)
+    monkeypatch.setattr(session_digest, "_get_current_branch", lambda: "alpha-branch")
+    systems = isolated_digest / "database" / "memory" / "systems.md"
+    systems.write_text("# Systems\n\n## Active Systems\n\n### Brain Tool\nDoes brain things.\n",
+                       encoding="utf-8")
+    monkeypatch.setattr(session_digest, "SYSTEMS_FILE", systems)
+    env_file = tmp_path / "session-env" / "sessionstart-hook-1.sh"
+    env_file.parent.mkdir()
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(env_file))
+
+    def hook(sid):
+        raw = _json.dumps({"session_id": sid, "hook_event_name": "SessionStart"}).encode()
+        monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+        capsys.readouterr()
+        session_digest.main(["--hook"])
+        return _json.loads(capsys.readouterr().out)
+
+    return _NS(resolver=project_resolver, beta=beta, alpha=fake_projects["proj_dir"],
+               env_file=env_file, hook=hook, yaml=fake_projects["yaml"])
+
+
+def _stamp_state(sid):
+    from memory import hook_state
+    return hook_state.get_state(hook_state.SESSION_HOOK, sid)
+
+
+def _resolver_rows():
+    from memory import hook_state
+    conn = hook_state.get_connection()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM hook_events WHERE hook = 'project_resolver'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_hook_in_setting_mode_stamps_exports_and_names_the_project(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    out = setting_env.hook("sd-1")
+    assert _stamp_state("sd-1")["project"] == "beta"
+    assert setting_env.env_file.read_bytes() == b"export SIMPLEX_PROJECT=beta\n"
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "Branch: `alpha-branch`\n" + PROJECT_LINE.format("beta") + "\n" in ctx
+    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() in out["systemMessage"]   # the stamped project's ref
+    assert ("## Active Systems\n- **Brain Tool**: Does brain things.\n\n### beta (simplex-systems.md)\n"
+            "- (no simplex-systems.md in beta)\n") in ctx
+    assert setting_env.resolver.active_source() == "session"
+
+
+def test_resumed_session_exports_and_shows_its_stamped_project(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    setting_env.hook("sd-2")
+    setting_env.env_file.unlink()
+    setting_env.resolver.set_active_setting("alpha")      # changed after the session started
+    out = setting_env.hook("sd-2")                        # resume / compact: same session id
+    assert _stamp_state("sd-2")["project"] == "beta"
+    assert setting_env.env_file.read_bytes() == b"export SIMPLEX_PROJECT=beta\n"
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"A=1", b"A=1\nexport SIMPLEX_PROJECT=beta\n"),
+    (b"A=1\n", b"A=1\nexport SIMPLEX_PROJECT=beta\n"),
+    (b"", b"export SIMPLEX_PROJECT=beta\n"),
+])
+def test_export_appends_one_line_to_an_existing_env_file(setting_env, before, after):
+    setting_env.env_file.write_bytes(before)
+    setting_env.resolver.set_active_setting("beta")
+    setting_env.hook("sd-3")
+    assert setting_env.env_file.read_bytes() == after
+
+
+def test_export_failure_is_logged_and_never_reaches_the_digest(setting_env, monkeypatch):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(setting_env.env_file.parent))   # a folder: open fails
+    out = setting_env.hook("sd-4")
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+    conn = hook_state.get_connection()
+    rows = conn.execute("SELECT outcome, reason FROM hook_events WHERE hook = 'session_digest' "
+                        "AND check_name = 'env_export' AND session_id = 'sd-4'").fetchall()
+    conn.close()
+    assert len(rows) == 1 and rows[0]["outcome"] == "degraded" and rows[0]["reason"]
+
+
+def test_an_unregistered_setting_stamps_and_exports_nothing(setting_env, capsys):
+    setting_env.resolver.set_active_setting("nope")
+    out = setting_env.hook("sd-5")
+    assert "project" not in _stamp_state("sd-5")
+    assert not setting_env.env_file.exists()
+    assert "Project: `" not in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_branch_mode_is_inert(setting_env, monkeypatch):
+    """No setting: the --hook output equals the output with this piece's code
+    paths switched off (_resolver None), and nothing new is written."""
+    out = setting_env.hook("sd-6")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "Project: `" not in ctx and "simplex-systems.md" not in ctx and "\n### " not in ctx
+    assert not setting_env.env_file.exists()
+    assert _stamp_state("sd-6") == {"session_start": _stamp_state("sd-6")["session_start"]}
+    assert _resolver_rows() == 0
+    monkeypatch.setattr(session_digest, "_resolver", None)
+    setting_env.resolver.use_session(None)
+    off = setting_env.hook("sd-7")
+    assert off["systemMessage"] == out["systemMessage"]
+    body = lambda o: o["hookSpecificOutput"]["additionalContext"].split("\n", 1)[1]  # noqa: E731 (minus the clock)
+    assert body(off) == body(out)
+
+
+def test_plain_digest_shows_the_project_from_the_setting_and_from_the_env(setting_env, monkeypatch):
+    setting_env.resolver.set_active_setting("beta")
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "### beta (simplex-systems.md)" in digest
+    setting_env.resolver.set_active_setting(None)
+    monkeypatch.setenv("SIMPLEX_PROJECT", "beta")          # a shell inside a setting-mode session (R9)
+    assert setting_env.resolver.active_source() == "env"
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "### beta (simplex-systems.md)" in digest
+    monkeypatch.delenv("SIMPLEX_PROJECT")
+    digest = session_digest.generate_digest()              # branch mode
+    assert "Project: `" not in digest and "simplex-systems.md" not in digest
+
+
+def test_project_systems_file_is_parsed_whole_and_lists_bare_headings(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    (setting_env.beta / "simplex-systems.md").write_text(
+        "# Beta systems\n\n## Gameplay\n\n### Combat\n**Owner:** x\nSwords and shields.\n\n"
+        "### Inventory\n\n## Tools\n\n#### Level Editor\nBuilds levels.\n### Trailing\n", encoding="utf-8")
+    lines = session_digest._project_systems_block(setting_env.resolver.get_active_project())
+    assert lines == ["### beta (simplex-systems.md)", "- **Combat**: Swords and shields.",
+                     "- **Inventory**", "- **Level Editor**: Builds levels.", "- **Trailing**"]
+
+
+def test_project_systems_file_with_an_active_section_reads_only_it(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    (setting_env.beta / "simplex-systems.md").write_text(
+        "### Before\nnot read\n## Active Systems\n### Live\nRuns.\n### Bare\n## Retired\n### Old\nGone.\n",
+        encoding="utf-8")
+    lines = session_digest._project_systems_block(setting_env.resolver.get_active_project())
+    assert lines == ["### beta (simplex-systems.md)", "- **Live**: Runs.", "- **Bare**"]
+
+
+def _with_manifest(setting_env, manifest):
+    with open(setting_env.yaml, "a", encoding="utf-8") as f:
+        f.write(f"    manifest: {manifest}\n")      # appended to beta, the last entry
+    setting_env.resolver._projects_cache = None
+    setting_env.resolver.set_active_setting("beta")
+    return setting_env.resolver.get_active_project()
+
+
+def test_project_systems_file_sits_beside_the_manifest(setting_env):
+    (setting_env.beta / "simplex").mkdir()
+    (setting_env.beta / "simplex" / "simplex-systems.md").write_text("### Beside\nThe manifest.\n",
+                                                                     encoding="utf-8")
+    (setting_env.beta / "simplex-systems.md").write_text("### Root\nNot this one.\n", encoding="utf-8")
+    project = _with_manifest(setting_env, "simplex/project.yaml")
+    assert session_digest._project_systems_block(project) == [
+        "### beta (simplex-systems.md)", "- **Beside**: The manifest."]
+
+
+def test_project_systems_file_outside_the_project_is_refused(setting_env):
+    outside = setting_env.beta.parent / "elsewhere"
+    outside.mkdir()
+    (outside / "simplex-systems.md").write_text("### Leak\nShould not show.\n", encoding="utf-8")
+    project = _with_manifest(setting_env, "../elsewhere/project.yaml")
+    lines = session_digest._project_systems_block(project)
+    assert lines[0] == "### beta (simplex-systems.md)"
+    assert lines[1].startswith("- (systems file outside the project folder: ")
+    assert lines[1].endswith("elsewhere/simplex-systems.md)") and len(lines) == 2
+
+
+def _old_brain_parser(content):
+    """The brain's systems.md parser as it was before SIMP-D1-121, verbatim."""
+    lines = content.split('\n')
+    summaries = []
+    in_active = False
+    current_name = None
+    for line in lines:
+        if line.strip() == '## Active Systems':
+            in_active = True
+            continue
+        if line.startswith('## ') and in_active:
+            break
+        if not in_active:
+            continue
+        if line.startswith('### ') or line.startswith('#### '):
+            current_name = line.lstrip('#').strip()
+        elif current_name and line.strip() and not line.strip().startswith('*'):
+            first_line = line.strip()
+            if first_line.startswith('- **Purpose:**'):
+                first_line = first_line.replace('- **Purpose:** ', '')
+            if len(first_line) > 120:
+                first_line = first_line[:117] + '...'
+            summaries.append(f"- **{current_name}**: {first_line}")
+            current_name = None
+    return summaries
+
+
+def test_brain_systems_output_is_unchanged():
+    sample = ("# Systems\n### Outside\nnot read\n## Active Systems\n\n### One\n*italic skipped*\nFirst line.\n"
+              "### Bare\n### Purpose\n- **Purpose:** Legacy bullet.\n#### Long\n" + "x" * 150 + "\n"
+              "##### Deep\nline under five hashes\n# Top\n### After\n\n## Retired\n### Gone\nno.\n")
+    assert session_digest._systems_summaries(sample) == _old_brain_parser(sample)
+    assert _old_brain_parser(sample)    # the sample exercises the parser

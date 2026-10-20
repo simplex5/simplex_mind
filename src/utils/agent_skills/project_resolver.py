@@ -14,10 +14,23 @@ Functions:
     get_machine_id()             -> this machine's ticket-ID segment (e.g. "L1")
                                     from the top-level `machine:` key
     infer_project_from_prefix(ticket_id) -> project name matching the prefix
+    get_active_setting()         -> the `active_project` key of database/config.json
+    set_active_setting(name)     -> write (or, with None, remove) that key
+    is_valid_project_name(name)  -> a slug registered in projects.yaml
+    use_session(session_id)      -> pin this process to a session (hooks only)
+    active_source()              -> which step below gave the active project
 
-The active project is derived from the current simplex_mind git branch, by
-matching against each project's `branch:` field in projects.yaml. On master,
-no project is active.
+The active project is answered in this order (project layer spec 1.7, SIMP-D1-121):
+    1. The pinned session's stamp: the `project` the SessionStart hook recorded
+       in hooks.db. Only hooks pin a session (use_session), from their input.
+    2. The SIMPLEX_PROJECT environment variable, which the SessionStart hook
+       exports to the agent's shell for shell-run brain tools.
+    3. The `active_project` setting in database/config.json.
+    4. The current simplex_mind git branch, matched against each project's
+       `branch:` field in projects.yaml (branch mode). On master, none.
+A name at steps 1-3 that is not a registered project is ignored with one
+WARN line on stderr. Steps 1 and 2 exist only when the setting was set at
+session start, so with no setting every answer is the branch, as before.
 
 Resolution order for ticket DB:
     1. Explicit target (project name)
@@ -26,7 +39,11 @@ Resolution order for ticket DB:
     4. Fallback: simplex_mind brain DB (prefix SIMP)
 """
 
+import json
+import os
+import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -37,11 +54,16 @@ except ImportError:
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PROJECTS_YAML = _REPO_ROOT / "projects.yaml"
+# Local, untracked settings; its `active_project` key is the active-project setting.
+_CONFIG_JSON = _REPO_ROOT / "database" / "config.json"
 
 # Per-project keys read from projects.yaml. testing_dir / completed_subdir are
 # optional layout hints for checklist_audit.py (SIMP-D2-032) — defaults live
 # there, never here.
-_PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir", "checklists")
+# manifest: the project's manifest file (project layer, SIMP-D1-121); the digest
+# reads the systems file beside it.
+_PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir", "checklists",
+                 "manifest")
 
 # simplex_mind is always implicitly a project (brain tickets)
 _SIMPLEX_MIND_ENTRY = {
@@ -114,6 +136,7 @@ def load_projects(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
             "testing_dir": cfg.get("testing_dir"),
             "completed_subdir": cfg.get("completed_subdir"),
             "checklists": cfg.get("checklists", True),
+            "manifest": cfg.get("manifest"),
         }
     _projects_cache = result
     return result
@@ -172,16 +195,176 @@ def _get_current_branch() -> Optional[str]:
     return branch
 
 
-def get_active_project() -> Optional[Dict[str, Any]]:
-    """Return the project whose branch matches the current simplex_mind git
-    branch, or None. On master (or any unmapped branch), returns None."""
-    current = _get_current_branch()
-    if not current:
+_PROJECT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")   # whole name (fullmatch)
+
+
+def is_valid_project_name(name) -> bool:
+    """True when `name` is a slug registered in projects.yaml. The implicit
+    brain entry does not count: simplex_mind is valid only when projects.yaml
+    registers it explicitly."""
+    if not isinstance(name, str) or not _PROJECT_NAME_RE.fullmatch(name):
+        return False
+    try:
+        return name in load_projects()
+    except Exception:
+        return False
+
+
+def get_active_setting() -> Optional[str]:
+    """The raw `active_project` string of database/config.json, or None when
+    the file is missing or unreadable, is not a JSON object, or the key is
+    absent or not a non-empty string. Never raises; not validated."""
+    try:
+        data = json.loads(_CONFIG_JSON.read_text(encoding="utf-8"))
+    except Exception:
         return None
-    for cfg in load_projects().values():
-        if cfg.get("branch") == current:
-            return cfg
+    if not isinstance(data, dict):
+        return None
+    value = data.get("active_project")
+    return value if isinstance(value, str) and value else None
+
+
+def set_active_setting(name: Optional[str]) -> None:
+    """Write `active_project` = name into database/config.json, or remove the
+    key when name is None. Every other key is kept, in its order. A missing
+    file is created. An existing file that is not a JSON object raises and is
+    left untouched: it carries the onboarding flag and the commit guard's
+    private names. The write goes to a temp file beside it, then os.replace."""
+    data: Dict[str, Any] = {}
+    if _CONFIG_JSON.exists():
+        data = json.loads(_CONFIG_JSON.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{_CONFIG_JSON} is not a JSON object; not rewritten")
+    if name is None:
+        data.pop("active_project", None)
+    else:
+        data["active_project"] = name
+    _CONFIG_JSON.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _CONFIG_JSON.with_name(_CONFIG_JSON.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, _CONFIG_JSON)
+
+
+# The session a hook process runs for (use_session), and what was said once
+# per process. Reset by tests through the module attributes.
+_session_id: Optional[str] = None
+_stamp_cache: Any = ...      # Ellipsis = "not yet read" (None = no project stamped)
+_warned: set = set()         # (source, name) pairs already warned about
+_no_stamp_logged = False
+
+
+def use_session(session_id) -> None:
+    """Pin this process to a session: get_active_project then answers from
+    that session's SessionStart stamp first. Called once by a hook, first
+    thing in its main(), with the session id from its input."""
+    global _session_id, _stamp_cache
+    sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(session_id or ""))[:64]
+    _session_id = sid or None
+    _stamp_cache = ...
+
+
+def _hook_state():
+    """hook_state as the hooks load it: the module already loaded under either
+    name, else the top-level `hook_state` from the memory folder (ticket_db's
+    spelling). Never through the memory package: its __init__ pulls in the
+    search and embedding stack, about 0.4 s on every prompt."""
+    for name in ("memory.hook_state", "hook_state"):
+        mod = sys.modules.get(name)
+        if mod is not None:
+            return mod
+    memory_dir = str(Path(__file__).resolve().parent / "memory")
+    if memory_dir not in sys.path:
+        sys.path.insert(0, memory_dir)
+    import hook_state
+    return hook_state
+
+
+def _stamped_project() -> Optional[str]:
+    """The `project` of the pinned session's stamp, or None (no pin, no stamp,
+    no project in it, or the stamp could not be read)."""
+    global _stamp_cache
+    if not _session_id:
+        return None
+    if _stamp_cache is not ...:
+        return _stamp_cache
+    project = None
+    try:
+        hook_state = _hook_state()
+        state = hook_state.get_state(hook_state.SESSION_HOOK, _session_id)
+        if isinstance(state, dict) and state.get("project"):
+            project = state["project"]
+    except Exception:
+        project = None
+    _stamp_cache = project
+    return project
+
+
+def _checked(source: str, name) -> Optional[Dict[str, Any]]:
+    """The config of `name` when it is a registered project; else None, with
+    one WARN line per process for this (source, name)."""
+    if is_valid_project_name(name):
+        return load_projects()[name]
+    key = (source, str(name))
+    if key not in _warned:
+        _warned.add(key)
+        print(f"WARN {source} names '{name}', which is not a registered project; ignored",
+              file=sys.stderr)
     return None
+
+
+def _resolve():
+    """(project config or None, source) by the order in the module docstring;
+    source is 'session', 'env', 'setting', 'branch' or None."""
+    global _no_stamp_logged
+    stamped = _stamped_project()
+    if stamped:
+        cfg = _checked("this session's stamp", stamped)
+        if cfg:
+            return cfg, "session"
+    env = os.environ.get("SIMPLEX_PROJECT")
+    if env:
+        cfg = _checked("SIMPLEX_PROJECT", env)
+        if cfg:
+            return cfg, "env"
+    setting = get_active_setting()
+    if setting:
+        cfg = _checked("database/config.json active_project", setting)
+        if cfg:
+            if _session_id and not stamped and not _no_stamp_logged:
+                # A hook with no project in its session's stamp (it ran before
+                # SessionStart, or the session predates the setting): spec 4.4.1
+                # says the live setting is used and hooks.db says so.
+                _no_stamp_logged = True
+                try:
+                    _hook_state().log_event("project_resolver", _session_id, "resolve", "no-stamp",
+                                            reason=f"no session stamp: using setting {setting}")
+                except Exception:
+                    pass
+            return cfg, "setting"
+    current = _get_current_branch()
+    if current:
+        for cfg in load_projects().values():
+            if cfg.get("branch") == current:
+                return cfg, "branch"
+    return None, None
+
+
+def get_active_project() -> Optional[Dict[str, Any]]:
+    """Return the active project's config, or None (module docstring has the
+    order). With no setting and no session stamp this is the project whose
+    branch matches the current simplex_mind git branch; on master, None.
+    The new steps never raise (an unreadable stamp or setting counts as none);
+    the branch step reads projects.yaml exactly as before."""
+    return _resolve()[0]
+
+
+def active_source() -> Optional[str]:
+    """Which step gave get_active_project's answer: 'session', 'env',
+    'setting', 'branch', or None when no project is active."""
+    try:
+        return _resolve()[1]
+    except Exception:
+        return None
 
 
 def get_project(name: str) -> Optional[Dict[str, Any]]:

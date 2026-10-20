@@ -8,12 +8,13 @@ convenience. Supported install is editable only (`pip install -e .`) — the
 dispatcher resolves the agent-skills tree relative to this file inside the
 repo checkout.
 
-`simplex project use <name>` is deliberately just a `git checkout` of the
-project's branch: the branch IS the active-project selector (no state to
-drift), this command only saves the projects.yaml lookup.
+`simplex project use <name>` writes the local `active_project` setting in
+database/config.json (project layer, SIMP-D1-121) and never runs git
+checkout; `--clear` removes it. Branch mode, where the brain's branch picks
+the project, is reached by a plain `git checkout <branch>` with no setting.
 """
 import importlib
-import subprocess
+import json
 import sys
 from pathlib import Path
 
@@ -66,8 +67,9 @@ COMMANDS = {
 def _print_usage(file=None):
     file = file or sys.stdout
     print("simplex — simplex_mind brain CLI\n", file=file)
-    print("  simplex project use <name>   checkout the project's branch (= activate it)", file=file)
-    print("  simplex project list         registered projects, active one starred", file=file)
+    print("  simplex project use <name>   set the active project (database/config.json)", file=file)
+    print("  simplex project use --clear  remove the setting: branch mode", file=file)
+    print("  simplex project list         the setting, then registered projects, active one starred", file=file)
     for words in sorted(COMMANDS):
         print(f"  simplex {' '.join(words)}", file=file)
     print("\nEvery subcommand forwards to the corresponding agent-skills tool —", file=file)
@@ -98,31 +100,90 @@ def _dispatch(module_name: str, args: list, label: str) -> int:
     return rc if isinstance(rc, int) else 0
 
 
+_USE_USAGE = "usage: simplex project use <name> | --clear"
+
+
 def _project_use(args: list) -> int:
-    if not args:
-        print("usage: simplex project use <name>", file=sys.stderr)
+    clear = "--clear" in args
+    names = [a for a in args if a != "--clear"]
+    if (clear and names) or (not clear and len(names) != 1):
+        print(_USE_USAGE, file=sys.stderr)
         return 2
     _ensure_skills_path()
     import project_resolver
-    name = args[0]
-    proj = project_resolver.get_project(name)
-    if not proj:
+    if clear:
+        return _project_clear(project_resolver)
+    name = names[0]
+    if not project_resolver.get_project(name):
         print(f"ERROR unknown project '{name}' — not registered in projects.yaml", file=sys.stderr)
         return 1
-    branch = proj.get("branch")
-    if not branch:
-        print(f"ERROR project '{name}' has no branch: in projects.yaml", file=sys.stderr)
+    if not project_resolver.is_valid_project_name(name):
+        if name == "simplex_mind":   # the implicit brain entry, not registered in projects.yaml
+            print("ERROR simplex_mind is the brain, not a project — use "
+                  "simplex project use --clear for no project", file=sys.stderr)
+        else:
+            print(f"ERROR project name '{name}' must be a slug (letters, digits, . _ -) "
+                  "to be exported as SIMPLEX_PROJECT", file=sys.stderr)
         return 1
-    result = subprocess.run(["git", "checkout", branch], cwd=str(REPO_ROOT))
-    if result.returncode != 0:
-        return result.returncode
-    print(f"OK active project: {name} (branch {branch})")
+    if project_resolver.get_active_setting() == name:
+        print(f"OK active_project already {name}")
+    else:
+        if not _write_setting(project_resolver, name):
+            return 1
+        print(f"OK active_project: {name} — start a new session (/clear or a fresh claude) for it to "
+              "take effect; a resumed session keeps its project")
+    branch = project_resolver._get_current_branch()
+    if branch and branch != "develop":   # ruling R8: warn, never refuse
+        print(f"WARN the brain is on branch {branch}; the setting overrides that branch's project. "
+              "The project layer expects develop: git checkout develop")
     return 0
+
+
+def _project_clear(project_resolver) -> int:
+    had = project_resolver.get_active_setting()
+    # A missing file is not created. An existing one is read first: an unparseable
+    # file is refused rather than called branch mode, and a file with no
+    # active_project key is left exactly as it is (no rewrite, no reformat).
+    config = project_resolver._CONFIG_JSON
+    if config.exists():
+        try:
+            data = json.loads(config.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError(f"{config} is not a JSON object; not rewritten")
+        except Exception as e:
+            print(f"ERROR database/config.json cannot be read ({e}); the setting was not written",
+                  file=sys.stderr)
+            return 1
+        if "active_project" in data and not _write_setting(project_resolver, None):
+            return 1
+    if had:
+        print("OK active_project cleared — branch mode (the brain's branch picks the project); "
+              "start a new session (/clear or a fresh claude)")
+    else:
+        print("OK no active_project set — already branch mode")
+    return 0
+
+
+def _write_setting(project_resolver, name) -> bool:
+    try:
+        project_resolver.set_active_setting(name)
+    except Exception as e:
+        print(f"ERROR database/config.json cannot be read ({e}); the setting was not written",
+              file=sys.stderr)
+        return False
+    return True
 
 
 def _project_list() -> int:
     _ensure_skills_path()
     import project_resolver
+    setting = project_resolver.get_active_setting()
+    if not setting:
+        print("active_project: none (branch mode)")
+    elif project_resolver.is_valid_project_name(setting):
+        print(f"active_project: {setting}")
+    else:
+        print(f"active_project: {setting} (ignored: not a registered project or not a slug)")
     active = project_resolver.get_active_project()
     active_name = active["name"] if active else None
     for proj in project_resolver.get_all_projects():

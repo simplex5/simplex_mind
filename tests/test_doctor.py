@@ -349,3 +349,130 @@ def test_doctor_and_digest_share_one_staleness_measure(fake_repo, tmp_path, monk
     conn.close()
     assert doctor.check_ingest_freshness(root)["level"] == doctor.OK
     assert session_digest._get_ingest_status() == []
+
+
+# ── SIMP-D1-121: the active-project setting and branches tracking config.json ──
+
+def _git(root, *args):
+    import subprocess
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          encoding="utf-8", check=True).stdout
+
+
+def _brain_repo(fake_repo, branch="develop", config=None):
+    """A git brain root on `branch`, one commit, one registered project `alpha`."""
+    root = fake_repo(config=config)
+    (root / "projects.yaml").write_text(
+        "machine: T9\nprojects:\n  alpha:\n    path: /nowhere\n    ticket_prefix: ALPH\n"
+        "    branch: alpha-branch\n  bad+name:\n    path: /nowhere\n    branch: bad-branch\n",
+        encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    (root / "README").write_text("x\n", encoding="utf-8")
+    _git(root, "add", "README")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "branch", "-M", branch)
+    return root
+
+
+def test_active_project_none_is_branch_mode(fake_repo):
+    root = _brain_repo(fake_repo, config={"onboarding_complete": True})
+    res = doctor.check_active_project(root)
+    assert (res["name"], res["level"], res["detail"]) == ("active project", doctor.OK, "none — branch mode")
+
+
+def test_active_project_valid_on_develop_is_ok(fake_repo):
+    root = _brain_repo(fake_repo, config={"active_project": "alpha"})
+    res = doctor.check_active_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "alpha (from database/config.json)")
+
+
+@pytest.mark.parametrize("name", ["nope", "bad+name", "simplex_mind"])
+def test_active_project_invalid_warns(fake_repo, name):
+    root = _brain_repo(fake_repo, config={"active_project": name})
+    res = doctor.check_active_project(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == (f"{name} is not a registered project (or not a slug); sessions ignore it "
+                             "and fall back to the branch")
+    assert res["remedy"] == (f"simplex project use {name} with a registered name, "
+                             "or simplex project use --clear")
+
+
+def test_active_project_off_develop_warns(fake_repo):
+    root = _brain_repo(fake_repo, branch="alpha-branch", config={"active_project": "alpha"})
+    res = doctor.check_active_project(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "alpha is set while the brain is on alpha-branch; the setting overrides the branch"
+    assert res["remedy"] == "git checkout develop"
+
+
+def test_config_branches_none(fake_repo):
+    root = _brain_repo(fake_repo)
+    _git(root, "branch", "plain")
+    res = doctor.check_config_branches(root)
+    assert (res["name"], res["level"], res["detail"]) == ("config.json branches", doctor.OK, "none")
+
+
+def _branch_tracking_config(root, name):
+    _git(root, "checkout", "-q", "-b", name)
+    (root / "database" / "config.json").write_text("{}", encoding="utf-8")
+    _git(root, "add", "-f", "database/config.json")
+    _git(root, "commit", "-q", "-m", "tracks config")
+    _git(root, "checkout", "-q", "develop")
+
+
+def test_config_branches_counts_archived_and_warns_on_the_rest(fake_repo):
+    root = _brain_repo(fake_repo)
+    _git(root, "branch", "plain")                 # does not track it
+    _branch_tracking_config(root, "archive/old")
+    res = doctor.check_config_branches(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "none (1 archived branches carry it; never check them out)")
+    _branch_tracking_config(root, "old-project")
+    res = doctor.check_config_branches(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "1 branch(es) track database/config.json: old-project"
+    assert res["remedy"] == ("never check them out (git erases the local config.json); "
+                             "archive: git branch -m <name> archive/<name>")
+
+
+def test_config_branches_outside_git_warns(fake_repo):
+    res = doctor.check_config_branches(fake_repo())
+    assert res["level"] == doctor.WARN
+
+
+def test_branch_mapping_names_a_valid_setting(fake_repo):
+    root = _brain_repo(fake_repo, config={"active_project": "alpha"})
+    res = doctor.check_branch_mapping(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "develop — active project from setting: alpha")
+
+
+@pytest.mark.parametrize("branch,detail", [
+    ("develop", "develop — no active project (brain/SIMP mode)"),
+    ("alpha-branch", "alpha-branch — active project: alpha"),
+])
+def test_branch_mapping_without_a_valid_setting_is_unchanged(fake_repo, branch, detail):
+    import json
+    root = _brain_repo(fake_repo, branch=branch)
+    config = root / "database" / "config.json"
+    for content in (None, {"onboarding_complete": True}, {"active_project": "nope"}):
+        if content is not None:
+            config.write_text(json.dumps(content), encoding="utf-8")
+        res = doctor.check_branch_mapping(root)
+        assert (res["name"], res["level"], res["detail"], res["remedy"]) == ("branch", doctor.OK, detail, "")
+
+
+def test_new_checks_run_beside_branch_mapping():
+    names = [c.__name__ for c in doctor.CHECKS]
+    i = names.index("check_branch_mapping")
+    assert names[i + 1:i + 3] == ["check_active_project", "check_config_branches"]
+
+
+def test_branch_mapping_unmapped_branch_remedy_names_both_ways(fake_repo):
+    """R14: the remedy no longer says project use checks out a branch."""
+    root = _brain_repo(fake_repo, branch="stray")
+    res = doctor.check_branch_mapping(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "stray is not mapped to any project in projects.yaml")
+    assert res["remedy"] == ("add a projects.yaml entry, checkout a mapped branch (git checkout <branch>) "
+                             "or set a project (simplex project use <name>)")

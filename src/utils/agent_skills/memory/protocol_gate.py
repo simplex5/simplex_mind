@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Eleven checks per prompt, read-only on every protocol database:
+Thirteen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -34,7 +34,14 @@ Eleven checks per prompt, read-only on every protocol database:
    follows the new branch while the session's context (and any subagent
    definitions loaded at launch) belong to the old one. Fires EVERY prompt
    while drifted, with a `[branch-drift: …]` marker — branch switches are
-   session boundaries.
+   session boundaries. When the session's stamp names a project
+   (SIMP-D1-121), routing stays with that project and the demand says so.
+6b. Setting drift (SIMP-D1-121) — the active_project setting in
+   database/config.json differs from the project this session's
+   SessionStart stamp recorded: the context belongs to the start. Fires
+   EVERY prompt while drifted, with a `[setting-drift: …]` marker. A setting
+   that names no registered project counts as none here; instead it gets a
+   once-per-session demand with a `[setting-invalid: …]` marker.
 7. Pending distiller candidates — the memory distiller queued candidates
    that await the user's approve/reject (SIMP-D2-046); same shape as the
    subconscious audit check, once per session.
@@ -370,7 +377,14 @@ def check_ref_drift(state: dict, active) -> str:
     )
 
 
-def check_branch_drift(state: dict) -> str:
+def stamped_project(session_id: str):
+    """The project this session's SessionStart stamp recorded (SIMP-D1-121),
+    or None: branch mode, or a session that started before the setting."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    return (stamp.get("project") or None) if isinstance(stamp, dict) else None
+
+
+def check_branch_drift(state: dict, stamped: str = None) -> str:
     """Checkout branch differs from the session's starting branch -> demand every prompt."""
     current = project_resolver._get_current_branch()
     if not current:
@@ -382,6 +396,17 @@ def check_branch_drift(state: dict) -> str:
     if current == start_branch:
         return ""
     state["branch_drift"] = [start_branch, current]
+    if stamped:
+        # Setting mode: tickets and memory route by the session's stamp, not
+        # the branch (SIMP-D1-121); only the brain code changed with the checkout.
+        return (
+            f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
+            f"the checkout is now on '{current}'. Ticket and memory routing stays with this "
+            f"session's project '{stamped}', but the brain code that runs changed with the "
+            f"checkout, while your context (and any subagent definitions loaded at launch) belong "
+            f"to '{start_branch}'. Return to '{start_branch}', or start a new session (/clear or a "
+            f"fresh claude; a resumed session keeps its project and its starting branch)."
+        )
     return (
         f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
         f"the checkout is now on '{current}'. Ticket and memory writes route by the CURRENT "
@@ -389,6 +414,56 @@ def check_branch_drift(state: dict) -> str:
         f"to '{start_branch}'. Branch switches are session boundaries: return to "
         f"'{start_branch}', or start a new session on '{current}'. Until then pass explicit "
         f"--target/--scope on every write and expect recall to differ."
+    )
+
+
+def check_setting_drift(state: dict, stamped: str = None) -> str:
+    """The active_project setting differs from the project this session was
+    stamped with (SIMP-D1-121) -> demand every prompt, like branch drift.
+    A setting that names no registered project counts as none: sessions
+    ignore it, so a restart would not change anything (check_setting_invalid
+    says so instead)."""
+    live = project_resolver.get_active_setting()
+    if not project_resolver.is_valid_project_name(live):
+        live = None
+    start = stamped or None
+    if start == live:
+        return ""
+    state["setting_drift"] = [start, live]
+    if start:
+        routing = (f"Hooks and shell-run brain tools keep routing tickets and memory to this "
+                   f"session's project '{start}' for as long as this session lasts, a resumed "
+                   f"session included.")
+    else:
+        routing = ("This session started with no project, so hooks now follow the new setting "
+                   "while the context does not.")
+    return (
+        f"- SETTING DRIFT: the active_project setting changed after this session started "
+        f"(started with {start or 'no project'}, setting now {live or 'none'}). The session's "
+        f"context (its ref file, its agents) belongs to its start. {routing} Start a new "
+        f"session to pick up the new setting (/clear or a fresh claude; a resumed session "
+        f"keeps its project)."
+    )
+
+
+def check_setting_invalid(state: dict) -> str:
+    """The active_project setting names something that is not a registered
+    project (renamed or removed in projects.yaml, or a hand edit): every
+    session and brain tool ignores it (SIMP-D1-121) -> demand once per session."""
+    if "setting_invalid" in state["once"]:
+        return ""
+    live = project_resolver.get_active_setting()
+    if not live or project_resolver.is_valid_project_name(live):
+        return ""
+    state["once"].append("setting_invalid")
+    state["setting_invalid"] = live
+    return (
+        f"- SETTING INVALID: the active_project setting in database/config.json names "
+        f"'{live}', which is not a registered project in projects.yaml. Sessions and brain "
+        f"tools ignore it and fall back to the next source (the branch, when nothing else "
+        f"names a project); restarting does not change that. Tell the user, and run simplex "
+        f"doctor: either register the project in projects.yaml or point the setting at a "
+        f"registered project."
     )
 
 
@@ -710,6 +785,7 @@ def main() -> int:
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
     prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
     if prompt.startswith("/"):
         prompt = ""  # slash commands are not the user's words
@@ -747,6 +823,11 @@ def main() -> int:
     last_mem_cadence = None
     errors = []  # (check name, error type)
     active = None
+    stamped = None
+    try:
+        stamped = stamped_project(session_id)
+    except Exception as e:
+        errors.append(("setting_drift", type(e).__name__))
     try:
         active = project_resolver.get_active_project()
         project = active["name"] if active else None
@@ -773,7 +854,9 @@ def main() -> int:
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active)),
-        ("branch_drift", lambda: check_branch_drift(state)),
+        ("branch_drift", lambda: check_branch_drift(state, stamped)),
+        ("setting_drift", lambda: check_setting_drift(state, stamped)),
+        ("setting_invalid", lambda: check_setting_invalid(state)),
         ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
         ("delegation", lambda: check_delegation(session_id, state, reasons)),
         ("clear_due", lambda: check_clear_due(session_id, data.get("transcript_path"), state, reasons)),
@@ -812,9 +895,25 @@ def main() -> int:
             a, b = state.get("branch_drift", ["?", "?"])
             # The marker names the remedy and the risk (SIMP-D2-160): a user who
             # did not build the guard cannot know a restart clears it.
+            if stamped:
+                # Setting mode: routing follows the stamp, not the branch (SIMP-D1-121).
+                out["systemMessage"] += (
+                    f" [branch-drift: session started on {a}, now on {b} — start a new session;"
+                    f" tickets and memory stay with this session's project {stamped}]")
+            else:
+                out["systemMessage"] += (
+                    f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
+                    f" or tickets and memory may be filed under the wrong project]")
+        if any(n == "setting_drift" for n, _ in demands):
+            a, b = state.get("setting_drift", [None, None])
             out["systemMessage"] += (
-                f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
-                f" or tickets and memory may be filed under the wrong project]")
+                f" [setting-drift: session started with {a or 'no project'}, setting now"
+                f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
+                f" session keeps its project)]")
+        if any(n == "setting_invalid" for n, _ in demands):
+            out["systemMessage"] += (
+                f" [setting-invalid: {state.get('setting_invalid')} is not a registered project;"
+                f" sessions ignore it — run simplex doctor]")
         out["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": (

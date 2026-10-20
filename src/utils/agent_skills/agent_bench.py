@@ -71,8 +71,10 @@ CHILD_SETTINGS = json.dumps({"disableAllHooks": True})
 # effort under test, so the child gets none of it — only machine config it needs.
 CHILD_ENV_KEEP = {"CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CONFIG_DIR"}
 # Never inherited by anything the bench spawns: an OpenAI key turns the sandbox's
-# embedding fallback into paid calls; VIRTUAL_ENV points at the real brain venv.
-ENV_DROP = {"OPENAI_API_KEY", "VIRTUAL_ENV"}
+# embedding fallback into paid calls; VIRTUAL_ENV points at the real brain venv;
+# SIMPLEX_PROJECT is a setting-mode session's project (SIMP-D1-121), which would
+# make the sandbox's brain tools warn about, or route to, a real project.
+ENV_DROP = {"OPENAI_API_KEY", "VIRTUAL_ENV", "SIMPLEX_PROJECT"}
 
 # Claude Code on Windows gives a session its Bash tool only when it finds Git Bash:
 # at DEFAULT_GIT_BASH or via CLAUDE_CODE_GIT_BASH_PATH. Users with Git elsewhere set
