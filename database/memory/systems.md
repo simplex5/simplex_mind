@@ -460,7 +460,7 @@ repo's minutes are billed (macOS 10x, Windows 2x; about 130 billed minutes per p
 `simplex ci` for its own OS (`local_ci.py`): a fresh clone of HEAD, ruff, pytest and the bare-checkout doctor check
 (`--bootstrap` adds the installer), posted as the GitHub commit status `local-ci/<macos|linux|windows>` through
 `gh`. `simplex ci status` shows the three, and `git_commit.py merge-master` refuses unless all three are green on
-develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). Doctor warns when gh is not logged in.
+develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). A commit that changes only docs/**, testing/** or top-level *.md keeps the marks of the newest commit before it that is green on all three. Doctor warns when gh is not logged in.
 
 ---
 

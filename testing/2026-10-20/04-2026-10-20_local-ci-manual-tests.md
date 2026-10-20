@@ -8,7 +8,7 @@ back as `04-2026-10-20_local-ci-manual-tests_reviewed.md`. Ticket SIMP-L3-059 cl
 `local-ci/macos` from L3 (Mac), `local-ci/linux` from D1 (Linux) and `local-ci/windows` from D2 (Windows).
 `merge-master` now refuses unless all three are green on develop's commit.
 
-**Verified against:** aaa9a9d0736c38612ffb5ad3310147bf7f329bbc (code unchanged since c55640f; later commits touch only this checklist)
+**Verified against:** 724521c (the code, with docs-only mark inheritance; later commits touch only docs and this checklist)
 **Covers:** src/utils/agent_skills/local_ci.py, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py, .github/workflows/ci.yml
 **Branch under test:** develop. This check is only valid on a checkout that carries the code (a different branch
 runs different code).
@@ -16,8 +16,9 @@ runs different code).
 **Order matters:**
 - Do sections A to C on L3 (Mac) first, then section D on D1 (Linux) and D2 (Windows).
 - C3 and C4 need Linux and Windows to be still unreported, so they must come before D.
-- All three machines must test the same commit, so nobody pushes to develop between C2 and D3. A new commit starts
-  with no check marks, even one that changes only docs or checklists.
+- All three machines must test the same commit, so nobody pushes code to develop between C2 and D3. A new code
+  commit starts with no check marks; a commit that changes only docs, checklists or top-level .md files keeps the
+  marks of the newest commit before it that is green on all three.
 
 ## Prerequisites (L3, Mac)
 
@@ -146,7 +147,9 @@ Each machine must test the commit you wrote in C2: after the pull, `git rev-pars
       ```
       simplex ci status; echo "exit=$?"
       ```
-      Pass: three `success` rows (macos, linux, windows), then `all three green` and `exit=0`.
+      Pass: three `success` rows (macos, linux, windows), then `all three green` and `exit=0`. If develop has
+      moved on since C2 by commits that change only docs or checklists, the line under the header reads
+      `marks from <the commit you wrote in C2> — later commits change only docs, checklists or top-level .md files`.
       Fail: any `not reported` or `failure` row, or `exit=1`.
 
 ---

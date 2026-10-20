@@ -1044,7 +1044,7 @@ python3 src/utils/agent_skills/git_commit.py init      # only for a non-git fold
 python3 src/utils/agent_skills/git_commit.py status
 python3 src/utils/agent_skills/git_commit.py diff
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
-python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, needs local CI green on macOS, Linux and Windows for develop's commit (--skip-ci-check overrides), runs pytest first
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, needs local CI green on macOS, Linux and Windows for develop's commit, or for its newest ancestor when every later commit is docs-only (--skip-ci-check overrides), runs pytest first
 ```
 
 These commands operate on **simplex_mind's own repo**. For project repos (e.g., my-project),
