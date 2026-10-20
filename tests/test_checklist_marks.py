@@ -135,7 +135,8 @@ def env(fake_projects, tmp_path, monkeypatch):
         encoding="utf-8")
     checklist = fake_projects["proj_dir"] / "testing" / DAY / NAME
     checklist.parent.mkdir(parents=True)
-    checklist.write_text(CHECKLIST, encoding="utf-8")
+    # LF on every OS: fp_of() fingerprints the LF string, and Windows text mode would write CRLF.
+    checklist.write_text(CHECKLIST, encoding="utf-8", newline="\n")
     runner = FakeRunner()
     monkeypatch.setenv("SIMPLEX_DASHBOARD_PORT", str(runner.port))
     yield {"dash": dash, "checklist": checklist, "runner": runner, "tmp": tmp_path,
@@ -236,7 +237,7 @@ def test_brain_testing_folder_resolves_to_simplex_mind(env, monkeypatch, capsys)
                         dict(project_resolver._SIMPLEX_MIND_ENTRY, path=str(brain)))
     checklist = brain / "testing" / DAY / NAME
     checklist.parent.mkdir(parents=True)
-    checklist.write_text(CHECKLIST, encoding="utf-8")
+    checklist.write_text(CHECKLIST, encoding="utf-8", newline="\n")
     assert checklist_marks.main([_results(env, GOOD, checklist=checklist)]) == 0
     assert f"OK {NAME} (simplex_mind):" in capsys.readouterr().out
     (_, path, _, _), = env["runner"].puts()
