@@ -273,6 +273,24 @@ def _guard_projects(root: Path | None = None) -> tuple[list[tuple[str, "re.Patte
         return [], f"projects.yaml cannot be parsed ({e})"
 
 
+def _branch_project(branch: str, root: Path | None = None) -> str | None:
+    """The name of the projects.yaml project at `root` (default: this repo) whose
+    `branch:` is `branch`, or None: no such project, an empty branch (no commit
+    yet), or a file that cannot be parsed (_guard_projects reports that one)."""
+    yaml_path = (root or _PROJECT_ROOT) / "projects.yaml"
+    if not branch or not yaml_path.is_file():
+        return None
+    try:
+        data = project_resolver._parse_yaml(yaml_path.read_text(encoding="utf-8"))
+        projects = data.get("projects") or {}
+        for name, cfg in projects.items():
+            if isinstance(cfg, dict) and str(cfg.get("branch") or "") == branch:
+                return str(name)
+    except Exception:
+        return None
+    return None
+
+
 def _guard_private_names(root: Path | None = None) -> tuple[list[tuple[str, "re.Pattern[str]"]], str | None]:
     """(term, pattern) pairs from `private_names` in the local database/config.json
     at `root` (default: this repo); a missing file or key is an empty list, a file
@@ -346,9 +364,18 @@ def _staged_added_lines() -> list[tuple[str, int, str]]:
 def _commit_guard(message: str) -> list[str]:
     """The REFUSED lines for the staged change and `message`; empty = allowed.
     Rules (memory #461): generated path, project content in the project-free
-    files, private name. No override flag (ruling R4)."""
+    files, private name. No override flag (ruling R4).
+
+    On a registered project's own brain branch the project-content rule skips
+    that project's own terms: branch mode keeps its systems section in
+    systems.md there (ruling R10). Other projects' terms, generated paths and
+    private names are refused on every branch."""
     hits: list[str] = []
     projects, names, errors = load_guard_terms()
+    own = _branch_project(_current_branch())
+    if own is not None:
+        projects = [(label, rx) for label, rx in projects
+                    if not label.startswith(f"project {own}: ")]
     for err in errors:
         hits.append(f"REFUSED broken file: {err} - fix the file, the guard cannot check without it")
 

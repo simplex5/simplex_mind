@@ -477,3 +477,97 @@ def test_gitignore_carries_every_generated_pattern():
     lines = (git_commit._PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert all(pattern in lines for pattern in git_commit.GENERATED_PATTERNS)
     assert len(git_commit.GENERATED_PATTERNS) == 5
+
+
+# ── piece 3 (finding F10, ruling R10): a project's own branch ────────────────
+
+ALPHA_PATH = "~/projects/alpha_app"
+
+
+def _two_projects_yaml(root):
+    (root / "projects.yaml").write_text(textwrap.dedent(f"""\
+        machine: T9
+        projects:
+          alpha:
+            path: {ALPHA_PATH}
+            ref_file: CLAUDE.md.ref
+            ticket_prefix: ALPH
+            branch: alpha-dev
+          beta:
+            path: ~/projects/beta_site
+            ref_file: CLAUDE.md.ref
+            ticket_prefix: BETA
+            branch: beta-dev
+    """), encoding="utf-8")
+
+
+ALPHA_LINE = f"alpha section: ticket ALPH-T9-001, code in {ALPHA_PATH}, branch alpha-dev"
+
+
+def _append(root, rel, text):
+    with open(root / rel, "a", encoding="utf-8") as f:
+        f.write(f"{text}\n")
+
+
+def test_own_project_terms_commit_on_its_own_branch(repo, capsys):
+    _two_projects_yaml(repo)
+    _git(repo, "checkout", "-q", "-b", "alpha-dev")
+    _append(repo, SYSTEMS, ALPHA_LINE)
+    head = _head(repo)
+    _commit("systems: alpha section", paths=[SYSTEMS])
+    assert _head(repo) != head
+    assert "REFUSED" not in capsys.readouterr().err
+
+
+def test_other_project_terms_are_refused_on_a_project_branch(repo, capsys):
+    _two_projects_yaml(repo)
+    _git(repo, "checkout", "-q", "-b", "alpha-dev")
+    _append(repo, SYSTEMS, "alpha notes, see also the beta site")
+    head = _head(repo)
+    _refused(paths=[SYSTEMS])
+    assert _head(repo) == head
+    err = capsys.readouterr().err
+    assert f"REFUSED project content: {SYSTEMS}:2 - project beta: name 'beta'" in err
+    assert "project alpha" not in err
+
+
+def test_private_name_and_generated_path_are_refused_on_a_project_branch(repo, capsys):
+    _two_projects_yaml(repo)
+    _config(repo, private_names=NAMES)
+    _git(repo, "checkout", "-q", "-b", "alpha-dev")
+    _append(repo, SYSTEMS, "alpha section by Zebulon")
+    head = _head(repo)
+    _refused(paths=[SYSTEMS])
+    assert _head(repo) == head
+    err = capsys.readouterr().err
+    assert f"REFUSED private name: {SYSTEMS}:2 - term 'Zebulon'" in err
+    assert "project alpha" not in err
+
+    _git(repo, "reset", "-q", "--hard")
+    _write(repo, ".mcp.json")
+    _git(repo, "add", "-f", ".mcp.json")
+    _refused(paths=["src/tool.py"])
+    assert _head(repo) == head
+    assert "REFUSED generated path: .mcp.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("branch", ["develop", "feature/SIMP-T9-001-x"])
+def test_own_project_terms_are_refused_off_its_branch(repo, capsys, branch):
+    _two_projects_yaml(repo)
+    _git(repo, "checkout", "-q", "-b", branch)
+    _append(repo, SYSTEMS, ALPHA_LINE)
+    head = _head(repo)
+    _refused(paths=[SYSTEMS])
+    assert _head(repo) == head
+    err = capsys.readouterr().err
+    for label in ("name 'alpha'", "branch 'alpha-dev'", "ticket prefix 'ALPH-'",
+                  f"path '{ALPHA_PATH}'"):
+        assert f"REFUSED project content: {SYSTEMS}:2 - project alpha: {label}" in err
+
+
+def test_detached_head_keeps_the_full_guard(repo, capsys):
+    _two_projects_yaml(repo)
+    _git(repo, "checkout", "-q", "--detach")
+    _append(repo, SYSTEMS, ALPHA_LINE)
+    _refused(paths=[SYSTEMS])
+    assert "project alpha" in capsys.readouterr().err
