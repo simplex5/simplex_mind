@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-19_project-layer-commit-guard-manual-tests_reviewed.md`. Ticket SIMP-D1-120 closes only on your marks.
 
-**Verified against:** e176f9896e9ab0447ca4d6b1edabe28ac59d6642
+**Verified against:** 19d2a802f5fa939acf3ba2def8ac095f42edc286
 **Covers:** .gitignore, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/memory/memory_sync.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -27,7 +27,7 @@ every entry the guard would refuse.
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
       of `! simplex ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `e176f98` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `19d2a80` or later.
 
 ---
 
@@ -87,7 +87,7 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       ```
       rm -rf /tmp/guard-check && git clone -q /home/simplex/projects/simplex_mind /tmp/guard-check && cd /tmp/guard-check && git checkout -q develop && cp /home/simplex/projects/simplex_mind/projects.yaml . && cp /home/simplex/projects/simplex_mind/database/config.json database/ && H0=$(git rev-parse --short HEAD) && echo "copy ready at $H0"
       ```
-      Pass: `copy ready at e176f98` (or a later commit).
+      Pass: `copy ready at 19d2a80` (or a later commit).
       Fail: any error. Paste it.
 
 - [ ] **E2. Your private term in a file is refused, and nothing is committed.** Run in the same terminal as E1.
@@ -114,6 +114,17 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       ```
       Pass: `[git_commit] Committed: [develop` followed by a short commit id and `guard check three`.
       Fail: any `REFUSED` line.
+
+- [ ] **E4b. On a project's own branch, that project's line in `systems.md` commits (added 2026-10-20 after the
+      Mac session's finding; branch mode keeps a project's systems section there until plan step C13).** Same
+      terminal. This makes a branch named like the project's brain branch inside the throwaway copy only.
+      ```
+      BR=$(/home/simplex/projects/simplex_mind/venv/bin/python -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); import project_resolver as p; print(p.get_project('$NAME').get('branch') or '')"); echo "branch=$BR"; git checkout -q -b "$BR" && echo "- $NAME notes" >> database/memory/systems.md && /home/simplex/projects/simplex_mind/venv/bin/python src/utils/agent_skills/git_commit.py commit --paths database/memory/systems.md -m "guard check four" 2>&1 | grep -E 'REFUSED|Committed' | cut -c1-60; git checkout -q develop
+      ```
+      Pass: `branch=` followed by the project's branch name, then `[git_commit] Committed: [` followed by that
+      branch name, a short commit id and `guard check four`. <!-- src: git_commit.py _commit_guard, _branch_project -->
+      Fail: `branch=` with nothing after it, or a `REFUSED project content` line (the same line E3 refused on
+      develop must commit on the project's own branch).
 
 - [ ] **E5. Remove the throwaway copy.**
       ```

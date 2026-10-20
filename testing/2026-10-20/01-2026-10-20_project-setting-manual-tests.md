@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-20_project-setting-manual-tests_reviewed.md`. Ticket SIMP-D1-121 closes only on your marks.
 
-**Verified against:** e5e4b8cfade45d14018cf2669d465cb9dbbb1ebb
+**Verified against:** 61b993550ef9c6785cd45c68b7519294094977f9
 **Covers:** src/utils/agent_skills/project_resolver.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/memory/protocol_gate.py, src/simplex_cli/cli.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_bench.py, scripts/statusline.sh
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -32,7 +32,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
       of `! simplex ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `e5e4b8c` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `61b9935` or later.
 - [ ] No Claude Code session other than the ones this checklist asks for is open in `simplex_mind` while you run
       sections C and D (a session left open would get the drift warnings these steps provoke).
 
