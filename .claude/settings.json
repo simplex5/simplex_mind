@@ -99,6 +99,17 @@
         ]
       },
       {
+        "matcher": "Bash|PowerShell|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) py \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/pip_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/pip_guard.py\" ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "Agent|Write",
         "hooks": [
           {

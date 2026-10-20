@@ -38,15 +38,17 @@ def _hooks_running(script):
             for g in groups for h in g["hooks"] if script in h["command"]]
 
 
-def test_push_guard_matcher_names_every_gated_tool():
-    """SIMP-D2-148: a tool in push_guard.GATED_TOOLS the matcher does not name never
-    reaches the guard (Monitor carried a shell command past both)."""
-    import push_guard
-    (matcher, _), = _hooks_running("push_guard.py")
-    assert set(matcher.split("|")) == push_guard.GATED_TOOLS
+@pytest.mark.parametrize("module", ["push_guard", "pip_guard"])
+def test_guard_matcher_names_every_gated_tool(module):
+    """SIMP-D2-148: a tool in a guard's GATED_TOOLS the matcher does not name never
+    reaches the guard (Monitor carried a shell command past both). pip_guard: SIMP-L3-062."""
+    import importlib
+    guard = importlib.import_module(module)
+    (matcher, _), = _hooks_running(f"{module}.py")
+    assert set(matcher.split("|")) == guard.GATED_TOOLS
 
 
-@pytest.mark.parametrize("script", ["push_guard.py", "pretooluse_gate.py", "protocol_gate.py"])
+@pytest.mark.parametrize("script", ["push_guard.py", "pip_guard.py", "pretooluse_gate.py", "protocol_gate.py"])
 def test_gate_hooks_get_thirty_seconds(script):
     """Measured cancellations at the old limits: push_guard at 10 s (4x on 2026-09-27 — a
     timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s.

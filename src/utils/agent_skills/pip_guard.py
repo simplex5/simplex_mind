@@ -1,0 +1,530 @@
+"""
+Tool: Pip Guard (PreToolUse hook — SIMP-L3-062)
+Purpose: Keep agent-run package installs out of the brain's venv. An agent that
+         forgets which project it is in, or invents a dependency, runs
+         `pip install <pkg>` from the brain folder and the package lands in the
+         brain's venv, which drifts from requirements.txt without anyone seeing.
+         The ruling (memory #262): installs never go into the brain's venv; a
+         project's packages go into the project's own venv or `uv run --with`.
+
+Fires on Bash/PowerShell/Monitor tool calls (settings.json matcher). A cheap
+pre-filter (`pip` or `uv` somewhere in the text) runs before anything heavy is
+imported; a command that passes it is split into segments with push_guard's
+parser, and each segment whose head is `pip …`, `python … -m pip …`, `py -m pip …`
+or `uv pip …` with the subcommand `install` or `uninstall` is decided, first rule
+that holds:
+
+1. Brain target -> DENY: an explicit interpreter/pip/uv path inside the brain
+   folder (any depth, `.work/` sandboxes included; compared without following
+   symlinks); a bare pip/python/py/uv while the brain's venv is in effect (an
+   earlier segment activated it, else the hook's VIRTUAL_ENV); a bare one with no
+   venv in effect and the segment's directory inside the brain; `uv pip
+   --python/-p <path inside the brain>`.
+2. Brain setup -> allowed (`skipped`, `brain-setup`): a brain-target `pip install`
+   whose every argument is one the setup documents run (`-r requirements.txt`,
+   `-r requirements-dev.txt`, `-e .`, `--upgrade pip`, the optional `openai` and
+   `rank_bm25`, `-q`/`--quiet`/`--no-input`/`--disable-pip-version-check`),
+   naming at least one of them.
+3. Not a venv -> MARKER, no decision: `--user`, `--break-system-packages` or uv's
+   `--system`; an explicit interpreter/pip path, or uv's `--python/-p`, with no
+   `pyvenv.cfg` two folders up (or in the folder `--python` names; a bare name that
+   is no existing path, `--python python3.12`, counts as no venv); a
+   bare pip/python/py with no venv in effect outside the brain. A plain `uv pip`
+   with no venv in effect is left alone (uv refuses on its own).
+4. Otherwise (an explicit or activated venv that is not the brain's) -> allowed
+   (`skipped`, `other-venv`).
+A deny on any segment denies the command; otherwise any marker marks it.
+
+Fail-open OUTER, as push_guard: a crashed decision prints a degraded marker and
+exits 0 with no decision.
+
+Accepted limitations (mistakes-not-adversaries — the actor guarded is a
+forgetful agent, not an attacker):
+- Variable indirection and command substitution evade the parser (`$PIP install`,
+  `$(which pip) install`).
+- Aliases, and a script file that runs pip, are not seen.
+- A brain WORKTREE at another path evades the path-prefix brain check.
+
+Markers: `[pip-guard: denied '<segment>' — installs never go into the brain's venv]`,
+         `[pip-guard: '<segment>' installs outside any venv (--user or system Python)]`,
+         `[pip-guard degraded: <reason> — run doctor.py]` when the guard itself
+         breaks (no decision emitted — harness default flow applies).
+"""
+
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from ._common import REPO_ROOT as _REPO_ROOT
+except ImportError:
+    from _common import REPO_ROOT as _REPO_ROOT
+
+# Every tool that carries a shell `command`; the settings.json matcher must name each.
+GATED_TOOLS = {"Bash", "PowerShell", "Monitor"}
+
+# Runs on every shell call before anything heavy is imported; a miss exits silently.
+_PREFILTER_RE = re.compile(r"\bpip(3(\.\d+)?)?(\.exe)?\b|\buv(\.exe)?\b", re.IGNORECASE)
+
+_PIP_NAME_RE = re.compile(r"^pip(3(\.\d+)?)?$")
+_PYTHON_NAME_RE = re.compile(r"^(python(3(\.\d+)?)?|py)$")
+
+# Tokens that legitimately precede a command head (push_guard's set, plus the
+# PowerShell call operator `&`); `pip` after anything else (`echo pip …`) is data.
+_CMD_PREFIX = {"{", "(", "if", "then", "else", "do", "sudo", "env", "!", "time", "&"}
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# A line continuation joins its lines: in bash a backslash that is not itself escaped
+# (the last of an odd run), in PowerShell a backtick the same way. A bash backtick
+# closes a command substitution and a PowerShell backslash is a plain character:
+# neither is joined.
+_BASH_CONTINUATION_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\\r?\n")
+_PS_CONTINUATION_RE = re.compile(r"(?<!`)((?:``)*)`\r?\n")
+
+# python flags that consume the next token as their value
+_PY_ARG_FLAGS = {"-X", "-W"}
+# pip global options that consume the next token (before the subcommand)
+_PIP_ARG_OPTS = {"--python", "--log", "--proxy", "--retries", "--timeout", "--exists-action",
+                 "--trusted-host", "--cert", "--client-cert", "--cache-dir", "--keyring-provider"}
+# uv global options that consume the next token (before `pip`)
+_UV_ARG_OPTS = {"--directory", "--project", "--cache-dir", "--config-file", "--color"}
+
+# Brain setup (rule 2): what scripts/bootstrap.sh, SETUP.md, SETUP-WINDOWS.md,
+# README.md and .github/workflows/ci.yml run.
+_SETUP_REQUIREMENTS = {"requirements.txt", "requirements-dev.txt"}
+_SETUP_FLAGS = {"-q", "--quiet", "--no-input", "--disable-pip-version-check"}
+_SETUP_EXTRAS = {"openai", "rank-bm25"}
+_REQ_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*([<>=!~]=?.*)?$")
+
+DENY_POLICY = (
+    "Installs never go into the brain's venv. A project's packages go in the project's own "
+    "venv (`<project>/.venv/bin/python -m pip install …`, or the manifest's `project-python`), "
+    "or a one-off run takes them with `uv run --no-project --with <pkg>==<ver> …`. The brain's "
+    "own packages come only from requirements.txt (`venv/bin/python -m pip install -r "
+    "requirements.txt`), and `simplex doctor`'s venv line shows drift. If this install is "
+    "really meant, the user can run it by hand in a terminal — the hook only governs "
+    "agent-driven tool calls."
+)
+MARKER_CONTEXT = (
+    "This install reaches a user site or a system Python, not a venv; usually a project venv "
+    "or `uv run --with` is meant, so proceed only if that is deliberate."
+)
+
+
+def _pg():
+    """push_guard's parser, imported only once a command has passed the pre-filter."""
+    try:
+        from . import push_guard
+    except ImportError:
+        import push_guard
+    return push_guard
+
+
+def _path_token(tok: str) -> str:
+    """A path as written, with Windows backslashes read as separators."""
+    return tok.replace("\\", "/")
+
+
+def _has_sep(tok: str) -> bool:
+    return "/" in tok or "\\" in tok
+
+
+def _base(tok: str) -> str:
+    """Lower-cased last path component with a trailing `.exe` removed."""
+    name = _path_token(tok).rstrip("/").rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _abs(path: str, base_dir: str) -> str:
+    """Absolute, normalised, NOT symlink-resolved (a venv's python links out of it)."""
+    p = os.path.expanduser(_path_token(path))
+    if not os.path.isabs(p):
+        p = os.path.join(base_dir, p)
+    return os.path.normpath(p)
+
+
+def _fix_home(directory: str) -> str:
+    """effective_dirs joins `cd ~/x` onto the current dir; read it from the `~` on."""
+    parts = Path(directory).parts
+    tildes = [i for i, part in enumerate(parts) if part.startswith("~")]
+    if not tildes:
+        return directory
+    return os.path.normpath(os.path.expanduser(os.path.join(*parts[tildes[-1]:])))
+
+
+def _inside(path: str, brain) -> bool:
+    """Is `path` (absolute) inside the brain folder? Checked as written and with its
+    parent folders resolved (macOS /tmp -> /private/tmp), never the file itself."""
+    brains = {os.path.normcase(os.path.abspath(str(brain)))}
+    try:
+        brains.add(os.path.normcase(str(Path(brain).resolve())))
+    except Exception:
+        pass
+    p = Path(path)
+    candidates = {os.path.normcase(str(p))}
+    try:
+        candidates.add(os.path.normcase(str(p.parent.resolve() / p.name)))
+    except Exception:
+        pass
+    for c in candidates:
+        for b in brains:
+            if c == b or c.startswith(b.rstrip(os.sep) + os.sep):
+                return True
+    return False
+
+
+def _same_file(path: str, target: Path) -> bool:
+    try:
+        if os.path.normcase(path) == os.path.normcase(str(target)):
+            return True
+        return os.path.normcase(str(Path(path).resolve())) == os.path.normcase(str(target.resolve()))
+    except Exception:
+        return False
+
+
+def _command_heads(tokens: list):
+    """Indexes of the tokens in command position: the segment's head after its
+    prefixes (sudo, env and their flags, VAR=value, time, &, (, { …), and any token
+    after a later prefix (`if ($?) { pip install x }`). `pip` after anything else
+    (`echo pip install`) is data."""
+    in_cmd_pos, after_runner = True, False
+    for i, tok in enumerate(tokens):
+        if in_cmd_pos:
+            if after_runner and tok.startswith("-"):
+                continue
+            if tok in _CMD_PREFIX or _ASSIGNMENT_RE.match(tok):
+                after_runner = tok in ("sudo", "env")
+                continue
+            yield i
+            in_cmd_pos = False
+        elif tok in _CMD_PREFIX:
+            in_cmd_pos, after_runner = True, tok in ("sudo", "env")
+
+
+def _clean_args(tokens: list) -> list:
+    """Arguments up to a closing brace or a comment, with redirections and a
+    line-continuation backslash dropped."""
+    pg = _pg()
+    out, i = [], 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("}", ")") or tok.startswith("#"):
+            break
+        if tok == "\\":
+            i += 1
+            continue
+        if pg._REDIRECT_BARE_RE.match(tok):
+            i += 2
+            continue
+        if pg._REDIRECT_SELF_RE.match(tok):
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def parse_install(segment: str):
+    """Return a dict describing a pip/uv install or uninstall in this segment, else None.
+    Keys: tool ('pip'|'uv'), explicit (the interpreter/pip/uv path as written, or None),
+    sub ('install'|'uninstall'), args (after the subcommand), uv_python (uv's --python),
+    uv_system (uv's --system)."""
+    tokens = _pg()._tokenize(segment)
+    for head in _command_heads(tokens):
+        info = _parse_at(tokens, head)
+        if info is not None:
+            return info
+    return None
+
+
+def _parse_at(tokens: list, head: int):
+    """parse_install for the command whose head is tokens[head]."""
+    tok = tokens[head]
+    name = _base(tok)
+    explicit = tok if _has_sep(tok) else None
+    rest = tokens[head + 1:]
+    uv_python, uv_system = None, False
+
+    if _PIP_NAME_RE.match(name):
+        tool, i = "pip", 0
+    elif _PYTHON_NAME_RE.match(name):
+        i = 0
+        while i < len(rest):
+            t = rest[i]
+            if t == "-m":
+                if i + 1 < len(rest) and rest[i + 1] == "pip":
+                    i += 2
+                    break
+                return None
+            if t == "-mpip":
+                i += 1
+                break
+            if t in _PY_ARG_FLAGS:
+                i += 2
+                continue
+            if t.startswith("-") and t != "-c":
+                i += 1
+                continue
+            return None  # a script, -c, or anything else: not pip
+        else:
+            return None
+        tool = "pip"
+    elif name == "uv":
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            i += 2 if rest[i] in _UV_ARG_OPTS else 1
+        if i >= len(rest) or rest[i] != "pip":
+            return None  # uv run / tool / add / sync: not an install for this guard
+        tool, i = "uv", i + 1
+    else:
+        return None
+
+    # global options before the subcommand
+    while i < len(rest) and rest[i].startswith("-"):
+        t = rest[i]
+        if tool == "uv" and t in ("--python", "-p") and i + 1 < len(rest):
+            uv_python = rest[i + 1]
+        elif tool == "uv" and t.startswith("--python="):
+            uv_python = t.split("=", 1)[1]
+        elif tool == "uv" and t == "--system":
+            uv_system = True
+        i += 2 if t in _PIP_ARG_OPTS or (tool == "uv" and t == "-p") else 1
+    if i >= len(rest) or rest[i] not in ("install", "uninstall"):
+        return None
+    sub = rest[i]
+    args = _clean_args(rest[i + 1:])
+    if tool == "uv":
+        for j, a in enumerate(args):
+            if a in ("--python", "-p") and j + 1 < len(args):
+                uv_python = args[j + 1]
+            elif a.startswith("--python="):
+                uv_python = a.split("=", 1)[1]
+            elif a == "--system":
+                uv_system = True
+    return {"tool": tool, "explicit": explicit, "sub": sub, "args": args, "uv_python": uv_python,
+            "uv_system": uv_system}
+
+
+def activated_venv(segment: str, eff_dir: str):
+    """The venv folder this segment activates (`source x/bin/activate`, `. x/bin/activate`,
+    `x\\Scripts\\activate`, `& x/Scripts/Activate.ps1`), else None."""
+    tokens = _pg()._tokenize(segment)
+    for head in _command_heads(tokens):
+        script = None
+        if tokens[head] in ("source", ".") and head + 1 < len(tokens):
+            script = tokens[head + 1]
+        elif _has_sep(tokens[head]):
+            script = tokens[head]
+        if script and _base(script).startswith("activate"):
+            return os.path.dirname(os.path.dirname(_abs(script, eff_dir)))
+    return None
+
+
+def _is_setup(info: dict, eff_dir: str, brain) -> bool:
+    """Rule 2: a brain `pip install` whose every argument is one the setup documents run,
+    naming at least one of them (`pip install` with nothing named is not setup)."""
+    if info["tool"] != "pip" or info["sub"] != "install":
+        return False
+    brain = Path(brain)
+    args, packages, upgrade, named, i = info["args"], [], False, 0, 0
+
+    def req_ok(path):
+        return (_base(path) in _SETUP_REQUIREMENTS
+                and _same_file(_abs(path, eff_dir), brain / _base(path)))
+
+    while i < len(args):
+        a = args[i]
+        if a in ("-r", "--requirement"):
+            if i + 1 >= len(args) or not req_ok(args[i + 1]):
+                return False
+            named += 1
+            i += 2
+            continue
+        if a.startswith("--requirement="):
+            if not req_ok(a.split("=", 1)[1]):
+                return False
+            named += 1
+        elif a in ("-e", "--editable"):
+            if i + 1 >= len(args) or args[i + 1] != "." or not _same_file(_abs(".", eff_dir), brain):
+                return False
+            named += 1
+            i += 2
+            continue
+        elif a.startswith("--editable="):
+            if a.split("=", 1)[1] != "." or not _same_file(_abs(".", eff_dir), brain):
+                return False
+            named += 1
+        elif a in ("--upgrade", "-U"):
+            upgrade = True
+        elif a in _SETUP_FLAGS:
+            pass
+        elif a.startswith("-"):
+            return False
+        else:
+            m = _REQ_NAME_RE.match(a)
+            if not m:
+                return False
+            packages.append(re.sub(r"[-_.]+", "-", m.group(1)).lower())
+            named += 1
+        i += 1
+    if not named:
+        return False
+    if upgrade:
+        return packages == ["pip"]
+    return all(p in _SETUP_EXTRAS for p in packages)
+
+
+def decide(info: dict, eff_dir: str, venv, brain):
+    """Decide one install segment. `venv` is the venv in effect for a bare command
+    (activated earlier in the command, else VIRTUAL_ENV), or None. Returns
+    (kind, reason) with kind 'deny' | 'marker' | 'skip'."""
+    explicit = _abs(info["explicit"], eff_dir) if info["explicit"] else None
+    raw_uv_python = info["uv_python"]
+    # uv reads --python as a path when it has a separator or exists (`--python venv`);
+    # a bare name that is no path (`python3.12`) is looked up on PATH: not a venv
+    uv_python = None
+    if raw_uv_python:
+        candidate = _abs(raw_uv_python, eff_dir)
+        if _has_sep(raw_uv_python) or os.path.exists(candidate):
+            uv_python = candidate
+    is_uv = info["tool"] == "uv"
+    uv_system = is_uv and info["uv_system"]
+
+    # 1. brain target
+    reason = None
+    if explicit and _inside(explicit, brain):
+        reason = "brain-path"
+    elif is_uv and uv_python and _inside(uv_python, brain):
+        reason = "brain-uv-python"
+    elif not raw_uv_python and not uv_system and (is_uv or not explicit):
+        # a bare command, or uv (whose own path is the tool, not the target)
+        if venv and _inside(_abs(venv, eff_dir), brain):
+            reason = "brain-venv"
+        elif not venv and _inside(_abs(eff_dir, eff_dir), brain):
+            reason = "brain-dir"
+    if reason:
+        # 2. brain setup
+        if _is_setup(info, eff_dir, brain):
+            return ("skip", "brain-setup")
+        return ("deny", reason)
+
+    # 3. not a venv
+    if uv_system or any(a in ("--user", "--break-system-packages") for a in info["args"]):
+        return ("marker", "user-or-system-flag")
+    if is_uv and raw_uv_python:
+        # a venv folder carries pyvenv.cfg itself; an interpreter has it two folders up
+        venv_dir = None
+        if uv_python:
+            venv_dir = uv_python if os.path.isdir(uv_python) else os.path.dirname(os.path.dirname(uv_python))
+        if not venv_dir or not os.path.isfile(os.path.join(venv_dir, "pyvenv.cfg")):
+            return ("marker", "not-a-venv")
+    if not is_uv:
+        if explicit:
+            if not os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(explicit)), "pyvenv.cfg")):
+                return ("marker", "not-a-venv")
+        elif not venv:
+            return ("marker", "no-venv")
+
+    # 4. an explicit or activated venv that is not the brain's (or uv with no venv: it refuses)
+    return ("skip", "other-venv")
+
+
+def evaluate(command: str, cwd: str, brain, virtual_env, tool: str = "Bash"):
+    """Decide a whole command. Returns (kind, reason, segment) for the decisive
+    segment: the first deny, else the first marker, else ('skip', reason, '').
+    `tool` picks the shell's line-continuation rule (PowerShell or not)."""
+    pg = _pg()
+    joiner = _PS_CONTINUATION_RE if tool == "PowerShell" else _BASH_CONTINUATION_RE
+    command = joiner.sub(r"\1 ", command)
+    venv = virtual_env or None
+    marker, skips = None, []
+    for segment, eff_dir in pg.effective_dirs(pg.split_segments(command), cwd):
+        eff_dir = _fix_home(eff_dir)
+        activated = activated_venv(segment, eff_dir)
+        if activated:
+            venv = activated
+            continue
+        info = parse_install(segment)
+        if info is None:
+            continue
+        kind, reason = decide(info, eff_dir, venv, brain)
+        if kind == "deny":
+            return ("deny", reason, segment)
+        if kind == "marker" and marker is None:
+            marker = ("marker", reason, segment)
+        if kind == "skip":
+            skips.append(reason)
+    if marker:
+        return marker
+    if not skips:
+        return ("skip", "not-an-install", "")
+    return ("skip", "other-venv" if "other-venv" in skips else skips[0], "")
+
+
+def main() -> int:
+    t0 = time.time()
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+    except Exception:
+        return 0  # unparseable hook payload — nothing sane to do, fail open
+    if data.get("tool_name") not in GATED_TOOLS:
+        return 0
+    command = (data.get("tool_input") or {}).get("command") or ""
+    if not _PREFILTER_RE.search(command):
+        return 0  # every shell call passes here; not logged
+    session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    cwd = data.get("cwd") or "."
+
+    try:
+        try:
+            from .memory import hook_state
+        except ImportError:
+            from memory import hook_state
+    except Exception as e:
+        print(json.dumps({"systemMessage": f"[pip-guard degraded: {type(e).__name__} — run doctor.py]"}))
+        return 0
+
+    def _done(outcome: str, reason: str = "") -> int:
+        hook_state.log_event("pip_guard", session_id, "invocation", outcome,
+                             reason=reason, duration_ms=int((time.time() - t0) * 1000))
+        return 0
+
+    try:
+        kind, reason, segment = evaluate(command, cwd, _REPO_ROOT, os.environ.get("VIRTUAL_ENV"),
+                                         data.get("tool_name"))
+    except Exception as e:
+        print(json.dumps({"systemMessage": f"[pip-guard degraded: {type(e).__name__} — run doctor.py]"}))
+        return _done("degraded", type(e).__name__)
+
+    shown = segment[:80]
+    if kind == "deny":
+        print(json.dumps({
+            "systemMessage": f"[pip-guard: denied '{shown}' — installs never go into the brain's venv]",
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": f"Pip guard (SIMP-L3-062): {reason} ('{shown}'). {DENY_POLICY}",
+            },
+        }))
+        return _done("fired", reason)
+    if kind == "marker":
+        print(json.dumps({
+            "systemMessage": f"[pip-guard: '{shown}' installs outside any venv (--user or system Python)]",
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": MARKER_CONTEXT,
+            },
+        }))
+        return _done("marked", reason)
+    return _done("skipped", reason)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        sys.exit(0)  # fail-open, always

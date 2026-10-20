@@ -164,6 +164,15 @@ non-origin remotes, and all post-establishment ambiguity — zero ask rows; deny
 names the hand-run remediation). Born from the 2026-08-04 incident where the orchestrator
 pushed `animal-town` to origin by momentum. Live-fire verified same day: the harness
 denied a real `git push --dry-run origin animal-town` tool call.
+Extended 2026-10-20 (SIMP-L3-062): `pip_guard.py`, a second denying PreToolUse hook on
+Bash/PowerShell/Monitor (memory #262: installs never go into the brain's venv) — denies an
+agent's `pip`/`python -m pip`/`py -m pip`/`uv pip` install or uninstall whose target is the
+brain's venv (an explicit path inside the brain folder, the brain's venv activated or in
+`VIRTUAL_ENV`, or a bare pip in the brain folder with no venv), except the setup lines the
+brain's own documents run; marks a `--user`, `--break-system-packages` or system-Python
+install without deciding; a project's own venv passes silently. Born from agents forgetting
+which venv they are in. Deny message names the routes: the project's venv, `uv run --with`,
+`requirements.txt` for the brain.
 Extended 2026-08-11 (SIMP-D2-063): **closure guard**, the layer's second denying
 enforcement — a deny inside `ticket_db.update_ticket()` (the single status-transition
 choke point, covering CLI/simplex/direct callers with no hook registration): `done`/
