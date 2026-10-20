@@ -232,6 +232,7 @@ simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark �
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
 simplex agents --days 7            # the agent launches the guard hook saw: type, ticket, model and effort from the definition file, launched or refused (--ticket, --session, --refused)
 simplex cost --ticket <ID>         # tokens counted once per API response: per session split main and subagents (no flag), one session by agent (--session), one ticket (--ticket)
+simplex ci                         # local CI: tests HEAD in a fresh clone (ruff, pytest, bare-checkout doctor; --bootstrap adds the installer) and posts a GitHub commit status local-ci/<macos|linux|windows>; status [--ref develop] shows the three OSes, report re-posts after a push (SIMP-L3-059)
 ```
 
 ---
@@ -1043,7 +1044,7 @@ python3 src/utils/agent_skills/git_commit.py init      # only for a non-git fold
 python3 src/utils/agent_skills/git_commit.py status
 python3 src/utils/agent_skills/git_commit.py diff
 python3 src/utils/agent_skills/git_commit.py commit -m "message"
-python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, runs pytest first
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop -> master, strips develop-only testing/, needs local CI green on macOS, Linux and Windows for develop's commit (--skip-ci-check overrides), runs pytest first
 ```
 
 These commands operate on **simplex_mind's own repo**. For project repos (e.g., my-project),
@@ -1094,7 +1095,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── projects.yaml                      ← maps project names → paths (local, gitignored)
 ├── subconscious/                      ← reasoning-philosophy piece library (canonical, committed)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
-├── .github/workflows/ci.yml           ← CI: pytest + ruff on ubuntu, macos and windows; a bootstrap job on ubuntu and macos
+├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job on ubuntu and macos
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
 │   ├── agents/                        ← seven subagent definitions (the brain's implementer, the engine implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
@@ -1138,6 +1139,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
     ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
     ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)
+    ├── local_ci.py                    ← simplex ci: local CI per machine in a fresh clone, posted as GitHub commit status local-ci/<os>; merge-master reads it
     ├── init.py                        ← project bootstrapper (--mark-onboarded)
     ├── doctor.py                      ← health checks, onboarding classification
     ├── backup_db.py                   ← SQLite online-backup of persistent DBs

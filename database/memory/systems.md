@@ -455,6 +455,13 @@ into the dashboard's checklist runner as marks (merge, never over the user's), f
 Evidence lives only in the runner: `git_commit.py commit` refuses an added `[agent]` line in a checklist, and
 `simplex checklist audit` and the digest's `Pending checklists:` line flag one.
 
+**Local CI** (SIMP-L3-059, 2026-10-20). GitHub Actions CI runs only by its manual button, since the private
+repo's minutes are billed (macOS 10x, Windows 2x; about 130 billed minutes per push). Each machine runs
+`simplex ci` for its own OS (`local_ci.py`): a fresh clone of HEAD, ruff, pytest and the bare-checkout doctor check
+(`--bootstrap` adds the installer), posted as the GitHub commit status `local-ci/<macos|linux|windows>` through
+`gh`. `simplex ci status` shows the three, and `git_commit.py merge-master` refuses unless all three are green on
+develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). Doctor warns when gh is not logged in.
+
 ---
 
 ## Retired Systems

@@ -93,7 +93,7 @@ Cursor …) and the next one puts on the same backpack.
 - **Ticket tracker** — JIRA-like issue tracking (configurable PREFIX-<MACHINE>-NNN IDs) with CLI tools; per-project databases routed via `projects.yaml`; a closure guard keeps user-reported bugs from closing without the user's verbatim confirmation; what is found while working a ticket is recorded on it as a finding and holds it open until resolved, `simplex ticket merge <CHILD> --into <PARENT>` folds a ticket into the one it belongs to (`--undo` reverses), `--subject` and `--epic` group related tickets, `simplex ticket list --next 10` lists the open bugs to work next by priority, and the `consideration` type records a problem seen on placeholder content without putting it in the work queue (SIMP-D2-155/157)
 - **Subconscious** — Reasoning-philosophy pieces injected into context only when the prompt matches (whole-word keyword triggers via a UserPromptSubmit hook; today the live pieces fire only on review requests ("can you review", "audit", "sanity check"), and corrections and bug reports are handled by always-on rules in CLAUDE.md instead, because no keyword list caught them); library and generic default keywords ship in this repo's `subconscious/` dir, personal trigger phrasing layers on top locally (gitignored overlay); a weekly miss audit (`simplex subconscious audit`) labels real prompts with a capped headless model call, scores the triggers, and queues add/remove proposals for your approval (SIMP-D2-130)
 - **Conversation history** — Verbatim transcript storage from AI assistant JSONL transcripts, plus compact tool-call and tool-result rows so history can answer "what command ran" (SIMP-D2-073); every session carries a stored header (first prompt, tickets touched, files edited) and keyword list, and `get-session` shows an outline, `--query` context windows or `--around` one window instead of the whole transcript (SIMP-D2-043); Stop-hook + cron ingested; FTS5 search with `--kind` filter
-- **Git wrapper** — Structured git operations scoped to framework files; `merge-master` merges develop into master while stripping the develop-only `testing/` tree; `commit` stages `testing/` only on develop (elsewhere it prints a Skipping line; `--paths testing/...` forces it — SIMP-D2-123)
+- **Git wrapper** — Structured git operations scoped to framework files; `merge-master` merges develop into master while stripping the develop-only `testing/` tree, and only once local CI is green on all three OSes for develop's commit; `commit` stages `testing/` only on develop (elsewhere it prints a Skipping line; `--paths testing/...` forces it — SIMP-D2-123)
 - **Review-round workflow** — every user-facing change ships with a checkbox checklist the user runs (`simplex checklist new` scaffolds it, `simplex checklist complete` closes the round, `simplex checklist audit` reports staleness); the ticket tool refuses to close a user-facing ticket without the checklist and the user's marks (SIMP-D2-080)
 - **Agent office** — `simplex office up --open` opens a local page where every running Claude Code subagent is a pixel-art character at a desk, labelled with its type and its current step, with an activity log beside the room; it leaves when the agent really finishes. One Python process on 127.0.0.1 (default port 3333) reads the per-agent files Claude Code already writes, so there is no hook and nothing to configure; `simplex office down` stops it, `simplex office status` says whether it is running. The page is a patched copy of [W17ant/Claude-Office](https://github.com/W17ant/Claude-Office) (MIT) and is committed ready-built in `office/dist`; Node is needed only to rebuild it after changing `office/src`.
 - **Agent bench** — `simplex bench --config MODEL:EFFORT [--config …] [--reps N]` runs a subagent definition from `.claude/agents/` (today only `scribe`, a 5-task suite) headless in throwaway sandboxes under the temp folder, grades each run deterministically and writes `report.md`; a leak guard aborts if your real memory.db or any tickets.db changes. **It spends money** (per-run cap `--budget-usd`, default 2; matrix cap `--total-budget-usd`, default 25); `--dry-run`, `--self-test` and `--list-tasks` make no model calls (SIMP-D2-126).
@@ -282,7 +282,8 @@ simplex checklist audit   # pending manual-test checklists: closed-ticket citati
 simplex agents --days 7   # the subagent launches the agent guard saw: type, ticket, model/effort, launched or refused
 simplex cost              # tokens per session for the last 7 days, split main session and subagents; --session <id> or --ticket <ID> for one
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base; --base <sha> [--head <ref>] writes the diff file
-python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master, pytest first, strips develop-only testing/
+simplex ci                # local CI for this machine's OS in a fresh clone; posts GitHub commit status local-ci/<os> (simplex ci status shows all three)
+python3 src/utils/agent_skills/git_commit.py merge-master   # develop → master: local CI green on all three OSes, pytest first, strips develop-only testing/
 ```
 
 ### Review rounds (user-facing changes)
@@ -373,9 +374,13 @@ pytest                                # test suite (hermetic — temp DBs; the r
 ruff check .                          # lint
 ```
 
-CI (`.github/workflows/ci.yml`) runs both on ubuntu-latest, macos-latest and windows-latest
-(Python 3.10 and 3.12) for every push/PR to `develop` and `master`, then runs
-`simplex doctor` on the bare checkout and asserts it exits nonzero reporting a
-fresh clone — the onboarding-detection path is exercised on every push. A separate
-`bootstrap` job runs `scripts/bootstrap.sh` twice (the re-run proves idempotence) on
-ubuntu and macos and requires a HEALTHY `doctor.py` afterwards.
+CI runs locally on each machine, for its own OS: `simplex ci` clones HEAD into a temp
+folder, runs ruff and pytest there with the machine's venv, runs `simplex doctor` on the
+bare checkout and asserts it exits nonzero reporting a fresh clone, and with `--bootstrap`
+runs `scripts/bootstrap.sh` twice (the re-run proves idempotence) and requires a HEALTHY
+`doctor.py`. The result is posted to GitHub as a commit status `local-ci/<macos|linux|windows>`
+through `gh` (free; needs `gh auth login` once per machine), `simplex ci status` shows the
+three, and `git_commit.py merge-master` refuses unless all three are green on develop's
+commit. The cloud workflow (`.github/workflows/ci.yml`, ubuntu, macos and windows on Python
+3.10 and 3.12) runs only by its manual button, because a private repo's Actions minutes are
+billed (SIMP-L3-059).
