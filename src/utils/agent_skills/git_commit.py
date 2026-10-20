@@ -553,12 +553,14 @@ def cmd_commit(args: argparse.Namespace) -> None:
             sys.exit(1)
 
 
-def _local_ci_not_green(sha: str) -> list[str]:
-    """Each required OS whose newest local CI status on sha is not success, as
-    '<os> <state>' or '<os> not reported' (SIMP-L3-059). Raises local_ci.CIUnavailable."""
-    states = local_ci.ci_states(sha, _PROJECT_ROOT)
-    return [f"{ctx.split('/', 1)[-1]} {states.get(ctx) or 'not reported'}"
-            for ctx in local_ci.REQUIRED_CONTEXTS if states.get(ctx) != "success"]
+def _local_ci_not_green(sha: str) -> tuple[list[str], str]:
+    """Each required OS whose newest local CI status counting for sha is not success, as
+    '<os> <state>' or '<os> not reported', and the sha whose marks those are: sha itself, or
+    its newest all-green ancestor when every later commit changes only docs, checklists or
+    top-level .md files (SIMP-L3-059). Raises local_ci.CIUnavailable."""
+    states, marks = local_ci.effective_states(sha, _PROJECT_ROOT)
+    return ([f"{ctx.split('/', 1)[-1]} {states.get(ctx) or 'not reported'}"
+             for ctx in local_ci.REQUIRED_CONTEXTS if states.get(ctx) != "success"], marks)
 
 
 def cmd_merge_master(args: argparse.Namespace) -> None:
@@ -575,7 +577,8 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
         print("[git_commit] working tree not clean — commit or stash first", file=sys.stderr)
         sys.exit(1)
     # Local CI gate (SIMP-L3-059): master is what fresh machines clone, and cloud CI
-    # runs only by hand, so all three OSes must be green on develop's exact commit.
+    # runs only by hand, so all three OSes must be green on develop's commit (or on its
+    # newest all-green ancestor, when every later commit changes only docs/checklists).
     head = _git("rev-parse", "HEAD").stdout.strip()
     short = head[:7]
     os_names = ", ".join(ctx.split("/", 1)[-1] for ctx in local_ci.REQUIRED_CONTEXTS)
@@ -583,7 +586,7 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
             "or pass --skip-ci-check to override.")
     skip_reason = None
     try:
-        not_green = _local_ci_not_green(head)
+        not_green, marks = _local_ci_not_green(head)
     except local_ci.CIUnavailable as e:
         if not getattr(args, "skip_ci_check", False):
             print(f"[git_commit] local CI state unavailable for develop {short} — not merging: {e}. {hint}",
@@ -597,6 +600,9 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
             print(f"[git_commit] local CI not green on develop {short} — not merging: "
                   f"{', '.join(not_green)}. {hint}", file=sys.stderr)
             sys.exit(1)
+        elif marks != head:
+            print(f"[git_commit] local CI green on {os_names} ({short}; marks from {marks[:7]}, "
+                  "later commits change only docs/checklists)")
         else:
             print(f"[git_commit] local CI green on {os_names} ({short})")
     if skip_reason is not None:

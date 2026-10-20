@@ -431,6 +431,160 @@ def test_status_exits_2_when_github_cannot_be_asked(repo, monkeypatch):
     assert lines[0].startswith("ERROR GitHub cannot be asked: gh not found") and "gh auth login" in lines[0]
 
 
+# ── marks a docs-only commit inherits ────────────────────────────────────────
+
+@pytest.mark.parametrize("path", ["docs/a.md", "docs/sub/x.png", "testing/2026-10-20/01-x.md", "README.md"])
+def test_docs_checklists_and_top_level_md_are_ignored(path):
+    assert local_ci.is_ignored_path(path)
+
+
+@pytest.mark.parametrize("path", ["src/a.py", "src/x.md", ".claude/agents/x.md", "database/memory/systems.md",
+                                  ".github/workflows/ci.yml"])
+def test_code_and_nested_md_are_not_ignored(path):
+    assert not local_ci.is_ignored_path(path)
+
+
+GREEN = {ctx: "success" for ctx in local_ci.REQUIRED_CONTEXTS}
+TWO_GREEN = {"local-ci/macos": "success", "local-ci/linux": "success", "local-ci/windows": None}
+NONE = {ctx: None for ctx in local_ci.REQUIRED_CONTEXTS}
+
+
+def _commit(repo, files, message):
+    """Commit files ({path: text}) in the repo fixture; returns the new sha."""
+    for rel, text in files.items():
+        path = repo["path"] / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        _git(repo["path"], "add", rel)
+    _git(repo["path"], "commit", "-q", "-m", message)
+    return _git(repo["path"], "rev-parse", "HEAD")
+
+
+def _states_by_sha(monkeypatch, table):
+    """Stand in for ci_states: the states recorded per sha (none reported for any other); the
+    shas asked for, in order."""
+    asked = []
+
+    def fake(sha, repo_root=None):
+        asked.append(sha)
+        return dict(table.get(sha, NONE))
+    monkeypatch.setattr(local_ci, "ci_states", fake)
+    return asked
+
+
+def test_exact_commit_all_green_counts_for_itself(repo, monkeypatch):
+    head = _commit(repo, {"src/a.py": "x = 1\n"}, "code")
+    asked = _states_by_sha(monkeypatch, {head: GREEN})
+    assert local_ci.effective_states(head, repo["path"]) == (GREEN, head)
+    assert asked == [head]
+
+
+def test_docs_and_checklist_commits_inherit_the_green_ancestor(repo, monkeypatch):
+    a = _commit(repo, {"src/a.py": "x = 1\n"}, "code A")
+    b = _commit(repo, {"docs/x.md": "doc\n"}, "docs B")
+    c = _commit(repo, {"testing/2026-10-20/01-2026-10-20_t-manual-tests.md": "# t\n"}, "checklist C")
+    asked = _states_by_sha(monkeypatch, {a: GREEN})
+    assert local_ci.effective_states(c, repo["path"]) == (GREEN, a)
+    assert asked == [c, b, a]
+
+
+def test_a_code_commit_between_blocks_the_inheritance(repo, monkeypatch):
+    a = _commit(repo, {"src/a.py": "x = 1\n"}, "code A")
+    b = _commit(repo, {"src/a.py": "x = 2\n"}, "code B")
+    c = _commit(repo, {"docs/x.md": "doc\n"}, "docs C")
+    c_states = {"local-ci/macos": "success", "local-ci/linux": None, "local-ci/windows": None}
+    asked = _states_by_sha(monkeypatch, {a: GREEN, c: c_states})
+    assert local_ci.effective_states(c, repo["path"]) == (c_states, c)
+    assert asked == [c, b]                                               # A is never asked
+
+
+def test_a_commit_touching_docs_and_code_blocks(repo, monkeypatch):
+    a = _commit(repo, {"src/a.py": "x = 1\n"}, "code A")
+    b = _commit(repo, {"docs/x.md": "doc\n", "src/a.py": "x = 2\n"}, "mixed B")
+    _states_by_sha(monkeypatch, {a: GREEN})
+    assert local_ci.effective_states(b, repo["path"]) == (NONE, b)
+
+
+def test_moving_code_into_docs_is_a_code_change(repo, monkeypatch):
+    a = _commit(repo, {"src/a.py": "x = 1\n" * 20}, "code A")
+    (repo["path"] / "docs").mkdir()
+    _git(repo["path"], "mv", "src/a.py", "docs/a.py")
+    _git(repo["path"], "commit", "-q", "-m", "move")
+    b = _git(repo["path"], "rev-parse", "HEAD")
+    assert local_ci.changed_paths(repo["path"], a, b) == ["docs/a.py", "src/a.py"]
+    _states_by_sha(monkeypatch, {a: GREEN})
+    assert local_ci.effective_states(b, repo["path"]) == (NONE, b)
+
+
+def test_a_partly_green_ancestor_with_a_code_change_stops_the_walk(repo, monkeypatch):
+    """G is all green, A changes code and has two OSes, B is docs-only with none: G's marks
+    were made before A's code change, so they do not count for B."""
+    g = _commit(repo, {"src/a.py": "x = 1\n"}, "code G")
+    a = _commit(repo, {"src/a.py": "x = 2\n"}, "code A")
+    b = _commit(repo, {"docs/x.md": "doc\n"}, "docs B")
+    asked = _states_by_sha(monkeypatch, {g: GREEN, a: TWO_GREEN})
+    assert local_ci.effective_states(b, repo["path"]) == (NONE, b)
+    assert asked == [b, a]                                               # never past A to G
+
+
+def test_the_walk_stops_after_max_back_ancestors(repo, monkeypatch):
+    a = _commit(repo, {"src/a.py": "x = 1\n"}, "code A")
+    for n in range(4):
+        head = _commit(repo, {f"docs/{n}.md": "doc\n"}, f"docs {n}")
+    asked = _states_by_sha(monkeypatch, {a: GREEN})
+    assert local_ci.effective_states(head, repo["path"], max_back=3) == (NONE, head)
+    assert a not in asked and len(asked) == 4                            # HEAD and 3 ancestors
+    assert local_ci.effective_states(head, repo["path"], max_back=4) == (GREEN, a)
+
+
+class ShaGH(FakeGH):
+    """FakeGH whose statuses are kept per sha."""
+
+    def __init__(self, by_sha):
+        super().__init__()
+        self.by_sha = by_sha
+
+    def __call__(self, args):
+        if len(args) > 1 and args[1].endswith("/statuses?per_page=100"):
+            self.calls.append(list(args))
+            sha = args[1].split("/commits/", 1)[1].split("/", 1)[0]
+            return subprocess.CompletedProcess(args, 0, json.dumps(self.by_sha.get(sha, [])), "")
+        return super().__call__(args)
+
+
+def test_status_shows_inherited_marks_and_exits_0(repo, monkeypatch):
+    a = _commit(repo, {"src/a.py": "x = 1\n"}, "code A")
+    b = _commit(repo, {"docs/x.md": "doc\n"}, "docs B")
+    green = [_status(c, "success", desc=f"{c} green") for c in local_ci.REQUIRED_CONTEXTS]
+    monkeypatch.setattr(local_ci, "_gh", ShaGH({a: green}))
+    lines = []
+    assert local_ci.status_cmd(repo["path"], ref="main", out=lines.append) == 0
+    assert lines[0] == f"local CI for main {b[:12]}"
+    assert lines[1] == (f"  marks from {a[:12]} — later commits change only docs, checklists "
+                        "or top-level .md files")
+    assert "  local-ci/linux    success  2026-10-20T10:00:00Z  local-ci/linux green" in lines
+    assert lines[-1] == "all three green"
+
+
+def test_status_on_the_exact_commit_has_no_marks_from_line(repo, monkeypatch):
+    head = _commit(repo, {"src/a.py": "x = 1\n"}, "code")
+    green = [_status(c, "success") for c in local_ci.REQUIRED_CONTEXTS]
+    monkeypatch.setattr(local_ci, "_gh", ShaGH({head: green}))
+    lines = []
+    assert local_ci.status_cmd(repo["path"], ref="main", out=lines.append) == 0
+    assert not any("marks from" in line for line in lines)
+
+
+def test_status_behind_a_code_commit_shows_heads_own_states(repo, monkeypatch):
+    a = _commit(repo, {"src/a.py": "x = 1\n"}, "code A")
+    _commit(repo, {"src/a.py": "x = 2\n"}, "code B")
+    monkeypatch.setattr(local_ci, "_gh", ShaGH({a: [_status(c, "success") for c in local_ci.REQUIRED_CONTEXTS]}))
+    lines = []
+    assert local_ci.status_cmd(repo["path"], ref="main", out=lines.append) == 1
+    assert not any("marks from" in line for line in lines)
+    assert lines[-1] == "missing/red: macos, linux, windows"
+
+
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("words,injected", [(["ci", "status"], "status"), (["ci", "report"], "report"),

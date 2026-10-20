@@ -37,7 +37,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -159,6 +159,66 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 def resolve_sha(repo_root: Path, ref: str) -> Optional[str]:
     out = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+
+# ── marks a later docs-only commit inherits (user decision 2026-10-20) ───────
+
+# The old cloud CI's paths-ignore list. As in GitHub's glob, `*` does not cross `/`: `*.md`
+# is a top-level file only, so src/x.md or .claude/agents/x.md is a change that needs tests.
+IGNORED_PATHS = ("docs/**", "testing/**", "*.md")
+
+
+def is_ignored_path(path: str) -> bool:
+    """True when a change to this git (forward-slash) path needs no fresh local CI marks."""
+    for pattern in IGNORED_PATHS:
+        if pattern.endswith("/**"):
+            if path.startswith(pattern[:-2]):
+                return True
+        elif "/" not in path and path.endswith(pattern[1:]):
+            return True
+    return False
+
+
+def changed_paths(repo_root: Path, base: str, head: str) -> List[str]:
+    """The paths that differ between two commits. --no-renames lists both sides of a rename (a
+    src/ file moved into docs/ is a code change); -z keeps unusual names unquoted. Raises
+    RuntimeError when git cannot diff them."""
+    out = _git(Path(repo_root), "diff", "--name-only", "--no-renames", "-z", base, head)
+    if out.returncode != 0:
+        raise RuntimeError(f"git diff {base[:12]} {head[:12]} failed: {(out.stderr or out.stdout).strip()}")
+    return [p for p in out.stdout.split("\0") if p]
+
+
+def _only_ignored(repo_root: Path, base: str, head: str) -> bool:
+    try:
+        return all(is_ignored_path(p) for p in changed_paths(repo_root, base, head))
+    except RuntimeError:
+        return False   # a diff git cannot make is never taken for a docs-only one
+
+
+def effective_states(sha: str, repo_root: Optional[Path] = None,
+                     max_back: int = 50) -> Tuple[Dict[str, Optional[str]], str]:
+    """The local CI states that count for sha, and the sha whose marks they are: the newest
+    first-parent ancestor (sha itself first) with all three green, when every change after it
+    touches IGNORED_PATHS only. The walk stops at the first commit that changes anything else,
+    so one ci_states call per candidate. Nothing qualifies: sha's own states. Raises
+    CIUnavailable."""
+    root = Path(repo_root or REPO_ROOT)
+    out = _git(root, "rev-list", "--first-parent", "--parents", f"--max-count={max_back + 1}", sha)
+    chain = [line.split() for line in out.stdout.splitlines() if line.strip()] if out.returncode == 0 else []
+    own = None
+    for entry in chain:
+        c, parent = entry[0], entry[1] if len(entry) > 1 else None
+        states = ci_states(c, repo_root)
+        if own is None:
+            own = states   # sha's own states, kept for the refusal
+        if all(states.get(ctx) == "success" for ctx in REQUIRED_CONTEXTS) and _only_ignored(root, c, sha):
+            return states, c
+        if parent is None or not _only_ignored(root, parent, c):
+            break   # a code change (or the root): no older mark can count for sha
+    if own is None:
+        return ci_states(sha, repo_root), sha
+    return own, chain[0][0]
 
 
 def clone_at(repo_root: Path, sha: str, dest: Path) -> Path:
@@ -463,20 +523,23 @@ def status_cmd(repo_root: Path = REPO_ROOT, ref: str = "develop", out: Callable 
         out(f"ERROR {ref} is not a commit in {repo_root}")
         return 1
     try:
-        latest = _latest_statuses(sha, repo_root)
+        states, marks = effective_states(sha, repo_root)
+        latest = _latest_statuses(marks, repo_root)   # the time and description of each row
     except CIUnavailable as e:
         out(f"ERROR GitHub cannot be asked: {e}")
         return 2
     out(f"local CI for {ref} {sha[:12]}")
+    if marks != sha:
+        out(f"  marks from {marks[:12]} — later commits change only docs, checklists or top-level .md files")
     width = max(len(c) for c in REQUIRED_CONTEXTS)
     bad = []
     for ctx in REQUIRED_CONTEXTS:
-        item = latest[ctx]
-        if item is None:
+        item = latest[ctx] or {}
+        if states.get(ctx) is None:
             out(f"  {ctx:<{width}}  not reported")
             bad.append(ctx)
             continue
-        state = item.get("state") or "?"
+        state = states[ctx]
         when = item.get("updated_at") or item.get("created_at") or ""
         out(f"  {ctx:<{width}}  {state:<8} {when}  {item.get('description') or ''}".rstrip())
         if state != "success":

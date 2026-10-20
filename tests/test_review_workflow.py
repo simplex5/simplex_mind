@@ -411,6 +411,60 @@ def test_merge_master_skip_ci_check_merges_when_ci_unavailable(tmp_path, monkeyp
     assert "x = 2" in _git(root, "show", "master:src/a.py")
 
 
+def _commit_on_develop(root, rel, text, message):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "add", rel], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, check=True)
+    return _git(root, "rev-parse", "HEAD")
+
+
+def _ci_states_by_sha(monkeypatch, table):
+    """Stand in for local_ci.ci_states per sha (nothing reported for any other sha)."""
+    asked = []
+
+    def fake(sha, repo_root=None):
+        asked.append(sha)
+        return dict(table.get(sha, {ctx: None for ctx in git_commit.local_ci.REQUIRED_CONTEXTS}))
+    monkeypatch.setattr(git_commit.local_ci, "ci_states", fake)
+    return asked
+
+
+def test_merge_master_merges_on_marks_inherited_by_a_docs_only_commit(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    green_sha = _git(root, "rev-parse", "develop")
+    head = _commit_on_develop(root, "docs/notes.md", "hand-over\n", "docs only")
+    _ci_states_by_sha(monkeypatch, {green_sha: _GREEN})
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    out = capsys.readouterr().out
+    assert (f"[git_commit] local CI green on macos, linux, windows ({head[:7]}; marks from {green_sha[:7]}, "
+            "later commits change only docs/checklists)") in out
+    assert _git(root, "show", "master:docs/notes.md") == "hand-over"
+    assert _git(root, "branch", "--show-current") == "develop"
+
+
+def test_merge_master_refuses_when_a_code_commit_follows_the_green_one(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    green_sha = _git(root, "rev-parse", "develop")
+    _commit_on_develop(root, "src/a.py", "x = 3\n", "code")
+    head = _commit_on_develop(root, "docs/notes.md", "hand-over\n", "docs only")
+    _ci_states_by_sha(monkeypatch, {green_sha: _GREEN,
+                                    head: {"local-ci/macos": "success", "local-ci/linux": None,
+                                           "local-ci/windows": None}})
+    master_before = _git(root, "rev-parse", "master")
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert (f"[git_commit] local CI not green on develop {head[:7]} — not merging: "
+            "linux not reported, windows not reported.") in err                # HEAD's own states
+    assert _git(root, "rev-parse", "master") == master_before
+    assert _git(root, "branch", "--show-current") == "develop"
+
+
 def test_subprocess_text_calls_name_their_encoding():
     """SIMP-D2-156: text=True alone decodes with the machine's code page. On the
     Windows CI runners (cp1252) git's UTF-8 output came back with the em dash of
