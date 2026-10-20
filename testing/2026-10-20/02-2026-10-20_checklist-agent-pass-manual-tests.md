@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-20_checklist-agent-pass-manual-tests_reviewed.md`. Ticket SIMP-D1-110 closes only on your marks.
 
-**Verified against:** bf606bd16c30d16d0523f2bcd8770fdcd96fb15a
+**Verified against:** 8acd59e01e085fb550e2e1a1da813d1b28f61052 (step C2's grep corrected on 2026-10-20)
 **Covers:** src/utils/agent_skills/checklist_marks.py, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/checklist_audit.py, src/utils/agent_skills/checklist_new.py, .claude/skills/checklist-pass
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -75,9 +75,10 @@ dashboard's checklist runner, so you never have to remind it.
       Pass:
       - the header reads `M OF S MARKED`, with the M from C1;
       - the steps the agent ran show its `[agent] …` evidence in their Seen box;
-      - `grep -c "\[agent\]" testing/2026-10-20/02-2026-10-20_checklist-agent-pass-manual-tests.md` prints `0`.
+      - `grep -c "^\s*\[agent\]" testing/2026-10-20/02-2026-10-20_checklist-agent-pass-manual-tests.md` prints `0`
+        (no line starts with agent text; the file quotes `[agent]` inside its own commands, which is fine).
 
-      Fail: `0 OF S MARKED`, or any `[agent]` line in the file.
+      Fail: `0 OF S MARKED`, or a number above `0` from the grep.
 
 ## D. The guards refuse for real (in a throwaway copy, so the real repo cannot be touched)
 
