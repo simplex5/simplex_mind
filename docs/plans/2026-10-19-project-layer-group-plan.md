@@ -124,9 +124,8 @@ These touch no shared file, so they can run while Phase A is under way.
   - Small projects may be copied whole. Large ones are pushed to their own remote plus a copy of the untracked
     and ignored data.
 - Record in the Status table: `B-<machine> done`, with the backup location.
-- **D1:** its only mounted disk is 98% full (47 GB free on 2026-10-19), so the backup must go to another drive the
-  user names. AI model folders (about 1.5 TB of re-downloadable files) are left out; project `database/` folders,
-  untracked files and the brain bundle are what is copied.
+- The backup guards against **the update** going wrong, not against disk failure (the user, 2026-10-19), so a
+  copy on the same disk is enough. Data the update cannot touch (AI models, venvs, media, downloads) is left out.
 
 ## Phase C: execution, one step at a time
 
@@ -191,7 +190,7 @@ file contents across history.
 | A1 | done | the commit that published this file | n/a | D2: SIMP-D2-171 | D1 (step A2) |
 | B-D2 | done (local); 2 pushes waiting for the user | n/a | bundle verified; copies match source counts | D2: SIMP-D2-171 | |
 | A2 | done | the A2 commit | n/a | D1: SIMP-D1-117 | L3 (step A3) |
-| B-D1 | pending: waits for the user to name a backup drive | | | D1: SIMP-D1-117 | |
+| B-D1 | done (local, same disk: the backup guards against the update, per the user); 17 GB in `~/backups/project-layer-2026-10-19/` | n/a | 23 bundles verified (brain: 40 refs incl. the 19 config.json branches); 20 project tickets.db copies pass integrity_check with equal counts; brain DB snapshot passes | D1: SIMP-D1-118 | |
 | B-L3 | pending | | | | |
 | S1 | ticketed, waits for C15 | | | D2: SIMP-D2-172 | |
 
