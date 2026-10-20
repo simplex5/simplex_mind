@@ -11,7 +11,10 @@ import types
 import pytest
 
 import project_resolver
+from project_relay import changeover
 from simplex_cli import cli
+
+_REAL_REFUSAL = changeover.refusal
 
 
 def test_no_args_prints_usage(capsys):
@@ -121,8 +124,18 @@ def no_checkout(monkeypatch):
     monkeypatch.setattr(subprocess, "run", guarded)
 
 
+@pytest.fixture(autouse=True)
+def _changeover_goes_on(monkeypatch):
+    """The changeover check reads the brain repo's branches; these tests are about
+    the command, so it goes on unless a test puts the real one back."""
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+
+
 def _config():
     return project_resolver._CONFIG_JSON
+
+
+NO_MANIFEST = "OK alpha has no manifest (simplex.yaml): nothing to generate\n"
 
 
 def test_project_use_writes_the_setting_and_never_checks_out(fake_projects, on_branch, no_checkout, capsys):
@@ -132,7 +145,7 @@ def test_project_use_writes_the_setting_and_never_checks_out(fake_projects, on_b
     assert cli.main(["project", "use", "alpha"]) == 0
     out = capsys.readouterr().out
     assert out == ("OK active_project: alpha — start a new session (/clear or a fresh claude) for it to "
-                   "take effect; a resumed session keeps its project\n")
+                   "take effect; a resumed session keeps its project\n" + NO_MANIFEST)
     assert json.loads(_config().read_text(encoding="utf-8")) == {
         "onboarding_complete": True, "active_project": "alpha"}
 
@@ -142,7 +155,7 @@ def test_project_use_same_name_says_already(fake_projects, on_branch, no_checkou
     project_resolver.set_active_setting("alpha")
     before = _config().read_bytes()
     assert cli.main(["project", "use", "alpha"]) == 0
-    assert capsys.readouterr().out == "OK active_project already alpha\n"
+    assert capsys.readouterr().out == "OK active_project already alpha\n" + NO_MANIFEST
     assert _config().read_bytes() == before
 
 
@@ -241,6 +254,190 @@ def test_project_use_unparseable_config_is_refused_byte_identical(fake_projects,
     assert captured.err.endswith("); the setting was not written\n")
     assert captured.out == ""
     assert _config().read_bytes() == before
+
+
+# ── SIMP-D2-179: project use runs the changeover check and the generator ─────
+
+ROLE = "---\nname: builder\ndescription: Builds things.\n---\nBuild it.\n"
+
+
+def _manifest(fake_projects, text="version: 1\nroles: [roles/builder.md]\n"):
+    proj = fake_projects["proj_dir"]
+    (proj / "roles").mkdir(exist_ok=True)
+    (proj / "roles" / "builder.md").write_text(ROLE, encoding="utf-8")
+    (proj / "simplex.yaml").write_text(text, encoding="utf-8")
+
+
+def _agent():
+    from project_relay import generator
+    return generator.BRAIN_ROOT / ".claude" / "agents" / "alpha--builder.md"
+
+
+def _record():
+    from project_relay import generated
+    return generated.GENERATED_JSON
+
+
+def _brain_with_branch(tmp_path):
+    """A temp brain repo on develop whose alpha-branch carries an agent file."""
+    repo = tmp_path / "changeover-brain"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", *args], check=True,
+                       capture_output=True)
+    git("init", "-q", "-b", "develop")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (repo / "README").write_text("x\n", encoding="utf-8")
+    git("add", "README")
+    git("commit", "-q", "-m", "base")
+    git("branch", "alpha-branch")
+    git("symbolic-ref", "HEAD", "refs/heads/alpha-branch")
+    (repo / ".claude" / "agents").mkdir(parents=True)
+    (repo / ".claude" / "agents" / "old.md").write_text("old\n", encoding="utf-8")
+    git("add", ".claude/agents/old.md")
+    git("commit", "-q", "-m", "agent")
+    git("symbolic-ref", "HEAD", "refs/heads/develop")
+    return repo
+
+
+def test_project_use_refused_by_the_changeover_changes_nothing(fake_projects, on_branch, no_checkout,
+                                                              capsys, monkeypatch, tmp_path):
+    from project_relay import changeover, generator
+    monkeypatch.setattr(changeover, "refusal", _REAL_REFUSAL)     # the real check, against a temp brain repo
+    monkeypatch.setattr(changeover, "BRAIN_ROOT", _brain_with_branch(tmp_path))
+    on_branch("develop")
+    before = _seed_config()
+    assert cli.main(["project", "use", "alpha"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("ERROR project alpha cannot be switched on yet: its brain branch alpha-branch "
+                                   "carries more than its systems.md section - agents: .claude/agents/old.md. ")
+    assert captured.out == ""
+    assert _config().read_bytes() == before
+    assert not _record().exists() and not generator.BRAIN_ROOT.exists()
+
+
+def test_project_use_with_a_manifest_error_changes_nothing(fake_projects, on_branch, no_checkout, capsys):
+    from project_relay import generator
+    on_branch("develop")
+    _manifest(fake_projects, "version: 1\nroles: [roles/builder.md]\nbogus: 1\n")
+    before = _seed_config()
+    assert cli.main(["project", "use", "alpha"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "ERROR manifest of alpha: unknown key bogus; nothing was changed\n"
+    assert captured.out == ""
+    assert _config().read_bytes() == before
+    assert not _record().exists() and not generator.BRAIN_ROOT.exists()
+
+
+def test_project_use_generates_then_writes_the_setting(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    _manifest(fake_projects)
+    _seed_config()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == (
+        "OK active_project: alpha — start a new session (/clear or a fresh claude) for it to take effect; "
+        "a resumed session keeps its project\n"
+        "OK generated for alpha: 1 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s)\n")
+    assert project_resolver.get_active_setting() == "alpha"
+    assert "name: alpha--builder" in _agent().read_text(encoding="utf-8")
+    assert json.loads(_record().read_text(encoding="utf-8"))["active"]["project"] == "alpha"
+
+
+def test_project_use_of_the_active_project_regenerates(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    _agent().write_text("edited by hand\n", encoding="utf-8")
+    config = _config().read_bytes()
+    capsys.readouterr()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == ("OK active_project already alpha; generated files refreshed: "
+                                       "1 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s) — start a new "
+                                       "session (/clear or a fresh claude) for them to take effect\n")
+    assert "name: alpha--builder" in _agent().read_text(encoding="utf-8")
+    assert _config().read_bytes() == config
+
+
+@pytest.mark.parametrize("already", [False, True])
+def test_project_use_with_an_unreadable_record_afterwards_never_says_no_manifest(
+        fake_projects, on_branch, no_checkout, capsys, monkeypatch, already):
+    """The manifest decides "has no manifest", not the record read back after use()."""
+    from project_relay import generator
+    on_branch("develop")
+    _manifest(fake_projects)
+    if already:
+        project_resolver.set_active_setting("alpha")
+
+    def unreadable():
+        raise generator.GeneratorError("database/generated.json is damaged (unreadable: OSError); …")
+    real_use = generator.use
+
+    def use_then_break(*a, **kw):
+        out = real_use(*a, **kw)
+        monkeypatch.setattr(generator, "read_record", unreadable)
+        return out
+    monkeypatch.setattr(generator, "use", use_then_break)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert "has no manifest" not in out
+    assert out.startswith("WARN the generation record cannot be read back (database/generated.json is damaged "
+                          "(unreadable: OSError); …); the counts are unavailable\n")
+    if already:
+        assert out.endswith("OK active_project already alpha; generated files refreshed — start a new session "
+                            "(/clear or a fresh claude) for them to take effect\n")
+    else:
+        assert out.endswith("a resumed session keeps its project\nOK generated for alpha\n")
+    assert _agent().is_file()
+
+
+def test_project_use_clear_removes_the_generated_files_and_the_setting(fake_projects, on_branch, no_checkout,
+                                                                       capsys):
+    on_branch("develop")
+    _manifest(fake_projects)
+    _seed_config()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert _agent().is_file()
+    capsys.readouterr()
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == (
+        "OK removed the generated files of alpha\n"
+        "OK active_project cleared — branch mode (the brain's branch picks the project); start a new "
+        "session (/clear or a fresh claude)\n")
+    assert not _agent().exists()
+    assert json.loads(_config().read_text(encoding="utf-8")) == {"onboarding_complete": True}
+    assert json.loads(_record().read_text(encoding="utf-8"))["active"] is None
+
+
+def test_project_use_with_a_failing_setting_write_rolls_the_files_back(fake_projects, on_branch, no_checkout,
+                                                                       capsys, monkeypatch):
+    on_branch("develop")
+    _manifest(fake_projects)
+    before = _seed_config()
+
+    def broken(name):
+        raise OSError("disk full")
+    monkeypatch.setattr(project_resolver, "set_active_setting", broken)
+    assert cli.main(["project", "use", "alpha"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "ERROR database/config.json cannot be read (disk full); the setting was not written\n"
+    assert captured.out == ""
+    assert not _agent().exists() and not _record().exists()
+    assert _config().read_bytes() == before
+
+
+def test_project_use_clear_refuses_a_damaged_record(fake_projects, no_checkout, capsys):
+    _config().parent.mkdir(parents=True)
+    _config().write_text(json.dumps({"active_project": "alpha"}), encoding="utf-8")
+    before = _config().read_bytes()
+    _record().write_text("{not json", encoding="utf-8")
+    assert cli.main(["project", "use", "--clear"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("ERROR database/generated.json is damaged (not valid JSON); ")
+    assert captured.err.endswith("; nothing was changed\n")
+    assert _config().read_bytes() == before
+    assert _record().read_text(encoding="utf-8") == "{not json"
 
 
 def test_project_list_marks_active(fake_projects, on_branch, capsys):

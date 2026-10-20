@@ -38,7 +38,7 @@ pip install -e .
 # simplex memory write|search|read|sync|explain|retire|restore|sweep
 # simplex history ingest|search|stats|purge
 # simplex checklist new|complete|audit
-# simplex project use <name> | --clear (writes the local active_project setting) / project list
+# simplex project use <name> | --clear (writes the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, refusing a project whose old brain branch carries more than its systems.md section; --clear removes both) / project list
 # simplex subconscious audit|index
 # simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
 # simplex agents (the subagent launches the Claude Code agent guard logged: type, ticket, model/effort, launched or refused)

@@ -144,8 +144,9 @@ projects:
   branch alone decides, exactly as before (**branch mode**).
 - Each project has a dedicated `branch` in simplex_mind for project-specific work (until its migration
   to the project layer archives it).
-- **To switch projects:** `simplex project use <name>` writes the setting, `simplex project use --clear`
-  removes it; start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project). A mid-session change raises `[setting-drift: …]`.
+- **To switch projects:** `simplex project use <name>` writes the setting and generates the project's agents,
+  skills and MCP servers from its manifest (it refuses a project whose old brain branch still carries more than
+  its systems.md section), `simplex project use --clear` removes the setting and the generated files; start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project). A mid-session change raises `[setting-drift: …]`.
   Branch mode stays reachable: with no setting, `git checkout <branch>` in simplex_mind switches as
   before. On `master` or `develop` with no setting, no project is active. Never check out a brain
   branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
@@ -212,7 +213,7 @@ simplex ticket merge <CHILD> --into <PARENT> --dry-run   # fold a ticket into th
 simplex memory search --query "..."
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
-simplex project use <name>         # sets the local active_project setting (--clear removes it); then start a new session
+simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest; refuses a project whose old brain branch still carries more than its systems.md section (--clear removes the files and the setting); then start a new session
 simplex project list
 simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket

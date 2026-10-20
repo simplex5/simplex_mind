@@ -450,6 +450,46 @@ def check_config_branches(root: Path) -> dict:
     return _result(name, OK, detail)
 
 
+def check_generation_record(root: Path) -> dict:
+    """database/generated.json, what `simplex project use` generated (project layer
+    spec 7, SIMP-D2-179): readable, naming the project the setting names, and
+    matching that project's manifest and the generated files. The record and the
+    files are the generator's own paths; the setting is <root>'s."""
+    name = "generation record"
+    from project_relay import generated, generator
+    setting, valid = _active_setting(root)
+    setting = setting if valid else None
+    try:
+        record = generator.read_record()
+    except generator.GeneratorError as e:
+        why = re.search(r"is damaged \((.*)\); move it aside", str(e))
+        return _result(name, WARN, f"database/generated.json is damaged ({why.group(1) if why else e})",
+                       f"move it aside and run simplex project use {setting or '<name>'} again "
+                       "(the ticket gate reads MCP edit tools from it)")
+    active = record.get("active") or {}
+    recorded = active.get("project")
+    if recorded != setting:
+        if recorded is None and not Path(generated.GENERATED_JSON).exists():
+            detail = f"no record, while the active_project setting is {setting}"
+        else:
+            detail = (f"the record names {recorded or 'no project'}, the active_project setting "
+                      f"{setting or 'is not set'}")
+        remedy = (f"simplex project use {setting} (or simplex project use --clear)" if setting
+                  else f"simplex project use --clear (or simplex project use {recorded})")
+        return _result(name, WARN, detail, remedy)
+    if recorded is None:
+        return _result(name, OK, "none (nothing generated)")
+    diffs = generator.check(recorded)
+    if diffs:
+        more = f" (+{len(diffs) - 1} more)" if len(diffs) > 1 else ""
+        return _result(name, WARN, f"{recorded} - {diffs[0]}{more}", f"simplex project use {recorded}")
+    files = len(active.get("files") or {}) + len(active.get("dirs") or {})
+    local = active.get("settings_local") or {}
+    keys = (len((active.get("mcp_json") or {}).get("servers") or {})
+            + len(local.get("enabledMcpjsonServers") or []) + len(local.get("enabledPlugins") or []))
+    return _result(name, OK, f"{recorded} - {files} file(s), {keys} key(s) match")
+
+
 def check_branch_mapping(root: Path) -> dict:
     branch = _current_branch(root)
     if not branch:
@@ -663,6 +703,7 @@ CHECKS = [
     check_branch_mapping,
     check_active_project,
     check_config_branches,
+    check_generation_record,
     check_master_develop_only,
 ]
 

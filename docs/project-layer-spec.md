@@ -462,6 +462,9 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
      settings lines) until its manifest exists. The message names what the branch carries.
    - a project whose brain branch **shares no history with develop** (`git merge-base` fails). The message says
      the branch is from old history and is migrated by hand. It never guesses or diffs unrelated trees.
+   - "Beyond its `systems.md` section" means any path in the branch's changes since its merge base with develop
+     other than `database/memory/systems.md`, `testing/` excluded; writing the project's manifest or archiving the
+     branch (no local `refs/heads/<branch>`) lifts both refusals (`project_relay/changeover.py`).
 3. Validates the manifest (section 3); refuses on any error, naming it.
 4. Removes everything the previous project generated, then writes the new project's files (section 7).
 5. Writes `active_project` last, so a failure leaves the previous state whole.
@@ -490,6 +493,22 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
   generator wrote, with a hash of the manifest.
   - The next switch removes exactly those, so the user's own entries are never touched.
   - Session start and doctor compare the record against the manifest and the files, and warn on any difference.
+  - Its shape: `projects` keeps every project's edit-tool list across every switch and `--clear`; `active` is
+    `null` when nothing is generated. Paths are relative to the brain folder.
+    ```json
+    {"version": 1,
+     "projects": {"<name>": {"edit_tools": ["mcp__<server>__<tool>"]}},
+     "active": {"project": "<name>", "manifest": "<absolute path or null>", "generated_at": "<UTC ISO>",
+                "sources_sha256": "<one hash over the manifest and every file it names>",
+                "files": {".claude/agents/<project>--<name>.md": "<sha256 of what was written>"},
+                "dirs": {".claude/skills/<project>--<name>": "<sha256 over the folder's relative paths + bytes>"},
+                "mcp_json": {"created": true, "servers": {"<server>": "<sha256 of the entry's canonical JSON>"}},
+                "settings_local": {"created": false, "enabledMcpjsonServers": ["<server>"],
+                                   "enabledPlugins": ["<plugin>@<marketplace>"]}}}
+    ```
+  - During a switch the previous project's outputs are moved to `database/generated-backup/<UTC>/` first; the
+    folder is removed when the switch succeeds or is undone, and kept, named in the error, only when the undo
+    itself fails.
 - **`settings.local.json` is shared with Claude Code**, which writes the user's "always allow" permissions into
   it, possibly while a session runs. The generator read-modify-writes only the keys in its record, atomically
   (write a temporary file, then replace), and never rewrites the whole file. Doctor's record check catches a key

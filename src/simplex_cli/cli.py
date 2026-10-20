@@ -12,6 +12,10 @@ repo checkout.
 database/config.json (project layer, SIMP-D1-121) and never runs git
 checkout; `--clear` removes it. Branch mode, where the brain's branch picks
 the project, is reached by a plain `git checkout <branch>` with no setting.
+Since plan step C8 (SIMP-D2-179) it first refuses a project whose old brain
+branch still carries more than its systems.md section (project_relay/
+changeover.py), then generates the project's agents, skills and MCP servers
+from its manifest (project_relay/generator.py), writing the setting last.
 """
 import importlib
 import json
@@ -71,8 +75,9 @@ COMMANDS = {
 def _print_usage(file=None):
     file = file or sys.stdout
     print("simplex — simplex_mind brain CLI\n", file=file)
-    print("  simplex project use <name>   set the active project (database/config.json)", file=file)
-    print("  simplex project use --clear  remove the setting: branch mode", file=file)
+    print("  simplex project use <name>   set the active project (database/config.json) and generate "
+          "its agents, skills and MCP servers", file=file)
+    print("  simplex project use --clear  remove the generated files and the setting: branch mode", file=file)
     print("  simplex project list         the setting, then registered projects, active one starred", file=file)
     for words in sorted(COMMANDS):
         print(f"  simplex {' '.join(words)}", file=file)
@@ -107,6 +112,61 @@ def _dispatch(module_name: str, args: list, label: str) -> int:
 _USE_USAGE = "usage: simplex project use <name> | --clear"
 
 
+class _SettingError(Exception):
+    """database/config.json could not be written; the generator puts its files back."""
+
+
+def _read_config(project_resolver):
+    """database/config.json as a dict, or None when there is no file. Raises
+    when the file is not a readable JSON object: it carries the onboarding
+    flag, so it is refused, never rewritten."""
+    config = project_resolver._CONFIG_JSON
+    if not config.exists():
+        return None
+    data = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{config} is not a JSON object; not rewritten")
+    return data
+
+
+def _setting_refused(e) -> None:
+    print(f"ERROR database/config.json cannot be read ({e}); the setting was not written",
+          file=sys.stderr)
+
+
+def _setter(project_resolver, name):
+    """The callable the generator runs last: writes (or, name None, removes)
+    active_project; a failure raises _SettingError so the generator undoes."""
+    def write():
+        try:
+            project_resolver.set_active_setting(name)
+        except Exception as e:
+            raise _SettingError(str(e)) from e
+    return write
+
+
+def _generator_refused(e) -> None:
+    """A generator failure. "nothing was changed" holds unless the undo failed
+    too: that GeneratorError is raised from the original error and names what
+    was not put back and where the backup is."""
+    from project_relay.generator import GeneratorError
+    if isinstance(e, GeneratorError):
+        text = str(e)
+        undo_failed = e.__cause__ is not None
+    else:
+        text, undo_failed = f"{type(e).__name__}: {e}", False
+    print(f"ERROR {text}" + ("" if undo_failed else "; nothing was changed"), file=sys.stderr)
+
+
+def _counts(active) -> str:
+    """`<a> agent(s), <s> skill(s), <m> MCP server(s), <p> plugin(s)` from the
+    generation record's active entry."""
+    servers = (active.get("mcp_json") or {}).get("servers") or {}
+    plugins = (active.get("settings_local") or {}).get("enabledPlugins") or []
+    return (f"{len(active.get('files') or {})} agent(s), {len(active.get('dirs') or {})} skill(s), "
+            f"{len(servers)} MCP server(s), {len(plugins)} plugin(s)")
+
+
 def _project_use(args: list) -> int:
     clear = "--clear" in args
     names = [a for a in args if a != "--clear"]
@@ -118,7 +178,8 @@ def _project_use(args: list) -> int:
     if clear:
         return _project_clear(project_resolver)
     name = names[0]
-    if not project_resolver.get_project(name):
+    project = project_resolver.get_project(name)
+    if not project:
         print(f"ERROR unknown project '{name}' — not registered in projects.yaml", file=sys.stderr)
         return 1
     if not project_resolver.is_valid_project_name(name):
@@ -129,13 +190,54 @@ def _project_use(args: list) -> int:
             print(f"ERROR project name '{name}' must be a slug (letters, digits, . _ -) "
                   "to be exported as SIMPLEX_PROJECT", file=sys.stderr)
         return 1
-    if project_resolver.get_active_setting() == name:
-        print(f"OK active_project already {name}")
+    from project_relay import changeover, core, generator
+    from project_relay.core import DEFAULT_MANIFEST, ManifestError
+    message = changeover.refusal(project)          # spec 6 item 2: before anything is written
+    if message:
+        print(f"ERROR {message}", file=sys.stderr)
+        return 1
+    try:
+        _read_config(project_resolver)             # an unreadable config.json: refused before any write
+    except Exception as e:
+        _setting_refused(e)
+        return 1
+    already = project_resolver.get_active_setting() == name
+    # The same project again regenerates; its config.json is not rewritten.
+    set_setting = (lambda: None) if already else _setter(project_resolver, name)
+    try:
+        warnings = generator.use(project, set_setting=set_setting)
+    except _SettingError as e:
+        _setting_refused(e)
+        return 1
+    except ManifestError as e:
+        print(f"ERROR manifest of {name}: {e}; nothing was changed", file=sys.stderr)
+        return 1
+    except Exception as e:
+        _generator_refused(e)
+        return 1
+    for line in warnings:
+        print(line)
+    try:
+        has_manifest = core.manifest_path(project) is not None
+    except Exception:
+        has_manifest = True      # use() accepted it a moment ago; never claim there is none
+    counts = ""
+    if has_manifest:
+        try:
+            counts = ": " + _counts(generator.read_record().get("active") or {})
+        except Exception as e:
+            print(f"WARN the generation record cannot be read back ({e}); the counts are unavailable")
+    if already:
+        print(f"OK active_project already {name}"
+              + (f"; generated files refreshed{counts} — start a new session (/clear or a fresh claude) "
+                 "for them to take effect" if has_manifest else ""))
     else:
-        if not _write_setting(project_resolver, name):
-            return 1
         print(f"OK active_project: {name} — start a new session (/clear or a fresh claude) for it to "
               "take effect; a resumed session keeps its project")
+        if has_manifest:
+            print(f"OK generated for {name}{counts}")
+    if not has_manifest:
+        print(f"OK {name} has no manifest ({DEFAULT_MANIFEST}): nothing to generate")
     branch = project_resolver._get_current_branch()
     if branch and branch != "develop":   # ruling R8: warn, never refuse
         print(f"WARN the brain is on branch {branch}; the setting overrides that branch's project. "
@@ -144,38 +246,39 @@ def _project_use(args: list) -> int:
 
 
 def _project_clear(project_resolver) -> int:
+    from project_relay import generator
     had = project_resolver.get_active_setting()
     # A missing file is not created. An existing one is read first: an unparseable
     # file is refused rather than called branch mode, and a file with no
     # active_project key is left exactly as it is (no rewrite, no reformat).
-    config = project_resolver._CONFIG_JSON
-    if config.exists():
-        try:
-            data = json.loads(config.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError(f"{config} is not a JSON object; not rewritten")
-        except Exception as e:
-            print(f"ERROR database/config.json cannot be read ({e}); the setting was not written",
-                  file=sys.stderr)
-            return 1
-        if "active_project" in data and not _write_setting(project_resolver, None):
-            return 1
+    try:
+        data = _read_config(project_resolver)
+    except Exception as e:
+        _setting_refused(e)
+        return 1
+    try:
+        generated = (generator.read_record().get("active") or {}).get("project")
+    except generator.GeneratorError as e:
+        print(f"ERROR {e}; nothing was changed", file=sys.stderr)
+        return 1
+    clear_setting = (_setter(project_resolver, None) if data is not None and "active_project" in data
+                     else (lambda: None))
+    try:
+        generator.clear(clear_setting=clear_setting)
+    except _SettingError as e:
+        _setting_refused(e)
+        return 1
+    except Exception as e:
+        _generator_refused(e)
+        return 1
+    if generated:
+        print(f"OK removed the generated files of {generated}")
     if had:
         print("OK active_project cleared — branch mode (the brain's branch picks the project); "
               "start a new session (/clear or a fresh claude)")
     else:
         print("OK no active_project set — already branch mode")
     return 0
-
-
-def _write_setting(project_resolver, name) -> bool:
-    try:
-        project_resolver.set_active_setting(name)
-    except Exception as e:
-        print(f"ERROR database/config.json cannot be read ({e}); the setting was not written",
-              file=sys.stderr)
-        return False
-    return True
 
 
 def _project_list() -> int:

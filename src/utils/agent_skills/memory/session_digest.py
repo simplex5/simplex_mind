@@ -21,6 +21,10 @@ Unlike memory_read.py which dumps everything, this produces focused output:
    (SIMP-D1-079): SessionStart also fires after /clear, so the session that
    follows a cleared one starts from the note the last one left. No such note
    within RESUME_MAX_AGE_DAYS, no line.
+8. GENERATED FILES DIFFER line — under the Project line, when a project is
+   active through the setting and the generation record (database/
+   generated.json) differs from its manifest or the generated files
+   (SIMP-D2-179). Branch mode: no line.
 
 Usage:
     python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
@@ -400,31 +404,72 @@ def _setting_project():
         return None
 
 
-def _project_systems_block(project) -> List[str]:
-    """`### <name> (simplex-systems.md)` and the summaries of the project's
-    systems file (spec 3.10): <project path>/simplex-systems.md, or the same
-    name in the folder of the project's `manifest:` when it has one. A path
-    that resolves outside the project folder is refused."""
-    name = project.get('name')
-    lines = [f"### {name} ({PROJECT_SYSTEMS_FILE})"]
+def _project_relay():
+    """(manifest, generator, ManifestError) from project_relay, importable as
+    a top-level package once agent_skills is on sys.path."""
     try:
-        root = Path(project['path']).expanduser()
-        folder = root
-        if project.get('manifest'):
-            manifest = Path(str(project['manifest'])).expanduser()
-            folder = (manifest if manifest.is_absolute() else root / manifest).parent
-        path = folder / PROJECT_SYSTEMS_FILE
-        if not path.resolve().is_relative_to(root.resolve()):
-            lines.append(f"- (systems file outside the project folder: {path.as_posix()})")
-            return lines
+        from project_relay import generator, manifest
+        from project_relay.core import ManifestError
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from project_relay import generator, manifest
+        from project_relay.core import ManifestError
+    return manifest, generator, ManifestError
+
+
+def _project_systems_block(project) -> List[str]:
+    """`### <name> (<file name>)` and the summaries of the project's systems
+    file (spec 3.10): the manifest's `systems:` key, or simplex-systems.md
+    beside the manifest, or in the project root when there is no manifest
+    (manifest.systems_path). A manifest error, such as a path outside the
+    project folder, is one line."""
+    name = project.get('name')
+    try:
+        manifest, _, ManifestError = _project_relay()
+        try:
+            path = manifest.systems_path(project)
+        except ManifestError as e:
+            return [f"### {name} ({PROJECT_SYSTEMS_FILE})", f"- (manifest error: {e})"]
+    except Exception as e:
+        log.warning("digest: project systems file unreadable (%s)", e)
+        return [f"### {name} ({PROJECT_SYSTEMS_FILE})",
+                f"- ({PROJECT_SYSTEMS_FILE} unreadable: {type(e).__name__}: {e})"]
+    lines = [f"### {name} ({path.name})"]
+    try:
         if not path.is_file():
-            lines.append(f"- (no {PROJECT_SYSTEMS_FILE} in {name})")
+            lines.append(f"- (no {path.name} in {name})")
             return lines
         lines.extend(_systems_summaries(path.read_text(encoding='utf-8'), whole_file=True))
     except Exception as e:
         log.warning("digest: project systems file unreadable (%s)", e)
-        lines.append(f"- ({PROJECT_SYSTEMS_FILE} unreadable: {type(e).__name__}: {e})")
+        lines.append(f"- ({path.name} unreadable: {type(e).__name__}: {e})")
     return lines
+
+
+GENERATED_DIFFER_CHARS = 200    # the first difference is cut here; simplex doctor shows it whole
+
+
+def _generated_line(project) -> str:
+    """`GENERATED FILES DIFFER: …` when the generation record of the setting's
+    project differs from its manifest or from the files (spec 7, ruling 10),
+    else "". Never raises: a failed check is a log warning and no line."""
+    if not project:
+        return ""
+    try:
+        _, generator, _ = _project_relay()
+        name = project.get('name')
+        diffs = generator.check(name)
+        if not diffs:
+            return ""
+        first = diffs[0]
+        if len(first) > GENERATED_DIFFER_CHARS:
+            first = first[:GENERATED_DIFFER_CHARS].rstrip() + "…"
+        more = f" (+{len(diffs) - 1} more)" if len(diffs) > 1 else ""
+        return (f"GENERATED FILES DIFFER: {first}{more} — run simplex project use {name}, "
+                f"then start a new session")
+    except Exception as e:
+        log.warning("digest: generation record check failed (%s)", e)
+        return ""
 
 
 def _get_recent_git(count: int = 5):
@@ -719,6 +764,7 @@ def _collect() -> Dict[str, Any]:
         "branch": _get_current_branch(),
     }
     data["setting_project"] = _setting_project()
+    data["generated"] = _generated_line(data["setting_project"])
     data["resume"] = _get_resume_line()
     data["tickets"] = _get_open_tickets()
     data["checklist"] = _get_checklist_line()
@@ -746,6 +792,8 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
     if setting_project:
         parts.append(f"Project: `{setting_project.get('name')}` (active_project setting; "
                      f"this session's tickets and memory go to it)")
+        if data.get("generated"):
+            parts.append(data["generated"])
     if data["resume"]:
         parts.append(data["resume"])
     if directive:

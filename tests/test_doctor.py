@@ -533,3 +533,72 @@ def test_branch_mapping_unmapped_branch_remedy_names_both_ways(fake_repo):
     assert (res["level"], res["detail"]) == (doctor.WARN, "stray is not mapped to any project in projects.yaml")
     assert res["remedy"] == ("add a projects.yaml entry, checkout a mapped branch (git checkout <branch>) "
                              "or set a project (simplex project use <name>)")
+
+
+# ── SIMP-D2-179: the generation record ───────────────────────────────────────
+
+def _record_root(fake_repo, fake_projects, setting=None):
+    """A brain root whose projects.yaml registers alpha (the fake project), with
+    alpha's manifest of one role; `setting` goes into its config.json."""
+    root = fake_repo(config={"active_project": setting} if setting else {"onboarding_complete": True})
+    (root / "projects.yaml").write_text(fake_projects["yaml"].read_text(encoding="utf-8"), encoding="utf-8")
+    proj = fake_projects["proj_dir"]
+    (proj / "roles").mkdir()
+    (proj / "roles" / "builder.md").write_text("---\nname: builder\ndescription: Builds.\n---\nBuild.\n",
+                                               encoding="utf-8")
+    (proj / "simplex.yaml").write_text("version: 1\nroles: [roles/builder.md]\n", encoding="utf-8")
+    return root
+
+
+def _generate_alpha():
+    import project_resolver
+    from project_relay import generator
+    generator.use(project_resolver.get_project("alpha"), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents" / "alpha--builder.md"
+
+
+def test_generation_record_none(fake_repo, fake_projects):
+    res = doctor.check_generation_record(_record_root(fake_repo, fake_projects))
+    assert (res["name"], res["level"], res["detail"]) == ("generation record", doctor.OK, "none (nothing generated)")
+
+
+def test_generation_record_damaged(fake_repo, fake_projects):
+    from project_relay import generated
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    generated.GENERATED_JSON.write_text("[]", encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "database/generated.json is damaged (not a JSON object)")
+    assert res["remedy"] == ("move it aside and run simplex project use alpha again "
+                             "(the ticket gate reads MCP edit tools from it)")
+
+
+def test_generation_record_matches_then_drifts(fake_repo, fake_projects):
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    agent = _generate_alpha()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "alpha - 1 file(s), 0 key(s) match")
+    agent.unlink()
+    (fake_projects["proj_dir"] / "simplex.yaml").write_text("version: 1\nroles: []\n", encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == ("alpha - manifest or its files changed since simplex project use alpha; "
+                             "run it again (+1 more)")
+    assert res["remedy"] == "simplex project use alpha"
+
+
+def test_generation_record_and_setting_disagree(fake_repo, fake_projects):
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    res = doctor.check_generation_record(root)             # a setting, no record yet
+    assert (res["level"], res["detail"]) == (doctor.WARN, "no record, while the active_project setting is alpha")
+    assert res["remedy"] == "simplex project use alpha (or simplex project use --clear)"
+    _generate_alpha()
+    (root / "database" / "config.json").write_text('{"onboarding_complete": true}', encoding="utf-8")
+    res = doctor.check_generation_record(root)             # a record, the setting removed by hand
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "the record names alpha, the active_project setting is not set")
+    assert res["remedy"] == "simplex project use --clear (or simplex project use alpha)"
+
+
+def test_generation_record_check_runs_after_config_branches():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_config_branches") + 1] == "check_generation_record"

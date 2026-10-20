@@ -462,6 +462,16 @@ run for every MCP tool (an exact plain-tool group plus an anchored `^mcp__` grou
 edit from the session's generated list; the gate keeps its in-code Unity set until C13. develop gained the
 generic `project-implementer` agent.
 
+**Project layer, step C8: the generator** (SIMP-D2-179, 2026-10-20; spec sections 3, 6, 7).
+`simplex project use <name>` refuses a project whose old brain branch still carries more than its
+systems.md section or shares no history with develop (`project_relay/changeover.py`; a manifest or an
+archived branch lifts both), validates the whole manifest (`manifest.py`) and generates its agents
+(`.claude/agents/<project>--<name>.md`), skills, `.mcp.json` servers and `settings.local.json` keys
+(`generator.py`), recording exactly what it added in `database/generated.json` and writing the setting
+last, with every step undone on a failure; `--clear` removes them. The digest reads the project's
+systems file from the manifest's `systems:` key and adds a `GENERATED FILES DIFFER:` line when the
+record has drifted; doctor has a `generation record` check.
+
 **Checklist agent pass** (SIMP-D1-110, 2026-10-20). After a checklist is written the agent runs it first: the
 `checklist-pass` skill (`.claude/skills/checklist-pass/`: procedure, verifier brief, `make_brain_sandbox.sh` for a
 copy cut off from live data and the runner) and `simplex checklist marks <results.json>`, which puts the results

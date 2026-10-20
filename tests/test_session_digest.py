@@ -855,6 +855,7 @@ def _with_manifest(setting_env, manifest):
 
 def test_project_systems_file_sits_beside_the_manifest(setting_env):
     (setting_env.beta / "simplex").mkdir()
+    (setting_env.beta / "simplex" / "project.yaml").write_text("version: 1\n", encoding="utf-8")
     (setting_env.beta / "simplex" / "simplex-systems.md").write_text("### Beside\nThe manifest.\n",
                                                                      encoding="utf-8")
     (setting_env.beta / "simplex-systems.md").write_text("### Root\nNot this one.\n", encoding="utf-8")
@@ -863,15 +864,86 @@ def test_project_systems_file_sits_beside_the_manifest(setting_env):
         "### beta (simplex-systems.md)", "- **Beside**: The manifest."]
 
 
+def test_project_systems_file_follows_the_systems_key(setting_env):
+    """Spec 3.10: `systems:` is relative to the manifest's folder; the heading
+    names the file it read."""
+    (setting_env.beta / "simplex").mkdir()
+    (setting_env.beta / "simplex" / "project.yaml").write_text("version: 1\nsystems: ../docs/our-systems.md\n",
+                                                               encoding="utf-8")
+    (setting_env.beta / "docs").mkdir()
+    (setting_env.beta / "docs" / "our-systems.md").write_text("### Keyed\nFrom the key.\n", encoding="utf-8")
+    (setting_env.beta / "simplex" / "simplex-systems.md").write_text("### Default\nNot this one.\n",
+                                                                     encoding="utf-8")
+    project = _with_manifest(setting_env, "simplex/project.yaml")
+    assert session_digest._project_systems_block(project) == [
+        "### beta (our-systems.md)", "- **Keyed**: From the key."]
+    (setting_env.beta / "docs" / "our-systems.md").unlink()
+    assert session_digest._project_systems_block(project) == [
+        "### beta (our-systems.md)", "- (no our-systems.md in beta)"]
+
+
+def test_project_systems_manifest_error_is_one_line(setting_env):
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nsystems: ../../leak.md\n", encoding="utf-8")
+    setting_env.resolver.set_active_setting("beta")
+    lines = session_digest._project_systems_block(setting_env.resolver.get_active_project())
+    assert lines == ["### beta (simplex-systems.md)",
+                     "- (manifest error: systems: ../../leak.md is outside the project folder)"]
+
+
 def test_project_systems_file_outside_the_project_is_refused(setting_env):
     outside = setting_env.beta.parent / "elsewhere"
     outside.mkdir()
+    (outside / "project.yaml").write_text("version: 1\n", encoding="utf-8")
     (outside / "simplex-systems.md").write_text("### Leak\nShould not show.\n", encoding="utf-8")
     project = _with_manifest(setting_env, "../elsewhere/project.yaml")
-    lines = session_digest._project_systems_block(project)
-    assert lines[0] == "### beta (simplex-systems.md)"
-    assert lines[1].startswith("- (systems file outside the project folder: ")
-    assert lines[1].endswith("elsewhere/simplex-systems.md)") and len(lines) == 2
+    assert session_digest._project_systems_block(project) == [
+        "### beta (simplex-systems.md)",
+        "- (manifest error: manifest ../elsewhere/project.yaml is outside the project folder)"]
+
+
+# ── SIMP-D2-179: the generation record check under the Project line ──────────
+
+def _generate_beta(setting_env):
+    """beta gets a manifest with one role and is generated through the real generator."""
+    from project_relay import generator
+    (setting_env.beta / "roles").mkdir()
+    (setting_env.beta / "roles" / "helper.md").write_text("---\nname: helper\ndescription: Helps.\n---\nHelp.\n",
+                                                          encoding="utf-8")
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nroles: [roles/helper.md]\n", encoding="utf-8")
+    setting_env.resolver._projects_cache = None
+    generator.use(setting_env.resolver.get_project("beta"), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents" / "beta--helper.md"
+
+
+def test_generated_files_differ_line_sits_under_the_project_line(setting_env):
+    agent = _generate_beta(setting_env)
+    setting_env.resolver.set_active_setting("beta")
+    assert "GENERATED FILES DIFFER" not in session_digest.generate_digest()     # the record matches
+    agent.write_text("edited by hand\n", encoding="utf-8")
+    ctx = setting_env.hook("sd-gen-1")["hookSpecificOutput"]["additionalContext"]
+    assert (PROJECT_LINE.format("beta") + "\nGENERATED FILES DIFFER: .claude/agents/beta--helper.md was changed "
+            "since it was generated; run simplex project use beta again — run simplex project use beta, then "
+            "start a new session\n") in ctx
+    agent.unlink()
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nroles: []\n", encoding="utf-8")
+    digest = session_digest.generate_digest()
+    assert ("GENERATED FILES DIFFER: manifest or its files changed since simplex project use beta; run it "
+            "again (+1 more) — run simplex project use beta") in digest
+
+
+def test_generated_files_differ_line_never_in_branch_mode(setting_env):
+    agent = _generate_beta(setting_env)
+    agent.write_text("edited by hand\n", encoding="utf-8")
+    ctx = setting_env.hook("sd-gen-2")["hookSpecificOutput"]["additionalContext"]
+    assert "GENERATED FILES DIFFER" not in ctx and "Project: `" not in ctx
+
+
+def test_a_failing_generation_check_is_no_line(setting_env, monkeypatch):
+    from project_relay import generator
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setattr(generator, "check", _raise)
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "GENERATED FILES DIFFER" not in digest
 
 
 def _old_brain_parser(content):
