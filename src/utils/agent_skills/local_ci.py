@@ -56,6 +56,8 @@ FAIL_TAIL_LINES = 30
 _RUNNER_UNSET = ("SIMPLEX_PROJECT", "CLAUDE_ENV_FILE", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID",
                  "SIMPLEX_CI_DIR")
 _GH_LOGIN = "run: gh auth login"
+_GH_CHECK = "check: gh auth status, or run: gh auth login"
+API_ERROR_CHARS = 200
 
 
 class CIUnavailable(Exception):
@@ -86,13 +88,15 @@ def _gh(args: List[str]) -> subprocess.CompletedProcess:
 
 
 def gh_problem() -> Optional[str]:
-    """None when gh is installed and logged in, otherwise what is wrong (names gh auth login)."""
+    """None when gh is installed and an authenticated API call works, otherwise what is wrong.
+    Judged by the API call itself, not `gh auth status`: that exits 1 when any account on any
+    host has a problem, even while the active github.com token works."""
     try:
-        result = _gh(["auth", "status"])
+        result = _gh(["api", "user", "--jq", ".login"])
     except CIUnavailable as e:
         return str(e)
     if result.returncode != 0:
-        return f"gh is not logged in — {_GH_LOGIN}"
+        return f"gh api user failed: {_api_error(result)} — {_GH_CHECK}"
     return None
 
 
@@ -113,8 +117,11 @@ def github_slug(repo_root: Path) -> str:
 
 
 def _api_error(result: subprocess.CompletedProcess) -> str:
-    lines = [ln for ln in (result.stderr or result.stdout or "").splitlines() if ln.strip()]
-    return lines[-1].strip() if lines else f"exit {result.returncode}"
+    """gh's own error text on one line, trimmed; 'exit N' when it printed nothing."""
+    text = " ".join((result.stderr or result.stdout or "").split())
+    if not text:
+        return f"exit {result.returncode}"
+    return text if len(text) <= API_ERROR_CHARS else text[:API_ERROR_CHARS - 3] + "..."
 
 
 def _latest_statuses(sha: str, repo_root: Optional[Path] = None) -> Dict[str, Optional[dict]]:
@@ -122,8 +129,7 @@ def _latest_statuses(sha: str, repo_root: Optional[Path] = None) -> Dict[str, Op
     slug = github_slug(Path(repo_root or REPO_ROOT))
     result = _gh(["api", f"repos/{slug}/commits/{sha}/statuses?per_page=100"])
     if result.returncode != 0:
-        problem = gh_problem()
-        raise CIUnavailable(problem or f"GitHub API call failed: {_api_error(result)}")
+        raise CIUnavailable(f"GitHub API call failed: {_api_error(result)} — {_GH_CHECK}")
     try:
         items = json.loads(result.stdout or "[]")
     except json.JSONDecodeError as e:
@@ -165,8 +171,8 @@ def clone_at(repo_root: Path, sha: str, dest: Path) -> Path:
     return dest
 
 
-def _remove_tree(path: Path) -> None:
-    """rmtree that also clears read-only git objects (Windows)."""
+def _remove_tree(path: Path, out: Callable = print) -> None:
+    """rmtree that also clears read-only git objects (Windows); a WARN names what is left."""
     def _retry(func, p, _exc):
         try:
             os.chmod(p, stat.S_IWRITE)
@@ -177,6 +183,8 @@ def _remove_tree(path: Path) -> None:
         shutil.rmtree(path, onexc=_retry)
     else:
         shutil.rmtree(path, onerror=_retry)
+    if path.exists():
+        out(f"WARN the temp folder {path} could not be deleted (a file in it is in use) — delete it by hand")
 
 
 # ── steps ────────────────────────────────────────────────────────────────────
@@ -333,19 +341,27 @@ def _machine() -> str:
         return "?"
 
 
+# GitHub's answer for a sha the repository does not have: HTTP 422 "No commit found for SHA: ...".
+# A bare 404 "Not Found" means the token cannot see the repository, not that the commit is unpushed.
+_NO_SUCH_COMMIT = re.compile(r"No commit found", re.IGNORECASE)
+
+
 def report_record(record: dict, repo_root: Path, ref: str = "HEAD", out: Callable = print) -> bool:
     """Post one saved record as a commit status. Every problem is a WARN line; True when posted."""
     sha, short = record["sha"], record["sha"][:12]
     again = "simplex ci report" + ("" if ref == "HEAD" else f" --ref {short}")
-    problem = gh_problem()
-    if problem:
-        out(f"WARN not reported: {problem}, then: {again}")
-        return False
     try:
         slug = github_slug(repo_root)
+        # The lookup is itself the authenticated API call that shows gh is usable (not `gh auth
+        # status`, which exits 1 for a problem on any other account or host).
         known = _gh(["api", f"repos/{slug}/commits/{sha}"])
         if known.returncode != 0:
-            out(f"WARN {short} is not on GitHub yet — push it, then run: {again}")
+            error = _api_error(known)
+            if _NO_SUCH_COMMIT.search(error):
+                out(f"WARN {short} is not on GitHub yet — push it, then run: {again}")
+            else:
+                out(f"WARN not reported: GitHub commit lookup failed: {error} — {_GH_CHECK}; "
+                    f"afterwards run: {again}")
             return False
         posted = _gh(["api", "-X", "POST", f"repos/{slug}/statuses/{sha}",
                       "-f", f"state={record['state']}", "-f", f"context={record['context']}",
@@ -405,7 +421,7 @@ def run_ci(repo_root: Path = REPO_ROOT, ref: str = "HEAD", steps=None, keep: boo
         if keep:
             out(f"kept: {tmp}")
         else:
-            _remove_tree(tmp)
+            _remove_tree(tmp, out)
     seconds = time.monotonic() - started
     green = bool(results) and all(r["state"] != "failed" for r in results)
     state = "success" if green else "failure"

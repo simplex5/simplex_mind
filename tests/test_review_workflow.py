@@ -386,6 +386,20 @@ def test_merge_master_skip_ci_check_records_the_reason(tmp_path, monkeypatch, ca
     assert _git(root, "log", "-1", "--format=%(trailers)", "master") == "Co-Authored-By: Bot <bot@example.com>"
 
 
+def test_merge_master_skip_ci_check_on_all_green_is_a_normal_merge(tmp_path, monkeypatch, capsys):
+    """Nothing was skipped: no WARNING and no 'Local CI check skipped' line in master's history."""
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch)
+    develop_sha = _git(root, "rev-parse", "develop")
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True, skip_ci_check=True))
+    captured = capsys.readouterr()
+    assert f"[git_commit] local CI green on macos, linux, windows ({develop_sha[:7]})" in captured.out
+    assert "WARNING" not in captured.err
+    assert "Local CI check skipped" not in _git(root, "log", "-1", "--format=%B", "master")
+    assert "x = 2" in _git(root, "show", "master:src/a.py")
+
+
 def test_merge_master_skip_ci_check_merges_when_ci_unavailable(tmp_path, monkeypatch, capsys):
     root = _repo_with_develop_and_master(tmp_path)
     monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)

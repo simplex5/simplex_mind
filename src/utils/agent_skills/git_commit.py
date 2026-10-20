@@ -591,8 +591,8 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
             sys.exit(1)
         skip_reason = f"not checked ({e})"
     else:
-        if getattr(args, "skip_ci_check", False):
-            skip_reason = ", ".join(not_green) if not_green else f"nothing — green on {os_names}"
+        if not_green and getattr(args, "skip_ci_check", False):
+            skip_reason = ", ".join(not_green)
         elif not_green:
             print(f"[git_commit] local CI not green on develop {short} — not merging: "
                   f"{', '.join(not_green)}. {hint}", file=sys.stderr)

@@ -38,28 +38,43 @@ def repo(tmp_path, monkeypatch):
     return {"path": r, "sha": _git(r, "rev-parse", "HEAD"), "records": tmp_path / "ci-records"}
 
 
-class FakeGH:
-    """Stands in for _gh: logged in or not, installed or not, commits GitHub knows, statuses."""
+NOT_LOGGED_IN = ("To get started with GitHub CLI, please run:  gh auth login\n"
+                 "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.")
 
-    def __init__(self, installed=True, logged_in=True, known=(), statuses=None, api_ok=True):
+
+class FakeGH:
+    """Stands in for _gh, answering as gh does: installed or not, logged in or not, what
+    `gh auth status` exits with (gh exits 1 when ANY account on any host has a problem),
+    the commits GitHub knows and how an unknown one is answered, the statuses."""
+
+    def __init__(self, installed=True, logged_in=True, known=(), statuses=None, api_ok=True,
+                 auth_status_rc=None, lookup_error="gh: No commit found for SHA: {sha} (HTTP 422)"):
         self.installed, self.logged_in, self.known = installed, logged_in, set(known)
         self.statuses, self.api_ok, self.calls = statuses or [], api_ok, []
+        self.auth_status_rc = (0 if logged_in else 1) if auth_status_rc is None else auth_status_rc
+        self.lookup_error = lookup_error
 
     def __call__(self, args):
         self.calls.append(list(args))
         if not self.installed:
             raise local_ci.CIUnavailable("gh not found — install the GitHub CLI, then run: gh auth login")
         if args[:2] == ["auth", "status"]:
-            return subprocess.CompletedProcess(args, 0 if self.logged_in else 1, "", "")
-        if not self.logged_in or not self.api_ok:
-            return subprocess.CompletedProcess(args, 1, "", "HTTP 500: boom")
+            return subprocess.CompletedProcess(args, self.auth_status_rc, "", "")
+        if not self.logged_in:
+            return subprocess.CompletedProcess(args, 4, "", NOT_LOGGED_IN)
+        if not self.api_ok:
+            return subprocess.CompletedProcess(args, 1, "", "gh: Server Error\n(HTTP 500)")
+        if args[:2] == ["api", "user"]:
+            return subprocess.CompletedProcess(args, 0, "someone\n", "")
         if args[1] == "-X":
             return subprocess.CompletedProcess(args, 0, "{}", "")
         path = args[1]
         if path.endswith("/statuses?per_page=100"):
             return subprocess.CompletedProcess(args, 0, json.dumps(self.statuses), "")
         sha = path.rsplit("/", 1)[-1]
-        return subprocess.CompletedProcess(args, 0 if sha in self.known else 1, "{}", "HTTP 422")
+        if sha in self.known:
+            return subprocess.CompletedProcess(args, 0, "{}", "")
+        return subprocess.CompletedProcess(args, 1, "", self.lookup_error.format(sha=sha))
 
     def posts(self):
         return [c for c in self.calls if c[:3] == ["api", "-X", "POST"]]
@@ -276,7 +291,71 @@ def test_gh_missing_still_records_warns_and_exits_by_the_tests(repo, monkeypatch
 def test_gh_not_logged_in_warns_with_the_login_command(repo, monkeypatch):
     monkeypatch.setattr(local_ci, "_gh", FakeGH(logged_in=False, known={repo["sha"]}))
     rc, out = _run(repo, [("ruff", _ok())])
-    assert rc == 0 and "WARN not reported: gh is not logged in — run: gh auth login, then: simplex ci report" in out
+    assert rc == 0 and "WARN not reported: GitHub commit lookup failed: To get started with GitHub CLI" in out
+    assert "check: gh auth status, or run: gh auth login; afterwards run: simplex ci report" in out
+    assert "is not on GitHub yet" not in out
+
+
+def test_a_failing_gh_auth_status_with_a_working_api_still_reports(repo, monkeypatch):
+    """gh auth status exits 1 when another account or host has a problem; the token in use works."""
+    gh = FakeGH(known={repo["sha"]}, auth_status_rc=1)
+    monkeypatch.setattr(local_ci, "_gh", gh)
+    assert local_ci.gh_problem() is None
+    rc, out = _run(repo, [("ruff", _ok())])
+    assert rc == 0 and "OK reported local-ci/linux success" in out and len(gh.posts()) == 1
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(statuses=NEWEST_FIRST, auth_status_rc=1))
+    assert local_ci.ci_states(repo["sha"], repo["path"])["local-ci/macos"] == "success"
+
+
+def test_an_api_failure_carries_ghs_own_error(repo, monkeypatch):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(api_ok=False))
+    problem = local_ci.gh_problem()
+    assert problem == ("gh api user failed: gh: Server Error (HTTP 500) — "
+                       "check: gh auth status, or run: gh auth login")
+    with pytest.raises(local_ci.CIUnavailable) as exc:
+        local_ci.ci_states(repo["sha"], repo["path"])
+    assert "GitHub API call failed: gh: Server Error (HTTP 500)" in str(exc.value)
+    assert "not logged in" not in str(exc.value)
+    long = subprocess.CompletedProcess([], 1, "", "x" * 500)
+    assert len(local_ci._api_error(long)) == local_ci.API_ERROR_CHARS
+
+
+def test_a_lookup_failure_that_is_not_a_missing_commit_is_not_push_first(repo, monkeypatch):
+    """A 404 from a token that cannot see the private repo, a 5xx or a rate limit is not 'push it'."""
+    gh = FakeGH(lookup_error="gh: Not Found (HTTP 404)")
+    monkeypatch.setattr(local_ci, "_gh", gh)
+    rc, out = _run(repo, [("ruff", _ok())])
+    assert rc == 0 and gh.posts() == []
+    assert "is not on GitHub yet" not in out
+    assert "WARN not reported: GitHub commit lookup failed: gh: Not Found (HTTP 404)" in out
+    assert "check: gh auth status, or run: gh auth login" in out
+
+
+def test_steps_run_without_the_sessions_project_and_env_file(repo, monkeypatch):
+    monkeypatch.setattr(local_ci, "_gh", FakeGH(known={repo["sha"]}))
+    monkeypatch.setenv("CLAUDE_ENV_FILE", "/live/session/env")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "someproject")
+    monkeypatch.setenv("PYTHONPATH", "/elsewhere")
+    seen = {}
+    _run(repo, [("ruff", lambda ctx: seen.update(ctx["env"]) or local_ci.StepResult(True))])
+    assert "CLAUDE_ENV_FILE" not in seen and "SIMPLEX_PROJECT" not in seen
+    assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[0].endswith("src")
+    assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[1] == "/elsewhere"
+
+
+def test_a_temp_folder_that_cannot_be_deleted_is_named_in_a_warn(monkeypatch, tmp_path):
+    stuck = tmp_path / "simplex-ci-stuck"
+    (stuck / "brain").mkdir(parents=True)
+    real_rmtree = local_ci.shutil.rmtree
+    monkeypatch.setattr(local_ci.shutil, "rmtree", lambda path, **kw: None)   # a file in use: nothing goes
+    lines = []
+    local_ci._remove_tree(stuck, lines.append)
+    assert lines == [f"WARN the temp folder {stuck} could not be deleted (a file in it is in use) — "
+                     "delete it by hand"]
+    monkeypatch.setattr(local_ci.shutil, "rmtree", real_rmtree)
+    lines.clear()
+    local_ci._remove_tree(stuck, lines.append)
+    assert lines == [] and not stuck.exists()
 
 
 def test_report_without_a_saved_record_is_an_error(repo, monkeypatch):
@@ -323,7 +402,7 @@ def test_ci_states_raises_when_github_cannot_be_asked(repo, monkeypatch):
     with pytest.raises(local_ci.CIUnavailable, match="gh auth login"):
         local_ci.ci_states(repo["sha"], repo["path"])
     monkeypatch.setattr(local_ci, "_gh", FakeGH(api_ok=False))
-    with pytest.raises(local_ci.CIUnavailable, match="GitHub API call failed: HTTP 500"):
+    with pytest.raises(local_ci.CIUnavailable, match=r"GitHub API call failed: gh: Server Error \(HTTP 500\)"):
         local_ci.ci_states(repo["sha"], repo["path"])
 
 

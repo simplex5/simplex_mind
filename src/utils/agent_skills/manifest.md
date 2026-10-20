@@ -1,8 +1,9 @@
 # agent_skills/ — Skills Manifest
 
 All tools agents and humans invoke — by script path (canonical, always works) or via the
-installed `simplex` CLI. CI (`.github/workflows/ci.yml`) runs `ruff` + `pytest` on every
-push and PR to develop/master: a new tool needs a test. Tests are hermetic: `tests/conftest.py`
+installed `simplex` CLI. CI runs locally per machine with `simplex ci` (commit status
+`local-ci/<os>`); the cloud workflow (`.github/workflows/ci.yml`) runs only by its manual
+button (SIMP-L3-059). A new tool needs a test. Tests are hermetic: `tests/conftest.py`
 redirects memory.db, hooks.db and conversation_history.db to tmp, fails the run if any new `*.db` appears under `database/`,
 and forces `core.fsmonitor=false` for every git the suite runs.
 

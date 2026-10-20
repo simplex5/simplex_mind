@@ -7,14 +7,18 @@ import doctor
 _REAL_VERSION_PROBE = doctor._installed_claude_version
 
 
-def _gh_answers(installed=True, logged_in=True):
+def _gh_answers(installed=True, logged_in=True, auth_status_rc=0):
     import subprocess
     import local_ci
 
     def fake(args):
         if not installed:
             raise local_ci.CIUnavailable("gh not found — install the GitHub CLI, then run: gh auth login")
-        return subprocess.CompletedProcess(args, 0 if logged_in else 1, "", "")
+        if args[:2] == ["auth", "status"]:
+            return subprocess.CompletedProcess(args, auth_status_rc, "", "")
+        if logged_in:
+            return subprocess.CompletedProcess(args, 0, "someone\n", "")
+        return subprocess.CompletedProcess(args, 1, "", "HTTP 401: Bad credentials (https://api.github.com/user)")
     return fake
 
 
@@ -25,7 +29,7 @@ def _no_machine_probes(monkeypatch):
     from conversation import conversation_ingest
     import local_ci
     monkeypatch.setattr(doctor, "_installed_claude_version", lambda: None)
-    monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed=False))   # no real gh auth status
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed=False))   # no real gh call
     monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
     monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
 
@@ -283,6 +287,23 @@ def test_local_ci_ok_when_gh_is_logged_in(fake_repo, monkeypatch, capsys):
     monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
     assert _run_main(monkeypatch, ["--root", str(fake_repo())]) == 0
     assert "[ OK ] local ci: gh logged in (reports as local-ci/macos)" in capsys.readouterr().out
+
+
+def test_local_ci_ok_when_gh_auth_status_fails_but_the_api_works(fake_repo, monkeypatch, capsys):
+    """gh auth status exits 1 for a problem on any other account or host; doctor judges by the API."""
+    import local_ci
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(auth_status_rc=1))
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    assert _run_main(monkeypatch, ["--root", str(fake_repo())]) == 0
+    assert "[ OK ] local ci: gh logged in" in capsys.readouterr().out
+
+
+def test_local_ci_warn_names_ghs_own_error(fake_repo, monkeypatch, capsys):
+    import local_ci
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(logged_in=False))
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    _run_main(monkeypatch, ["--root", str(fake_repo())])
+    assert "-> gh api user failed: HTTP 401: Bad credentials" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("installed,logged_in", [(False, False), (True, False)])

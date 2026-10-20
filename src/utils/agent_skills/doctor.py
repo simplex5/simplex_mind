@@ -634,10 +634,11 @@ def check_local_ci(root: Path) -> dict:
         from . import local_ci
     except ImportError:
         import local_ci
-    if local_ci.gh_problem() is None:
+    problem = local_ci.gh_problem()   # an authenticated API call, the same test simplex ci uses
+    if problem is None:
         return _result("local ci", OK, f"gh logged in (reports as {local_ci.os_context()})")
     return _result("local ci", WARN,
-                   "gh not found / not logged in — simplex ci cannot report; run: gh auth login")
+                   "gh not found / not logged in — simplex ci cannot report; run: gh auth login", problem)
 
 
 CHECKS = [
