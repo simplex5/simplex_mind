@@ -8,7 +8,7 @@ back as `04-2026-10-20_local-ci-manual-tests_reviewed.md`. Ticket SIMP-L3-059 cl
 `local-ci/macos` from L3 (Mac), `local-ci/linux` from D1 (Linux) and `local-ci/windows` from D2 (Windows).
 `merge-master` now refuses unless all three are green on develop's commit.
 
-**Verified against:** c55640f66051eb48acb167dff7826c4e00113668 (the code; this checklist's own commit follows it)
+**Verified against:** aaa9a9d0736c38612ffb5ad3310147bf7f329bbc (code unchanged since c55640f; later commits touch only this checklist)
 **Covers:** src/utils/agent_skills/local_ci.py, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py, .github/workflows/ci.yml
 **Branch under test:** develop. This check is only valid on a checkout that carries the code (a different branch
 runs different code).
@@ -74,7 +74,7 @@ runs different code).
       - `RESULT: GREEN — L3 py3.13…`
       - `OK reported local-ci/macos success for <the 12 characters from its first line> on simplex5/simplex_mind`
 
-      The first line reads `Local CI <12 characters> (HEAD) as local-ci/macos on L3, …`. Those 12 characters are the
+      The first line reads `local CI <12 characters> (HEAD) as local-ci/macos on L3, python …`. Those 12 characters are the
       commit under test: write them here: ____ . The time printed above it is your start time. Write it here: ____
       Fail: `RESULT: RED`, or a `WARN not reported` line. Paste the lines.
       Expected, do not report: `[SKIP] bootstrap`. The installer check runs only with `simplex ci --bootstrap`,
