@@ -24,6 +24,7 @@ never hides another.
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -506,6 +507,349 @@ def check_generation_record(root: Path) -> dict:
     return _result(name, OK, f"{recorded} - {files} file(s), {keys} key(s) match")
 
 
+# ── project layer readiness (plan step C9, SIMP-L3-062; memory #263: all OK in branch mode) ──
+
+_VERSION_CODE = "print('%d.%d.%d' % sys.version_info[:3])"
+_WINDOWS = sys.platform.startswith("win")
+
+
+def _cut(names, shown: int) -> str:
+    """`a, b, c +N more`: at most `shown` names."""
+    text = ", ".join(names[:shown])
+    return text + (f" +{len(names) - shown} more" if len(names) > shown else "")
+
+
+def _root_projects(root: Path) -> list:
+    """The projects <root>/projects.yaml registers, as resolver dicts
+    (project_resolver.load_projects builds them the same way)."""
+    projects = []
+    for name, cfg in (_parsed_yaml(root).get("projects") or {}).items():
+        cfg = cfg if isinstance(cfg, dict) else {}
+        projects.append({"name": name, "path": str(Path(str(cfg.get("path", ""))).expanduser()),
+                         "ticket_prefix": cfg.get("ticket_prefix", name.upper()[:4]),
+                         "ref_file": cfg.get("ref_file"), "branch": cfg.get("branch"),
+                         "manifest": cfg.get("manifest")})
+    return projects
+
+
+def _python_version(exe, imports: str, *flags: str):
+    """(version text, None) when `exe` runs `imports` and prints its version,
+    else (None, why). Never raises."""
+    try:
+        r = subprocess.run([str(exe), *flags, "-c", f"{imports}; {_VERSION_CODE}"], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=10)
+    except subprocess.TimeoutExpired:
+        return None, "took longer than 10 s"
+    except (OSError, ValueError) as e:
+        return None, f"{type(e).__name__}: {e}"
+    version = _version_tuple(r.stdout)
+    if r.returncode != 0 or version is None:
+        lines = (r.stderr or "").strip().splitlines()
+        return None, lines[-1].strip() if lines else f"exited {r.returncode}"
+    return ".".join(str(part) for part in version), None
+
+
+def _relay_path(root: Path, project: str, checks):
+    """The path the relay last resolved for one of `checks` (hooks.db check
+    names `<event>/<command id>`, as core.run_event logs them) of `project`,
+    from <root>/database/hooks.db (read-only); None when there is no hooks.db
+    or no row."""
+    db = root / "database" / "hooks.db"
+    if not checks or not db.exists():
+        return None
+    prefix = f"project={project} path="
+    marks = ", ".join("?" for _ in checks)
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            rows = con.execute(f"SELECT reason FROM hook_events WHERE hook = 'project_relay' "
+                               f"AND check_name IN ({marks}) ORDER BY id DESC LIMIT 200",
+                               sorted(checks)).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    for (reason,) in rows:
+        if not isinstance(reason, str) or not reason.startswith(prefix):
+            continue
+        # core.run_event logs `path=<resolved> repeat=<bool>` or `path=<resolved>: <failure>`
+        m = re.match(r"(.*?)(?: repeat=(?:True|False)$|: (?=could not start|timed out|exited|answered))",
+                     reason[len(prefix):])
+        if m:
+            return m.group(1)
+    return None
+
+
+def _manifest_file(project: dict) -> str:
+    named = project.get("manifest")
+    return str(Path(str(project.get("path", ""))).expanduser() / (named or "simplex.yaml"))
+
+
+def check_project_manifest(root: Path) -> dict:
+    """The active project's manifest and what it needs on this machine (project
+    layer spec 9): its project Python, its programs (and whether the relay found
+    the same ones), its requires: and its systems file."""
+    name = "project manifest"
+    setting, valid = _active_setting(root)
+    if not valid:
+        return _result(name, OK, "none — branch mode")
+    from project_relay import core, generator, manifest
+    project = generator._registered(setting) or next(
+        (p for p in _root_projects(root) if p["name"] == setting), {"name": setting, "path": ""})
+    try:
+        spec = manifest.load(project)
+    except core.ManifestError as e:
+        return _result(name, FAIL, f"{setting}: {e}",
+                       f"fix {_manifest_file(project)} (simplex project use {setting} checks it again)")
+    if spec is None:
+        systems = manifest.systems_path(project)
+        if systems.exists():
+            return _result(name, OK, f"{setting}: no manifest; systems file {systems}")
+        return _result(name, WARN, f"{setting}: no systems file at {systems}; the digest shows no systems for it",
+                       "create it (the project's section of its old brain branch's database/memory/systems.md)")
+    problems = []      # (problem, fix)
+    version = None
+    python = spec.hooks.python
+    if python is not None:
+        if not Path(python).is_file():
+            problems.append((f"project python {python} not found", f"create the project's venv at {python}"))
+        else:
+            version, why = _python_version(python, "import sys")
+            if version is None:
+                problems.append((f"project python {python} does not run ({why})",
+                                 f"repair the project's venv at {python}"))
+    found = []
+    for program in manifest._parse(spec.manifest).get("programs") or []:
+        resolved = shutil.which(program)
+        if not resolved:
+            problems.append((f"program {program} not found on PATH", f"install {program} or put it on PATH"))
+            continue
+        refused = core._program_refused(program)
+        if refused:
+            problems.append((refused, f"name {program}'s .exe in programs:"))
+            continue
+        found.append(f"{program}={resolved}")
+        checks = {f"{cmd.event}/{cmd.id}" for cmds in spec.hooks.hooks.values() for cmd in cmds
+                  if cmd.run == "program" and cmd.program == program}
+        last = _relay_path(root, setting, checks)
+        if last and not os.path.isabs(last):       # path= then holds why it could not start
+            problems.append((f"relay could not start {program} ({last}), doctor finds {resolved}",
+                             f"put {program} on Claude Code's PATH"))
+        elif last and os.path.normcase(last) != os.path.normcase(resolved):
+            problems.append((f"relay resolved {program} to {last}, doctor to {resolved}",
+                             f"make {program} resolve to one path on Claude Code's PATH and the shell's"))
+    for skill in spec.requires.skills:
+        if not (Path.home() / ".claude" / "skills" / skill).is_dir():
+            problems.append((f"required skill {skill} not found in ~/.claude/skills",
+                             f"install the skill {skill} into ~/.claude/skills/{skill}"))
+    for program in spec.requires.programs:
+        if not shutil.which(program):
+            problems.append((f"required program {program} not found on PATH", f"install {program}"))
+    if not spec.systems.exists():
+        problems.append((f"no systems file at {spec.systems}", f"create {spec.systems}"))
+    if problems:
+        more = f" (+{len(problems) - 1} more)" if len(problems) > 1 else ""
+        return _result(name, WARN, f"{setting} - {problems[0][0]}{more}", problems[0][1])
+    required = len(spec.requires.skills) + len(spec.requires.programs)
+    return _result(name, OK, f"{setting} - manifest ok; python {version or 'none'}; "
+                             f"programs {_cut(found, 3) or 'none'}; requires {required} present; "
+                             f"systems {spec.systems.name}")
+
+
+def _brain_python(root: Path):
+    """(path, note) of the interpreter the hooks run (.claude/settings.json):
+    on Windows `py`, always; elsewhere the venv's, else python3 on PATH. The
+    path is None when it is not found."""
+    if _WINDOWS:
+        return shutil.which("py"), "py, as the hooks run it on Windows"
+    venv = root / "venv" / "bin" / "python"
+    if venv.is_file():
+        return str(venv), ""
+    return shutil.which("python3"), "fallback: no venv"
+
+
+def check_brain_python(root: Path) -> dict:
+    """The brain's hook interpreter starts with -S (the relay's standard-library
+    start) and is Python 3.10 or newer (pyproject requires-python)."""
+    name = "brain python"
+    remedy = "SETUP-WINDOWS.md" if _WINDOWS else "scripts/bootstrap.sh"
+    exe, note = _brain_python(root)
+    if exe is None:
+        return _result(name, FAIL, "no py on PATH" if _WINDOWS else "no venv and no python3 on PATH", remedy)
+    shown = f"{exe} ({note})" if note else exe
+    version, why = _python_version(exe, "import sys, json", "-S")
+    if version is None:
+        return _result(name, FAIL, f"{shown} does not run with -S ({why})", remedy)
+    if _version_tuple(version) < (3, 10):
+        return _result(name, FAIL, f"{shown} is Python {version}; the brain needs 3.10 or newer", remedy)
+    return _result(name, OK, f"{shown} ({version}, -S ok)")
+
+
+RELAY_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SubagentStop")
+
+
+def check_relay_registration(root: Path) -> dict:
+    """.claude/settings.json registers the project relay on its six events with
+    an empty matcher, and the ticket gate and evidence capture on ^mcp__
+    (project layer spec 4.1, 5.1). Other entries are never unexpected."""
+    name = "relay"
+    remedy = "restore .claude/settings.json from git"
+    settings = root / ".claude" / "settings.json"
+    if not settings.exists():
+        return _result(name, FAIL, ".claude/settings.json missing", remedy)
+    try:
+        hooks = json.loads(settings.read_text(encoding="utf-8")).get("hooks")
+    except (OSError, ValueError, AttributeError) as e:
+        return _result(name, FAIL, f"settings.json unparseable ({type(e).__name__})", remedy)
+
+    def registered(event: str, script: str, matchers) -> bool:
+        entries = hooks.get(event) if isinstance(hooks, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict) or entry.get("matcher", "") not in matchers:
+                continue
+            for hook in entry.get("hooks") if isinstance(entry.get("hooks"), list) else []:
+                if isinstance(hook, dict) and script in str(hook.get("command", "")):
+                    return True
+        return False
+    missing = [f"project_relay/claude_code.py on {event}" for event in RELAY_EVENTS
+               if not registered(event, "project_relay/claude_code.py", ("", None))]
+    if not registered("PreToolUse", "tickets/pretooluse_gate.py", ("^mcp__",)):
+        missing.append("tickets/pretooluse_gate.py on PreToolUse ^mcp__")
+    if not registered("PostToolUse", "evidence_capture.py", ("^mcp__",)):
+        missing.append("evidence_capture.py on PostToolUse ^mcp__")
+    if missing:
+        return _result(name, FAIL, f"not registered: {', '.join(missing)}", remedy)
+    return _result(name, OK, f"registered on {len(RELAY_EVENTS)} events; ticket gate and evidence capture on ^mcp__")
+
+
+GENERATED_PATHS = (".claude/agents/demo--role.md", ".claude/skills/demo--proc/SKILL.md", ".mcp.json",
+                   ".claude/settings.local.json", "database/generated.json", "database/generated-backup/x")
+
+
+def check_generated_ignored(root: Path) -> dict:
+    """git ignores every path `simplex project use` generates (project layer
+    spec 7, 8 rule 7): a sample path per .gitignore pattern."""
+    name = "generated paths ignored"
+    try:
+        r = subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", "check-ignore", "--no-index",
+                            "--stdin"], input="\n".join(GENERATED_PATHS) + "\n", capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=10)
+    except Exception as e:
+        return _result(name, WARN, f"cannot run git check-ignore ({type(e).__name__})",
+                       "run doctor inside the git repo")
+    if r.returncode not in (0, 1):
+        lines = (r.stderr or "").strip().splitlines()
+        return _result(name, WARN, f"cannot run git check-ignore ({lines[0] if lines else r.returncode})",
+                       "run doctor inside the git repo")
+    ignored = set(r.stdout.splitlines())
+    missing = [p for p in GENERATED_PATHS if p not in ignored]
+    if missing:
+        return _result(name, FAIL, f"not ignored: {', '.join(missing)}", "restore .gitignore from git")
+    return _result(name, OK, f"{len(GENERATED_PATHS)} generated path patterns ignored")
+
+
+def check_changeover(root: Path) -> dict:
+    """The registered projects still in branch mode, and which ones `simplex
+    project use` would refuse (project layer spec 6, 9). Always OK: the
+    expected state until their migration (plan step C13, memory #263)."""
+    name = "changeover"
+    from project_relay import changeover, core
+    projects = _root_projects(root)
+    if not projects:
+        return _result(name, OK, "no registered projects")
+    groups = {"manifest": [], "branch": [], "neither": [], "unknown": []}
+    refused = []
+    for project in projects:
+        try:
+            if core.manifest_path(project) is not None:
+                groups["manifest"].append(project["name"])
+                continue
+            branch = project.get("branch")
+            if branch and not str(branch).startswith("-") and changeover._git(
+                    root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
+                refuses = changeover.refusal(project, repo=root)   # may raise: counted once, as unknown
+                groups["branch"].append(project["name"])
+                if refuses:
+                    refused.append(project["name"])
+            else:
+                groups["neither"].append(project["name"])
+        except Exception:
+            groups["unknown"].append(project["name"])
+    detail = (f"{len(projects)} project(s): {len(groups['manifest'])} with a manifest, "
+              f"{len(groups['branch'])} in branch mode")
+    if groups["branch"]:
+        detail += f" ({_cut(groups['branch'], 6)})"
+    if groups["neither"]:
+        detail += f", {len(groups['neither'])} with no manifest, no branch"
+    if groups["unknown"]:
+        detail += f", {len(groups['unknown'])} unknown ({_cut(groups['unknown'], 6)})"
+    if refused:
+        detail += f"; project use would refuse {len(refused)}: {_cut(refused, 6)}"
+    return _result(name, OK, detail)
+
+
+def _local_mcp_servers(root: Path) -> list:
+    """The MCP servers in ~/.claude.json's local scope for the brain folder.
+    Raises OSError or ValueError when the file exists but cannot be read."""
+    path = Path.home() / ".claude.json"
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data.get("projects") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return []
+    from project_relay import generator
+    wanted = {generator._norm(str(root)), generator._norm(str(root.resolve()))}
+    for key, entry in entries.items():
+        if isinstance(key, str) and generator._norm(key) in wanted and isinstance(entry, dict):
+            servers = entry.get("mcpServers")
+            return sorted(servers) if isinstance(servers, dict) else []
+    return []
+
+
+def check_machine_content(root: Path) -> dict:
+    """Machine-level skills, agents and the brain folder's local-scope MCP
+    servers that no registered manifest names under requires: (project layer
+    spec 3.8, 9): to be decided at each project's migration (plan step C13).
+    Accepted limit: Claude Code rewrites ~/.claude.json often, so a read that
+    lands mid-write gives a one-off `cannot read ~/.claude.json` WARN."""
+    name = "machine-level content"
+    claude = Path.home() / ".claude"
+    skills_dir, agents_dir = claude / "skills", claude / "agents"
+    skills = sorted(d.name for d in skills_dir.iterdir()
+                    if d.is_dir() and not d.name.startswith(".")) if skills_dir.is_dir() else []
+    agents = sorted(f.stem for f in agents_dir.glob("*.md")
+                    if f.is_file() and not f.name.startswith(".")) if agents_dir.is_dir() else []
+    try:
+        servers = _local_mcp_servers(root)
+    except (OSError, ValueError) as e:
+        return _result(name, WARN, f"cannot read ~/.claude.json ({type(e).__name__}: {e})",
+                       "repair or move aside ~/.claude.json (Claude Code rewrites it)")
+    expected = set()
+    projects = _root_projects(root)
+    for project in projects:
+        try:
+            from project_relay import manifest
+            spec = manifest.load(project, projects)
+        except Exception:
+            continue
+        if spec is not None:
+            expected.update(spec.requires.skills)
+    unexpected_skills = [s for s in skills if s not in expected]
+    n = len(unexpected_skills) + len(agents) + len(servers)
+    if not n:
+        n_expected = len([s for s in skills if s in expected])
+        return _result(name, OK, "none outside requires:" + (f" ({n_expected} expected)" if n_expected else ""))
+    parts = [f"{label} {_cut(items, 4)}" for label, items in
+             (("skills", unexpected_skills), ("agents", agents), ("MCP servers", servers)) if items]
+    listed = "; ".join(parts)
+    _, valid = _active_setting(root)
+    if not valid:
+        return _result(name, OK, f"{n} item(s) to decide at migration (plan step C13): {listed}")
+    return _result(name, WARN, f"{n} item(s) outside any manifest: {listed}",
+                   "move each into a project's manifest (procedures, roles, mcp_servers) or name it under requires:")
+
+
 def check_branch_mapping(root: Path) -> dict:
     branch = _current_branch(root)
     if not branch:
@@ -720,6 +1064,12 @@ CHECKS = [
     check_active_project,
     check_config_branches,
     check_generation_record,
+    check_project_manifest,
+    check_brain_python,
+    check_relay_registration,
+    check_generated_ignored,
+    check_changeover,
+    check_machine_content,
     check_master_develop_only,
 ]
 

@@ -331,7 +331,8 @@ gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of t
 branch), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `bench`
 (SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
-reporting `Binary file matches`). `doctor.py` runs 19 health checks with per-check remediation, exit 1 when degraded;
+reporting `Binary file matches`). `doctor.py` runs 29 health checks with per-check remediation, exit 1 when degraded;
+since 2026-10-20 (SIMP-L3-062, plan step C9) it also runs six project-layer readiness checks (project manifest, brain python, relay, generated paths ignored, changeover, machine-level content), all OK on a machine in branch mode with no setting (memory #263);
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established
