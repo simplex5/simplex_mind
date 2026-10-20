@@ -2,17 +2,26 @@
 
 Written 2026-10-19 on D1 for any other session or computer. It describes how the sessions of
 2026-10-18 and 2026-10-19 ran simplex_dashboard's checklists, so the next session works the same
-way. Building this into the system for every session is **SIMP-D1-110** (part of SIMP-D1-108);
-until then, follow this file. The tools are in `tools/checklist-pass/`.
+way.
+
+**Updated 2026-10-20: the procedure now lives in the brain.** SIMP-D1-110 built it in for every
+session and every project. The brain's `checklist-pass` skill (`simplex_mind/.claude/skills/checklist-pass/`)
+is the procedure; CLAUDE.md and AGENTS.md rule 4 require it; `simplex checklist marks <results.json>`
+puts a pass's results into the runner for any project's checklist. Follow the skill. This file
+stays as the dashboard-specific detail the skill points to: the dashboard sandbox
+(`tools/checklist-pass/make_sandbox.sh`, which adds a dashboard copy and a server), what an agent
+can check on the dashboard's pages, and the known problems below.
 
 ## The user's rules (memory.db; quote them, do not reinterpret)
 
-- **#438, the workflow.** After a checklist is made, the agent performs the steps it sensibly can
-  and marks them pass or fail with its evidence; the user does the multi-step and UI-facing steps.
-  Every item stays (nothing deleted, agent-done ones included); steps needing the user are left
-  blank. The user reads the checklist with the agent's evidence.
+- **#471 (replaces #438), the workflow.** After a checklist is made, the agent performs the steps
+  it sensibly can and marks them pass or fail with its evidence; the user does the multi-step and
+  UI-facing steps. Steps needing the user are left blank. The evidence lives **only in the
+  runner's marks**, never as `[agent]` text in the checklist `.md`: the brain's commit guard
+  refuses such a line, and `simplex checklist audit` and the session digest flag one.
   User: "you do as many of the tasks as what makes sense, and you have me do the tasks that could be
-  multi-step or more UI facing ... leave the checklist items in there taht you do."
+  multi-step or more UI facing"; "you didnt mark it pass in the actual ui"; "strip the agent lines
+  from the files it hsould only be in teh checklists made."
 - **#446, no re-test rounds for stale text.** When a step fails only because its text is out of
   date (the app is right), the user does not want a separate re-test round. "i don't care about
   retesting but just archive i guess."
@@ -54,10 +63,13 @@ until then, follow this file. The tools are in `tools/checklist-pass/`.
    checklists of the first pass were stale text, none an app bug; sending them back cost the user a re-test round
    they then waived (#446). Correct the step's text (re-stamp `Verified against`), re-check it,
    and record the stale finding on its ticket as fixed.
-6. **Put the results where the user reads them:** `tools/checklist-pass/apply_marks.py <results.json>`
-   writes them into the runner's marks (`data/marks/`) with each step's fingerprint, through the
-   live server's `PUT .../marks` with `merge` when it answers (else the file directly). It never
-   touches a step the user already marked. The user then sees the evidence in the Checklists runner.
+6. **Put the results where the user reads them:** `simplex checklist marks <results.json>` (from
+   simplex_mind) writes them into the runner's marks (`data/marks/`) with each step's fingerprint,
+   through the live server's `PUT .../marks` with `merge` when it answers (else the file directly).
+   It never touches a step the user already marked, refuses a checklist file that holds `[agent]`
+   text, and ends with the count the page shows. The results file is the only place the evidence
+   is written; the checklist file gets only stale-text corrections. The older
+   `tools/checklist-pass/apply_marks.py` still works for this repo's own checklists.
 7. **Check the user's server is current.** On 2026-10-19 the user's server had been running since
    before most of the fixes under test while their P2 "restart" was ticked
    (`ps -o lstart= -p $(pgrep -f "python -m server")` against the newest merge time).
@@ -65,7 +77,7 @@ until then, follow this file. The tools are in `tools/checklist-pass/`.
 ## 2. The user's review round (they send `reviewed: <path>`)
 
 In this order, per checklist:
-1. Read their marks and any text they wrote (a box left unticked, a note that is not `[agent]`).
+1. Read their marks and any text they wrote (a box left unticked, a note in the runner that is not `[agent]`).
    Their note is a finding on the ticket the step belongs to (`ticket_update --finding ... --found-by
    user`), or a new ticket only if it is an entirely new bug.
 2. Find the checklist's tickets: those whose `checklist` field names the file
@@ -105,5 +117,6 @@ In this order, per checklist:
 
 - The first full pass: DASH-D1-068 (notes, agent ids, results); its papers in
   `.work/DASH-D1-068/` on D1 (git-ignored, D1 only).
-- The workflow change for the brain: SIMP-D1-108 (epic) and SIMP-D1-110 (this integration).
-- Memories #438, #439, #446, #447, #448, #450 hold the rules and rulings above.
+- The workflow change for the brain: SIMP-D1-108 (epic) and SIMP-D1-110 (this integration, built
+  2026-10-20; its checklist is `simplex_mind/testing/2026-10-20/02-2026-10-20_checklist-agent-pass-manual-tests.md`).
+- Memories #471 (replaces #438), #439, #446, #447, #448, #450 and #472 hold the rules and rulings above.
