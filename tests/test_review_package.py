@@ -1,4 +1,5 @@
 """simplex review-package: the diff for a review, handed over as a file (SIMP-D1-079)."""
+import re
 import subprocess
 
 import pytest
@@ -39,6 +40,14 @@ def _run(capsys, *argv):
     return rc, out.out, out.err
 
 
+def _written(out):
+    """The path from the 'wrote <path>: N commit(s), ...' line. The path is cut at ': <digits> commit(s)', not at
+    the first colon, which on Windows is the drive letter's (C:/...)."""
+    match = re.search(r"^wrote (.+?): \d+ commit\(s\)", out, re.MULTILINE)
+    assert match, f"no 'wrote <path>: N commit(s)' line in: {out!r}"
+    return match.group(1)
+
+
 def test_commit_range_writes_three_sections(repo, capsys):
     rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(repo["path"]),
                       "--base", repo["base"], "--head", repo["head"])
@@ -61,7 +70,7 @@ def test_working_tree_snapshot_includes_untracked_and_leaves_index_alone(repo, c
     assert "(working tree snapshot)" in out
     assert "0 commit(s), 2 file(s)," in out
     assert _git(r, "status", "--porcelain") == before, "the real index or tree was touched"
-    written = out.split("wrote ")[1].split(":")[0]
+    written = _written(out)
     text = open(written, encoding="utf-8").read()
     assert "+three" in text and "+fresh" in text
     assert "(none)\n(the working tree holds changes on top of these that are not committed)" in text
@@ -75,7 +84,7 @@ def test_a_snapshot_over_commits_lists_the_commits_under_it(repo, capsys):
     (r / "new.txt").write_text("fresh\n", encoding="utf-8")
     rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(r), "--base", repo["head"])
     assert rc == 0 and "1 commit(s), 2 file(s)," in out
-    text = open(out.split("wrote ")[1].split(":")[0], encoding="utf-8").read()
+    text = open(_written(out), encoding="utf-8").read()
     commits = text.split("## Commits\n")[1].split("\n\n## Files changed")[0].splitlines()
     assert commits[0].endswith(" piece one")
     assert commits[1] == "(the working tree holds changes on top of these that are not committed)"
@@ -89,7 +98,7 @@ def test_snapshot_head_is_the_next_rounds_base(repo, capsys):
     (r / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
     rc, out, _ = _run(capsys, "--ticket", "ALPH-D1-001", "--repo", str(r), "--base", first_head)
     assert rc == 0
-    text = open(out.split("wrote ")[1].split(":")[0], encoding="utf-8").read()
+    text = open(_written(out), encoding="utf-8").read()
     assert "+four" in text and "+three" not in text
 
 
