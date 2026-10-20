@@ -240,9 +240,20 @@ claude_code:
 - **Claude Code translation:**
   - The generator writes the servers to a git-ignored `.mcp.json` in the brain folder.
   - It lists their names under `enabledMcpjsonServers` in `.claude/settings.local.json`.
-  - It does **not** edit `~/.claude.json`, which Claude Code itself rewrites while running. Whether
-    `enabledMcpjsonServers` is honoured from `settings.local.json` is checked live in plan step C4 before the
-    generator is built.
+  - It does **not** edit `~/.claude.json`, which Claude Code itself rewrites while running.
+  - **Checked live in plan step C4 (Claude Code 2.1.304, Windows):**
+    - `enabledMcpjsonServers` in `settings.local.json` is honoured. An interactive session connects the server
+      with no approval prompt.
+    - Without the key the approval prompt appears.
+    - Claude Code's own per-folder record in `~/.claude.json` stays empty either way.
+  - `claude mcp list` shows such a server as "Pending approval" even when the key enables it, so doctor
+    **MUST NOT** judge enablement from `claude mcp list`. It checks the key in `settings.local.json` against
+    the generation record instead.
+  - Headless `claude -p` sessions load every server in `.mcp.json` **without** any approval (C4). A headless
+    run started in the brain folder therefore gets the active project's servers. That is harmless for the
+    brain's headless runs today: the distiller, the subconscious audit (through the distiller's runner) and the
+    bench all run in temporary folders (`distiller.py`, `agent_bench.py`). It is also the reason
+    generated servers come only from registered projects (section 8).
 - A server already registered by hand in Claude Code's local scope for the brain folder is removed there
   (`claude mcp remove --scope local <name>`) when a manifest declares it, or it would be registered twice
   (section 10).
@@ -367,12 +378,18 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
      SessionStart hook receives.
    - Tickets and memory written by brain tools the agent runs then go to the session's project even after a
      mid-session switch, and the setting-drift marker warns about the switch.
-   - **Format, checked live in plan step C4 before it is relied on:** Claude Code passes only plain
-     `NAME=value` lines to its PowerShell tool (from 2.1.296; any `export` line gives PowerShell none of them),
-     while its Bash tool sources the file as a preamble, where a plain assignment may not reach child processes
-     without `export`. C4 settles which format reaches a Python process from both tools.
-   - Until it does, and for any agent with no equivalent, shell-run tools fall back to the live setting (the
-     hooks are unaffected: they take the stamp).
+   - **Format (MUST), checked live in plan step C4 on Claude Code 2.1.304, Windows:** the hook writes exactly
+     one line, `export SIMPLEX_PROJECT=<name>`, with a literal value: no quotes, no `$` references, nothing else
+     in the line.
+     - With that line, the Bash tool, the PowerShell tool and a Python process started from either one all see
+       the value.
+     - A plain `SIMPLEX_PROJECT=<name>` line reaches PowerShell and its child processes, and sets a Bash shell
+       variable, but a Python process started from Bash does **not** see it (not exported).
+     - So the docs' "any `export` line gives PowerShell none" does not hold for this simple form.
+     - Project names are slugs, so the literal-value rule always fits.
+     - Claude Code keeps the file under `~/.claude/session-env/<session>/`.
+   - For any agent with no equivalent, shell-run tools fall back to the live setting (the hooks are unaffected:
+     they take the stamp).
 3. **Logs** every command run to hooks.db: project, command id, event, resolved interpreter or program path,
    duration, outcome. Project scripts do not log to the brain.
 4. **Enforces timeouts** (5.3).
@@ -626,10 +643,17 @@ The plan's safety rules (all eleven, in its own numbering order) bind every step
 11. **User-facing steps ship a checklist** (CLAUDE.md, SIMP-D2-080); every checklist from C5 to C12 is
     confirmed by the user before C13 migrates projects.
 
-## 13. Checks still open (settled in plan step C4, before the code that depends on them)
+## 13. Live checks
 
-1. The `CLAUDE_ENV_FILE` format that reaches a Python process from both the Bash and PowerShell tools on Windows
-   (4.4 item 2).
-2. Whether `enabledMcpjsonServers` in `.claude/settings.local.json` enables a server from a git-ignored
-   `.mcp.json` (3.7).
+Settled in plan step C4 (2026-10-19, Claude Code 2.1.304, Windows, scratch folders outside every repo):
+1. **The `CLAUDE_ENV_FILE` format** (4.4 item 2): one `export NAME=value` line with a literal value reaches a
+   Python process from both the Bash and PowerShell tools; a plain `NAME=value` line misses Python started from
+   Bash.
+2. **`enabledMcpjsonServers` in `.claude/settings.local.json`** (3.7): honoured. The server connects in an
+   interactive session with no approval prompt, and the prompt appears without the key. `claude mcp list` does
+   not reflect it. Headless `claude -p` loads `.mcp.json` servers with no approval at all.
+
+Still open, settled when the code is built:
 3. At build time (C7): the SubagentStop input fields of the installed Claude Code (5.2).
+4. On macOS and Linux (each machine's gate after C6): the same `export` line reaches Python from the Bash tool.
+   Expected, since it is ordinary shell, but checked live rather than assumed.
