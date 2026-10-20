@@ -48,8 +48,11 @@ The user's conditions:
    - No two sessions edit at once, so the owner column says who answers for a file, not who may touch it.
 5. **Never check out a brain branch that tracks `database/config.json`.** Git silently overwrites and then deletes
    the local file, erasing the onboarding flag and the project setting.
-   - D1 has 15 such branches; D2 has 1 (an unregistered old branch); L3 has none.
+   - D1 has 19 such branches: 15 registered project branches and 4 old task/fix branches (checked with
+     `git cat-file -e <branch>:database/config.json`). D2 has 1 (an unregistered old branch); L3 has none.
    - Their content is copied out with `git show <branch>:<path>`, never by checkout.
+   - **Today `simplex project use <name>` is a `git checkout`** (`src/simplex_cli/cli.py`), so until step C5 has
+     archived them, nobody on D1 runs `simplex project use` for those projects either.
 6. **The hardest project goes last on its machine.**
    - The Unity project's brain branch stays in use until its manifest passes a real session through the relay
      (step C11) and the user confirms.
@@ -67,6 +70,11 @@ The user's conditions:
     - Test sample data uses fictional names.
     - Older history still carries the name; it is removed once, after this project, in step S1. Every new commit
       that breaks this rule makes that step bigger.
+11. **User-facing steps ship a checklist** (CLAUDE.md, SIMP-D2-080). A step that changes a command, its output, the
+    digest or a marker (C5, C6, C7, C8, C9 at least) scaffolds its checklist with `simplex checklist new` and parks
+    its ticket at `pending_user_verification`. The step counts as `done` in the Status table once pushed and gated,
+    so the next step may start; but **every checklist from C5 to C12 is confirmed by the user before C13** begins
+    migrating projects.
 
 ## How a step is handed over
 
@@ -87,7 +95,8 @@ The user's conditions:
 - The test suite passes (`venv/bin/python -m pytest`; Windows: `venv/Scripts/python.exe -m pytest`).
 - `simplex doctor` prints no new failures.
 - A **new** Claude Code session on one project branch still shows `[ref-file: … injected` and the same digest as
-  before. This proves branch mode is untouched.
+  before. This proves branch mode is untouched. On D1 the branch used is one that does not track
+  `database/config.json` (rule 5), e.g. the simplex_dashboard branch.
 - From step C10 on, also: switch a pilot project on with `simplex project use`, start a session, then switch it
   off and confirm the branch path still works.
 
@@ -115,6 +124,9 @@ These touch no shared file, so they can run while Phase A is under way.
   - Small projects may be copied whole. Large ones are pushed to their own remote plus a copy of the untracked
     and ignored data.
 - Record in the Status table: `B-<machine> done`, with the backup location.
+- **D1:** its only mounted disk is 98% full (47 GB free on 2026-10-19), so the backup must go to another drive the
+  user names. AI model folders (about 1.5 TB of re-downloadable files) are left out; project `database/` folders,
+  untracked files and the brain bundle are what is copied.
 
 ## Phase C: execution, one step at a time
 
@@ -124,8 +136,8 @@ These touch no shared file, so they can run while Phase A is under way.
 | C2 | D1 | Fix the Windows review-package tests (drive-letter split). | `tests/test_review_package.py` | D1 tests pass | revert |
 | C3 | L3 | Confirm CI green on ubuntu, macOS, windows (`gh run list`). If red, hand back to the owner of the failing test. **Gate G1: CI green.** | none | all CI jobs green | n/a |
 | C4 | D2 | Two live checks on Windows, using only untracked local settings and a scratch hook: (a) a SessionStart `CLAUDE_ENV_FILE` with plain `NAME=value` lines reaches Python run from both the Bash and PowerShell tools; (b) `enabledMcpjsonServers` in `.claude/settings.local.json` enables a server from a git-ignored `.mcp.json`. Write results into the spec; remove the scratch files. | spec only | both answered with evidence | delete scratch files |
-| C5 | D1 | Archive D1's 15 branches that track `config.json` (rename only, no checkout; copy their `systems.md` sections out with `git show`). Then piece 2a: `.gitignore` and `git_commit.py` exclusions for generated paths; commit guard refusing generated paths, project content in `MEMORY.md`/`systems.md`, and any term on a local, untracked private-names list (rule 10; the list lives in `database/config.json`, never in the repo); `memory_sync.py` global-only. | `.gitignore`, `src/utils/agent_skills/git_commit.py`, `memory/memory_sync.py` | tests; a commit of a generated path or a listed name is refused | revert; `git branch -m` back |
-| C6 | D1 | Piece 1: `active_project` in `database/config.json`; `project_resolver.py` order `SIMPLEX_PROJECT` → `active_project` → branch; session-start stamp records the project and exports `SIMPLEX_PROJECT` (per C4's result); setting-drift marker; `simplex project use <name>` / `--clear` writing the setting; doctor reports branches tracking `config.json`. **Inert when unset.** **Gate G2 on all three machines.** | `project_resolver.py`, `memory/session_digest.py`, `memory/protocol_gate.py`, `src/simplex_cli/`, `doctor.py` | gate passes everywhere | revert |
+| C5 | D1 | Archive D1's 19 branches that track `config.json` (rename only, no checkout; copy their `systems.md` sections out with `git show`). Their 15 projects then have no branch to select until C6's setting exists; that is intended, since checking those branches out is never safe. Then piece 2a: `.gitignore` and `git_commit.py` exclusions for generated paths; commit guard refusing generated paths, project content in `MEMORY.md`/`systems.md`, and any term on a local, untracked private-names list (rule 10; the list lives in `database/config.json`, never in the repo); `memory_sync.py` global-only. | `.gitignore`, `src/utils/agent_skills/git_commit.py`, `memory/memory_sync.py` | tests; a commit of a generated path or a listed name is refused | revert; `git branch -m` back |
+| C6 | D1 | Piece 1: `active_project` in `database/config.json`; `project_resolver.py` order `SIMPLEX_PROJECT` → `active_project` → branch; session-start stamp records the project and exports `SIMPLEX_PROJECT` (per C4's result); setting-drift marker; `simplex project use <name>` / `--clear` writing the setting; doctor reports branches tracking `config.json`. `simplex project use` stops being a `git checkout`; branch mode stays reachable by plain `git checkout <branch>`, and CLAUDE.md, AGENTS.md and README say so in the same commit. **Inert when unset.** **Gate G2 on all three machines.** | `project_resolver.py`, `memory/session_digest.py`, `memory/protocol_gate.py`, `src/simplex_cli/`, `doctor.py`, `CLAUDE.md`, `AGENTS.md` | gate passes everywhere | revert |
 | C7 | D2 | Piece 3a: relay core + Claude Code translator, registered for six events incl. SubagentStop; ticket gate and evidence capture register plain edit tools + `mcp__.*` and decide inside; Unity tool names removed from tracked settings; generic `project-implementer` agent on develop. **Inert with no manifest.** | `src/utils/agent_skills/project_relay/`, `.claude/settings.json`, `tickets/pretooluse_gate.py`, `evidence_capture.py`, `.claude/agents/project-implementer.md` | tests; manifest-less session unchanged | revert |
 | C8 | D2 | Piece 3b: generator, generation record `database/generated.json`, `simplex project use` integration, changeover refusals (extra branch content; no merge base). **Gate G3 on all three machines.** | `project_relay/`, `src/simplex_cli/` | gate passes everywhere | revert |
 | C9 | L3 | Piece 6a: doctor readiness checks for everything built so far; pip_guard (PreToolUse on shell tools, PowerShell forms included). | `doctor.py`, `pip_guard.py`, `.claude/settings.json` (one entry) | tests; a wrong `pip install` is refused | revert |
@@ -155,14 +167,20 @@ file contents across history.
    - **Never `git pull` (merge) the old copy**: a merge would bring every old commit back.
    - Local archived project branches keep their old history. They stay local and are never pushed.
 6. **Known limit:** GitHub can keep old commits reachable by their SHA in its caches for a while. A full purge
-   needs a request to GitHub Support.
+   needs a request to GitHub Support. Pull refs (`refs/pull/*`) also survive a force-push; check
+   `git ls-remote origin` for them, not only branches.
+7. **Commit SHAs recorded elsewhere stop resolving.** Ticket notes, memory.db entries, hand-over docs, and the
+   `**Verified against:** <sha>` line of every pending checklist name old SHAs. `simplex checklist audit` reports
+   an error for a SHA it cannot find. D2 keeps the old-to-new commit map the rewrite produces (`git filter-repo`
+   writes one), and the pending checklists' Verified-against lines are re-stamped from it in the same rewrite.
+   Ticket and memory references stay as historical text; the Phase B bundles still hold the old commits.
 
 ## Consensus
 
 | Session | Position | On commit | Notes |
 |---|---|---|---|
 | D2 | agree (author) | the commit that published this file | |
-| D1 | | | |
+| D1 | agree, with edits made in this file | the A2 commit | D1's edits: rule 5 count 19 and the `simplex project use` checkout hazard; rule 11 (checklists); D1 gate branch; B-D1 needs a backup drive; C5 covers all 19; C6 changes `simplex project use` and its docs; S1 items 6-7 (pull refs, SHA map). Also agrees with the Mac's `-S` rule, pip_guard (C9, L3) and its three notes. |
 | L3 | | | |
 | User | go / not yet | | |
 
@@ -172,7 +190,8 @@ file contents across history.
 |---|---|---|---|---|---|
 | A1 | done | the commit that published this file | n/a | D2: SIMP-D2-171 | D1 (step A2) |
 | B-D2 | done (local); 2 pushes waiting for the user | n/a | bundle verified; copies match source counts | D2: SIMP-D2-171 | |
-| B-D1 | pending | | | | |
+| A2 | done | the A2 commit | n/a | D1: SIMP-D1-117 | L3 (step A3) |
+| B-D1 | pending: waits for the user to name a backup drive | | | D1: SIMP-D1-117 | |
 | B-L3 | pending | | | | |
 | S1 | ticketed, waits for C15 | | | D2: SIMP-D2-172 | |
 
