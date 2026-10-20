@@ -448,6 +448,13 @@ in setting mode; protocol_gate adds `[setting-drift: …]` (every prompt) and `[
 (once). `simplex project use <name>` / `--clear` writes the setting and never runs `git checkout`;
 doctor reports the setting and branches tracking `config.json`; the status line reads the setting.
 
+**Checklist agent pass** (SIMP-D1-110, 2026-10-20). After a checklist is written the agent runs it first: the
+`checklist-pass` skill (`.claude/skills/checklist-pass/`: procedure, verifier brief, `make_brain_sandbox.sh` for a
+copy cut off from live data and the runner) and `simplex checklist marks <results.json>`, which puts the results
+into the dashboard's checklist runner as marks (merge, never over the user's), for any project's checklist.
+Evidence lives only in the runner: `git_commit.py commit` refuses an added `[agent]` line in a checklist, and
+`simplex checklist audit` and the digest's `Pending checklists:` line flag one.
+
 ---
 
 ## Retired Systems

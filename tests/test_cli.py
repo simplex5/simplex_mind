@@ -93,6 +93,22 @@ def test_memory_tree_reaches_its_module(monkeypatch):
     assert seen["argv"] == ["show", "global", "--members"]
 
 
+def test_checklist_marks_reaches_its_module(monkeypatch):
+    """SIMP-D1-110: `simplex checklist marks <results.json>` -> checklist_marks,
+    the arguments passed through unchanged."""
+    assert cli.COMMANDS[("checklist", "marks")] == ("checklist_marks", [])
+    seen = {}
+    fake = types.ModuleType("checklist_marks")
+
+    def fake_main():
+        seen["argv"] = sys.argv[1:]
+        return 0
+    fake.main = fake_main
+    monkeypatch.setitem(sys.modules, "checklist_marks", fake)
+    assert cli.main(["checklist", "marks", "results.json", "--dry-run"]) == 0
+    assert seen["argv"] == ["results.json", "--dry-run"]
+
+
 @pytest.fixture
 def no_checkout(monkeypatch):
     """Fail the test on any git checkout; every other subprocess runs as usual."""

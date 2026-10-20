@@ -75,7 +75,8 @@ def test_audit_flags_closed_citations_and_commits_under_covers(project):
     assert "regression for ALPH-T9-001" in b["closed_refs"][0]["line"]
     # C has no Covers: whole-repo count, labelled unscoped
     assert c["unscoped"] and len(c["commits_since"]) == 1
-    assert result["summary"] == {"pending": 3, "citing_closed": 1, "stale": 2, "errors": 0}
+    assert result["summary"] == {"pending": 3, "citing_closed": 1, "stale": 2, "errors": 0,
+                                 "agent_evidence": 0}
 
 
 def test_render_marks_warn_and_unscoped(project):
@@ -124,3 +125,59 @@ def test_session_digest_includes_checklist_line(project, monkeypatch):
     monkeypatch.setattr(session_digest, "get_recent", lambda **kw: {"success": True, "entries": []})
     out = session_digest.generate_digest()
     assert "Pending checklists: 3 — 1 cite closed tickets" in out
+
+
+# ── agent evidence in the file (SIMP-D1-110) ─────────────────────────────────
+
+DIGEST_BEFORE = ("Pending checklists: 3 — 1 cite closed tickets, 2 have commits since verification "
+                 "(checklist_audit.py)")
+
+
+def _add_agent_lines(project, name, lines):
+    path = next(p for p in checklist_audit.pending_checklists(project) if p.name.startswith(name))
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("".join(f"{ln}\n" for ln in lines))
+    return path
+
+
+def test_agent_lines_are_found_with_their_numbers(project):
+    # file b is 7 lines long; the appended lines are 8, 9, 10
+    path = _add_agent_lines(project, "02", ["      [agent] PASS: printed OK", "a note on [agent] use",
+                                            "[agent] FAIL: exit 1"])
+    entry = checklist_audit.audit_checklist(project, path)
+    assert entry["agent_lines"] == [8, 10]
+    clean = next(p for p in checklist_audit.pending_checklists(project) if p.name.startswith("01"))
+    assert checklist_audit.audit_checklist(project, clean)["agent_lines"] == []
+
+
+def test_render_warns_and_counts_agent_evidence(project):
+    _add_agent_lines(project, "02", ["[agent] PASS: one"])
+    result = checklist_audit.audit(project)
+    assert result["summary"]["agent_evidence"] == 1
+    out = checklist_audit.render(result)
+    assert "   agent evidence: 1" in out
+    assert ("    WARN agent evidence in the file: L8 - move it to the runner "
+            "(simplex checklist marks) and remove it") in out
+    assert out.count("WARN agent evidence") == 1
+
+
+def test_render_caps_agent_line_numbers_at_ten(project):
+    _add_agent_lines(project, "03", [f"[agent] PASS: {i}" for i in range(12)])
+    out = checklist_audit.render(checklist_audit.audit(project))
+    # file c is 5 lines long; the appended lines are 6..17
+    shown = ", ".join(f"L{n}" for n in range(6, 16))
+    assert f"    WARN agent evidence in the file: {shown}, … 2 more - move it" in out
+
+
+def test_render_without_agent_evidence_has_no_warn(project):
+    out = checklist_audit.render(checklist_audit.audit(project))
+    assert "   agent evidence: 0" in out and "WARN agent evidence" not in out
+
+
+def test_digest_line_with_and_without_agent_evidence(project):
+    assert checklist_audit.digest_line(project) == DIGEST_BEFORE
+    _add_agent_lines(project, "01", ["[agent] PASS: one"])
+    _add_agent_lines(project, "03", ["  [agent] PASS: two"])
+    assert checklist_audit.digest_line(project) == (
+        "Pending checklists: 3 — 1 cite closed tickets, 2 have commits since verification, "
+        "2 hold agent evidence in the file (checklist_audit.py)")

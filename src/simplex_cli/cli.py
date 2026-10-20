@@ -51,6 +51,7 @@ COMMANDS = {
     ("checklist", "audit"): ("checklist_audit", []),
     ("checklist", "new"): ("checklist_new", []),
     ("checklist", "complete"): ("checklist_complete", []),
+    ("checklist", "marks"): ("checklist_marks", []),
     ("distill",): ("memory.distiller", []),
     ("subconscious", "audit"): ("subconscious_audit", []),
     ("subconscious", "index"): ("subconscious_index", []),

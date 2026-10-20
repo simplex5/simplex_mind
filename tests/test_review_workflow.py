@@ -100,6 +100,8 @@ def test_checklist_new_scaffolds_and_records(fake_projects, on_branch, capsys):
                              "--mark-user-facing"])
     out = capsys.readouterr().out
     assert rc == 0 and "created and recorded" in out
+    assert out.splitlines()[-1] == ("Then the agent pass: load the checklist-pass skill; results go to the runner "
+                                    "with simplex checklist marks <results.json>, never into the file.")
     t = ticket_db.get_ticket(tid)["ticket"]
     assert t["user_facing"] == 1
     assert t["checklist"].startswith("testing/") and t["checklist"].endswith("_digest-count-manual-tests.md")

@@ -343,8 +343,13 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
 3. Park the ticket at `pending_user_verification`; the digest lists it under AWAITING YOUR
    CONFIRMATION with the checklist path (capped at 50 rows; a longer queue ends with
    `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). Hand the user the path in the
-   response.
-4. The user runs it and returns `<name>_reviewed.md` with `[x]` marks and pasted evidence.
+   response once rule 4's pass has put its marks in the runner.
+4. **Before the user sees it, the agent runs it** (SIMP-D1-110): run every step an agent sensibly can in a
+   sandbox copy, correct stale step text, and put the results into the dashboard checklist runner with
+   `simplex checklist marks <results.json>` (the procedure is `.claude/skills/checklist-pass/SKILL.md`; its
+   subagent parts are Claude Code only, the rest any agent can follow). Evidence lives only in the runner's
+   marks, never as `[agent]` text in the checklist file. The user then does the steps left for them and
+   returns `<name>_reviewed.md` with their marks.
 5. Review round, in this fixed order: (a) record the annotations first — what the user found
    about this change is a finding on its ticket (`ticket_update --id <ID> --finding "..."
    --found-by user`), an entirely new bug is its own ticket (Ticket Protocol, SIMP-D2-155);
@@ -709,7 +714,7 @@ review `ticket_list.py --group-by subject` / `--epics` when the user asks how th
 The venv installs a `simplex` command (`pip install -e .`) fronting every brain tool —
 `simplex doctor`, `status`, `digest`, `init`, `backup`, `distill`, `bench` (spends money),
 `ticket create|list|read|update|merge`, `memory write|search|read|sync|retire|restore|sweep|explain`,
-`history ingest|search|stats|purge`, `checklist new|complete|audit`,
+`history ingest|search|stats|purge`, `checklist new|complete|audit|marks`,
 `subconscious audit|index`, `agents`, `cost`, `review-package` (Claude Code's review hand-over), `project use|list` (`project use <name>` / `--clear` writes the local `active_project` setting);
 `simplex --help` lists the full table. The CLI forces UTF-8 output, so piping it in Git Bash
 is safe (SIMP-D2-104). For agents without a hook system this CLI is the most convenient entry point. The

@@ -16,8 +16,10 @@ Usage:
 
 Commit guard (SIMP-D1-120): `commit` refuses, after staging and before
 `git commit`, a staged generated path, project content added to the tracked
-MEMORY.md / systems.md, and any term of the local `private_names` list in
-database/config.json. There is no override flag.
+MEMORY.md / systems.md, any term of the local `private_names` list in
+database/config.json, and an added `[agent]` evidence line in a
+testing/**-manual-tests.md checklist (SIMP-D1-110: agent evidence goes to the
+runner's marks only). There is no override flag.
 """
 
 import argparse
@@ -104,6 +106,15 @@ GENERATED_PATTERNS = [
 # Tracked files that must stay project-free (spec 3.10): the guard's
 # project-content rule reads the lines added to these two only.
 PROJECT_FREE_FILES = ["database/memory/MEMORY.md", "database/memory/systems.md"]
+
+# Agent evidence (SIMP-D1-110): an agent checklist pass records its evidence in
+# the runner's marks (simplex checklist marks), never as `[agent] ...` lines in
+# the checklist file. The rule reads the lines added to any checklist (pending
+# or under completed/); a `_reviewed.md` twin carries the user's own
+# annotations and is not matched.
+CHECKLIST_PREFIX = "testing/"
+CHECKLIST_SUFFIX = "-manual-tests.md"
+AGENT_EVIDENCE_TAG = "[agent]"
 
 
 def _run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
@@ -364,7 +375,8 @@ def _staged_added_lines() -> list[tuple[str, int, str]]:
 def _commit_guard(message: str) -> list[str]:
     """The REFUSED lines for the staged change and `message`; empty = allowed.
     Rules (memory #461): generated path, project content in the project-free
-    files, private name. No override flag (ruling R4).
+    files, private name, agent evidence in a checklist (SIMP-D1-110). No
+    override flag (ruling R4).
 
     On a registered project's own brain branch the project-content rule skips
     that project's own terms: branch mode keeps its systems section in
@@ -392,6 +404,10 @@ def _commit_guard(message: str) -> list[str]:
                 hits.append(f"REFUSED project content: {path}:{lineno} - {label}")
         for term in text_hits(text, names):
             hits.append(f"REFUSED private name: {path}:{lineno} - term '{term}'")
+        if (path.startswith(CHECKLIST_PREFIX) and path.endswith(CHECKLIST_SUFFIX)
+                and text.lstrip().startswith(AGENT_EVIDENCE_TAG)):
+            hits.append(f"REFUSED agent evidence: {path}:{lineno} - [agent] text belongs in the "
+                        "runner's marks (simplex checklist marks), not in the checklist")
 
     for term in text_hits(message, names):
         hits.append(f"REFUSED private name: commit message - term '{term}'")

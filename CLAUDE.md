@@ -210,6 +210,7 @@ simplex project list
 simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
 simplex checklist complete <path> --result "..." --tickets <IDs>        # summary entry + move to completed/
+simplex checklist marks <results.json>             # an agent pass's results into the dashboard runner (checklist-pass skill)
 simplex distill --dry-run          # memory distiller (manual; see Memory Protocol)
 simplex subconscious audit --report   # trigger recall/precision per moment; --review --json for proposals
 simplex memory sweep --review      # weekly retire proposal: review, then --approve/--reject <id|all>
@@ -247,8 +248,13 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
 3. Park the ticket at `pending_user_verification`; the digest lists it under AWAITING YOUR
    CONFIRMATION with the checklist path (capped at 50 rows; a longer queue ends with
    `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). Hand the user the path in the
-   response.
-4. The user runs it and returns `<name>_reviewed.md` with `[x]` marks and pasted evidence.
+   response once rule 4's pass has put its marks in the runner.
+4. **Before the user sees it, the agent runs it** (memory #471; SIMP-D1-110): load the `checklist-pass`
+   skill, run every step an agent sensibly can in a sandbox copy, correct stale step text, and put the results
+   into the dashboard checklist runner with `simplex checklist marks <results.json>`. Evidence lives **only in
+   the runner's marks**, never as `[agent]` text in the checklist file: the commit guard refuses such a line
+   and `simplex checklist audit` and the digest flag it. The pass is done when the runner page shows the marks.
+   The user then does the steps left for them in the runner and returns `<name>_reviewed.md` with their marks.
 5. Review round, in this fixed order: (a) record the annotations first — what the user found
    about this change is a finding on its ticket (`ticket_update --id <ID> --finding "..."
    --found-by user`), an entirely new bug is its own ticket (Ticket Protocol, SIMP-D2-155);
@@ -1084,7 +1090,8 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
 │   ├── agents/                        ← seven subagent definitions (the brain's implementer, the engine implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
-│   └── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
+│   ├── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
+│   └── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
 ├── scripts/
 │   ├── bootstrap.sh                   ← macOS/Linux one-command initialize (SETUP.md "Initialize"), idempotent

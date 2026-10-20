@@ -257,6 +257,8 @@ def main(argv=None) -> int:
     print(f"OK {rel} created and recorded on {ticket_id}")
     print("Next: replace the template step(s) from the repo's current state, then park the ticket:")
     print(f"  ticket_update.py --id {ticket_id} --status pending_user_verification")
+    print("Then the agent pass: load the checklist-pass skill; results go to the runner with "
+          "simplex checklist marks <results.json>, never into the file.")
     return 0
 
 

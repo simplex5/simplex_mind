@@ -1,0 +1,125 @@
+---
+name: checklist-pass
+description: The agent pass over a manual-test checklist - run every step an agent sensibly can in a sandbox copy, record pass/fail/for-you with evidence, correct stale step text, and put the results into the dashboard checklist runner with simplex checklist marks. Evidence never goes inside the checklist file. Load it right after writing a checklist, or when the user asks for checklists to be run.
+---
+
+# Checklist pass
+
+After a checklist is written (or when the user asks to run pending ones), the agent walks it before the user does.
+The user then reads the agent's marks in the dashboard's checklist runner and does only the steps left for them.
+
+## The user's rules (memory.db; quote, do not reinterpret)
+
+- **#471 (2026-10-18 and 2026-10-20):** "you do as many of the tasks as what makes sense, and you have me do the tasks that could be multi-step
+  or more UI facing ... i read the checklist and your answer and/or evidence. you leave ones blank that require my
+  input."
+- **#471, continued:** the evidence lives **only in the runner**, as marks. "strip the agent lines from the files
+  it should only be in the checklists made"; "you didnt mark it pass in the actual ui". Never write `[agent] ...`
+  text into a checklist `.md`. The commit guard refuses such a line, and `simplex checklist audit` and the session
+  digest flag it.
+- **#446:** a step that fails only because its text is out of date is corrected before the user sees it. No re-test
+  round is asked of them.
+- Plain text in your own words, no em dashes.
+
+## 1. Sandbox (never live data)
+
+Every step that writes (tickets, memory, settings, commits, project files) runs in a copy.
+`.claude/skills/checklist-pass/make_brain_sandbox.sh <K> <brain>/.work/<TICKET-ID>/sandbox` makes `sb<K>/brain`
+there: a copy of the brain, its databases copied with SQLite's backup API, a venv wrapper that runs the copy's code,
+and `env.sh`. The ticket's own `.work/` folder is private and git-ignored, so no other agent's cleanup wipes it; the
+script refuses any other root inside the live brain.
+- Source `env.sh` at the start of every Bash call: it puts the wrapper first on PATH, unsets `ANTHROPIC_API_KEY` and
+  `SIMPLEX_PROJECT`, and cds into the copy.
+- The copy is cut off from live data: no `active_project` in its config, and its `simplex_dashboard` entry points
+  at a folder that does not exist with the runner port closed, so `simplex checklist marks` fails inside a sandbox.
+  Marks are sent from the live brain, after the pass, in section 5.
+- The copy's `projects.yaml` still points every other project at its live folder (only `simplex_dashboard` is
+  cut off). Copy a project in and repoint its `path:` before a step writes there; the script warns when the
+  brain sits on a project's branch, where untargeted writes would reach that project.
+- Never `git push`, `pull` or `fetch` in a copy: its remote is the real GitHub repo.
+- Delete the sandboxes when done (`rm -rf <brain>/.work/<TICKET-ID>/sandbox`).
+- Dashboard checklists use the dashboard's own `tools/checklist-pass/make_sandbox.sh` (it adds a dashboard copy and
+  a server).
+
+## 2. Run the steps
+
+- **Several checklists:** split them over `playtest-verifier` agents, one sandbox each, with
+  `verifier-brief.md` (this folder) filled in. **One small checklist:** run it yourself.
+- **Do:** shell commands, tests, file and database checks, CLI output, hook behaviour, and UI steps whose Pass line
+  is readable from the page (headless Chrome).
+- **Leave for the user:** looks, physical feel, the user's own desktop or terminal, interactive-only actions such
+  as `/clear`, and real subagent launches that would spend at that agent's model.
+- **Steps that need a real Claude Code session:** run `claude -p --model haiku` headless from the copy, prompt on
+  stdin (env.sh already removed `ANTHROPIC_API_KEY`, so it uses the claude.ai login). Check what the session says
+  against the copy's own records.
+- **A pass** only when its Pass line came true in this run, after the step's action.
+
+## 3. Record results (a file, never the checklist)
+
+One results file per checklist, in the scratch folder of the ticket doing the pass. Step ids come from the
+dashboard's parser, found through projects.yaml (never a hard-coded path):
+`DS=$(venv/bin/python -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); import project_resolver as r; p = r.get_project('simplex_dashboard'); print(p['path'] if p else '')")`, then
+`venv/bin/python "$DS/tools/checklist-pass/steps.py" <checklist>`. An empty `$DS` means no runner is registered on this machine:
+see "When the runner is not available" in section 5 before going further.
+
+```json
+{"checklist": "<absolute path of the *-manual-tests.md>",
+ "steps": {"A1": {"state": "pass", "seen": "[agent] PASS: <what was seen>"},
+           "C2": {"state": null, "seen": "[agent] For you: <why, or what was checked>"},
+           "C3": {"state": null, "seen": ""}}}
+```
+
+- `seen` starts with one of:
+  - `[agent] PASS:`, quoting what was seen;
+  - `[agent] FAIL (APP BUG):`;
+  - `[agent] FAIL (CHECKLIST STALE):`;
+  - `[agent] For you:`.
+- An empty `seen` with state `null` leaves the step blank.
+
+## 4. Stale text: fix the file, not the evidence
+
+When the code is right but a step's quoted text, count, path or command is out of date:
+- correct that step's text in the checklist;
+- re-stamp `Verified against`;
+- re-check the corrected step;
+- record a fixed finding on the step's ticket;
+- mark it `[agent] PASS (after the step's stale text was corrected): …` in the results file.
+
+Corrections are the only edits the pass makes to a checklist.
+
+## 5. Put the results into the runner (the pass is not done before this)
+
+```
+simplex checklist marks <results.json>            # --dry-run first if unsure
+```
+
+- It sends the marks to the live runner with merge, and never over a mark the user made.
+- It refuses a checklist file that still holds `[agent]` text.
+- It ends `OK <name> (<project>): sent … the runner holds M of S steps marked` (and `and N note(s)` when
+  the runner holds notes without a state: this pass's "For you" notes, older ones or the user's). M counts pass
+  and fail marks only, as the page does.
+- Then check the page itself: headless Chrome on `http://127.0.0.1:4317/checklists/<project>/<date>/<name>`
+  (open `/#token=<data/token>` first). Confirm it shows `M OF S MARKED` with the same M.
+- Send the marks once the checklist text is final. Editing a step's text afterwards changes its fingerprint, and
+  the runner drops that step's mark: send again a results file holding **only the edited steps**. Never re-send a
+  whole pass on a checklist the user has started marking: a re-sent agent mark replaces the state the user gave
+  that step.
+
+**When the runner is not available** (the user's rule stands: evidence never goes into the checklist, a new file
+or the chat instead):
+- *Server not answering:* the command writes the marks file directly and says so. Do not start the dashboard
+  yourself (`simplex-dashboard` stays in the foreground and opens the user's browser): tell the user the marks are
+  saved and ask them to start it with `simplex-dashboard`; check the page once they have.
+- *No `simplex_dashboard` in projects.yaml, or its folder missing:* stop. Keep the results files in the ticket's
+  `.work/` folder, tell the user the pass is ready but the runner is not set up on this machine, and leave the
+  checklist parked. Do not hand the user a checklist with evidence pasted anywhere else.
+
+## 6. Hand it to the user
+
+Tell the user, per checklist:
+- pass / fail / for-you counts;
+- what each "for you" step needs;
+- which stale texts were corrected.
+
+The checklist path stays parked on its ticket at `pending_user_verification`. The user's review round is
+CLAUDE.md's (record their notes as findings, `simplex checklist complete`, close with their quoted marks).

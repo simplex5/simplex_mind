@@ -571,3 +571,69 @@ def test_detached_head_keeps_the_full_guard(repo, capsys):
     _append(repo, SYSTEMS, ALPHA_LINE)
     _refused(paths=[SYSTEMS])
     assert "project alpha" in capsys.readouterr().err
+
+
+# ── agent evidence in a checklist (SIMP-D1-110) ──────────────────────────────
+
+CHECKLIST = "testing/2026-01-01/01-2026-01-01_x-manual-tests.md"
+REVIEWED = "testing/2026-01-01/01-2026-01-01_x-manual-tests_reviewed.md"
+AGENT_TAIL = "- [agent] text belongs in the runner's marks (simplex checklist marks), not in the checklist"
+
+
+@pytest.mark.parametrize("line", ["[agent] PASS: x", "      [agent] PASS: printed OK"])
+def test_agent_evidence_in_a_checklist_is_refused(repo, capsys, line):
+    _write(repo, CHECKLIST, f"# x tests\n\n- [ ] A1. step\n{line}\n")
+    head = _head(repo)
+    _refused(paths=[CHECKLIST])
+    assert _head(repo) == head and CHECKLIST in _staged(repo)
+    err = capsys.readouterr().err
+    assert f"REFUSED agent evidence: {CHECKLIST}:4 {AGENT_TAIL}" in err
+    assert err.count("REFUSED agent evidence") == 1
+
+
+@pytest.mark.parametrize("rel", ["docs/x.md", REVIEWED])
+def test_agent_evidence_outside_a_checklist_commits(repo, capsys, rel):
+    _write(repo, rel, "- [ ] A1. step\n[agent] PASS: x\n")
+    head = _head(repo)
+    _commit("notes", paths=[rel])
+    assert _head(repo) != head
+    assert "REFUSED" not in capsys.readouterr().err
+
+
+def test_removing_agent_evidence_from_a_checklist_commits(repo, capsys):
+    _write(repo, CHECKLIST, "- [ ] A1. step\n[agent] PASS: x\n")
+    _git(repo, "add", "-f", CHECKLIST)
+    _git(repo, "commit", "-q", "-m", "old")   # behind the guard's back
+    _write(repo, CHECKLIST, "- [ ] A1. step\n")
+    head = _head(repo)
+    _commit("remove agent evidence", paths=[CHECKLIST])
+    assert _head(repo) != head
+    assert "REFUSED" not in capsys.readouterr().err
+
+
+COMPLETED = "testing/2026-01-01/completed/01-2026-01-01_x-manual-tests.md"
+
+
+def test_agent_evidence_in_a_completed_checklist_is_refused(repo, capsys):
+    _write(repo, COMPLETED, "# x tests\n\n- [x] A1. step\n[agent] PASS: x\n")
+    head = _head(repo)
+    _refused(paths=[COMPLETED])
+    assert _head(repo) == head and COMPLETED in _staged(repo)
+    assert f"REFUSED agent evidence: {COMPLETED}:4 {AGENT_TAIL}" in capsys.readouterr().err
+
+
+def test_plain_move_of_a_checklist_into_completed_commits(repo, capsys):
+    """A move adds no lines (rename detection), so an [agent] line the file
+    already carried is not refused; diff.renames is pinned in case the
+    machine's own git config turns it off."""
+    _git(repo, "config", "diff.renames", "true")
+    _write(repo, CHECKLIST, "# x tests\n\n- [x] A1. step\n[agent] PASS: x\n")
+    _git(repo, "add", "-f", CHECKLIST)
+    _git(repo, "commit", "-q", "-m", "old")   # behind the guard's back
+    (repo / COMPLETED).parent.mkdir(parents=True)
+    _git(repo, "mv", CHECKLIST, COMPLETED)
+    head = _head(repo)
+    _commit("move to completed", paths=["testing/"])
+    assert _head(repo) != head
+    assert "REFUSED" not in capsys.readouterr().err
+    assert COMPLETED in _tracked(repo) and CHECKLIST not in _tracked(repo)
