@@ -51,11 +51,11 @@ log = logging.getLogger(__name__)
 
 # Paths
 try:
-    from .._common import REPO_ROOT as PROJECT_ROOT
+    from .._common import REPO_ROOT as PROJECT_ROOT, HOOK_TEXT_LIMIT, HOOK_TEXT_BUDGET, hook_text_len  # noqa: F401
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as PROJECT_ROOT
+    from _common import REPO_ROOT as PROJECT_ROOT, HOOK_TEXT_LIMIT, HOOK_TEXT_BUDGET, hook_text_len  # noqa: F401
 MEMORY_DIR = PROJECT_ROOT / "database" / "memory"
 DIGEST_DECISIONS = 5      # newest decisions shown (SIMP-D2-071)
 DECISION_CHARS = 800      # per-decision cap; avg entry is ~800 chars, 150 made the section decorative
@@ -889,11 +889,9 @@ def render(include_ref: bool = True):
     return digest.rstrip('\n') + '\n\n' + section, marker
 
 
-# Claude Code caps every hook string at 10,000 characters: a longer one is
-# saved to a file and Claude gets its path and a 2,000-character preview, with
-# no request to read it (SIMP-D2-176; the animal-town digest was ~56,000).
-HOOK_TEXT_LIMIT = 10_000
-HOOK_TEXT_BUDGET = 9_500
+# Claude Code's 10,000-character cap on a hook string (SIMP-D2-176): the
+# limit, the budget and the length rule live in _common, shared with the
+# project hook relay.
 SHORTENED_LINE = ("(digest shortened to fit Claude Code's 10,000-character hook limit — "
                   "run `simplex digest` to see all of it)")
 # What gives way, in order, when the hook text is over budget: a _compose
@@ -903,12 +901,6 @@ SHRINK_ORDER = (("awaiting", lambda d: d["tickets"].get("pending_user") or []),
                 ("systems", lambda d: d["systems"] + ([""] if d["systems"] and d["project_systems"] else [])
                  + d["project_systems"]),
                 ("commits", lambda d: d["commits"]))
-
-
-def hook_text_len(text: str) -> int:
-    """Length as Claude Code measures it: JavaScript string length, in UTF-16
-    code units (a character outside the BMP, e.g. an emoji, counts 2)."""
-    return len(text.encode("utf-16-le")) // 2
 
 
 def ref_read_directive(path: Path, lines: int) -> str:

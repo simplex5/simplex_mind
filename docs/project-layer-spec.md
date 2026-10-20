@@ -653,7 +653,10 @@ Settled in plan step C4 (2026-10-19, Claude Code 2.1.304, Windows, scratch folde
    interactive session with no approval prompt, and the prompt appears without the key. `claude mcp list` does
    not reflect it. Headless `claude -p` loads `.mcp.json` servers with no approval at all.
 
-Still open, settled when the code is built:
-3. At build time (C7): the SubagentStop input fields of the installed Claude Code (5.2).
-4. On macOS and Linux (each machine's gate after C6): the same `export` line reaches Python from the Bash tool.
-   Expected, since it is ordinary shell, but checked live rather than assumed.
+3. **The SubagentStop input** (5.2), settled in plan step C7 (2026-10-20, Claude Code 2.1.304, Windows, a
+   scratch folder with a hook that saved its input, one headless session launching one subagent): it carries
+   `session_id` (the **parent** session's), `agent_id`, `agent_type`, `hook_event_name`, `stop_hook_active`,
+   `last_assistant_message` and `agent_transcript_path`. The translator passes `agent_type` as `subagent.type`.
+   A main-session PostToolUse input carries no `agent_type`.
+4. **The `export` line on macOS and Linux** (4.4 item 2), settled at gate G2: it reaches Python from the Bash
+   tool on Linux (D1) and macOS (L3), as on Windows.

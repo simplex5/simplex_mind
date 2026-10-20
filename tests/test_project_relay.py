@@ -1,0 +1,657 @@
+"""The project hook relay (SIMP-D2-177, project layer spec 3, 4 and 5): the neutral
+core, the Claude Code translator and the registration. Inert in branch mode and
+without a manifest; in setting mode it runs the manifest's commands in order, the
+first block ending the chain, fails open with a marker, refuses a bad manifest
+whole, tracks `repeat` per command and keeps every printed string within the
+hook-text budget. Hermetic: temp projects.yaml, project folder, state folder,
+generation record and hooks.db."""
+import io
+import json
+import os
+import sys
+import textwrap
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+import _common
+import project_resolver as pr
+from memory import hook_state
+from project_relay import claude_code, core, generated
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Records what it received, then answers with argv[2] when given. Standard
+# library only: it runs under `-S`.
+RECORD = textwrap.dedent("""\
+    import json, os, sys
+    data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    env = {k: v for k, v in os.environ.items() if k.startswith("SIMPLEX_")}
+    with open(os.path.join(os.environ["SIMPLEX_PROJECT_PATH"], "runs.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"id": sys.argv[1], "input": data, "env": env,
+                            "no_site": sys.flags.no_site, "cwd": os.getcwd()}) + "\\n")
+    if len(sys.argv) > 2:
+        sys.stdout.write(sys.argv[2])
+""")
+SLEEP = "import time\ntime.sleep(10)\n"
+EXIT3 = "import sys\nsys.exit(3)\n"
+BAD_JSON = "print('this is not json')\n"
+BIG = "import json\nprint(json.dumps({'context': 'x' * 20000 + '\\U0001F600' * 10}))\n"
+
+
+@pytest.fixture
+def relay(tmp_path, monkeypatch):
+    """One registered project, alpha, whose brain branch is the current one (so
+    branch mode would pick it), a temp brain folder for the state folders and
+    the generation record."""
+    proj = tmp_path / "proj_alpha"
+    (proj / "hooks").mkdir(parents=True)
+    for name, body in (("record.py", RECORD), ("sleep.py", SLEEP), ("exit3.py", EXIT3),
+                       ("bad_json.py", BAD_JSON), ("big.py", BIG)):
+        (proj / "hooks" / name).write_text(body, encoding="utf-8")
+    yaml_path = tmp_path / "projects.yaml"
+    yaml_path.write_text(textwrap.dedent(f"""\
+        machine: T9
+        projects:
+          alpha:
+            path: {proj.as_posix()}
+            ticket_prefix: ALPH
+            branch: alpha-branch
+    """), encoding="utf-8")
+    monkeypatch.setattr(pr, "_PROJECTS_YAML", yaml_path)
+    monkeypatch.setattr(pr, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(pr, "_projects_cache", None)
+    monkeypatch.setattr(pr, "_machine_cache", ...)
+    monkeypatch.setattr(pr, "_branch_cache", "alpha-branch")
+    brain = tmp_path / "brain"
+    monkeypatch.setattr(core, "STATE_ROOT", brain / "database" / "relay-state")
+    monkeypatch.setattr(generated, "GENERATED_JSON", brain / "database" / "generated.json")
+    # The translator's fast inert check reads the same two files as the resolver and hook_state.
+    monkeypatch.setattr(claude_code, "CONFIG_JSON", str(pr._CONFIG_JSON))
+    monkeypatch.setattr(claude_code, "HOOKS_DB", str(hook_state.DB_PATH))
+
+    def manifest(hooks, **top):
+        doc = {"version": 1, "hooks": hooks, **top}
+        (proj / "simplex.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+    def runs():
+        path = proj / "runs.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def run(event, session="s1", **fields):
+        payload = {"session_id": session, "hook_event_name": event,
+                   "transcript_path": "/tmp/t.jsonl", "cwd": str(tmp_path), **fields}
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode())))
+        out = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", out)
+        assert claude_code.main() == 0
+        text = out.getvalue().strip()
+        return json.loads(text) if text else None
+
+    return SimpleNamespace(proj=proj, brain=brain, manifest=manifest, runs=runs, run=run)
+
+
+def cmd(cid, *args, script="hooks/record.py", timeout=10, **extra):
+    return {"id": cid, "script": script, "args": [cid, *args], "timeout": timeout, **extra}
+
+
+def answer(**fields):
+    return json.dumps(fields)
+
+
+def events(check=None, outcome=None):
+    conn = hook_state.get_connection()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT check_name, outcome, reason, duration_ms FROM hook_events WHERE hook = 'project_relay'")]
+    finally:
+        conn.close()
+    return [r for r in rows if (check is None or r["check_name"] == check)
+            and (outcome is None or r["outcome"] == outcome)]
+
+
+# ── inert ─────────────────────────────────────────────────────────────────────
+
+def test_branch_mode_runs_nothing_even_with_a_manifest(relay):
+    relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))],
+                    "before_tool": [cmd("gate", answer(block=True, reason="no"))]})
+    assert pr.active_source() == "branch"
+    assert relay.run("SessionStart") is None
+    assert relay.run("PreToolUse", tool_name="Edit", tool_input={}) is None
+    assert relay.runs() == []
+    assert events() == []
+    assert not core.STATE_ROOT.exists()
+
+
+def test_no_project_at_all_is_inert(relay):
+    pr._branch_cache = "develop"
+    relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))]})
+    assert relay.run("SessionStart") is None
+    assert relay.runs() == []
+
+
+def test_setting_mode_without_a_manifest_prints_nothing(relay):
+    pr.set_active_setting("alpha")
+    for event in claude_code.EVENTS:
+        assert relay.run(event, tool_name="Edit", tool_input={}) is None
+    assert events() == []
+
+
+def test_session_start_context_and_marker(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"session_start": [cmd("hello", answer(context="x", marker="[m]"))]})
+    assert relay.run("SessionStart") == {
+        "systemMessage": "[m]",
+        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "x"}}
+
+
+def test_session_stamp_alone_activates_the_relay(relay):
+    """The stamp is the resolver's first step: no setting, no env, the stamp says alpha."""
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project="alpha")
+    relay.manifest({"prompt": [cmd("hello", answer(context="c"))]})
+    out = relay.run("UserPromptSubmit", prompt="hi")
+    assert out["hookSpecificOutput"] == {"hookEventName": "UserPromptSubmit", "additionalContext": "c"}
+    assert relay.run("UserPromptSubmit", session="other-session", prompt="hi") is None   # branch mode there
+
+
+def test_markers_and_contexts_are_joined(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"after_tool": [cmd("one", answer(marker="[a]", context="c1")),
+                                   cmd("two", answer(marker="[b]", context="c2"))]})
+    assert relay.run("PostToolUse", tool_name="Read", tool_input={}, tool_response={}) == {
+        "systemMessage": "[a] [b]",
+        "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "c1\n\nc2"}}
+
+
+# ── tool kinds ────────────────────────────────────────────────────────────────
+
+def test_edit_command_blocks_an_edit_and_skips_bash(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"before_tool": [cmd("gate", answer(block=True, reason="not now"), tools=["edit"])]})
+    assert relay.run("PreToolUse", tool_name="Edit", tool_input={"file_path": "a.py"}) == {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                               "permissionDecisionReason": "not now"}}
+    assert relay.run("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}) is None
+    assert [r["input"]["tool"]["name"] for r in relay.runs()] == ["Edit"]
+
+
+def test_mcp_server_glob_matches_its_tools_only(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"before_tool": [cmd("unity", tools=["mcp:UnityMCP/*"]),
+                                    cmd("one", tools=["mcp:Other/do_it"])]})
+    relay.run("PreToolUse", tool_name="mcp__UnityMCP__manage_scene", tool_input={})
+    relay.run("PreToolUse", tool_name="mcp__Other__something_else", tool_input={})
+    relay.run("PreToolUse", tool_name="mcp__Other__do_it", tool_input={})
+    got = [(r["id"], r["input"]["tool"]["name"], r["input"]["tool"]["kind"]) for r in relay.runs()]
+    assert got == [("unity", "mcp__UnityMCP__manage_scene", "mcp"), ("one", "mcp__Other__do_it", "mcp")]
+
+
+def test_generated_edit_tool_counts_as_edit(relay):
+    pr.set_active_setting("alpha")
+    generated.GENERATED_JSON.parent.mkdir(parents=True)
+    generated.GENERATED_JSON.write_text(json.dumps(
+        {"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__UnityMCP__apply_text_edits"]}}}),
+        encoding="utf-8")
+    relay.manifest({"after_tool": [cmd("edits", tools=["edit"]), cmd("unity", tools=["mcp:UnityMCP/*"])]})
+    relay.run("PostToolUse", tool_name="mcp__UnityMCP__apply_text_edits", tool_input={}, tool_response={})
+    relay.run("PostToolUse", tool_name="mcp__UnityMCP__read_console", tool_input={}, tool_response={})
+    got = [(r["id"], r["input"]["tool"]["name"], r["input"]["tool"]["kind"]) for r in relay.runs()]
+    assert got == [("edits", "mcp__UnityMCP__apply_text_edits", "edit"),
+                   ("unity", "mcp__UnityMCP__apply_text_edits", "edit"),
+                   ("unity", "mcp__UnityMCP__read_console", "mcp")]
+
+
+@pytest.mark.parametrize("tool,kind", [("Write", "edit"), ("MultiEdit", "edit"), ("NotebookEdit", "edit"),
+                                       ("PowerShell", "shell"), ("Monitor", "shell"), ("Agent", "agent"),
+                                       ("Read", "other")])
+def test_tool_kind_of_claude_code_tools(relay, tool, kind):
+    assert claude_code.tool_of("alpha", tool, {}).kind == kind
+
+
+# ── order, chain, answers ─────────────────────────────────────────────────────
+
+def test_first_block_ends_the_chain(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("first", answer(block=True, reason="fix it", marker="[first]")),
+                             cmd("second", answer(marker="[second]"))]})
+    assert relay.run("Stop", stop_hook_active=False) == {
+        "systemMessage": "[first]", "decision": "block", "reason": "fix it"}
+    assert [r["id"] for r in relay.runs()] == ["first"]
+    assert [r["outcome"] for r in events("stop/first")] == ["blocked"]
+
+
+def test_subagent_stop_block_uses_decision_block(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"subagent_stop": [cmd("gate", answer(block=True, reason="again"))]})
+    assert relay.run("SubagentStop", agent_type="implementer") == {"decision": "block", "reason": "again"}
+    assert relay.runs()[0]["input"]["subagent"] == {"type": "implementer"}
+
+
+def test_field_not_allowed_on_the_event_is_ignored_and_noted(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"prompt": [cmd("p", answer(block=True, reason="r", marker="[p]"))],
+                    "stop": [cmd("s", answer(context="nope"))]})
+    assert relay.run("UserPromptSubmit", prompt="hi") == {"systemMessage": "[p]"}
+    assert relay.run("Stop") is None
+    noted = {r["check_name"]: r["reason"] for r in events(outcome="ignored-field")}
+    assert noted == {"prompt/p": "not allowed on prompt: block, reason",
+                     "stop/s": "not allowed on stop: context"}
+
+
+@pytest.mark.parametrize("script,what", [("hooks/exit3.py", "exited 3"),
+                                         ("hooks/bad_json.py", "answered unreadable JSON"),
+                                         ("hooks/sleep.py", "timed out after 1 s")])
+def test_failure_is_allow_with_a_marker(relay, script, what):
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [{"id": "gate", "script": script, "timeout": 1}, cmd("after")]})
+    out = relay.run("Stop")
+    assert out == {"systemMessage": f"[project-hook: alpha stop/gate {what} - run simplex doctor]"}
+    assert [r["id"] for r in relay.runs()] == ["after"]      # a failure does not end the chain
+    (row,) = events("stop/gate")
+    assert row["outcome"] == "failed" and what in row["reason"] and sys.executable in row["reason"]
+
+
+def test_before_tool_failure_never_blocks(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"before_tool": [{"id": "gate", "script": "hooks/exit3.py", "timeout": 5}]})
+    out = relay.run("PreToolUse", tool_name="Edit", tool_input={})
+    assert out == {"systemMessage": "[project-hook: alpha before_tool/gate exited 3 - run simplex doctor]"}
+
+
+# ── manifest errors ───────────────────────────────────────────────────────────
+
+MANIFEST_ERRORS = {
+    "outside-script": ({"stop": [cmd("ok"), cmd("bad", script="../outside.py")]}, {},
+                       "stop/bad: script ../outside.py is outside the project folder"),
+    "unknown-version": ({"stop": [cmd("ok")]}, {"version": 2}, "unknown version 2"),
+    "duplicate-id": ({"stop": [cmd("ok")], "prompt": [cmd("ok")]}, {}, "duplicate id ok"),
+    "missing-timeout": ({"stop": [cmd("ok"), {"id": "bad", "script": "hooks/record.py"}]}, {},
+                        "stop/bad: timeout is required"),
+    "program-not-listed": ({"stop": [cmd("ok"), {"id": "bad", "run": "program", "program": "uv", "timeout": 5}]},
+                           {"programs": ["node"]}, "stop/bad: program uv is not listed in programs:"),
+    "tools-on-stop": ({"stop": [cmd("ok", tools=["edit"])]}, {},
+                      "stop/ok: tools is allowed on before_tool and after_tool only"),
+    "cmd-program-on-windows": ({"stop": [cmd("ok"), {"id": "bad", "run": "program", "program": "tool.cmd",
+                                                     "timeout": 5}]},
+                               {"programs": ["tool.cmd"]}, "stop/bad: program tool.cmd is not an .exe"),
+    "unknown-event": ({"on_save": [cmd("ok")]}, {}, "unknown hook event 'on_save'"),
+    "bad-tool-kind": ({"before_tool": [cmd("ok", tools=["edits"])]}, {},
+                      "before_tool/ok: tools must list edit, shell, agent, any or mcp:<server>/<tool>"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MANIFEST_ERRORS))
+def test_manifest_error_runs_nothing_marks_once_logs_each_time(relay, monkeypatch, case):
+    hooks, top, reason = MANIFEST_ERRORS[case]
+    monkeypatch.setattr(core, "_WINDOWS", True)       # the .exe rule, on every platform
+    pr.set_active_setting("alpha")
+    relay.manifest(hooks, **top)
+    marker = f"[project-hook: alpha manifest error: {reason} - run simplex doctor]"
+    assert relay.run("Stop") == {"systemMessage": marker}
+    assert relay.run("Stop") is None
+    assert relay.run("UserPromptSubmit", prompt="hi") is None
+    assert relay.run("Stop", session="s2") == {"systemMessage": marker}     # once per session
+    assert relay.runs() == []
+    rows = events(outcome="manifest-error")
+    assert len(rows) == 4 and all(reason in r["reason"] for r in rows)
+
+
+def test_named_manifest_missing_or_outside_is_an_error(relay, tmp_path):
+    pr.set_active_setting("alpha")
+    project = dict(pr.get_project("alpha"))
+    with pytest.raises(core.ManifestError, match="manifest tools/simplex.yaml not found"):
+        core.load_manifest({**project, "manifest": "tools/simplex.yaml"})
+    (tmp_path / "elsewhere.yaml").write_text("version: 1\n", encoding="utf-8")
+    with pytest.raises(core.ManifestError, match="outside the project folder"):
+        core.load_manifest({**project, "manifest": "../elsewhere.yaml"})
+    assert core.load_manifest(project) is None          # the default file missing: no extras
+
+
+def test_python_checked_as_written(relay):
+    root = relay.proj
+    hooks = {"stop": [cmd("p", run="project-python")]}
+    with pytest.raises(core.ManifestError, match="needs python:"):
+        core.validate({"version": 1, "hooks": hooks}, root)
+    with pytest.raises(core.ManifestError, match="outside the project folder"):
+        core.validate({"version": 1, "python": "../venv/bin/python", "hooks": hooks}, root)
+    with pytest.raises(core.ManifestError, match="no pyvenv.cfg"):
+        core.validate({"version": 1, "python": ".venv/bin/python", "hooks": hooks}, root)
+    (root / ".venv").mkdir()
+    (root / ".venv" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    manifest = core.validate({"version": 1, "python": ".venv/bin/python", "hooks": hooks}, root)
+    assert manifest.python == root / ".venv" / "bin" / "python"
+
+
+def test_other_top_level_keys_are_accepted_unchecked(relay):
+    data = {"version": 1, "roles": ["x.md"], "mcp_servers": {"s": {"url": "http://h"}}, "anything": 3}
+    assert core.validate(data, relay.proj).hooks == {}
+
+
+# ── repeat ────────────────────────────────────────────────────────────────────
+
+def test_repeat_only_for_the_command_that_blocked_last_time(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("watch"), cmd("gate", answer(block=True, reason="r"))]})
+    relay.run("Stop", stop_hook_active=False)
+    relay.run("Stop", stop_hook_active=True)
+    relay.run("Stop", stop_hook_active=False)
+    repeats = [(r["id"], r["input"]["repeat"]) for r in relay.runs()]
+    assert repeats == [("watch", False), ("gate", False),
+                       ("watch", False), ("gate", True),
+                       ("watch", False), ("gate", False)]
+
+
+def test_repeat_false_when_nothing_blocked_before(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("gate", answer(block=True, reason="r"))],
+                    "subagent_stop": [cmd("sub")]})
+    relay.run("SubagentStop", stop_hook_active=True)
+    relay.run("Stop", stop_hook_active=True)
+    relay.run("Stop", session="s2", stop_hook_active=False)
+    relay.run("Stop", session="s3", stop_hook_active=True)
+    assert [r["input"]["repeat"] for r in relay.runs()] == [False, False, False, False]
+
+
+# ── what a command receives ───────────────────────────────────────────────────
+
+EXPECTED_KEYS = {
+    "SessionStart": set(),
+    "UserPromptSubmit": {"prompt"},
+    "PreToolUse": {"tool"},
+    "PostToolUse": {"tool"},
+    "Stop": set(),
+    "SubagentStop": {"subagent"},
+}
+
+
+@pytest.mark.parametrize("event", sorted(EXPECTED_KEYS))
+def test_input_and_environment(relay, event):
+    pr.set_active_setting("alpha")
+    neutral = claude_code.EVENTS[event]
+    relay.manifest({neutral: [cmd("rec")]})
+    relay.run(event, session="sess-1", prompt="hello", tool_name="Bash",
+              tool_input={"command": "ls"}, tool_response={"stdout": "x"}, agent_type="scribe",
+              stop_hook_active=False)
+    (rec,) = relay.runs()
+    data = rec["input"]
+    assert set(data) == {"contract", "event", "session", "project", "repeat"} | EXPECTED_KEYS[event]
+    assert data["contract"] == 1 and data["event"] == neutral and data["session"] == "sess-1"
+    assert data["project"] == {"name": "alpha", "path": str(relay.proj)} and data["repeat"] is False
+    if "tool" in data:
+        want = {"kind", "name", "input"} | ({"output"} if neutral == "after_tool" else set())
+        assert set(data["tool"]) == want and data["tool"]["kind"] == "shell"
+        assert data["tool"]["input"] == {"command": "ls"}
+    if neutral == "after_tool":
+        assert data["tool"]["output"] == {"stdout": "x"}
+    if neutral == "prompt":
+        assert data["prompt"] == "hello"
+    assert "transcript_path" not in json.dumps(data) and "cwd" not in json.dumps(data)
+    state_dir = core.STATE_ROOT / "alpha" / "sess-1"
+    assert rec["env"] == {"SIMPLEX_CONTRACT": "1", "SIMPLEX_EVENT": neutral, "SIMPLEX_PROJECT": "alpha",
+                          "SIMPLEX_PROJECT_PATH": str(relay.proj), "SIMPLEX_SESSION": "sess-1",
+                          "SIMPLEX_STATE_DIR": str(state_dir)}
+    assert state_dir.is_dir()
+    assert Path(rec["cwd"]).resolve() == relay.proj.resolve()
+
+
+def test_brain_python_runs_with_no_site(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("rec")]})
+    relay.run("Stop")
+    assert relay.runs()[0]["no_site"] == 1
+    (row,) = events("stop/rec")
+    assert row["outcome"] == "ok" and sys.executable in row["reason"] and row["duration_ms"] is not None
+
+
+def test_program_resolves_on_the_hook_path_and_is_logged(relay, monkeypatch):
+    pr.set_active_setting("alpha")
+    monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
+    name = Path(sys.executable).name
+    relay.manifest({"stop": [{"id": "prog", "run": "program", "program": name,
+                              "args": ["-S", "hooks/record.py", "prog"], "timeout": 10}]},
+                   programs=[name])
+    relay.run("Stop")
+    assert [r["id"] for r in relay.runs()] == ["prog"]
+    (row,) = events("stop/prog")
+    assert row["outcome"] == "ok"
+    assert os.path.normcase(os.path.dirname(sys.executable)) in os.path.normcase(row["reason"])
+
+
+SPAWN = textwrap.dedent("""    import subprocess, sys, time
+    subprocess.Popen([sys.executable, "-S", "-c",
+                      "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(3); open(sys.argv[2], 'w').close()",
+                      sys.argv[1], sys.argv[2]])
+    time.sleep(30)
+""")
+
+
+def test_timeout_kills_what_the_command_started(relay, tmp_path):
+    """Spec 5.3: the relay kills a command at its own timeout, children included
+    (`uv run ... python` is two processes), and returns close to that timeout."""
+    import time
+    (relay.proj / "hooks" / "spawn.py").write_text(SPAWN, encoding="utf-8")
+    started, survived = tmp_path / "child-started", tmp_path / "child-survived"
+    cmd_ = core.Command(id="spawn", event="stop", run="brain-python", timeout=1.5,
+                        script=relay.proj / "hooks" / "spawn.py", args=[str(started), str(survived)])
+    manifest = core.Manifest(root=relay.proj, hooks={"stop": [cmd_]})
+    t0 = time.time()
+    outcome, data, failure, _ = core.run_command(cmd_, manifest, {}, dict(os.environ))
+    elapsed = time.time() - t0
+    assert (outcome, data, failure) == ("failed", None, "timed out after 1.5 s")
+    assert elapsed < 1.5 + 2.0, elapsed
+    assert started.exists()                      # the child really ran
+    time.sleep(max(0.0, 4.5 - (time.time() - t0)))
+    assert not survived.exists()                 # and was killed with its parent
+
+
+# ── output budget ─────────────────────────────────────────────────────────────
+
+def test_over_budget_context_is_cut_with_the_note(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"session_start": [{"id": "big", "script": "hooks/big.py", "timeout": 10}]})
+    ctx = relay.run("SessionStart")["hookSpecificOutput"]["additionalContext"]
+    assert _common.hook_text_len(ctx) <= _common.HOOK_TEXT_BUDGET
+    assert ctx.endswith(claude_code.CUT_NOTE) and ctx.startswith("x" * 9000)
+    (row,) = events("session_start/output", "cut")
+    assert row["reason"].startswith("additionalContext 20020 units")
+
+
+def test_cut_never_splits_a_surrogate_pair():
+    room = _common.HOOK_TEXT_BUDGET - _common.hook_text_len(claude_code.CUT_NOTE)
+    text = "a" * (room - 1) + "\U0001F600" * 100      # the cut falls inside the first emoji
+    out = claude_code.fit(text, "reason", "s1", "stop")
+    assert out == "a" * (room - 1) + claude_code.CUT_NOTE
+
+
+def test_hook_text_helpers_moved_to_common():
+    from memory import session_digest
+    assert session_digest.hook_text_len is _common.hook_text_len
+    assert session_digest.HOOK_TEXT_BUDGET == _common.HOOK_TEXT_BUDGET == 9_500
+
+
+# ── fail open ─────────────────────────────────────────────────────────────────
+
+def test_internal_error_is_degraded_marker_and_exit_zero(relay, monkeypatch):
+    pr.set_active_setting("alpha")
+
+    def boom(call):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(core, "run_event", boom)
+    assert relay.run("Stop") == {"systemMessage": "[project-hook degraded: RuntimeError - run simplex doctor]"}
+    (row,) = events("stop/relay", "degraded")
+    assert "broken" in row["reason"]
+
+
+@pytest.mark.parametrize("raw", [b"{not json", b"[1, 2]", b'{"hook_event_name": "Unknown"}'])
+def test_unusable_input_prints_nothing(relay, monkeypatch, raw):
+    pr.set_active_setting("alpha")
+    relay.manifest({"stop": [cmd("rec")]})
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert claude_code.main() == 0 and out.getvalue() == ""
+
+
+def test_error_after_the_fast_check_is_logged_and_marked(relay, monkeypatch):
+    """Brief item 10: once setting mode is possible, a failure resolving the
+    project is logged and marked, never silent."""
+    pr.set_active_setting("alpha")
+
+    def boom(session_id):
+        raise OSError("projects.yaml unreadable")
+    monkeypatch.setattr(claude_code, "setting_project", boom)
+    assert relay.run("UserPromptSubmit", prompt="hi") == {
+        "systemMessage": "[project-hook degraded: OSError - run simplex doctor]"}
+    (row,) = events("prompt/relay", "degraded")
+    assert "projects.yaml unreadable" in row["reason"]
+
+
+# ── the fast inert check ──────────────────────────────────────────────────────
+
+def test_setting_possible_reads_env_setting_and_stamp(relay, monkeypatch):
+    assert claude_code.setting_possible("s1") is False             # no hooks.db yet
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00")     # branch mode: no project in it
+    assert claude_code.setting_possible("s1") is False
+    hook_state.stamp_session_start("s2", "2026-10-20 08:00:00", project="alpha")
+    assert claude_code.setting_possible("s2") is True
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    assert claude_code.setting_possible("s1") is True
+    monkeypatch.delenv("SIMPLEX_PROJECT")
+    pr.set_active_setting("alpha")
+    assert claude_code.setting_possible("s1") is True
+
+
+def test_config_json_not_utf8_still_runs_a_stamped_session(relay):
+    """N1: a config.json that is not UTF-8 never escapes main() and never turns a
+    stamped setting-mode session inert: the fast check reads bytes, and the
+    resolver (which counts the unreadable file as no setting) answers from the stamp."""
+    pr._CONFIG_JSON.parent.mkdir(parents=True, exist_ok=True)
+    pr._CONFIG_JSON.write_bytes(b'{"onboarding_complete": true, "note": "' + bytes([0xFF, 0xFE]) + b'"}')
+    hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project="alpha")
+    relay.manifest({"prompt": [cmd("hello", answer(context="c"))]})
+    assert claude_code.setting_possible("s1") is True
+    out = relay.run("UserPromptSubmit", prompt="hi")
+    assert out == {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "c"}}
+    assert [r["id"] for r in relay.runs()] == ["hello"]
+
+
+def test_unreadable_config_json_counts_as_possible(relay, monkeypatch, tmp_path):
+    folder = tmp_path / "config-is-a-folder"
+    folder.mkdir()
+    monkeypatch.setattr(claude_code, "CONFIG_JSON", str(folder))
+    assert claude_code.setting_possible("s1") is True
+
+
+def test_broken_fast_check_falls_through_to_the_full_path(relay, monkeypatch):
+    pr.set_active_setting("alpha")
+    relay.manifest({"prompt": [cmd("hello", answer(context="c"))]})
+
+    def boom(session_id):
+        raise UnicodeDecodeError("utf-8", bytes([0xFF]), 0, 1, "invalid start byte")
+    monkeypatch.setattr(claude_code, "setting_possible", boom)
+    assert relay.run("UserPromptSubmit", prompt="hi")["hookSpecificOutput"]["additionalContext"] == "c"
+
+
+def test_unreadable_hooks_db_counts_as_possible(relay, monkeypatch, tmp_path):
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(claude_code, "HOOKS_DB", str(bad))
+    assert claude_code.setting_possible("s1") is True
+
+
+@pytest.mark.parametrize("raw,want", [
+    ('{"session_id":"abc-123","hook_event_name":"Stop"}', "abc-123"),
+    (' { "session_id" : "x.y" }', "x_y"),
+    ('{"hook_event_name":"Stop","session_id":"abc"}', None),             # not the first key
+    ('{"tool_input":{"session_id":"evil"},"session_id":"abc"}', None),   # nested key never read
+    ('{"session_id":"a\\"b"}', None),                                  # an escape: json decides
+    ('{"session_id":null}', None),
+    ('[1]', None),
+])
+def test_leading_session_id(raw, want):
+    assert claude_code.leading_session_id(raw) == want
+
+
+def test_stamp_key_matches_hook_state():
+    assert claude_code.STAMP_HOOK == hook_state.SESSION_HOOK
+
+
+INERT_PROBE = textwrap.dedent("""    import io, sys
+    sys.path.insert(0, sys.argv[1])
+    from project_relay import claude_code
+    claude_code.CONFIG_JSON = sys.argv[2]
+    claude_code.HOOKS_DB = sys.argv[3]
+    sys.stdin = io.TextIOWrapper(io.BytesIO(
+        b'{"session_id":"probe","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}'))
+    rc = claude_code.main()
+    heavy = [m for m in ("project_resolver", "yaml", "_common", "project_relay.core", "hook_state",
+                         "memory.hook_state") if m in sys.modules]
+    sys.stdout.write("rc=%s heavy=%s" % (rc, ",".join(heavy)))
+""")
+
+
+@pytest.mark.parametrize("env_project", [None, "nobody"])
+def test_inert_path_never_imports_the_resolver(tmp_path, env_project):
+    """A fresh interpreter, as the hook runs: with no setting, no SIMPLEX_PROJECT
+    and a stamp without a project, main() returns before the resolver, PyYAML,
+    _common or the core load. The second case is the positive control: with
+    SIMPLEX_PROJECT set the resolver is imported (the name is unregistered, so
+    the relay still does nothing)."""
+    import sqlite3
+    import subprocess
+    db = tmp_path / "hooks.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE hook_session_state (session_id TEXT, hook TEXT, state TEXT)")
+    conn.execute("INSERT INTO hook_session_state VALUES ('probe', 'session', '{\"session_start\": \"x\"}')")
+    conn.commit()
+    conn.close()
+    env = {k: v for k, v in os.environ.items() if k != "SIMPLEX_PROJECT"}
+    if env_project:
+        env["SIMPLEX_PROJECT"] = env_project
+    out = subprocess.run([sys.executable, "-c", INERT_PROBE, str(ROOT / "src" / "utils" / "agent_skills"),
+                          str(tmp_path / "config.json"), str(db)],
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert out.stdout.startswith("rc=0 heavy="), out.stdout + out.stderr
+    heavy = [m for m in out.stdout[len("rc=0 heavy="):].split(",") if m]
+    if env_project is None:
+        assert heavy == [], out.stdout             # nothing heavy loaded on the inert path
+    else:
+        assert "project_resolver" in heavy, out.stdout     # the check can fail: here it must
+
+
+# ── generation record ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("content", [None, "{not json", json.dumps({"version": 2, "projects": {}}),
+                                     json.dumps({"version": 1, "projects": {"beta": {"edit_tools": ["x"]}}}),
+                                     json.dumps({"version": True, "projects": {"alpha": {"edit_tools": ["x"]}}})])
+def test_generated_edit_tools_empty_when_unusable(relay, content):
+    if content is not None:
+        generated.GENERATED_JSON.parent.mkdir(parents=True)
+        generated.GENERATED_JSON.write_text(content, encoding="utf-8")
+    assert generated.edit_tools("alpha") == frozenset()
+
+
+def test_generated_edit_tools_reads_the_project_list(relay):
+    generated.GENERATED_JSON.parent.mkdir(parents=True)
+    generated.GENERATED_JSON.write_text(json.dumps({"version": 1, "projects": {
+        "alpha": {"edit_tools": ["mcp__S__a", "mcp__S__b", 3]}}}), encoding="utf-8")
+    assert generated.edit_tools("alpha") == frozenset({"mcp__S__a", "mcp__S__b"})
+
+
+# ── registration ──────────────────────────────────────────────────────────────
+
+def test_registered_once_per_event_with_its_ceiling():
+    data = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    found = {}
+    for event, groups in data["hooks"].items():
+        for group in groups:
+            for hook in group["hooks"]:
+                if "project_relay/claude_code.py" in hook["command"]:
+                    assert group["matcher"] == "" and event not in found
+                    found[event] = hook["timeout"]
+    assert found == {"SessionStart": 60, "UserPromptSubmit": 30, "PreToolUse": 30,
+                     "PostToolUse": 30, "Stop": 180, "SubagentStop": 180}

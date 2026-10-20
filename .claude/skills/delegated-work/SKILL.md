@@ -53,9 +53,10 @@ model or an effort, and a hook refuses one that does.
    whole plan.
 3. **Dispatch** one implementer. Never two implementers on one checkout at once. Note the
    dispatch on the ticket (agent id, scratch folder, base). Which one: the brain's own code
-   goes to `implementer`, a project's code to the implementer its branch defines. The
+   goes to `implementer`; a project's code to the implementer its branch or its manifest
+   defines (generated as `<project>--<name>`), else to the generic `project-implementer`. The
    orchestrator builds a piece itself in two cases only: an edit of a few lines that needs
-   no new test, and a code base whose branch defines no implementer that fits. It then
+   no new test, and work that needs tools no available implementer has. It then
    writes the report file itself and says so in the ticket note. The review and every
    re-review still go to a separate agent.
 4. **The status word** the implementer returns:

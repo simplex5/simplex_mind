@@ -50,7 +50,7 @@ Cursor …) and the next one puts on the same backpack.
 │   ├── office/                ← agent office page: source, images, committed bundle (simplex office up)
 │   ├── testing/               ← manual-test checklists by day (develop only — never on master)
 │   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job)
-│   ├── .claude/agents/        ← seven subagent definitions (implementer for the brain's own code, gameplay-implementer, playtest-verifier, code-reviewer, game-designer, researcher, scribe); the only place a model or an effort is set; simplex bench has a suite for scribe
+│   ├── .claude/agents/        ← eight subagent definitions (implementer for the brain's own code, project-implementer for any project's code, gameplay-implementer, playtest-verifier, code-reviewer, game-designer, researcher, scribe); the only place a model or an effort is set; simplex bench has a suite for scribe
 │   ├── .claude/skills/        ← the delegated-work procedure and its three brief templates (loaded when used)
 │   ├── scripts/               ← bootstrap.sh, setup_cron.sh, setup_windows_tasks.ps1, statusline.sh (reference copy of the Claude Code statusline; install: cp to ~/.claude/statusline.sh)
 │   ├── logs/                  ← job journals (ingest, audit, sweep, distiller; gitignored)

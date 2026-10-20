@@ -84,6 +84,19 @@ HARNESS_PROMPT_PREFIXES = (
 
 CLAUDE_FOLDER_MAX_CHARS = 200
 
+# Claude Code caps every hook string at 10,000 characters: a longer one is
+# saved to a file and Claude gets its path and a 2,000-character preview, with
+# no request to read it (SIMP-D2-176; the animal-town digest was ~56,000).
+# Shared by the session digest and the project hook relay (SIMP-D2-177).
+HOOK_TEXT_LIMIT = 10_000
+HOOK_TEXT_BUDGET = 9_500
+
+
+def hook_text_len(text: str) -> int:
+    """Length as Claude Code measures it: JavaScript string length, in UTF-16
+    code units (a character outside the BMP, e.g. an emoji, counts 2)."""
+    return len(text.encode("utf-16-le")) // 2
+
 
 def claude_project_folder(path) -> Optional[str]:
     """Folder name Claude Code uses under ~/.claude/projects/ for a launch

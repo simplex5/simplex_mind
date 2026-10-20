@@ -861,9 +861,11 @@ is written at the moment it happens, never in a batch at the end:
   loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`. Load it
   before the first dispatch of a plan or a multi-piece ticket. The brain's own code is built
   by the `implementer` agent (SIMP-D1-085); the orchestrator builds only an edit of a few
-  lines that needs no new test. Where a code base's branch defines no implementer that
-  fits, the orchestrator builds the piece and its fixes itself. In every case the reviews
-  stay with a separate agent.
+  lines that needs no new test. A project's code goes to the implementer its branch or its
+  manifest defines (generated as `<project>--<name>`), else to the generic `project-implementer`
+  (SIMP-D2-177). Only when the work needs tools no available implementer has does the
+  orchestrator build the piece and its fixes itself. In every case the reviews stay with a
+  separate agent.
 
 (In phase 1 of one project a plugin's git-ignored progress file took 67 rulings and about
 25 deferred findings; one decision reached memory.db and the tickets were minted in a batch
@@ -1097,8 +1099,8 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job on ubuntu and macos
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
-│   ├── agents/                        ← seven subagent definitions (the brain's implementer, the engine implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
+│   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, evidence-capture, verify-gate, agent-guard, ingest, and the project relay on all six events, inert until a project with a manifest is switched on; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
+│   ├── agents/                        ← eight subagent definitions (the brain's implementer, the generic project-implementer, the engine implementer, verifier, reviewer, designer, researcher, scribe); the only place a model or an effort is set
 │   ├── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
 │   └── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
@@ -1129,6 +1131,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, miss audit
     ├── git_commit.py                  ← git operations
     ├── agent_office/                  ← simplex office: reader of Claude Code's per-agent files, page + event server on 127.0.0.1, up/down/status
+    ├── project_relay/                 ← the project hook relay (docs/project-layer-spec.md): core.py neutral, claude_code.py the translator and hook entry, generated.py reads database/generated.json
     ├── agent_bench.py                 ← simplex bench: sandboxed subagent model/effort benchmark (spends money)
     ├── checklist_audit.py             ← pending manual-test checklist staleness (simplex checklist audit)
     ├── checklist_new.py               ← scaffold a checklist + record it on the ticket (simplex checklist new)
