@@ -115,7 +115,9 @@ def test_long_entries_are_capped_and_stop_at_max_chars(recall_env):
            for i in range(4)]
     rc, out = recall_env.run(PROMPT)
     ctx = out["hookSpecificOutput"]["additionalContext"]
-    shown = [i for i in ids if f"#{i} [" in ctx]
+    # In the order the context shows them, which is rank order. The entries tie, and a tie goes to
+    # the later authored_at (seconds), so on a slow runner entry 4 can lead (CI, SIMP-L3-033 F8).
+    shown = sorted((i for i in ids if f"#{i} [" in ctx), key=lambda i: ctx.index(f"#{i} ["))
     assert len(shown) == 2          # each entry is ~1,550 characters: a third would pass 4,000
     assert "..." in ctx and len(ctx) - len(memory_recall.PREAMBLE) < memory_recall.MAX_CHARS + 50
     assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"#{i}" for i in shown) + "]"
