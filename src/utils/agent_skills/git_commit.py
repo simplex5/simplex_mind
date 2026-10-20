@@ -42,6 +42,11 @@ try:
 except ImportError:
     import project_resolver
 
+try:
+    from . import local_ci
+except ImportError:
+    import local_ci
+
 # Directories that are framework source
 FRAMEWORK_DIRS = [
     "src/",
@@ -548,6 +553,14 @@ def cmd_commit(args: argparse.Namespace) -> None:
             sys.exit(1)
 
 
+def _local_ci_not_green(sha: str) -> list[str]:
+    """Each required OS whose newest local CI status on sha is not success, as
+    '<os> <state>' or '<os> not reported' (SIMP-L3-059). Raises local_ci.CIUnavailable."""
+    states = local_ci.ci_states(sha, _PROJECT_ROOT)
+    return [f"{ctx.split('/', 1)[-1]} {states.get(ctx) or 'not reported'}"
+            for ctx in local_ci.REQUIRED_CONTEXTS if states.get(ctx) != "success"]
+
+
 def cmd_merge_master(args: argparse.Namespace) -> None:
     """develop -> master merge that never lets DEVELOP_ONLY_DIRS reach master
     (SIMP-D2-080). A .gitignore cannot differ per branch, so the exclusion is
@@ -561,6 +574,34 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
     if _git("status", "--porcelain", check=False).stdout.strip():
         print("[git_commit] working tree not clean — commit or stash first", file=sys.stderr)
         sys.exit(1)
+    # Local CI gate (SIMP-L3-059): master is what fresh machines clone, and cloud CI
+    # runs only by hand, so all three OSes must be green on develop's exact commit.
+    head = _git("rev-parse", "HEAD").stdout.strip()
+    short = head[:7]
+    os_names = ", ".join(ctx.split("/", 1)[-1] for ctx in local_ci.REQUIRED_CONTEXTS)
+    hint = ("Run 'simplex ci' on each machine for this commit (see 'simplex ci status'), "
+            "or pass --skip-ci-check to override.")
+    skip_reason = None
+    try:
+        not_green = _local_ci_not_green(head)
+    except local_ci.CIUnavailable as e:
+        if not getattr(args, "skip_ci_check", False):
+            print(f"[git_commit] local CI state unavailable for develop {short} — not merging: {e}. {hint}",
+                  file=sys.stderr)
+            sys.exit(1)
+        skip_reason = f"not checked ({e})"
+    else:
+        if getattr(args, "skip_ci_check", False):
+            skip_reason = ", ".join(not_green) if not_green else f"nothing — green on {os_names}"
+        elif not_green:
+            print(f"[git_commit] local CI not green on develop {short} — not merging: "
+                  f"{', '.join(not_green)}. {hint}", file=sys.stderr)
+            sys.exit(1)
+        else:
+            print(f"[git_commit] local CI green on {os_names} ({short})")
+    if skip_reason is not None:
+        print(f"[git_commit] WARNING --skip-ci-check: merging without the local CI check ({skip_reason})",
+              file=sys.stderr)
     if not args.skip_tests:
         py = _PROJECT_ROOT / "venv" / ("Scripts" if sys.platform.startswith("win") else "bin") / "python"
         exe = str(py) if py.exists() or py.with_suffix(".exe").exists() else sys.executable
@@ -586,6 +627,11 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
     # The note joins the subject line: appended to the end it would land on a
     # trailer line (Co-Authored-By) and break trailer parsing.
     subject, sep, body = (args.message or "merge: develop into master").partition("\n")
+    if skip_reason is not None:
+        # Its own body line right after the subject's blank line, so trailers stay last.
+        skip_line = f"Local CI check skipped (--skip-ci-check): {skip_reason}"
+        body = skip_line + ("\n\n" + body.lstrip("\n") if body.strip() else "")
+        sep = "\n\n"
     _git("commit", "-m", subject + note + sep + body)
     sha = _git("rev-parse", "--short", "HEAD").stdout.strip()
     _git("checkout", "develop")
@@ -631,10 +677,14 @@ def main() -> None:
     mm = sub.add_parser("merge-master",
                         help="Merge develop into master, stripping develop-only dirs (testing/)",
                         description="Merge develop into master, stripping develop-only dirs (testing/): "
-                                    "runs pytest first, --no-ff --no-commit merge, git rm of the dirs, "
+                                    "refuses unless local CI is green on macOS, Linux and Windows for "
+                                    "develop's commit (SIMP-L3-059), runs pytest first, --no-ff --no-commit "
+                                    "merge, git rm of the dirs, "
                                     "commit, back to develop (SIMP-D2-080).")
     mm.add_argument("-m", "--message", default=None, help="Merge commit message")
     mm.add_argument("--skip-tests", action="store_true", help="Do not run pytest first")
+    mm.add_argument("--skip-ci-check", action="store_true",
+                    help="Merge without the local CI check (emergency override; recorded in the merge commit)")
 
     args = parser.parse_args()
 
