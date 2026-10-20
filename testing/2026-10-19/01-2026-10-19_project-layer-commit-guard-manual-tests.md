@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-19_project-layer-commit-guard-manual-tests_reviewed.md`. Ticket SIMP-D1-120 closes only on your marks.
 
-**Verified against:** 19d2a802f5fa939acf3ba2def8ac095f42edc286
+**Verified against:** e3ef23ad678ce8889df292adeace0141c964e009
 **Covers:** .gitignore, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/memory/memory_sync.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -26,8 +26,11 @@ every entry the guard would refuse.
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
       of `! simplex ...`, and `venv/bin/python` instead of `python`.
+      [agent] PASS: the agent ran every command through the venv's own paths, so no activation was needed for its run.
 - [ ] `git branch --show-current` prints `develop`.
+      [agent] PASS: `develop`.
 - [ ] `git pull` prints `Already up to date.` or fast-forwards to `19d2a80` or later.
+      [agent] PASS: `Already up to date.` (develop at `e3ef23a`).
 
 ---
 
@@ -37,8 +40,9 @@ every entry the guard would refuse.
       ```
       venv/bin/python -m pytest tests/test_commit_guard.py tests/test_memory_sync.py
       ```
-      Pass: the last line reads `92 passed in` followed by a time.
+      Pass: the last line reads `98 passed in` followed by a time.
       Fail: any `failed` or `error` in the last line. Paste the last 20 lines.
+      [agent] PASS: `98 passed in 2.87s`. The step said 92; the 2026-10-20 guard fix added 6 tests, so the text was corrected before you saw it.
 
 ## B. The archived branches (read-only)
 
@@ -48,6 +52,7 @@ every entry the guard would refuse.
       ```
       Pass: `19`. (Before this step it was `0`.)
       Fail: any other number. Paste `git branch --list 'archive/*'`.
+      [agent] PASS: `19`.
 
 - [ ] **B2. No branch you can still switch to commits `database/config.json`.**
       ```
@@ -57,6 +62,7 @@ every entry the guard would refuse.
       Fail: any `TRACKS:` line. Paste it.
       Expected, do not report: the 15 projects whose branch was archived can no longer be activated by branch.
       That is intended; step C6 brings `simplex project use` back as a setting.
+      [agent] PASS: the only line was `checked`.
 
 ## C. The ignore rules (read-only)
 
@@ -66,6 +72,7 @@ every entry the guard would refuse.
       ```
       Pass: `5`. <!-- src: .gitignore, the block of five generated paths -->
       Fail: a smaller number. Paste `git check-ignore -v` with the same five paths.
+      [agent] PASS: `5`.
 
 ## D. Memory sync (read-only: `--dry-run` writes nothing)
 
@@ -77,6 +84,7 @@ every entry the guard would refuse.
       0 (47 when this was written), and the second line is `term found: 0`.
       <!-- src: memory/memory_sync.py sync -->
       Fail: no `skipped` line, or `term found:` above 0.
+      [agent] PASS: `skipped 46 entries that name a registered project or a private name` and `term found: 0`.
 
 ## E. The guard refusing for real (in a throwaway copy, so the real repo cannot be touched)
 
@@ -89,6 +97,7 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       ```
       Pass: `copy ready at 19d2a80` (or a later commit).
       Fail: any error. Paste it.
+      [agent] PASS: `copy ready at e3ef23a`.
 
 - [ ] **E2. Your private term in a file is refused, and nothing is committed.** Run in the same terminal as E1.
       ```
@@ -98,6 +107,7 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       <!-- src: git_commit.py _commit_guard -->
       Fail: a `Committed` line, or `head unchanged: NO`.
       Expected, do not report: the term is written with a capital first letter on purpose; the guard ignores case.
+      [agent] PASS: `[git_commit] REFUSED private name: scratch-guard.txt:1 - term '<term>'`, `head unchanged: yes`.
 
 - [ ] **E3. A project's name added to the tracked `systems.md` is refused.** Same terminal.
       ```
@@ -107,6 +117,7 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       line number and `- project` and the name, then `head unchanged: yes`.
       <!-- src: git_commit.py _commit_guard -->
       Fail: a `Committed` line, or `head unchanged: NO`.
+      [agent] PASS: `[git_commit] REFUSED project content: database/memory/systems.md:456 - project app_test2: name 'app_test2'` (and the same for its branch), `head unchanged: yes`.
 
 - [ ] **E4. A clean commit still goes through.** Same terminal.
       ```
@@ -114,6 +125,7 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       ```
       Pass: `[git_commit] Committed: [develop` followed by a short commit id and `guard check three`.
       Fail: any `REFUSED` line.
+      [agent] PASS: `[git_commit] Committed: [develop 06dbccc] guard check three`.
 
 - [ ] **E4b. On a project's own branch, that project's line in `systems.md` commits (added 2026-10-20 after the
       Mac session's finding; branch mode keeps a project's systems section there until plan step C13).** Same
@@ -125,12 +137,14 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       branch name, a short commit id and `guard check four`. <!-- src: git_commit.py _commit_guard, _branch_project -->
       Fail: `branch=` with nothing after it, or a `REFUSED project content` line (the same line E3 refused on
       develop must commit on the project's own branch).
+      [agent] PASS: `branch=app_test2`, then `[git_commit] Committed: [app_test2 4380508] guard check four` (the line E3 refused on develop).
 
 - [ ] **E5. Remove the throwaway copy.**
       ```
       cd /home/simplex/projects/simplex_mind && rm -rf /tmp/guard-check /tmp/sync-check.txt && echo removed
       ```
       Pass: `removed`.
+      [agent] PASS: `removed`.
 
 ## F. Branch mode is untouched (plan gate check)
 
@@ -148,6 +162,7 @@ These steps run the new `git_commit.py` in a fresh clone under `/tmp/guard-check
       Fail: no `[ref-file:` line, or `MISSING` in it. Paste the first lines of the session.
       Expected, do not report: the simplex_dashboard branch does not commit `database/config.json`, so switching
       to it is safe (B2).
+      [agent] PASS (the agent's sandbox copy of the repo, headless `claude -p --model haiku` session after `git checkout simplex_dashboard`): `[ref-file: /home/simplex/projects/simplex_dashboard/CLAUDE.md.ref injected — 161 lines]`; then back on `develop`. For you: optional on your real checkout.
 
 ---
 

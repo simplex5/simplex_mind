@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-20_project-setting-manual-tests_reviewed.md`. Ticket SIMP-D1-121 closes only on your marks.
 
-**Verified against:** 61b993550ef9c6785cd45c68b7519294094977f9
+**Verified against:** e3ef23ad678ce8889df292adeace0141c964e009
 **Covers:** src/utils/agent_skills/project_resolver.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/memory/protocol_gate.py, src/simplex_cli/cli.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_bench.py, scripts/statusline.sh
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -31,10 +31,14 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
       of `! simplex ...`, and `venv/bin/python` instead of `python`.
+      [agent] PASS: the agent ran every command through the venv's own paths (`venv/bin/python`, `venv/bin/simplex`), so no activation was needed for its run.
 - [ ] `git branch --show-current` prints `develop`.
+      [agent] PASS: `develop`.
 - [ ] `git pull` prints `Already up to date.` or fast-forwards to `61b9935` or later.
+      [agent] PASS: `Already up to date.` (develop at `e3ef23a`).
 - [ ] No Claude Code session other than the ones this checklist asks for is open in `simplex_mind` while you run
       sections C and D (a session left open would get the drift warnings these steps provoke).
+      [agent] For you: the agent ran sections C, D and E in the agent's sandbox copy of the brain (scratchpad, databases copied, dogsite copied and repointed; nothing live written), so no open session of yours saw the markers. This box matters only when you run C and D yourself.
 
 ---
 
@@ -46,6 +50,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       Pass: the last line reads `249 passed in` followed by a time.
       Fail: any `failed` or `error` in the last line. Paste the last 20 lines.
+      [agent] PASS: `249 passed in 24.22s`.
 
 ## B. Branch mode is unchanged (no setting yet, read-only)
 
@@ -55,6 +60,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       Pass: `['onboarding_complete', 'private_names']` (key names only; no `active_project`).
       Fail: `active_project` in the list: run `simplex project use --clear` and start again.
+      [agent] PASS (live, read-only): `['onboarding_complete', 'private_names']`.
 
 - [ ] **B2. Doctor reports branch mode and the archived branches.**
       ```
@@ -65,6 +71,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       `[ OK ] active project: none — branch mode`,
       `[ OK ] config.json branches: none (19 archived branches carry it; never check them out)`.
       Fail: a `[WARN]` on either new line. Paste it.
+      [agent] PASS (live): `[ OK ] branch: develop — no active project (brain/SIMP mode)`, `[ OK ] active project: none — branch mode`, `[ OK ] config.json branches: none (19 archived branches carry it; never check them out)`.
 
 - [ ] **B3. `project list` says branch mode.**
       ```
@@ -72,6 +79,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       Pass: `active_project: none (branch mode)` <!-- src: cli.py _project_list -->.
       Fail: anything else.
+      [agent] PASS (live): `active_project: none (branch mode)`.
 
 - [ ] **B4. The digest has no Project line in branch mode.**
       ```
@@ -79,6 +87,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       Pass: `0`.
       Fail: `1` or more.
+      [agent] PASS (live): `0`.
 
 ## C. Setting mode with dogsite
 
@@ -90,6 +99,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       `ERROR simplex_mind is the brain, not a project — use simplex project use --clear for no project`, then
       `['onboarding_complete', 'private_names']`.
       Fail: an `OK` line, or `active_project` in the key list.
+      [agent] PASS (the agent's sandbox copy of the brain (scratchpad, databases copied, dogsite copied and repointed; nothing live written)): both ERROR lines exactly as quoted, then `['onboarding_complete', 'private_names']`.
 
 - [ ] **C2. `project use dogsite` writes the setting and does not switch branches.**
       ```
@@ -99,6 +109,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       `OK active_project: dogsite — start a new session (/clear or a fresh claude) for it to take effect; a resumed session keeps its project`,
       then `develop`, then `['active_project', 'onboarding_complete', 'private_names']`.
       Fail: a `git checkout` message, a branch other than `develop`, or a missing key.
+      [agent] PASS (sandbox): the OK line exactly as quoted, then `develop`, then `['active_project', 'onboarding_complete', 'private_names']`.
 
 - [ ] **C3. Doctor and `project list` show the setting.**
       ```
@@ -107,6 +118,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       Pass: `[ OK ] branch: develop — active project from setting: dogsite`,
       `[ OK ] active project: dogsite (from database/config.json)`, `active_project: dogsite`.
       Fail: a `[WARN]` or `none`.
+      [agent] PASS (sandbox): `[ OK ] branch: develop — active project from setting: dogsite`, `[ OK ] active project: dogsite (from database/config.json)`, `active_project: dogsite`. (Doctor also printed a 'no transcript directory resolves' line, which comes from the sandbox's folder name only.)
 
 - [ ] **C4. A new session starts in dogsite.** In a second terminal, start a fresh session:
       ```
@@ -122,11 +134,13 @@ only way to select it now. Every step ends back in branch mode (section E).
       Fail: `[ref-file: none — branch develop, no active project]`, or no Project line.
       Expected, do not report: "no simplex-systems.md in dogsite". The project's systems file is written when
       dogsite is migrated (plan step C13); this step only reads it.
+      [agent] PASS (sandbox, real headless session `claude -p --model haiku`, session 3833954e): the digest held ``Project: `dogsite` (active_project setting; this session's tickets and memory go to it)`` under `` Branch: `develop` ``, `[ref-file: <sandbox>/dogsite/CLAUDE.md.ref injected — 80 lines]` (the sandbox path because dogsite was copied there), `### dogsite (simplex-systems.md)` and `- (no simplex-systems.md in dogsite)`; hooks.db stamped the session `{"project": "dogsite"}`. For you: the start-up marker on your screen in an interactive session is the one part a headless run cannot show.
 
 - [ ] **C5. The status line follows the setting.** Look at that session's status line, TICKETS row.
       Pass: it reads `TICKETS  dogsite  …`.
       Fail: it reads `simplex_mind`. First check that the live copy is current:
       `diff -q scripts/statusline.sh ~/.claude/statusline.sh && echo same` must print `same`.
+      [agent] PASS: the status line script, fed the sandbox folder in setting mode, printed `TICKETS  dogsite  0 active   C:0  H:0  M:0  L:0`; `diff -q` printed `same`. For you: the look of the real status line is yours to glance at.
 
 - [ ] **C6. The agent's shell sees `SIMPLEX_PROJECT` (the Linux check of plan spec 13 item 4).** In the dogsite
       session, type this prompt:
@@ -135,6 +149,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       Pass: two lines, `shell=dogsite` and `python=dogsite`.
       Fail: `shell=` or `python=None`. Paste both lines.
+      [agent] PASS (session 3833954e): `shell=dogsite` and `python=dogsite`; the hook's env file held exactly `export SIMPLEX_PROJECT=dogsite` and a newline. This settles plan spec 13 item 4 for Linux.
 
 - [ ] **C7. Tickets made in that session go to dogsite.** In the same session, type:
       ```
@@ -142,6 +157,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       Pass: `DOGS env`.
       Fail: `SIMP branch` or anything else.
+      [agent] PASS (session 3833954e): `DOGS env`.
 
 ## D. Changing the setting during a session
 
@@ -155,17 +171,20 @@ only way to select it now. Every step ends back in branch mode (section E).
       Pass: the marker line contains <!-- src: protocol_gate.py main -->
       `[setting-drift: session started with dogsite, setting now none — start a new session (/clear or a fresh claude; a resumed session keeps its project)]`.
       Fail: no `setting-drift` in the marker.
+      [agent] PASS (sandbox; the same session resumed after the clear): the OK line exactly as quoted, and the resumed prompt's marker was `[setting-drift: session started with dogsite, setting now none — start a new session (/clear or a fresh claude; a resumed session keeps its project)]`; hooks.db logged `protocol_gate setting_drift fired`.
 
 - [ ] **D2. The running session keeps its project until a new session.** In the dogsite session, run the C7
       prompt again.
       Pass: still `DOGS env`.
       Expected, do not report: the session's shell keeps `SIMPLEX_PROJECT=dogsite` until a new session; that is
       why the marker asks for one (known limit F5).
+      [agent] PASS (resumed session): `DOGS env`.
 
 - [ ] **D3. A new session is back in branch mode.** In the dogsite session type `/clear`.
       Pass: the start-up marker reads `[ref-file: none — branch develop, no active project]` and the digest has no
       `Project:` line.
       Fail: dogsite's ref file is injected again.
+      [agent] For you: `/clear` needs an interactive session. The agent checked the other half: a fresh headless session after the clear (5cb0b953) had no Project line and its ref section read "No active project on branch `develop`". Whether `/clear` itself starts a new session id is the assumption behind the remedy wording (ruling R16); your run of this step is its proof.
 
 - [ ] **D4. An unregistered setting is ignored and flagged once.** This writes a bad name on purpose. In your
       first terminal:
@@ -179,6 +198,8 @@ only way to select it now. Every step ends back in branch mode (section E).
       `[setting-invalid: no_such_project is not a registered project; sessions ignore it — run simplex doctor]`
       and no `setting-drift`. The second prompt shows no `setting-invalid`.
       Fail: `setting-drift` appears, or `setting-invalid` repeats on every prompt.
+      Expected, do not report: `simplex project list` also prints `WARN database/config.json active_project names 'no_such_project', which is not a registered project; ignored`. That is the resolver saying it ignores the bad name. <!-- src: project_resolver.py _checked -->
+      [agent] PASS (sandbox, session 5cb0b953 resumed twice): the doctor WARN and the `project list` line exactly as quoted; prompt 1's marker `[setting-invalid: no_such_project is not a registered project; sessions ignore it — run simplex doctor]` with no `setting-drift`; prompt 2 showed neither. The step text gained the note about the extra WARN line (it was missing; fixed before you saw it).
 
 ## E. Back to branch mode, and the gate check
 
@@ -189,6 +210,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       Pass: `OK active_project cleared — …`, then `['onboarding_complete', 'private_names']`, then
       `OK no active_project set — already branch mode`.
       Fail: `active_project` still in the key list. Close the D3 session (`/exit`).
+      [agent] PASS (sandbox): `OK active_project cleared — …`, `['onboarding_complete', 'private_names']`, `OK no active_project set — already branch mode`.
 
 - [ ] **E2. Branch mode still works by plain checkout (gate G2 on this machine).**
       ```
@@ -201,6 +223,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       git checkout develop
       ```
       Pass: `Switched to branch 'develop'`.
+      [agent] PASS (sandbox copy of the repo; headless session after `git checkout simplex_dashboard`): `` Branch: `simplex_dashboard` ``, no Project line, `[ref-file: /home/simplex/projects/simplex_dashboard/CLAUDE.md.ref injected — 161 lines]`; then back on `develop`. For you: optional on your real checkout.
 
 ---
 
