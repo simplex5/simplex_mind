@@ -99,7 +99,7 @@ def refusal(project: Dict[str, Any], repo: Optional[Path] = None) -> Optional[st
     if branch.startswith("-"):
         return cannot("a branch name cannot start with -")
     ref = f"refs/heads/{branch}"
-    branch_mode = f"Branch mode still works: git checkout {branch}"
+    branch_mode = f"Branch mode still works: simplex project use --clear, then git checkout {branch}"
     try:
         found = _git(repo, "rev-parse", "--verify", "--quiet", ref)
         if found.returncode == 1:

@@ -450,6 +450,19 @@ def check_config_branches(root: Path) -> dict:
     return _result(name, OK, detail)
 
 
+def _has_no_manifest(root: Path, project: str) -> bool:
+    """True when <root>/projects.yaml registers `project` and it has no manifest
+    file; a manifest error counts as having one (the record check reports it)."""
+    from project_relay import core
+    try:
+        cfg = (_parsed_yaml(root).get("projects") or {}).get(project)
+        if not isinstance(cfg, dict):
+            return False
+        return core.manifest_path({"name": project, **cfg}) is None
+    except Exception:
+        return False
+
+
 def check_generation_record(root: Path) -> dict:
     """database/generated.json, what `simplex project use` generated (project layer
     spec 7, SIMP-D2-179): readable, naming the project the setting names, and
@@ -468,6 +481,9 @@ def check_generation_record(root: Path) -> dict:
                        "(the ticket gate reads MCP edit tools from it)")
     active = record.get("active") or {}
     recorded = active.get("project")
+    if recorded is None and setting and _has_no_manifest(root, setting):
+        # nothing is generated for a project with no manifest (a setting from before plan step C8)
+        return _result(name, OK, f"none ({setting} has no manifest: nothing to generate)")
     if recorded != setting:
         if recorded is None and not Path(generated.GENERATED_JSON).exists():
             detail = f"no record, while the active_project setting is {setting}"

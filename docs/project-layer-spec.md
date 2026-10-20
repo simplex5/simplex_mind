@@ -464,7 +464,9 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
      the branch is from old history and is migrated by hand. It never guesses or diffs unrelated trees.
    - "Beyond its `systems.md` section" means any path in the branch's changes since its merge base with develop
      other than `database/memory/systems.md`, `testing/` excluded; writing the project's manifest or archiving the
-     branch (no local `refs/heads/<branch>`) lifts both refusals (`project_relay/changeover.py`).
+     branch (no local `refs/heads/<branch>`) lifts both refusals (`project_relay/changeover.py`). Both name the
+     way to branch mode as `simplex project use --clear`, then `git checkout <branch>`: a setting outranks the
+     branch, and `--clear` also removes the generated files an old branch's `git_commit.py` would commit.
 3. Validates the manifest (section 3); refuses on any error, naming it.
 4. Removes everything the previous project generated, then writes the new project's files (section 7).
 5. Writes `active_project` last, so a failure leaves the previous state whole.

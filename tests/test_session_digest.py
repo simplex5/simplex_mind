@@ -938,6 +938,17 @@ def test_generated_files_differ_line_never_in_branch_mode(setting_env):
     assert "GENERATED FILES DIFFER" not in ctx and "Project: `" not in ctx
 
 
+def test_no_record_is_no_line_only_for_a_project_with_no_manifest(setting_env):
+    """F9: a setting from before plan step C8 on a project with no manifest has
+    nothing to generate, so a missing record is no difference; with a manifest it is."""
+    setting_env.resolver.set_active_setting("beta")
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "GENERATED FILES DIFFER" not in digest
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")
+    assert ("GENERATED FILES DIFFER: the generation record names no project, not beta; run simplex project "
+            "use beta") in session_digest.generate_digest()
+
+
 def test_a_failing_generation_check_is_no_line(setting_env, monkeypatch):
     from project_relay import generator
     setting_env.resolver.set_active_setting("beta")

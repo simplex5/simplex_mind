@@ -449,6 +449,20 @@ def _project_systems_block(project) -> List[str]:
 GENERATED_DIFFER_CHARS = 200    # the first difference is cut here; simplex doctor shows it whole
 
 
+def _nothing_to_generate(generator, project) -> bool:
+    """True when the record has no active entry and the project has no
+    manifest: nothing would be generated, so a missing record is no difference
+    (a setting written before plan step C8). A damaged record or a manifest
+    error is False: check() reports those."""
+    from project_relay import core
+    try:
+        if generator.read_record().get("active"):
+            return False
+        return core.manifest_path(project) is None
+    except Exception:
+        return False
+
+
 def _generated_line(project) -> str:
     """`GENERATED FILES DIFFER: …` when the generation record of the setting's
     project differs from its manifest or from the files (spec 7, ruling 10),
@@ -458,6 +472,8 @@ def _generated_line(project) -> str:
     try:
         _, generator, _ = _project_relay()
         name = project.get('name')
+        if _nothing_to_generate(generator, project):
+            return ""
         diffs = generator.check(name)
         if not diffs:
             return ""

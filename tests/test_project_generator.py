@@ -584,6 +584,82 @@ def test_a_failed_undo_keeps_the_backup_and_says_where(gen, monkeypatch):
     assert generator.read_record()["active"]["project"] == "alpha"
 
 
+def test_a_failed_undo_on_first_use_names_no_backup_and_says_what_was_lost(gen, monkeypatch):
+    """F6: on a first use nothing is moved aside, so no backup folder exists to be
+    named; a JSON file's old bytes that cannot be saved there are said to be lost."""
+    _user_files(gen)
+    (gen["brain"] / "database").mkdir()
+    (gen["brain"] / "database" / "generated-backup").write_text("in the way", encoding="utf-8")   # cannot be a folder
+    real_restore = generator._restore_bytes
+
+    def restore(path, data):
+        if path.name == "settings.local.json":
+            raise PermissionError("held by Claude Code")
+        real_restore(path, data)
+
+    def boom():
+        raise RuntimeError("config.json is locked")
+
+    monkeypatch.setattr(generator, "_restore_bytes", restore)
+    with pytest.raises(GeneratorError) as e:
+        generator.use(gen["project"]("alpha"), boom, gen["projects"]())
+    message = str(e.value)
+    assert ("could not restore .claude/settings.local.json (PermissionError: held by Claude Code), "
+            "its old content could not be saved. Put them right by hand, then run simplex doctor") in message
+    assert "kept in" not in message and "generated-backup" not in message
+
+
+def test_temp_files_carry_the_generated_names(gen, monkeypatch):
+    """F14: a write killed between mkstemp and the rename leaves a temp file; its
+    name must still match .gitignore's generated patterns and git_commit's filter."""
+    import subprocess
+    import git_commit
+    made = []
+    real_mkstemp, real_mkdtemp = generator.tempfile.mkstemp, generator.tempfile.mkdtemp
+
+    def mkstemp(*a, **kw):
+        fd, name = real_mkstemp(*a, **kw)
+        made.append(Path(name))
+        return fd, name
+
+    def mkdtemp(*a, **kw):
+        name = real_mkdtemp(*a, **kw)
+        made.append(Path(name))
+        return name
+
+    monkeypatch.setattr(generator.tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(generator.tempfile, "mkdtemp", mkdtemp)
+    _use(gen, "alpha")
+    temps = [p.relative_to(gen["brain"]).as_posix() for p in made
+             if p.parent.name in ("agents", "skills")]
+    assert any(t.startswith(".claude/agents/.alpha--builder.") and t.endswith(".tmp.md") for t in temps)
+    assert any(t.startswith(".claude/skills/.alpha--deploy.") for t in temps)
+    repo = Path(__file__).resolve().parents[1]
+    for rel in temps:
+        assert git_commit._is_generated(rel), rel
+        ignored = subprocess.run(["git", "-C", str(repo), "check-ignore", "--no-index", "-q",
+                                  rel + ("/x" if "/skills/" in rel else "")], capture_output=True)
+        assert ignored.returncode == 0, rel
+
+
+def test_a_broken_json_file_the_record_has_nothing_in_never_blocks(gen):
+    """F15: --clear, and a switch to a project with nothing for those files, do
+    not read a user's .mcp.json or settings.local.json the record holds nothing in."""
+    gen["write"]("gamma", "simplex.yaml", "version: 1\n")
+    generator.use(gen["project"]("gamma"), gen["setting"], gen["projects"]())     # a record, no JSON entries
+    (gen["brain"] / ".claude").mkdir(exist_ok=True)
+    (gen["brain"] / ".mcp.json").write_text("{broken", encoding="utf-8")
+    (gen["brain"] / ".claude/settings.local.json").write_text("[1]", encoding="utf-8")
+    assert generator.use(gen["project"]("gamma"), gen["setting"], gen["projects"]()) == []
+    assert generator.clear(gen["clear_setting"]) == []
+    assert gen["calls"] == ["set", "set", "clear"]
+    assert (gen["brain"] / ".mcp.json").read_text(encoding="utf-8") == "{broken"
+    assert (gen["brain"] / ".claude/settings.local.json").read_text(encoding="utf-8") == "[1]"
+    assert generator.read_record()["active"] is None
+    with pytest.raises(GeneratorError, match=r"\.mcp\.json is not a JSON object"):
+        _use(gen, "alpha")                  # a project with servers still reads (and refuses) it
+
+
 # ── check() and the WARN lines ────────────────────────────────────────────────
 
 def test_check_reports_each_difference(gen):

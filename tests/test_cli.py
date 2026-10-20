@@ -360,6 +360,25 @@ def test_project_use_of_the_active_project_regenerates(fake_projects, on_branch,
     assert _config().read_bytes() == config
 
 
+def test_project_use_after_the_manifest_is_gone_says_its_files_were_removed(fake_projects, on_branch,
+                                                                             no_checkout, capsys):
+    """F12: the active project again, its manifest deleted: use() removes what it
+    generated earlier, and the user is told to start a new session."""
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert _agent().is_file()
+    (fake_projects["proj_dir"] / "simplex.yaml").unlink()
+    capsys.readouterr()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == (
+        "OK active_project already alpha\n"
+        "OK removed the generated files of alpha — start a new session (/clear or a fresh claude)\n" + NO_MANIFEST)
+    assert not _agent().exists()
+    assert cli.main(["project", "use", "alpha"]) == 0          # nothing left to remove: no such line
+    assert capsys.readouterr().out == "OK active_project already alpha\n" + NO_MANIFEST
+
+
 @pytest.mark.parametrize("already", [False, True])
 def test_project_use_with_an_unreadable_record_afterwards_never_says_no_manifest(
         fake_projects, on_branch, no_checkout, capsys, monkeypatch, already):

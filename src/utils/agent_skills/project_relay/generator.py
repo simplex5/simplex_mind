@@ -119,9 +119,12 @@ def _replace(src, dst) -> None:
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
-    """Write a temporary file in the same folder, then replace `path` with it."""
+    """Write a temporary file in the same folder, then replace `path` with it.
+    The temporary name keeps the file's stem and suffix (`.<p>--<n>.<rand>.tmp.md`),
+    so a write killed half-way leaves a name the generated patterns still cover:
+    .gitignore's `.claude/agents/*--*.md` and git_commit's _is_generated."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.stem}.", suffix=f".tmp{path.suffix}")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -334,6 +337,7 @@ class _Plan:
         self.settings_created = False
         self.added_servers: List[str] = []
         self.added_plugins: List[str] = []
+        self.untouched: set = set()      # JSON files neither read nor written (nothing to do in them)
 
 
 def _prev(record) -> Dict[str, Any]:
@@ -352,7 +356,20 @@ def _prev(record) -> Dict[str, Any]:
 def _plan_json(plan: _Plan, prev: Dict[str, Any], servers: Dict[str, Any], plugins: List[str]) -> None:
     """The new .mcp.json and settings.local.json: the previous record's keys
     removed, the new ones added; a key the user already had is left and not
-    recorded."""
+    recorded. A file the previous record and the plan have nothing for is not
+    read at all (plan.untouched), so a user's broken file never blocks a switch
+    or --clear that would not change it."""
+    if prev["servers"] or servers:
+        _plan_mcp(plan, prev, servers)
+    else:
+        plan.untouched.add(MCP_JSON)
+    if prev["enabled"] or prev["plugins"] or servers or plugins:
+        _plan_settings(plan, prev, servers, plugins)
+    else:
+        plan.untouched.add(SETTINGS_LOCAL)
+
+
+def _plan_mcp(plan: _Plan, prev: Dict[str, Any], servers: Dict[str, Any]) -> None:
     original = _json_object(BRAIN_ROOT / MCP_JSON, MCP_JSON)
     mcp = json.loads(json.dumps(original or {}))
     current = mcp.get("mcpServers", {})
@@ -371,6 +388,8 @@ def _plan_json(plan: _Plan, prev: Dict[str, Any], servers: Dict[str, Any], plugi
     _set_key(mcp, "mcpServers", current, original)
     plan.mcp = None if plan.mcp_created and not servers else mcp
 
+
+def _plan_settings(plan: _Plan, prev: Dict[str, Any], servers: Dict[str, Any], plugins: List[str]) -> None:
     original = _json_object(BRAIN_ROOT / SETTINGS_LOCAL, SETTINGS_LOCAL)
     settings = json.loads(json.dumps(original or {}))
     enabled = settings.get("enabledMcpjsonServers", [])
@@ -510,6 +529,8 @@ def _apply(prev: Dict[str, Any], plan: _Plan, new_record: Dict[str, Any],
             _write_tree(path, files)
         # the JSON files: unchanged content is not rewritten; None is a file the generator removes
         for rel, data in ((MCP_JSON, plan.mcp), (SETTINGS_LOCAL, plan.settings)):
+            if rel in plan.untouched:
+                continue
             path = BRAIN_ROOT / rel
             current = _json_object(path, rel)
             if data is None:
@@ -525,10 +546,11 @@ def _apply(prev: Dict[str, Any], plan: _Plan, new_record: Dict[str, Any],
     except BaseException as error:
         failed = _undo(undo, backup)
         if failed:
+            kept = (f"The previous outputs are kept in {backup}; restore them by hand" if backup.exists()
+                    else "Put them right by hand")
             raise GeneratorError(
                 f"{type(error).__name__}: {error}; putting the previous state back also failed: "
-                f"could not {'; could not '.join(failed)}. The previous outputs are kept in {backup}; "
-                "restore them by hand, then run simplex doctor") from error
+                f"could not {'; could not '.join(failed)}. {kept}, then run simplex doctor") from error
         shutil.rmtree(backup, ignore_errors=True)
         _prune_backup_root()
         raise
@@ -553,7 +575,7 @@ def _undo(undo: List[tuple], backup: Path) -> List[str]:
                     target.write_bytes(keep[1])
                     note += f", its old content is {target}"
                 except OSError:
-                    pass
+                    note += ", its old content could not be saved"
             failed.append(note)
     return failed
 

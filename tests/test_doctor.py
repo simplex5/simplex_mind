@@ -599,6 +599,15 @@ def test_generation_record_and_setting_disagree(fake_repo, fake_projects):
     assert res["remedy"] == "simplex project use --clear (or simplex project use alpha)"
 
 
+def test_generation_record_setting_without_manifest_or_record_is_ok(fake_repo, fake_projects):
+    """F9: nothing is generated for a project with no manifest, so a setting
+    from before plan step C8 with no record is not a difference."""
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    (fake_projects["proj_dir"] / "simplex.yaml").unlink()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "none (alpha has no manifest: nothing to generate)")
+
+
 def test_generation_record_check_runs_after_config_branches():
     names = [c.__name__ for c in doctor.CHECKS]
     assert names[names.index("check_config_branches") + 1] == "check_generation_record"

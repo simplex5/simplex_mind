@@ -167,6 +167,14 @@ def _counts(active) -> str:
             f"{len(servers)} MCP server(s), {len(plugins)} plugin(s)")
 
 
+def _had_outputs(active) -> bool:
+    """True when a record's active entry lists any file, folder, server or key."""
+    local = active.get("settings_local") or {}
+    return bool(active.get("files") or active.get("dirs")
+                or (active.get("mcp_json") or {}).get("servers")
+                or local.get("enabledMcpjsonServers") or local.get("enabledPlugins"))
+
+
 def _project_use(args: list) -> int:
     clear = "--clear" in args
     names = [a for a in args if a != "--clear"]
@@ -205,6 +213,10 @@ def _project_use(args: list) -> int:
     # The same project again regenerates; its config.json is not rewritten.
     set_setting = (lambda: None) if already else _setter(project_resolver, name)
     try:
+        before = generator.read_record().get("active") or {}
+    except Exception:
+        before = {}              # use() refuses a damaged record itself
+    try:
         warnings = generator.use(project, set_setting=set_setting)
     except _SettingError as e:
         _setting_refused(e)
@@ -236,6 +248,9 @@ def _project_use(args: list) -> int:
               "take effect; a resumed session keeps its project")
         if has_manifest:
             print(f"OK generated for {name}{counts}")
+    if not has_manifest and before.get("project") == name and _had_outputs(before):
+        # its manifest is gone, so use() removed what it generated earlier
+        print(f"OK removed the generated files of {name} — start a new session (/clear or a fresh claude)")
     if not has_manifest:
         print(f"OK {name} has no manifest ({DEFAULT_MANIFEST}): nothing to generate")
     branch = project_resolver._get_current_branch()
