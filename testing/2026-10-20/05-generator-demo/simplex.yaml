@@ -1,0 +1,10 @@
+# Demo project for checklist 05-2026-10-20 (SIMP-D2-179): one role, one procedure, one MCP server.
+version: 1
+roles:
+  - roles/helper.md
+procedures:
+  - procedures/hello
+mcp_servers:
+  gen-demo-echo:
+    url: http://127.0.0.1:9/mcp     # nothing listens there: the server is listed, it never connects
+    edits: [echo]
