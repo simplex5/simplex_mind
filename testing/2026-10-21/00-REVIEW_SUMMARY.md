@@ -25,3 +25,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D1-133 — Every reply in simplex_mind is an outline: bold group headings, one-line bullets, explanations as sub-bullets, no prose paragraphs
 
+## 07-2026-10-21_reply-format-commands-manual-tests.md — 2026-10-21 11:19
+
+**Result:** Reply format commands: 5 of 5 ticked by the user, 3 on the agent's pass; no notes
+
+**Tickets:**
+- SIMP-D1-133 — Every reply in simplex_mind is an outline: bold group headings, one-line bullets, explanations as sub-bullets, no prose paragraphs
+
