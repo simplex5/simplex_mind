@@ -20,8 +20,8 @@ Since 2026-10-13 (SIMP-D1-079) totals count each API response once; the figures 
 when every transcript record was counted, which counted most main-session responses about twice.
 Totals + per-month
 breakdown in `conversation_read.py --action stats`. Caveat: default source dirs derive from
-`projects.yaml` paths; sessions launched from unregistered subdirs (e.g. ~/projects/comfy/ComfyUI)
-need `--scan-all` — the ComfyUI transcripts were rescued this way. **Windows (SIMP-D1-052,
+`projects.yaml` paths; sessions launched from unregistered subdirs (e.g. a subfolder of a project)
+need `--scan-all`. **Windows (SIMP-D1-052,
 SIMP-D2-002):** framework runs on native Windows + Git Bash; transcript dirs are discovered by
 matching the first JSONL `cwd` field (Windows slug encoding is undocumented; scans up to 200 lines,
 newest files first, and a folder with transcripts but no cwd is reported as a `WARN:` in the ingest
