@@ -66,14 +66,15 @@ def stamped_project(session_id: str):
     return stamp_state(session_id) or None
 
 
-def not_an_mcp_edit(tool, session_id: str, always=frozenset()) -> bool:
-    """True only for an `mcp__` tool outside `always` that the generation record
-    does not list as an edit for any generated project, nor for this session's
-    stamped project (generated.watched_edit_tools; plan step C12a: every session
-    watches every generated project's edit tools, branch mode too). Any other
+def not_an_mcp_edit(tool, session_id: str) -> bool:
+    """True only for an `mcp__` tool that the generation record does not list
+    as an edit for any generated project, nor for this session's stamped
+    project (generated.watched_edit_tools; plan step C12a: every session
+    watches every generated project's edit tools, branch mode too). A read
+    action of a listed tool is False here: the full path skips it. Any other
     tool is False: the hook's full path decides. Raises when hooks.db cannot be
     read; a caller that must never skip an edit treats that as False."""
-    if not isinstance(tool, str) or not tool.startswith("mcp__") or tool in always:
+    if not isinstance(tool, str) or not tool.startswith("mcp__"):
         return False
     project = stamped_project(session_id)
     try:

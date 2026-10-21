@@ -216,7 +216,7 @@ def test_unreadable_ticket_db_degrades_visibly_once(ticket_gate_env):
     assert rc == 0 and out is None
 
 
-# ── SIMP-D2-049: Unity MCP authoring tools ────────────────────────────────────
+# ── SIMP-D2-049, plan step C13b: an engine's MCP edit tools and their read actions, from the record ──
 
 def _mcp(env, session_id, tool_name, tool_input):
     payload = json.dumps({"session_id": session_id, "tool_name": tool_name,
@@ -224,32 +224,112 @@ def _mcp(env, session_id, tool_name, tool_input):
     return env.run(session_id, raw=payload)
 
 
-def test_mcp_uri_edit_is_gated(ticket_gate_env):
-    rc, out = _mcp(ticket_gate_env, "m1", "mcp__UnityMCP__apply_text_edits",
+ENGINE = {"version": 2,
+          "projects": {"alpha": {"edit_tools": ["mcp__Engine__apply_text_edits", "mcp__Engine__execute_code",
+                                                "mcp__Engine__manage_asset", "mcp__Engine__manage_prefabs"],
+                                 "read_only_actions": {
+                                     "mcp__Engine__manage_asset": ["get_info", "search"],
+                                     "mcp__Engine__manage_prefabs": ["get_hierarchy", "get_info"]}}},
+          "generated": {"alpha": {}}, "shared": {}}
+
+
+@pytest.fixture
+def engine(ticket_gate_env, monkeypatch):
+    """A temp generation record: alpha generated, its manifest marking an engine
+    server's tools as edits and some of their actions as read-only. No stamp:
+    a generated project's lists count in every session."""
+    path = ticket_gate_env.tmp / "brain-database" / "generated.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(ENGINE), encoding="utf-8")
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", path)
+    return ticket_gate_env
+
+
+def test_mcp_uri_edit_is_gated(engine):
+    rc, out = _mcp(engine, "m1", "mcp__Engine__apply_text_edits",
                    {"uri": "mcpforunity://path/Assets/Scripts/A.cs", "edits": []})
     assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
-    assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
+    assert ("fired", "no-session-ticket") in _events(engine.tmp)
 
 
-def test_mcp_read_only_action_is_skipped(ticket_gate_env):
-    rc, out = _mcp(ticket_gate_env, "m2", "mcp__UnityMCP__manage_asset",
-                   {"action": "search", "path": "Assets"})
+@pytest.mark.parametrize("scheme", ["mcpforunity://path/", "other-engine://path/", "file://"])
+def test_an_mcp_uri_scheme_is_stripped_before_the_containment_check(engine, scheme):
+    """Any <scheme>://path/ (and file://) comes off: an absolute path behind it
+    outside every managed root is skipped; read without the strip it would be
+    a relative target, which runs the gate."""
+    outside = (engine.tmp / "elsewhere" / "A.cs").as_posix()
+    rc, out = _mcp(engine, "m5", "mcp__Engine__apply_text_edits", {"uri": scheme + outside})
     assert rc == 0 and out is None
-    assert ("skipped", "read-only-action") in _events(ticket_gate_env.tmp)
-    rc, out = _mcp(ticket_gate_env, "m2", "mcp__UnityMCP__manage_asset",
+    assert _events(engine.tmp) == [("skipped", "outside-managed-paths")]
+
+
+def test_mcp_read_only_action_is_skipped(engine):
+    rc, out = _mcp(engine, "m2", "mcp__Engine__manage_asset", {"action": "search", "path": "Assets"})
+    assert rc == 0 and out is None
+    assert ("skipped", "read-only-action") in _events(engine.tmp)
+    rc, out = _mcp(engine, "m2", "mcp__Engine__manage_asset",
                    {"action": "create", "path": "Assets/Materials/M.mat"})
     assert "[ticket-gate:" in out["systemMessage"]
 
 
-def test_mcp_execute_code_without_path_is_gated(ticket_gate_env):
-    rc, out = _mcp(ticket_gate_env, "m3", "mcp__UnityMCP__execute_code", {"code": "Debug.Log(1);"})
+@pytest.mark.parametrize("tool_input", [{"path": "Assets"}, {"action": 3, "path": "Assets"},
+                                        {"action": "get_hierarchy", "path": "Assets"}])   # another tool's action
+def test_an_mcp_call_with_no_listed_action_is_gated(engine, tool_input):
+    rc, out = _mcp(engine, "m6", "mcp__Engine__manage_asset", tool_input)
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+
+
+def test_mcp_execute_code_without_path_is_gated(engine):
+    rc, out = _mcp(engine, "m3", "mcp__Engine__execute_code", {"code": "Debug.Log(1);"})
     assert "[ticket-gate:" in out["systemMessage"]
 
 
-def test_mcp_prefab_path_is_gated(ticket_gate_env):
-    rc, out = _mcp(ticket_gate_env, "m4", "mcp__UnityMCP__manage_prefabs",
+def test_mcp_prefab_path_is_gated(engine):
+    rc, out = _mcp(engine, "m4", "mcp__Engine__manage_prefabs",
                    {"action": "modify_contents", "prefab_path": "Assets/Prefabs/P.prefab"})
     assert "[ticket-gate:" in out["systemMessage"]
+
+
+def test_a_read_action_of_a_manifest_declared_tool_is_skipped_and_its_edit_gated(ticket_gate_env, monkeypatch):
+    """No engine at all: any server's tool declared in edits: with read_only:."""
+    _record(ticket_gate_env, monkeypatch, tools=("mcp__Foo__do",), read_only={"mcp__Foo__do": ["list"]})
+    hook_state.stamp_session_start("m7", project="alpha")
+    rc, out = _mcp(ticket_gate_env, "m7", "mcp__Foo__do", {"action": "list"})
+    assert rc == 0 and out is None
+    assert _events(ticket_gate_env.tmp) == [("skipped", "read-only-action")]
+    rc, out = _mcp(ticket_gate_env, "m7", "mcp__Foo__do", {"action": "write"})
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+
+
+def test_two_projects_read_only_lists_are_a_union(ticket_gate_env, monkeypatch):
+    path = ticket_gate_env.tmp / "brain-database" / "generated.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"version": 2, "projects": {
+        "alpha": {"edit_tools": ["mcp__Foo__do"], "read_only_actions": {"mcp__Foo__do": ["list"]}},
+        "beta": {"edit_tools": ["mcp__Foo__do"], "read_only_actions": {"mcp__Foo__do": ["get"]}}},
+        "generated": {"alpha": {}, "beta": {}}, "shared": {}}), encoding="utf-8")
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", path)
+    for action in ("list", "get"):
+        rc, out = _mcp(ticket_gate_env, "m8", "mcp__Foo__do", {"action": action})
+        assert rc == 0 and out is None
+    assert _events(ticket_gate_env.tmp) == [("skipped", "read-only-action")] * 2
+    rc, out = _mcp(ticket_gate_env, "m8", "mcp__Foo__do", {"action": "put"})
+    assert "[ticket-gate:" in out["systemMessage"]
+
+
+def test_an_old_record_without_read_only_actions_gates_every_action(ticket_gate_env, monkeypatch):
+    _record(ticket_gate_env, monkeypatch, tools=("mcp__Foo__do",))     # a version-1 record from before C13b
+    hook_state.stamp_session_start("m9", project="alpha")
+    rc, out = _mcp(ticket_gate_env, "m9", "mcp__Foo__do", {"action": "list"})
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+    assert _events(ticket_gate_env.tmp) == [("fired", "no-session-ticket")]
+
+
+def test_the_gate_holds_no_project_tool_names():
+    """Ruling #574: the in-code engine sets left once the manifest says the same."""
+    text = Path(pretooluse_gate.__file__).read_text(encoding="utf-8")
+    assert "UnityMCP" not in text and "mcpforunity" not in text
+    assert pretooluse_gate.GATED_TOOLS == {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 
 
 # ── SIMP-D2-177: MCP edit tools from the generation record (spec 5.1) ─────────
@@ -257,12 +337,15 @@ def test_mcp_prefab_path_is_gated(ticket_gate_env):
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _record(env, monkeypatch, tools=("mcp__Foo__write_thing",)):
-    """A temp generation record listing `tools` as alpha's edit tools."""
+def _record(env, monkeypatch, tools=("mcp__Foo__write_thing",), read_only=None):
+    """A temp generation record listing `tools` as alpha's edit tools (and
+    `read_only` as its read_only_actions; without it, a record from before C13b)."""
     path = env.tmp / "brain-database" / "generated.json"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({"version": 1, "projects": {"alpha": {"edit_tools": list(tools)}}}),
-                    encoding="utf-8")
+    entry = {"edit_tools": list(tools)}
+    if read_only is not None:
+        entry["read_only_actions"] = read_only
+    path.write_text(json.dumps({"version": 1, "projects": {"alpha": entry}}), encoding="utf-8")
     monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", path)
 
 
@@ -378,13 +461,28 @@ def test_the_hook_goes_on_for_another_generated_projects_edit_tool(fast_probe):
     assert got == {"rc": 0, "loaded": [], "tried": []}
 
 
-def test_legacy_unity_tool_is_gated_with_no_stamp_and_no_record(ticket_gate_env, monkeypatch):
+def test_an_ungenerated_engine_tool_is_not_gated_with_no_stamp_and_no_record(ticket_gate_env, monkeypatch):
+    """The accepted cost of ruling #574 (plan step C13b): an engine's MCP edit is
+    gated only while its project is generated or is the session's own."""
     missing = ticket_gate_env.tmp / "no-database" / "generated.json"
     monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", missing)
-    rc, out = _mcp(ticket_gate_env, "g4", "mcp__UnityMCP__apply_text_edits",
+    rc, out = _mcp(ticket_gate_env, "g4", "mcp__Engine__apply_text_edits",
                    {"uri": "mcpforunity://path/Assets/Scripts/A.cs", "edits": []})
-    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+    assert rc == 0 and out is None
+    assert _events(ticket_gate_env.tmp) == [("skipped", "ungated-tool")]
     assert not missing.exists()
+
+
+def test_the_fast_filter_lets_a_read_action_of_a_watched_tool_through(tmp_path, monkeypatch):
+    """The fast check reads no action: a read call of a watched edit tool goes on
+    to the full path, which skips it as read-only-action."""
+    record = tmp_path / "generated.json"
+    record.write_text(json.dumps(ENGINE), encoding="utf-8")
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", record)
+    monkeypatch.setattr(pretooluse_gate.fastcheck, "HOOKS_DB", str(tmp_path / "no-hooks.db"))
+    payload = json.dumps({"session_id": "r1", "tool_name": "mcp__Engine__manage_asset",
+                          "tool_input": {"action": "search"}}).encode()
+    assert pretooluse_gate.fast_not_an_edit(payload) is False
 
 
 # ── memory #575: a call that cannot be gated never loads the heavy modules ────
@@ -400,12 +498,12 @@ def test_an_mcp_call_that_cannot_be_gated_exits_before_the_heavy_imports(fast_pr
     assert got == {"rc": 0, "loaded": [], "tried": []}
 
 
-@pytest.mark.parametrize("tool,stamp", [("mcp__Foo__write_thing", "alpha"),   # listed, stamped
-                                        ("mcp__UnityMCP__apply_text_edits", None),
-                                        ("Edit", None)])
-def test_a_call_that_may_be_gated_goes_on_to_the_full_path(fast_probe, tool, stamp):
+@pytest.mark.parametrize("tool,stamp,record", [("mcp__Foo__write_thing", "alpha", None),   # listed, stamped
+                                               ("mcp__Engine__manage_asset", None, ENGINE),   # generated, no hooks.db
+                                               ("Edit", None, None)])
+def test_a_call_that_may_be_gated_goes_on_to_the_full_path(fast_probe, tool, stamp, record):
     """Positive control: the same probe sees the resolver import being tried."""
-    got = fast_probe(GATE_FILE, tool, stamp)
+    got = fast_probe(GATE_FILE, tool, stamp, record)
     assert got["rc"] == "blocked" and got["tried"][:1] == ["project_resolver"], got
 
 

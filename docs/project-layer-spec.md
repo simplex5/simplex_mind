@@ -234,7 +234,20 @@ claude_code:
   - `url:` for HTTP servers;
   - or `command:` (an argument list) with `env:` for stdio servers.
 - **`edits:`** lists the server's tools that change files. The ticket gate and the evidence capture treat them
-  as edits (section 5.1).
+  as edits (section 5.1). A tool whose every call only reads is simply not listed.
+- **`read_only:`** (plan step C13b) maps a tool of `edits:` to the values of its `action` argument that only read,
+  for a tool that both reads and writes depending on that argument (Unity's and comfyui-mcp's tools take one).
+  Each tool named **MUST** also be in `edits:`, and its list **MUST** be a non-empty list of action names; the
+  manifest is refused otherwise. A call whose `action` is listed is not an edit (section 5.1):
+
+  ```yaml
+  mcp_servers:
+    Engine:
+      url: http://127.0.0.1:8080/mcp
+      edits: [manage_script, execute_code]
+      read_only:
+        manage_script: [read]
+  ```
 - The server name is kept as declared (no project prefix), because agent role tool lists name its tools.
   Every generated project's servers sit side by side (section 7): two projects declaring the same name with an
   identical definition share one entry; a differing definition refuses, naming both projects.
@@ -425,6 +438,13 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
   database. A project listed but neither generated nor the session's own adds no MCP edit tools. The relay's tool
   kinds for a project's own hook commands stay per project: they read that project's list only
   (`project_relay/claude_code.py`).
+  - **Read actions (plan step C13b).** The generation record also keeps, per project name, the `read_only:`
+    actions of its manifest (3.7) as `read_only_actions` (`{"mcp__<server>__<tool>": [<action>, ...]}`). The
+    ticket gate and the evidence capture skip a call of a watched edit tool whose `action` argument is listed for
+    that tool, read with the same union rule (`watched_read_only_actions`); when two projects list the same tool,
+    its actions are the union. A record written before C13b has no such key and reads as none. The gate holds no
+    project's tool names in its code: an engine's MCP edit is gated only while its project is generated or is the
+    session's own.
   - A fixed matcher never reaches an `edits:` list: Claude Code only calls a hook for tools its matcher names.
   - The `mcp__UnityMCP__*` names in develop's tracked `settings.json` are removed in the same step.
   - **Matcher shape (plan step C7):** each hook has two groups running the same command: the plain tools as an
@@ -520,17 +540,19 @@ project's agents and skills until `simplex project use <name>` runs again. It go
 | MCP servers | `mcp_servers`, `uses` | `.mcp.json` + `enabledMcpjsonServers` in `.claude/settings.local.json` |
 | plugins | `claude_code.enabled_plugins` | `enabledPlugins` in `.claude/settings.local.json` |
 | edit-tool list | `mcp_servers.*.edits` | kept in the generation record per project name; the ticket gate and evidence capture watch every generated project's list plus the session's stamped project's (5.1) |
+| read actions | `mcp_servers.*.read_only` | kept beside the edit-tool list as `read_only_actions` (`{}` when none); the same union (5.1) |
 
 - **The generation record** `database/generated.json` (untracked) lists every file and settings key the
   generator wrote for each generated project, with a hash of its manifest.
   - `use` and `clean` remove exactly those, so the user's own entries are never touched.
   - Session start and doctor compare the record against the manifest and the files, and warn on any difference.
-  - Its shape: `projects` keeps every project's edit-tool list across every `use` and `clean`; `generated` holds
+  - Its shape: `projects` keeps every project's edit-tool list and read actions across every `use` and `clean`; `generated` holds
     one entry per project with generated files (a project with no manifest has none); `shared` records whether
     the generator created `.mcp.json` and `settings.local.json`. Paths are relative to the brain folder.
     ```json
     {"version": 2,
-     "projects": {"<name>": {"edit_tools": ["mcp__<server>__<tool>"]}},
+     "projects": {"<name>": {"edit_tools": ["mcp__<server>__<tool>"],
+                             "read_only_actions": {"mcp__<server>__<tool>": ["<action>"]}}},
      "generated": {"<name>": {"project": "<name>", "manifest": "<absolute path>", "generated_at": "<UTC ISO>",
                    "sources_sha256": "<one hash over the manifest and every file it names>",
                    "files": {".claude/agents/<project>--<name>.md": "<sha256 of what was written>"},
@@ -662,6 +684,10 @@ mcp_servers:
     url: http://127.0.0.1:8080/mcp
     edits: [apply_text_edits, script_apply_edits, create_script, delete_script, manage_script,
             manage_asset, manage_prefabs, manage_material, execute_code]
+    read_only:
+      manage_script: [read]
+      manage_asset: [search, get_info, get_components]
+      manage_prefabs: [get_info, get_hierarchy, open_prefab_stage, close_prefab_stage]
 requires:
   skills: [unity-cli, unity-mcp-skill, unity-pipeline]
 ```

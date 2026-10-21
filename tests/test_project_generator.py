@@ -190,7 +190,8 @@ def test_a_project_whose_manifest_is_gone_loses_its_outputs_on_its_next_use(gen)
     brain = gen["brain"]
     assert [p for p in brain.rglob("*") if p.is_file()] == []     # created files with nothing left go too
     record = generator.read_record()
-    assert record["projects"]["gamma"] == {"edit_tools": []} and record["projects"]["alpha"] == {"edit_tools": []}
+    none = {"edit_tools": [], "read_only_actions": {}}
+    assert record["projects"]["gamma"] == none and record["projects"]["alpha"] == none
     assert record["generated"] == {}
     assert generator.check(None) == []
 
@@ -274,6 +275,30 @@ def test_two_projects_sit_side_by_side_and_clean_removes_exactly_one(gen):
     assert _files(brain) == [".claude/agents/implementer.md"]
     assert generated.edit_tools("alpha") and generated.edit_tools("beta")      # kept across clean
     assert generated.watched_edit_tools() == frozenset()
+
+
+def test_read_only_actions_reach_the_record_and_the_watched_union(gen):
+    """Plan step C13b: a server's read_only: is checked, stored on the server and
+    written beside edit_tools as read_only_actions (full tool names, sorted,
+    duplicates once); doctor's check still finds every file and key matching."""
+    gen["man"]("beta", {**BETA, "mcp_servers": {"BetaSrv": {
+        "url": "https://example.invalid/mcp", "edits": ["do_thing", "other"],
+        "read_only": {"do_thing": ["list", "get", "list"]}}}})
+    spec = manifest.load(gen["project"]("beta"), gen["projects"]())
+    assert spec.mcp_servers[0].read_only == {"do_thing": ["list", "get", "list"]}
+    _use(gen, "beta")
+    entry = _json(Path(generated.GENERATED_JSON))["projects"]["beta"]
+    assert entry == {"edit_tools": ["mcp__BetaSrv__do_thing", "mcp__BetaSrv__other"],
+                     "read_only_actions": {"mcp__BetaSrv__do_thing": ["get", "list"]}}
+    assert generated.read_only_actions("beta") == {"mcp__BetaSrv__do_thing": {"get", "list"}}
+    assert generated.watched_read_only_actions() == {"mcp__BetaSrv__do_thing": {"get", "list"}}
+    _use(gen, "alpha")                                     # no read_only: an empty map
+    assert _json(Path(generated.GENERATED_JSON))["projects"]["alpha"]["read_only_actions"] == {}
+    assert generated.watched_read_only_actions() == {"mcp__BetaSrv__do_thing": {"get", "list"}}
+    assert generator.check("alpha") == [] and generator.check("beta") == []
+    assert generator.clean("beta") == (["beta"], [])
+    assert generated.watched_read_only_actions() == {}                     # beta no longer generated
+    assert generated.watched_read_only_actions("beta") == {"mcp__BetaSrv__do_thing": {"get", "list"}}
 
 
 def test_use_again_after_a_manifest_edit_regenerates(gen):
@@ -432,6 +457,20 @@ def test_a_file_that_is_not_a_json_object_refuses(gen):
     ({"mcp_servers": {"S": {"url": "http://x", "env": {"A": "b"}}}}, "mcp_servers.S: env: is for command:"),
     ({"mcp_servers": {"S": {"url": "http://x", "edits": ["mcp__S__x"]}}}, "mcp_servers.S: edits must list"),
     ({"mcp_servers": {"S": {"url": "http://x", "colour": 1}}}, "mcp_servers.S: unknown key colour"),
+    ({"mcp_servers": {"S": {"url": "http://x", "edits": ["a"], "read_only": {"b": ["read"]}}}},
+     "mcp_servers.S: read_only.b is not in edits:"),
+    ({"mcp_servers": {"S": {"url": "http://x", "read_only": {"a": ["read"]}}}},
+     "mcp_servers.S: read_only.a is not in edits:"),
+    ({"mcp_servers": {"S": {"url": "http://x", "edits": ["a"], "read_only": {"a": "read"}}}},
+     "mcp_servers.S: read_only.a must be a non-empty list of action names"),
+    ({"mcp_servers": {"S": {"url": "http://x", "edits": ["a"], "read_only": {"a": []}}}},
+     "mcp_servers.S: read_only.a must be a non-empty list of action names"),
+    ({"mcp_servers": {"S": {"url": "http://x", "edits": ["a"], "read_only": {"a": ["read", ""]}}}},
+     "mcp_servers.S: read_only.a must be a non-empty list of action names"),
+    ({"mcp_servers": {"S": {"url": "http://x", "edits": ["a"], "read_only": ["a"]}}},
+     "mcp_servers.S: read_only must map tool names to lists of actions"),
+    ({"mcp_servers": {"S": {"url": "http://x", "edits": ["a"], "read_only": {"mcp__S__a": ["read"]}}}},
+     "mcp_servers.S: read_only must name tools (no mcp__ prefix)"),
     ({"mcp_servers": {"S": {"command": []}}}, "mcp_servers.S: command must be a non-empty list"),
     ({"claude_code": {"enabled_plugins": ["a@b@c"]}}, "claude_code.enabled_plugins[0]: must be plugin@marketplace"),
     ({"claude_code": {"other": 1}}, "claude_code: unknown key other"),
@@ -1263,3 +1302,33 @@ def test_watched_edit_tools_never_raises(tmp_path, monkeypatch, content):
         path.write_bytes(content)
     monkeypatch.setattr(generated, "GENERATED_JSON", path)
     assert generated.watched_edit_tools("a") == frozenset() and generated.watched_edit_tools() == frozenset()
+    assert generated.watched_read_only_actions("a") == {} and generated.watched_read_only_actions() == {}
+    assert generated.read_only_actions("a") == {}
+
+
+@pytest.mark.parametrize("record,project,expected", [
+    ({"version": 2, "projects": {"a": {"edit_tools": ["mcp__T__x"], "read_only_actions": {"mcp__T__x": ["get"]}},
+                                 "b": {"edit_tools": ["mcp__T__x"],
+                                       "read_only_actions": {"mcp__T__x": ["list", "get"]}},
+                                 "c": {"edit_tools": ["mcp__C__w"], "read_only_actions": {"mcp__C__w": ["read"]}}},
+      "generated": {"a": {}, "b": {}}, "shared": {}}, None, {"mcp__T__x": {"get", "list"}}),   # union per tool
+    ({"version": 2, "projects": {"a": {"edit_tools": ["mcp__A__w"], "read_only_actions": {"mcp__A__w": ["get"]}},
+                                 "c": {"edit_tools": ["mcp__C__w"], "read_only_actions": {"mcp__C__w": ["read"]}}},
+      "generated": {"a": {}}, "shared": {}}, "c", {"mcp__A__w": {"get"}, "mcp__C__w": {"read"}}),  # own list
+    ({"version": 2, "projects": {"a": {"edit_tools": ["mcp__A__w"]}}, "generated": {"a": {}}}, "a", {}),  # old record
+    ({"version": 2, "projects": {"a": {"edit_tools": ["mcp__A__w"], "read_only_actions": ["mcp__A__w"]},
+                                 "b": {"edit_tools": ["mcp__B__w"],
+                                       "read_only_actions": {"mcp__B__w": ["get", 3, ""], "mcp__B__v": "get"}}},
+      "generated": {"a": {}, "b": {}}}, None, {"mcp__B__w": {"get"}}),             # a damaged part reads empty
+    ({"version": 1, "projects": {"a": {"edit_tools": ["mcp__A__w"], "read_only_actions": {"mcp__A__w": ["get"]}}},
+      "active": {"project": "a"}}, None, {"mcp__A__w": {"get"}}),                    # v1: the active entry's
+    ({"version": 3, "projects": {"a": {"read_only_actions": {"mcp__A__w": ["get"]}}}, "generated": {"a": {}}},
+     "a", {}),
+    ([], "a", {}),
+])
+def test_watched_read_only_actions_follow_the_watched_edit_tools_union(tmp_path, monkeypatch, record,
+                                                                      project, expected):
+    path = tmp_path / "generated.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(generated, "GENERATED_JSON", path)
+    assert generated.watched_read_only_actions(project) == expected

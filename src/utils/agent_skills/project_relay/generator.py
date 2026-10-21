@@ -10,6 +10,7 @@ Purpose: Turns a project's manifest into the files Claude Code reads in the
     mcp_servers -> .mcp.json mcpServers + enabledMcpjsonServers in .claude/settings.local.json
     plugins     -> enabledPlugins in .claude/settings.local.json
     edits:      -> projects.<name>.edit_tools in the record (read by generated.py)
+    read_only:  -> projects.<name>.read_only_actions in the record ({} when none)
 
     record      database/generated.json: {"version": 2, "projects": {...},
                 "generated": {<project>: {...}}, "shared": {...}}; a version-1 record
@@ -411,6 +412,7 @@ class _Plan:
         self.dirs: Dict[str, Dict[str, bytes]] = {}
         self.servers: Dict[str, Dict[str, Any]] = {}
         self.edit_tools: List[str] = []
+        self.read_only_actions: Dict[str, List[str]] = {}
         self.warnings: List[str] = []
         self.mcp: Optional[Dict[str, Any]] = None             # the new .mcp.json, None = absent
         self.mcp_created: Optional[bool] = None               # None: the file is untouched
@@ -582,6 +584,9 @@ def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
         for server in spec.mcp_servers:
             plan.servers[server.name] = render_server(server)
         plan.edit_tools = sorted({f"mcp__{s.name}__{t}" for s in spec.mcp_servers for t in s.edits})
+        plan.read_only_actions = {f"mcp__{s.name}__{t}": sorted(set(actions))
+                                  for s in sorted(spec.mcp_servers, key=lambda s: s.name)
+                                  for t, actions in sorted(s.read_only.items())}
     rest = _shared_servers(name, plan.servers, entries, prev, projects)
     others = _merged(rest[n] for n in sorted(rest))
     for rel in list(plan.files) + list(plan.dirs):
@@ -1038,7 +1043,8 @@ def use(project: Dict[str, Any], set_setting: Callable[[], Any],
             }
         new_record = {
             "version": generated.RECORD_VERSION,
-            "projects": {**record["projects"], name: {"edit_tools": plan.edit_tools}},
+            "projects": {**record["projects"], name: {"edit_tools": plan.edit_tools,
+                                                      "read_only_actions": plan.read_only_actions}},
             "generated": dict(sorted(entries.items())),
             "shared": _new_shared(record["shared"], plan),
         }

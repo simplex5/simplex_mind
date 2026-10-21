@@ -37,7 +37,7 @@ DEFAULT_SYSTEMS = "simplex-systems.md"
 BOM = chr(0xFEFF)    # a UTF-8 byte-order mark, as read
 TOP_KEYS = frozenset({"version", "systems", "hooks", "python", "programs", "roles", "procedures",
                       "uses", "mcp_servers", "requires", "claude_code"})
-SERVER_KEYS = frozenset({"url", "command", "env", "edits"})
+SERVER_KEYS = frozenset({"url", "command", "env", "edits", "read_only"})
 AGENT_FENCE = "claude_code"
 _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _SERVER_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -74,6 +74,8 @@ class McpServer:
     command: Optional[List[str]] = None
     env: Optional[Dict[str, str]] = None
     edits: List[str] = field(default_factory=list)
+    # tool (one of `edits`) -> the values of its `action` argument that only read (spec 3.7)
+    read_only: Dict[str, List[str]] = field(default_factory=dict)
     owner: str = ""
 
 
@@ -304,8 +306,28 @@ def _mcp_servers(data: dict, owner: str) -> List[McpServer]:
                 isinstance(t, str) and _SERVER_RE.fullmatch(t) and not t.startswith("mcp__") for t in edits):
             raise ManifestError(f"{where}: edits must list tool names (no mcp__ prefix)")
         server.edits = list(edits)
+        server.read_only = _read_only(spec.get("read_only"), server.edits, where)
         servers.append(server)
     return servers
+
+
+def _read_only(value, edits: List[str], where: str) -> Dict[str, List[str]]:
+    """`read_only:` of one server: a mapping of a tool named in its `edits:` to
+    the non-empty list of the values of that tool's `action` argument that only
+    read (spec 3.7)."""
+    value = value or {}
+    if not isinstance(value, dict):
+        raise ManifestError(f"{where}: read_only must map tool names to lists of actions")
+    read_only: Dict[str, List[str]] = {}
+    for tool, actions in value.items():
+        if not isinstance(tool, str) or not _SERVER_RE.fullmatch(tool) or tool.startswith("mcp__"):
+            raise ManifestError(f"{where}: read_only must name tools (no mcp__ prefix)")
+        if tool not in edits:
+            raise ManifestError(f"{where}: read_only.{tool} is not in edits:")
+        if not isinstance(actions, list) or not actions or not all(isinstance(a, str) and a for a in actions):
+            raise ManifestError(f"{where}: read_only.{tool} must be a non-empty list of action names")
+        read_only[tool] = list(actions)
+    return read_only
 
 
 def _requires(data: dict) -> Requires:

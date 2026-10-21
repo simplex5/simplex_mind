@@ -17,7 +17,10 @@ mcp__ tool call (settings.json matcher) and appends one row to hooks.db `evidenc
                     SIMP-D2-177; every session watches them all since plan step
                     C12a, branch mode too); the suffix comes from the
                     file_path, path, uri or prefab_path input, scope=<tool name>
-                    when none is given. Every other MCP call returns at once and
+                    when none is given. A call whose `action` argument the
+                    record lists as read-only for that tool (manifest
+                    `read_only:`, plan step C13b) is no edit: logged as skipped,
+                    no row. Every other MCP call returns at once and
                     writes nothing; run as the hook, fast_not_an_edit() tells it
                     apart before the memory package loads (memory #575).
     Bash/PowerShell kind='test' | 'lint' | 'build' when the command matches
@@ -239,15 +242,30 @@ def _mcp_edit_scope(tool: str, tool_input: dict) -> str:
     return tool
 
 
+def _stamped_project(session_id: str):
+    """The project this session's SessionStart stamp names, or None. Read from
+    the stamp alone: the live setting and SIMPLEX_PROJECT never choose the list
+    (spec 5.1)."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    project = stamp.get("project") if isinstance(stamp, dict) else None
+    return project if isinstance(project, str) else None
+
+
 def _manifest_edit_tool(session_id: str, tool: str) -> bool:
     """True when the generation record lists `tool` as an edit for any generated
     project or for the project this session's SessionStart stamp names
-    (SIMP-D2-177; every session watches them all since plan step C12a). The own
-    project is read from the stamp alone: the live setting and SIMPLEX_PROJECT
-    never choose the list (spec 5.1)."""
-    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
-    project = stamp.get("project") if isinstance(stamp, dict) else None
-    return tool in generated.watched_edit_tools(project if isinstance(project, str) else None)
+    (SIMP-D2-177; every session watches them all since plan step C12a)."""
+    return tool in generated.watched_edit_tools(_stamped_project(session_id))
+
+
+def _read_only_action(session_id: str, tool: str, tool_input: dict) -> bool:
+    """True when the call's `action` argument is one the record lists as
+    read-only for `tool` (manifest `read_only:`, plan step C13b), for the same
+    projects as _manifest_edit_tool."""
+    action = tool_input.get("action")
+    if not isinstance(action, str):
+        return False
+    return action in generated.watched_read_only_actions(_stamped_project(session_id)).get(tool, ())
 
 
 def _same_file(a, b) -> bool:
@@ -319,6 +337,8 @@ def main() -> int:
             # Every MCP call reaches this hook; only a manifest edit tool is evidence.
             if not _manifest_edit_tool(session_id, tool):
                 return 0
+            if _read_only_action(session_id, tool, tool_input):
+                return _done("skipped", "read-only-action")
             scope = _mcp_edit_scope(tool, tool_input)
             hook_state.log_evidence(session_id, "edit", tool, None, scope)
             return _done("captured", f"edit {scope}")

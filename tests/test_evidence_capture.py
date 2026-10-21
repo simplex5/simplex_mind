@@ -381,6 +381,33 @@ def test_the_sessions_own_list_is_an_edit_when_its_project_is_not_generated(env,
     assert env.rows() == [("edit", "mcp__Foo__write_thing", None, ".cs")]
 
 
+def test_a_listed_read_action_is_no_edit_and_its_edit_action_is(env, monkeypatch):
+    """Plan step C13b: a call whose `action` the record lists as read-only for
+    that tool leaves no row (logged as skipped); its other actions are edits.
+    Two generated projects' lists are a union; a record from before C13b
+    (no read_only_actions) makes every action an edit."""
+    path = env.tmp / "brain-database" / "generated.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"version": 2, "projects": {
+        "alpha": {"edit_tools": ["mcp__Foo__do"], "read_only_actions": {"mcp__Foo__do": ["list"]}},
+        "beta": {"edit_tools": ["mcp__Foo__do"], "read_only_actions": {"mcp__Foo__do": ["get"]}},
+        "gamma": {"edit_tools": ["mcp__Old__do"]}},
+        "generated": {"alpha": {}, "beta": {}, "gamma": {}}, "shared": {}}), encoding="utf-8")
+    monkeypatch.setattr(evidence_capture.generated, "GENERATED_JSON", path)
+    for action in ("list", "get"):
+        rc, out = env.run("mcp__Foo__do", {"action": action, "path": "Assets/A.cs"}, {})
+        assert rc == 0 and out is None
+    assert env.rows() == [] and _events(env) == 2
+    env.run("mcp__Foo__do", {"action": "write", "path": "Assets/A.cs"}, {})
+    env.run("mcp__Old__do", {"action": "list", "path": "Assets/B.cs"}, {})
+    assert env.rows() == [("edit", "mcp__Foo__do", None, ".cs"), ("edit", "mcp__Old__do", None, ".cs")]
+    con = sqlite3.connect(env.tmp / "hooks.db")
+    reasons = [r[0] for r in con.execute("SELECT reason FROM hook_events WHERE hook='evidence_capture' "
+                                         "ORDER BY id")]
+    con.close()
+    assert reasons[:2] == ["read-only-action", "read-only-action"]
+
+
 @pytest.mark.parametrize("tool,project", [("mcp__Bar__read_other", "alpha"),
                                           ("mcp__Foo__write_thing", "beta"),
                                           ("mcp__Foo__write_thing", None)])

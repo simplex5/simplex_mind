@@ -239,8 +239,10 @@ file exists), closing the last unenforced session-start step after the 2026-08-1
 (ANML-D2-533); protocol_gate gained `ref_drift` (re-read demand once when the file changes
 mid-session) and `branch_drift` (SIMP-D2-061: `[branch-drift: session started on X, now on
 Y]` on every prompt while the checkout differs — branch switches are session boundaries)
-and re-surfaces the distiller queue. **Ticket gate covers Unity MCP authoring tools**
-(SIMP-D2-049; measured: subagent hook payloads carry the parent session_id). **Verification
+and re-surfaces the distiller queue. **Ticket gate covers a project's MCP edit tools**
+(SIMP-D2-049; since plan step C13b the manifest's `edits:` and `read_only:` keys, read from the
+generation record, replace the in-code Unity set; measured: subagent hook payloads carry the
+parent session_id). **Verification
 evidence** (SIMP-D2-042, warn-only v1): `evidence_capture.py` (PostToolUse) records edits by
 suffix and classified test/lint/build runs with pass/fail into hooks.db `evidence` (measured
 Bash payload has no exit code — output heuristics, keys logged); `verification_stop.py`
@@ -479,7 +481,11 @@ marker, repeat per command, hooks.db logging, output within the 9,500-unit hook-
 evidence capture). Inert unless the session started with the project setting: it exits in about 12 ms
 over a bare Python start otherwise, and never runs in branch mode. The ticket gate and evidence capture
 run for every MCP tool (an exact plain-tool group plus an anchored `^mcp__` group) and count one as an
-edit from the session's generated list; the gate keeps its in-code Unity set until C13. develop gained the
+edit from the session's generated list. Since plan step C13b the gate holds no project's tool names: a
+server's `read_only:` key (a tool of `edits:` to the values of its `action` argument that only read) goes into
+the generation record as `read_only_actions`, and the gate and evidence capture skip such a call (the same
+union as the edit lists); an engine's MCP edit is gated only while its project is generated or is the
+session's own. develop gained the
 generic `project-implementer` agent.
 
 **Project layer, step C8: the generator** (SIMP-D2-179, 2026-10-20; spec sections 3, 6, 7).
