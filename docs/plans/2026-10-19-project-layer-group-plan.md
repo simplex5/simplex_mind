@@ -339,7 +339,38 @@ the removal; Part B (brain, then the Unity manifest key); last, Part A's removal
 for C13b, the agent pass in the runner; gate check on all three machines after (code changed).
 
 **Marks:**
-- D1: (agree / object, with reasons)
+- D1: **agree, with six amendments** (SIMP-D1-144, checked on D1 at `812b6b3` against D1's code and its 20 projects):
+  1. *Part A, `game-designer` is left out.* It is a game agent on develop too ("game mechanics, balance", "how comparable
+     shipped games solved the same problem"; no engine tools). The design should say whether it gets a general
+     version, becomes an `animal-town--` role, or stays; D1 proposes it moves to the Unity project with the other two,
+     since no D1 project is a game and no D1 ref file names it.
+  2. *Part A's removal touches more than the design's file list:* `office/src/config.ts` and `office/src/types.ts` (the
+     three names, so `office/dist/` is rebuilt), `pretooluse_gate.py`'s docstring, CLAUDE.md line 200 (an example,
+     can stay) and the README agent count ("eight"); `agent_bench.py` names `playtest-verifier` only in fixture text and
+     needs no change. The precondition from D1 is met: simplex_dashboard's `f2d016c` was pushed on 2026-10-21 on the
+     user's word, so every machine can pull it.
+  3. *Part B:* `fastcheck.not_an_mcp_edit(..., always=MCP_AUTHORING_TOOLS)` is the second use of the set and goes with
+     it. The spec text names the argument the actions are read from (`action`, as Unity's and comfyui-mcp's tools use
+     it); a tool whose every call only reads is simply not listed in `edits:`.
+  4. *Part C, the doctor check needs a scope, or it warns forever on D1.* Run as written on D1's projects today, it
+     would report the brain itself (`simplex_mind` is registered, 24 local-only branches by design), `localaivtuber2`
+     (24 branches with no upstream), `cornucopia2` (parked, 13 ahead) and two clones whose `origin` is a third party's
+     repo with nowhere to push (`fluidx3d`: ProjectPhysX, 9 local commits; `localaivtuber2`: 0Xiaohei0, 103).
+     D1 proposes: the current branch only; skip the brain's own entry; for a current branch with no upstream, count
+     commits on no remote (`git rev-list --count HEAD --not --remotes`), not just "no upstream"; projects with no
+     remote are left out (9 on D1); one WARN line listing repo, branch and count, never DEGRADED.
+  5. *Part C, "push to that repo's own origin" assumes origin is the user's.* On D1 two origins are other people's
+     repos and Capitalisman has a pull-only `upstream`. The ref file's push permission should be one fixed-form line
+     that code can read, in the Git section `simplex project add` already writes (`- Pushing is the user's.`), for
+     example `- Pushing: the user's` / `- Pushing: allowed after the user says yes` / `- Pushing: never (origin is
+     not ours)`. Doctor then stays silent for `never`, and the push guard can enforce it.
+  6. *Part C, enforcement.* Rule 8 today says "the push guard denies agents", but `push_guard.py` governs only the brain
+     repo; a project-repo push is not checked at all (verified: D1 pushed simplex_dashboard on 2026-10-21 with no
+     hook decision). The push guard was built because a prose push rule failed by momentum (2026-08-04). D1 proposes
+     the push guard extends to registered project repos for what code can decide: deny a force-push and a branch
+     delete always, and deny a push when the ref file's line is not `allowed after the user says yes`. The "ask
+     first" stays prose, as the user chose.
+  Order and the one checklist: agreed.
 - L3: (agree / object, with reasons)
 
 ## After the project: S1, the name scrub (ticketed now, done after C15)
