@@ -3,17 +3,18 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `05-2026-10-20_project-generator-manual-tests_reviewed.md`. Ticket SIMP-D2-179 closes only on your marks.
 
-**Verified against:** 5db39817e97738e1a99e065bb6c57ed9e70f8e6f (dirty)
+**Verified against:** 7c18e59995949358944d318239a5fcb6fb102eff
 **Covers:** src/utils/agent_skills/project_relay/generator.py, src/utils/agent_skills/project_relay/manifest.py, src/utils/agent_skills/project_relay/changeover.py, src/simplex_cli/cli.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/doctor.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
 
 What changed: `simplex project use <name>` now does more than write the setting. It reads the
 project's `simplex.yaml` and **generates** the project's agents, skills and MCP servers into the brain
-folder (git-ignored), and `--clear` removes them. It also **refuses** a project whose old brain branch
-still carries more than its systems section (on this machine: `animal-town`), so nothing of that branch
-is lost before its migration. Section B shows the refusal without writing anything; section C switches
-on a small throwaway demo project, checks what was generated, and removes all of it again.
+folder (git-ignored). Since plan step C12a, `--clear` clears the setting only and `simplex project clean`
+removes the generated files. It also **refuses** a project whose old brain branch still carries more than its
+systems section and that has no manifest yet, so nothing of that branch is lost before its migration. Section B
+shows the refusal without writing anything; section C switches on a small throwaway demo project, checks what was
+generated, and removes all of it again.
 
 ## Prerequisites
 
@@ -25,7 +26,7 @@ on a small throwaway demo project, checks what was generated, and removes all of
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `5db3981` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `7c18e59` or later.
 - [ ] `simplex project list` prints `active_project: none (branch mode)` as its first line. If it names a
       project, stop here: sections B and C assume no project is switched on.
 - [ ] No other Claude Code session is open in `simplex_mind` while you run section C.
@@ -56,17 +57,20 @@ on a small throwaway demo project, checks what was generated, and removes all of
       ```
       Write the number here: ____ (on D2 at authoring time it was `7`). C5 and C9 must print the same number.
 
-- [ ] **B3. `animal-town` is refused, and nothing changes.**
+- [ ] **B3. A branch that carries more than its systems section is refused when its project has no manifest.**
+      Since plan step C11 the Unity project has a manifest, so `simplex project use animal-town` is no longer
+      refused (and would switch it on: do not run it here). This asks the same check for animal-town as if its
+      folder had no manifest, using an empty temp folder in its place; nothing is switched on.
       ```
-      simplex project use animal-town; simplex project list | head -1
+      D=$(mktemp -d) && venv/Scripts/python.exe -c "import sys; sys.path[:0]=['src/utils/agent_skills']; import project_resolver as r; from project_relay import changeover as c; p=dict(r.get_project('animal-town'), path=sys.argv[1]); print(c.refusal(p))" "$D"; rm -rf "$D"; simplex project list | head -1
       ```
       Pass: one line starting
-      `ERROR project animal-town cannot be switched on yet: its brain branch animal-town carries more than its systems.md section - agents: .claude/agents/code-reviewer.md,`
-      and ending `nothing was changed. Branch mode still works: simplex project use --clear, then git checkout animal-town`,
+      `project animal-town cannot be switched on yet: its brain branch animal-town carries more than its systems.md section - agents: .claude/agents/code-reviewer.md,`
+      and ending `nothing was changed. Branch mode still works: simplex project use --clear, then simplex project clean --all, then git checkout animal-town`,
       then `active_project: none (branch mode)`. <!-- src: changeover.py refusal -->
       Expected, do not report: the refusal is right. That branch still carries agents, a skill, settings and brain code
-      that only its migration (plan step C13) moves into the Unity project's own manifest.
-      Fail: an `OK active_project: animal-town` line.
+      that only its migration (plan step C13) moves away; the real project folder's manifest is what lifts it today.
+      Fail: `None` on the first line.
 
 - [ ] **B4. The other four projects are not refused** (read-only: this asks the check, it switches nothing on).
       ```
@@ -129,8 +133,8 @@ use it in one session, then undo all of it in C9. Run them in order, in one Git 
       ```
       py -c "import json; print(len(json.load(open('.claude/settings.local.json',encoding='utf-8')).get('permissions',{}).get('allow',[])))"; simplex doctor | grep "generation record"
       ```
-      Pass: the number you wrote in B2, then `[ OK ] generation record: gen-demo - 2 file(s), 2 key(s) match`.
-      <!-- src: doctor.py check_generation_record (2 files = the agent file and the skill folder; 2 keys = the .mcp.json server and its enabledMcpjsonServers entry) -->
+      Pass: the number you wrote in B2, then `[ OK ] generation record: 1 project(s) generated (gen-demo) - every file and key matches`.
+      <!-- src: doctor.py check_generation_record -->
 
 - [ ] **C6. A new session can use the generated agent and skill.** In a **second** Git Bash window:
       ```
@@ -156,17 +160,21 @@ use it in one session, then undo all of it in C9. Run them in order, in one Git 
       simplex project use gen-demo && simplex doctor | grep "generation record"
       ```
       Pass: `OK active_project already gen-demo; generated files refreshed: 1 agent(s), 1 skill(s), 1 MCP server(s), 0 plugin(s) — start a new session (/clear or a fresh claude) for them to take effect`,
-      then `[ OK ] generation record: gen-demo - 2 file(s), 2 key(s) match`. <!-- src: cli.py _project_use -->
+      then `[ OK ] generation record: 1 project(s) generated (gen-demo) - every file and key matches`. <!-- src: cli.py _project_use; doctor.py check_generation_record -->
 
-- [ ] **C8. `--clear` removes exactly what was generated.**
+- [ ] **C8. `--clear` clears the setting, and `clean --all` removes exactly what was generated.**
       ```
-      simplex project use --clear; ls .claude/agents .claude/skills | grep -c -- --; ls .mcp.json; py -c "import json; d=json.load(open('.claude/settings.local.json',encoding='utf-8')); print('enabledMcpjsonServers' in d, len(d.get('permissions',{}).get('allow',[])))"
+      simplex project use --clear; simplex project clean --all; ls .claude/agents .claude/skills | grep -c -- --; ls .mcp.json; py -c "import json; d=json.load(open('.claude/settings.local.json',encoding='utf-8')); print('enabledMcpjsonServers' in d, len(d.get('permissions',{}).get('allow',[])))"
       ```
-      Pass, in order: `OK removed the generated files of gen-demo`, then
+      Pass, in order:
       `OK active_project cleared — branch mode (the brain's branch picks the project); start a new session (/clear or a fresh claude)`,
+      `NOTE generated files remain for gen-demo: run simplex project clean --all before any git checkout of a brain branch`, <!-- src: cli.py _project_clear -->
+      `OK removed the generated files of gen-demo`, <!-- src: cli.py _project_clean -->
       then `0`, then `ls: cannot access '.mcp.json': No such file or directory`, then `False` and the number from B2.
-      <!-- src: cli.py _project_clear; generator.py clear -->
-      Expected, do not report: `database/generated.json` stays, with `"active": null` and the demo's edit-tool list.
+      Expected, do not report: just before `OK removed …`, a line
+      `WARN a session of gen-demo was active in the last 24 hours (last seen … UTC); …` naming your C6 session, which
+      is closed. <!-- src: project_relay/generator.py _recent_sessions -->
+      Expected, do not report: `database/generated.json` stays, with `"generated": {}` and the demo's edit-tool list.
       The list is kept per project on purpose (a session that started on a project still finds it after a switch).
 
 - [ ] **C9. Clean up: unregister and delete the demo.** One block:
@@ -195,7 +203,9 @@ use it in one session, then undo all of it in C9. Run them in order, in one Git 
 | `source venv/Scripts/activate` | Puts `simplex` on PATH for this terminal window |
 | `venv/Scripts/python.exe -m pytest <files>` | Runs the named test files; no spend |
 | `simplex project use <name>` | Refuses (changeover) or generates the project's files and writes `active_project` last |
-| `simplex project use --clear` | Removes the generated files and the setting |
+| `simplex project use --clear` | Clears the setting only; prints a NOTE when generated files remain |
+| `simplex project clean --all` | C8: removes every generated project's agents, skills, MCP servers and plugins |
+| `D=$(mktemp -d) && venv/Scripts/python.exe -c "…changeover…"` | B3: asks the changeover check for animal-town with an empty temp folder in place of its project folder; read-only, deletes the temp folder |
 | `simplex project list` | Shows the setting and the registered projects; read-only |
 | `simplex doctor` | Health checks incl. `generation record`; read-only |
 | `venv/Scripts/python.exe -c "…changeover…"` | B4: asks the changeover check for four projects; read-only, runs `git merge-base` / `git diff` only |
@@ -206,4 +216,6 @@ use it in one session, then undo all of it in C9. Run them in order, in one Git 
 
 Section C writes: a folder `~/c8-gen-demo`, five lines in `projects.yaml`, the `active_project` setting, the generated
 files (`.claude/agents/gen-demo--helper.md`, `.claude/skills/gen-demo--hello/`, `.mcp.json`, one key in
-`.claude/settings.local.json`) and `database/generated.json`. C8 and C9 remove all of them.
+`.claude/settings.local.json`) and `database/generated.json`. C8 and C9 remove all of them. The one write left behind
+is a marked block of ignore rules in `.git/info/exclude` (`# simplex project layer: generated outputs`); it is local
+to this clone and harmless.

@@ -16,7 +16,7 @@ The brain runs those commands through its relay.
 The brain's `animal-town` branch is unchanged and stays the way back until you confirm this checklist. Your
 interactive session in section C is gate G5: plan step C11 counts as confirmed on your word.
 
-**Verified against:** 97db99fed3450c5050093576d61b2ad1ccd3690f (Unity repo `6a31207`)
+**Verified against:** 7c18e59995949358944d318239a5fcb6fb102eff (Unity repo `6a31207`)
 **Covers:** src/utils/agent_skills/project_relay/core.py, src/utils/agent_skills/project_relay/claude_code.py, src/utils/agent_skills/project_relay/generator.py, src/utils/agent_skills/project_relay/manifest.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py, src/utils/agent_skills/memory/session_digest.py; Unity repo simplex.yaml, simplex/, simplex-systems.md, Tools/simplex/, CLAUDE.md.ref
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -64,7 +64,7 @@ code (a different branch runs different code; verify after the merge, not before
       Pass:
       `[ OK ] branch: develop — no active project (brain/SIMP mode)`
       `[ OK ] active project: none — branch mode`
-      `[ OK ] generated paths ignored: 6 generated path patterns ignored`
+      `[ OK ] generated paths ignored: 6 generated path patterns ignored by .gitignore`
       `[ OK ] changeover: 5 project(s): 1 with a manifest, 4 in branch mode (gta4-debug, dlss5, florida-property-tax, fix-pixel)`
       `[ OK ] machine-level content: 1 item(s) to decide at migration (plan step C13): MCP servers UnityMCP`
       `RESULT: HEALTHY with 3 warning(s)` <!-- src: doctor.py check_active_project, check_generated_ignored, check_changeover, check_machine_content -->
@@ -105,7 +105,7 @@ code (a different branch runs different code; verify after the merge, not before
       Pass:
       `[ OK ] branch: develop — active project from setting: animal-town`
       `[ OK ] active project: animal-town (from database/config.json)`
-      `[ OK ] generation record: animal-town - 4 file(s), 2 key(s) match`
+      `[ OK ] generation record: 1 project(s) generated (animal-town) - every file and key matches`
       `[ OK ] project manifest: animal-town - manifest ok; python none; programs none; requires 3 present; systems simplex-systems.md`
       `[WARN] machine-level content: 1 item(s) outside any manifest: MCP servers UnityMCP`
       `RESULT: HEALTHY with 4 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record, check_project_manifest, check_machine_content -->
@@ -163,14 +163,21 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## D. Switch the project off
 
-- [ ] **D1. `--clear` removes exactly what was generated.**
+- [ ] **D1. `--clear` clears the setting, and `clean --all` removes exactly what was generated.** Since plan step
+      C12a, `--clear` clears the setting only and leaves the generated files for any session still using them;
+      `simplex project clean` removes them.
       ```
-      simplex project use --clear; ls .claude/agents | grep -c -- --; ls .mcp.json
+      simplex project use --clear; simplex project clean --all; ls .claude/agents | grep -c -- --; ls .mcp.json
       ```
-      Pass: `OK removed the generated files of animal-town`, then
+      Pass, in this order:
       `OK active_project cleared — branch mode (the brain's branch picks the project); start a new session (/clear or a fresh claude)`, <!-- src: cli.py _project_clear -->
+      `NOTE generated files remain for animal-town: run simplex project clean --all before any git checkout of a brain branch`,
+      `WARN a session of animal-town was active in the last 24 hours (last seen … UTC); it loses animal-town's agents and skills until simplex project use animal-town runs again`, <!-- src: project_relay/generator.py _recent_sessions -->
+      `OK removed the generated files of animal-town`, <!-- src: cli.py _project_clean -->
       then `0`, then `ls: cannot access '.mcp.json': No such file or directory`.
       Fail: an `ERROR` line, a number above `0`, or `.mcp.json` still listed.
+      **Expected, do not report:** the `WARN` line. It names your session from section C; it is closed, so it loses
+      nothing.
 
 - [ ] **D2. Doctor is back to its baseline.**
       ```
@@ -239,7 +246,8 @@ branch stays as it is until plan step C13 archives it.
 | `python -m pytest tests/test_doctor.py` | The brain's doctor tests |
 | `simplex doctor` | Brain health check; read-only |
 | `simplex project use animal-town` | Writes the setting and generates the project's agents, skill and MCP server (writes `.claude/`, `.mcp.json`, `database/generated.json`) |
-| `simplex project use --clear` | Removes the generated files and the setting |
+| `simplex project use --clear` | Clears the setting only; prints a NOTE when generated files remain |
+| `simplex project clean --all` | Removes every generated project's agents, skills, MCP servers and plugins (run it before any `git checkout` of a brain branch) |
 | `claude` | Starts an interactive session; C3 spends one opus subagent |
 | `git -C /h/projects/PROJECT_ANIMAL_TOWN checkout -- <file>` | Restores the edited file to its committed text |
 | `git checkout animal-town` / `git checkout develop` | Branch mode and back (close other sessions first) |
