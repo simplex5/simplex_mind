@@ -18,3 +18,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D1-131 — Project layer: two sessions on different projects at once - simplex project use replaces the previous project's generated agents, skills, MCP servers and plugins, so a running session in a manifest project loses them
 
+## 06-2026-10-21_reply-outline-format-manual-tests.md — 2026-10-21 10:41
+
+**Result:** Reply outline format: 6 of 6 ticked by the user, 3 on the agent's pass; no notes
+
+**Tickets:**
+- SIMP-D1-133 — Every reply in simplex_mind is an outline: bold group headings, one-line bullets, explanations as sub-bullets, no prose paragraphs
+
