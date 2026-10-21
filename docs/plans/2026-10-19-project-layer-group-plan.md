@@ -62,8 +62,14 @@ The user's conditions:
      (step C11) and the user confirms.
 7. **A failed gate stops the line.** The session holding the step rolls it back, fixes it, re-runs the gate, and
    only then hands over.
-8. **Pushing project branches to GitHub, and any force-push, is the user's to do by hand.** The push guard denies
-   agents.
+8. **An agent pushes a project repo only when its ref file allows it and the user says yes** (amended 2026-10-21,
+   memory #584).
+   - An agent may push an ordinary branch of a project repo to its origin only when the project's ref file says
+     `- Pushing: allowed after the user says yes`, and only after asking the user in that session and getting a yes.
+   - Never a force-push, never a branch or tag delete, never a brain branch. Otherwise the user pushes.
+   - The push guard enforces what code can decide: force, delete, a remote other than origin, `--all` and the ref
+     file's line. Asking first is the agent's.
+   - Pushing a brain branch other than master/develop, and any force-push on the brain, stay denied.
 9. **Databases do not travel.**
    - Each session records each decision in its own memory.db and its work in its own tickets.db.
    - The ticket id goes in the Status table.
@@ -87,6 +93,9 @@ The user's conditions:
    - In this plan's Status table, set the step to `done`, with the commit and the gate result, and name the next
      session.
    - Write a `HAND-OVER:` note on your own ticket.
+   - List every project repo's unpushed commits with the exact command (`git -C <path> push origin <branch>`).
+   - A step another machine depends on is not `done` until that project commit is pushed and the other machine's
+     clone holds it.
 2. **The user tells the next session:** "pull develop and do step `<id>`".
 3. **The next session:**
    - pulls;

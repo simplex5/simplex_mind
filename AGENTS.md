@@ -998,7 +998,7 @@ simplex_mind/                          <- brain repo (agent launches here)
     |-- checklist_audit.py             <- pending manual-test checklist staleness (simplex checklist audit)
     |-- checklist_new.py               <- scaffold a checklist + record it on the ticket (simplex checklist new)
     |-- checklist_complete.py          <- review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)
-    |-- push_guard.py                  <- Claude Code PreToolUse hook: denies pushes of brain branches other than master/develop (other agents: ignore)
+    |-- push_guard.py                  <- Claude Code PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow (other agents: ignore)
     |-- pip_guard.py                   <- Claude Code PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs (other agents: ignore)
     |-- agent_usage.py                 <- simplex agents (Claude Code launch log) and simplex cost (tokens per session, agent, ticket)
     |-- local_ci.py                    <- simplex ci: local CI per machine in a fresh clone, posted as GitHub commit status local-ci/<os>; merge-master reads it

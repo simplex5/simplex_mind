@@ -710,7 +710,11 @@ The plan's safety rules (all eleven, in its own numbering order) bind every step
 6. **The hardest project goes last on its machine.** The Unity project's brain branch stays in use, as the way
    back, until its manifest passes a real session through the relay (plan step C11) and the user confirms.
 7. **A failed gate stops the line** until the step is rolled back or fixed.
-8. **Pushing project branches, and any force-push, is the user's to do by hand.**
+8. **An agent pushes a project repo only when its ref file allows it and the user says yes** (amended
+   2026-10-21). An ordinary branch, to its origin, only when the ref file says `- Pushing: allowed after the user
+   says yes` and the user said yes in that session; never a force-push, a delete or a brain branch; otherwise the
+   user pushes. The push guard enforces force, delete, origin only, no `--all` and the ref file's line; asking
+   first is the agent's. Pushing brain branches other than master/develop and any force-push on the brain stay denied.
 9. **Databases do not travel.** Each session records decisions in its own memory.db and work in its own
    tickets.db; the ticket id goes in the plan's Status table.
 10. **No personal names** in commits, docs, code, tests or checklists.

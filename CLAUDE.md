@@ -1180,7 +1180,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── checklist_complete.py          ← review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs + commits -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
-    ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
+    ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
     ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/

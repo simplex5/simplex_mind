@@ -818,6 +818,60 @@ def check_changeover(root: Path) -> dict:
     return _result(name, OK, detail)
 
 
+def check_project_repos(root: Path) -> dict:
+    """Unpushed commits in the registered project repos (plan step C13b Part C,
+    SIMP-D2-191): the current branch only, its commits ahead of its upstream or,
+    with no upstream, its commits on no remote. Read-only and never fetches, so a
+    clone behind its origin is not seen. Left out: the brain's own entry, a
+    missing path, a folder that is no git repo or has no remote, a ref file whose
+    `- Pushing:` line is `never`, a detached HEAD. A WARN at most."""
+    name = "project repos"
+    try:
+        from . import push_guard
+    except ImportError:
+        import push_guard
+    brain = root.resolve()
+    checked, unpushed = 0, []
+    for project in _root_projects(root):
+        path = Path(project["path"])
+        if project["name"] == "simplex_mind" or project["path"] in ("", ".") or not path.is_dir():
+            continue
+
+        def _git(*args):
+            return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=5)
+        try:
+            if path.resolve() == brain:
+                continue
+            remotes = _git("remote")
+            if remotes.returncode != 0 or not remotes.stdout.split():
+                continue
+            if push_guard.pushing_rule(project)[0] == push_guard.PUSHING_NEVER:
+                continue
+            head = _git("symbolic-ref", "--short", "-q", "HEAD")
+            branch = head.stdout.strip()
+            if head.returncode != 0 or not branch:
+                continue   # detached HEAD
+            upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").returncode == 0
+            count = (_git("rev-list", "--count", "@{u}..HEAD") if upstream
+                     else _git("rev-list", "--count", "HEAD", "--not", "--remotes"))
+            if count.returncode != 0:
+                continue   # no commit yet
+            ahead = int(count.stdout.strip())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+        checked += 1
+        if ahead:
+            where = branch if upstream else f"{branch} (no upstream)"
+            unpushed.append(f"{project['name']} {where} {ahead} unpushed")
+    if unpushed:
+        return _result(name, WARN, f"{len(unpushed)} of {checked} project repo(s) with a remote: "
+                                   + ", ".join(unpushed),
+                       "push per each ref file's Pushing line (git -C <path> push origin <branch>); "
+                       "a clone behind its origin is not shown (no fetch)")
+    return _result(name, OK, f"{checked} project repo(s) with a remote: nothing unpushed")
+
+
 def _local_mcp_servers(root: Path) -> list:
     """The MCP servers in ~/.claude.json's local scope for the brain folder.
     Raises OSError or ValueError when the file exists but cannot be read."""
@@ -1103,6 +1157,7 @@ CHECKS = [
     check_generated_ignored,
     check_changeover,
     check_machine_content,
+    check_project_repos,
     check_master_develop_only,
 ]
 

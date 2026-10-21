@@ -379,7 +379,7 @@ active (`simplex project use {name}`).
 
 ## Git
 - Working branch: {branch}
-- Pushing is the user's.
+- Pushing: the user's
 
 ## Testing
 - How a change is checked:

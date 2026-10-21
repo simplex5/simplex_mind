@@ -242,7 +242,11 @@ template; `ref_file` names it).
 repo declares them (docs/project-layer-spec.md section 3); `simplex project use` generates them as
 `<project>--<name>`. Without one the project uses the brain's `project-implementer`.
 
-**Step 9 — Commit in the project's repo** with the line step 3 printed (native git there; pushing is yours).
+**Step 9 — Commit in the project's repo** with the line step 3 printed (native git there). Pushing follows the ref
+file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you push). The other values are
+`- Pushing: allowed after the user says yes` (an agent may push an ordinary branch to origin once you say yes in
+that session) and `- Pushing: never (<reason>)` (nobody pushes it). The push guard denies an agent's push the line
+does not allow, and every force-push, delete, `--all` and push to a remote other than `origin`.
 
 **Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a new session (`/clear` or a fresh
 `claude`).
@@ -257,6 +261,13 @@ For a project already on the project layer elsewhere (its repo holds its ref fil
 `CLAUDE.md.ref`, `--ref-file <its ref file>` (the files there are kept; only the entry and a ticket database are
 added), then step 10. Its tickets on other machines stay in their own databases; ticket ids carry the machine's
 segment, so they never collide.
+
+The project's files travel between machines only through its repo:
+- Pull the project repo (`git -C <path> pull`) before a step that touches it.
+- Push per its ref file's `- Pushing:` line: `the user's` (you push), `allowed after the user says yes` (an agent
+  may push once you say yes) or `never (<reason>)` (nobody pushes it). `simplex doctor`'s `project repos` line lists
+  unpushed commits.
+- The ticket database stays on its machine.
 
 ---
 

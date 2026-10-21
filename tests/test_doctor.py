@@ -1,5 +1,7 @@
 """Doctor: onboarding classification (the config-untracking seam) and exit
 codes (SIMP-D2-021)."""
+from pathlib import Path
+
 import pytest
 
 import doctor
@@ -724,7 +726,8 @@ def test_readiness_checks_run_after_the_generation_record():
     names = [c.__name__ for c in doctor.CHECKS]
     i = names.index("check_generation_record")
     assert names[i + 1:i + 7] == READINESS
-    assert len(doctor.CHECKS) == 29
+    assert names[i + 7] == "check_project_repos"   # SIMP-D2-191, right after them
+    assert len(doctor.CHECKS) == 30
 
 
 @pytest.fixture
@@ -1292,3 +1295,108 @@ def test_machine_content_counts_only_folders_holding_skill_md(fake_repo, home):
     (skills / "real" / "SKILL.md").write_text("x\n", encoding="utf-8")
     res = doctor.check_machine_content(fake_repo())
     assert (res["level"], res["detail"]) == (doctor.OK, "1 item(s) to decide at migration (plan step C13): skills real")
+
+
+# ── SIMP-D2-191: project repos with unpushed commits (plan step C13b Part C) ──
+
+def _commit(repo, label):
+    (repo / f"{label}.txt").write_text(label + "\n", encoding="utf-8")
+    _git(repo, "add", f"{label}.txt")
+    _git(repo, "commit", "-q", "-m", label)
+
+
+def _project_repo(tmp_path, name, remote=True, upstream=True):
+    """A project repo on `main` with one commit; with remote, a bare repo cloned
+    from it is its origin (fetched, so origin/main exists: no push needed)."""
+    repo = tmp_path / "projects" / name
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    _commit(repo, "base")
+    _git(repo, "branch", "-M", "main")
+    if remote:
+        bare = tmp_path / "remotes" / f"{name}.git"
+        bare.parent.mkdir(exist_ok=True)
+        _git(tmp_path, "clone", "-q", "--bare", str(repo), str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+        _git(repo, "fetch", "-q", "origin")
+        if upstream:
+            _git(repo, "branch", "-q", "-u", "origin/main")
+    return repo
+
+
+def _register_projects(root, entries):
+    """entries: (name, path, ref-file text or None)."""
+    lines = ["machine: T9", "projects:"]
+    for name, path, ref in entries:
+        lines += [f"  {name}:", f"    path: {Path(path).as_posix()}", f"    ticket_prefix: {name[:4].upper()}"]
+        if ref is not None:
+            lines.append("    ref_file: CLAUDE.md.ref")
+            (Path(path) / "CLAUDE.md.ref").write_text(f"## Git\n{ref}\n", encoding="utf-8")
+    (root / "projects.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_project_repos_ok_when_nothing_is_ahead(fake_repo, tmp_path):
+    root = fake_repo()
+    _register_projects(root, [("alpha", _project_repo(tmp_path, "alpha"), "- Pushing: the user's")])
+    res = doctor.check_project_repos(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "project repos", doctor.OK, "1 project repo(s) with a remote: nothing unpushed")
+
+
+def test_project_repos_warns_on_commits_ahead_of_the_upstream(fake_repo, tmp_path):
+    root = fake_repo()
+    repo = _project_repo(tmp_path, "alpha")
+    _commit(repo, "one")
+    _commit(repo, "two")
+    _register_projects(root, [("alpha", repo, None)])
+    res = doctor.check_project_repos(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "1 of 1 project repo(s) with a remote: alpha main 2 unpushed"
+    assert res["remedy"] == ("push per each ref file's Pushing line (git -C <path> push origin <branch>); "
+                             "a clone behind its origin is not shown (no fetch)")
+
+
+def test_project_repos_counts_commits_on_no_remote_when_there_is_no_upstream(fake_repo, tmp_path):
+    root = fake_repo()
+    repo = _project_repo(tmp_path, "alpha")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    for label in ("a", "b", "c"):
+        _commit(repo, label)
+    _register_projects(root, [("alpha", repo, None)])
+    res = doctor.check_project_repos(root)
+    # 3, not 4: the base commit is on origin (git rev-list --count HEAD --not --remotes)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "1 of 1 project repo(s) with a remote: alpha feature (no upstream) 3 unpushed")
+
+
+def test_project_repos_leaves_out_no_remote_never_detached_missing_and_the_brain(fake_repo, tmp_path):
+    root = fake_repo()
+    lonely = _project_repo(tmp_path, "lonely", remote=False)
+    _commit(lonely, "x")
+    never = _project_repo(tmp_path, "never")
+    _commit(never, "x")
+    detached = _project_repo(tmp_path, "detached")
+    _commit(detached, "x")
+    _git(detached, "checkout", "-q", "--detach")
+    brain_named = _project_repo(tmp_path, "brainnamed")
+    _commit(brain_named, "x")
+    ok = _project_repo(tmp_path, "ok")
+    _register_projects(root, [("lonely", lonely, None), ("never", never, "- Pushing: Never (no remote here)"),
+                              ("detached", detached, None), ("simplex_mind", brain_named, None),
+                              ("gone", tmp_path / "nowhere", None), ("ok", ok, None)])
+    res = doctor.check_project_repos(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 project repo(s) with a remote: nothing unpushed")
+
+
+def test_project_repos_leaves_out_an_entry_that_is_the_brain_folder(fake_repo, tmp_path):
+    root = fake_repo()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _commit(root, "base")
+    _git(root, "remote", "add", "origin", str(tmp_path / "nowhere.git"))   # no upstream: every commit counts
+    _register_projects(root, [("brain-alias", root, None)])
+    res = doctor.check_project_repos(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "0 project repo(s) with a remote: nothing unpushed")

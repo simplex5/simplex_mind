@@ -657,6 +657,10 @@ def test_project_add_creates_the_project_files(add_env, no_checkout, capsys):
     assert ref.startswith("# gamma: project reference\n\n")
     assert f"- Path: {gamma}\n- Ticket prefix: GAMA\n" in ref
     assert "- Working branch: not a git repo\n" in ref
+    assert "- Pushing: the user's\n" in ref   # the fixed form the push guard reads (SIMP-D2-191)
+    import push_guard
+    assert push_guard.pushing_rule({"path": str(gamma), "ref_file": "AGENTS.ref"}) == (
+        push_guard.PUSHING_USERS, "the user's")
     assert "## Claude Code only: subagent delegation\n" in ref
     assert (gamma / "simplex-systems.md").read_text(encoding="utf-8").startswith("# Systems: gamma\n")
     with sqlite3.connect(gamma / "database" / "tickets.db") as conn:

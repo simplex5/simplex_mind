@@ -164,6 +164,12 @@ non-origin remotes, and all post-establishment ambiguity — zero ask rows; deny
 names the hand-run remediation). Born from the 2026-08-04 incident where the orchestrator
 pushed `animal-town` to origin by momentum. Live-fire verified same day: the harness
 denied a real `git push --dry-run origin animal-town` tool call.
+Extended 2026-10-21 (SIMP-D2-191, plan rule 8 amended, memory #584/#585): in a project repo
+registered in projects.yaml (never the brain's own entry) it denies every force-push and
+delete, a push to a remote other than `origin` and `--all`, and any other push unless the ref file holds `- Pushing: allowed after the user
+says yes` (a missing line is the user's); asking the user first stays the agent's. `~` and
+`$HOME` in cd and `git -C` paths now resolve to the home (SIMP-L3-063). Doctor's `project
+repos` check lists unpushed commits per project repo (current branch, no fetch).
 Extended 2026-10-20 (SIMP-L3-062): `pip_guard.py`, a second denying PreToolUse hook on
 Bash/PowerShell/Monitor (memory #262: installs never go into the brain's venv) — denies an
 agent's `pip`/`python -m pip`/`py -m pip`/`uv pip` install or uninstall whose target is the
