@@ -16,7 +16,7 @@ The brain runs those commands through its relay.
 The brain's `animal-town` branch is unchanged and stays the way back until you confirm this checklist. Your
 interactive session in section C is gate G5: plan step C11 counts as confirmed on your word.
 
-**Verified against:** 7c18e59995949358944d318239a5fcb6fb102eff (Unity repo `6a31207`)
+**Verified against:** 7d4be7d45bea0dfa19343779daccfb81fa384e7b (Unity repo `6a31207`)
 **Covers:** src/utils/agent_skills/project_relay/core.py, src/utils/agent_skills/project_relay/claude_code.py, src/utils/agent_skills/project_relay/generator.py, src/utils/agent_skills/project_relay/manifest.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py, src/utils/agent_skills/memory/session_digest.py; Unity repo simplex.yaml, simplex/, simplex-systems.md, Tools/simplex/, CLAUDE.md.ref
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -67,11 +67,11 @@ code (a different branch runs different code; verify after the merge, not before
       `[ OK ] generated paths ignored: 6 generated path patterns ignored by .gitignore`
       `[ OK ] changeover: 5 project(s): 1 with a manifest, 4 in branch mode (gta4-debug, dlss5, florida-property-tax, fix-pixel)`
       `[ OK ] machine-level content: 1 item(s) to decide at migration (plan step C13): MCP servers UnityMCP`
-      `RESULT: HEALTHY with 3 warning(s)` <!-- src: doctor.py check_active_project, check_generated_ignored, check_changeover, check_machine_content -->
+      `RESULT: HEALTHY with 2 warning(s)` <!-- src: doctor.py check_active_project, check_generated_ignored, check_changeover, check_machine_content -->
       Fail: `[FAIL] generated paths ignored` (the gate G4 bug), or `animal-town` among the branch-mode projects, or
       `project use would refuse 1: animal-town` (the manifest was not found).
-      **Expected, do not report:** the three warnings are this machine's usual ones (closure-guard: fix-pixel awaiting
-      migration; Claude Code newer than the last audit; the old branch cornucopia2 tracks config.json).
+      **Expected, do not report:** the two warnings are this machine's usual ones (Claude Code newer than the last
+      audit; the old branch cornucopia2 tracks config.json).
 
 ---
 
@@ -108,7 +108,7 @@ code (a different branch runs different code; verify after the merge, not before
       `[ OK ] generation record: 1 project(s) generated (animal-town) - every file and key matches`
       `[ OK ] project manifest: animal-town - manifest ok; python none; programs none; requires 3 present; systems simplex-systems.md`
       `[WARN] machine-level content: 1 item(s) outside any manifest: MCP servers UnityMCP`
-      `RESULT: HEALTHY with 4 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record, check_project_manifest, check_machine_content -->
+      `RESULT: HEALTHY with 3 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record, check_project_manifest, check_machine_content -->
       Fail: a `[FAIL]` line, or `generation record` naming a changed file.
       **Expected, do not report:** the machine-level warning. UnityMCP is the hand-registered server from B1
       (stays until C13).
@@ -185,8 +185,8 @@ code (a different branch runs different code; verify after the merge, not before
       ```
       Pass: `[ OK ] branch: develop — no active project (brain/SIMP mode)`, `[ OK ] active project: none — branch mode`,
       `[ OK ] generation record: none (nothing generated)`,
-      `RESULT: HEALTHY with 3 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record -->
-      Fail: 4 or more warnings, or any `[FAIL]`.
+      `RESULT: HEALTHY with 2 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record -->
+      Fail: 3 or more warnings, or any `[FAIL]`.
 
 ---
 

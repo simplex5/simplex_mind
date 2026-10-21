@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `04-2026-10-20_project-hook-relay-manual-tests_reviewed.md`. Ticket SIMP-D2-177 closes only on your marks.
 
-**Verified against:** 67f583b1d03feda95e3eff16001b79ea988ce0ce
+**Verified against:** 7d4be7d45bea0dfa19343779daccfb81fa384e7b
 **Covers:** src/utils/agent_skills/project_relay/core.py, src/utils/agent_skills/project_relay/claude_code.py, src/utils/agent_skills/project_relay/fastcheck.py, src/utils/agent_skills/project_relay/generated.py, src/utils/agent_skills/tickets/pretooluse_gate.py, src/utils/agent_skills/evidence_capture.py, .claude/settings.json, .claude/agents/project-implementer.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -24,7 +24,7 @@ throwaway demo project so you can watch the relay work, then removes it again.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `67f583b` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `7d4be7d` or later.
 - [ ] `simplex project list` prints `active_project: none (branch mode)` as its first line. If it names a
       project, stop here: section C assumes no project is switched on.
 - [ ] No other Claude Code session is open in `simplex_mind` while you run section C.
@@ -37,7 +37,7 @@ throwaway demo project so you can watch the relay work, then removes it again.
       ```
       venv/Scripts/python.exe -m pytest tests/test_project_relay.py tests/test_pretooluse_gate.py tests/test_evidence_capture.py tests/test_settings_hooks.py
       ```
-      Pass: the last line reads `N passed in …` with no `failed`.
+      Pass: the last line reads `N passed in …` (or `N passed, M skipped in …`) with no `failed`.
       Fail: any `failed` or `error` in the last line. Paste it under this box.
 
 ## B. In daily use nothing changes (read-only)
@@ -104,8 +104,10 @@ watch two sessions, then undo all of it in C9. Run them in order.
       ```
       simplex project use relay-demo
       ```
-      Pass: `OK active_project: relay-demo — start a new session (/clear or a fresh claude) for it to take effect; a resumed session keeps its project`.
-      <!-- src: cli.py _project_use -->
+      Pass: two lines:
+      `OK active_project: relay-demo — start a new session (/clear or a fresh claude) for it to take effect; a resumed session keeps its project`
+      `OK generated for relay-demo: 0 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s)` (the demo declares hooks only).
+      <!-- src: cli.py _project_use, _counts -->
 
 - [ ] **C5. The branch-mode session from C3 is not affected.** In the second window's session, type:
       ```
@@ -146,10 +148,15 @@ watch two sessions, then undo all of it in C9. Run them in order.
 
 - [ ] **C9. Clean up: switch it off, unregister it, delete it.** In the first window, one block:
       ```
-      simplex project use --clear && py -c "p='projects.yaml'; t=open(p,encoding='utf-8').read(); b='  relay-demo:\n    path: ~/c7-relay-demo\n    ref_file: README.md\n    ticket_prefix: RDEMO\n    branch: relay-demo\n'; assert b in t, 'demo entry not found'; open(p,'w',encoding='utf-8',newline='').write(t.replace(b,''))" && rm -rf ~/c7-relay-demo database/relay-state/relay-demo && simplex project list | head -1 && grep -c relay-demo projects.yaml
+      simplex project use --clear && simplex project clean --all && py -c "p='projects.yaml'; t=open(p,encoding='utf-8').read(); b='  relay-demo:\n    path: ~/c7-relay-demo\n    ref_file: README.md\n    ticket_prefix: RDEMO\n    branch: relay-demo\n'; assert b in t, 'demo entry not found'; open(p,'w',encoding='utf-8',newline='').write(t.replace(b,''))" && rm -rf ~/c7-relay-demo database/relay-state/relay-demo && simplex project list | head -1 && grep -c relay-demo projects.yaml
       ```
       Pass: `OK active_project cleared — branch mode (the brain's branch picks the project); start a new session (/clear or a fresh claude)`,
+      then `OK removed the generated files of relay-demo`, <!-- src: cli.py _project_clean -->
       then `active_project: none (branch mode)`, then `0`.
+      Expected, do not report: just before `OK removed …`, a line `WARN a session of relay-demo was active in the last 24 hours (last seen … UTC); …`
+      naming your C6 session, which is closed. Since plan step C12a `--clear` clears the setting only and
+      `clean` removes what was generated; without it doctor warns `generation record: relay-demo - relay-demo is not a registered project`.
+      <!-- src: project_relay/generator.py _recent_sessions; doctor.py check_generation_record -->
       Fail: an `ERROR`, an `AssertionError: demo entry not found`, or a number other than `0` on the last line.
 
 ---
@@ -175,7 +182,8 @@ watch two sessions, then undo all of it in C9. Run them in order.
 | `venv/Scripts/python.exe -m pytest <files>` | Runs the named test files; no spend |
 | `py -c "…settings.json…"` | Prints the relay and gate registrations; read-only |
 | `py src/utils/agent_skills/project_relay/claude_code.py` | The relay's hook entry; with no project switched on it prints nothing and writes nothing |
-| `simplex project use relay-demo` / `--clear` | Writes / removes `active_project` in `database/config.json` |
+| `simplex project use relay-demo` / `--clear` | Writes `active_project` in `database/config.json` and records the project in `database/generated.json` (nothing to generate for this demo) / clears the setting only |
+| `simplex project clean --all` | C9: removes every generated project's files and its entry in `database/generated.json` |
 | `simplex project list` | Shows the setting and the registered projects; read-only |
 | `claude` | A real Claude Code session: spends on your normal plan like any session |
 | `cp -r testing/2026-10-20/04-relay-demo ~/c7-relay-demo` | C1: copies the demo project's three files |
@@ -183,4 +191,6 @@ watch two sessions, then undo all of it in C9. Run them in order.
 | `py -c "…hooks.db…"` | Reads the newest relay rows from `database/hooks.db`; read-only |
 
 Section C writes: a folder `~/c7-relay-demo`, five lines in `projects.yaml`, the `active_project` setting, and the
-relay's state folder `database/relay-state/relay-demo/`. C9 removes all four.
+relay's state folder `database/relay-state/relay-demo/`, and the project's entry in `database/generated.json`. C9 removes
+all of them. A marked block of ignore rules in `.git/info/exclude` (`# simplex project layer: generated outputs`) stays;
+it is local to this clone and harmless.
