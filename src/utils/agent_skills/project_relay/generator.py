@@ -452,7 +452,7 @@ def _warnings(spec, plan: _Plan) -> None:
             plan.warnings.append(f"WARN MCP server {server.name} is also registered in Claude Code's local scope "
                                  f"for this folder; remove it there: claude mcp remove --scope local {server.name}")
     for name in spec.requires.skills:
-        if not (HOME / ".claude" / "skills" / name).is_dir():
+        if not (HOME / ".claude" / "skills" / name / "SKILL.md").is_file():     # a skill holds SKILL.md (SIMP-D2-184)
             plan.warnings.append(f"WARN required skill {name} not found")
     for name in spec.requires.programs:
         if not shutil.which(name):

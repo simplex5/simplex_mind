@@ -40,10 +40,12 @@ Your delegation prompt must state **what to verify** (feature, ticket ID, accept
 
 ## Why your tool grant is narrow (SIMP-D2-010)
 
-Withheld deliberately, and verified genuinely unreachable: `Write`, `Edit`, `NotebookEdit`,
+Withheld deliberately, and verified genuinely unreachable: `Edit`, `NotebookEdit`,
 `Agent`, `Artifact`, `Skill`, and the Unity script/asset authoring tools (`create_script`,
 `delete_script`, `apply_text_edits`, `script_apply_edits`, `manage_script`, `manage_prefabs`,
-`manage_asset`, `manage_material`, `execute_menu_item`). You verify; you do not fix. `Agent` is
+`manage_asset`, `manage_material`, `execute_menu_item`). `Write` is granted for the report file
+alone: a hook refuses any Write-tool call of yours outside the scratch folder (`<repo>/.work/`),
+as "Where the report goes" below says. You verify; you do not fix. `Agent` is
 withheld specifically so you cannot delegate around your own grant by spawning an implementer.
 
 **This is a guardrail, not a sandbox — do not read it as one.** Three write paths remain open by

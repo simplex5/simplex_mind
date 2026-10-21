@@ -443,8 +443,12 @@ the subagent's type where SubagentStop supplies it.
 
 - Registered ceilings per event: `session_start` 60 s, `prompt` 30 s, `before_tool` 30 s, `after_tool` 30 s,
   `stop` 180 s, `subagent_stop` 180 s.
-- Each command's `timeout:` is required. Doctor rejects a manifest whose timeouts for one event add up to more
-  than the ceiling minus 5 s.
+- Each command's `timeout:` is required. One event's commands run one after another, so their timeouts add up,
+  and the sum must stay within the event's limit, its ceiling minus 5 s: `session_start` 55 s, `prompt` 25 s,
+  `before_tool` 25 s, `after_tool` 25 s, `stop` 175 s, `subagent_stop` 175 s (`core.EVENT_TIMEOUT_LIMITS`).
+  The relay's own manifest check (`core.validate`) refuses a manifest over a limit: the relay shows its
+  manifest-error marker and runs none of its commands, `simplex project use` refuses it, and doctor's
+  `project manifest` line fails with the same message.
 - The relay kills a command at its own timeout. A ceiling only costs time when a command actually runs that long.
 
 ---
@@ -548,7 +552,7 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
 - Its manifest valid:
   - version known;
   - paths inside the project folder;
-  - timeouts within the ceilings;
+  - each event's timeouts within its limit (5.3);
   - `programs` resolvable in the hook's environment, with the resolved paths printed;
   - `project-python` with its `pyvenv.cfg`;
   - `uses` owners registered;

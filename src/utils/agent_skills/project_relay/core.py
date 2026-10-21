@@ -54,6 +54,13 @@ HOOK = "project_relay"                  # hooks.db hook name: events, the once-p
 REPEAT_HOOK = "project_relay_repeat"    # hooks.db state: the command that blocked the last stop call
 
 EVENTS = ("session_start", "prompt", "before_tool", "after_tool", "stop", "subagent_stop")
+# Spec 5.3: the most one event's commands may take together, in seconds. Each is
+# the timeout the relay is registered with in .claude/settings.json (60 s on
+# SessionStart, 30 s on UserPromptSubmit, PreToolUse and PostToolUse, 180 s on
+# Stop and SubagentStop) minus 5 s for the relay itself; Claude Code kills the
+# whole relay at its registered timeout. A test holds the two together.
+EVENT_TIMEOUT_LIMITS = {"session_start": 55, "prompt": 25, "before_tool": 25, "after_tool": 25,
+                        "stop": 175, "subagent_stop": 175}
 TOOL_EVENTS = frozenset({"before_tool", "after_tool"})
 BLOCK_EVENTS = frozenset({"before_tool", "stop", "subagent_stop"})
 CONTEXT_EVENTS = frozenset({"session_start", "prompt", "after_tool"})
@@ -302,7 +309,26 @@ def validate(data, root: Path) -> Manifest:
                     raise ManifestError(f"{where}: run: project-python needs python:")
                 cmd.script = resolved
             result.setdefault(event, []).append(cmd)
+        _check_event_timeouts(event, result.get(event, []))
     return Manifest(root=root, hooks=result, python=python)
+
+
+def _check_event_timeouts(event: str, commands: List[Command]) -> None:
+    """One event's commands run one after another, so their timeouts add up;
+    the sum must stay within the event's limit (spec 5.3)."""
+    limit = EVENT_TIMEOUT_LIMITS[event]
+    total = math.fsum(c.timeout for c in commands)
+    if total > limit:
+        listed = ", ".join(f"{c.id} {_seconds(c.timeout)}" for c in commands)
+        raise ManifestError(f"hooks.{event}: timeouts add up to {_seconds(total)} s ({listed}); "
+                            f"the limit for {event} is {limit} s (Claude Code's {limit + 5} s minus 5)")
+
+
+def _seconds(value: float) -> str:
+    """`170` for 170.0; the full value when the short form would round it (a sum
+    of 175.0000001 must not print as the limit it exceeds)."""
+    short = f"{value:g}"
+    return short if float(short) == value else repr(value)
 
 
 # ── matching ──────────────────────────────────────────────────────────────────

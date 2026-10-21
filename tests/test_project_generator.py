@@ -698,6 +698,7 @@ def test_check_never_raises(gen):
 
 def test_warn_lines_for_a_local_scope_server_and_a_missing_skill(gen):
     (gen["home"] / ".claude/skills/vendor-skill").mkdir(parents=True)
+    (gen["home"] / ".claude/skills/vendor-skill/SKILL.md").write_text("x\n", encoding="utf-8")
     brain_key = str(gen["brain"]).replace("\\", "/")
     if os.name == "nt":
         brain_key = brain_key.upper()           # Windows compares case-insensitively
@@ -712,3 +713,9 @@ def test_warn_lines_for_a_local_scope_server_and_a_missing_skill(gen):
         "WARN required program simplex-no-such-program-xyz not found",
     ]
     assert (gen["home"] / ".claude.json").read_bytes() == before        # never edited
+
+
+def test_a_required_skill_folder_without_skill_md_is_missing(gen):
+    """SIMP-D2-184: a skill is a folder holding SKILL.md; an empty folder is not one."""
+    (gen["home"] / ".claude/skills/vendor-skill").mkdir(parents=True)
+    assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")

@@ -654,6 +654,7 @@ def test_readiness_checks_stay_quiet_in_branch_mode(fake_repo, home, monkeypatch
     _brain_copy(root)
     _git(root, "branch", "alpha-branch")                       # alpha still has its brain branch
     (home / ".claude" / "skills" / "kit").mkdir(parents=True)
+    (home / ".claude" / "skills" / "kit" / "SKILL.md").write_text("x\n", encoding="utf-8")
     (home / ".claude" / "agents").mkdir()
     (home / ".claude" / "agents" / "helper.md").write_text("x\n", encoding="utf-8")
     (home / ".claude.json").write_text(json.dumps(
@@ -705,6 +706,18 @@ def test_project_manifest_error_fails(fake_repo, fake_projects):
                              "(simplex project use alpha checks it again)")
 
 
+def test_project_manifest_over_the_event_timeout_limit_fails(fake_repo, fake_projects):
+    """SIMP-D2-182: the relay's per-event limit (core.validate) reaches doctor's line."""
+    root = _manifest_root(fake_repo, fake_projects, manifest=(
+        "version: 1\nhooks:\n  stop:\n"
+        "    - {id: unity-compile, script: a.py, timeout: 170}\n"
+        "    - {id: lint, script: b.py, timeout: 10}\n"))
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.FAIL, "alpha: hooks.stop: timeouts add up to 180 s (unity-compile 170, lint 10); "
+                     "the limit for stop is 175 s (Claude Code's 180 s minus 5)")
+
+
 def _full_project(fake_projects, home, monkeypatch):
     """alpha with a project venv, one program (this test's own python, put first
     on PATH), a required skill and program, and a systems file."""
@@ -727,6 +740,7 @@ def _full_project(fake_projects, home, monkeypatch):
     monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
     program = Path(sys.executable).name
     (home / ".claude" / "skills" / "kit").mkdir(parents=True)
+    (home / ".claude" / "skills" / "kit" / "SKILL.md").write_text("x\n", encoding="utf-8")
     (proj / "simplex-systems.md").write_text("# alpha\n", encoding="utf-8")
     rel = python.relative_to(proj).as_posix()
     (proj / "simplex.yaml").write_text(
@@ -758,6 +772,15 @@ def test_project_manifest_warns_on_every_missing_need(fake_repo, fake_projects, 
     assert (res["level"], res["detail"]) == (
         doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills (+1 more)")
     assert res["remedy"] == "install the skill kit into ~/.claude/skills/kit"
+
+
+def test_project_manifest_required_skill_needs_its_skill_md(fake_repo, fake_projects, home, monkeypatch):
+    """SIMP-D2-184: a required skill's folder without SKILL.md is not a skill."""
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    (home / ".claude" / "skills" / "kit" / "SKILL.md").unlink()
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills")
 
 
 def test_project_manifest_warns_when_the_project_python_is_gone(fake_repo, fake_projects, home, monkeypatch):
@@ -1045,9 +1068,9 @@ def test_machine_content_none(fake_repo, home):
 
 def _machine_items(root, home):
     import json
-    (home / ".claude" / "skills" / "kit").mkdir(parents=True)
-    (home / ".claude" / "skills" / "solo").mkdir()
-    (home / ".claude" / "skills" / ".hidden").mkdir()
+    for skill in ("kit", "solo", ".hidden"):
+        (home / ".claude" / "skills" / skill).mkdir(parents=True)
+        (home / ".claude" / "skills" / skill / "SKILL.md").write_text("x\n", encoding="utf-8")
     (home / ".claude" / "agents").mkdir()
     (home / ".claude" / "agents" / "helper.md").write_text("x\n", encoding="utf-8")
     (home / ".claude.json").write_text(json.dumps({"projects": {
@@ -1087,3 +1110,20 @@ def test_machine_content_warns_on_an_unreadable_claude_json(fake_repo, home):
     (home / ".claude.json").write_text("{nope", encoding="utf-8")
     res = doctor.check_machine_content(fake_repo())
     assert res["level"] == doctor.WARN and res["detail"].startswith("cannot read ~/.claude.json (JSONDecodeError")
+
+
+def test_machine_content_counts_only_folders_holding_skill_md(fake_repo, home):
+    """SIMP-D2-184: ~/.claude/skills/synced is Claude's account-wide sync (bucket
+    files, uuid folders with skills one level down), not a skill; nor is any
+    folder without its own SKILL.md."""
+    skills = home / ".claude" / "skills"
+    (skills / "synced" / "0f1e-uuid" / "some-skill").mkdir(parents=True)
+    (skills / "synced" / ".bucket-x").write_text("x\n", encoding="utf-8")
+    (skills / "synced" / "0f1e-uuid" / "some-skill" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    (skills / "empty").mkdir()
+    res = doctor.check_machine_content(fake_repo())
+    assert (res["level"], res["detail"]) == (doctor.OK, "none outside requires:")
+    (skills / "real").mkdir()
+    (skills / "real" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    res = doctor.check_machine_content(fake_repo())
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 item(s) to decide at migration (plan step C13): skills real")

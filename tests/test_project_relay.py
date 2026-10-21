@@ -323,6 +323,58 @@ def test_python_checked_as_written(relay):
     assert manifest.python == root / ".venv" / "bin" / "python"
 
 
+@pytest.mark.parametrize("event", core.EVENTS)
+def test_event_timeouts_add_up_to_at_most_the_limit(relay, event):
+    """Spec 5.3: one event's commands run one after another; their timeouts
+    together stay within the registered ceiling minus 5 s."""
+    limit = core.EVENT_TIMEOUT_LIMITS[event]
+    assert core.validate({"version": 1, "hooks": {event: [cmd("one", timeout=limit)]}}, relay.proj)
+    with pytest.raises(core.ManifestError) as e:
+        core.validate({"version": 1, "hooks": {event: [cmd("one", timeout=limit + 1)]}}, relay.proj)
+    assert str(e.value) == (f"hooks.{event}: timeouts add up to {limit + 1} s (one {limit + 1}); "
+                            f"the limit for {event} is {limit} s (Claude Code's {limit + 5} s minus 5)")
+
+
+def test_two_commands_that_fit_alone_fail_together(relay):
+    hooks = {"stop": [cmd("unity-compile", timeout=170), cmd("lint", timeout=10)]}
+    for one in hooks["stop"]:
+        core.validate({"version": 1, "hooks": {"stop": [one]}}, relay.proj)
+    with pytest.raises(core.ManifestError) as e:
+        core.validate({"version": 1, "hooks": hooks}, relay.proj)
+    assert str(e.value) == ("hooks.stop: timeouts add up to 180 s (unity-compile 170, lint 10); "
+                            "the limit for stop is 175 s (Claude Code's 180 s minus 5)")
+    two = {"before_tool": [cmd("a", timeout=12.5), cmd("b", timeout=12.5)]}
+    assert [c.id for c in core.validate({"version": 1, "hooks": two}, relay.proj).hooks["before_tool"]] == ["a", "b"]
+
+
+def test_a_sum_just_over_the_limit_never_prints_as_the_limit(relay):
+    hooks = {"stop": [cmd("a", timeout=170), cmd("b", timeout=5.0000001)]}
+    with pytest.raises(core.ManifestError) as e:
+        core.validate({"version": 1, "hooks": hooks}, relay.proj)
+    assert str(e.value) == ("hooks.stop: timeouts add up to 175.0000001 s (a 170, b 5.0000001); "
+                            "the limit for stop is 175 s (Claude Code's 180 s minus 5)")
+
+
+def test_over_the_limit_relay_runs_nothing(relay):
+    pr.set_active_setting("alpha")
+    relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))],
+                    "stop": [cmd("slow", timeout=176)]})
+    reason = ("hooks.stop: timeouts add up to 176 s (slow 176); "
+              "the limit for stop is 175 s (Claude Code's 180 s minus 5)")
+    assert relay.run("SessionStart") == {"systemMessage":
+                                         f"[project-hook: alpha manifest error: {reason} - run simplex doctor]"}
+    assert relay.runs() == []
+
+
+def test_a_unity_shaped_manifest_passes(relay):
+    """The shape plan step C11 built: a compile check on both stops, a short one at session start."""
+    hooks = {"session_start": [cmd("pipeline", timeout=5)], "stop": [cmd("compile-stop", timeout=170)],
+             "subagent_stop": [cmd("compile-subagent", timeout=170)]}
+    manifest = core.validate({"version": 1, "hooks": hooks}, relay.proj)
+    assert {e: [c.timeout for c in cs] for e, cs in manifest.hooks.items()} == {
+        "session_start": [5.0], "stop": [170.0], "subagent_stop": [170.0]}
+
+
 def test_other_top_level_keys_are_accepted_unchecked(relay):
     data = {"version": 1, "roles": ["x.md"], "mcp_servers": {"s": {"url": "http://h"}}, "anything": 3}
     assert core.validate(data, relay.proj).hooks == {}
@@ -826,3 +878,17 @@ def test_registered_once_per_event_with_its_ceiling():
                     found[event] = hook["timeout"]
     assert found == {"SessionStart": 60, "UserPromptSubmit": 30, "PreToolUse": 30,
                      "PostToolUse": 30, "Stop": 180, "SubagentStop": 180}
+
+
+def test_event_timeout_limits_are_the_registered_ceilings_minus_five():
+    """core.EVENT_TIMEOUT_LIMITS and the relay's registrations in settings.json
+    must not drift apart (spec 5.3)."""
+    data = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    limits = {}
+    for event, groups in data["hooks"].items():
+        for group in groups:
+            for hook in group["hooks"]:
+                if "project_relay/claude_code.py" in hook["command"]:
+                    limits[claude_code.EVENTS[event]] = hook["timeout"] - 5
+    assert limits == core.EVENT_TIMEOUT_LIMITS
+    assert set(core.EVENT_TIMEOUT_LIMITS) == set(core.EVENTS)

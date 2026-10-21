@@ -644,7 +644,7 @@ def check_project_manifest(root: Path) -> dict:
             problems.append((f"relay resolved {program} to {last}, doctor to {resolved}",
                              f"make {program} resolve to one path on Claude Code's PATH and the shell's"))
     for skill in spec.requires.skills:
-        if not (Path.home() / ".claude" / "skills" / skill).is_dir():
+        if not (Path.home() / ".claude" / "skills" / skill / "SKILL.md").is_file():     # SIMP-D2-184
             problems.append((f"required skill {skill} not found in ~/.claude/skills",
                              f"install the skill {skill} into ~/.claude/skills/{skill}"))
     for program in spec.requires.programs:
@@ -824,8 +824,11 @@ def check_machine_content(root: Path) -> dict:
     name = "machine-level content"
     claude = Path.home() / ".claude"
     skills_dir, agents_dir = claude / "skills", claude / "agents"
+    # A skill is a folder holding SKILL.md itself: that leaves out ~/.claude/skills/synced,
+    # Claude's account-wide sync, whose skills sit one level further down (SIMP-D2-184).
     skills = sorted(d.name for d in skills_dir.iterdir()
-                    if d.is_dir() and not d.name.startswith(".")) if skills_dir.is_dir() else []
+                    if d.is_dir() and not d.name.startswith(".") and (d / "SKILL.md").is_file()
+                    ) if skills_dir.is_dir() else []
     agents = sorted(f.stem for f in agents_dir.glob("*.md")
                     if f.is_file() and not f.name.startswith(".")) if agents_dir.is_dir() else []
     try:
