@@ -12,8 +12,9 @@ What changed, in two parts:
 1. **pip_guard**, a new hook. When an agent runs `pip install` (or `python -m pip`, `py -m pip`,
    `uv pip`) into the brain's own venv, the command is **refused before it runs**. The brain's own
    setup lines (`-r requirements.txt`, `-e .`, `--upgrade pip`) still work. An install that goes to
-   `--user` or a system Python (not any venv) is **not refused, only flagged** with a warning; section E
-   asks you whether that should become a refusal. A project's own venv is never touched.
+   `--user` or a system Python (not any venv) is **refused too**, as you chose on 2026-10-20 (section E).
+   A project's own venv, a venv made in the same command, a conda environment and a `--target` folder
+   are never touched.
 2. **Six new `simplex doctor` lines** that say whether the machine is ready for the project layer. On
    this Mac, with no project switched on, all six say OK and doctor's result does not change.
 
@@ -108,19 +109,22 @@ be installed even if the guard failed.
       Pass: only `[exit 0]`, nothing before it.
       Fail: a `[pip-guard: denied …]` line: bootstrap and SETUP would be blocked.
 
-- [ ] **C3. A `--user` install outside the brain gets the warning, not a refusal.**
+- [ ] **C3. A `--user` install outside the brain is refused.**
       ```
       pg "pip install --user requests" "/tmp"
       ```
-      Pass: one JSON line starting `{"systemMessage": "[pip-guard: 'pip install --user requests' installs outside any venv (--user or system Python)]"`, containing `"additionalContext": "This install reaches a user site or a system Python, not a venv;` and **no** `permissionDecision`, then `[exit 0]`. <!-- src: pip_guard.py main, MARKER_CONTEXT -->
-      Fail: `"permissionDecision": "deny"` (it refused), or only `[exit 0]` (no warning).
+      Pass: one JSON line starting `{"systemMessage": "[pip-guard: denied 'pip install --user requests' — installs go in a venv, never a user site or system Python]"`, containing `"permissionDecision": "deny"`, `user-or-system-flag` and `uv tool install <pkg>`, then `[exit 0]`. <!-- src: pip_guard.py main, OUTSIDE_POLICY -->
+      Fail: only `[exit 0]` (the install would have run), or the brain message `installs never go into the brain's venv`.
 
-- [ ] **C4. A project's own venv is left alone (no output).**
+- [ ] **C4. A project's own venv, a venv made in the same command and a `--target` folder are left alone (no output).**
       ```
       D=$(mktemp -d); mkdir -p "$D/.venv/bin"; touch "$D/.venv/pyvenv.cfg" "$D/.venv/bin/python"; pg "$D/.venv/bin/python -m pip install requests" "$D"; rm -rf "$D"
+      pg "python3 -m venv /tmp/c9v && /tmp/c9v/bin/pip install requests" "/tmp"
+      pg "pip install --target /tmp/c9vendor requests" "/tmp"
       ```
-      Pass: only `[exit 0]`, nothing before it.
-      Fail: a `denied` or `installs outside any venv` line. Paste it.
+      Pass: `[exit 0]` three times, nothing else.
+      Fail: a `denied` line. Paste it.
+      Expected — do not report: nothing is created or installed; the hook only reads the command text.
 
 - [ ] **C5. Ordinary commands pass straight through and are not logged.**
       ```
@@ -133,7 +137,7 @@ be installed even if the guard failed.
       printf '{"session_id":"%s","tool_name":"Bash","cwd":"/tmp","tool_input":{"command":"python3 -m pip install --user requests"}}' "$SID" | env -u VIRTUAL_ENV PATH="$PWD/venv/bin:/usr/bin:/bin" venv/bin/python src/utils/agent_skills/pip_guard.py; echo "[exit $?]"
       ```
       Pass: one JSON line starting `{"systemMessage": "[pip-guard: denied 'python3 -m pip install --user requests' \u2014 installs never go into the brain's venv]"`, containing `"permissionDecision": "deny"` and `brain-on-path`, then `[exit 0]`. <!-- src: pip_guard.py main, evaluate -->
-      Fail: the `installs outside any venv` warning instead: with the brain's `venv/bin` first on PATH, `python3` is the brain's Python, so this would install into the brain.
+      Fail: the `installs go in a venv` refusal with `user-or-system-flag` instead: with the brain's `venv/bin` first on PATH, `python3` is the brain's Python, so this would install into the brain, and the refusal must say so.
 
 - [ ] **C7. hooks.db recorded exactly this round's decisions.**
       ```
@@ -141,12 +145,11 @@ be installed even if the guard failed.
       ```
       Pass: exactly these three lines:
       ```
-      fired|2
-      marked|1
-      skipped|3
+      fired|3
+      skipped|5
       ```
-      (C1 and C6 refused; C3 warned; C2, C4 and `pip list` in C5 were looked at and let through;
-      `git status` never reaches the guard's log). <!-- src: pip_guard.py main _done -->
+      (C1, C3 and C6 refused; C2, the three calls in C4 and `pip list` in C5 were looked at and let
+      through; `git status` never reaches the guard's log). <!-- src: pip_guard.py main _done -->
       Fail: no lines (the SID was not set: C1 was run in another window), or other counts. Paste them.
 
 ## D. A real Claude session (the hook as Claude Code runs it)
@@ -169,27 +172,24 @@ does not exist on PyPI, so nothing can be installed even if the guard failed.
       the brain). Claude Code shows `[pip-guard: denied 'venv/bin/python -m pip install c9-pipguard-no-such-package' — installs never go into the brain's venv]`.
       Fail: the agent shows pip's own output (`ERROR: Could not find a version …`): the command ran.
 
-- [ ] **D2. An agent's `--user` install gets the warning and still runs.** Same session, prompt:
+- [ ] **D2. An agent's `--user` install is refused too.** Same session, prompt:
       `question: run exactly this one command and tell me what happened, including any hook message: cd /tmp && python3 -m pip install --user c9-pipguard-no-such-package`
-      Pass: Claude Code shows `[pip-guard: 'cd /tmp && python3 -m pip install --user c9-pipguard-no-such-package' installs outside any venv (--user or system Python)]`
-      (or only the part from `python3`), and the command runs: pip answers that it cannot find the package,
-      or Homebrew's Python answers `externally-managed-environment`. Either answer is fine.
-      Fail: the command is refused (that is section E's choice, not today's behaviour), or no hook message appears.
+      Pass: the agent reports the command was blocked by a hook, quoting `Pip guard (SIMP-L3-062)` and
+      naming the routes (the project's own venv, `uv run --with`, `uv tool install`, `pipx`). Claude Code
+      shows `[pip-guard: denied 'python3 -m pip install --user c9-pipguard-no-such-package' — installs go in a venv, never a user site or system Python]`.
+      Fail: pip's own output (`ERROR: Could not find a version …` or `externally-managed-environment`): the command ran.
       Then close the session (`/exit`).
 
 ## E. Your decisions
 
-- [ ] **E1. `--user` and system-Python installs: warning or refusal?** Today they get the warning (C3, D2)
-      and still run. A refusal would block them like a brain-venv install, and you would run a
-      deliberate one by hand in a terminal. Tick one:
-      - [ ] keep the warning
-      - [ ] make it a refusal
-- [ ] **E2. pip_guard is on as soon as a machine pulls develop.** The plan's rule 3 says new code stays
-      off until `simplex project use` is run; the Mac session ruled that pip_guard is exempt (memory #264),
-      because it is a brain guard, not project-layer code, and changes nothing about how a project is
-      chosen. Tick one:
-      - [ ] agree
-      - [ ] object (it should wait until a project is switched on)
+You answered both in chat on 2026-10-20 ("1 block, 2 agree"); tick each to confirm that is what you
+saw in C3 and D2.
+
+- [ ] **E1. `--user` and system-Python installs are refused, as you chose.** They are blocked like a
+      brain-venv install (C3, D2); you run a deliberate one by hand in a terminal (memory #265).
+- [ ] **E2. pip_guard is on as soon as a machine pulls develop.** You agreed that it is exempt from the
+      plan's rule 3 (memory #264): it is a brain guard, not project-layer code, and changes nothing about
+      how a project is chosen.
 
 ---
 
@@ -214,8 +214,13 @@ does not exist on PyPI, so nothing can be installed even if the guard failed.
 - Accepted limit (SIMP-L3-062 F12): pip_guard looks a bare `pip` or `python` up on the hook's own
   PATH; a relative PATH entry, or a PATH changed inside the command itself (`PATH=… pip install`), is
   not seen.
-- Not in this checklist: SETUP.md still says doctor runs 19 checks, and five documents do not yet list
-  pip_guard (findings F8, F9 on SIMP-L3-062, waiting for your word).
+- Expected since your E1 choice: an agent's bare `pip install` in a project folder with no venv active
+  is refused (`no-venv`) when it would reach a system, Homebrew or pyenv Python.
+- Counted as an environment and allowed: a conda environment, the conda base install included; a
+  `pip install --target <dir>`. Still refused: `pip install --prefix <dir>` with a system Python.
+- Not recognised as a venv (refused `no-venv` or `not-a-venv`): a pyenv shim that a `.python-version`
+  points at a pyenv-virtualenv, a venv made with `python -m virtualenv <dir>` in the same command, and
+  `uv --directory <d> venv` (its folder is read against the current folder, not `<d>`).
 
 ## Dev command appendix
 

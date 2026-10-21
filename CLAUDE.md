@@ -1140,7 +1140,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs + commits -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
-    ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv; marks --user / system-Python installs
+    ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
     ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
     ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)

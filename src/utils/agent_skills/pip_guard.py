@@ -26,16 +26,26 @@ that holds:
    `-r requirements-dev.txt`, `-e .`, `--upgrade pip`, the optional `openai` and
    `rank_bm25`, `-q`/`--quiet`/`--no-input`/`--disable-pip-version-check`),
    naming at least one of them.
-3. Not a venv -> MARKER, no decision: `--user`, `--break-system-packages` or uv's
-   `--system`; an explicit interpreter/pip path, or uv's `--python/-p`, with no
-   `pyvenv.cfg` two folders up (or in the folder `--python` names; a bare name that
-   is no existing path, `--python python3.12`, counts as no venv); a
-   bare pip/python/py with no venv in effect outside the brain, unless PATH finds
-   it in a venv (allowed). A plain `uv pip`
-   with no venv in effect is left alone (uv refuses on its own).
+3. Not a venv -> DENY (user decision 2026-10-20, memory #265): `--user`,
+   `--break-system-packages` or uv's `--system`; an explicit interpreter/pip path, or
+   uv's `--python/-p`, with no `pyvenv.cfg` two folders up (or in the folder
+   `--python` names; a bare name that is no existing path, `--python python3.12`,
+   counts as no venv); a bare pip/python/py with no venv in effect outside the
+   brain, unless PATH finds it in a venv (allowed). What counts as an environment
+   (memory #268): a `conda-meta` folder in the place `pyvenv.cfg` is looked for, or
+   in the interpreter's own folder (conda's `<env>\\python.exe` on Windows); a
+   folder an earlier segment of the same command creates (`python… -m venv <dir>`,
+   `py [-3.x] -m venv <dir>`, `virtualenv <dir>`, `uv venv [<dir>]`, no folder =
+   `.venv`), since its `pyvenv.cfg` does not exist yet when the hook runs; and
+   after an earlier `conda activate <x>` (or `mamba`/`micromamba activate`) a bare
+   pip/python/py counts as running in an environment, as after an activated venv.
+   `--target`/`-t <dir>` fills a folder rather than a Python and is allowed
+   (`skipped`, `target-dir`); `--prefix` is refused. A plain `uv pip` with no venv
+   in effect is left alone (uv refuses on its own).
 4. Otherwise (an explicit or activated venv that is not the brain's) -> allowed
    (`skipped`, `other-venv`).
-A deny on any segment denies the command; otherwise any marker marks it.
+A deny on any segment denies the command; the first deny in command order is the
+one reported.
 
 Fail-open OUTER, as push_guard: a crashed decision prints a degraded marker and
 exits 0 with no decision.
@@ -49,9 +59,15 @@ forgetful agent, not an attacker):
 - A brain WORKTREE at another path evades the path-prefix brain check.
 - A comment line ending in a line-continuation character glues the next line onto
   the comment, so an install there is not seen.
+- A conda base install (`conda-meta` present), and `conda activate base`, are
+  treated as an environment and allowed.
+- A venv-creating segment is taken at its word: a later install under its folder
+  is allowed even if the creation fails (the install then fails on its own).
 
-Markers: `[pip-guard: denied '<segment>' — installs never go into the brain's venv]`,
-         `[pip-guard: '<segment>' installs outside any venv (--user or system Python)]`,
+Markers: `[pip-guard: denied '<segment>' — installs never go into the brain's venv]`
+         (a brain target, rule 1),
+         `[pip-guard: denied '<segment>' — installs go in a venv, never a user site or
+         system Python]` (rule 3),
          `[pip-guard degraded: <reason> — run doctor.py]` when the guard itself
          breaks (no decision emitted — harness default flow applies).
 """
@@ -108,6 +124,21 @@ _PIP_ARG_OPTS = {"--python", "--log", "--proxy", "--retries", "--timeout", "--ex
 # uv global options that consume the next token (before `pip`)
 _UV_ARG_OPTS = {"--directory", "--project", "--cache-dir", "--config-file", "--color"}
 
+# Venv creators (rule 3, memory #268): options that consume the next token, so that
+# their value is not read as the folder created
+_VENV_VALUE_OPTS = {"--prompt"}
+_VIRTUALENV_VALUE_OPTS = {"-p", "--python", "--prompt", "--creator", "--seeder", "--activators",
+                          "--app-data", "--discovery", "--extra-search-dir", "--pip", "--setuptools",
+                          "--wheel"}
+_UV_VENV_VALUE_OPTS = {"-p", "--python", "--prompt", "-i", "--index-url", "--extra-index-url",
+                       "--index", "--default-index", "-f", "--find-links", "--index-strategy",
+                       "--keyring-provider", "--link-mode", "--exclude-newer"}
+# The tools whose `activate <x>` makes a conda environment active
+_CONDA_TOOLS = {"conda", "mamba", "micromamba"}
+# Stands for a conda environment activated earlier in the command: an environment
+# that is not the brain's venv (its folder is not known from a name)
+CONDA_ACTIVATED = object()
+
 # Brain setup (rule 2): what scripts/bootstrap.sh, SETUP.md, SETUP-WINDOWS.md,
 # README.md and .github/workflows/ci.yml run.
 _SETUP_REQUIREMENTS = {"requirements.txt", "requirements-dev.txt"}
@@ -124,10 +155,15 @@ DENY_POLICY = (
     "really meant, the user can run it by hand in a terminal — the hook only governs "
     "agent-driven tool calls."
 )
-MARKER_CONTEXT = (
-    "This install reaches a user site or a system Python, not a venv; usually a project venv "
-    "or `uv run --with` is meant, so proceed only if that is deliberate."
+OUTSIDE_POLICY = (
+    "Installs go in a venv, never a user site (--user) or a system Python. A project's "
+    "packages go in the project's own venv (`<project>/.venv/bin/python -m pip install …`, or the manifest's "
+    "`project-python`), a one-off run takes them with `uv run --no-project --with <pkg>==<ver> …`, and a "
+    "command-line tool installs with `uv tool install <pkg>` or `pipx install <pkg>`. If this install is "
+    "really meant, the user can run it by hand in a terminal — the hook only governs agent-driven tool calls."
 )
+# Rule 3's reasons: an install outside any venv, refused with OUTSIDE_POLICY
+OUTSIDE_REASONS = {"user-or-system-flag", "not-a-venv", "no-venv"}
 
 
 def _pg():
@@ -206,6 +242,27 @@ def _inside(path: str, brain) -> bool:
             if c == b or c.startswith(b.rstrip(os.sep) + os.sep):
                 return True
     return False
+
+
+def _key(path: str) -> str:
+    """A folder as compared against the venvs created earlier in the command."""
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _is_env(folder: str, created=frozenset()) -> bool:
+    """Is `folder` an environment: a venv (`pyvenv.cfg`), a conda environment (a
+    `conda-meta` folder), or a venv an earlier segment creates (memory #268)?"""
+    return (os.path.isfile(os.path.join(folder, "pyvenv.cfg"))
+            or os.path.isdir(os.path.join(folder, "conda-meta"))
+            or _key(folder) in created)
+
+
+def _in_env(interpreter: str, created=frozenset()) -> bool:
+    """Is this interpreter/pip inside an environment: two folders up (`<env>/bin/python`,
+    `<env>\\Scripts\\pip.exe`), or a `conda-meta` folder beside it (conda's
+    `<env>\\python.exe` on Windows)?"""
+    return (_is_env(os.path.dirname(os.path.dirname(interpreter)), created)
+            or os.path.isdir(os.path.join(os.path.dirname(interpreter), "conda-meta")))
 
 
 def _same_file(path: str, target: Path) -> bool:
@@ -345,17 +402,79 @@ def _parse_at(tokens: list, head: int):
 
 def activated_venv(segment: str, eff_dir: str):
     """The venv folder this segment activates (`source x/bin/activate`, `. x/bin/activate`,
-    `x\\Scripts\\activate`, `& x/Scripts/Activate.ps1`), else None."""
+    `x\\Scripts\\activate`, `& x/Scripts/Activate.ps1`), CONDA_ACTIVATED for
+    `conda|mamba|micromamba activate [<x>]` (memory #268), else None."""
     tokens = _pg()._tokenize(segment)
     for head in _command_heads(tokens):
         script = None
         if tokens[head] in ("source", ".") and head + 1 < len(tokens):
             script = tokens[head + 1]
+        elif _base(tokens[head]) in _CONDA_TOOLS:
+            if head + 1 < len(tokens) and tokens[head + 1] == "activate":
+                return CONDA_ACTIVATED
+            continue
         elif _has_sep(tokens[head]):
             script = tokens[head]
         if script and _base(script).startswith("activate"):
             return os.path.dirname(os.path.dirname(_abs(script, eff_dir)))
     return None
+
+
+def _after_module(rest: list, module: str):
+    """The index in a python's arguments just after `-m <module>` (or `-m<module>`),
+    else None (a script, -c, another module)."""
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        if t == "-m":
+            return i + 2 if i + 1 < len(rest) and rest[i + 1] == module else None
+        if t == "-m" + module:
+            return i + 1
+        if t in _PY_ARG_FLAGS:
+            i += 2
+        elif t.startswith("-") and t != "-c":
+            i += 1
+        else:
+            return None
+    return None
+
+
+def created_venvs(segment: str, eff_dir: str) -> list:
+    """The folders this segment creates as a venv (memory #268), absolute: `python… -m venv
+    <dir>…` (any interpreter, an explicit path included), `py [-3.x] -m venv <dir>`,
+    `virtualenv <dir>`, `uv venv [<dir>]` (no folder = `.venv`). Empty when it creates none."""
+    tokens = _pg()._tokenize(segment)
+    for head in _command_heads(tokens):
+        name, rest = _base(tokens[head]), tokens[head + 1:]
+        if _PYTHON_NAME_RE.match(name):
+            i = _after_module(rest, "venv")
+            if i is None:
+                continue
+            value_opts, default = _VENV_VALUE_OPTS, None
+        elif name == "virtualenv":
+            i, value_opts, default = 0, _VIRTUALENV_VALUE_OPTS, None
+        elif name == "uv":
+            i = 0
+            while i < len(rest) and rest[i].startswith("-"):
+                i += 2 if rest[i] in _UV_ARG_OPTS else 1
+            if i >= len(rest) or rest[i] != "venv":
+                continue
+            i, value_opts, default = i + 1, _UV_VENV_VALUE_OPTS, ".venv"
+        else:
+            continue
+        args, folders, j = _clean_args(rest[i:]), [], 0
+        while j < len(args):
+            a = args[j]
+            if a in value_opts:
+                j += 2
+                continue
+            if not a.startswith("-"):
+                folders.append(a)
+            j += 1
+        if not folders and default:
+            folders = [default]
+        return [_abs(f, eff_dir) for f in folders]
+    return []
 
 
 def _is_setup(info: dict, eff_dir: str, brain) -> bool:
@@ -412,18 +531,20 @@ def _is_setup(info: dict, eff_dir: str, brain) -> bool:
     return all(p in _SETUP_EXTRAS for p in packages)
 
 
-def decide(info: dict, eff_dir: str, venv, brain):
+def decide(info: dict, eff_dir: str, venv, brain, created=frozenset()):
     """Decide one install segment. `venv` is the venv in effect for a bare command
-    (activated earlier in the command, else VIRTUAL_ENV), or None. Returns
-    (kind, reason) with kind 'deny' | 'marker' | 'skip'."""
+    (activated earlier in the command, else VIRTUAL_ENV), CONDA_ACTIVATED after a
+    `conda activate`, or None. `created` holds the venv folders earlier segments create
+    (`_key` form). Returns (kind, reason) with kind 'deny' | 'skip'."""
     explicit = _abs(info["explicit"], eff_dir) if info["explicit"] else None
     raw_uv_python = info["uv_python"]
-    # uv reads --python as a path when it has a separator or exists (`--python venv`);
-    # a bare name that is no path (`python3.12`) is looked up on PATH: not a venv
+    # uv reads --python as a path when it has a separator or exists (`--python venv`,
+    # or a venv the command creates first); a bare name that is no path (`python3.12`)
+    # is looked up on PATH: not a venv
     uv_python = None
     if raw_uv_python:
         candidate = _abs(raw_uv_python, eff_dir)
-        if _has_sep(raw_uv_python) or os.path.exists(candidate):
+        if _has_sep(raw_uv_python) or os.path.exists(candidate) or _key(candidate) in created:
             uv_python = candidate
     is_uv = info["tool"] == "uv"
     uv_system = is_uv and info["uv_system"]
@@ -436,7 +557,7 @@ def decide(info: dict, eff_dir: str, venv, brain):
         reason = "brain-uv-python"
     elif not raw_uv_python and not uv_system and (is_uv or not explicit):
         # a bare command, or uv (whose own path is the tool, not the target)
-        if venv and _inside(_abs(venv, eff_dir), brain):
+        if venv and venv is not CONDA_ACTIVATED and _inside(_abs(venv, eff_dir), brain):
             reason = "brain-venv"
         elif not venv and _inside(_abs(eff_dir, eff_dir), brain):
             reason = "brain-dir"
@@ -453,24 +574,28 @@ def decide(info: dict, eff_dir: str, venv, brain):
             return ("skip", "brain-setup")
         return ("deny", reason)
 
-    # 3. not a venv
-    if uv_system or any(a in ("--user", "--break-system-packages") for a in info["args"]):
-        return ("marker", "user-or-system-flag")
+    # 3. not a venv (a conda environment, or a venv the command creates first, counts as one)
+    args = info["args"]
+    if any(a in ("--target", "-t") or a.startswith("--target=") for a in args):
+        return ("skip", "target-dir")  # fills a folder, not a Python
+    if uv_system or any(a in ("--user", "--break-system-packages") for a in args):
+        return ("deny", "user-or-system-flag")
     if is_uv and raw_uv_python:
-        # a venv folder carries pyvenv.cfg itself; an interpreter has it two folders up
-        venv_dir = None
-        if uv_python:
-            venv_dir = uv_python if os.path.isdir(uv_python) else os.path.dirname(os.path.dirname(uv_python))
-        if not venv_dir or not os.path.isfile(os.path.join(venv_dir, "pyvenv.cfg")):
-            return ("marker", "not-a-venv")
+        # a venv folder carries pyvenv.cfg itself; an interpreter sits inside one
+        if not uv_python:
+            return ("deny", "not-a-venv")
+        if os.path.isdir(uv_python) or _key(uv_python) in created:
+            if not _is_env(uv_python, created):
+                return ("deny", "not-a-venv")
+        elif not _in_env(uv_python, created):
+            return ("deny", "not-a-venv")
     if not is_uv:
         if explicit:
-            if not os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(explicit)), "pyvenv.cfg")):
-                return ("marker", "not-a-venv")
+            if not _in_env(explicit, created):
+                return ("deny", "not-a-venv")
         elif not venv:
-            if not on_path or not os.path.isfile(os.path.join(
-                    os.path.dirname(os.path.dirname(os.path.abspath(on_path))), "pyvenv.cfg")):
-                return ("marker", "no-venv")
+            if not on_path or not _in_env(os.path.abspath(on_path), created):
+                return ("deny", "no-venv")
 
     # 4. an explicit or activated venv that is not the brain's (or uv with no venv: it refuses)
     return ("skip", "other-venv")
@@ -478,17 +603,21 @@ def decide(info: dict, eff_dir: str, venv, brain):
 
 def evaluate(command: str, cwd: str, brain, virtual_env, tool: str = "Bash"):
     """Decide a whole command. Returns (kind, reason, segment) for the decisive
-    segment: the first deny, else the first marker, else ('skip', reason, '').
+    segment: the first deny in command order, else ('skip', reason, '').
     `tool` picks the shell's line-continuation rule (PowerShell or not)."""
     pg = _pg()
     joiner = _PS_CONTINUATION_RE if tool == "PowerShell" else _BASH_CONTINUATION_RE
     command = joiner.sub(r"\1 ", command)
     venv = virtual_env or None
-    marker, skips = None, []
+    skips, created = [], set()
     segments = pg.split_segments(command)
     dirs = [d for _, d in pg.effective_dirs([_drive_cd(seg) for seg in segments], cwd)]
     for segment, eff_dir in zip(segments, dirs):
         eff_dir = _fix_home(eff_dir)
+        made = created_venvs(segment, eff_dir)
+        if made:
+            created.update(_key(folder) for folder in made)
+            continue
         activated = activated_venv(segment, eff_dir)
         if activated:
             venv = activated
@@ -496,15 +625,10 @@ def evaluate(command: str, cwd: str, brain, virtual_env, tool: str = "Bash"):
         info = parse_install(segment)
         if info is None:
             continue
-        kind, reason = decide(info, eff_dir, venv, brain)
+        kind, reason = decide(info, eff_dir, venv, brain, created)
         if kind == "deny":
             return ("deny", reason, segment)
-        if kind == "marker" and marker is None:
-            marker = ("marker", reason, segment)
-        if kind == "skip":
-            skips.append(reason)
-    if marker:
-        return marker
+        skips.append(reason)
     if not skips:
         return ("skip", "not-an-install", "")
     return ("skip", "other-venv" if "other-venv" in skips else skips[0], "")
@@ -547,24 +671,21 @@ def main() -> int:
 
     shown = segment[:80]
     if kind == "deny":
+        if reason in OUTSIDE_REASONS:
+            message = f"[pip-guard: denied '{shown}' — installs go in a venv, never a user site or system Python]"
+            policy = OUTSIDE_POLICY
+        else:
+            message = f"[pip-guard: denied '{shown}' — installs never go into the brain's venv]"
+            policy = DENY_POLICY
         print(json.dumps({
-            "systemMessage": f"[pip-guard: denied '{shown}' — installs never go into the brain's venv]",
+            "systemMessage": message,
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": f"Pip guard (SIMP-L3-062): {reason} ('{shown}'). {DENY_POLICY}",
+                "permissionDecisionReason": f"Pip guard (SIMP-L3-062): {reason} ('{shown}'). {policy}",
             },
         }))
         return _done("fired", reason)
-    if kind == "marker":
-        print(json.dumps({
-            "systemMessage": f"[pip-guard: '{shown}' installs outside any venv (--user or system Python)]",
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": MARKER_CONTEXT,
-            },
-        }))
-        return _done("marked", reason)
     return _done("skipped", reason)
 
 

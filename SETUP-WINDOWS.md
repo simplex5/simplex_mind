@@ -108,7 +108,7 @@ these changes:
 
 ## Verify the installation
 
-For overall health, `simplex doctor` is the one-shot check — 19 read-only
+For overall health, `simplex doctor` is the one-shot check — 29 read-only
 subsystem checks (databases, transcript ingest discovery and freshness, the installed Claude Code version against the last one checked, hooks, venv drift, git identity, branch mapping, the weekly
 subconscious-audit and memory-sweep state, master free of the develop-only `testing/` tree) with a
 one-line fix per failure, exit 1 when

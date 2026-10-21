@@ -275,7 +275,7 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Memory sweep**: `memory/memory_sweep.py` — weekly `simplex memory sweep`; deterministic retire proposal, nothing retired without `--approve`; `memory/memory_restore.py` reverses a retirement
 - **Setup (macOS/Linux)**: `scripts/bootstrap.sh` — one-command, idempotent initialize (venv, projects.yaml, identity, DBs, index, cron, doctor); `scripts/setup_cron.sh` — managed crontab block (`--print`, `--remove`, `--with-audit`)
 - **Init**: `init.py` — creates the `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
-- **Doctor**: `doctor.py` — 19 health checks, exit 1 when degraded; `--status` compact page
+- **Doctor**: `doctor.py` — 29 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
 - **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench/review-package/agents/cost tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical
 ```

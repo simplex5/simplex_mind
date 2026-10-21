@@ -1,8 +1,9 @@
 """Pip guard PreToolUse hook contract (SIMP-L3-062, memory #262): DENIES an agent's
 package install into the brain's venv (an explicit brain path, the brain's venv in
 effect, or a bare pip in the brain folder with no venv), except the exact setup
-lines the brain's own documents run; MARKS an install that reaches a user site or a
-system Python; stays silent for a project's venv and for anything that is not an
+lines the brain's own documents run; DENIES an install that reaches a user site or a
+system Python (user decision 2026-10-20, memory #265; a conda environment counts as an
+environment, memory #267); stays silent for a project's venv and for anything that is not an
 install. A command without pip/uv leaves the hook before anything heavy is imported."""
 import contextlib
 import io
@@ -189,7 +190,7 @@ def test_brain_setup_lines_are_allowed(env, command, cwd, venv):
     assert env.evaluate(command, cwd, venv)[:2] == ("skip", "brain-setup")
 
 
-MARKER = [
+OUTSIDE = [
     ("pip install --user x", "E", None, "user-or-system-flag"),
     ("python3 -m pip install x", "E", None, "no-venv"),
     ("{S}/usr/bin/python3 -m pip install x", "E", None, "not-a-venv"),
@@ -208,9 +209,9 @@ MARKER = [
 ]
 
 
-@pytest.mark.parametrize("command,cwd,venv,reason", MARKER)
-def test_install_outside_any_venv_is_marked(env, command, cwd, venv, reason):
-    assert env.evaluate(command, cwd, venv)[:2] == ("marker", reason)
+@pytest.mark.parametrize("command,cwd,venv,reason", OUTSIDE)
+def test_install_outside_any_venv_is_denied(env, command, cwd, venv, reason):
+    assert env.evaluate(command, cwd, venv)[:2] == ("deny", reason)
 
 
 SILENT = [
@@ -256,14 +257,16 @@ def test_powershell_line_continuation(env, command, kind, reason):
     assert env.evaluate(command, "B", None, tool="PowerShell")[:2] == (kind, reason)
 
 
-def test_a_deny_on_any_segment_beats_a_marker(env):
+def test_the_first_deny_in_command_order_is_reported(env):
     kind, reason, segment = env.evaluate("cd {E} && pip install --user y && cd {B} && pip install x", "E")
+    assert (kind, reason, segment) == ("deny", "user-or-system-flag", "pip install --user y")
+    kind, reason, segment = env.evaluate("pip install x && cd {E} && pip install --user y", "B")
     assert (kind, reason, segment) == ("deny", "brain-dir", "pip install x")
 
 
-def test_a_marker_on_any_segment_marks(env):
-    assert env.evaluate("{P}/.venv/bin/python -m pip install x; pip install --user y", "E")[:2] \
-        == ("marker", "user-or-system-flag")
+def test_an_outside_install_after_an_allowed_one_is_denied(env):
+    kind, reason, segment = env.evaluate("{P}/.venv/bin/python -m pip install x; pip install --user y", "E")
+    assert (kind, reason, segment) == ("deny", "user-or-system-flag", "pip install --user y")
 
 
 # ---------------------------------------------------------- the hook end to end
@@ -294,15 +297,30 @@ def test_powershell_forms_are_denied(env):
         assert out["hookSpecificOutput"]["permissionDecision"] == "deny", command
 
 
-def test_marker_output_and_log(env):
+def test_outside_deny_output_and_log(env):
     rc, out = env.run("pip install --user x", cwd="E")
     assert rc == 0
-    assert out["systemMessage"] == ("[pip-guard: 'pip install --user x' installs outside any venv "
-                                    "(--user or system Python)]")
+    assert out["systemMessage"] == ("[pip-guard: denied 'pip install --user x' — installs go in a venv, "
+                                    "never a user site or system Python]")
     hso = out["hookSpecificOutput"]
-    assert "permissionDecision" not in hso
-    assert hso["hookEventName"] == "PreToolUse" and "not a venv" in hso["additionalContext"]
-    assert _events() == [("marked", "user-or-system-flag")]
+    assert hso["hookEventName"] == "PreToolUse" and hso["permissionDecision"] == "deny"
+    assert "additionalContext" not in hso
+    why = hso["permissionDecisionReason"]
+    assert why.startswith("Pip guard (SIMP-L3-062): user-or-system-flag ('pip install --user x'). ")
+    assert why.endswith(pip_guard.OUTSIDE_POLICY)
+    for words in ("uv tool install", "pipx install", "own venv", "uv run --no-project --with",
+                  "by hand in a terminal"):
+        assert words in why
+    assert pip_guard.DENY_POLICY not in why
+    assert _events() == [("fired", "user-or-system-flag")]
+
+
+def test_a_brain_deny_still_carries_the_brain_policy(env):
+    rc, out = env.run("venv/bin/python -m pip install x")
+    why = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert why.endswith(pip_guard.DENY_POLICY) and "uv tool install" not in why
+    assert "additionalContext" not in out["hookSpecificOutput"]
+    assert _events() == [("fired", "brain-path")]
 
 
 def test_allowed_installs_print_nothing_and_log_skipped(env):
@@ -433,15 +451,191 @@ def test_bare_python_on_path_in_a_project_venv_is_allowed(env, monkeypatch):
     assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("skip", "other-venv")
 
 
-def test_bare_python_on_path_in_a_system_python_is_marked(env, monkeypatch):
+def test_bare_python_on_path_in_a_system_python_is_denied(env, monkeypatch):
     _on_path(monkeypatch, env.system / "usr" / "bin", "python3")
-    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("marker", "no-venv")
+    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("deny", "no-venv")
 
 
-def test_bare_python_not_on_path_is_marked(env):
-    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("marker", "no-venv")
+def test_bare_python_not_on_path_is_denied(env):
+    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("deny", "no-venv")
 
 
 def test_path_is_not_read_when_a_venv_is_in_effect(env, monkeypatch):
     _on_path(monkeypatch, env.system / "usr" / "bin", "pip")
     assert env.evaluate("pip install x", "E", "{P}/.venv")[:2] == ("skip", "other-venv")
+
+
+# ------------------------------------- conda environments count as environments (memory #267)
+
+def _conda(root: Path, meta: str):
+    """A conda-like environment at `root` with bin/python, and `conda-meta` as a
+    folder ('dir'), a file ('file') or absent ('none')."""
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "python").write_text("", encoding="utf-8")
+    if meta == "dir":
+        (root / "conda-meta").mkdir()
+    elif meta == "file":
+        (root / "conda-meta").write_text("", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("meta,expected", [("dir", ("skip", "other-venv")),
+                                           ("none", ("deny", "not-a-venv")),
+                                           ("file", ("deny", "not-a-venv"))])
+def test_conda_environment_explicit_interpreter(env, meta, expected):
+    conda = _conda(env.tmp / "conda" / "envs" / "work", meta)
+    assert pip_guard.evaluate(f"{conda}/bin/python -m pip install x", str(env.tmp / "elsewhere"),
+                              env.brain, None)[:2] == expected
+
+
+@pytest.mark.parametrize("meta,expected", [("dir", ("skip", "other-venv")),
+                                           ("none", ("deny", "not-a-venv")),
+                                           ("file", ("deny", "not-a-venv"))])
+def test_conda_environment_uv_python(env, meta, expected):
+    conda = _conda(env.tmp / "conda" / "envs" / "work", meta)
+    for target in (conda, conda / "bin" / "python"):
+        assert pip_guard.evaluate(f"uv pip install --python {target} x", str(env.tmp / "elsewhere"),
+                                  env.brain, None)[:2] == expected, target
+
+
+@pytest.mark.parametrize("meta,expected", [("dir", ("skip", "other-venv")),
+                                           ("none", ("deny", "no-venv")),
+                                           ("file", ("deny", "no-venv"))])
+def test_conda_environment_on_path(env, monkeypatch, meta, expected):
+    conda = _conda(env.tmp / "conda" / "envs" / "work", meta)
+    _on_path(monkeypatch, conda / "bin", "python3")
+    assert env.evaluate("python3 -m pip install x", "E")[:2] == expected
+
+
+# ------------------------------- a venv the same command creates first (review round 1, memory #268)
+
+CREATED = [
+    ("python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", "E"),
+    ("python3 -m venv .venv && .venv/bin/python -m pip install x", "E"),
+    ("{S}/usr/bin/python3 -m venv .venv && .venv/bin/python -m pip install x", "E"),
+    ("python3.12 -I -m venv --prompt p .venv; .venv/bin/pip install x", "E"),
+    ("python -mvenv env2 && env2/bin/pip install x", "E"),
+    ("py -3.12 -m venv .venv && .venv/Scripts/python.exe -m pip install x", "E"),
+    ("virtualenv .venv && .venv/bin/pip install x", "E"),
+    ("virtualenv -p python3.11 env2 && env2/bin/pip install x", "E"),
+    ("uv venv && uv pip install --python .venv x", "E"),
+    ("uv venv && .venv/bin/python -m pip install x", "E"),
+    ("uv venv work && uv pip install -p work/bin/python x", "E"),
+    ("uv --quiet venv --python 3.12 v2 && uv pip install --python v2 x", "E"),
+    # resolved against the creating segment's own directory
+    ("cd {P} && python3 -m venv fresh && cd {E} && {P}/fresh/bin/pip install x", "E"),
+]
+
+
+@pytest.mark.parametrize("command,cwd", CREATED)
+def test_install_into_a_venv_the_command_creates_is_allowed(env, command, cwd):
+    assert env.evaluate(command, cwd)[:2] == ("skip", "other-venv")
+
+
+CREATED_DENY = [
+    # a created folder does not excuse an install into a different non-venv path
+    ("python3 -m venv .venv && {S}/usr/bin/python3 -m pip install x", "E", "not-a-venv"),
+    ("uv venv && uv pip install --python {S}/usr/bin/python3 x", "E", "not-a-venv"),
+    ("python3 -m venv .venv && other/bin/pip install x", "E", "not-a-venv"),
+    # the option's value is not the folder created
+    ("python3 -m venv --prompt .venv other && .venv/bin/pip install x", "E", "not-a-venv"),
+    # the creation comes after the install, or is only data
+    (".venv/bin/pip install x && python3 -m venv .venv", "E", "not-a-venv"),
+    ("echo python3 -m venv .venv && .venv/bin/pip install x", "E", "not-a-venv"),
+    # rule 1 comes first: a venv created inside the brain is still the brain's
+    ("python3 -m venv newenv && newenv/bin/pip install x", "B", "brain-path"),
+    ("uv venv && uv pip install --python .venv x", "B", "brain-uv-python"),
+]
+
+
+@pytest.mark.parametrize("command,cwd,reason", CREATED_DENY)
+def test_a_created_venv_excuses_only_itself(env, command, cwd, reason):
+    assert env.evaluate(command, cwd)[:2] == ("deny", reason)
+
+
+def test_created_venvs_reads_each_creator(env):
+    cwd = str(env.tmp / "elsewhere")
+    assert pip_guard.created_venvs("uv venv", cwd) == [os.path.join(cwd, ".venv")]
+    assert pip_guard.created_venvs("python3 -m venv a b", cwd) == [os.path.join(cwd, "a"),
+                                                                   os.path.join(cwd, "b")]
+    assert pip_guard.created_venvs("python3 -m pip install x", cwd) == []
+    assert pip_guard.created_venvs("python3 venv.py", cwd) == []
+
+
+# ---------------------------------------- conda activate, and conda's root python.exe (memory #268)
+
+CONDA_ACTIVATE = [
+    "conda activate work && pip install x",
+    "conda activate && pip install x",
+    "mamba activate base && python -m pip install x",
+    "micromamba activate ./env; pip install x",
+    "conda activate work && py -m pip install x",
+]
+
+
+@pytest.mark.parametrize("command", CONDA_ACTIVATE)
+def test_bare_install_after_conda_activate_is_allowed(env, command):
+    assert env.evaluate(command, "E")[:2] == ("skip", "other-venv")
+
+
+def test_conda_activate_in_the_brain_folder_follows_an_activated_venv(env):
+    activated = env.evaluate("source {P}/.venv/bin/activate && pip install x", "B")[:2]
+    assert env.evaluate("conda activate work && pip install x", "B")[:2] == activated
+
+
+def test_conda_activate_does_not_excuse_other_installs(env):
+    assert env.evaluate("conda create -n work && pip install x", "E")[:2] == ("deny", "no-venv")
+    assert env.evaluate("conda activate work && {S}/usr/bin/python3 -m pip install x", "E")[:2] \
+        == ("deny", "not-a-venv")
+    assert env.evaluate("conda activate work && venv/bin/pip install x", "B")[:2] == ("deny", "brain-path")
+
+
+def _conda_root(root: Path, meta: bool):
+    """conda's Windows layout: python.exe in the environment's own folder."""
+    root.mkdir(parents=True)
+    (root / "python.exe").write_text("", encoding="utf-8")
+    if meta:
+        (root / "conda-meta").mkdir()
+    return root
+
+
+@pytest.mark.parametrize("meta,expected", [(True, ("skip", "other-venv")), (False, ("deny", "not-a-venv"))])
+def test_conda_root_python_exe(env, meta, expected):
+    conda = _conda_root(env.tmp / "conda" / "envs" / "win", meta)
+    cwd = str(env.tmp / "elsewhere")
+    assert pip_guard.evaluate(f"{conda}/python.exe -m pip install x", cwd, env.brain, None)[:2] == expected
+    assert pip_guard.evaluate(f"uv pip install --python {conda}/python.exe x", cwd, env.brain, None)[:2] \
+        == expected
+
+
+@pytest.mark.parametrize("meta,expected", [(True, ("skip", "other-venv")), (False, ("deny", "no-venv"))])
+def test_conda_root_python_on_path(env, monkeypatch, meta, expected):
+    conda = _conda_root(env.tmp / "conda" / "envs" / "win", meta)
+    _on_path(monkeypatch, conda, "python3")
+    assert env.evaluate("python3 -m pip install x", "E")[:2] == expected
+
+
+# ---------------------------------------------------------------- --target fills a folder (memory #268)
+
+TARGET = [
+    ("{S}/usr/bin/python3 -m pip install --target ./vendor x", "E", None, ("skip", "target-dir")),
+    ("python3 -m pip install -t vendor x", "E", None, ("skip", "target-dir")),
+    ("pip install --target=vendor x", "E", None, ("skip", "target-dir")),
+    ("uv pip install --python python3.12 --target vendor x", "E", None, ("skip", "target-dir")),
+    ("pip install --prefix /opt/x y", "E", None, ("deny", "no-venv")),
+    ("{S}/usr/bin/python3 -m pip install --prefix=/opt/x y", "E", None, ("deny", "not-a-venv")),
+    # rule 1 still denies a target install run by the brain's Python
+    ("pip install --target vendor x", "B", None, ("deny", "brain-dir")),
+    ("venv/bin/pip install -t vendor x", "B", None, ("deny", "brain-path")),
+    ("pip install --target vendor x", "E", "{B}/venv", ("deny", "brain-venv")),
+]
+
+
+@pytest.mark.parametrize("command,cwd,venv,expected", TARGET)
+def test_target_dir_is_allowed_outside_the_brain(env, command, cwd, venv, expected):
+    assert env.evaluate(command, cwd, venv)[:2] == expected
+
+
+def test_target_dir_prints_nothing_and_logs_skipped(env):
+    assert env.run("pip install --target vendor x", cwd="E") == (0, None)
+    assert _events() == [("skipped", "target-dir")]

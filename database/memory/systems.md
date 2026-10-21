@@ -169,10 +169,11 @@ Bash/PowerShell/Monitor (memory #262: installs never go into the brain's venv) â
 agent's `pip`/`python -m pip`/`py -m pip`/`uv pip` install or uninstall whose target is the
 brain's venv (an explicit path inside the brain folder, the brain's venv activated or in
 `VIRTUAL_ENV`, or a bare pip in the brain folder with no venv), except the setup lines the
-brain's own documents run; marks a `--user`, `--break-system-packages` or system-Python
-install without deciding; a project's own venv passes silently. Born from agents forgetting
-which venv they are in. Deny message names the routes: the project's venv, `uv run --with`,
-`requirements.txt` for the brain.
+brain's own documents run; refuses a `--user`, `--break-system-packages` or system-Python
+install too (memory #265; a conda environment counts as an environment); a project's own
+venv passes silently. Born from agents forgetting which venv they are in. The brain-venv
+refusal names the project's venv, `uv run --with` and `requirements.txt`; the outside-venv
+refusal names the project's venv, `uv run --with`, `uv tool install` and `pipx`.
 Extended 2026-08-11 (SIMP-D2-063): **closure guard**, the layer's second denying
 enforcement â€” a deny inside `ticket_db.update_ticket()` (the single status-transition
 choke point, covering CLI/simplex/direct callers with no hook registration): `done`/

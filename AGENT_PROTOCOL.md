@@ -606,12 +606,12 @@ python3 src/utils/agent_skills/doctor.py --status   # compact status page, alway
 python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 ```
 
-Nineteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
+Twenty-nine read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
 onboarding classification, projects.yaml validity (incl. each project's ref file existing),
 every ticket DB, closure-guard schema (v5: origin, user_facing/checklist, findings/groups/merged, the consideration type), memory.db,
 conversation DB + FTS, ingest discovery (the brain's own transcript directory resolves) and ingest freshness (no transcript message more than 15 minutes ahead of the DB; SIMP-D2-147), subconscious index freshness, subconscious audit state, memory sweep state
 (the weekly retire proposal, SIMP-D2-102), venv deps vs pins, hook
-registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard,
+registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard, pip-guard,
 evidence-capture, verify-gate, agent-guard), hook events (degraded-outcome scan of hooks.db), Claude Code version (WARN when the installed CLI is newer than the last compatibility audit; SIMP-D2-148), db integrity
 (FK + integrity_check over all local DBs incl. hooks.db), git identity, branch→project
 mapping, and master free of the develop-only `testing/` tree. `classify_onboarding()` (the
