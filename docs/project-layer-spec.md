@@ -604,11 +604,11 @@ version: 1
 systems: simplex-systems.md
 hooks:
   session_start:
-    - {id: unity-pipeline-status, run: brain-python, script: tools/simplex/unity_pipeline_status.py, timeout: 5}
+    - {id: unity-pipeline-status, run: brain-python, script: Tools/simplex/unity_pipeline_status.py, timeout: 5}
   stop:
-    - {id: unity-compile, run: brain-python, script: tools/simplex/unity_compile_check.py, timeout: 90}
+    - {id: unity-compile, run: brain-python, script: Tools/simplex/unity_compile_check.py, timeout: 170}
   subagent_stop:
-    - {id: unity-compile, run: brain-python, script: tools/simplex/unity_compile_check.py, timeout: 90}
+    - {id: unity-compile-subagent, run: brain-python, script: Tools/simplex/unity_compile_check.py, timeout: 170}
 roles:
   - simplex/roles/gameplay-implementer.md
   - simplex/roles/playtest-verifier.md
@@ -637,6 +637,12 @@ so it runs under `-S` (checked against its current source):
 
 The digest's Unity Pipeline section (`_get_unity_pipeline_status` on the branch) becomes the `session_start`
 command, answering `context` with the same line.
+
+Built in plan step C11 (2026-10-21), which settled three details of the example above:
+- the commands sit in the repo's existing `Tools/` folder (capital T);
+- every hook id is unique within a manifest, so the `subagent_stop` entry has its own id;
+- the compile check can run about 159 s in the worst case (its own budgets: git listing 20 s, the first HTTP call
+  8 s, the recompile poll, the stale-DLL wait), so its timeout is 170 s, inside the 175 s that `stop` allows.
 
 ## 12. Build order
 
