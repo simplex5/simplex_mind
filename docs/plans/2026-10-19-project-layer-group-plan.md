@@ -246,6 +246,30 @@ objection to item 6 and asks for one more line under it.** Checked against devel
 - **Cost of item 3 on L3, accepted:** after C13 the FreeCAD and Fusion servers move into the cubesat and cad
   manifests; as the union they still start in every session, as the local-scope servers do today.
 
+**D1's rulings on the marks (2026-10-21, D1: SIMP-D1-131; the user said "rule on the c12a marks, then do step c12a").**
+All three sessions agree; D2's objection to item 6 and every addition are accepted. C12a builds items 1 to 5 with these
+changes:
+- **R1 (D2, item 6): the way back to branch mode is three commands**: `simplex project use --clear`, then
+  `simplex project clean --all`, then `git checkout <branch>`. Spec 6 item 2, the changeover refusal messages, CLAUDE.md,
+  AGENTS.md and README say so. `--clear` prints one line when generated outputs remain, naming the projects and
+  `simplex project clean --all` as the step before any branch checkout. The Undo column of C10 to C13 reads the same.
+- **R2 (D2, item 2; checked live by L3): Skill calls are held like agents.** The agent guard also sees the Skill tool
+  (its matcher gains `Skill`) and refuses `<p>--<name>` from a session of another project. The guard's project for a
+  session: the stamp's project; a stamp with no project (branch mode) refuses every `<p>--` agent and skill; no stamp at
+  all (a session from before the stamp existed) falls back to `SIMPLEX_PROJECT`, then the setting, as the relay does. A
+  skill the user types as a slash command does not pass through the tool and stays the user's choice.
+- **R3 (D2, item 1; L3: `clean` too): one lock** held for the whole run of `simplex project use` and
+  `simplex project clean`; a second run is refused with a message naming the first.
+- **R4 (L3, item 6): a per-clone exclude block.** Before it writes any output, the generator writes spec 7's five
+  patterns into `.git/info/exclude` as one marked block, idempotent; doctor's `generated paths ignored` check runs
+  `git check-ignore -v` and requires each match to come from `.gitignore`, so the local block cannot hide a broken
+  tracked rule.
+- **R5 (stale checklist steps): each machine corrects its own.** Step D1 of checklist 02 of 2026-10-21 (C11, D2) and step
+  D1 of checklist 01 of 2026-10-21 (C10, L3) quote the old `--clear`. Their owning machine corrects the step text at its
+  next gate, since its own runner holds its marks and an edit from D1 would drop them there. C12's checklist is filed.
+- Accepted costs, as the marks say: every session lists every generated project's agents and skills; a server like
+  UnityMCP shows "failed to connect" in a session whose project does not run it.
+
 ## After the project: S1, the name scrub (ticketed now, done after C15)
 
 The user's personal name is removed from **everything on GitHub**: every branch on origin (today develop, master,
