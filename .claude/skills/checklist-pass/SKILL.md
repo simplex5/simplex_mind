@@ -49,7 +49,7 @@ script refuses any other root inside the live brain.
   is readable from the page (headless Chrome).
 - **Leave for the user:** looks, physical feel, the user's own desktop or terminal, interactive-only actions such
   as `/clear`, and real subagent launches that would spend at that agent's model.
-- **Steps that need a real Claude Code session:** run `claude -p --model haiku` headless from the copy, prompt on
+- **Steps that need a real Claude Code session:** run `claude -p --model opus --effort low` headless from the copy, prompt on
   stdin (env.sh already removed `ANTHROPIC_API_KEY`, so it uses the claude.ai login). Check what the session says
   against the copy's own records.
 - **A pass** only when its Pass line came true in this run, after the step's action.

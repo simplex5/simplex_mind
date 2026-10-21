@@ -43,7 +43,7 @@ Hard rules (a slip here changes the user's real data or GitHub):
   `python -c "import simplex_cli.cli as c; print(c.REPO_ROOT)"` prints `$BR`.
 
 ## Real Claude Code sessions (when a step needs one)
-Run them headless from `$BR`: `claude -p --model haiku --output-format json < $SB/prompt.txt` (prompt on stdin; a
+Run them headless from `$BR`: `claude -p --model opus --effort low --output-format json < $SB/prompt.txt` (prompt on stdin; a
 trailing prompt argument gets swallowed by variadic flags), or `--output-format stream-json --verbose` when you
 need hook markers (systemMessage text shows in the stream). Resume with `--resume <session_id>`. `env.sh` already
 unset `ANTHROPIC_API_KEY`, so the run uses the user's claude.ai login, not API billing. At most 6 sessions per
