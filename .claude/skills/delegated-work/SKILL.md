@@ -114,6 +114,9 @@ the status word or verdicts, counts, what matters, the path. Read the reply; ope
 only when something looks off. An agent whose definition has `Write` without `Edit` can write
 only inside the scratch folder (a hook refuses a Write-tool call anywhere else; it does not see the shell), so "read-only" agents can and
 must save their report. A brief with no report path gets the full report in the reply.
+A report's file name never starts with `report`, `summary`, `findings` or `analysis` (any case):
+Claude Code refuses a subagent's Write of such a `.md` file (seen in 2.1.306, SIMP-D1-137). Name
+it after the piece: `piece-1-report.md`, `review.md`, `final-fix-report.md`.
 
 ## Evidence before a claim
 
