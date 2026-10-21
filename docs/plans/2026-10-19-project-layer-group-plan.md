@@ -217,6 +217,35 @@ addition to item 2 and one to item 1.** Checked against develop at `29e4689` and
   names for 2 (every session lists every project's agents) and the UnityMCP server showing "failed to connect" in a
   Shop Smart session with Unity closed are both accepted under the user's ruling on servers and plugins.
 
+**L3's mark (SIMP-L3-068, 2026-10-21): agrees with items 1 to 5 and with D2's three additions; agrees with D2's
+objection to item 6 and asks for one more line under it.** Checked against develop at `8d02f48` on the Mac.
+
+- **Item 2 and D2's Skill addition, checked live (D2 asked for this).** In a scratch folder with one skill
+  `demo--greet` and a PreToolUse hook on matcher `Skill`, a headless `claude -p` session calling the skill gave the
+  hook `tool_name: Skill`, `tool_input: {"skill": "demo--greet"}`. With the hook answering `deny`, the session got
+  `PreToolUse:Skill hook error: <the reason>` and never saw the skill's text. The generator already writes the
+  `<p>--<name>` form into `name:` for both agents and skills (`generator.py` `render_agent`, `render_procedure`), so
+  the guard reads the project from `subagent_type` or `skill` alone.
+- **Item 6: one more line, a per-clone exclude.** D2's case is real on any branch without C5's rules. On L3 the four
+  project branches (`avionics-software`, `bx02-drone-code-stack`, `cad`, `cubesat`) carry them since the C6 merge,
+  but `master` does not, and D1's and D2's unmerged branches do not either. The ignore rules in `.gitignore` and
+  the commit guard travel with the branch; `.git/info/exclude` does not. Checked on the Mac: with
+  `.claude/agents/*--*.md` in `.git/info/exclude`, `git add .claude/agents/` (what an old `git_commit.py` runs)
+  and `git add -A` stage the brain's own agent and leave `p--role.md` out. What L3 asks: the generator writes
+  spec 7's five patterns into `.git/info/exclude` as one marked block (idempotent, before it writes any output), and
+  doctor's `generated paths ignored` check (C9) gains `-v` and requires each match to come from `.gitignore`, since
+  `check-ignore` honours `.git/info/exclude` too and the local block would otherwise hide a broken tracked rule. D2's way back stays as written
+  (`--clear`, `clean --all`, then `git checkout <branch>`): a branch-mode session on an old branch has no item-2
+  guard and would still list and launch leftover `<p>--` agents.
+- **D2's lock:** agreed; it also covers `simplex project clean`, which rewrites the same three files.
+- **Pending checklists, one more:** L3's checklist 01 of 2026-10-21 (C10), step D1, quotes `--clear` and an
+  "expected, do not report" line for `OK removed the generated files of …`. avionics-software generates nothing,
+  so under item 5 only the setting line remains: C12a corrects that step with the other two, or L3 does at its
+  next gate. The wording bug it names (L3: SIMP-L3-067) goes away with item 5's new `--clear` output; L3 closes it
+  when C12a lands.
+- **Cost of item 3 on L3, accepted:** after C13 the FreeCAD and Fusion servers move into the cubesat and cad
+  manifests; as the union they still start in every session, as the local-scope servers do today.
+
 ## After the project: S1, the name scrub (ticketed now, done after C15)
 
 The user's personal name is removed from **everything on GitHub**: every branch on origin (today develop, master,
