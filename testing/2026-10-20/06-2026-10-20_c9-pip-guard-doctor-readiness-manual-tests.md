@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `06-2026-10-20_c9-pip-guard-doctor-readiness-manual-tests_reviewed.md`. Ticket SIMP-L3-062 closes only on your marks.
 
-**Verified against:** d43ff1b
+**Verified against:** a509c91
 **Covers:** src/utils/agent_skills/pip_guard.py, src/utils/agent_skills/doctor.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -32,7 +32,7 @@ be installed even if the guard failed.
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
       of `! simplex ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `d43ff1b` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `a509c91` or later.
 - [ ] `simplex project list` prints `active_project: none (branch mode)` as its first line. Section B's
       Pass lines assume no project is switched on.
 - [ ] Run sections A to C in **one** terminal window: C1 sets two shell helpers the later steps use.
@@ -76,14 +76,15 @@ be installed even if the guard failed.
       [ OK ] brain python: /Users/blackstar/projects/simplex_mind/venv/bin/python (3.13.14, -S ok)
       [ OK ] relay: registered on 6 events; ticket gate and evidence capture on ^mcp__
       [ OK ] generated paths ignored: 6 generated path patterns ignored
-      [ OK ] changeover: 4 project(s): 0 with a manifest, 4 in branch mode (cad, avionics-software, bx02-drone-code-stack, cubesat); project use would refuse 1: cad
+      [ OK ] changeover: 5 project(s): 0 with a manifest, 4 in branch mode (cad, avionics-software, bx02-drone-code-stack, cubesat), 1 with no manifest, no branch; project use would refuse 1: cad
       [ OK ] machine-level content: 9 item(s) to decide at migration (plan step C13): skills cubesat-cad, cubesat-design-spec, cubesat-engineering, cubesat-fea +3 more; MCP servers autodesk-fusion, freecad
       ```
       <!-- src: doctor.py check_project_manifest, check_brain_python, check_relay_registration, check_generated_ignored, check_changeover, check_machine_content -->
       Fail: fewer than six lines, or any `[WARN]`/`[FAIL]` on these six names. Paste the line.
       Expected — do not report: "project use would refuse 1: cad" is right. cad's old brain branch
       still carries more than its systems section, so switching it on is refused until it is migrated
-      (plan step C13). The 9 machine-level items are the skills and MCP servers on this Mac that C13
+      (plan step C13). "1 with no manifest, no branch" is simplex_dashboard, registered on this Mac
+      on 2026-10-20 so checklist marks reach the runner; it has no brain branch here. The 9 machine-level items are the skills and MCP servers on this Mac that C13
       will move into project manifests; in branch mode they are listed, not warned about.
 
 ## C. pip_guard, fed tool calls directly (nothing is installed)
@@ -221,6 +222,12 @@ saw in C3 and D2.
 - Not recognised as a venv (refused `no-venv` or `not-a-venv`): a pyenv shim that a `.python-version`
   points at a pyenv-virtualenv, a venv made with `python -m virtualenv <dir>` in the same command, and
   `uv --directory <d> venv` (its folder is read against the current folder, not `<d>`).
+- Accepted limit (SIMP-L3-062 F21): in PowerShell, a venv made or a conda environment activated in
+  one branch of an `if/else` block also counts for an install in the other branch.
+- Accepted limit (SIMP-L3-062 F22): AGENT_PROTOCOL.md says doctor runs 29 checks but names only the
+  older 19; `simplex doctor` prints all 29.
+- Accepted limit (SIMP-L3-062 F23): a `uv venv` option that takes a value pip_guard does not know
+  (`--python-preference`) makes it read that value as the venv folder; the install after it is refused.
 
 ## Dev command appendix
 
