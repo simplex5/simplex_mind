@@ -30,3 +30,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-177 — Group plan C7: project hook relay (neutral core + Claude Code translator, six events incl. SubagentStop); ticket gate and evidence capture on mcp__.* deciding from the generation record; generic project-implementer agent
 
+## 06-2026-10-20_c9-pip-guard-doctor-readiness-manual-tests.md — 2026-10-21 12:40
+
+**Result:** 20 of 20 ticked by the user (PRE1, PRE3, PRE5, E1, E2 theirs; 15 on the agent's pass, B3 re-sent after the R5 correction at 2d62c32); no notes
+
+**Tickets:**
+- SIMP-L3-062 — Group plan step C9: doctor readiness checks (piece 6a) and pip_guard
+
