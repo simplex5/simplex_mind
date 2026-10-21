@@ -27,6 +27,9 @@ Every reply is an outline, never prose paragraphs:
   headings that have items appear; the first one carries the outcome.
 - An item that needs explaining gets the explanation as an indented sub-bullet under it, never
   a paragraph.
+- An item that asks the user to do something a command does carries that exact command, ready
+  to paste, as a sub-bullet (a fenced block when it is long); never "push the branch" without
+  the command that pushes it.
 - Step-by-step instructions keep the one-step protocol below; the step's what, exact command,
   success and failure are bullets.
 - The Response Summary footer is unchanged.
