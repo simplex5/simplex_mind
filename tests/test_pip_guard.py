@@ -46,6 +46,9 @@ def env(tmp_path, monkeypatch):
     elsewhere.mkdir()
     monkeypatch.setattr(pip_guard, "_REPO_ROOT", brain)
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    # a bare pip/python is looked up on PATH (F11): an empty PATH unless a test sets one
+    (tmp_path / "emptybin").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "emptybin"))
 
     names = {"B": str(brain), "Bw": str(brain).replace("/", "\\"), "P": str(project),
              "S": str(system), "E": str(elsewhere)}
@@ -69,7 +72,8 @@ def env(tmp_path, monkeypatch):
         out = buf.getvalue().strip()
         return rc, (json.loads(out) if out else None)
 
-    return SimpleNamespace(evaluate=evaluate, run=run, brain=brain, names=names)
+    return SimpleNamespace(evaluate=evaluate, run=run, brain=brain, names=names, project=project,
+                           system=system, tmp=tmp_path)
 
 
 def _events():
@@ -401,3 +405,43 @@ def test_git_bash_drive_path_into_the_brain_is_denied_on_windows(env):
     for command, cwd in ((gitbash + "/venv/Scripts/python.exe -m pip install requests", "E"),
                          ("cd " + gitbash + " && venv/Scripts/python.exe -m pip install requests", "E")):
         assert env.evaluate(command, cwd)[:2] == ("deny", "brain-path"), command
+
+
+# ------------------------------------------- a bare pip/python found on PATH (F11)
+
+def _on_path(monkeypatch, bindir, *names):
+    """Put runnable stand-ins for `names` in `bindir` and make it the whole PATH."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        exe = bindir / (name + (".exe" if os.name == "nt" else ""))
+        exe.write_text("", encoding="utf-8")
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+
+
+def test_bare_python_on_path_in_the_brain_venv_is_denied(env, monkeypatch):
+    _on_path(monkeypatch, env.brain / "venv" / "bin", "python3", "pip")
+    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("deny", "brain-on-path")
+    assert env.evaluate("pip install x", "E")[:2] == ("deny", "brain-on-path")
+    assert env.evaluate("pip install -r requirements.txt", "E")[:2] == ("deny", "brain-on-path")
+    rc, out = env.run("cd {E} && python3 -m pip install x")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_bare_python_on_path_in_a_project_venv_is_allowed(env, monkeypatch):
+    _on_path(monkeypatch, env.project / ".venv" / "bin", "python3")
+    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("skip", "other-venv")
+
+
+def test_bare_python_on_path_in_a_system_python_is_marked(env, monkeypatch):
+    _on_path(monkeypatch, env.system / "usr" / "bin", "python3")
+    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("marker", "no-venv")
+
+
+def test_bare_python_not_on_path_is_marked(env):
+    assert env.evaluate("cd {E} && python3 -m pip install x", "B")[:2] == ("marker", "no-venv")
+
+
+def test_path_is_not_read_when_a_venv_is_in_effect(env, monkeypatch):
+    _on_path(monkeypatch, env.system / "usr" / "bin", "pip")
+    assert env.evaluate("pip install x", "E", "{P}/.venv")[:2] == ("skip", "other-venv")

@@ -18,8 +18,9 @@ that holds:
    folder (any depth, `.work/` sandboxes included; compared without following
    symlinks); a bare pip/python/py/uv while the brain's venv is in effect (an
    earlier segment activated it, else the hook's VIRTUAL_ENV); a bare one with no
-   venv in effect and the segment's directory inside the brain; `uv pip
-   --python/-p <path inside the brain>`.
+   venv in effect and the segment's directory inside the brain; a bare
+   pip/python/py with no venv in effect that PATH finds inside the brain folder
+   (`brain-on-path`); `uv pip --python/-p <path inside the brain>`.
 2. Brain setup -> allowed (`skipped`, `brain-setup`): a brain-target `pip install`
    whose every argument is one the setup documents run (`-r requirements.txt`,
    `-r requirements-dev.txt`, `-e .`, `--upgrade pip`, the optional `openai` and
@@ -29,7 +30,8 @@ that holds:
    `--system`; an explicit interpreter/pip path, or uv's `--python/-p`, with no
    `pyvenv.cfg` two folders up (or in the folder `--python` names; a bare name that
    is no existing path, `--python python3.12`, counts as no venv); a
-   bare pip/python/py with no venv in effect outside the brain. A plain `uv pip`
+   bare pip/python/py with no venv in effect outside the brain, unless PATH finds
+   it in a venv (allowed). A plain `uv pip`
    with no venv in effect is left alone (uv refuses on its own).
 4. Otherwise (an explicit or activated venv that is not the brain's) -> allowed
    (`skipped`, `other-venv`).
@@ -57,6 +59,7 @@ Markers: `[pip-guard: denied '<segment>' — installs never go into the brain's 
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -263,7 +266,7 @@ def parse_install(segment: str):
     """Return a dict describing a pip/uv install or uninstall in this segment, else None.
     Keys: tool ('pip'|'uv'), explicit (the interpreter/pip/uv path as written, or None),
     sub ('install'|'uninstall'), args (after the subcommand), uv_python (uv's --python),
-    uv_system (uv's --system)."""
+    uv_system (uv's --system), head (the command head as written)."""
     tokens = _pg()._tokenize(segment)
     for head in _command_heads(tokens):
         info = _parse_at(tokens, head)
@@ -337,7 +340,7 @@ def _parse_at(tokens: list, head: int):
             elif a == "--system":
                 uv_system = True
     return {"tool": tool, "explicit": explicit, "sub": sub, "args": args, "uv_python": uv_python,
-            "uv_system": uv_system}
+            "uv_system": uv_system, "head": tok}
 
 
 def activated_venv(segment: str, eff_dir: str):
@@ -437,6 +440,13 @@ def decide(info: dict, eff_dir: str, venv, brain):
             reason = "brain-venv"
         elif not venv and _inside(_abs(eff_dir, eff_dir), brain):
             reason = "brain-dir"
+    # a bare pip/python/py with no venv in effect outside the brain runs whatever PATH
+    # finds first: that file, as written on PATH (never symlink-resolved), is its target
+    on_path = None
+    if not reason and not is_uv and not explicit and not venv:
+        on_path = shutil.which(info["head"], path=os.environ.get("PATH"))
+        if on_path and _inside(os.path.abspath(on_path), brain):
+            reason = "brain-on-path"
     if reason:
         # 2. brain setup
         if _is_setup(info, eff_dir, brain):
@@ -458,7 +468,9 @@ def decide(info: dict, eff_dir: str, venv, brain):
             if not os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(explicit)), "pyvenv.cfg")):
                 return ("marker", "not-a-venv")
         elif not venv:
-            return ("marker", "no-venv")
+            if not on_path or not os.path.isfile(os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.abspath(on_path))), "pyvenv.cfg")):
+                return ("marker", "no-venv")
 
     # 4. an explicit or activated venv that is not the brain's (or uv with no venv: it refuses)
     return ("skip", "other-venv")
