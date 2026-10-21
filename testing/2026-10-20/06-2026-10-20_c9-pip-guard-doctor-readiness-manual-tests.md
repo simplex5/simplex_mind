@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `06-2026-10-20_c9-pip-guard-doctor-readiness-manual-tests_reviewed.md`. Ticket SIMP-L3-062 closes only on your marks.
 
-**Verified against:** a509c91
+**Verified against:** 2d62c32
 **Covers:** src/utils/agent_skills/pip_guard.py, src/utils/agent_skills/doctor.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -75,16 +75,16 @@ be installed even if the guard failed.
       [ OK ] project manifest: none — branch mode
       [ OK ] brain python: /Users/blackstar/projects/simplex_mind/venv/bin/python (3.13.14, -S ok)
       [ OK ] relay: registered on 6 events; ticket gate and evidence capture on ^mcp__
-      [ OK ] generated paths ignored: 6 generated path patterns ignored
+      [ OK ] generated paths ignored: 6 generated path patterns ignored by .gitignore
       [ OK ] changeover: 5 project(s): 0 with a manifest, 4 in branch mode (cad, avionics-software, bx02-drone-code-stack, cubesat), 1 with no manifest, no branch; project use would refuse 1: cad
-      [ OK ] machine-level content: 9 item(s) to decide at migration (plan step C13): skills cubesat-cad, cubesat-design-spec, cubesat-engineering, cubesat-fea +3 more; MCP servers autodesk-fusion, freecad
+      [ OK ] machine-level content: 8 item(s) to decide at migration (plan step C13): skills cubesat-cad, cubesat-design-spec, cubesat-engineering, cubesat-fea +2 more; MCP servers autodesk-fusion, freecad
       ```
       <!-- src: doctor.py check_project_manifest, check_brain_python, check_relay_registration, check_generated_ignored, check_changeover, check_machine_content -->
       Fail: fewer than six lines, or any `[WARN]`/`[FAIL]` on these six names. Paste the line.
       Expected — do not report: "project use would refuse 1: cad" is right. cad's old brain branch
       still carries more than its systems section, so switching it on is refused until it is migrated
       (plan step C13). "1 with no manifest, no branch" is simplex_dashboard, registered on this Mac
-      on 2026-10-20 so checklist marks reach the runner; it has no brain branch here. The 9 machine-level items are the skills and MCP servers on this Mac that C13
+      on 2026-10-20 so checklist marks reach the runner; it has no brain branch here. The 8 machine-level items are the skills and MCP servers on this Mac that C13
       will move into project manifests; in branch mode they are listed, not warned about.
 
 ## C. pip_guard, fed tool calls directly (nothing is installed)

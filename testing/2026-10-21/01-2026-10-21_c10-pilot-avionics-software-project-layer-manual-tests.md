@@ -9,8 +9,8 @@ extras (no hooks, agents, skills or MCP servers), so it has **no manifest**. Its
 `CLAUDE.md.ref`). Nothing in the brain's code changed in this step. These steps switch the project on, run one
 session in it, switch it off, and go back to the old branch path.
 
-**Verified against:** 8668c3a6c8fc326ad565acb9f7a729a95d13fea3
-**Covers:** src/simplex_cli/cli.py, src/utils/agent_skills/project_relay/generator.py, src/utils/agent_skills/project_relay/changeover.py, src/utils/agent_skills/project_relay/manifest.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/project_resolver.py, src/utils/agent_skills/doctor.py
+**Verified against:** 2d62c32
+**Covers:** src/simplex_cli/cli.py, src/utils/agent_skills/project_relay/generator.py, src/utils/agent_skills/project_relay/generated.py, src/utils/agent_skills/project_relay/changeover.py, src/utils/agent_skills/project_relay/manifest.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/project_resolver.py, src/utils/agent_skills/doctor.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
 
@@ -24,7 +24,7 @@ code (a different branch runs different code; verify after the merge, not before
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
       of `! simplex ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `8668c3a` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `2d62c32` or later.
 
 ---
 
@@ -67,11 +67,11 @@ code (a different branch runs different code; verify after the merge, not before
       Pass:
       `[ OK ] branch: develop — active project from setting: avionics-software`
       `[ OK ] active project: avionics-software (from database/config.json)`
-      `[ OK ] generation record: avionics-software - 0 file(s), 0 key(s) match`
+      `[ OK ] generation record: none (avionics-software has no manifest: nothing to generate)`
       `[ OK ] project manifest: avionics-software: no manifest; systems file /Users/blackstar/projects/avionics-software/simplex-systems.md`
       `RESULT: HEALTHY with 3 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record, check_project_manifest -->
       Fail: a `[FAIL]` line or `DEGRADED`.
-      **Expected, do not report:** the third warning is `machine-level content: 9 item(s) outside any manifest:
+      **Expected, do not report:** the third warning is `machine-level content: 8 item(s) outside any manifest:
       skills cubesat-cad, …; MCP servers autodesk-fusion, freecad`. Doctor warns about this Mac's machine-level
       skills and MCP servers only while a project is switched on; step C13 moves them into the cubesat and cad
       manifests. The other two warnings are the usual ones (subconscious audit, Claude Code version).
@@ -112,10 +112,8 @@ code (a different branch runs different code; verify after the merge, not before
       simplex project list | head -1
       ```
       Pass: `OK active_project cleared — branch mode (the brain's branch picks the project); start a new session (/clear or a fresh claude)`, then `active_project: none (branch mode)` <!-- src: cli.py _project_clear, _project_list -->
-      Fail: an `ERROR` line, or `active_project: avionics-software` still.
-      **Expected, do not report:** a first line `OK removed the generated files of avionics-software` although
-      nothing was generated. That wording is wrong for a project with no manifest; it is ticketed as
-      SIMP-L3-067.
+      Fail: an `ERROR` line, a `NOTE generated files remain …` line (avionics-software generates nothing), or
+      `active_project: avionics-software` still.
 
 - [ ] **D2. Doctor is back to its baseline.**
       ```
@@ -130,14 +128,17 @@ code (a different branch runs different code; verify after the merge, not before
 ## E. The old branch path still works (live checkout)
 
 The agent ran this in a copy of the brain. This is the same thing on the real checkout. Close every other
-Claude session in the brain first: a checkout moves their code under them.
+Claude session in the brain first: a checkout moves their code under them. The way back to a brain branch is
+`--clear` (D1), `simplex project clean --all`, then the checkout; avionics-software generated nothing, so the clean
+has nothing to remove.
 
 - [ ] **E1. On the avionics-software branch, with no setting, the branch picks the project.**
       ```
-      git checkout avionics-software && claude
+      simplex project clean --all && git checkout avionics-software && claude
       ```
       Then type: `Quote the Branch line, say whether there is a Project line, and quote the Active Systems line that mentions avionics-software.`
-      Pass: `` Branch: `avionics-software` ``, no Project line, and
+      Pass: `OK nothing generated` printed before Claude starts <!-- src: cli.py _project_clean -->; then
+      `` Branch: `avionics-software` ``, no Project line, and
       `- **avionics-software (prefix AVS, branch `avionics-software` — project branch only)**: company repo …`
       (the branch's own systems.md, not the new file).
       Fail: a Project line, or the line `avionics-software (simplex-systems.md)`.
@@ -159,8 +160,6 @@ Claude session in the brain first: a checkout moves their code under them.
   project needs it written again.
 - `simplex doctor`'s `changeover` line still lists avionics-software under "in branch mode": it counts projects
   without a manifest whose brain branch exists, which is true until C13.
-- `simplex project use --clear` prints `OK removed the generated files of …` for a project that generated
-  nothing (SIMP-L3-067).
 - Windows and Linux are not covered: their pilots are C11 and C12.
 
 ## Dev command appendix
@@ -173,7 +172,8 @@ Claude session in the brain first: a checkout moves their code under them.
 | `simplex project use avionics-software` | Writes `active_project` to the local `database/config.json` |
 | `simplex doctor` | The health checks (read-only) |
 | `claude` | A Claude Code session: **spends** on your plan like any session |
-| `simplex project use --clear` | Removes the setting and anything generated |
+| `simplex project use --clear` | Removes the setting (generated files stay until `simplex project clean`) |
+| `simplex project clean --all` | Removes every project's generated files; prints `OK nothing generated` when there are none |
 | `git checkout avionics-software` / `develop` | Switches the brain's branch (safe on this Mac: no branch here tracks `database/config.json`) |
 
 Nothing here writes anything unless a step says so.
