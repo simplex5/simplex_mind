@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-20_project-setting-manual-tests_reviewed.md`. Ticket SIMP-D1-121 closes only on your marks.
 
-**Verified against:** e3ef23ad678ce8889df292adeace0141c964e009
+**Verified against:** 9b23f140e6cb52e6e681f412839e08b6714ecfb3
 **Covers:** src/utils/agent_skills/project_resolver.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/memory/protocol_gate.py, src/simplex_cli/cli.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_bench.py, scripts/statusline.sh
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -44,7 +44,7 @@ only way to select it now. Every step ends back in branch mode (section E).
       ```
       python -m pytest tests/test_active_project.py tests/test_cli.py tests/test_doctor.py tests/test_statusline.py tests/test_protocol_gate.py tests/test_session_digest.py
       ```
-      Pass: the last line reads `249 passed in` followed by a time.
+      Pass: the last line reads `349 passed in` followed by a time.
       Fail: any `failed` or `error` in the last line. Paste the last 20 lines.
 
 ## B. Branch mode is unchanged (no setting yet, read-only)

@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-19_project-layer-commit-guard-manual-tests_reviewed.md`. Ticket SIMP-D1-120 closes only on your marks.
 
-**Verified against:** e3ef23ad678ce8889df292adeace0141c964e009
+**Verified against:** 9b23f140e6cb52e6e681f412839e08b6714ecfb3
 **Covers:** .gitignore, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/memory/memory_sync.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -37,7 +37,7 @@ every entry the guard would refuse.
       ```
       venv/bin/python -m pytest tests/test_commit_guard.py tests/test_memory_sync.py
       ```
-      Pass: the last line reads `98 passed in` followed by a time.
+      Pass: the last line reads `105 passed in` followed by a time.
       Fail: any `failed` or `error` in the last line. Paste the last 20 lines.
 
 ## B. The archived branches (read-only)
