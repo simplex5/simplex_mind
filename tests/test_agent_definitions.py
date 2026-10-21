@@ -65,3 +65,14 @@ def test_skill_sends_brain_code_to_the_implementer():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     assert "goes to `implementer`" in text
     assert (REPO / ".claude" / "agents" / "implementer.md").is_file()
+
+
+def test_checklist_pass_dispatches_the_general_verifier():
+    """SIMP-D2-191: the checklist pass splits over `verifier`, an engine-free report-only agent."""
+    text = (REPO / ".claude" / "skills" / "checklist-pass" / "SKILL.md").read_text(encoding="utf-8")
+    assert "over `verifier` agents" in text
+    assert "playtest-verifier" not in text
+    tools = {t.strip() for t in _frontmatter(REPO / ".claude" / "agents" / "verifier.md")["tools"].split(",")}
+    # Write without Edit is what makes the agent guard keep its Write calls in .work/.
+    assert "Write" in tools and "Edit" not in tools and "Agent" not in tools
+    assert not any(t.startswith("mcp__") or t == "ToolSearch" for t in tools)

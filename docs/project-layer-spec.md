@@ -206,10 +206,11 @@ claude_code:
 - `agent_guard.py` keeps working, because the generated file is a definition file.
 - A project's ref file that names its agents uses the generated names (`<project>--<name>`). The migration
   rewrites them (section 10).
-- **develop keeps a generic `project-implementer`** with no engine tools, beside the generic reviewer. Most
-  projects are plain code and need no role of their own. A project declares its own implementer only when it
-  needs special tools. develop's Unity-flavoured `gameplay-implementer` and `playtest-verifier` move to the
-  Unity project as its roles (plan steps C7 and C11).
+- **develop keeps a generic `project-implementer` and a generic `verifier`** with no engine tools, beside the
+  generic reviewer. Most projects are plain code and need no role of their own. A project declares its own
+  implementer or verifier only when it needs special tools. The `verifier` also runs the checklist-pass skill's
+  steps. develop's Unity-flavoured `gameplay-implementer`, `playtest-verifier` and `game-designer` are the Unity
+  project's roles (plan steps C7 and C11); their develop copies leave in plan step C13b's last piece.
 
 ### 3.5 Procedures
 

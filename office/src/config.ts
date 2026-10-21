@@ -33,6 +33,8 @@ export const ROLE_TO_CHAR: Record<string, string> = {
   'Explore':               'explore-1',
   'Plan':                  'employee-1',
   'claude-code-guide':     'Claude-1',
+  'project-implementer':   'dev-1',
+  'verifier':              'employee-2',
   'gameplay-implementer':  'dev-1',
   'playtest-verifier':     'employee-2',
   'game-designer':         'dev-2',

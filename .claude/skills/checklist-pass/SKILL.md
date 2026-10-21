@@ -43,7 +43,7 @@ script refuses any other root inside the live brain.
 
 ## 2. Run the steps
 
-- **Several checklists:** split them over `playtest-verifier` agents, one sandbox each, with
+- **Several checklists:** split them over `verifier` agents, one sandbox each, with
   `verifier-brief.md` (this folder) filled in. **One small checklist:** run it yourself.
 - **Do:** shell commands, tests, file and database checks, CLI output, hook behaviour, and UI steps whose Pass line
   is readable from the page (headless Chrome).

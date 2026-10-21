@@ -97,6 +97,8 @@ export const AGENT_CONFIGS: Record<string, AgentConfig> = {
   'Explore':               { color: '#4caf50', emoji: '🔭', title: 'Explorer' },
   'Plan':                  { color: '#ffca28', emoji: '🗺️', title: 'Planner' },
   'claude-code-guide':     { color: '#d4a27f', emoji: '📖', title: 'Code Guide' },
+  'project-implementer':   { color: '#26c6da', emoji: '🛠️', title: 'Implementer' },
+  'verifier':              { color: '#ffa726', emoji: '✅', title: 'Verifier' },
   'gameplay-implementer':  { color: '#26c6da', emoji: '🛠️', title: 'Implementer' },
   'playtest-verifier':     { color: '#ffa726', emoji: '🎮', title: 'Verifier' },
   'game-designer':         { color: '#ec407a', emoji: '🎲', title: 'Designer' },

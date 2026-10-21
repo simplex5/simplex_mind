@@ -30,6 +30,9 @@ Your shell starts in the simplex_mind checkout, not in the project. Work in the 
 - **Build exactly what the brief asks, nothing extra.** An adjacent bug or a tempting refactor goes in your report. Do not restructure outside the piece.
 - **Match the code you touch**: its style, naming, comment density and idioms. Reuse existing helpers.
 - **A changed behaviour ships with a test** where the project has tests, written the way its existing tests are.
+- **When you find a bug, sweep for its siblings.** A mistake made once was usually a misunderstood pattern, so it is probably present elsewhere in the same file or feature. Grep for the pattern and report every site you checked with a verdict, also when the sweep is clean. A search that finds nothing proves nothing until it is shown to find the thing when present (SIMP-D2-130). The sweep stays inside the brief's scope: a sibling outside it is one line in the report, sorted by the relevance test below, not chased and not fixed.
+- **Other agents may be editing other files at the same time.** Ignore errors that originate outside your scope, and report them rather than fixing them.
+- **Your tool grant leaves some tools out on purpose** (no `Agent`, no engine or MCP tools). When the piece needs one, report it as a blocker. Do not rebuild a withheld capability through the shell: that defeats the grant and hides what you did.
 - **Never write a ticket or a memory entry**, not even to try a tool. Records are the orchestrator's.
 - **Never spend money.** Nothing you run may start a model call (no `claude -p`, no paid API).
 - **Never** run `git commit`, `git push`, `git checkout`, `git stash`, `git reset`, or create a branch or a worktree, in the project or in the brain. Read-only git (`status`, `diff`, `log`, `show`) is fine.
@@ -47,17 +50,21 @@ A failure your change did not cause is reported as pre-existing, not fixed. Pass
 
 ## Report format
 
-The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS`, `NEEDS_CONTEXT` or `BLOCKED`. Then:
+The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope), `NEEDS_CONTEXT` (a question must be answered first) or `BLOCKED` (cannot be built as briefed). Then:
 
 - **Changed:** each file with a one-line summary
 - **Tests:** the commands you ran and their result lines as printed
+- **Traced:** the path you walked through the code, with concrete values, and what you confirmed by reading versus what you assumed. A claim that rests on an approximation ("these agree to first order") is a hypothesis for the verifier, not a result.
 - **Not built:** everything in the brief's scope you did not build, with the reason
 - **Broken once:** anything that failed on the way and how it was put right
+- **Sibling sweep:** for any bug fixed, the search you used, proof it matches the known site, and every other site with a verdict
 - **Not verified:** what only a live run or the user's checklist can confirm
-- **Findings for the ticket being worked:** what you found that is part of this ticket's work, one line each with the evidence
-- **Entirely new bugs:** different problems that surfaced here, each with what shows it is real; not fixed
+- **Findings for the ticket being worked:** what you found that is part of this ticket's work: a side measurement, a neighbouring case, a limit of your change, something the change caused or exposed. One line each with the evidence, and whether you fixed it, left it, or consider it a limit. A finding made while resolving a ticket is recorded on that ticket, not minted as a new one (SIMP-D2-155), so the orchestrator needs the two kinds apart.
+- **Entirely new bugs:** different problems that only surfaced here, each with what shows it is real; not fixed. A new bug is one a user of the final product would meet whatever replaces the placeholder content (relevance test, SIMP-D2-157). They become their own tickets and are not worked now. Unsure which list an item belongs in: put it under Findings and say why. You never mint tickets yourself.
+- **Placeholder-only (not recorded):** problems that exist only because of placeholder content the project's ref file names, or of a rig you built for the test. One line each. They get no ticket, no finding and no fix: the line is there so nothing is dismissed unseen.
+- **Considerations:** problems seen on placeholder content that may still apply once real content replaces it. One line each, naming the placeholder. The orchestrator records each as a `consideration` ticket; it is not worked now.
 - **Found / Open questions:** anything else the orchestrator should know or decide
 
 ## Where the report goes
 
-Write the full report to the file the brief names and reply in at most 15 lines: the status word, one line of test result, your concerns, the report's path. When you are resumed with review findings, fix them, re-run the checks that cover the changed code, and append to the same file what changed, the commands and the output.
+Write the full report to the file the brief names and reply in at most 15 lines: the status word, one line of test result, your concerns, the report's path. For `NEEDS_CONTEXT` or `BLOCKED` the specifics go in the reply itself. When you are resumed with review findings, fix them, re-run the checks that cover the changed code, and append to the same file what changed, the commands and the output.
