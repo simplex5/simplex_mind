@@ -56,3 +56,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-L3-066 — Group plan step C10: pilot 1 - avionics-software on the project layer (Mac)
 - SIMP-L3-071 — Ref-file read-mode marker says the file is 'too large for the 10,000-character hook limit' when only the digest plus the file is over budget
 
+## 08-2026-10-21_project-add-manual-tests.md — 2026-10-21 17:13
+
+**Result:** C13a simplex project add confirmed on D1: all 11 steps marked; C1 passed after its correction (Project: c13a-demo, ref file injected, 21 lines); D1 cleanup run by the agent on the live brain
+
+**Tickets:**
+- SIMP-D1-139 — Group plan step C13a: simplex project add and the add-a-project instructions for the project layer (no brain branch; ref file and systems file in the project's repo), plus using an existing project on another machine; doctor accepts an entry with no branch
+
