@@ -16,7 +16,7 @@ The brain runs those commands through its relay.
 The brain's `animal-town` branch is unchanged and stays the way back until you confirm this checklist. Your
 interactive session in section C is gate G5: plan step C11 counts as confirmed on your word.
 
-**Verified against:** 0fca7ba6274aa49314400e03372a908e6acb3c47 (Unity repo `6a31207`)
+**Verified against:** 97db99fed3450c5050093576d61b2ad1ccd3690f (Unity repo `6a31207`)
 **Covers:** src/utils/agent_skills/project_relay/core.py, src/utils/agent_skills/project_relay/claude_code.py, src/utils/agent_skills/project_relay/generator.py, src/utils/agent_skills/project_relay/manifest.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py, src/utils/agent_skills/memory/session_digest.py; Unity repo simplex.yaml, simplex/, simplex-systems.md, Tools/simplex/, CLAUDE.md.ref
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -31,7 +31,7 @@ code (a different branch runs different code; verify after the merge, not before
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `0fca7ba` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `97db99f` or later.
 - [ ] The Unity editor has PROJECT_ANIMAL_TOWN open (section C needs it):
       ```
       unity status
@@ -66,7 +66,7 @@ code (a different branch runs different code; verify after the merge, not before
       `[ OK ] active project: none — branch mode`
       `[ OK ] generated paths ignored: 6 generated path patterns ignored`
       `[ OK ] changeover: 5 project(s): 1 with a manifest, 4 in branch mode (gta4-debug, dlss5, florida-property-tax, fix-pixel)`
-      `[ OK ] machine-level content: 2 item(s) to decide at migration (plan step C13): skills synced; MCP servers UnityMCP`
+      `[ OK ] machine-level content: 1 item(s) to decide at migration (plan step C13): MCP servers UnityMCP`
       `RESULT: HEALTHY with 3 warning(s)` <!-- src: doctor.py check_active_project, check_generated_ignored, check_changeover, check_machine_content -->
       Fail: `[FAIL] generated paths ignored` (the gate G4 bug), or `animal-town` among the branch-mode projects, or
       `project use would refuse 1: animal-town` (the manifest was not found).
@@ -107,12 +107,11 @@ code (a different branch runs different code; verify after the merge, not before
       `[ OK ] active project: animal-town (from database/config.json)`
       `[ OK ] generation record: animal-town - 4 file(s), 2 key(s) match`
       `[ OK ] project manifest: animal-town - manifest ok; python none; programs none; requires 3 present; systems simplex-systems.md`
-      `[WARN] machine-level content: 2 item(s) outside any manifest: skills synced; MCP servers UnityMCP`
+      `[WARN] machine-level content: 1 item(s) outside any manifest: MCP servers UnityMCP`
       `RESULT: HEALTHY with 4 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record, check_project_manifest, check_machine_content -->
       Fail: a `[FAIL]` line, or `generation record` naming a changed file.
       **Expected, do not report:** the machine-level warning. UnityMCP is the hand-registered server from B1
-      (stays until C13). `synced` is Claude Code's own skill-sync folder, not a skill. Doctor counting it is
-      ticketed as SIMP-D2-184.
+      (stays until C13).
 
 ---
 
@@ -229,9 +228,6 @@ branch stays as it is until plan step C13 archives it.
   (ANML-D2-1007 F8).
 - **Ticketed, not worked:**
   - ANML-D2-1008: the verifier role's rule 13 and the ALINE procedure disagree about game-view captures.
-  - SIMP-D2-182: doctor does not check that a manifest's timeouts fit the event's ceiling.
-  - SIMP-D2-183: develop's `playtest-verifier.md` says Write is withheld while granting it.
-  - SIMP-D2-184: doctor counts `~/.claude/skills/synced` as a skill.
 
 ## Dev command appendix
 
