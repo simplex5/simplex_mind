@@ -770,6 +770,36 @@ def test_project_manifest_warns_when_the_project_python_is_gone(fake_repo, fake_
     assert (res["level"], res["detail"]) == (doctor.WARN, f"alpha - project python {python} not found")
 
 
+def test_project_manifest_warns_when_the_project_python_will_not_run(fake_repo, fake_projects, home, monkeypatch):
+    import os
+    original = doctor._python_version        # _full_project may stand it in on Windows
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    monkeypatch.setattr(doctor, "_python_version", original)
+    python = next(p for p in (fake_projects["proj_dir"] / "venv").rglob("python*"))
+    os.unlink(python)
+    python.write_bytes(b"")                  # there, but no interpreter: the run fails
+    res = doctor.check_project_manifest(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"].startswith(f"alpha - project python {python} does not run (")
+    assert res["remedy"] == f"repair the project's venv at {python}"
+
+
+def test_project_manifest_warns_on_a_missing_required_program(fake_repo, fake_projects, home, monkeypatch):
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    real_which = doctor.shutil.which
+    monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **k: None if name == "nosuchreq"
+                        else real_which(name, *a, **k))
+    manifest = fake_projects["proj_dir"] / "simplex.yaml"
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count("\n  programs: [") == 1          # the requires: entry, not the top-level programs:
+    manifest.write_text(text.replace("\n  programs: [", "\n  programs: [nosuchreq, ", 1), encoding="utf-8")
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "alpha - required program nosuchreq not found on PATH")
+    assert res["remedy"] == "install nosuchreq"
+
+
 def test_project_manifest_warns_on_a_program_not_on_path(fake_repo, fake_projects, home, monkeypatch):
     root = _manifest_root(fake_repo, fake_projects)
     _full_project(fake_projects, home, monkeypatch)

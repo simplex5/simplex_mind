@@ -553,7 +553,12 @@ def _relay_path(root: Path, project: str, checks):
     """The path the relay last resolved for one of `checks` (hooks.db check
     names `<event>/<command id>`, as core.run_event logs them) of `project`,
     from <root>/database/hooks.db (read-only); None when there is no hooks.db
-    or no row."""
+    or no row.
+
+    Accepted limit: the caller judges a failed relay start from the logged
+    path's shape (not absolute = the reason it could not start). A relative
+    folder on Claude Code's PATH can therefore read as "could not start", and a
+    launch that found the program but then failed reads OK."""
     db = root / "database" / "hooks.db"
     if not checks or not db.exists():
         return None

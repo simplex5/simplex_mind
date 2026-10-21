@@ -332,7 +332,7 @@ branch), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `ben
 (SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
 reporting `Binary file matches`). `doctor.py` runs 29 health checks with per-check remediation, exit 1 when degraded;
-since 2026-10-20 (SIMP-L3-062, plan step C9) it also runs six project-layer readiness checks (project manifest, brain python, relay, generated paths ignored, changeover, machine-level content), all OK on a machine in branch mode with no setting (memory #263);
+six of them, since 2026-10-20 (SIMP-L3-062, plan step C9), are project-layer readiness checks (project manifest, brain python, relay, generated paths ignored, changeover, machine-level content), all OK on a machine in branch mode with no setting (memory #263);
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established
@@ -366,7 +366,7 @@ conversation ingest silently skipping the launch directory for 13 hours on 2026-
 facts the brain leans on live in `_common.py` — `CLAUDE_CODE_VERIFIED_VERSION` (2.1.291; bump only after
 re-running the audit), `HARNESS_PROMPT_PREFIXES` (the usage-limit auto-continuation wordings, one list for
 the hooks and the stored-row views) and `claude_project_folder` (every non-alphanumeric character of the
-launch path becomes `-`; None past 200 characters). `simplex doctor` (19 checks) warns when the installed
+launch path becomes `-`; None past 200 characters). `simplex doctor` (29 checks) warns when the installed
 CLI is newer than the verified one, when the brain's own transcript folder resolves to nothing, and when
 `conversation_history.db` is more than 15 minutes behind the transcripts (`conversation_ingest.ingest_health`,
 shared with the session digest's `INGEST STALE` / `INGEST NOT FINDING THIS REPO` lines). The recall hooks and

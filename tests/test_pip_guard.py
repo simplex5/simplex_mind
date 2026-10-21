@@ -117,6 +117,13 @@ DENY = [
     ("sudo -H env FOO=1 pip install x", "B", None, "brain-dir"),
     ("python3 -I -m pip install x 2>&1 | tail -3", "B", None, "brain-dir"),
     ("if ($?) {{ pip install x }}", "B", None, "brain-dir"),
+    # launchers before the head (whole-change review F3), and -mpip (F2)
+    ("/usr/bin/env python3 -m pip install x", "B", None, "brain-dir"),
+    ("env -i PATH=/usr/bin pip install x", "B", None, "brain-dir"),
+    ("nohup pip install x", "B", None, "brain-dir"),
+    ("exec pip install x", "B", None, "brain-dir"),
+    ("command pip install x", "B", None, "brain-dir"),
+    ("venv/bin/python -mpip install x", "B", None, "brain-path"),
     # line continuations join into one install (review round 1)
     ("venv/bin/pip install \\\n  numpy pandas", "B", None, "brain-path"),
     ("pip install \\\n    requests", "B", None, "brain-dir"),
@@ -356,3 +363,41 @@ def test_doctor_requires_the_registration(tmp_path):
                         encoding="utf-8")
     res = doctor.check_hooks(root)
     assert res["level"] == doctor.OK and "push-guard, pip-guard" in res["detail"]
+
+
+def test_prefilter_sees_mpip():
+    assert pip_guard._PREFILTER_RE.search("venv/bin/python -mpip install x")
+    assert not pip_guard._PREFILTER_RE.search("ls -la && git status")
+
+
+def test_mpip_end_to_end_is_denied(env):
+    rc, out = env.run("venv/bin/python -mpip install x")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ------------------------------------- Git Bash drive paths on Windows (whole-change review I1)
+
+def test_git_bash_drive_path_is_read_as_a_drive_on_windows(monkeypatch):
+    monkeypatch.setattr(pip_guard, "_WINDOWS", True)
+    assert pip_guard._path_token("/c/Users/u/projects/brain/venv/Scripts/python.exe") \
+        == "c:/Users/u/projects/brain/venv/Scripts/python.exe"
+    assert pip_guard._path_token("/D") == "D:/"
+    assert pip_guard._path_token("/usr/bin/python3") == "/usr/bin/python3"     # not one letter: unchanged
+    assert pip_guard._drive_cd("cd /c/Users/u/projects/brain") == 'cd "c:/Users/u/projects/brain"'
+    assert pip_guard._drive_cd("Set-Location /c/x") == 'Set-Location "c:/x"'
+    assert pip_guard._drive_cd("cd venv") == "cd venv"
+
+
+def test_git_bash_drive_path_is_left_alone_elsewhere(monkeypatch):
+    monkeypatch.setattr(pip_guard, "_WINDOWS", False)
+    assert pip_guard._path_token("/c/Users/u/venv/bin/python") == "/c/Users/u/venv/bin/python"
+    assert pip_guard._drive_cd("cd /c/Users/u") == "cd /c/Users/u"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path semantics (Git Bash drive form)")
+def test_git_bash_drive_path_into_the_brain_is_denied_on_windows(env):
+    drive, rest = os.path.splitdrive(str(env.brain))
+    gitbash = "/" + drive[0].lower() + rest.replace("\\", "/")
+    for command, cwd in ((gitbash + "/venv/Scripts/python.exe -m pip install requests", "E"),
+                         ("cd " + gitbash + " && venv/Scripts/python.exe -m pip install requests", "E")):
+        assert env.evaluate(command, cwd)[:2] == ("deny", "brain-path"), command

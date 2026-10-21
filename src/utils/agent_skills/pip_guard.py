@@ -42,8 +42,11 @@ Accepted limitations (mistakes-not-adversaries — the actor guarded is a
 forgetful agent, not an attacker):
 - Variable indirection and command substitution evade the parser (`$PIP install`,
   `$(which pip) install`).
-- Aliases, and a script file that runs pip, are not seen.
+- Aliases, a script file that runs pip, and a pip run inside another program's
+  arguments (`sh -c "pip install x"`, `xargs pip install`) are not seen.
 - A brain WORKTREE at another path evades the path-prefix brain check.
+- A comment line ending in a line-continuation character glues the next line onto
+  the comment, so an install there is not seen.
 
 Markers: `[pip-guard: denied '<segment>' — installs never go into the brain's venv]`,
          `[pip-guard: '<segment>' installs outside any venv (--user or system Python)]`,
@@ -69,15 +72,24 @@ except ImportError:
 GATED_TOOLS = {"Bash", "PowerShell", "Monitor"}
 
 # Runs on every shell call before anything heavy is imported; a miss exits silently.
-_PREFILTER_RE = re.compile(r"\bpip(3(\.\d+)?)?(\.exe)?\b|\buv(\.exe)?\b", re.IGNORECASE)
+_PREFILTER_RE = re.compile(r"(?:\b|(?<=-m))pip(3(\.\d+)?)?(\.exe)?\b|\buv(\.exe)?\b", re.IGNORECASE)
 
 _PIP_NAME_RE = re.compile(r"^pip(3(\.\d+)?)?$")
 _PYTHON_NAME_RE = re.compile(r"^(python(3(\.\d+)?)?|py)$")
 
 # Tokens that legitimately precede a command head (push_guard's set, plus the
-# PowerShell call operator `&`); `pip` after anything else (`echo pip …`) is data.
-_CMD_PREFIX = {"{", "(", "if", "then", "else", "do", "sudo", "env", "!", "time", "&"}
+# PowerShell call operator `&` and the launchers nohup, exec and command; `env` is
+# also matched by its path, `/usr/bin/env`); `pip` after anything else (`echo pip …`)
+# is data.
+_CMD_PREFIX = {"{", "(", "if", "then", "else", "do", "sudo", "env", "!", "time", "&",
+               "nohup", "exec", "command"}
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+# Git Bash on Windows writes a drive as `/c/…`; Windows reads that as `\c\…` on the
+# current drive. The commands push_guard's effective_dirs follows as a cd.
+_WINDOWS = os.name == "nt"
+_GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?:/|$)")
+_CD_COMMANDS = ("cd", "set-location", "push-location", "sl", "pushd")
 # A line continuation joins its lines: in bash a backslash that is not itself escaped
 # (the last of an odd run), in PowerShell a backtick the same way. A bash backtick
 # closes a command substitution and a PowerShell backslash is a plain character:
@@ -125,8 +137,24 @@ def _pg():
 
 
 def _path_token(tok: str) -> str:
-    """A path as written, with Windows backslashes read as separators."""
-    return tok.replace("\\", "/")
+    """A path as written, with Windows backslashes read as separators and, on
+    Windows, a Git Bash drive path (`/c/Users/…`) read as `c:/Users/…`."""
+    path = tok.replace("\\", "/")
+    if _WINDOWS:
+        path = _GIT_BASH_DRIVE_RE.sub(lambda m: m.group(1) + ":/", path)
+    return path
+
+
+def _drive_cd(segment: str) -> str:
+    """On Windows, a cd to a Git Bash drive path rewritten as `cd "c:/…"`, so that
+    push_guard's effective_dirs does not join `/c/…` onto the current drive."""
+    if not _WINDOWS:
+        return segment
+    tokens = _pg()._tokenize(segment)
+    if len(tokens) > 1 and tokens[0].lower() in _CD_COMMANDS \
+            and _GIT_BASH_DRIVE_RE.match(tokens[1].replace("\\", "/")):
+        return f'{tokens[0]} "{_path_token(tokens[1])}"'
+    return segment
 
 
 def _has_sep(tok: str) -> bool:
@@ -188,21 +216,24 @@ def _same_file(path: str, target: Path) -> bool:
 
 def _command_heads(tokens: list):
     """Indexes of the tokens in command position: the segment's head after its
-    prefixes (sudo, env and their flags, VAR=value, time, &, (, { …), and any token
+    prefixes (sudo, env and their flags, VAR=value, time, nohup, exec, command, &, (, { …), and any token
     after a later prefix (`if ($?) { pip install x }`). `pip` after anything else
     (`echo pip install`) is data."""
+    def runner(tok):
+        return tok == "sudo" or _base(tok) == "env"
+
     in_cmd_pos, after_runner = True, False
     for i, tok in enumerate(tokens):
         if in_cmd_pos:
             if after_runner and tok.startswith("-"):
                 continue
-            if tok in _CMD_PREFIX or _ASSIGNMENT_RE.match(tok):
-                after_runner = tok in ("sudo", "env")
+            if tok in _CMD_PREFIX or runner(tok) or _ASSIGNMENT_RE.match(tok):
+                after_runner = runner(tok)
                 continue
             yield i
             in_cmd_pos = False
-        elif tok in _CMD_PREFIX:
-            in_cmd_pos, after_runner = True, tok in ("sudo", "env")
+        elif tok in _CMD_PREFIX or runner(tok):
+            in_cmd_pos, after_runner = True, runner(tok)
 
 
 def _clean_args(tokens: list) -> list:
@@ -442,7 +473,9 @@ def evaluate(command: str, cwd: str, brain, virtual_env, tool: str = "Bash"):
     command = joiner.sub(r"\1 ", command)
     venv = virtual_env or None
     marker, skips = None, []
-    for segment, eff_dir in pg.effective_dirs(pg.split_segments(command), cwd):
+    segments = pg.split_segments(command)
+    dirs = [d for _, d in pg.effective_dirs([_drive_cd(seg) for seg in segments], cwd)]
+    for segment, eff_dir in zip(segments, dirs):
         eff_dir = _fix_home(eff_dir)
         activated = activated_venv(segment, eff_dir)
         if activated:
