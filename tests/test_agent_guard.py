@@ -1,5 +1,5 @@
-"""Agent guard (PreToolUse on Agent|Write): launch rules, the launch log, report-only writes
-(SIMP-D1-079)."""
+"""Agent guard (PreToolUse on Agent|Write|Skill): launch rules, the launch log, report-only
+writes (SIMP-D1-079), and each session's own project's agents and skills (SIMP-D1-131, C12a)."""
 import contextlib
 import io
 import json
@@ -11,8 +11,10 @@ from types import SimpleNamespace
 import pytest
 
 import agent_guard
+import project_resolver
 import review_package
 from memory import hook_state
+from project_relay import fastcheck
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -328,6 +330,220 @@ def test_definition_without_effort_launches_and_says_so(env):
     assert env.launches()[-1]["reason"] == "definition-file:no-effort"
 
 
+# ------------------------------------------------------------------ the project rule (C12a)
+
+@pytest.fixture
+def projects(env, monkeypatch):
+    """alpha and beta registered in a temp projects.yaml; generated agents of both on disk;
+    the stamp read (fastcheck) on the same temp hooks.db the guard logs to."""
+    yaml_path = env.tmp / "projects.yaml"
+    yaml_path.write_text("machine: T9\nprojects:\n"
+                         + "".join(f"  {n}:\n    path: {env.tmp / n}\n    ticket_prefix: {n.upper()[:4]}\n"
+                                   for n in ("alpha", "beta")), encoding="utf-8")
+    monkeypatch.setattr(project_resolver, "_PROJECTS_YAML", yaml_path)
+    monkeypatch.setattr(project_resolver, "_projects_cache", None)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(env.tmp / "hooks.db"))
+    agents = env.brain / ".claude" / "agents"
+    for name in ("alpha--builder", "beta--builder", "gamma--builder"):
+        (agents / f"{name}.md").write_text(
+            f"---\nname: {name}\nmodel: opus\neffort: high\n---\n", encoding="utf-8")
+
+    def stamp(project=None, session_id="s1"):
+        hook_state.stamp_session_start(session_id, project=project)
+
+    def setting(name):
+        cfg = env.tmp / "cfg" / "config.json"
+        cfg.parent.mkdir(exist_ok=True)
+        cfg.write_text(json.dumps({"active_project": name}), encoding="utf-8")
+        monkeypatch.setattr(project_resolver, "_CONFIG_JSON", cfg)
+    return SimpleNamespace(stamp=stamp, setting=setting)
+
+
+def test_own_projects_agent_launches(env, projects):
+    projects.stamp("alpha")
+    rc, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"})
+    assert rc == 0 and out is None
+    (row,) = env.launches()
+    assert (row["agent_type"], row["outcome"], row["reason"]) == ("alpha--builder", "launched", "definition-file")
+
+
+def test_other_projects_agent_is_refused_and_logged(env, projects):
+    projects.stamp("alpha")
+    rc, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"})
+    assert rc == 0 and _is_deny(out)
+    text = ("[agent-guard: refused agent 'beta--builder': it belongs to project beta, "
+            "this session works in alpha]")
+    assert out["systemMessage"] == text
+    assert text in _reason(out)
+    assert "start a session in beta: run `simplex project use beta`, then start a new session" in _reason(out)
+    (row,) = env.launches()
+    assert (row["agent_type"], row["outcome"], row["reason"]) == ("beta--builder", "refused", "other-project")
+    assert (row["model"], row["effort"]) == ("opus", "high")
+    assert env.events()[-1] == ("fired", "launch:beta--builder:other-project")
+
+
+def test_own_projects_skill_runs(env, projects):
+    projects.stamp("alpha")
+    rc, out = env.run("Skill", {"skill": "alpha--release"})
+    assert rc == 0 and out is None
+    assert env.events()[-1] == ("skipped", "skill:alpha--release:own-project")
+    assert env.launches() == []
+
+
+def test_other_projects_skill_is_refused_and_logged_as_an_event(env, projects):
+    projects.stamp("alpha")
+    rc, out = env.run("Skill", {"skill": "beta--release", "args": "now"})
+    assert rc == 0 and _is_deny(out)
+    assert out["systemMessage"] == ("[agent-guard: refused skill 'beta--release': it belongs to "
+                                    "project beta, this session works in alpha]")
+    assert "`simplex project use beta`" in _reason(out)
+    assert env.events()[-1] == ("fired", "skill:beta--release:other-project")
+    assert env.launches() == []          # a skill is not a launch
+
+
+def test_skill_in_slash_form_meets_the_project_rule(env, projects):
+    projects.stamp("alpha")
+    _, out = env.run("Skill", {"skill": "/beta--release"})
+    assert _is_deny(out) and "refused skill 'beta--release'" in out["systemMessage"]
+    assert env.events()[-1] == ("fired", "skill:beta--release:other-project")
+    _, out = env.run("Skill", {"skill": "/alpha--release"})
+    assert out is None and env.events()[-1] == ("skipped", "skill:alpha--release:own-project")
+
+
+@pytest.mark.parametrize("tool, tool_input, kind, name", [
+    ("Agent", {"subagent_type": "alpha--builder", "prompt": "x"}, "agent", "alpha--builder"),
+    ("Skill", {"skill": "alpha--release"}, "skill", "alpha--release"),
+])
+def test_branch_mode_stamp_refuses_every_project_name(env, projects, tool, tool_input, kind, name):
+    projects.stamp(None)                     # a stamp with no project: branch mode
+    projects.setting("alpha")                # a later setting does not change this session
+    _, out = env.run(tool, tool_input)
+    assert _is_deny(out)
+    assert out["systemMessage"] == (f"[agent-guard: refused {kind} '{name}': it belongs to project "
+                                    f"alpha, this session has no project (branch mode)]")
+
+
+def test_no_stamp_falls_back_to_simplex_project_then_the_setting(env, projects, monkeypatch):
+    projects.setting("beta")
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"}, session_id="old")
+    assert out is None                       # no stamp, no SIMPLEX_PROJECT: the setting (beta)
+    _, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"}, session_id="old")
+    assert _is_deny(out) and "this session works in beta" in out["systemMessage"]
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")   # SIMPLEX_PROJECT comes before the setting
+    _, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"}, session_id="old")
+    assert out is None
+    _, out = env.run("Skill", {"skill": "beta--release"}, session_id="old")
+    assert _is_deny(out) and "this session works in alpha" in out["systemMessage"]
+    monkeypatch.setenv("SIMPLEX_PROJECT", "nosuch")  # an unregistered export is passed over
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"}, session_id="old")
+    assert out is None
+
+
+def test_no_stamp_no_export_no_setting_is_no_project(env, projects):
+    _, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"}, session_id="old")
+    assert _is_deny(out) and "this session has no project (branch mode)" in out["systemMessage"]
+
+
+def test_the_stamp_wins_over_export_and_setting(env, projects, monkeypatch):
+    projects.stamp("alpha")
+    projects.setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "beta")
+    _, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"})
+    assert out is None
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"})
+    assert _is_deny(out)
+
+
+@pytest.mark.parametrize("tool, tool_input, reason", [
+    ("Agent", {"subagent_type": "scribe", "prompt": "x"}, "launch:scribe:definition-file"),
+    ("Agent", {"subagent_type": "Explore", "prompt": "x"}, "launch:Explore:allow-list"),
+    ("Skill", {"skill": "checklist-pass"}, "skill:checklist-pass:not-a-project-skill"),
+    ("Skill", {"skill": "superpowers:brainstorming"}, "skill:superpowers:brainstorming:not-a-project-skill"),
+    ("Skill", {"skill": "gamma--release"}, "skill:gamma--release:not-a-project-skill"),
+    ("Agent", {"subagent_type": "gamma--builder", "prompt": "x"}, "launch:gamma--builder:definition-file"),
+])
+def test_names_that_are_not_a_registered_projects_are_untouched(env, projects, tool, tool_input, reason):
+    projects.stamp("alpha")
+    _, out = env.run(tool, tool_input)
+    assert out is None
+    assert env.events()[-1] == ("skipped", reason)
+
+
+def test_plugin_agent_is_untouched_by_the_project_rule(env, projects):
+    install = env.home / ".claude" / "plugins" / "cache" / "acme" / "1.0"
+    (install / "agents").mkdir(parents=True)
+    (install / "agents" / "helper.md").write_text(
+        "---\nname: helper\nmodel: sonnet\neffort: medium\n---\n", encoding="utf-8")
+    (env.home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"acme@market": [{"installPath": str(install)}]}}), encoding="utf-8")
+    projects.stamp(None)
+    _, out = env.run(tool_input={"subagent_type": "acme:helper", "prompt": "x"})
+    assert out is None
+
+
+def test_unregistered_prefix_still_meets_the_no_definition_rule(env, projects):
+    projects.stamp("alpha")
+    _, out = env.run(tool_input={"subagent_type": "delta--builder", "prompt": "x"})
+    assert _is_deny(out) and "has no definition file" in _reason(out)
+    assert env.launches()[-1]["reason"] == "no-definition-file"
+
+
+def test_own_projects_agent_without_a_file_meets_the_no_definition_rule(env, projects):
+    projects.stamp("alpha")
+    _, out = env.run(tool_input={"subagent_type": "alpha--missing", "prompt": "x"})
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "no-definition-file"
+
+
+def test_own_model_check_comes_before_the_project_rule(env, projects):
+    projects.stamp("alpha")
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x", "model": "haiku"})
+    assert _is_deny(out) and "must not set its own model" in _reason(out)
+    assert env.launches()[-1]["reason"] == "own-model"
+
+
+def test_names_with_no_stamp_read_for_shared_agents(env, projects, monkeypatch):
+    def boom(session_id):
+        raise AssertionError("stamp read for a shared agent")
+    monkeypatch.setattr(fastcheck, "stamp_state", boom)
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": "x"})
+    assert out is None
+    _, out = env.run("Skill", {"skill": "checklist-pass"})
+    assert out is None
+
+
+def test_unreadable_hooks_db_degrades_and_fails_open(env, projects, monkeypatch):
+    def boom(session_id):
+        raise sqlite3.OperationalError("locked")
+    monkeypatch.setattr(fastcheck, "stamp_state", boom)
+    rc, out = env.run("Skill", {"skill": "beta--release"})
+    assert rc == 0 and "agent-guard degraded: OperationalError" in out["systemMessage"]
+    assert "hookSpecificOutput" not in out
+
+
+def test_project_slug_rule_is_the_generators():
+    from project_relay import generator
+    assert project_resolver._PROJECT_NAME_RE.pattern == generator._PROJECT_RE.pattern
+
+
+def test_generated_names_split_back_into_their_project(env, projects):
+    """The names the generator writes for an agent and a skill read back as their project."""
+    from project_relay import generator, manifest
+    role = manifest.Role(name="code-reviewer", description="d", claude_code={"model": "opus"},
+                         body="Body.\n", source=env.tmp, owner="alpha")
+    agent_file = env.tmp / "agent.md"
+    agent_file.write_bytes(generator.render_agent("alpha", role))
+    agent_name = agent_guard.parse_definition(agent_file)["name"]
+    folder = env.tmp / "proc"
+    folder.mkdir()
+    (folder / "SKILL.md").write_text("---\nname: release\ndescription: d\n---\nSteps.\n", encoding="utf-8")
+    skill_md = generator.render_procedure(
+        "beta", manifest.Procedure(name="release", source=folder, owner="beta"))["SKILL.md"]
+    (folder / "out.md").write_bytes(skill_md)
+    skill_name = agent_guard.parse_definition(folder / "out.md")["name"]
+    assert (agent_name, skill_name) == ("alpha--code-reviewer", "beta--release")
+    assert (agent_guard.name_project(agent_name), agent_guard.name_project(skill_name)) == ("alpha", "beta")
+
+
 # ------------------------------------------------------------------ plumbing
 
 def test_ungated_tool_and_bad_payload_fail_open(env):
@@ -358,4 +574,5 @@ def test_settings_registration_matches_the_gated_tools():
              if "agent_guard.py" in h["command"]]
     ((matcher, hook),) = found
     assert tuple(matcher.split("|")) == agent_guard.GATED_TOOLS
+    assert matcher == "Agent|Write|Skill"
     assert hook["timeout"] >= 30

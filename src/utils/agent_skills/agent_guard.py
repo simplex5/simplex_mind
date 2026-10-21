@@ -7,11 +7,14 @@ Purpose: Deterministic enforcement of how subagents are launched and what the
          bookkeeping jobs went to the built-in general-purpose agent, which has
          no definition file and ran at the session's own model and effort.
 
-Fires on Agent and Write tool calls (settings.json matcher `Agent|Write`).
+Fires on Agent, Write and Skill tool calls (settings.json matcher
+`Agent|Write|Skill`).
 
 Agent (a launch):
 - DENIED when the call carries its own `model` or `effort`. Model and effort
   are set only in agent definition files; a per-call model overrides the file.
+- DENIED, after that check, when the type is a generated `<p>--<role>` agent of
+  a project other than the session's own (the project rule below).
 - DENIED when the agent type has no definition file and is not on
   ALLOW_WITHOUT_FILE. A definition is looked for in `.claude/agents/` of the
   project and of the brain, in `~/.claude/agents/`, and, for a `plugin:name`
@@ -33,6 +36,26 @@ Write (inside a subagent):
 - The agent is identified by `agent_type` in the hook payload. A payload without
   it is the main session: no decision.
 
+Skill (plan step C12a, ruling R2):
+- DENIED when the skill is a generated `<p>--<name>` procedure of a project
+  other than the session's own. Logged as a hooks.db event (outcome, reason
+  `skill:<name>:other-project`), not as a launch. Checked live by L3: the
+  payload is `tool_input: {"skill": "<name>"}` and a deny stops the skill
+  before its text reaches the session.
+  One leading `/` is stripped first: a model may pass the slash form.
+
+The project rule (Agent and Skill): several projects' generated agents and
+skills sit side by side in the brain folder (`simplex project use`), so every
+session lists all of them; it may launch only its own project's. A name is a
+project's when the part before its first `--` is a project registered in
+projects.yaml (the generator's slug rule). Names without `--` (the brain's
+shared agents, `plugin:name` agents, built-ins, plugin skills) and a prefix that
+is no registered project are not this rule's concern. The session's project is
+its SessionStart stamp's (fastcheck.stamp_state, as the relay reads it); a stamp
+that names no project is branch mode and refuses every `<p>--` name; with no
+stamp at all (a session from before the stamp existed) SIMPLEX_PROJECT, then the
+`active_project` setting. The stamp is read only for a `<p>--` name.
+
 This is the hook family's second denying hook (after push_guard). Like every
 sibling it fails open: a crash prints a degraded marker, once per session, and
 exits 0 with no decision.
@@ -40,6 +63,9 @@ exits 0 with no decision.
 Accepted limits:
 - A resumed agent (SendMessage) is not a new launch and is not logged; launches
   made by the Workflow tool are not known to pass through here.
+- A skill the user types as a slash command does not pass through the Skill
+  tool: it stays the user's choice and is never refused here. Another project's
+  agents and skills are still listed to the session; only their use is refused.
 - The guard reads definition files from disk; Claude Code runs the copy it
   loaded at session start. After a mid-session edit the logged model and effort,
   and the report-only rule, describe the file and not the running agent
@@ -63,13 +89,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from ._common import REPO_ROOT as _REPO_ROOT
     from .memory import hook_state
-    from . import review_package
+    from . import project_resolver, review_package
+    from .project_relay import fastcheck
 except ImportError:
     from _common import REPO_ROOT as _REPO_ROOT
     from memory import hook_state
+    import project_resolver
     import review_package
+    from project_relay import fastcheck
 
-GATED_TOOLS = ("Agent", "Write")          # must equal the settings.json matcher
+GATED_TOOLS = ("Agent", "Write", "Skill")  # must equal the settings.json matcher
+PROJECT_SEP = "--"                         # generator: `<project>--<role>`, `<project>--<procedure>`
 ALLOW_WITHOUT_FILE = ("Explore", "Plan", "claude-code-guide")   # user decision 2026-10-13
 DEFAULT_TYPE = "general-purpose"          # what an Agent call with no subagent_type runs
 OWN_SETTINGS = ("model", "effort")
@@ -172,10 +202,54 @@ def plugin_definition(agent_type: str, home=None):
     return None
 
 
-def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_definition) -> dict:
-    """Pure decision for one Agent call.
+def name_project(name):
+    """The project a generated `<p>--<name>` agent or skill belongs to: the part
+    before the first `--` when it is a registered project, else None."""
+    project, sep, rest = str(name or "").partition(PROJECT_SEP)
+    if not sep or not rest or not project_resolver.is_valid_project_name(project):
+        return None
+    return project
 
-    Returns {kind: 'allow'|'deny', reason, agent_type, model, effort, message}.
+
+def session_project(session_id: str):
+    """This session's project (ruling R2): its SessionStart stamp's, None for a
+    stamp that names none (branch mode); with no stamp, SIMPLEX_PROJECT, then the
+    `active_project` setting, each only when registered (as the relay falls back).
+    Raises when hooks.db exists but cannot be read: main() degrades, failing open."""
+    stamp = fastcheck.stamp_state(session_id)
+    if stamp is not None:
+        return stamp or None
+    for name in (os.environ.get("SIMPLEX_PROJECT"), project_resolver.get_active_setting()):
+        if project_resolver.is_valid_project_name(name):
+            return name
+    return None
+
+
+def decide_project(kind: str, name: str, current):
+    """The project rule for one Agent or Skill call. `kind` is 'agent' or 'skill';
+    `current` returns the session's project and is called only for a `<p>--` name.
+    None when the rule does not apply, else {kind: 'allow'|'deny', reason, marker, message}."""
+    owner = name_project(name)
+    if owner is None:
+        return None
+    here = current()
+    if here == owner:
+        return {"kind": "allow", "reason": "own-project", "marker": "", "message": ""}
+    where = (f"this session works in {here}" if here
+             else "this session has no project (branch mode)")
+    marker = f"[agent-guard: refused {kind} '{name}': it belongs to project {owner}, {where}]"
+    return {"kind": "deny", "reason": "other-project", "marker": marker, "message": (
+        f"{marker}\nTo use it, start a session in {owner}: run `simplex project use {owner}`, "
+        f"then start a new session.")}
+
+
+def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_definition,
+                  current=None) -> dict:
+    """Pure decision for one Agent call. `current` returns the session's project
+    for the project rule (decide_project); None leaves the rule out.
+
+    Returns {kind: 'allow'|'deny', reason, agent_type, model, effort, message}
+    (and `marker` for a refusal by the project rule).
     """
     agent_type = (tool_input.get("subagent_type") or "").strip() or DEFAULT_TYPE
     definition = definitions.get(agent_type) or plugin_lookup(agent_type)
@@ -190,6 +264,12 @@ def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_defi
             f"from the agent's definition file. Launch '{agent_type}' again without "
             f"{' and '.join(repr(k) for k in own)}."))
         return out
+    if current is not None:
+        rule = decide_project("agent", agent_type, current)
+        if rule and rule["kind"] == "deny":
+            out.update(kind="deny", reason=rule["reason"], marker=rule["marker"],
+                       message=rule["message"])
+            return out
     if definition:
         missing = [k for k in OWN_SETTINGS if (definition.get(k) or "inherit") == "inherit"]
         if missing:
@@ -294,13 +374,24 @@ def main() -> int:
         return _done("skipped", "ungated-tool")
     tool_input = data.get("tool_input") or {}
 
+    def _current():
+        return session_project(session_id)
+
     try:
         if tool == "Write" and not data.get("agent_type"):
             return _done("skipped", "main-session")   # the common case: no file is read
+        if tool == "Skill":                           # no definition file is read
+            skill = str(tool_input.get("skill") or "").strip()
+            skill = skill[1:] if skill.startswith("/") else skill   # a model may pass the slash form
+            rule = decide_project("skill", skill, _current)
+            if rule and rule["kind"] == "deny":
+                _deny(rule["marker"], rule["message"])
+                return _done("fired", f"skill:{skill}:{rule['reason']}")
+            return _done("skipped", f"skill:{skill}:{rule['reason'] if rule else 'not-a-project-skill'}")
         definitions = load_definitions(
             definition_dirs(os.environ.get("CLAUDE_PROJECT_DIR")))
         if tool == "Agent":
-            d = decide_launch(tool_input, definitions)
+            d = decide_launch(tool_input, definitions, current=_current)
             hook_state.log_launch(
                 session_id, d["agent_type"],
                 "launched" if d["kind"] == "allow" else "refused", reason=d["reason"],
@@ -308,7 +399,8 @@ def main() -> int:
                 model=d["model"], effort=d["effort"],
                 tool_use_id=data.get("tool_use_id"), description=tool_input.get("description"))
             if d["kind"] == "deny":
-                _deny(f"[agent-guard: refused launch of '{d['agent_type']}': {d['reason']}]",
+                _deny(d.get("marker")
+                      or f"[agent-guard: refused launch of '{d['agent_type']}': {d['reason']}]",
                       d["message"])
                 return _done("fired", f"launch:{d['agent_type']}:{d['reason']}")
             return _done("skipped", f"launch:{d['agent_type']}:{d['reason']}")

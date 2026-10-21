@@ -110,7 +110,7 @@
         ]
       },
       {
-        "matcher": "Agent|Write",
+        "matcher": "Agent|Write|Skill",
         "hooks": [
           {
             "type": "command",

@@ -162,10 +162,13 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   session digest, works out which project is active, and loads that project's instructions.
 - **Which project is active:** the local `active_project` setting when one is set, otherwise
   the git branch in `simplex_mind` (branch mode). `simplex project use <name>` writes the setting
-  and generates the project's agents, skills and MCP servers from its manifest (it refuses a project
-  whose old brain branch still carries more than its systems.md section), and
-  `simplex project use --clear` removes the setting and the generated files; start a new session after either (`/clear` or a
-  fresh `claude`). In branch mode, `git checkout <branch>` switches projects as before.
+  and generates the project's agents, skills and MCP servers from its manifest, beside those of
+  projects generated before (it refuses a project whose old brain branch still carries more than its
+  systems.md section). Each session uses only its own project's agents and skills: the others are
+  listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only, and
+  `simplex project clean <name>` (or `--all`) removes generated files; start a new session after either (`/clear` or a
+  fresh `claude`). In branch mode, `git checkout <branch>` switches projects as before; the way back to
+  it is `simplex project use --clear`, then `simplex project clean --all`, then `git checkout <branch>`.
   `simplex project list` shows the setting and the registered projects with the active one
   starred. On `master` or `develop` with no setting, no project is active; a freshly
   initialized machine works on `develop` (`bootstrap.sh` switches the clone there).

@@ -137,7 +137,13 @@ in this repo, on every platform:
   (`Explore`, `Plan` and `claude-code-guide` excepted). The refusal reads
   `[agent-guard: refused launch of '<type>': no-definition-file]`: use a type the refusal
   lists, or add a definition file for it under `.claude/agents/` or `~/.claude/agents/`.
-  `venv/bin/simplex agents --refused` shows what was refused.
+  `venv/bin/simplex agents --refused` shows what was refused. Once several projects are
+  generated (`simplex project use`), every session lists each project's `<project>--<name>`
+  agents and skills, and the guard refuses another project's: the refusal reads
+  `[agent-guard: refused skill '<project>--<name>': it belongs to project <project>, this session works in <other>]`
+  (`agent` for an agent; `this session has no project (branch mode)` in a branch-mode session,
+  which uses none). Start a session in that project (`simplex project use <project>`, then a new
+  session) to use it. A refused skill is not a launch, so `simplex agents` does not list it.
 - **Superpowers switched off.** The file sets `"superpowers@claude-plugins-official": false`:
   the brain has its own delegated-work procedure, so that plugin's skills are missing in
   sessions started here. Expected; nothing to fix.

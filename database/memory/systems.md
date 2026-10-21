@@ -328,8 +328,9 @@ GPT 5.6 review of a friend's failed fresh-clone install): `pip install -e .` ins
 script paths stay canonical for hooks/cron/other agents). Subcommands: init, doctor, status,
 digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, `history purge` (transcript retention/deletion, preserves
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
-gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
-branch), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `bench`
+gitignored `database/backups/<UTC>/`), `project use <name>` (writes the local `active_project`
+setting and generates the project's files beside other projects'; `--clear` clears the setting only), `project clean
+<name>|--all` (removes generated files; back to branch mode: `--clear`, `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `bench`
 (SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
 reporting `Binary file matches`). `doctor.py` runs 29 health checks with per-check remediation, exit 1 when degraded;
@@ -431,9 +432,11 @@ of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off 
 `.claude/settings.json`. Papers (briefs, reports, diff packages) live in
 `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, ignored by git (SIMP-D1-088, 2026-10-15; config key `work_dir` moves every folder under one root), never cleaned automatically;
 `simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
-`Agent|Write`) refuses a launch that sets its own model or effort and an agent type with no
-definition file (`Explore`, `Plan` and `claude-code-guide` excepted), logs every launch to hooks.db
-`agent_launches` (`simplex agents` shows the log), and keeps the Write-tool calls of report-only agents
+`Agent|Write|Skill`) refuses a launch that sets its own model or effort and an agent type with no
+definition file (`Explore`, `Plan` and `claude-code-guide` excepted), and since C12a (SIMP-D1-131) a
+generated `<project>--` agent or skill of a project other than the session's own (every one in a
+branch-mode session), logs every launch to hooks.db `agent_launches` (`simplex agents` shows the log)
+and every Skill call to `hook_events`, and keeps the Write-tool calls of report-only agents
 (`Write` without `Edit`) inside the scratch root; a file written through a shell is not seen. The
 protocol gate gained two checks: a demand for
 dispatch notes after 3 agent launches with no ticket write, and a demand for a `HAND-OVER:` note
@@ -479,7 +482,10 @@ systems.md section or shares no history with develop (`project_relay/changeover.
 archived branch lifts both), validates the whole manifest (`manifest.py`) and generates its agents
 (`.claude/agents/<project>--<name>.md`), skills, `.mcp.json` servers and `settings.local.json` keys
 (`generator.py`), recording exactly what it added in `database/generated.json` and writing the setting
-last, with every step undone on a failure; `--clear` removes them. The digest reads the project's
+last, with every step undone on a failure. Since C12a (SIMP-D1-131) several projects are generated side
+by side, each session uses only its own project's agents and skills (the agent guard refuses the others', and every one in a branch-mode session),
+`--clear` clears the setting only, `simplex project clean <name>|--all` removes generated files, and the way
+back to branch mode is `--clear`, then `clean --all`, then `git checkout <branch>`. The digest reads the project's
 systems file from the manifest's `systems:` key and adds a `GENERATED FILES DIFFER:` line when the
 record has drifted; doctor has a `generation record` check.
 

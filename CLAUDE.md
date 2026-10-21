@@ -145,10 +145,13 @@ projects:
 - Each project has a dedicated `branch` in simplex_mind for project-specific work (until its migration
   to the project layer archives it).
 - **To switch projects:** `simplex project use <name>` writes the setting and generates the project's agents,
-  skills and MCP servers from its manifest (it refuses a project whose old brain branch still carries more than
-  its systems.md section), `simplex project use --clear` removes the setting and the generated files; start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project). A mid-session change raises `[setting-drift: …]`.
-  Branch mode stays reachable: with no setting, `git checkout <branch>` in simplex_mind switches as
-  before. On `master` or `develop` with no setting, no project is active. Never check out a brain
+  skills and MCP servers from its manifest, beside those of projects generated before (it refuses a project whose
+  old brain branch still carries more than its systems.md section). Each session uses only its own project's
+  `<project>--` agents and skills: the others are listed but refused, and a branch-mode session uses none.
+  `simplex project use --clear` clears the
+  setting only; `simplex project clean <name>|--all` removes generated files. Start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project). A mid-session change raises `[setting-drift: …]`.
+  Branch mode stays reachable: the way back is `simplex project use --clear`, then `simplex project clean --all`,
+  then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
   branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
 - To add a project: add an entry with `path`, `ref_file`, `ticket_prefix`, and `branch`.
 - New project branches are always created from `master`.
@@ -213,7 +216,8 @@ simplex ticket merge <CHILD> --into <PARENT> --dry-run   # fold a ticket into th
 simplex memory search --query "..."
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
-simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest; refuses a project whose old brain branch still carries more than its systems.md section (--clear removes the files and the setting); then start a new session
+simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); then start a new session
+simplex project clean <name>       # removes one generated project's files (--all: every one); back to branch mode: project use --clear, project clean --all, git checkout <branch>
 simplex project list
 simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
@@ -1077,7 +1081,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 - Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
 - Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
 - Never assume the user is following along during multi-step execution. Present one step at a time, explain what success/failure looks like, and wait for confirmation before proceeding.
-- `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is the session's project from the `active_project` setting (`simplex project use <name>` / `--clear`), else the current simplex_mind git branch (branch mode: `git checkout <branch>`).
+- `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is the session's project from the `active_project` setting (`simplex project use <name>`; `--clear` clears the setting only), else the current simplex_mind git branch (branch mode: `simplex project use --clear`, `simplex project clean --all`, then `git checkout <branch>`).
 - Protocol changes to CLAUDE.md land on develop and merge to master once verified; project branches then merge from master (ask the user which — see the post-pull guardrail below).
 - A user-facing change without a checklist is not done: `--user-facing` on the ticket, `simplex checklist new`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
 - `master` and `develop` are the only branches pushed online and both must stay project-free: never merge project branches into them, and never let project registrations (systems.md/MEMORY.md/config entries naming a project) land on them. Framework work reaches master by merging develop once verified. User-preference config lives outside the repo in `~/.claude/`; the statusline script is the one exception — the repo carries the reference copy at `scripts/statusline.sh`, the live copy Claude Code runs is `~/.claude/statusline.sh`, and an edit to either is copied to the other (SIMP-D2-143, user decision 2026-10-03).
@@ -1141,7 +1145,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
-    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
+    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
     ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
     ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)
     ├── local_ci.py                    ← simplex ci: local CI per machine in a fresh clone, posted as GitHub commit status local-ci/<os>; merge-master reads it
