@@ -416,11 +416,15 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
 - SubagentStop is new to the brain's registrations.
 - The registration uses the same `bash` / `uname` command pattern as the brain's other hooks.
 - **The ticket gate and the evidence capture** register for the plain edit tools **plus every MCP tool**, and decide
-  inside, from the generation record, whether an MCP tool is an edit. They look up the list for the
-  session's stamped project (1.7), not the current one: the generation record keeps an edit-tool list **per
-  project name**, written on every switch and never removed by a later switch, so a session that started before
-  a mid-session `simplex project use` still finds its own project's list. A project with no list there (never
-  generated on this machine) has no MCP edit tools.
+  inside, from the generation record, whether an MCP tool is an edit. The generation record keeps an edit-tool
+  list **per project name**, written on every switch and never removed by a later switch. Since plan step C12a
+  every session, branch mode too, watches the union of the lists of **every generated project** plus the list of
+  its own stamped project (1.7), so a session that reaches another project's MCP editing tools is still gated
+  and recorded, and a session still finds its own project's list after a mid-session `simplex project use` or
+  `clean` (`project_relay/generated.py` `watched_edit_tools`). A gate demand still routes to the session's own ticket
+  database. A project listed but neither generated nor the session's own adds no MCP edit tools. The relay's tool
+  kinds for a project's own hook commands stay per project: they read that project's list only
+  (`project_relay/claude_code.py`).
   - A fixed matcher never reaches an `edits:` list: Claude Code only calls a hook for tools its matcher names.
   - The `mcp__UnityMCP__*` names in develop's tracked `settings.json` are removed in the same step.
   - **Matcher shape (plan step C7):** each hook has two groups running the same command: the plain tools as an
@@ -515,7 +519,7 @@ project's agents and skills until `simplex project use <name>` runs again. It go
 | procedures | `procedures`, `uses` | `.claude/skills/<project>--<name>/` |
 | MCP servers | `mcp_servers`, `uses` | `.mcp.json` + `enabledMcpjsonServers` in `.claude/settings.local.json` |
 | plugins | `claude_code.enabled_plugins` | `enabledPlugins` in `.claude/settings.local.json` |
-| edit-tool list | `mcp_servers.*.edits` | kept in the generation record per project name; read by the ticket gate and evidence capture for the session's stamped project (5.1) |
+| edit-tool list | `mcp_servers.*.edits` | kept in the generation record per project name; the ticket gate and evidence capture watch every generated project's list plus the session's stamped project's (5.1) |
 
 - **The generation record** `database/generated.json` (untracked) lists every file and settings key the
   generator wrote for each generated project, with a hash of its manifest.

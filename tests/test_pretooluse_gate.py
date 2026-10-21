@@ -291,9 +291,13 @@ def test_manifest_edit_tool_is_gated_in_a_stamped_session(ticket_gate_env, monke
     assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
 
 
-def test_manifest_edit_tool_is_not_gated_without_a_stamped_project(ticket_gate_env, monkeypatch):
+def test_a_listed_but_not_generated_projects_edit_tool_is_not_gated(ticket_gate_env, monkeypatch):
+    """The record lists alpha's edit tool but generates no project, so a session
+    that is not alpha's (here branch mode) does not watch it. A generated
+    project's tools are watched in branch mode too (C12a design item 4:
+    test_another_generated_projects_edit_tool_is_gated)."""
     _record(ticket_gate_env, monkeypatch)
-    hook_state.stamp_session_start("g2")                     # branch mode: no project stamped
+    hook_state.stamp_session_start("g2")                     # branch mode: not alpha's session
     rc, out = _mcp(ticket_gate_env, "g2", "mcp__Foo__write_thing", {"path": "Assets/A.cs"})
     assert rc == 0 and out is None
     assert _events(ticket_gate_env.tmp) == [("skipped", "ungated-tool")]

@@ -881,6 +881,7 @@ def test_a_holder_that_no_longer_declares_the_server_stops_holding_it(gen, how):
     _alpha_web(gen, "http://127.0.0.1:9000/mcp")
     _use(gen, "alpha")
     brain = gen["brain"]
+    assert _json(brain / ".mcp.json")["mcpServers"]["WebTool"] == {"type": "http", "url": "http://127.0.0.1:9000/mcp"}
     beta = generator.read_record()["generated"]["beta"]
     assert "WebTool" not in beta["mcp_json"]["servers"]
     assert "WebTool" not in beta["settings_local"]["enabledMcpjsonServers"]
@@ -1029,6 +1030,51 @@ def test_a_stale_lock_another_run_moved_first_is_no_takeover_warn(gen, monkeypat
     monkeypatch.setattr(generator, "_take_over", moved_by_another_run)
     assert _use(gen, "beta") == []
     assert not generator.lock_path().exists() and generator.generated_projects() == ["beta"]
+
+
+def _lock_reads(monkeypatch, gone, release):
+    """_read_bytes of the lock file reads it as gone (None) for the first `gone`
+    calls, as when its holder released it between the failed create and the
+    read; `release` really removes it at the first such read, so the retry's
+    create succeeds. Every read of the lock is counted; other files read as before."""
+    real = generator._read_bytes
+    reads = []
+
+    def read(path):
+        if path != generator.lock_path():
+            return real(path)
+        reads.append(path)
+        if len(reads) > gone:
+            return real(path)
+        if release:
+            path.unlink()
+        return None
+    monkeypatch.setattr(generator, "_read_bytes", read)
+    return reads
+
+
+def test_a_lock_released_between_the_create_and_the_read_is_retried(gen, monkeypatch):
+    """C12a F5: the `raw is None` retry in _lock."""
+    _hold_lock(os.getpid(), _ago(1))
+    reads = _lock_reads(monkeypatch, gone=1, release=True)
+    assert _use(gen, "beta") == []
+    assert len(reads) == 1 and generator.generated_projects() == ["beta"]
+    assert not generator.lock_path().exists()
+
+
+def test_a_lock_that_keeps_reading_as_released_refuses_after_three_attempts(gen, monkeypatch):
+    """C12a F5: the retry gives up; the third attempt refuses as a held lock does."""
+    _use(gen, "beta")
+    lock = _hold_lock(os.getpid(), _ago(1))
+    held = lock.read_bytes()
+    reads = _lock_reads(monkeypatch, gone=3, release=False)
+    before = gen["snapshot"]()
+    with pytest.raises(GeneratorError) as e:
+        _use(gen, "alpha")
+    assert str(e.value) == (f"another simplex project use or clean is running: {lock} is held by an unknown "
+                            "process, started unknown; wait for it to finish, or remove the file if that process "
+                            "is gone")
+    assert len(reads) == 3 and gen["snapshot"]() == before and lock.read_bytes() == held
 
 
 def test_a_young_lock_of_a_gone_process_still_refuses(gen):

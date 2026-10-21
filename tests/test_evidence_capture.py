@@ -338,7 +338,11 @@ def test_a_listed_mcp_tool_in_a_stamped_session_is_an_edit(env, record):
 
 @pytest.mark.parametrize("tool,project", [("mcp__Foo__read_thing", "alpha"),
                                           ("mcp__Foo__write_thing", None)])
-def test_an_unlisted_or_unstamped_mcp_tool_writes_nothing(env, record, tool, project):
+def test_an_unlisted_tool_or_a_listed_but_not_generated_projects_tool_writes_nothing(env, record, tool, project):
+    """An MCP tool alpha's list does not name, in alpha's session; and alpha's
+    listed tool in a session that is not alpha's (branch mode), where the record
+    generates no project. A generated project's tools are edits in branch mode
+    too (C12a design item 4: test_another_generated_projects_edit_tool_is_an_edit)."""
     hook_state.stamp_session_start("s1", project=project)
     rc, out = env.run(tool, {"path": "Assets/Scripts/A.cs"}, {})
     assert rc == 0 and out is None
