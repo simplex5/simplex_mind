@@ -23,3 +23,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D2-179 — Group plan C8: generator (roles, procedures, uses, MCP servers, plugins) + generation record database/generated.json + simplex project use/--clear integration + changeover refusals (extra branch content; no merge base)
 
+## 04-2026-10-20_project-hook-relay-manual-tests.md — 2026-10-21 12:35
+
+**Result:** 18 of 18 ticked by the user in the runner, no notes; answered live on D2 (C4 and C9 corrected for C8 and C12a first): the relay's start-up command, a blocked shell call and a stop held back once confirmed
+
+**Tickets:**
+- SIMP-D2-177 — Group plan C7: project hook relay (neutral core + Claude Code translator, six events incl. SubagentStop); ticket gate and evidence capture on mcp__.* deciding from the generation record; generic project-implementer agent
+
