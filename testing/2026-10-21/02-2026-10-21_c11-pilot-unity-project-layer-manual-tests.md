@@ -16,7 +16,7 @@ The brain runs those commands through its relay.
 The brain's `animal-town` branch is unchanged and stays the way back until you confirm this checklist. Your
 interactive session in section C is gate G5: plan step C11 counts as confirmed on your word.
 
-**Verified against:** e01891ef7389bc1e962efded5e1f2ef04be89492 (Unity repo `6a31207`)
+**Verified against:** 0fca7ba6274aa49314400e03372a908e6acb3c47 (Unity repo `6a31207`)
 **Covers:** src/utils/agent_skills/project_relay/core.py, src/utils/agent_skills/project_relay/claude_code.py, src/utils/agent_skills/project_relay/generator.py, src/utils/agent_skills/project_relay/manifest.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py, src/utils/agent_skills/memory/session_digest.py; Unity repo simplex.yaml, simplex/, simplex-systems.md, Tools/simplex/, CLAUDE.md.ref
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -31,7 +31,7 @@ code (a different branch runs different code; verify after the merge, not before
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `e01891e` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `0fca7ba` or later.
 - [ ] The Unity editor has PROJECT_ANIMAL_TOWN open (section C needs it):
       ```
       unity status
