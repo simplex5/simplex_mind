@@ -488,6 +488,10 @@ by side, each session uses only its own project's agents and skills (the agent g
 back to branch mode is `--clear`, then `clean --all`, then `git checkout <branch>`. The digest reads the project's
 systems file from the manifest's `systems:` key and adds a `GENERATED FILES DIFFER:` line when the
 record has drifted; doctor has a `generation record` check.
+Since C13a (SIMP-D1-139) `simplex project add <name> --path <dir> --prefix <PFX>` registers a new project with no
+brain branch: a `projects.yaml` entry with no `branch:`, and its ref file, `simplex-systems.md` and ticket database
+created in its own folder when missing; doctor accepts a branchless entry. C13 migrates existing projects the same way
+and archives their brain branches.
 
 **Checklist agent pass** (SIMP-D1-110, 2026-10-20). After a checklist is written the agent runs it first: the
 `checklist-pass` skill (`.claude/skills/checklist-pass/`: procedure, verifier brief, `make_brain_sandbox.sh` for a
