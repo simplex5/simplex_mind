@@ -59,6 +59,9 @@ Leave blank for the user: looks (colours, layout), the user's own desktop and te
 (`/clear`, typing in a running interactive session), long flows where the user's experience is the point.
 A step whose precondition was an earlier step you left blank: do it if you can set up the precondition yourself in
 the sandbox; otherwise leave it.
+A step you leave for the user runs on the user's brain, where none of your sandbox steps happened. When it needs what
+an earlier step made (a registered project, a ticket, a file, a setting) and its own command does not create it, mark
+it `[agent] FAIL (CHECKLIST STALE): needs its own setup of <what>` so the orchestrator adds the setup to that step.
 
 ## How to mark a step
 A step passes only when you saw its Pass line come true in this run, in the sandbox, after following its action.

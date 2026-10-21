@@ -49,6 +49,12 @@ script refuses any other root inside the live brain.
   is readable from the page (headless Chrome).
 - **Leave for the user:** looks, physical feel, the user's own desktop or terminal, interactive-only actions such
   as `/clear`, and real subagent launches that would spend at that agent's model.
+- **A step left for the user sets up its own state (SIMP-D1-139 F6, user decision 2026-10-21).** Everything the pass
+  ran happened in the sandbox, not on the user's brain. When a step left for the user needs what an earlier step made
+  (a registered project, a ticket, a file, a setting), that step's own command creates it on the live brain first,
+  and the cleanup step after it says to run it even when it already shows the agent's mark. Correct the step as in
+  section 4 before sending marks. (Checklist 08 of 2026-10-21: B1's `simplex project add` ran only in the sandbox,
+  so the user's C1 `simplex project use` said unknown project.)
 - **Steps that need a real Claude Code session:** run `claude -p --model opus --effort low` headless from the copy, prompt on
   stdin (env.sh already removed `ANTHROPIC_API_KEY`, so it uses the claude.ai login). Check what the session says
   against the copy's own records.
