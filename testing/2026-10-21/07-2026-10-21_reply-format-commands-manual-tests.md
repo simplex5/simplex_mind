@@ -41,13 +41,14 @@ current session, or start `claude` in a second terminal in `/home/simplex/projec
 
 - [ ] **B1. Every item for you carries its command.** In the new session, type:
       ```
-      question: what do I still need to do myself for the project layer update, with the commands?
+      question: the Shop Smart rebuild branch and the dashboard's develop are unpushed; what do I do to push both, and what do I check first?
       ```
-      Pass: the reply is in outline form. Each item that is a command for you (for example pushing Shop Smart's rebuild
-      branch or the dashboard's develop) has the exact command under it, such as
-      `cd /home/simplex/projects/app_test2 && git push origin feature/SHOP-D1-274-pantry-rebuild`.
+      Pass: the reply is in outline form, and every item for you carries its exact command under it: a check (for
+      example `git -C /home/simplex/projects/app_test2 status -sb`) and the push itself, such as
+      `cd /home/simplex/projects/app_test2 && git push origin feature/SHOP-D1-274-pantry-rebuild`, and the same two for
+      `/home/simplex/projects/simplex_dashboard` on `develop`.
       Fail: an item says what to do ("push the branch") with no command.
-      **Expected, do not report:** items with no command (marking a checklist, deciding something) have none.
+      **Expected, do not report:** the session runs no push itself; a question only answers.
 
 ---
 
