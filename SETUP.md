@@ -178,8 +178,8 @@ Statusline (optional, not installed by `bootstrap.sh`): `cp scripts/statusline.s
 
 ## Add a project
 
-A project is a separate repo the brain tracks. It gets its own branch in simplex_mind, its own
-ticket prefix, and one ref file. Everything project-specific lands on **the project's branch**;
+A project is a separate repo the brain tracks, with its own ticket prefix and one ref file. Under the project layer
+(SIMP-D1-139) it has **no simplex_mind branch**: everything project-specific lives in the project's own repo, and
 `master` and `develop` stay project-free (CLAUDE.md guardrails).
 
 **Step 0 — Ask for the project path** (e.g. `~/projects/my-project`) and read its existing
@@ -194,36 +194,36 @@ how to integrate the simplex_mind protocol with that file:
 
 **Step 2 — Ticket prefix:** 3–5 uppercase letters (`CORN`, `FLUX`, `EGG`); validate it.
 
-**Step 3 — Create the project branch from `master`**, then register the project in
-`projects.yaml` (local, never committed):
+**Step 3 — Register it** (writes the local `projects.yaml` entry with no `branch:`, and creates the ref file,
+`simplex-systems.md` and the project's ticket database in its folder when they are missing; it never makes a brain
+branch and never commits). `--ref-file` names the ref file when it is not `CLAUDE.md.ref`; a path starting with `~` is
+kept as typed, any other is written absolute:
 
 ```bash
-git checkout master && git pull --ff-only && git checkout -b my-project
-```
-```yaml
-machine: L1
-projects:
-  my-project:
-    path: ~/projects/my-project
-    ref_file: CLAUDE.md.ref
-    ticket_prefix: PROJ
-    branch: my-project
+venv/bin/simplex project add my-project --path ~/projects/my-project --prefix PROJ
 ```
 
-Now the project is active (the branch matches; this holds in branch mode, with no `active_project` setting — `simplex project list` shows `active_project: none (branch mode)`). Create the first ticket for the onboarding work
+It prints what it wrote or kept, a WARN when the folder is not a git repo or does not ignore `database/`, and the
+`git -C … add … && git -C … commit …` line for step 9.
+
+The rest of the onboarding runs in this same session, which still has no project: give the ticket tools
+`--target my-project` and `memory_write.py` `--scope my-project`. Create the first ticket for the onboarding work
 itself before editing files.
+
+Expected, do not act on it: the ticket gate in this session checks the brain's own tickets, so the first edit in
+the project folder may show one `[ticket-gate: …]` warning although the onboarding ticket exists in the project's
+database. Do not create a SIMP ticket for it.
 
 **Step 4 — Project goals:** top 1–3 goals, one sentence each.
 
 **Step 5 — Existing code check.** If the project has source code:
 (a) auto-summarise it into memory, (b) learn as we go, or (c) the user briefs you.
 
-**Step 6 — Seed memory** with name, description, goals and stack via `memory_write.py`
-(auto-scoped to the project), and on the project branch only, optionally in
-`database/memory/MEMORY.md`.
+**Step 6 — Seed memory** with name, description, goals and stack via `memory_write.py --scope my-project`.
+Systems the project ships go in its `simplex-systems.md`, which the digest reads while the project is active.
 
-**Step 7 — Create the project ref file** `<project>/CLAUDE.md.ref`, registered under
-`ref_file`.
+**Step 7 — Fill in the ref file** (`<project>/CLAUDE.md.ref`, or the name `--ref-file` gave; step 3 wrote a
+template; `ref_file` names it).
 
 > **Write it agent-agnostic.** `ref_file` is a single key, so this one file is read by *every*
 > agent: Claude Code, Codex, Cursor, Windsurf. The name is conventional, not functional; do
@@ -238,14 +238,25 @@ itself before editing files.
 > than attempting instructions for tools they lack. Unfenced agent-specific instructions are the
 > defect: an agent that cannot follow them will either fail trying or discard the whole file.
 
-**Step 8 — Commit on the project branch** (never on master/develop):
+**Step 8 — Its own agents, skills, hooks or MCP servers** (only when it needs them): a `simplex.yaml` in the project
+repo declares them (docs/project-layer-spec.md section 3); `simplex project use` generates them as
+`<project>--<name>`. Without one the project uses the brain's `project-implementer`.
 
-```bash
-venv/bin/python src/utils/agent_skills/git_commit.py commit -m "onboarding: register my-project (PROJ-L1-001)"
-```
+**Step 9 — Commit in the project's repo** with the line step 3 printed (native git there; pushing is yours).
 
-**Step 9 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY`
-(warnings allowed); the next session's digest shows `[ref-file: … injected — N lines]`.
+**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a new session (`/clear` or a fresh
+`claude`).
+
+**Step 11 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY` (warnings allowed); the
+new session's digest shows `Project: my-project` and `[ref-file: … injected — N lines]`.
+
+### Use an existing project on this machine
+
+For a project already on the project layer elsewhere (its repo holds its ref file and `simplex-systems.md`, maybe a
+`simplex.yaml`): clone its repo, then run step 3 with its path, its **existing** prefix and, when its ref file is not
+`CLAUDE.md.ref`, `--ref-file <its ref file>` (the files there are kept; only the entry and a ticket database are
+added), then step 10. Its tickets on other machines stay in their own databases; ticket ids carry the machine's
+segment, so they never collide.
 
 ---
 

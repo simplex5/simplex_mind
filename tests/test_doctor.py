@@ -188,6 +188,23 @@ def test_projects_yaml_warns_on_missing_ref_file(fake_repo):
     assert doctor.check_projects_yaml(root)["level"] == doctor.OK
 
 
+# ── SIMP-D1-139: an entry with no branch: is normal (project layer) ──────────
+
+def test_projects_yaml_accepts_a_branchless_entry_and_still_warns_on_a_missing_path(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    proj = root / "proj"
+    proj.mkdir()
+    (proj / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    entry = "  p:\n    path: {}\n    ref_file: CLAUDE.md.ref\n    ticket_prefix: PRJ\n"
+    (root / "projects.yaml").write_text(f"machine: T9\nprojects:\n{entry.format(proj)}", encoding="utf-8")
+    assert doctor.check_projects_yaml(root) == doctor._result("projects.yaml", doctor.OK, "1 project(s), machine T9")
+    (root / "projects.yaml").write_text(f"machine: T9\nprojects:\n{entry.format(root / 'gone')}", encoding="utf-8")
+    res = doctor.check_projects_yaml(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == f"project 'p' path does not exist: {root / 'gone'}"
+
+
 # ── SIMP-D2-102 weekly retire sweep ──────────────────────────────────────────
 
 def test_memory_sweep_check_states(fake_repo):

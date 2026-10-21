@@ -139,17 +139,17 @@ calls per run) only with `--with-audit`. The sweep and audit only queue candidat
 in-session approval. `scripts/setup_cron.sh --print` shows the block without installing it;
 `scripts/setup_cron.sh --remove` removes it.
 
-**Projects** are added afterwards, each on its own simplex_mind branch — see
+**Projects** are added afterwards, each from its own repo (no simplex_mind branch) — see
 [Adding a Project](#adding-a-project).
 
 ## Adding a Project
 
 Full agent-guided flow: [SETUP.md#add-a-project](SETUP.md#add-a-project).
 
-1. Add an entry to `projects.yaml` with `path`, `ref_file`, `ticket_prefix`, and `branch`
-2. Create `CLAUDE.md.ref` in the project root with project-specific instructions
-3. Create the project's branch in simplex_mind from master (not from `develop`, where a fresh machine works): `git checkout master && git pull --ff-only && git checkout -b <branch>`
-4. With `<branch>` checked out and no `active_project` setting (branch mode), the project is active; start a new session — your agent will load the new project's instructions. Commit the onboarding on that branch, never on `master`/`develop`
+1. Register it: `simplex project add <name> --path <dir> --prefix <PFX>` (`--ref-file <file>` when the ref file is not `CLAUDE.md.ref`) writes the local `projects.yaml` entry (no `branch:`) and creates the ref file, `simplex-systems.md` and the ticket database in the project's own folder when missing. It never makes a simplex_mind branch and never commits.
+2. Fill in the ref file (`CLAUDE.md.ref`) with the project's facts; add a `simplex.yaml` only when the project needs its own agents, skills, hooks or MCP servers.
+3. Switch it on: `simplex project use <name>`, then start a new session; your agent loads the project's instructions.
+4. Commit the new files in the project's own repo (`project add` prints the line). An existing project on a new machine: clone its repo and run the same `project add` with its existing prefix and its ref file's name (its files are kept).
 
 The active project is the local `active_project` setting when one is set (`simplex project use <name>` writes it and generates the project's agents, skills and MCP servers from its manifest, beside those of projects generated before, refusing a project whose old brain branch still carries more than its systems.md section; each session uses only its own project's agents and skills, the others are listed but refused and a branch-mode session uses none; `simplex project use --clear` clears the setting only and `simplex project clean <name>|--all` removes generated files; start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project)). With no setting it is derived from the current simplex_mind git branch (matching against each project's `branch:` field), as before: this is branch mode, reached from the setting by `simplex project use --clear`, then `simplex project clean --all`, then `git checkout <branch>`. On `master` or `develop` with no setting, no project is active. A freshly initialized machine sits on `develop` (`bootstrap.sh` switches the clone there from `master`) and both stay project-free.
 

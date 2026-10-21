@@ -148,7 +148,7 @@ projects:
     path: ~/projects/my-project
     ref_file: CLAUDE.md.ref
     ticket_prefix: PROJ
-    branch: my-project        # simplex_mind branch for this project
+    # branch: my-project      # only for a project still in branch mode (no new project gets one)
 ```
 
 - `projects.yaml` is a **local config file** (gitignored, never committed). It is identical everywhere — not per-branch.
@@ -157,8 +157,8 @@ projects:
   shell at session start; the `active_project` setting in the local `database/config.json`; and last
   the current simplex_mind git branch (whichever project's `branch:` matches). With no setting the
   branch alone decides, exactly as before (**branch mode**).
-- Each project has a dedicated `branch` in simplex_mind for project-specific work (until its migration
-  to the project layer archives it).
+- A project still in branch mode has a dedicated `branch` in simplex_mind (until its migration
+  to the project layer archives it); a project added since C13a has none.
 - **To switch projects:** `simplex project use <name>` writes the setting and generates the project's agents,
   skills and MCP servers from its manifest, beside those of projects generated before (it refuses a project whose
   old brain branch still carries more than its systems.md section). Each session uses only its own project's
@@ -168,8 +168,14 @@ projects:
   Branch mode stays reachable: the way back is `simplex project use --clear`, then `simplex project clean --all`,
   then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
   branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
-- To add a project: add an entry with `path`, `ref_file`, `ticket_prefix`, and `branch`.
-- New project branches are always created from `master`.
+- **To add a project** (SIMP-D1-139): `simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]`
+  registers it with no `branch:` and creates its ref file, `simplex-systems.md` and ticket database in the project's own
+  folder when missing (never a brain branch, never a commit there); a `simplex.yaml` only when the project
+  needs its own agents, skills, hooks or MCP servers (docs/project-layer-spec.md section 3); then
+  `simplex project use <name>`. An existing project on a new machine: clone its repo, then the same
+  `simplex project add` with its existing prefix and `--ref-file` naming its ref file when that is not
+  `CLAUDE.md.ref` (its files are kept), then `simplex project use`.
+  `branch:` stays only on a project still in branch mode.
 - CLAUDE.md protocols are shared — protocol changes land on `develop`, merge to `master` once verified, then project branches merge from `master` (ask the user which).
 
 ### Ref files are agent-agnostic
@@ -231,6 +237,7 @@ simplex ticket merge <CHILD> --into <PARENT> --dry-run   # fold a ticket into th
 simplex memory search --query "..."
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
+simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   # registers a project the project-layer way: projects.yaml entry with no branch, its ref file, simplex-systems.md and ticket database in its own folder when missing; never a brain branch or a commit (SIMP-D1-139)
 simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); then start a new session
 simplex project clean <name>       # removes one generated project's files (--all: every one); back to branch mode: project use --clear, project clean --all, git checkout <branch>
 simplex project list

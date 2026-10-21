@@ -4,9 +4,11 @@ writes the local active_project setting and never runs git checkout
 (SIMP-D1-121)."""
 import json
 import os
+import shlex
 import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -578,7 +580,232 @@ def test_project_list_header_marks_an_invalid_setting_ignored(fake_projects, on_
     assert any(line.startswith("* alpha") for line in lines[1:])
 
 
+# ── simplex project add (plan step C13a, SIMP-D1-139) ─────────────────────────
+
+_ADD_HEAD = """\
+# Local config: gitignored, never committed.
+machine: T9
+projects:
+  alpha:            # the first project
+    path: {alpha}
+    ref_file: CLAUDE.md.ref
+    ticket_prefix: ALPH
+    branch: alpha-branch
+
+  # beta is parked
+  beta:
+    path: {beta}
+    ticket_prefix: Beta
+    branch: beta
+"""
+_ADD_TAIL = """\
+# a note after the block
+editor: vim
+"""
+
+
+@pytest.fixture
+def add_env(fake_projects, tmp_path, monkeypatch):
+    """projects.yaml with comments, two entries and a key after the block; an
+    empty project folder `gamma`; git never looks above tmp_path; ~ is tmp_path."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    head = _ADD_HEAD.format(alpha=fake_projects["proj_dir"], beta=tmp_path / "beta")
+    fake_projects["yaml"].write_bytes((head + _ADD_TAIL).encode("utf-8"))
+    gamma = tmp_path / "gamma"
+    gamma.mkdir()
+    return {"yaml": fake_projects["yaml"], "head": head, "gamma": gamma, "alpha": fake_projects["proj_dir"]}
+
+
+def _entry(path, ref="CLAUDE.md.ref", name="gamma", prefix="GAMA"):
+    return f"  {name}:\n    path: {path}\n    ref_file: {ref}\n    ticket_prefix: {prefix}\n"
+
+
+def _tree(folder):
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*")) if folder.exists() else None
+
+
+def _git_init(folder):
+    subprocess.run(["git", "-C", str(folder), "-c", "init.defaultBranch=trunk", "init", "-q"], check=True,
+                   capture_output=True)
+
+
+def test_project_add_appends_a_branchless_entry_keeping_every_other_byte(add_env, no_checkout, capsys):
+    gamma = add_env["gamma"]
+    assert cli.main(["project", "add", "gamma", "--path", str(gamma), "--prefix", "GAMA"]) == 0
+    assert add_env["yaml"].read_bytes() == (add_env["head"] + _entry(gamma) + _ADD_TAIL).encode("utf-8")
+    cfg = project_resolver.load_projects(refresh=True)["gamma"]
+    assert (cfg["path"], cfg["ref_file"], cfg["ticket_prefix"], cfg["branch"]) == (
+        str(gamma), "CLAUDE.md.ref", "GAMA", None)
+    assert project_resolver.load_projects()["alpha"]["branch"] == "alpha-branch"
+    assert capsys.readouterr().out == (
+        f"OK wrote {add_env['yaml']}: added gamma (path, ref_file, ticket_prefix; no branch)\n"
+        f"OK wrote {gamma / 'CLAUDE.md.ref'}\n"
+        f"OK wrote {gamma / 'simplex-systems.md'}\n"
+        f"OK wrote {gamma / 'database' / 'tickets.db'}\n"
+        f"WARN {gamma} is not a git repo\n"
+        "Next: simplex project use gamma, then start a new session (/clear or a fresh claude)\n")
+
+
+def test_project_add_creates_the_project_files(add_env, no_checkout, capsys):
+    import sqlite3
+    gamma = add_env["gamma"]
+    assert cli.main(["project", "add", "gamma", "--path", str(gamma), "--prefix", "GAMA",
+                     "--ref-file", "AGENTS.ref"]) == 0
+    ref = (gamma / "AGENTS.ref").read_text(encoding="utf-8")
+    assert ref.startswith("# gamma: project reference\n\n")
+    assert f"- Path: {gamma}\n- Ticket prefix: GAMA\n" in ref
+    assert "- Working branch: not a git repo\n" in ref
+    assert "## Claude Code only: subagent delegation\n" in ref
+    assert (gamma / "simplex-systems.md").read_text(encoding="utf-8").startswith("# Systems: gamma\n")
+    with sqlite3.connect(gamma / "database" / "tickets.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone() == (0,)
+    assert project_resolver.load_projects(refresh=True)["gamma"]["ref_file"] == "AGENTS.ref"
+
+
+def test_project_add_keeps_an_existing_ref_file_untouched(add_env, no_checkout, capsys):
+    gamma = add_env["gamma"]
+    (gamma / "CLAUDE.md.ref").write_bytes(b"my own rules\r\n")
+    assert cli.main(["project", "add", "gamma", "--path", str(gamma), "--prefix", "GAMA"]) == 0
+    assert (gamma / "CLAUDE.md.ref").read_bytes() == b"my own rules\r\n"
+    out = capsys.readouterr().out
+    assert f"OK kept {gamma / 'CLAUDE.md.ref'}\n" in out
+    assert f"OK wrote {gamma / 'simplex-systems.md'}\n" in out
+
+
+def test_project_add_turns_a_bootstrap_empty_block_into_a_block(fake_projects, tmp_path, no_checkout, capsys):
+    gamma = tmp_path / "gamma"
+    gamma.mkdir()
+    fake_projects["yaml"].write_bytes(b"# Local config\nmachine: T9\nprojects: {}\n")
+    assert cli.main(["project", "add", "gamma", "--path", str(gamma), "--prefix", "GAMA"]) == 0
+    assert fake_projects["yaml"].read_bytes() == (
+        "# Local config\nmachine: T9\nprojects:\n" + _entry(gamma)).encode("utf-8")
+    assert project_resolver.get_project("gamma")["ticket_prefix"] == "GAMA"
+
+
+@pytest.mark.parametrize("argv, error", [
+    (["alpha", "--path", "{gamma}", "--prefix", "GAMA"], "ERROR project 'alpha' is already registered"),
+    (["gamma", "--path", "{gamma}", "--prefix", "BETA"], "ERROR ticket prefix BETA is already used by beta (Beta)"),
+    (["gamma", "--path", "{gamma}", "--prefix", "SIMP"], "ERROR ticket prefix SIMP is already used by simplex_mind"),
+    (["gamma", "--path", "~/proj_alpha", "--prefix", "GAMA"],
+     "ERROR path ~/proj_alpha is already registered as alpha"),
+    (["gamma", "--path", "{gamma}", "--prefix", "GA"], "ERROR ticket prefix 'GA' must be 3 to 5 uppercase"),
+    (["gamma", "--path", "{gamma}", "--prefix", "GAMMAS"], "ERROR ticket prefix 'GAMMAS' must be 3 to 5"),
+    (["gamma", "--path", "{gamma}", "--prefix", "GAM1"], "ERROR ticket prefix 'GAM1' must be 3 to 5"),
+    (["bad/name", "--path", "{gamma}", "--prefix", "GAMA"], "ERROR project name 'bad/name' must be a slug"),
+    (["gamma", "--path", "{gamma}/nowhere", "--prefix", "GAMA"], "is not an existing directory"),
+    (["simplex_mind", "--path", "{gamma}", "--prefix", "GAMA"], "ERROR simplex_mind is the brain, not a project"),
+    (["gamma", "--path", "{gamma}", "--prefix", "GAMA", "--ref-file", "docs/REF.md"],
+     "ERROR --ref-file 'docs/REF.md' must be a plain file name"),
+    (["gamma", "--path", "{gamma}", "--prefix", "GAMA", "--ref-file", ".."],
+     "ERROR --ref-file '..' must be a plain file name"),
+    (["Alpha", "--path", "{gamma}", "--prefix", "GAMA"],
+     "ERROR project 'Alpha' differs only in letter case from the registered 'alpha'"),
+    (["gamma", "--path", "{gamma}", "--prefix", "GAMA", "--ref-file", "simplex-systems.md"],
+     "ERROR --ref-file 'simplex-systems.md' would make the ref file and the systems file one file"),
+    (["gamma", "--path", "{gamma}", "--prefix", "GAMA", "--ref-file", "Simplex-Systems.MD"],
+     "ERROR --ref-file 'Simplex-Systems.MD' would make the ref file and the systems file one file"),
+])
+def test_project_add_refusals_write_nothing(add_env, no_checkout, capsys, argv, error):
+    gamma, alpha = add_env["gamma"], add_env["alpha"]
+    before = add_env["yaml"].read_bytes()
+    trees = (_tree(gamma), _tree(alpha))
+    argv = [a.replace("{gamma}", str(gamma)) for a in argv]
+    assert cli.main(["project", "add", *argv]) == 1
+    captured = capsys.readouterr()
+    assert error in captured.err.replace(str(gamma), "{gamma}")
+    assert captured.out == ""
+    assert add_env["yaml"].read_bytes() == before
+    assert (_tree(gamma), _tree(alpha)) == trees
+
+
+def test_project_add_puts_projects_yaml_back_when_it_does_not_read_back(fake_projects, tmp_path, no_checkout,
+                                                                        capsys):
+    """Entries indented by four spaces: the 2-space entry breaks the YAML, so the
+    file's previous bytes are restored and no project file is written."""
+    gamma = tmp_path / "gamma"
+    gamma.mkdir()
+    text = f"machine: T9\nprojects:\n    alpha:\n        path: {fake_projects['proj_dir']}\n".encode("utf-8")
+    fake_projects["yaml"].write_bytes(text)
+    assert cli.main(["project", "add", "gamma", "--path", str(gamma), "--prefix", "GAMA"]) == 1
+    assert "its previous contents were put back" in capsys.readouterr().err
+    assert fake_projects["yaml"].read_bytes() == text
+    assert _tree(gamma) == []
+
+
+def test_project_add_in_a_git_repo_names_the_commit_and_the_missing_ignore(add_env, no_checkout, capsys):
+    gamma = add_env["gamma"]
+    _git_init(gamma)
+    assert cli.main(["project", "add", "gamma", "--path", str(gamma), "--prefix", "GAMA"]) == 0
+    out = capsys.readouterr().out
+    assert "- Working branch: trunk\n" in (gamma / "CLAUDE.md.ref").read_text(encoding="utf-8")
+    assert "is not a git repo" not in out
+    assert (f"WARN {gamma}'s git does not ignore database/tickets.db: add database/ to its .gitignore\n") in out
+    where = shlex.quote(str(gamma))
+    assert (f"git -C {where} add CLAUDE.md.ref simplex-systems.md && "
+            f"git -C {where} commit -m \"docs: simplex_mind project files\"\n") in out
+    assert out.endswith("Next: simplex project use gamma, then start a new session (/clear or a fresh claude)\n")
+
+
+def test_project_add_in_a_repo_that_ignores_database_names_only_the_files_it_wrote(add_env, no_checkout, capsys):
+    gamma = add_env["gamma"]
+    _git_init(gamma)
+    (gamma / ".gitignore").write_text("database/\n", encoding="utf-8")
+    (gamma / "CLAUDE.md.ref").write_text("mine\n", encoding="utf-8")
+    assert cli.main(["project", "add", "gamma", "--path", str(gamma), "--prefix", "GAMA"]) == 0
+    out = capsys.readouterr().out
+    assert "does not ignore" not in out
+    where = shlex.quote(str(gamma))
+    assert (f"git -C {where} add simplex-systems.md && git -C {where} commit -m "
+            "\"docs: simplex_mind project files\"\n") in out
+
+
+def test_project_add_writes_a_relative_path_as_absolute_and_its_files_beside_it(add_env, no_checkout, capsys,
+                                                                               monkeypatch):
+    """`--path .` from inside the project folder: projects.yaml names the folder
+    absolutely, so the resolver (reading from the brain folder) finds the project's
+    files there and never the brain's own."""
+    gamma, brain = add_env["gamma"], project_resolver._REPO_ROOT
+    monkeypatch.chdir(gamma)
+    assert cli.main(["project", "add", "gamma", "--path", ".", "--prefix", "GAMA"]) == 0
+    monkeypatch.chdir(brain)
+    written = [line for line in add_env["yaml"].read_text(encoding="utf-8").splitlines()
+               if line.startswith("    path: ") and "proj_alpha" not in line and "beta" not in line]
+    assert len(written) == 1 and Path(written[0][len("    path: "):]).is_absolute()
+    cfg = project_resolver.load_projects(refresh=True)["gamma"]
+    assert Path(cfg["path"]).resolve() == gamma.resolve()
+    assert project_resolver.get_ticket_db_path("gamma").resolve() == (gamma / "database" / "tickets.db").resolve()
+    assert (gamma / "CLAUDE.md.ref").is_file() and (gamma / "database" / "tickets.db").is_file()
+    assert not (brain / "CLAUDE.md.ref").exists() and not (brain / "database" / "tickets.db").exists()
+    assert f"- Path: {written[0][len('    path: '):]}\n" in (gamma / "CLAUDE.md.ref").read_text(encoding="utf-8")
+
+
+def test_project_add_keeps_a_tilde_path_as_typed(add_env, no_checkout, capsys):
+    gamma = add_env["gamma"]                        # HOME is tmp_path, so ~/gamma is this folder
+    assert cli.main(["project", "add", "gamma", "--path", "~/gamma", "--prefix", "GAMA"]) == 0
+    assert add_env["yaml"].read_bytes() == (add_env["head"] + _entry("~/gamma") + _ADD_TAIL).encode("utf-8")
+    assert Path(project_resolver.load_projects(refresh=True)["gamma"]["path"]).resolve() == gamma.resolve()
+    assert (gamma / "simplex-systems.md").is_file() and (gamma / "database" / "tickets.db").is_file()
+    assert "- Path: ~/gamma\n" in (gamma / "CLAUDE.md.ref").read_text(encoding="utf-8")
+
+
+def test_project_add_quotes_a_value_yaml_would_read_as_another_type(add_env, no_checkout, capsys):
+    gamma = add_env["gamma"]
+    assert cli.main(["project", "add", "on", "--path", str(gamma), "--prefix", "YES"]) == 0
+    text = add_env["yaml"].read_text(encoding="utf-8")
+    assert "\n  'on':\n" in text and "\n    ticket_prefix: 'YES'\n" in text
+    assert project_resolver.load_projects(refresh=True)["on"]["ticket_prefix"] == "YES"
+
+
+def test_project_add_usage_errors_exit_2(add_env, no_checkout, capsys):
+    assert cli.main(["project", "add", "gamma", "--path", str(add_env["gamma"])]) == 2
+    assert "usage: simplex project add <name> --path <dir> --prefix <PFX>" in capsys.readouterr().err
+    assert _tree(add_env["gamma"]) == []
+
+
 # ── SIMP-D2-104: piped output is UTF-8 regardless of the shell ───────────────
+
 
 class _Stream:
     def __init__(self, encoding):

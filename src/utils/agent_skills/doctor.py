@@ -123,9 +123,9 @@ def check_projects_yaml(root: Path) -> dict:
     issues = []
     if not data.get("machine"):
         issues.append("top-level machine: key missing (ticket IDs need it)")
+    # An entry with no branch: is normal: the project layer switches it on with
+    # simplex project use, not a brain branch (SIMP-D1-139).
     for name, cfg in (data.get("projects") or {}).items():
-        if not cfg.get("branch"):
-            issues.append(f"project '{name}' has no branch:")
         path = cfg.get("path")
         if path and not Path(path).expanduser().exists():
             issues.append(f"project '{name}' path does not exist: {path}")

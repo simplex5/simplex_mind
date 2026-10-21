@@ -90,9 +90,9 @@ If it stops with `bootstrap: FAILED — …`, the line names the fix; see
 ## Step 3 — Add your project
 
 After initialize the agent offers to add a project (or just say `add a project`). Give it the
-project's path (e.g. `~/projects/my-project`); it asks for a name, ticket prefix and goals, creates the
-project's own simplex_mind branch from `master`, registers it in `projects.yaml` (local
-config — gitignored, never committed) and writes the project's reference file. The full flow
+project's path (e.g. `~/projects/my-project`); it asks for a name, ticket prefix and goals, registers the
+project in `projects.yaml` with `simplex project add` (local config, gitignored, never committed; no
+simplex_mind branch) and writes the project's reference file in the project's own folder. The full flow
 is [SETUP.md#add-a-project](SETUP.md#add-a-project). Brain-only is a complete setup; projects
 can be added any time.
 
