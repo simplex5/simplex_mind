@@ -736,9 +736,12 @@ def check_generated_ignored(root: Path) -> dict:
     spec 7, 8 rule 7): a sample path per .gitignore pattern."""
     name = "generated paths ignored"
     try:
-        r = subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", "check-ignore", "--no-index",
-                            "--stdin"], input="\n".join(GENERATED_PATHS) + "\n", capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=10)
+        # Bytes in: a text-mode pipe on Windows writes "\r\n", and git reads the "\r" as part of the path.
+        p = subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", "check-ignore", "--no-index",
+                            "--stdin"], input=("\n".join(GENERATED_PATHS) + "\n").encode("utf-8"),
+                           capture_output=True, timeout=10)
+        r = subprocess.CompletedProcess(p.args, p.returncode, p.stdout.decode("utf-8", "replace"),
+                                        p.stderr.decode("utf-8", "replace"))
     except Exception as e:
         return _result(name, WARN, f"cannot run git check-ignore ({type(e).__name__})",
                        "run doctor inside the git repo")
