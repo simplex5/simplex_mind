@@ -1,0 +1,13 @@
+# Review summary — 2026-10-21
+
+User-facing digest of returned checklists. Not state: the queue lives in the ticket DB.
+
+## 04-2026-10-21_c12-shop-smart-pilot-dashboard-brain-check-manual-tests.md — 2026-10-21 03:53
+
+**Result:** 19 of 19 ticked by the user (14 on the agent's pass, PRE1, B4, C1-C4 and E3 by the user; C3 run from the orchestrator's session; the user's B4 paste shows branch mode, the setting-mode lines were seen in the live pilot); no notes
+
+**Tickets:**
+- SIMP-D1-130 — Group plan step C12 on D1: pilot 3, Shop Smart (app_test2) on the project layer (4 roles, 1 plugin), and piece 5, the dashboard's startup check of the brain
+- DASH-D1-072 — Startup check of the brain: the server refuses to start, with one message naming what is missing, when the simplex_mind checkout lacks a brain module or function the dashboard uses
+- SHOP-D1-366 — Shop Smart on simplex_mind's project layer: simplex.yaml with the four roles (data-engineer, device-verifier, frontend-engineer, security-auditor) and the code-simplifier plugin; ref file names the agents in both modes
+
