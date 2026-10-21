@@ -10,12 +10,15 @@ repo checkout.
 
 `simplex project use <name>` writes the local `active_project` setting in
 database/config.json (project layer, SIMP-D1-121) and never runs git
-checkout; `--clear` removes it. Branch mode, where the brain's branch picks
-the project, is reached by a plain `git checkout <branch>` with no setting.
-Since plan step C8 (SIMP-D2-179) it first refuses a project whose old brain
-branch still carries more than its systems.md section (project_relay/
-changeover.py), then generates the project's agents, skills and MCP servers
-from its manifest (project_relay/generator.py), writing the setting last.
+checkout; `--clear` removes the setting only. Since plan step C8
+(SIMP-D2-179) it first refuses a project whose old brain branch still
+carries more than its systems.md section (project_relay/changeover.py), then
+generates the project's agents, skills and MCP servers from its manifest
+(project_relay/generator.py), writing the setting last. Several projects'
+generated files sit side by side (plan step C12a, SIMP-D1-131);
+`simplex project clean <name> | --all` removes them. The way back to branch
+mode is `simplex project use --clear`, then `simplex project clean --all`,
+then `git checkout <branch>`.
 """
 import importlib
 import json
@@ -77,7 +80,10 @@ def _print_usage(file=None):
     print("simplex — simplex_mind brain CLI\n", file=file)
     print("  simplex project use <name>   set the active project (database/config.json) and generate "
           "its agents, skills and MCP servers", file=file)
-    print("  simplex project use --clear  remove the generated files and the setting: branch mode", file=file)
+    print("  simplex project use --clear  clear the setting only; back to branch mode: then "
+          "simplex project clean --all, then git checkout <branch>", file=file)
+    print("  simplex project clean <name> | --all   remove one project's or every project's generated "
+          "files", file=file)
     print("  simplex project list         the setting, then registered projects, active one starred", file=file)
     for words in sorted(COMMANDS):
         print(f"  simplex {' '.join(words)}", file=file)
@@ -110,6 +116,7 @@ def _dispatch(module_name: str, args: list, label: str) -> int:
 
 
 _USE_USAGE = "usage: simplex project use <name> | --clear"
+_CLEAN_USAGE = "usage: simplex project clean <name> | --all"
 
 
 class _SettingError(Exception):
@@ -159,8 +166,8 @@ def _generator_refused(e) -> None:
 
 
 def _counts(active) -> str:
-    """`<a> agent(s), <s> skill(s), <m> MCP server(s), <p> plugin(s)` from the
-    generation record's active entry."""
+    """`<a> agent(s), <s> skill(s), <m> MCP server(s), <p> plugin(s)` from one
+    generated project's entry in the generation record."""
     servers = (active.get("mcp_json") or {}).get("servers") or {}
     plugins = (active.get("settings_local") or {}).get("enabledPlugins") or []
     return (f"{len(active.get('files') or {})} agent(s), {len(active.get('dirs') or {})} skill(s), "
@@ -168,7 +175,7 @@ def _counts(active) -> str:
 
 
 def _had_outputs(active) -> bool:
-    """True when a record's active entry lists any file, folder, server or key."""
+    """True when a generated project's record entry lists any file, folder, server or key."""
     local = active.get("settings_local") or {}
     return bool(active.get("files") or active.get("dirs")
                 or (active.get("mcp_json") or {}).get("servers")
@@ -213,7 +220,7 @@ def _project_use(args: list) -> int:
     # The same project again regenerates; its config.json is not rewritten.
     set_setting = (lambda: None) if already else _setter(project_resolver, name)
     try:
-        before = generator.read_record().get("active") or {}
+        before = generator.read_record()["generated"].get(name) or {}
     except Exception:
         before = {}              # use() refuses a damaged record itself
     try:
@@ -236,7 +243,7 @@ def _project_use(args: list) -> int:
     counts = ""
     if has_manifest:
         try:
-            counts = ": " + _counts(generator.read_record().get("active") or {})
+            counts = ": " + _counts(generator.read_record()["generated"].get(name) or {})
         except Exception as e:
             print(f"WARN the generation record cannot be read back ({e}); the counts are unavailable")
     if already:
@@ -261,6 +268,11 @@ def _project_use(args: list) -> int:
 
 
 def _project_clear(project_resolver) -> int:
+    """Clears the setting only (ruling R1 of plan step C12a): every generated
+    project's files stay for the sessions still using them; a NOTE names them.
+    A damaged generation record does not stop it: the setting does not depend
+    on the record, and a WARN says the remaining files are unknown."""
+    import re
     from project_relay import generator
     had = project_resolver.get_active_setting()
     # A missing file is not created. An existing one is read first: an unparseable
@@ -271,28 +283,53 @@ def _project_clear(project_resolver) -> int:
     except Exception as e:
         _setting_refused(e)
         return 1
+    damaged = None
     try:
-        generated = (generator.read_record().get("active") or {}).get("project")
+        entries = generator.read_record()["generated"]
     except generator.GeneratorError as e:
-        print(f"ERROR {e}; nothing was changed", file=sys.stderr)
-        return 1
-    clear_setting = (_setter(project_resolver, None) if data is not None and "active_project" in data
-                     else (lambda: None))
-    try:
-        generator.clear(clear_setting=clear_setting)
-    except _SettingError as e:
-        _setting_refused(e)
-        return 1
-    except Exception as e:
-        _generator_refused(e)
-        return 1
-    if generated:
-        print(f"OK removed the generated files of {generated}")
+        why = re.search(r"is damaged \((.*)\); move it aside", str(e))
+        damaged, entries = (why.group(1) if why else str(e)), {}
+    remaining = [n for n, entry in sorted(entries.items()) if _had_outputs(entry)]
+    if data is not None and "active_project" in data:
+        try:
+            _setter(project_resolver, None)()
+        except _SettingError as e:
+            _setting_refused(e)
+            return 1
     if had:
         print("OK active_project cleared — branch mode (the brain's branch picks the project); "
               "start a new session (/clear or a fresh claude)")
     else:
         print("OK no active_project set — already branch mode")
+    if damaged is not None:
+        print(f"WARN database/generated.json is damaged ({damaged}); the setting was cleared but which "
+              "generated files remain is unknown: run simplex doctor")
+    elif remaining:
+        print(f"NOTE generated files remain for {', '.join(remaining)}: run simplex project clean --all "
+              "before any git checkout of a brain branch")
+    return 0
+
+
+def _project_clean(args: list) -> int:
+    everything = "--all" in args
+    names = [a for a in args if a != "--all"]
+    if (args.count("--all") > 1 or (everything and names) or (not everything and len(names) != 1)
+            or any(n.startswith("-") for n in names)):
+        print(_CLEAN_USAGE, file=sys.stderr)
+        return 2
+    _ensure_skills_path()
+    from project_relay import generator
+    try:
+        removed, warnings = generator.clean(None if everything else names[0], all=everything)
+    except Exception as e:
+        _generator_refused(e)
+        return 1
+    for line in warnings:
+        print(line)
+    for name in removed:
+        print(f"OK removed the generated files of {name}")
+    if not removed:
+        print("OK nothing generated" if everything else f"OK {names[0]} has nothing generated")
     return 0
 
 
@@ -351,6 +388,8 @@ def main(argv=None) -> int:
         sub = args[1] if len(args) > 1 else ""
         if sub == "use":
             return _project_use(args[2:])
+        if sub == "clean":
+            return _project_clean(args[2:])
         if sub == "list":
             return _project_list()
         print(f"ERROR unknown command: project {sub}".rstrip(), file=sys.stderr)

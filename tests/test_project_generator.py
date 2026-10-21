@@ -155,14 +155,16 @@ def test_full_manifest_generates_exactly_the_expected_outputs(gen):
         "enabledMcpjsonServers": ["WebTool", "LocalTool"], "enabledPlugins": {"helper@market": True}}
     assert generated.edit_tools("alpha") == {"mcp__WebTool__create_script", "mcp__WebTool__write_file"}
     record = generator.read_record()
-    active = record["active"]
+    assert _json(Path(generated.GENERATED_JSON))["version"] == 2 and generator.generated_projects() == ["alpha"]
+    active = record["generated"]["alpha"]
     assert active["project"] == "alpha"
     assert active["manifest"] == str(gen["dirs"]["alpha"] / "simplex.yaml")
     assert sorted(active["files"]) == [".claude/agents/alpha--builder.md", ".claude/agents/alpha--checker.md"]
     assert list(active["dirs"]) == [".claude/skills/alpha--deploy"]
-    assert active["mcp_json"]["created"] is True and sorted(active["mcp_json"]["servers"]) == ["LocalTool", "WebTool"]
-    assert active["settings_local"] == {"created": True, "enabledMcpjsonServers": ["WebTool", "LocalTool"],
+    assert sorted(active["mcp_json"]["servers"]) == ["LocalTool", "WebTool"]
+    assert active["settings_local"] == {"enabledMcpjsonServers": ["WebTool", "LocalTool"],
                                         "enabledPlugins": ["helper@market"]}
+    assert record["shared"] == {"mcp_json": {"created": True}, "settings_local": {"created": True}}
     assert "WARN required skill vendor-skill not found" in warnings
     assert "WARN required program simplex-no-such-program-xyz not found" in warnings
     assert gen["calls"] == ["set"]
@@ -173,20 +175,24 @@ def test_full_manifest_generates_exactly_the_expected_outputs(gen):
 def test_set_setting_runs_after_the_record_is_written(gen):
     seen = []
     generator.use(gen["project"]("alpha"),
-                  lambda: seen.append(generator.read_record()["active"]["project"]), gen["projects"]())
-    assert seen == ["alpha"]
+                  lambda: seen.append(generator.generated_projects()), gen["projects"]())
+    assert seen == [["alpha"]]
 
 
-def test_project_without_a_manifest_removes_the_previous_outputs(gen):
+def test_a_project_whose_manifest_is_gone_loses_its_outputs_on_its_next_use(gen):
     _use(gen, "alpha")
-    assert _use(gen, "gamma") == []
+    before = _files(gen["brain"])
+    assert _use(gen, "gamma") == []                 # no manifest: nothing generated, alpha's files stay
+    assert _files(gen["brain"]) == before
+    assert generator.generated_projects() == ["alpha"]
+    (gen["dirs"]["alpha"] / "simplex.yaml").unlink()
+    assert _use(gen, "alpha") == []
     brain = gen["brain"]
     assert [p for p in brain.rglob("*") if p.is_file()] == []     # created files with nothing left go too
     record = generator.read_record()
-    assert record["projects"]["gamma"] == {"edit_tools": []}
-    assert record["active"]["project"] == "gamma" and record["active"]["manifest"] is None
-    assert record["active"]["files"] == {} and record["active"]["dirs"] == {}
-    assert generator.check("gamma") == []
+    assert record["projects"]["gamma"] == {"edit_tools": []} and record["projects"]["alpha"] == {"edit_tools": []}
+    assert record["generated"] == {}
+    assert generator.check(None) == []
 
 
 def test_user_keys_survive_use_switch_and_clear(gen):
@@ -203,14 +209,15 @@ def test_user_keys_survive_use_switch_and_clear(gen):
     assert after["enabledPlugins"] == {"mine@theirs": True, "helper@market": True}
     assert after["permissions"] == settings["permissions"]
     assert _json(brain / ".mcp.json")["mcpServers"]["Mine"] == mcp["mcpServers"]["Mine"]
-    assert generator.read_record()["active"]["settings_local"]["created"] is False
+    assert generator.read_record()["shared"]["settings_local"]["created"] is False
     _use(gen, "beta")
-    assert _json(brain / ".claude/settings.local.json")["enabledMcpjsonServers"] == ["Mine", "BetaSrv"]
-    assert generator.clear(gen["clear_setting"]) == []
+    assert _json(brain / ".claude/settings.local.json")["enabledMcpjsonServers"] == [
+        "Mine", "WebTool", "LocalTool", "BetaSrv"]
+    assert generator.clean(all=True) == (["alpha", "beta"], [])
     assert _json(brain / ".claude/settings.local.json") == settings
     assert _json(brain / ".mcp.json") == mcp
-    assert generator.read_record()["active"] is None
-    assert gen["calls"] == ["set", "set", "clear"]
+    assert generator.read_record()["generated"] == {}
+    assert gen["calls"] == ["set", "set"]
 
 
 def test_a_users_own_entry_of_a_generated_name_is_left_and_not_recorded(gen):
@@ -220,33 +227,48 @@ def test_a_users_own_entry_of_a_generated_name_is_left_and_not_recorded(gen):
         {"enabledMcpjsonServers": ["WebTool"], "enabledPlugins": {"helper@market": False}}), encoding="utf-8")
     warnings = _use(gen, "alpha")
     assert "WARN plugin helper@market is disabled in .claude/settings.local.json; left as it is" in warnings
-    local = generator.read_record()["active"]["settings_local"]
+    local = generator.read_record()["generated"]["alpha"]["settings_local"]
     assert local["enabledMcpjsonServers"] == ["LocalTool"] and local["enabledPlugins"] == []
-    generator.clear(gen["clear_setting"])
+    generator.clean("alpha")
     assert _json(brain / ".claude/settings.local.json") == {
         "enabledMcpjsonServers": ["WebTool"], "enabledPlugins": {"helper@market": False}}
 
 
-def test_switch_removes_exactly_the_previous_projects_outputs(gen):
+def _files(brain):
+    return sorted(p.relative_to(brain).as_posix() for p in brain.rglob("*") if p.is_file())
+
+
+ALPHA_FILES = [".claude/agents/alpha--builder.md", ".claude/agents/alpha--checker.md",
+               ".claude/skills/alpha--deploy/SKILL.md", ".claude/skills/alpha--deploy/scripts/run.py"]
+
+
+def test_two_projects_sit_side_by_side_and_clean_removes_exactly_one(gen):
+    """C12a item 1: using beta leaves alpha's outputs; both are in the record."""
     brain = gen["brain"]
     (brain / ".claude/agents").mkdir(parents=True)
     (brain / ".claude/agents/implementer.md").write_text("---\nname: implementer\n---\n", encoding="utf-8")
     _use(gen, "alpha")
     _use(gen, "beta")
-    files = sorted(p.relative_to(brain).as_posix() for p in brain.rglob("*") if p.is_file())
-    assert files == [".claude/agents/beta--helper.md", ".claude/agents/implementer.md",
-                     ".claude/settings.local.json", ".mcp.json"]
+    assert _files(brain) == sorted(ALPHA_FILES + [".claude/agents/beta--helper.md", ".claude/agents/implementer.md",
+                                                  ".claude/settings.local.json", ".mcp.json"])
+    assert sorted(_json(brain / ".mcp.json")["mcpServers"]) == ["BetaSrv", "LocalTool", "WebTool"]
+    assert _json(brain / ".claude/settings.local.json")["enabledMcpjsonServers"] == [
+        "WebTool", "LocalTool", "BetaSrv"]
+    assert generator.generated_projects() == ["alpha", "beta"]
+    assert generator.check("alpha") == [] and generator.check("beta") == []
+    assert generator.clean("alpha") == (["alpha"], [])
+    assert _files(brain) == [".claude/agents/beta--helper.md", ".claude/agents/implementer.md",
+                             ".claude/settings.local.json", ".mcp.json"]
     assert _json(brain / ".mcp.json") == {"mcpServers": {"BetaSrv": {"type": "http",
                                                                        "url": "https://example.invalid/mcp"}}}
     assert generated.edit_tools("alpha") == {"mcp__WebTool__create_script", "mcp__WebTool__write_file"}
     assert generated.edit_tools("beta") == {"mcp__BetaSrv__do_thing"}
     record = generator.read_record()
-    assert record["active"]["project"] == "beta"
-    assert record["active"]["mcp_json"]["created"] is True      # still the generator's file
-    generator.clear(gen["clear_setting"])
-    assert sorted(p.relative_to(brain).as_posix() for p in brain.rglob("*") if p.is_file()) == \
-        [".claude/agents/implementer.md"]
-    assert generated.edit_tools("alpha") and generated.edit_tools("beta")      # kept across --clear
+    assert list(record["generated"]) == ["beta"]
+    assert record["shared"]["mcp_json"]["created"] is True      # still the generator's file
+    assert generator.clean("beta") == (["beta"], [])
+    assert _files(brain) == [".claude/agents/implementer.md"]
+    assert generated.edit_tools("alpha") and generated.edit_tools("beta")      # kept across clean
 
 
 def test_use_again_after_a_manifest_edit_regenerates(gen):
@@ -340,13 +362,13 @@ def _break(case, g):
         Path(generated.GENERATED_JSON).write_text("{not json", encoding="utf-8")
         return "database/generated.json is damaged (not valid JSON)"
     if case == "damaged-version":
-        Path(generated.GENERATED_JSON).write_text('{"version": 2, "projects": {}}', encoding="utf-8")
-        return "database/generated.json is damaged (version 2)"
+        Path(generated.GENERATED_JSON).write_text('{"version": 3, "projects": {}}', encoding="utf-8")
+        return "database/generated.json is damaged (version 3)"
     if case == "record-outside-patterns":
         record = json.loads(Path(generated.GENERATED_JSON).read_text(encoding="utf-8"))
-        record["active"]["files"][".claude/settings.json"] = "0" * 64
+        record["generated"]["beta"]["files"][".claude/settings.json"] = "0" * 64
         Path(generated.GENERATED_JSON).write_text(json.dumps(record), encoding="utf-8")
-        return "active.files names '.claude/settings.json', not a generated path"
+        return "generated.beta.files names '.claude/settings.json', not a generated path"
     raise AssertionError(case)
 
 
@@ -367,19 +389,25 @@ def test_a_refusal_leaves_every_file_byte_identical(gen, case):
 
 
 @pytest.mark.parametrize("case", ["damaged-json", "record-outside-patterns"])
-def test_clear_refuses_a_damaged_record(gen, case):
+@pytest.mark.parametrize("everything", [False, True])
+def test_clean_refuses_a_damaged_record(gen, case, everything):
     _use(gen, "beta")
     message = _break(case, gen)
     before = gen["snapshot"]()
     with pytest.raises(GeneratorError) as e:
-        generator.clear(gen["clear_setting"])
+        generator.clean(None if everything else "beta", all=everything)
     assert message in str(e.value)
     assert gen["snapshot"]() == before and gen["calls"] == ["set"]
 
 
-def test_clear_with_no_record_only_clears_the_setting(gen):
-    assert generator.clear(gen["clear_setting"]) == []
-    assert gen["calls"] == ["clear"] and not Path(generated.GENERATED_JSON).exists()
+def test_clean_with_nothing_generated_writes_nothing(gen):
+    assert generator.clean(all=True) == ([], [])
+    assert generator.clean("alpha") == ([], [])
+    assert not Path(generated.GENERATED_JSON).exists() and not generator.lock_path().exists()
+    _use(gen, "beta")
+    before = gen["snapshot"]()
+    assert generator.clean("alpha") == ([], []) and generator.clean("nope") == ([], [])
+    assert gen["snapshot"]() == before
 
 
 def test_a_file_that_is_not_a_json_object_refuses(gen):
@@ -509,16 +537,34 @@ def test_a_failing_set_setting_puts_the_previous_project_back(gen):
         generator.use(gen["project"]("alpha"), boom, gen["projects"]())
     assert gen["snapshot"]() == before
     assert not list(gen["brain"].rglob("alpha--*"))
-    with pytest.raises(RuntimeError, match="locked"):
-        generator.clear(boom)
+
+
+def test_a_failure_during_clean_puts_everything_back(gen, monkeypatch):
+    _user_files(gen)
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    before = gen["snapshot"]()
+    real = generator._atomic_write
+
+    def failing(path, data):
+        if Path(path) == Path(generated.GENERATED_JSON):
+            raise OSError("disk full")
+        real(path, data)
+
+    monkeypatch.setattr(generator, "_atomic_write", failing)
+    with pytest.raises(OSError, match="disk full"):
+        generator.clean("alpha")
+    monkeypatch.setattr(generator, "_atomic_write", real)
     assert gen["snapshot"]() == before
+    assert generator.check(None) == [] and not generator.lock_path().exists()
 
 
 @pytest.mark.parametrize("failure", ["write", "setting"])
 def test_a_rollback_moves_the_previous_skill_folder_back(gen, monkeypatch, failure):
-    """Rolled back from alpha, which has a procedure: its skill folder goes into
-    the backup and must come back out of it."""
+    """A refresh of alpha rolled back: its previous skill folder goes into the
+    backup and must come back out of it; beta's outputs are never moved."""
     _user_files(gen)
+    _use(gen, "beta")
     _use(gen, "alpha")
     before = gen["snapshot"]()
     setting = gen["setting"]
@@ -528,7 +574,7 @@ def test_a_rollback_moves_the_previous_skill_folder_back(gen, monkeypatch, failu
 
             def failing(path, data):
                 calls.append(path)
-                if len(calls) == 1:                  # beta's first output; the undo's writes go through
+                if len(calls) == 1:                  # alpha's first new output; the undo's writes go through
                     raise OSError("disk full")
                 real(path, data)
             m.setattr(generator, "_atomic_write", failing)
@@ -536,12 +582,11 @@ def test_a_rollback_moves_the_previous_skill_folder_back(gen, monkeypatch, failu
             def setting():
                 raise RuntimeError("config.json is locked")
         with pytest.raises((OSError, RuntimeError)):
-            generator.use(gen["project"]("beta"), setting, gen["projects"]())
+            generator.use(gen["project"]("alpha"), setting, gen["projects"]())
     assert gen["snapshot"]() == before
     assert (gen["brain"] / ".claude/skills/alpha--deploy/scripts/run.py").is_file()
-    assert not list(gen["brain"].rglob("beta--*"))
     assert not (gen["brain"] / "database" / "generated-backup").exists()
-    assert generator.check("alpha") == []
+    assert generator.check(None) == []
 
 
 def test_a_failed_undo_keeps_the_backup_and_says_where(gen, monkeypatch):
@@ -567,7 +612,7 @@ def test_a_failed_undo_keeps_the_backup_and_says_where(gen, monkeypatch):
     monkeypatch.setattr(generator, "_replace", replace)
     monkeypatch.setattr(generator, "_restore_bytes", restore)
     with pytest.raises(GeneratorError) as e:
-        generator.use(gen["project"]("beta"), boom, gen["projects"]())
+        generator.use(gen["project"]("alpha"), boom, gen["projects"]())      # a refresh moves alpha's aside
     message = str(e.value)
     assert isinstance(e.value.__cause__, RuntimeError)
     assert message.startswith("RuntimeError: config.json is locked; putting the previous state back also failed")
@@ -580,8 +625,8 @@ def test_a_failed_undo_keeps_the_backup_and_says_where(gen, monkeypatch):
     assert (backups[0] / ".claude/agents/alpha--builder.md").is_file()
     assert (backups[0] / ".claude/settings.local.json").read_bytes() == old_settings
     assert f"its old content is {backups[0] / '.claude/settings.local.json'}" in message
-    assert not list(gen["brain"].rglob("beta--*"))          # the steps that could run did
-    assert generator.read_record()["active"]["project"] == "alpha"
+    assert not (gen["brain"] / ".claude/agents/alpha--builder.md").exists()   # the steps that could run did
+    assert generator.generated_projects() == ["alpha"]
 
 
 def test_a_failed_undo_on_first_use_names_no_backup_and_says_what_was_lost(gen, monkeypatch):
@@ -643,19 +688,19 @@ def test_temp_files_carry_the_generated_names(gen, monkeypatch):
 
 
 def test_a_broken_json_file_the_record_has_nothing_in_never_blocks(gen):
-    """F15: --clear, and a switch to a project with nothing for those files, do
-    not read a user's .mcp.json or settings.local.json the record holds nothing in."""
+    """F15: clean, and a use of a project with nothing for those files, do not
+    read a user's .mcp.json or settings.local.json the record holds nothing in."""
     gen["write"]("gamma", "simplex.yaml", "version: 1\n")
     generator.use(gen["project"]("gamma"), gen["setting"], gen["projects"]())     # a record, no JSON entries
     (gen["brain"] / ".claude").mkdir(exist_ok=True)
     (gen["brain"] / ".mcp.json").write_text("{broken", encoding="utf-8")
     (gen["brain"] / ".claude/settings.local.json").write_text("[1]", encoding="utf-8")
     assert generator.use(gen["project"]("gamma"), gen["setting"], gen["projects"]()) == []
-    assert generator.clear(gen["clear_setting"]) == []
-    assert gen["calls"] == ["set", "set", "clear"]
+    assert generator.clean("gamma") == (["gamma"], [])
+    assert gen["calls"] == ["set", "set"]
     assert (gen["brain"] / ".mcp.json").read_text(encoding="utf-8") == "{broken"
     assert (gen["brain"] / ".claude/settings.local.json").read_text(encoding="utf-8") == "[1]"
-    assert generator.read_record()["active"] is None
+    assert generator.read_record()["generated"] == {}
     with pytest.raises(GeneratorError, match=r"\.mcp\.json is not a JSON object"):
         _use(gen, "alpha")                  # a project with servers still reads (and refuses) it
 
@@ -719,3 +764,413 @@ def test_a_required_skill_folder_without_skill_md_is_missing(gen):
     """SIMP-D2-184: a skill is a folder holding SKILL.md; an empty folder is not one."""
     (gen["home"] / ".claude/skills/vendor-skill").mkdir(parents=True)
     assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")
+
+
+# ── C12a (SIMP-D1-131): side by side, shared entries, v1 records, the lock, the exclude block ──
+
+def _beta_shares(g, url="http://127.0.0.1:8080/mcp"):
+    """beta also declares alpha's WebTool (at `url`) and alpha's plugin."""
+    g["man"]("beta", {**BETA, "mcp_servers": {**BETA["mcp_servers"], "WebTool": {"url": url}},
+                      "claude_code": {"enabled_plugins": ["helper@market"]}})
+
+
+def test_refreshing_one_project_leaves_the_other(gen):
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    beta = {k: v for k, v in gen["snapshot"]().items() if "beta--" in k}
+    beta_entry = generator.read_record()["generated"]["beta"]
+    gen["write"]("alpha", "roles/builder.md", BUILDER.replace("Builds things: carefully", "Builds faster"))
+    _use(gen, "alpha")
+    assert _front(gen["brain"] / ".claude/agents/alpha--builder.md")[0]["description"] == "Builds faster"
+    assert {k: v for k, v in gen["snapshot"]().items() if "beta--" in k} == beta
+    assert generator.read_record()["generated"]["beta"] == beta_entry
+    assert generator.check("beta") == [] and generator.check("alpha") == []
+
+
+def test_a_shared_server_and_plugin_stay_until_the_last_project_goes(gen):
+    _beta_shares(gen)
+    brain = gen["brain"]
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    servers = _json(brain / ".mcp.json")["mcpServers"]
+    assert sorted(servers) == ["BetaSrv", "LocalTool", "WebTool"]
+    settings = _json(brain / ".claude/settings.local.json")
+    assert settings == {"enabledMcpjsonServers": ["WebTool", "LocalTool", "BetaSrv"],
+                        "enabledPlugins": {"helper@market": True}}
+    entries = generator.read_record()["generated"]
+    assert entries["alpha"]["mcp_json"]["servers"]["WebTool"] == entries["beta"]["mcp_json"]["servers"]["WebTool"]
+    assert entries["beta"]["settings_local"] == {"enabledMcpjsonServers": ["BetaSrv", "WebTool"],
+                                                 "enabledPlugins": ["helper@market"]}
+    assert generator.clean("alpha") == (["alpha"], [])
+    assert _json(brain / ".mcp.json")["mcpServers"] == {"BetaSrv": servers["BetaSrv"], "WebTool": servers["WebTool"]}
+    assert _json(brain / ".claude/settings.local.json") == {"enabledMcpjsonServers": ["WebTool", "BetaSrv"],
+                                                            "enabledPlugins": {"helper@market": True}}
+    assert generator.check("beta") == []
+    assert generator.clean("beta") == (["beta"], [])
+    assert _files(brain) == []                      # the generator's own files go with the last entry
+
+
+def test_a_shared_entry_survives_the_other_project_being_refreshed_without_it(gen):
+    _beta_shares(gen)
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    gen["man"]("beta", BETA)                        # beta drops WebTool and the plugin
+    _use(gen, "beta")
+    brain = gen["brain"]
+    assert "WebTool" in _json(brain / ".mcp.json")["mcpServers"]
+    assert _json(brain / ".claude/settings.local.json")["enabledPlugins"] == {"helper@market": True}
+    assert generator.check(None) == []
+
+
+def test_the_same_server_with_a_different_definition_refuses_with_nothing_written(gen):
+    _beta_shares(gen, url="http://127.0.0.1:9999/mcp")
+    _use(gen, "alpha")
+    before = gen["snapshot"]()
+    with pytest.raises(GeneratorError) as e:
+        _use(gen, "beta")
+    assert str(e.value) == ("beta declares the MCP server WebTool differently from alpha's manifest; give alpha "
+                            "the same definition in its manifest first, then run simplex project use beta again")
+    assert gen["snapshot"]() == before and gen["calls"] == ["set"]
+    assert not generator.lock_path().exists()
+
+
+def _alpha_web(g, url):
+    g["man"]("alpha", {**ALPHA, "mcp_servers": {**ALPHA["mcp_servers"], "WebTool": {
+        "url": url, "edits": ["write_file", "create_script"]}}})
+
+
+def test_a_shared_server_changed_in_both_manifests_is_accepted(gen):
+    """C12a review I2: the other holder's manifest is read as it is now."""
+    _beta_shares(gen)
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    new = "http://127.0.0.1:9000/mcp"
+    _alpha_web(gen, new)
+    before = gen["snapshot"]()
+    with pytest.raises(GeneratorError) as e:            # beta's manifest still says the old url
+        _use(gen, "alpha")
+    assert str(e.value) == ("alpha declares the MCP server WebTool differently from beta's manifest; give beta "
+                            "the same definition in its manifest first, then run simplex project use alpha again")
+    assert gen["snapshot"]() == before
+    _beta_shares(gen, url=new)                          # both manifests agree now
+    _use(gen, "alpha")
+    brain = gen["brain"]
+    assert _json(brain / ".mcp.json")["mcpServers"]["WebTool"] == {"type": "http", "url": new}
+    entries = generator.read_record()["generated"]
+    digest = entries["alpha"]["mcp_json"]["servers"]["WebTool"]
+    assert entries["beta"]["mcp_json"]["servers"]["WebTool"] == digest      # every holder's hash updated
+    assert generator.check("beta") == ["manifest or its files changed since simplex project use beta; run it again"]
+    _use(gen, "beta")
+    assert generator.check(None) == []
+
+
+@pytest.mark.parametrize("how", ["manifest-gone", "no-longer-declared"])
+def test_a_holder_that_no_longer_declares_the_server_stops_holding_it(gen, how):
+    _beta_shares(gen)
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    if how == "manifest-gone":
+        (gen["dirs"]["beta"] / "simplex.yaml").unlink()
+    else:
+        gen["man"]("beta", BETA)
+    _alpha_web(gen, "http://127.0.0.1:9000/mcp")
+    _use(gen, "alpha")
+    brain = gen["brain"]
+    beta = generator.read_record()["generated"]["beta"]
+    assert "WebTool" not in beta["mcp_json"]["servers"]
+    assert "WebTool" not in beta["settings_local"]["enabledMcpjsonServers"]
+    assert "WebTool" in generator.read_record()["generated"]["alpha"]["settings_local"]["enabledMcpjsonServers"]
+    generator.clean("alpha")                            # alpha was the last holder: the entry goes
+    assert "WebTool" not in _json(brain / ".mcp.json")["mcpServers"]
+    assert "WebTool" not in _json(brain / ".claude/settings.local.json")["enabledMcpjsonServers"]
+
+
+def test_a_holders_manifest_that_does_not_load_refuses_naming_it(gen):
+    _beta_shares(gen)
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    gen["man"]("beta", {**BETA, "colour": "blue"})
+    _alpha_web(gen, "http://127.0.0.1:9000/mcp")
+    before = gen["snapshot"]()
+    with pytest.raises(GeneratorError) as e:
+        _use(gen, "alpha")
+    assert str(e.value) == ("the manifest of beta, which also declares the MCP server WebTool, does not load "
+                            "(unknown key colour); fix it first")
+    assert gen["snapshot"]() == before
+
+
+def test_a_users_own_entries_are_never_removed_while_two_projects_share_the_name(gen):
+    _beta_shares(gen)
+    brain = gen["brain"]
+    (brain / ".claude").mkdir()
+    mine = {"enabledMcpjsonServers": ["WebTool"], "enabledPlugins": {"helper@market": True}}
+    (brain / ".claude/settings.local.json").write_text(json.dumps(mine), encoding="utf-8")
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    entries = generator.read_record()["generated"]
+    for name in ("alpha", "beta"):              # neither records the user's entries
+        local = entries[name]["settings_local"]
+        assert "WebTool" not in local["enabledMcpjsonServers"] and local["enabledPlugins"] == []
+    assert generator.clean(all=True) == (["alpha", "beta"], [])
+    assert _json(brain / ".claude/settings.local.json") == mine
+
+
+def test_a_version_1_record_is_read_converted_and_written_as_version_2(gen):
+    _use(gen, "alpha")
+    record = _json(Path(generated.GENERATED_JSON))
+    entry = record["generated"]["alpha"]
+    v1 = {"version": 1, "projects": record["projects"],
+          "active": {**entry, "mcp_json": {"created": True, **entry["mcp_json"]},
+                     "settings_local": {"created": True, **entry["settings_local"]}}}
+    Path(generated.GENERATED_JSON).write_text(json.dumps(v1), encoding="utf-8")
+    read = generator.read_record()
+    assert read == {"version": 2, "projects": record["projects"], "generated": {"alpha": entry},
+                    "shared": {"mcp_json": {"created": True}, "settings_local": {"created": True}}}
+    assert generator.check("alpha") == []
+    assert generated.edit_tools("alpha") == {"mcp__WebTool__create_script", "mcp__WebTool__write_file"}
+    _use(gen, "beta")
+    assert _json(Path(generated.GENERATED_JSON))["version"] == 2
+    assert generator.generated_projects() == ["alpha", "beta"]
+    generator.clean(all=True)
+    assert _files(gen["brain"]) == []               # the created flags came across
+
+
+def test_a_version_1_record_with_nothing_active_is_empty(gen):
+    Path(generated.GENERATED_JSON).write_text(json.dumps(
+        {"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__X__y"]}}, "active": None}), encoding="utf-8")
+    assert generator.read_record()["generated"] == {} and generator.generated_projects() == []
+    assert generated.edit_tools("alpha") == {"mcp__X__y"}
+
+
+def test_a_version_1_record_of_a_project_without_a_manifest_has_no_entry(gen):
+    """C12a review M3: spec 7, a project with no manifest has no generated entry."""
+    Path(generated.GENERATED_JSON).write_text(json.dumps(
+        {"version": 1, "projects": {"gamma": {"edit_tools": []}},
+         "active": {"project": "gamma", "manifest": None, "generated_at": "2026-10-20T10:00:00+00:00",
+                    "sources_sha256": "0" * 64, "files": {}, "dirs": {},
+                    "mcp_json": {"created": False, "servers": {}},
+                    "settings_local": {"created": False, "enabledMcpjsonServers": [], "enabledPlugins": []}}}),
+        encoding="utf-8")
+    assert generator.generated_projects() == []
+    assert generator.read_record()["projects"] == {"gamma": {"edit_tools": []}}
+
+
+# the lock
+
+def _hold_lock(pid, started):
+    path = generator.lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"pid": pid, "started": started}), encoding="utf-8")
+    return path
+
+
+def _ago(minutes):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def _gone_pid():
+    import subprocess
+    import sys
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+@pytest.mark.parametrize("run", ["use", "clean"])
+def test_a_held_lock_refuses_a_second_run(gen, run):
+    _use(gen, "beta")
+    started = _ago(1)
+    lock = _hold_lock(os.getpid(), started)
+    held = lock.read_bytes()
+    before = gen["snapshot"]()
+    with pytest.raises(GeneratorError) as e:
+        _use(gen, "alpha") if run == "use" else generator.clean(all=True)
+    assert str(e.value) == (f"another simplex project use or clean is running: {lock} is held by process "
+                            f"{os.getpid()}, started {started}; wait for it to finish, or remove the file if "
+                            "that process is gone")
+    assert gen["snapshot"]() == before and lock.read_bytes() == held
+
+
+def test_the_lock_is_held_for_the_whole_run(gen):
+    seen = []
+
+    def nested():
+        seen.append(generator.lock_path().exists())
+        with pytest.raises(GeneratorError, match="another simplex project use or clean is running"):
+            generator.clean(all=True)
+    generator.use(gen["project"]("alpha"), nested, gen["projects"]())
+    assert seen == [True] and not generator.lock_path().exists()
+
+
+def test_a_stale_lock_is_taken_over_with_a_warn(gen):
+    pid = _gone_pid()
+    started = _ago(11)
+    lock = _hold_lock(pid, started)
+    warnings = _use(gen, "beta")
+    assert warnings == [f"WARN took over the stale lock {lock} of process {pid}, started {started}: "
+                        "that process is gone"]
+    assert not lock.exists() and generator.generated_projects() == ["beta"]
+
+
+def test_a_stale_lock_another_run_moved_first_is_no_takeover_warn(gen, monkeypatch):
+    """C12a review M4: the WARN is printed only for a takeover this run made."""
+    _hold_lock(_gone_pid(), _ago(11))
+    real = generator._take_over
+
+    def moved_by_another_run(path, raw):
+        path.unlink()                   # the other run's takeover, just before this one's
+        return real(path, raw)
+    monkeypatch.setattr(generator, "_take_over", moved_by_another_run)
+    assert _use(gen, "beta") == []
+    assert not generator.lock_path().exists() and generator.generated_projects() == ["beta"]
+
+
+def test_a_young_lock_of_a_gone_process_still_refuses(gen):
+    _hold_lock(_gone_pid(), _ago(2))
+    with pytest.raises(GeneratorError, match="another simplex project use or clean is running"):
+        _use(gen, "beta")
+
+
+def test_the_lock_is_released_after_a_failure(gen):
+    gen["man"]("alpha", {**ALPHA, "colour": "blue"})
+    with pytest.raises(ManifestError):
+        _use(gen, "alpha")
+    assert not generator.lock_path().exists()
+    with pytest.raises(RuntimeError):
+        generator.use(gen["project"]("beta"), lambda: (_ for _ in ()).throw(RuntimeError("x")), gen["projects"]())
+    assert not generator.lock_path().exists()
+    assert _use(gen, "beta") == []                  # a later run takes it
+
+
+# the per-clone exclude block
+
+def _block():
+    return "\n".join([generator.EXCLUDE_BEGIN, *generator.EXCLUDE_PATTERNS, generator.EXCLUDE_END]) + "\n"
+
+
+def test_the_exclude_block_is_written_once_and_rewritten_in_place(gen):
+    info = gen["brain"] / ".git" / "info"
+    info.mkdir(parents=True)
+    exclude = info / "exclude"
+    exclude.write_text("# git ls-files --others --exclude-from=.git/info/exclude\n*.swp", encoding="utf-8")
+    _use(gen, "beta")
+    text = exclude.read_text(encoding="utf-8")
+    assert text == "# git ls-files --others --exclude-from=.git/info/exclude\n*.swp\n" + _block()
+    stamp = exclude.stat().st_mtime_ns
+    _use(gen, "alpha")
+    assert exclude.read_text(encoding="utf-8") == text and exclude.stat().st_mtime_ns == stamp    # not rewritten
+    broken = text.replace(".mcp.json\n", "").replace(generator.EXCLUDE_END, "my-own-line\n" + generator.EXCLUDE_END)
+    exclude.write_text("first\n" + broken + "after\n", encoding="utf-8")
+    _use(gen, "alpha")
+    assert exclude.read_text(encoding="utf-8") == ("first\n# git ls-files --others --exclude-from=.git/info/exclude"
+                                                   "\n*.swp\n" + _block() + "after\n")
+
+
+def test_the_exclude_block_is_created_with_its_folder(gen):
+    (gen["brain"] / ".git").mkdir()
+    _use(gen, "beta")
+    assert (gen["brain"] / ".git/info/exclude").read_text(encoding="utf-8") == _block()
+
+
+def test_no_exclude_block_outside_a_git_clone(gen):
+    _use(gen, "alpha")
+    assert not (gen["brain"] / ".git").exists()
+
+
+def test_the_exclude_block_goes_to_the_common_git_dir_of_a_worktree(gen, tmp_path, monkeypatch):
+    import subprocess
+    main = tmp_path / "main-clone"
+    main.mkdir()
+
+    def git(*args, cwd=main):
+        subprocess.run(["git", "-C", str(cwd), "-c", "core.fsmonitor=false", *args], check=True,
+                       capture_output=True)
+    git("init", "-q", "-b", "develop")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (main / "README").write_text("x\n", encoding="utf-8")
+    git("add", "README")
+    git("commit", "-q", "-m", "base")
+    tree = tmp_path / "worktree"
+    git("worktree", "add", "-q", "-b", "side", str(tree))
+    monkeypatch.setattr(generator, "BRAIN_ROOT", tree)
+    assert _use(gen, "beta") == []
+    assert (main / ".git/info/exclude").read_text(encoding="utf-8").endswith(_block())
+    (tree / ".claude/agents/x--y.md").write_text("x", encoding="utf-8")
+    ignored = subprocess.run(["git", "-C", str(tree), "-c", "core.fsmonitor=false", "check-ignore", "-q",
+                              ".claude/agents/x--y.md"], capture_output=True)
+    assert ignored.returncode == 0
+
+
+def test_a_git_file_git_cannot_read_skips_the_block_with_a_warn(gen):
+    (gen["brain"] / ".git").write_text("gitdir: " + str(gen["brain"] / "no-such-dir") + "\n", encoding="utf-8")
+    warnings = _use(gen, "beta")
+    assert len(warnings) == 1
+    assert warnings[0].startswith("WARN .git is a file and git rev-parse --git-common-dir failed (")
+    assert warnings[0].endswith("); the per-clone exclude block (.git/info/exclude) was not written")
+    assert generator.generated_projects() == ["beta"]
+
+
+# clean's 24-hour warning (hooks.db read-only)
+
+def _stamp(session, project, started, updated):
+    import sqlite3
+    from memory import hook_state
+    hook_state.stamp_session_start(session, started, project=project)
+    conn = sqlite3.connect(str(hook_state.DB_PATH))
+    conn.execute("UPDATE hook_session_state SET updated_at = ? WHERE session_id = ?", (updated, session))
+    conn.commit()
+    conn.close()
+
+
+def _event(session, when):
+    import sqlite3
+    from memory import hook_state
+    conn = sqlite3.connect(str(hook_state.DB_PATH))
+    conn.execute("INSERT INTO hook_events (session_id, hook, outcome, created_at) VALUES (?, 'x', 'ok', ?)",
+                 (session, when))
+    conn.commit()
+    conn.close()
+
+
+def _utc_ago(hours):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def test_clean_warns_about_a_session_of_the_project_seen_in_the_last_24_hours(gen):
+    from project_relay import fastcheck
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    old, older, recent = _utc_ago(48), _utc_ago(72), _utc_ago(0.5)
+    _stamp("s-alpha", "alpha", old, old)            # started two days ago, an event half an hour ago
+    _event("s-alpha", recent)
+    _stamp("s-beta", "beta", older, older)          # three days quiet
+    _stamp("s-gamma", "gamma", recent, recent)      # a project not being removed
+    _stamp("s-branch", None, recent, recent)        # branch mode
+    db = Path(fastcheck.HOOKS_DB)
+    before = db.read_bytes()
+    removed, warnings = generator.clean(all=True)
+    assert removed == ["alpha", "beta"]
+    assert warnings == [f"WARN a session of alpha was active in the last 24 hours (last seen {recent} UTC); "
+                        "it loses alpha's agents and skills until simplex project use alpha runs again"]
+    assert db.read_bytes() == before                # read-only
+    assert generator.generated_projects() == []
+
+
+def test_clean_warns_from_the_stamp_alone(gen):
+    _use(gen, "beta")
+    started = _utc_ago(2)
+    _stamp("s-beta", "beta", started, started)
+    assert generator.clean("beta")[1] == [
+        f"WARN a session of beta was active in the last 24 hours (last seen {started} UTC); "
+        "it loses beta's agents and skills until simplex project use beta runs again"]
+
+
+def test_clean_with_no_hooks_db_warns_nothing(gen, monkeypatch, tmp_path):
+    from project_relay import fastcheck
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(tmp_path / "no-hooks.db"))
+    _use(gen, "beta")
+    assert generator.clean("beta") == (["beta"], [])
+    assert not (tmp_path / "no-hooks.db").exists()

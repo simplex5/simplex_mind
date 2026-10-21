@@ -235,8 +235,9 @@ claude_code:
   - or `command:` (an argument list) with `env:` for stdio servers.
 - **`edits:`** lists the server's tools that change files. The ticket gate and the evidence capture treat them
   as edits (section 5.1).
-- The server name is kept as declared (no project prefix), because agent role tool lists name its tools. Only
-  one project is active per machine, so names cannot collide.
+- The server name is kept as declared (no project prefix), because agent role tool lists name its tools.
+  Every generated project's servers sit side by side (section 7): two projects declaring the same name with an
+  identical definition share one entry; a differing definition refuses, naming both projects.
 - **Claude Code translation:**
   - The generator writes the servers to a git-ignored `.mcp.json` in the brain folder.
   - It lists their names under `enabledMcpjsonServers` in `.claude/settings.local.json`.
@@ -469,14 +470,35 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
    - "Beyond its `systems.md` section" means any path in the branch's changes since its merge base with develop
      other than `database/memory/systems.md`, `testing/` excluded; writing the project's manifest or archiving the
      branch (no local `refs/heads/<branch>`) lifts both refusals (`project_relay/changeover.py`). Both name the
-     way to branch mode as `simplex project use --clear`, then `git checkout <branch>`: a setting outranks the
-     branch, and `--clear` also removes the generated files an old branch's `git_commit.py` would commit.
+     way to branch mode as three commands: `simplex project use --clear`, then `simplex project clean --all`,
+     then `git checkout <branch>`. A setting outranks the branch, and an old branch's `git_commit.py` would
+     commit the generated files `clean` removes.
 3. Validates the manifest (section 3); refuses on any error, naming it.
-4. Removes everything the previous project generated, then writes the new project's files (section 7).
+4. Writes or refreshes this project's files (section 7). Every other generated project's files stay, so a
+   session still working in another project keeps its agents and skills. A project whose manifest is gone loses
+   its files on its next `use`.
 5. Writes `active_project` last, so a failure leaves the previous state whole.
 6. Prints that a restart of the agent is needed.
 
-`simplex project use --clear` removes the generated files and the setting; the machine is back in branch mode.
+`simplex project use --clear` clears the setting only. When generated files remain it prints
+`NOTE generated files remain for <p1>, <p2>: run simplex project clean --all before any git checkout of a brain
+branch`.
+
+`simplex project clean <name>` (or `--all`) removes one project's (or every project's) generated files and their
+record entries. Before it removes them it prints a WARN line for each project a session was seen in during the
+last 24 hours (its SessionStart stamp or its latest event in hooks.db, read only): that session loses the
+project's agents and skills until `simplex project use <name>` runs again. It goes on regardless.
+
+- **One lock.** `use` and `clean` hold `database/generated.lock` for the whole run. A second run is refused with
+  the lock file, the process id and the start time of the holder. A lock older than 10 minutes whose process
+  is gone is taken over with a WARN line.
+- **The per-clone exclude block.** Before `use` writes any file it makes sure the clone's `.git/info/exclude`
+  holds section 7's five generated paths and the lock file, as one block between
+  `# simplex project layer: generated outputs (do not edit)` and
+  `# simplex project layer: end of generated outputs`. The block is rewritten in place and no other line is
+  touched. `.gitignore` travels with the branch; this block stays with the clone, so a branch without the
+  ignore rules still never stages a generated file. A worktree writes it into the common git folder; a brain
+  folder that is not a git clone has none.
 
 **Never check out a brain branch that tracks `database/config.json`.**
 - Git silently overwrites the local, ignored file on checkout and deletes it when switching back, erasing the
@@ -496,24 +518,36 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
 | edit-tool list | `mcp_servers.*.edits` | kept in the generation record per project name; read by the ticket gate and evidence capture for the session's stamped project (5.1) |
 
 - **The generation record** `database/generated.json` (untracked) lists every file and settings key the
-  generator wrote, with a hash of the manifest.
-  - The next switch removes exactly those, so the user's own entries are never touched.
+  generator wrote for each generated project, with a hash of its manifest.
+  - `use` and `clean` remove exactly those, so the user's own entries are never touched.
   - Session start and doctor compare the record against the manifest and the files, and warn on any difference.
-  - Its shape: `projects` keeps every project's edit-tool list across every switch and `--clear`; `active` is
-    `null` when nothing is generated. Paths are relative to the brain folder.
+  - Its shape: `projects` keeps every project's edit-tool list across every `use` and `clean`; `generated` holds
+    one entry per project with generated files (a project with no manifest has none); `shared` records whether
+    the generator created `.mcp.json` and `settings.local.json`. Paths are relative to the brain folder.
     ```json
-    {"version": 1,
+    {"version": 2,
      "projects": {"<name>": {"edit_tools": ["mcp__<server>__<tool>"]}},
-     "active": {"project": "<name>", "manifest": "<absolute path or null>", "generated_at": "<UTC ISO>",
-                "sources_sha256": "<one hash over the manifest and every file it names>",
-                "files": {".claude/agents/<project>--<name>.md": "<sha256 of what was written>"},
-                "dirs": {".claude/skills/<project>--<name>": "<sha256 over the folder's relative paths + bytes>"},
-                "mcp_json": {"created": true, "servers": {"<server>": "<sha256 of the entry's canonical JSON>"}},
-                "settings_local": {"created": false, "enabledMcpjsonServers": ["<server>"],
-                                   "enabledPlugins": ["<plugin>@<marketplace>"]}}}
+     "generated": {"<name>": {"project": "<name>", "manifest": "<absolute path>", "generated_at": "<UTC ISO>",
+                   "sources_sha256": "<one hash over the manifest and every file it names>",
+                   "files": {".claude/agents/<project>--<name>.md": "<sha256 of what was written>"},
+                   "dirs": {".claude/skills/<project>--<name>": "<sha256 over the folder's relative paths + bytes>"},
+                   "mcp_json": {"servers": {"<server>": "<sha256 of the entry's canonical JSON>"}},
+                   "settings_local": {"enabledMcpjsonServers": ["<server>"],
+                                      "enabledPlugins": ["<plugin>@<marketplace>"]}}},
+     "shared": {"mcp_json": {"created": true}, "settings_local": {"created": false}}}
     ```
-  - During a switch the previous project's outputs are moved to `database/generated-backup/<UTC>/` first; the
-    folder is removed when the switch succeeds or is undone, and kept, named in the error, only when the undo
+  - A version-1 record (one `active` entry, its `created` flags inside it) is read as one `generated` entry
+    and written as version 2 on the next `use` or `clean`.
+  - **Servers and plugins are the union** of every generated project. The same server or plugin declared by
+    two projects is one entry in `.mcp.json` / `settings.local.json`, listed in both projects' entries, and
+    removed only when no generated project declares it any more. A changed definition of a shared server is
+    checked against the other holders' manifests as they are now: it is written when every holder that still
+    declares the server agrees, and refused before anything is written, naming the holder, when one does not.
+    A holder whose manifest is gone or no longer declares the server stops holding it. An entry the user had
+    before the generator is never recorded and never removed. A file the generator created is removed when
+    nothing is left in it.
+  - During a run the project's previous outputs are moved to `database/generated-backup/<UTC>/` first; the
+    folder is removed when the run succeeds or is undone, and kept, named in the error, only when the undo
     itself fails.
 - **`settings.local.json` is shared with Claude Code**, which writes the user's "always allow" permissions into
   it, possibly while a session runs. The generator read-modify-writes only the keys in its record, atomically

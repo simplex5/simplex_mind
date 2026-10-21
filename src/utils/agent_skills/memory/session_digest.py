@@ -450,13 +450,14 @@ GENERATED_DIFFER_CHARS = 200    # the first difference is cut here; simplex doct
 
 
 def _nothing_to_generate(generator, project) -> bool:
-    """True when the record has no active entry and the project has no
-    manifest: nothing would be generated, so a missing record is no difference
-    (a setting written before plan step C8). A damaged record or a manifest
-    error is False: check() reports those."""
+    """True when the record has no generated entry for the project and the
+    project has no manifest: nothing would be generated, so a missing entry is
+    no difference (a setting written before plan step C8, or other projects
+    generated beside it since C12a). A damaged record or a manifest error is
+    False: check() reports those."""
     from project_relay import core
     try:
-        if generator.read_record().get("active"):
+        if project.get('name') in generator.read_record()["generated"]:
             return False
         return core.manifest_path(project) is None
     except Exception:

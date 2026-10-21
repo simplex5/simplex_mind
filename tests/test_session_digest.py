@@ -949,6 +949,18 @@ def test_no_record_is_no_line_only_for_a_project_with_no_manifest(setting_env):
             "use beta") in session_digest.generate_digest()
 
 
+def test_no_line_for_a_project_with_no_manifest_beside_a_generated_one(setting_env):
+    """C12a review I1: beta generated beside alpha, which has no manifest: alpha's
+    sessions open with no GENERATED FILES DIFFER line; with a manifest they do."""
+    _generate_beta(setting_env)
+    setting_env.resolver.set_active_setting("alpha")
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("alpha") in digest and "GENERATED FILES DIFFER" not in digest
+    (setting_env.alpha / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")
+    assert ("GENERATED FILES DIFFER: the generation record names beta, not alpha; run simplex project "
+            "use alpha") in session_digest.generate_digest()
+
+
 def test_a_failing_generation_check_is_no_line(setting_env, monkeypatch):
     from project_relay import generator
     setting_env.resolver.set_active_setting("beta")

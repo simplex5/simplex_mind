@@ -71,4 +71,5 @@ office/node_modules/
 .claude/agents/*--*.md
 .claude/skills/*--*/
 database/generated.json
+database/generated.lock
 database/relay-state/

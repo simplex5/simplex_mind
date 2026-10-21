@@ -596,7 +596,7 @@ def test_generation_record_and_setting_disagree(fake_repo, fake_projects):
     res = doctor.check_generation_record(root)             # a record, the setting removed by hand
     assert (res["level"], res["detail"]) == (
         doctor.WARN, "the record names alpha, the active_project setting is not set")
-    assert res["remedy"] == "simplex project use --clear (or simplex project use alpha)"
+    assert res["remedy"] == "simplex project clean --all (or simplex project use alpha)"
 
 
 def test_generation_record_setting_without_manifest_or_record_is_ok(fake_repo, fake_projects):
@@ -606,6 +606,23 @@ def test_generation_record_setting_without_manifest_or_record_is_ok(fake_repo, f
     (fake_projects["proj_dir"] / "simplex.yaml").unlink()
     res = doctor.check_generation_record(root)
     assert (res["level"], res["detail"]) == (doctor.OK, "none (alpha has no manifest: nothing to generate)")
+
+
+def test_generation_record_setting_without_manifest_beside_a_generated_project_is_ok(fake_repo, fake_projects,
+                                                                                    tmp_path):
+    """C12a review I1: another project generated beside a setting whose project has no
+    manifest is not a difference; use of it would write nothing."""
+    root = _record_root(fake_repo, fake_projects, setting="beta")
+    beta = tmp_path / "proj_beta"
+    beta.mkdir()
+    with open(root / "projects.yaml", "a", encoding="utf-8") as f:
+        f.write(f"  beta:\n    path: {beta.as_posix()}\n    ticket_prefix: BETA\n")
+    _generate_alpha()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "none (beta has no manifest: nothing to generate)")
+    (beta / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")       # with a manifest it is one
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "the record names alpha, the active_project setting beta")
 
 
 def test_generation_record_check_runs_after_config_branches():

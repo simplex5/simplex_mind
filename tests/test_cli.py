@@ -342,7 +342,7 @@ def test_project_use_generates_then_writes_the_setting(fake_projects, on_branch,
         "OK generated for alpha: 1 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s)\n")
     assert project_resolver.get_active_setting() == "alpha"
     assert "name: alpha--builder" in _agent().read_text(encoding="utf-8")
-    assert json.loads(_record().read_text(encoding="utf-8"))["active"]["project"] == "alpha"
+    assert json.loads(_record().read_text(encoding="utf-8"))["generated"]["alpha"]["project"] == "alpha"
 
 
 def test_project_use_of_the_active_project_regenerates(fake_projects, on_branch, no_checkout, capsys):
@@ -411,22 +411,109 @@ def test_project_use_with_an_unreadable_record_afterwards_never_says_no_manifest
     assert _agent().is_file()
 
 
-def test_project_use_clear_removes_the_generated_files_and_the_setting(fake_projects, on_branch, no_checkout,
-                                                                       capsys):
+CLEARED = ("OK active_project cleared — branch mode (the brain's branch picks the project); start a new "
+           "session (/clear or a fresh claude)\n")
+NOTE = ("NOTE generated files remain for alpha: run simplex project clean --all before any git checkout of a "
+        "brain branch\n")
+
+
+def test_project_use_clear_clears_only_the_setting_and_notes_what_remains(fake_projects, on_branch, no_checkout,
+                                                                         capsys):
+    """C12a ruling R1: --clear leaves every generated file for the sessions using them."""
     on_branch("develop")
     _manifest(fake_projects)
     _seed_config()
     assert cli.main(["project", "use", "alpha"]) == 0
-    assert _agent().is_file()
+    record = _record().read_bytes()
     capsys.readouterr()
     assert cli.main(["project", "use", "--clear"]) == 0
-    assert capsys.readouterr().out == (
-        "OK removed the generated files of alpha\n"
-        "OK active_project cleared — branch mode (the brain's branch picks the project); start a new "
-        "session (/clear or a fresh claude)\n")
-    assert not _agent().exists()
+    assert capsys.readouterr().out == CLEARED + NOTE
+    assert _agent().is_file() and _record().read_bytes() == record
     assert json.loads(_config().read_text(encoding="utf-8")) == {"onboarding_complete": True}
-    assert json.loads(_record().read_text(encoding="utf-8"))["active"] is None
+    assert cli.main(["project", "use", "--clear"]) == 0          # no setting, files still there
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n" + NOTE
+    assert cli.main(["project", "clean", "--all"]) == 0
+    assert capsys.readouterr().out == "OK removed the generated files of alpha\n"
+    assert not _agent().exists()
+    assert cli.main(["project", "use", "--clear"]) == 0          # nothing remains: no NOTE
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n"
+
+
+def test_project_use_clear_names_no_project_that_generated_nothing(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    _manifest(fake_projects, "version: 1\n")                     # a manifest that declares nothing
+    _seed_config()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == CLEARED
+
+
+def test_project_clean_name_and_all(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "clean", "--all"]) == 0
+    assert capsys.readouterr().out == "OK nothing generated\n"
+    assert cli.main(["project", "clean", "alpha"]) == 0
+    assert capsys.readouterr().out == "OK alpha has nothing generated\n"
+    assert cli.main(["project", "use", "alpha"]) == 0
+    setting = _config().read_bytes()
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "nope"]) == 0
+    assert capsys.readouterr().out == "OK nope has nothing generated\n"
+    assert _agent().is_file()
+    assert cli.main(["project", "clean", "alpha"]) == 0
+    assert capsys.readouterr().out == "OK removed the generated files of alpha\n"
+    assert not _agent().exists()
+    assert _config().read_bytes() == setting                     # clean never touches the setting
+
+
+def test_project_clean_prints_the_24_hour_warn_first(fake_projects, on_branch, no_checkout, capsys):
+    from memory import hook_state
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    started = hook_state.stamp_session_start("s1", project="alpha")
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "--all"]) == 0
+    assert capsys.readouterr().out == (
+        f"WARN a session of alpha was active in the last 24 hours (last seen {started} UTC); it loses alpha's "
+        "agents and skills until simplex project use alpha runs again\n"
+        "OK removed the generated files of alpha\n")
+
+
+@pytest.mark.parametrize("args", [[], ["--all", "alpha"], ["alpha", "beta"], ["--all", "--all"], ["--bogus"]])
+def test_project_clean_usage_errors_exit_2(fake_projects, no_checkout, capsys, args):
+    assert cli.main(["project", "clean", *args]) == 2
+    assert capsys.readouterr().err == "usage: simplex project clean <name> | --all\n"
+
+
+def test_project_clean_refused_by_a_held_lock_or_a_damaged_record(fake_projects, on_branch, no_checkout, capsys):
+    from project_relay import generator
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    generator.lock_path().write_text(json.dumps({"pid": os.getpid(), "started": "2026-10-21T10:00:00+00:00"}),
+                                     encoding="utf-8")
+    assert cli.main(["project", "clean", "alpha"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"ERROR another simplex project use or clean is running: {generator.lock_path()} is "
+                          f"held by process {os.getpid()}, started 2026-10-21T10:00:00+00:00; ")
+    assert err.endswith("; nothing was changed\n") and _agent().is_file()
+    generator.lock_path().unlink()
+    _record().write_text("{not json", encoding="utf-8")
+    assert cli.main(["project", "clean", "--all"]) == 1
+    assert capsys.readouterr().err.startswith("ERROR database/generated.json is damaged (not valid JSON); ")
+    assert _agent().is_file()
+
+
+def test_usage_names_project_clean_and_the_way_back(capsys):
+    assert cli.main([]) == 0
+    out = capsys.readouterr().out
+    assert ("  simplex project use --clear  clear the setting only; back to branch mode: then simplex project "
+            "clean --all, then git checkout <branch>\n") in out
+    assert "  simplex project clean <name> | --all" in out
 
 
 def test_project_use_with_a_failing_setting_write_rolls_the_files_back(fake_projects, on_branch, no_checkout,
@@ -446,17 +533,19 @@ def test_project_use_with_a_failing_setting_write_rolls_the_files_back(fake_proj
     assert _config().read_bytes() == before
 
 
-def test_project_use_clear_refuses_a_damaged_record(fake_projects, no_checkout, capsys):
+def test_project_use_clear_with_a_damaged_record_still_clears_the_setting(fake_projects, no_checkout, capsys):
+    """C12a ruling: the setting does not depend on the record; a WARN replaces the NOTE."""
     _config().parent.mkdir(parents=True)
-    _config().write_text(json.dumps({"active_project": "alpha"}), encoding="utf-8")
-    before = _config().read_bytes()
+    _config().write_text(json.dumps({"onboarding_complete": True, "active_project": "alpha"}), encoding="utf-8")
     _record().write_text("{not json", encoding="utf-8")
-    assert cli.main(["project", "use", "--clear"]) == 1
+    assert cli.main(["project", "use", "--clear"]) == 0
     captured = capsys.readouterr()
-    assert captured.err.startswith("ERROR database/generated.json is damaged (not valid JSON); ")
-    assert captured.err.endswith("; nothing was changed\n")
-    assert _config().read_bytes() == before
-    assert _record().read_text(encoding="utf-8") == "{not json"
+    assert captured.err == ""
+    assert captured.out == CLEARED + (
+        "WARN database/generated.json is damaged (not valid JSON); the setting was cleared but which generated "
+        "files remain is unknown: run simplex doctor\n")
+    assert json.loads(_config().read_text(encoding="utf-8")) == {"onboarding_complete": True}
+    assert _record().read_text(encoding="utf-8") == "{not json"          # the record is left as it is
 
 
 def test_project_list_marks_active(fake_projects, on_branch, capsys):

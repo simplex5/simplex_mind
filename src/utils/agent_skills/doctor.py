@@ -480,10 +480,14 @@ def check_generation_record(root: Path) -> dict:
         return _result(name, WARN, f"database/generated.json is damaged ({why.group(1) if why else e})",
                        f"move it aside and run simplex project use {setting or '<name>'} again "
                        "(the ticket gate reads MCP edit tools from it)")
-    active = record.get("active") or {}
-    recorded = active.get("project")
-    if recorded is None and setting and _has_no_manifest(root, setting):
-        # nothing is generated for a project with no manifest (a setting from before plan step C8)
+    entries = record["generated"]
+    if setting in entries:
+        recorded, active = setting, entries[setting]
+    else:                   # every generated project's name: one reads as before C12a (piece 2 checks each)
+        recorded, active = ", ".join(sorted(entries)) or None, {}
+    if setting and setting not in entries and _has_no_manifest(root, setting):
+        # nothing is generated for a project with no manifest (a setting from before plan step C8,
+        # or other projects generated beside it since C12a)
         return _result(name, OK, f"none ({setting} has no manifest: nothing to generate)")
     if recorded != setting:
         if recorded is None and not Path(generated.GENERATED_JSON).exists():
@@ -492,7 +496,7 @@ def check_generation_record(root: Path) -> dict:
             detail = (f"the record names {recorded or 'no project'}, the active_project setting "
                       f"{setting or 'is not set'}")
         remedy = (f"simplex project use {setting} (or simplex project use --clear)" if setting
-                  else f"simplex project use --clear (or simplex project use {recorded})")
+                  else f"simplex project clean --all (or simplex project use {recorded})")
         return _result(name, WARN, detail, remedy)
     if recorded is None:
         return _result(name, OK, "none (nothing generated)")
