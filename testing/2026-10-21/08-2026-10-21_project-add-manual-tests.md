@@ -8,7 +8,7 @@ no `branch:` and creates the ref file, `simplex-systems.md` and the ticket datab
 are missing. It never makes a simplex_mind branch and never commits. These steps add a throwaway project
 `c13a-demo` in `~/c13a-demo`, switch it on in a real session, and remove it again (section D).
 
-**Verified against:** dd70b6d0b629d1eec924c7876adb197f36028c50
+**Verified against:** b300ccf6a41a7bffffa749a0dbe351109f262dba
 **Covers:** src/simplex_cli/cli.py, src/utils/agent_skills/doctor.py, SETUP.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -83,11 +83,15 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## C. Switch it on in a real session (yours, interactive)
 
-- [ ] **C1. A new session in the demo project loads its ref file.** First:
+- [ ] **C1. A new session in the demo project loads its ref file.** First, in your terminal from the Prerequisites,
+      add the demo to your brain and switch it on (this repeats B1's add on your own brain, since the agent ran B1 only in
+      a sandbox copy):
       ```
-      simplex project use c13a-demo
+      mkdir -p ~/c13a-demo && git -C ~/c13a-demo init -q && cp projects.yaml /tmp/c13a-projects.yaml.bak && simplex project add c13a-demo --path ~/c13a-demo --prefix CDMO && simplex project use c13a-demo
       ```
-      Pass: `OK active_project: c13a-demo — start a new session …`. Then in a second terminal:
+      Pass: B1's lines ending `Next: simplex project use c13a-demo, then start a new session (/clear or a fresh claude)`,
+      then `OK active_project: c13a-demo — start a new session …`. <!-- src: cli.py _project_add, _project_use -->
+      Fail: an `ERROR` line. Then in a second terminal:
       ```
       cd /home/simplex/projects/simplex_mind && claude
       ```
@@ -96,7 +100,8 @@ code (a different branch runs different code; verify after the merge, not before
       question: what is the digest's Project line, and the ref-file marker line?
       ```
       Pass: `Project: c13a-demo (…)` and `[ref-file: /home/simplex/c13a-demo/CLAUDE.md.ref injected — N lines]`.
-      Fail: no `Project:` line, or the marker says `MISSING`. Type `/exit` when done.
+      Fail: no `Project:` line, or the marker says `MISSING`. Type `/exit` when done, then run D1 in your first terminal
+      to remove the demo again (D1 may already show the agent's mark from the sandbox; run it anyway).
 
 ## D. Remove the demo
 
