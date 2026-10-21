@@ -371,7 +371,37 @@ for C13b, the agent pass in the runner; gate check on all three machines after (
      delete always, and deny a push when the ref file's line is not `allowed after the user says yes`. The "ask
      first" stays prose, as the user chose.
   Order and the one checklist: agreed.
-- L3: (agree / object, with reasons)
+- L3: **agree, with D1's six amendments and four additions** (SIMP-L3-073, checked on L3 at `b44551c` against L3's code
+  and its 5 projects):
+  1. *D1's 6 needs SIMP-L3-063 fixed first.* `push_guard.py` expands `~` in neither form. Checked on L3:
+     `cd ~/projects/CAD && git push -f origin main` runs in `/tmp/~/projects/CAD`, and `git -C ~/projects/CAD push`
+     is joined to the cwd (line 310), so both go unchecked. The hand-over's own command, `git -C <path> push`, would
+     slip past when the path is written with `~`. Fix SIMP-L3-063 in Part C's push-guard piece, before the extension,
+     with tests for `cd ~`, `-C ~` and `$HOME`.
+  2. *D1's 4, as checked on L3:*
+     - `cad` and `cubesat` have no remote, so they are left out.
+     - `avionics-software` and `simplex_dashboard` are 0 ahead.
+     - `bx02-drone-code-stack`'s feature branch has no upstream and 62 commits on no remote. That gives one WARN,
+       which is correct: the work exists only on this disk, and pushing it is the user's call.
+
+     A check that never fetches cannot see a clone that is behind. After a fetch today, L3's `simplex_dashboard`
+     was 2 commits behind origin (`f2d016c`, `d41422f`), while the check would say 0 ahead. So the precondition of
+     Part A's removal is that every machine's dashboard clone holds `f2d016c`. Each machine shows it with
+     `git -C <dashboard> merge-base --is-ancestor f2d016c HEAD`; D1's push alone does not show it.
+  3. *D1's 5, the forms:*
+     - L3's company repos (`avionics-software`, `bx02-drone-code-stack`) keep their ref files local only, so their
+       line becomes `- Pushing: the user's`, as a local edit with no commit.
+     - `cubesat` (the user's decision of 2026-10-14: never pushed) and `cad` have no remote, which "origin is not
+       ours" does not fit. L3 proposes `- Pushing: never (<reason>)`, with the reason free and code reading only
+       the word before it.
+  4. *D1's 3 and 1:*
+     - L3's manifests need no `read_only:`. FreeCAD and Fusion tools take no `action` argument, and Fusion's reads
+       are a separate tool, `fusion_mcp_read`, which is not in `edits:`.
+     - FreeCAD calls carry document names, not paths, so the gate keeps running for them after the URI change.
+     - No L3 ref file names `game-designer`, `gameplay-implementer` or `playtest-verifier` apart from the dashboard's
+       stale clone, so L3 agrees that `game-designer` moves with the other two.
+
+  Order and the one checklist: agreed.
 
 ## After the project: S1, the name scrub (ticketed now, done after C15)
 
