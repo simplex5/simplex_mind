@@ -961,6 +961,47 @@ def test_no_line_for_a_project_with_no_manifest_beside_a_generated_one(setting_e
             "use alpha") in session_digest.generate_digest()
 
 
+def _generate_alpha(setting_env):
+    """alpha gets a manifest with one role and is generated beside beta."""
+    from project_relay import generator
+    (setting_env.alpha / "roles").mkdir()
+    (setting_env.alpha / "roles" / "builder.md").write_text(
+        "---\nname: builder\ndescription: Builds.\n---\nBuild.\n", encoding="utf-8")
+    (setting_env.alpha / "simplex.yaml").write_text("version: 1\nroles: [roles/builder.md]\n", encoding="utf-8")
+    setting_env.resolver._projects_cache = None
+    generator.use(setting_env.resolver.get_project("alpha"), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents" / "alpha--builder.md"
+
+
+def test_another_generated_projects_difference_is_no_line_in_this_session(setting_env):
+    """C12a design item 1: alpha and beta side by side, beta's file edited by hand:
+    an alpha session opens with no GENERATED FILES DIFFER line; a beta session does."""
+    _generate_alpha(setting_env)
+    _generate_beta(setting_env).write_text("edited by hand\n", encoding="utf-8")
+    setting_env.resolver.set_active_setting("alpha")
+    ctx = setting_env.hook("sd-gen-3")["hookSpecificOutput"]["additionalContext"]
+    assert PROJECT_LINE.format("alpha") in ctx and "GENERATED FILES DIFFER" not in ctx
+    setting_env.resolver.set_active_setting("beta")
+    ctx = setting_env.hook("sd-gen-4")["hookSpecificOutput"]["additionalContext"]
+    assert ("GENERATED FILES DIFFER: .claude/agents/beta--helper.md was changed since it was generated; "
+            "run simplex project use beta again — run simplex project use beta") in ctx
+
+
+def test_a_project_not_generated_gets_its_own_line_only(setting_env):
+    """alpha has a manifest and is not generated, beta differs twice: alpha's line
+    says alpha is not generated and counts none of beta's differences."""
+    agent = _generate_beta(setting_env)
+    agent.unlink()
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nroles: []\n", encoding="utf-8")
+    from project_relay import generator
+    assert len(generator.check("alpha")) == 3                  # the names line, then beta's two
+    (setting_env.alpha / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")
+    setting_env.resolver.set_active_setting("alpha")
+    digest = session_digest.generate_digest()
+    assert ("GENERATED FILES DIFFER: the generation record names beta, not alpha; run simplex project use "
+            "alpha — run simplex project use alpha, then start a new session\n") in digest
+
+
 def test_a_failing_generation_check_is_no_line(setting_env, monkeypatch):
     from project_relay import generator
     setting_env.resolver.set_active_setting("beta")

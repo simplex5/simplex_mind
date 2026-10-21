@@ -576,7 +576,8 @@ def test_generation_record_matches_then_drifts(fake_repo, fake_projects):
     root = _record_root(fake_repo, fake_projects, setting="alpha")
     agent = _generate_alpha()
     res = doctor.check_generation_record(root)
-    assert (res["level"], res["detail"]) == (doctor.OK, "alpha - 1 file(s), 0 key(s) match")
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "1 project(s) generated (alpha) - every file and key matches")
     agent.unlink()
     (fake_projects["proj_dir"] / "simplex.yaml").write_text("version: 1\nroles: []\n", encoding="utf-8")
     res = doctor.check_generation_record(root)
@@ -586,17 +587,16 @@ def test_generation_record_matches_then_drifts(fake_repo, fake_projects):
     assert res["remedy"] == "simplex project use alpha"
 
 
-def test_generation_record_and_setting_disagree(fake_repo, fake_projects):
+def test_generation_record_setting_not_generated_and_no_setting(fake_repo, fake_projects):
     root = _record_root(fake_repo, fake_projects, setting="alpha")
     res = doctor.check_generation_record(root)             # a setting, no record yet
     assert (res["level"], res["detail"]) == (doctor.WARN, "no record, while the active_project setting is alpha")
     assert res["remedy"] == "simplex project use alpha (or simplex project use --clear)"
     _generate_alpha()
     (root / "database" / "config.json").write_text('{"onboarding_complete": true}', encoding="utf-8")
-    res = doctor.check_generation_record(root)             # a record, the setting removed by hand
-    assert (res["level"], res["detail"]) == (
-        doctor.WARN, "the record names alpha, the active_project setting is not set")
-    assert res["remedy"] == "simplex project clean --all (or simplex project use alpha)"
+    res = doctor.check_generation_record(root)             # the setting cleared: alpha's files stay (C12a)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.OK, "1 project(s) generated (alpha) - every file and key matches", "")
 
 
 def test_generation_record_setting_without_manifest_or_record_is_ok(fake_repo, fake_projects):
@@ -619,10 +619,77 @@ def test_generation_record_setting_without_manifest_beside_a_generated_project_i
         f.write(f"  beta:\n    path: {beta.as_posix()}\n    ticket_prefix: BETA\n")
     _generate_alpha()
     res = doctor.check_generation_record(root)
-    assert (res["level"], res["detail"]) == (doctor.OK, "none (beta has no manifest: nothing to generate)")
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 project(s) generated (alpha) - every file and key matches")
     (beta / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")       # with a manifest it is one
     res = doctor.check_generation_record(root)
-    assert (res["level"], res["detail"]) == (doctor.WARN, "the record names alpha, the active_project setting beta")
+    assert (res["level"], res["detail"]) == (doctor.WARN, "the active_project setting beta is not generated")
+    assert res["remedy"] == "simplex project use beta (or simplex project use --clear)"
+
+
+def _add_beta(root, fake_projects, tmp_path):
+    """beta registered in both projects.yaml files, with a manifest of one role."""
+    import project_resolver
+    beta = tmp_path / "proj_beta"
+    (beta / "roles").mkdir(parents=True)
+    (beta / "roles" / "helper.md").write_text("---\nname: helper\ndescription: Helps.\n---\nHelp.\n",
+                                              encoding="utf-8")
+    (beta / "simplex.yaml").write_text("version: 1\nroles: [roles/helper.md]\n", encoding="utf-8")
+    for path in (root / "projects.yaml", fake_projects["yaml"]):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"  beta:\n    path: {beta.as_posix()}\n    ticket_prefix: BETA\n")
+    project_resolver._projects_cache = None
+    return beta
+
+
+def _generate(name):
+    import project_resolver
+    from project_relay import generator
+    generator.use(project_resolver.get_project(name), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents"
+
+
+@pytest.mark.parametrize("setting", ["alpha", "beta", None])
+def test_generation_record_checks_every_generated_project(fake_repo, fake_projects, tmp_path, setting):
+    """C12a: two projects side by side; the check names each one whose files
+    differ, whichever project the setting names."""
+    root = _record_root(fake_repo, fake_projects, setting=setting)
+    _add_beta(root, fake_projects, tmp_path)
+    _generate("alpha")
+    agents = _generate("beta")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.OK, "2 project(s) generated (alpha, beta) - every file and key matches", "")
+    (agents / "beta--helper.md").write_text("edited by hand\n", encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "beta - .claude/agents/beta--helper.md was changed since it was generated; "
+                     "run simplex project use beta again")
+    assert res["remedy"] == "simplex project use beta"
+    (agents / "alpha--builder.md").unlink()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "alpha - .claude/agents/alpha--builder.md is missing; run simplex project use alpha again; "
+                     "beta - .claude/agents/beta--helper.md was changed since it was generated; "
+                     "run simplex project use beta again")
+    assert res["remedy"] == "simplex project use alpha; simplex project use beta"
+
+
+def test_generation_record_damaged_entry_beside_a_good_one(fake_repo, fake_projects, tmp_path):
+    import json
+    from project_relay import generated
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    _add_beta(root, fake_projects, tmp_path)
+    _generate("alpha")
+    _generate("beta")
+    record = json.loads(generated.GENERATED_JSON.read_text(encoding="utf-8"))
+    record["generated"]["beta"]["files"][".claude/settings.json"] = "0" * 64
+    generated.GENERATED_JSON.write_text(json.dumps(record), encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "database/generated.json is damaged "
+                     "(generated.beta.files names '.claude/settings.json', not a generated path)")
+    assert res["remedy"] == ("move it aside and run simplex project use alpha again "
+                             "(the ticket gate reads MCP edit tools from it)")
 
 
 def test_generation_record_check_runs_after_config_branches():
@@ -1006,7 +1073,7 @@ def test_generated_paths_ignored_by_the_brains_gitignore(fake_repo):
     _brain_copy(root)
     res = doctor.check_generated_ignored(root)
     assert (res["name"], res["level"], res["detail"]) == (
-        "generated paths ignored", doctor.OK, "6 generated path patterns ignored")
+        "generated paths ignored", doctor.OK, "6 generated path patterns ignored by .gitignore")
 
 
 def test_generated_paths_not_ignored_fail(fake_repo):
@@ -1019,6 +1086,70 @@ def test_generated_paths_not_ignored_fail(fake_repo):
     res = doctor.check_generated_ignored(root)
     assert (res["level"], res["detail"]) == (doctor.FAIL, "not ignored: .claude/agents/demo--role.md, .mcp.json")
     assert res["remedy"] == "restore .gitignore from git"
+
+
+def _without(root, *patterns):
+    """Drop `patterns` from root's .gitignore."""
+    gitignore = root / ".gitignore"
+    lines = gitignore.read_text(encoding="utf-8").splitlines()
+    gitignore.write_text("\n".join(line for line in lines if line not in patterns) + "\n", encoding="utf-8")
+
+
+def test_generated_paths_also_in_the_exclude_block_are_ok(fake_repo):
+    """R4: piece 1's per-clone block beside an intact .gitignore: .gitignore decides."""
+    from project_relay import generator
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    (root / ".git" / "info" / "exclude").write_text(
+        "\n".join([generator.EXCLUDE_BEGIN, *generator.EXCLUDE_PATTERNS, generator.EXCLUDE_END]) + "\n",
+        encoding="utf-8")
+    res = doctor.check_generated_ignored(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "6 generated path patterns ignored by .gitignore")
+
+
+def test_generated_paths_ignored_only_by_the_exclude_block_warn(fake_repo):
+    """R4: the per-clone block hides a broken tracked rule unless the check asks
+    git where each match comes from."""
+    from project_relay import generator
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    _without(root, ".mcp.json", ".claude/agents/*--*.md")
+    (root / ".git" / "info" / "exclude").write_text(
+        "\n".join([generator.EXCLUDE_BEGIN, *generator.EXCLUDE_PATTERNS, generator.EXCLUDE_END]) + "\n",
+        encoding="utf-8")
+    res = doctor.check_generated_ignored(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "not ignored by .gitignore: "
+                     ".claude/agents/demo--role.md only by .git/info/exclude:4 (.claude/agents/*--*.md); "
+                     ".mcp.json only by .git/info/exclude:3 (.mcp.json)")
+    assert res["remedy"] == ".gitignore must carry every generated pattern: restore .gitignore from git"
+
+
+def test_generated_paths_ignored_only_by_a_global_excludes_file_warn(fake_repo, tmp_path):
+    """An absolute source path (a drive colon on Windows) is named whole."""
+    from pathlib import Path
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    _without(root, ".claude/settings.local.json")
+    excludes = tmp_path / "global ignore"
+    excludes.write_text("# mine\n.claude/settings.local.json\n", encoding="utf-8")
+    _git(root, "config", "core.excludesFile", str(excludes))
+    res = doctor.check_generated_ignored(root)
+    assert res["level"] == doctor.WARN
+    source = res["detail"].split(" only by ", 1)[1].rsplit(":2 (", 1)[0]
+    assert res["detail"].startswith("not ignored by .gitignore: .claude/settings.local.json only by ")
+    assert res["detail"].endswith(":2 (.claude/settings.local.json)")
+    assert Path(source) == excludes
+
+
+def test_generated_path_unignored_by_a_negation_fails(fake_repo):
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    with open(root / ".gitignore", "a", encoding="utf-8") as f:
+        f.write("!.mcp.json\n")
+    (root / ".git" / "info" / "exclude").write_text(".mcp.json\n", encoding="utf-8")
+    res = doctor.check_generated_ignored(root)
+    assert (res["level"], res["detail"]) == (doctor.FAIL, "not ignored: .mcp.json")
 
 
 def test_generated_paths_outside_git_warns(fake_repo):

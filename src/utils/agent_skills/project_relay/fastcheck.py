@@ -68,17 +68,16 @@ def stamped_project(session_id: str):
 
 def not_an_mcp_edit(tool, session_id: str, always=frozenset()) -> bool:
     """True only for an `mcp__` tool outside `always` that the generation record
-    does not list as an edit for this session's stamped project (none in branch
-    mode). Any other tool is False: the hook's full path decides. Raises when
-    hooks.db cannot be read; a caller that must never skip an edit treats that
-    as False."""
+    does not list as an edit for any generated project, nor for this session's
+    stamped project (generated.watched_edit_tools; plan step C12a: every session
+    watches every generated project's edit tools, branch mode too). Any other
+    tool is False: the hook's full path decides. Raises when hooks.db cannot be
+    read; a caller that must never skip an edit treats that as False."""
     if not isinstance(tool, str) or not tool.startswith("mcp__") or tool in always:
         return False
     project = stamped_project(session_id)
-    if not project:
-        return True
     try:
         from . import generated
     except ImportError:
         from project_relay import generated
-    return tool not in generated.edit_tools(project)
+    return tool not in generated.watched_edit_tools(project)

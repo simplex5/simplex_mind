@@ -12,13 +12,14 @@ mcp__ tool call (settings.json matcher) and appends one row to hooks.db `evidenc
                     (.md/.txt/.rst/.adoc) are what verification_stop exempts
     MCP tools       an edit like the above when the generation record
                     (project_relay/generated.py) lists the tool as an edit for
-                    the project this session's SessionStart stamp names (project
-                    layer spec 5.1, SIMP-D2-177); the suffix comes from the
+                    any generated project or for the project this session's
+                    SessionStart stamp names (project layer spec 5.1,
+                    SIMP-D2-177; every session watches them all since plan step
+                    C12a, branch mode too); the suffix comes from the
                     file_path, path, uri or prefab_path input, scope=<tool name>
-                    when none is given. Every other MCP call (and every one in a
-                    session with no stamped project) returns at once and writes
-                    nothing; run as the hook, fast_not_an_edit() tells it apart
-                    before the memory package loads (memory #575).
+                    when none is given. Every other MCP call returns at once and
+                    writes nothing; run as the hook, fast_not_an_edit() tells it
+                    apart before the memory package loads (memory #575).
     Bash/PowerShell kind='test' | 'lint' | 'build' when the command matches
                     the classifier table, passed = 1/0/NULL from the tool
                     response (exit status when the payload carries one, else
@@ -65,8 +66,8 @@ except ImportError:
 
 def fast_not_an_edit(raw: bytes) -> bool:
     """True only for an MCP call that is no edit: not in the generation record's
-    edit list for the project this session's SessionStart stamp names (none in
-    branch mode). Decided by project_relay/fastcheck.py, standard library only
+    edit lists of the generated projects and of the project this session's
+    SessionStart stamp names. Decided by project_relay/fastcheck.py, standard library only
     (memory #575), so the memory package, which loads fastembed (about 0.5 s), is
     never imported for it. Any doubt or failure answers False and the full path
     decides."""
@@ -239,12 +240,14 @@ def _mcp_edit_scope(tool: str, tool_input: dict) -> str:
 
 
 def _manifest_edit_tool(session_id: str, tool: str) -> bool:
-    """True when the generation record lists `tool` as an edit for the project
-    this session's SessionStart stamp names (SIMP-D2-177). Read from the stamp
-    alone: the live setting and SIMPLEX_PROJECT never choose the list (spec 5.1)."""
+    """True when the generation record lists `tool` as an edit for any generated
+    project or for the project this session's SessionStart stamp names
+    (SIMP-D2-177; every session watches them all since plan step C12a). The own
+    project is read from the stamp alone: the live setting and SIMPLEX_PROJECT
+    never choose the list (spec 5.1)."""
     stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
     project = stamp.get("project") if isinstance(stamp, dict) else None
-    return isinstance(project, str) and bool(project) and tool in generated.edit_tools(project)
+    return tool in generated.watched_edit_tools(project if isinstance(project, str) else None)
 
 
 def _same_file(a, b) -> bool:

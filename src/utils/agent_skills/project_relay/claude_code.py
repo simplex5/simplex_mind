@@ -178,6 +178,9 @@ def tool_of(project_name: str, name, tool_input, output=None):
         server, sep, tool = name[len(MCP_PREFIX):].partition("__")
         if server and sep and tool:
             mcp = (server, tool)
+    # The project's own edit tools only, not generated.watched_edit_tools: this decides which tool
+    # kinds the project's own hook commands see, and a project's hook stays about its own project's
+    # tools. The ticket gate and evidence capture watch every generated project's (plan step C12a).
     if name in EDIT_TOOLS or (mcp is not None and name in generated.edit_tools(project_name)):
         kind = "edit"
     elif name in SHELL_TOOLS:

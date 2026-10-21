@@ -15,10 +15,11 @@ MCP tools it gates two kinds:
   bypassed the gate entirely), kept until plan step C13 (memory #574).
   Read-only actions (manage_asset search/get_info, manage_script read, …) are
   skipped;
-- the project's MCP edit tools (project layer spec 5.1, SIMP-D2-177): those the
-  generation record (project_relay/generated.py) lists as edits for the project
-  this session's SessionStart stamp names. A session with no stamped project
-  (branch mode) has none.
+- the projects' MCP edit tools (project layer spec 5.1, SIMP-D2-177): those the
+  generation record (project_relay/generated.py) lists as edits for any generated
+  project or for the project this session's SessionStart stamp names (plan step
+  C12a: projects sit side by side, so every session, branch mode too, watches
+  all of them). The gate still routes to the session's own ticket database.
 Any other MCP tool is not gated. Run as the hook, such a call is told apart by
 fast_not_an_edit() (project_relay/fastcheck.py) before the memory package and
 the resolver load, and exits writing nothing (memory #575). MCP paths are
@@ -82,8 +83,8 @@ MCP_AUTHORING_TOOLS = {
 
 def fast_not_an_edit(raw: bytes) -> bool:
     """True only for an MCP call that cannot be gated: not in MCP_AUTHORING_TOOLS
-    and not in the generation record's edit list for the project this session's
-    SessionStart stamp names (none in branch mode). Decided by
+    and not in the generation record's edit lists of the generated projects and
+    of the project this session's SessionStart stamp names. Decided by
     project_relay/fastcheck.py, standard library only (memory #575), so the memory
     package, which loads fastembed (about 0.5 s), the resolver and PyYAML are never
     imported for it. Any doubt or failure answers False and the full path decides."""
@@ -168,12 +169,12 @@ def _stamped_project(session_id: str):
 
 
 def _manifest_edit_tool(session_id: str, tool) -> bool:
-    """True for an MCP tool the generation record lists as an edit for this
-    session's stamped project (SIMP-D2-177)."""
+    """True for an MCP tool the generation record lists as an edit for any
+    generated project or for this session's stamped project (SIMP-D2-177; every
+    session watches them all since plan step C12a)."""
     if not (isinstance(tool, str) and tool.startswith("mcp__")):
         return False
-    project = _stamped_project(session_id)
-    return bool(project) and tool in generated.edit_tools(project)
+    return tool in generated.watched_edit_tools(_stamped_project(session_id))
 
 
 def _read_only_action(data: dict) -> bool:

@@ -307,6 +307,73 @@ def test_unlisted_mcp_tool_is_not_gated(ticket_gate_env, monkeypatch):
     assert _events(ticket_gate_env.tmp) == [("skipped", "ungated-tool")]
 
 
+# ── C12a design item 4: every session watches every generated project's edit tools ──
+
+SIDE_BY_SIDE = {"version": 2,
+                "projects": {"alpha": {"edit_tools": ["mcp__Foo__write_thing"]},
+                             "beta": {"edit_tools": ["mcp__Bar__write_other"]},
+                             "gamma": {"edit_tools": ["mcp__Baz__write_gone"]}},
+                "generated": {"beta": {}}, "shared": {}}
+
+
+def _side_by_side(env, monkeypatch):
+    """A version-2 record: beta generated; alpha and gamma listed but not generated."""
+    path = env.tmp / "brain-database" / "generated.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(SIDE_BY_SIDE), encoding="utf-8")
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", path)
+
+
+@pytest.mark.parametrize("project", ["alpha", None])           # a session of another project; branch mode
+def test_another_generated_projects_edit_tool_is_gated(ticket_gate_env, monkeypatch, project):
+    _side_by_side(ticket_gate_env, monkeypatch)
+    hook_state.stamp_session_start("w1", project=project)
+    rc, out = _mcp(ticket_gate_env, "w1", "mcp__Bar__write_other", {"path": "Assets/A.cs"})
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+    assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
+
+
+def test_the_sessions_own_list_counts_when_its_project_is_not_generated(ticket_gate_env, monkeypatch):
+    _side_by_side(ticket_gate_env, monkeypatch)
+    hook_state.stamp_session_start("w2", project="alpha")
+    rc, out = _mcp(ticket_gate_env, "w2", "mcp__Foo__write_thing", {"path": "Assets/A.cs"})
+    assert rc == 0 and "[ticket-gate:" in out["systemMessage"]
+
+
+@pytest.mark.parametrize("tool,project", [("mcp__Bar__read_other", "alpha"),    # beta's server, no edit
+                                          ("mcp__Foo__write_thing", "beta"),    # alpha's list, alpha not generated
+                                          ("mcp__Baz__write_gone", None)])      # gamma's list, gamma not generated
+def test_a_tool_no_generated_project_marks_as_an_edit_is_not_gated(ticket_gate_env, monkeypatch, tool, project):
+    _side_by_side(ticket_gate_env, monkeypatch)
+    hook_state.stamp_session_start("w3", project=project)
+    rc, out = _mcp(ticket_gate_env, "w3", tool, {"path": "Assets/A.cs"})
+    assert rc == 0 and out is None
+    assert _events(ticket_gate_env.tmp) == [("skipped", "ungated-tool")]
+
+
+@pytest.mark.parametrize("tool,stamp,skipped", [("mcp__Bar__write_other", "alpha", False),
+                                                ("mcp__Bar__write_other", "", False),
+                                                ("mcp__Bar__write_other", None, False),
+                                                ("mcp__Bar__read_other", "", True),
+                                                ("mcp__Foo__write_thing", "", True)])
+def test_the_fast_filter_lets_every_generated_projects_edit_tool_through(tmp_path, monkeypatch, tool, stamp,
+                                                                         skipped):
+    record = tmp_path / "generated.json"
+    record.write_text(json.dumps(SIDE_BY_SIDE), encoding="utf-8")
+    monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", record)
+    monkeypatch.setattr(pretooluse_gate.fastcheck, "HOOKS_DB", str(hook_state.DB_PATH))
+    if stamp is not None:
+        hook_state.stamp_session_start("w4", project=stamp or None)
+    assert pretooluse_gate.fastcheck.not_an_mcp_edit(tool, "w4") is skipped
+
+
+def test_the_hook_goes_on_for_another_generated_projects_edit_tool(fast_probe):
+    got = fast_probe(GATE_FILE, "mcp__Bar__write_other", "", SIDE_BY_SIDE)
+    assert got["rc"] == "blocked" and got["tried"][:1] == ["project_resolver"], got
+    got = fast_probe(GATE_FILE, "mcp__Bar__read_other", "", SIDE_BY_SIDE)
+    assert got == {"rc": 0, "loaded": [], "tried": []}
+
+
 def test_legacy_unity_tool_is_gated_with_no_stamp_and_no_record(ticket_gate_env, monkeypatch):
     missing = ticket_gate_env.tmp / "no-database" / "generated.json"
     monkeypatch.setattr(pretooluse_gate.generated, "GENERATED_JSON", missing)

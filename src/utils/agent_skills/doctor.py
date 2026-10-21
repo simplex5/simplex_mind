@@ -466,9 +466,11 @@ def _has_no_manifest(root: Path, project: str) -> bool:
 
 def check_generation_record(root: Path) -> dict:
     """database/generated.json, what `simplex project use` generated (project layer
-    spec 7, SIMP-D2-179): readable, naming the project the setting names, and
-    matching that project's manifest and the generated files. The record and the
-    files are the generator's own paths; the setting is <root>'s."""
+    spec 7, SIMP-D2-179): readable, every generated project matching its manifest
+    and the generated files (projects sit side by side since plan step C12a, so
+    another project generated beside the setting's is normal), and the project the
+    setting names generated when it has a manifest. The record and the files are
+    the generator's own paths; the setting is <root>'s."""
     name = "generation record"
     from project_relay import generated, generator
     setting, valid = _active_setting(root)
@@ -480,35 +482,29 @@ def check_generation_record(root: Path) -> dict:
         return _result(name, WARN, f"database/generated.json is damaged ({why.group(1) if why else e})",
                        f"move it aside and run simplex project use {setting or '<name>'} again "
                        "(the ticket gate reads MCP edit tools from it)")
-    entries = record["generated"]
-    if setting in entries:
-        recorded, active = setting, entries[setting]
-    else:                   # every generated project's name: one reads as before C12a (piece 2 checks each)
-        recorded, active = ", ".join(sorted(entries)) or None, {}
-    if setting and setting not in entries and _has_no_manifest(root, setting):
-        # nothing is generated for a project with no manifest (a setting from before plan step C8,
-        # or other projects generated beside it since C12a)
-        return _result(name, OK, f"none ({setting} has no manifest: nothing to generate)")
-    if recorded != setting:
-        if recorded is None and not Path(generated.GENERATED_JSON).exists():
-            detail = f"no record, while the active_project setting is {setting}"
+    entries = sorted(record["generated"])
+    problems, remedies = [], []
+    if setting and setting not in entries and not _has_no_manifest(root, setting):
+        # a project with no manifest has nothing to generate (a setting from before plan step C8)
+        if not entries and not Path(generated.GENERATED_JSON).exists():
+            problems.append(f"no record, while the active_project setting is {setting}")
         else:
-            detail = (f"the record names {recorded or 'no project'}, the active_project setting "
-                      f"{setting or 'is not set'}")
-        remedy = (f"simplex project use {setting} (or simplex project use --clear)" if setting
-                  else f"simplex project clean --all (or simplex project use {recorded})")
-        return _result(name, WARN, detail, remedy)
-    if recorded is None:
+            problems.append(f"the active_project setting {setting} is not generated")
+        remedies.append(f"simplex project use {setting} (or simplex project use --clear)")
+    for project in entries:
+        diffs = generator.check(project)
+        if diffs:
+            more = f" (+{len(diffs) - 1} more)" if len(diffs) > 1 else ""
+            problems.append(f"{project} - {diffs[0]}{more}")
+            remedies.append(f"simplex project use {project}")
+    if problems:
+        return _result(name, WARN, "; ".join(problems), "; ".join(remedies))
+    if not entries:
+        if setting and _has_no_manifest(root, setting):
+            return _result(name, OK, f"none ({setting} has no manifest: nothing to generate)")
         return _result(name, OK, "none (nothing generated)")
-    diffs = generator.check(recorded)
-    if diffs:
-        more = f" (+{len(diffs) - 1} more)" if len(diffs) > 1 else ""
-        return _result(name, WARN, f"{recorded} - {diffs[0]}{more}", f"simplex project use {recorded}")
-    files = len(active.get("files") or {}) + len(active.get("dirs") or {})
-    local = active.get("settings_local") or {}
-    keys = (len((active.get("mcp_json") or {}).get("servers") or {})
-            + len(local.get("enabledMcpjsonServers") or []) + len(local.get("enabledPlugins") or []))
-    return _result(name, OK, f"{recorded} - {files} file(s), {keys} key(s) match")
+    return _result(name, OK, f"{len(entries)} project(s) generated ({', '.join(entries)}) - "
+                             "every file and key matches")
 
 
 # ── project layer readiness (plan step C9, SIMP-L3-062; memory #263: all OK in branch mode) ──
@@ -735,14 +731,30 @@ GENERATED_PATHS = (".claude/agents/demo--role.md", ".claude/skills/demo--proc/SK
                    ".claude/settings.local.json", "database/generated.json", "database/generated-backup/x")
 
 
+def _ignore_sources(stdout: str) -> dict:
+    """{path: (source, line, pattern)} from `git check-ignore -v -z` output: four
+    NUL-ended fields per path, so neither a drive colon in a Windows source path
+    nor a tab or quote in a name can split a record wrongly."""
+    fields = stdout.split("\0")
+    matches = {}
+    for i in range(0, len(fields) - 3, 4):
+        source, line, pattern, path = fields[i:i + 4]
+        matches[path] = (source, line, pattern)
+    return matches
+
+
 def check_generated_ignored(root: Path) -> dict:
     """git ignores every path `simplex project use` generates (project layer
-    spec 7, 8 rule 7): a sample path per .gitignore pattern."""
+    spec 7, 8 rule 7): a sample path per .gitignore pattern, each matched by the
+    repo's own .gitignore (ruling R4 of plan step C12a). A match that comes only
+    from .git/info/exclude or a global excludes file is a WARN: the generator's
+    per-clone exclude block would otherwise hide a broken tracked rule, and the
+    block does not travel with a branch."""
     name = "generated paths ignored"
     try:
         # Bytes in: a text-mode pipe on Windows writes "\r\n", and git reads the "\r" as part of the path.
         p = subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", "check-ignore", "--no-index",
-                            "--stdin"], input=("\n".join(GENERATED_PATHS) + "\n").encode("utf-8"),
+                            "-v", "-z", "--stdin"], input=("\0".join(GENERATED_PATHS) + "\0").encode("utf-8"),
                            capture_output=True, timeout=10)
         r = subprocess.CompletedProcess(p.args, p.returncode, p.stdout.decode("utf-8", "replace"),
                                         p.stderr.decode("utf-8", "replace"))
@@ -753,11 +765,17 @@ def check_generated_ignored(root: Path) -> dict:
         lines = (r.stderr or "").strip().splitlines()
         return _result(name, WARN, f"cannot run git check-ignore ({lines[0] if lines else r.returncode})",
                        "run doctor inside the git repo")
-    ignored = set(r.stdout.splitlines())
-    missing = [p for p in GENERATED_PATHS if p not in ignored]
+    matches = _ignore_sources(r.stdout)
+    # -v also prints a path whose deciding pattern is a negation (`!x`): that path is not ignored
+    missing = [p for p in GENERATED_PATHS if p not in matches or matches[p][2].startswith("!")]
     if missing:
         return _result(name, FAIL, f"not ignored: {', '.join(missing)}", "restore .gitignore from git")
-    return _result(name, OK, f"{len(GENERATED_PATHS)} generated path patterns ignored")
+    elsewhere = [f"{p} only by {matches[p][0]}:{matches[p][1]} ({matches[p][2]})"
+                 for p in GENERATED_PATHS if matches[p][0] != ".gitignore"]
+    if elsewhere:
+        return _result(name, WARN, f"not ignored by .gitignore: {'; '.join(elsewhere)}",
+                       ".gitignore must carry every generated pattern: restore .gitignore from git")
+    return _result(name, OK, f"{len(GENERATED_PATHS)} generated path patterns ignored by .gitignore")
 
 
 def check_changeover(root: Path) -> dict:

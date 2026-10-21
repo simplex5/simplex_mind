@@ -256,7 +256,11 @@ def test_two_projects_sit_side_by_side_and_clean_removes_exactly_one(gen):
         "WebTool", "LocalTool", "BetaSrv"]
     assert generator.generated_projects() == ["alpha", "beta"]
     assert generator.check("alpha") == [] and generator.check("beta") == []
+    alpha_tools = {"mcp__WebTool__create_script", "mcp__WebTool__write_file"}
+    assert generated.watched_edit_tools() == alpha_tools | {"mcp__BetaSrv__do_thing"}
     assert generator.clean("alpha") == (["alpha"], [])
+    assert generated.watched_edit_tools() == {"mcp__BetaSrv__do_thing"}            # alpha no longer generated
+    assert generated.watched_edit_tools("alpha") == alpha_tools | {"mcp__BetaSrv__do_thing"}   # its own list
     assert _files(brain) == [".claude/agents/beta--helper.md", ".claude/agents/implementer.md",
                              ".claude/settings.local.json", ".mcp.json"]
     assert _json(brain / ".mcp.json") == {"mcpServers": {"BetaSrv": {"type": "http",
@@ -269,6 +273,7 @@ def test_two_projects_sit_side_by_side_and_clean_removes_exactly_one(gen):
     assert generator.clean("beta") == (["beta"], [])
     assert _files(brain) == [".claude/agents/implementer.md"]
     assert generated.edit_tools("alpha") and generated.edit_tools("beta")      # kept across clean
+    assert generated.watched_edit_tools() == frozenset()
 
 
 def test_use_again_after_a_manifest_edit_regenerates(gen):
@@ -1174,3 +1179,41 @@ def test_clean_with_no_hooks_db_warns_nothing(gen, monkeypatch, tmp_path):
     _use(gen, "beta")
     assert generator.clean("beta") == (["beta"], [])
     assert not (tmp_path / "no-hooks.db").exists()
+
+
+# ── C12a design item 4: the edit tools every session watches ─────────────────
+
+@pytest.mark.parametrize("record,project,expected", [
+    ({"version": 2, "projects": {"a": {"edit_tools": ["mcp__A__w"]}, "b": {"edit_tools": ["mcp__B__w", ""]},
+                                 "c": {"edit_tools": ["mcp__C__w"]}},
+      "generated": {"a": {}, "b": {}}, "shared": {}}, None, {"mcp__A__w", "mcp__B__w"}),
+    ({"version": 2, "projects": {"a": {"edit_tools": ["mcp__A__w"]}, "c": {"edit_tools": ["mcp__C__w"]}},
+      "generated": {"a": {}}, "shared": {}}, "c", {"mcp__A__w", "mcp__C__w"}),     # own list, not generated
+    ({"version": 2, "projects": {"a": {"edit_tools": ["mcp__A__w"]}}, "generated": {"z": {}}, "shared": {}},
+     None, set()),                                                                  # generated, no list
+    ({"version": 2, "projects": {"a": {"edit_tools": "mcp__A__w"}, "b": {"edit_tools": ["mcp__B__w"]}},
+      "generated": {"a": {}, "b": {}}}, None, {"mcp__B__w"}),                       # a damaged list reads empty
+    ({"version": 2, "projects": {"c": {"edit_tools": ["mcp__C__w"]}}, "generated": ["c"]}, "c", {"mcp__C__w"}),
+    ({"version": 1, "projects": {"a": {"edit_tools": ["mcp__A__w"]}, "c": {"edit_tools": ["mcp__C__w"]}},
+      "active": {"project": "a"}}, None, {"mcp__A__w"}),                            # v1: the active entry's
+    ({"version": 1, "projects": {"a": {"edit_tools": ["mcp__A__w"]}}, "active": None}, None, set()),
+    ({"version": 3, "projects": {"a": {"edit_tools": ["mcp__A__w"]}}, "generated": {"a": {}}}, "a", set()),
+    ([], "a", set()),
+])
+def test_watched_edit_tools_is_every_generated_projects_list_plus_the_own(tmp_path, monkeypatch, record,
+                                                                          project, expected):
+    path = tmp_path / "generated.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(generated, "GENERATED_JSON", path)
+    assert generated.watched_edit_tools(project) == expected
+
+
+@pytest.mark.parametrize("content", [None, "{not json", b"\xff\xfe"])
+def test_watched_edit_tools_never_raises(tmp_path, monkeypatch, content):
+    path = tmp_path / "generated.json"
+    if isinstance(content, str):
+        path.write_text(content, encoding="utf-8")
+    elif content is not None:
+        path.write_bytes(content)
+    monkeypatch.setattr(generated, "GENERATED_JSON", path)
+    assert generated.watched_edit_tools("a") == frozenset() and generated.watched_edit_tools() == frozenset()

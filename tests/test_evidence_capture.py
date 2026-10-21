@@ -345,6 +345,69 @@ def test_an_unlisted_or_unstamped_mcp_tool_writes_nothing(env, record, tool, pro
     assert env.rows() == [] and _events(env) == 0
 
 
+# ── C12a design item 4: every session watches every generated project's edit tools ──
+
+SIDE_BY_SIDE = {"version": 2,
+                "projects": {"alpha": {"edit_tools": ["mcp__Foo__write_thing"]},
+                             "beta": {"edit_tools": ["mcp__Bar__write_other"]}},
+                "generated": {"beta": {}}, "shared": {}}
+
+
+@pytest.fixture
+def side_by_side(env, monkeypatch):
+    """A version-2 record: beta generated, alpha listed but not generated."""
+    path = env.tmp / "brain-database" / "generated.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(SIDE_BY_SIDE), encoding="utf-8")
+    monkeypatch.setattr(evidence_capture.generated, "GENERATED_JSON", path)
+    return path
+
+
+@pytest.mark.parametrize("project", ["alpha", None])           # a session of another project; branch mode
+def test_another_generated_projects_edit_tool_is_an_edit(env, side_by_side, project):
+    hook_state.stamp_session_start("s1", project=project)
+    rc, out = env.run("mcp__Bar__write_other", {"path": "Assets/Scripts/B.cs"}, {})
+    assert rc == 0 and out is None
+    assert env.rows() == [("edit", "mcp__Bar__write_other", None, ".cs")]
+
+
+def test_the_sessions_own_list_is_an_edit_when_its_project_is_not_generated(env, side_by_side):
+    hook_state.stamp_session_start("s1", project="alpha")
+    env.run("mcp__Foo__write_thing", {"path": "Assets/Scripts/A.cs"}, {})
+    assert env.rows() == [("edit", "mcp__Foo__write_thing", None, ".cs")]
+
+
+@pytest.mark.parametrize("tool,project", [("mcp__Bar__read_other", "alpha"),
+                                          ("mcp__Foo__write_thing", "beta"),
+                                          ("mcp__Foo__write_thing", None)])
+def test_a_tool_no_generated_project_marks_as_an_edit_writes_nothing(env, side_by_side, tool, project):
+    hook_state.stamp_session_start("s1", project=project)
+    rc, out = env.run(tool, {"path": "Assets/Scripts/A.cs"}, {})
+    assert rc == 0 and out is None
+    assert env.rows() == [] and _events(env) == 0
+
+
+@pytest.mark.parametrize("tool,stamp,skipped", [("mcp__Bar__write_other", "alpha", False),
+                                                ("mcp__Bar__write_other", "", False),
+                                                ("mcp__Bar__read_other", "", True)])
+def test_evidence_captures_fast_filter_lets_every_generated_projects_edit_tool_through(
+        tmp_path, monkeypatch, tool, stamp, skipped):
+    record = tmp_path / "generated.json"
+    record.write_text(json.dumps(SIDE_BY_SIDE), encoding="utf-8")
+    monkeypatch.setattr(evidence_capture.generated, "GENERATED_JSON", record)
+    monkeypatch.setattr(evidence_capture.fastcheck, "HOOKS_DB", str(hook_state.DB_PATH))
+    hook_state.stamp_session_start("f1", project=stamp or None)
+    payload = json.dumps({"session_id": "f1", "tool_name": tool, "tool_input": {}}).encode()
+    assert evidence_capture.fast_not_an_edit(payload) is skipped
+
+
+def test_the_hook_goes_on_for_another_generated_projects_edit_tool(fast_probe):
+    got = fast_probe(EVIDENCE_FILE, "mcp__Bar__write_other", "", SIDE_BY_SIDE)
+    assert got["rc"] == "blocked" and got["tried"][:1] == ["memory"], got
+    got = fast_probe(EVIDENCE_FILE, "mcp__Bar__read_other", "", SIDE_BY_SIDE)
+    assert got == {"rc": 0, "loaded": [], "tried": []}
+
+
 # ── memory #575: an MCP call that is no edit never loads the memory package ───
 
 EVIDENCE_FILE = ROOT / "src" / "utils" / "agent_skills" / "evidence_capture.py"

@@ -464,10 +464,21 @@ def _nothing_to_generate(generator, project) -> bool:
         return False
 
 
+def _not_generated(generator, name) -> bool:
+    """True when the record is readable and has no generated entry for `name`;
+    a damaged record is False (check()'s one line names the damage)."""
+    try:
+        return name not in generator.read_record()["generated"]
+    except generator.GeneratorError:
+        return False
+
+
 def _generated_line(project) -> str:
-    """`GENERATED FILES DIFFER: …` when the generation record of the setting's
-    project differs from its manifest or from the files (spec 7, ruling 10),
-    else "". Never raises: a failed check is a log warning and no line."""
+    """`GENERATED FILES DIFFER: …` when the generation record of the session's
+    own project (the one the digest stamps) differs from its manifest or from
+    the files (spec 7, ruling 10), else "". Another project generated beside it
+    is never this session's line (plan step C12a, design item 1): doctor checks
+    every one. Never raises: a failed check is a log warning and no line."""
     if not project:
         return ""
     try:
@@ -476,6 +487,9 @@ def _generated_line(project) -> str:
         if _nothing_to_generate(generator, project):
             return ""
         diffs = generator.check(name)
+        if len(diffs) > 1 and _not_generated(generator, name):
+            # check() goes on with every other entry's differences: not this session's
+            diffs = diffs[:1]
         if not diffs:
             return ""
         first = diffs[0]

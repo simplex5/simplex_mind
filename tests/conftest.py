@@ -202,11 +202,13 @@ sys.stdout.write(json.dumps({"rc": rc, "loaded": loaded, "tried": tried}))
 """
 
 
-def _run_fast_probe(tmp_path, hook_file, tool, stamp):
+def _run_fast_probe(tmp_path, hook_file, tool, stamp, record_data=None):
     """Run the hook file as the hook runs (a fresh interpreter, __main__) with
     hooks.db and the generation record in tmp_path; every import of a heavy
     module is recorded and refused, so the probe never reaches the live DBs.
-    stamp: a project name, "" (a stamp without a project) or None (no hooks.db)."""
+    stamp: a project name, "" (a stamp without a project) or None (no hooks.db).
+    record_data: the generation record's content (default: alpha's one edit tool,
+    alpha not generated)."""
     import json
     import subprocess
     from memory import hook_state
@@ -219,8 +221,9 @@ def _run_fast_probe(tmp_path, hook_file, tool, stamp):
         finally:
             hook_state.DB_PATH = saved
     record = tmp_path / "probe-generated.json"
-    record.write_text(json.dumps({"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__Foo__write_thing"]}}}),
-                      encoding="utf-8")
+    if record_data is None:
+        record_data = {"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__Foo__write_thing"]}}}
+    record.write_text(json.dumps(record_data), encoding="utf-8")
     out = subprocess.run([sys.executable, "-c", _FAST_PROBE, str(REPO_ROOT / "src" / "utils" / "agent_skills"),
                           str(hooks_db), str(record), str(hook_file), tool],
                          capture_output=True, text=True, timeout=60)
@@ -232,4 +235,4 @@ def _run_fast_probe(tmp_path, hook_file, tool, stamp):
 def fast_probe(tmp_path):
     """fast_probe(hook_file, tool, stamp) -> {"rc", "loaded", "tried"}: the hook
     file run as __main__ in a fresh interpreter (see _run_fast_probe)."""
-    return lambda hook_file, tool, stamp: _run_fast_probe(tmp_path, hook_file, tool, stamp)
+    return lambda hook_file, tool, stamp, record=None: _run_fast_probe(tmp_path, hook_file, tool, stamp, record)

@@ -7,9 +7,12 @@ Purpose: The MCP tools a project's manifest marks as edits (`mcp_servers.*.edits
              {"version": 2, "projects": {"<name>": {"edit_tools": ["mcp__<server>__<tool>", ...]}},
               "generated": {...}, "shared": {...}}
 
-         The list is kept per project name and never removed by a later switch,
-         so a session reads its own stamped project's list. A version-1 record
-         (from before plan step C12a) has the same `projects` and is read too.
+         The list is kept per project name and never removed by a later switch.
+         Since plan step C12a several projects are generated side by side, and
+         every session watches the edit tools of all of them (watched_edit_tools):
+         a session that reaches another project's MCP editing tools is still
+         gated and recorded. A version-1 record (from before C12a) has the same
+         `projects` and is read too.
 
 Standard library only and no brain imports: the ticket gate and evidence
 capture import this on every MCP tool call. Never raises.
@@ -24,20 +27,56 @@ RECORD_VERSION = 2
 READ_VERSIONS = (1, 2)      # the versions whose `projects` this module reads
 
 
+def _read():
+    """The record as a dict, or None when it is missing, unreadable or of a
+    version this module does not read."""
+    data = json.loads(GENERATED_JSON.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or type(data.get("version")) is not int \
+            or data["version"] not in READ_VERSIONS:
+        return None
+    return data
+
+
+def _tools_of(data, project_name) -> frozenset:
+    """`projects[project_name]["edit_tools"]` of a read record, the valid names only."""
+    projects = data.get("projects")
+    entry = projects.get(project_name) if isinstance(projects, dict) else None
+    tools = entry.get("edit_tools") if isinstance(entry, dict) else None
+    if not isinstance(tools, list):
+        return frozenset()
+    return frozenset(t for t in tools if isinstance(t, str) and t)
+
+
 def edit_tools(project_name) -> frozenset:
     """The full tool names the record lists as edits for `project_name`. An
     empty set when the file is missing or unreadable, its version is not one
     of READ_VERSIONS, or it has no entry for the project."""
     try:
-        data = json.loads(GENERATED_JSON.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or type(data.get("version")) is not int \
-                or data["version"] not in READ_VERSIONS:
+        data = _read()
+        return frozenset() if data is None else _tools_of(data, project_name)
+    except Exception:
+        return frozenset()
+
+
+def watched_edit_tools(project_name=None) -> frozenset:
+    """The edit tools every session watches (plan step C12a, design item 4): the
+    union of the lists of every project in the record's `generated` map, plus
+    `project_name`'s own list, so a session's own project still counts when its
+    entry is gone (None in branch mode: the union alone). In a version-1 record
+    the one generated project is the `active` entry's. An empty set when the
+    file is missing or unreadable or of another version; a damaged part reads
+    as empty and the rest still counts."""
+    try:
+        data = _read()
+        if data is None:
             return frozenset()
-        projects = data.get("projects")
-        entry = projects.get(project_name) if isinstance(projects, dict) else None
-        tools = entry.get("edit_tools") if isinstance(entry, dict) else None
-        if not isinstance(tools, list):
-            return frozenset()
-        return frozenset(t for t in tools if isinstance(t, str) and t)
+        names = [project_name] if isinstance(project_name, str) and project_name else []
+        entries = data.get("generated")
+        if isinstance(entries, dict):
+            names.extend(entries)
+        active = data.get("active")
+        if data["version"] == 1 and isinstance(active, dict) and isinstance(active.get("project"), str):
+            names.append(active["project"])
+        return frozenset().union(*(_tools_of(data, name) for name in names))
     except Exception:
         return frozenset()
