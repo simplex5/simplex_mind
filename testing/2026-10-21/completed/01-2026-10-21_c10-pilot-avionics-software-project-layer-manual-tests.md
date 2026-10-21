@@ -16,9 +16,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/Users/blackstar/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/Users/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /Users/blackstar/projects/simplex_mind
+      cd /Users/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
@@ -68,7 +68,7 @@ code (a different branch runs different code; verify after the merge, not before
       `[ OK ] branch: develop — active project from setting: avionics-software`
       `[ OK ] active project: avionics-software (from database/config.json)`
       `[ OK ] generation record: none (avionics-software has no manifest: nothing to generate)`
-      `[ OK ] project manifest: avionics-software: no manifest; systems file /Users/blackstar/projects/avionics-software/simplex-systems.md`
+      `[ OK ] project manifest: avionics-software: no manifest; systems file /Users/<user>/projects/avionics-software/simplex-systems.md`
       `RESULT: HEALTHY with 3 warning(s)` <!-- src: doctor.py check_active_project, check_generation_record, check_project_manifest -->
       Fail: a `[FAIL]` line or `DEGRADED`.
       **Expected, do not report:** the third warning is `machine-level content: 8 item(s) outside any manifest:
@@ -82,7 +82,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **C1. A fresh session starts in avionics-software.** In a second terminal:
       ```
-      cd /Users/blackstar/projects/simplex_mind && claude
+      cd /Users/<user>/projects/simplex_mind && claude
       ```
       Then type: `Quote the Branch and Project lines of your session digest, and the lines under the heading "### avionics-software (simplex-systems.md)".`
       Pass: the agent quotes `` Branch: `develop` ``,

@@ -48,3 +48,11 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D2-181 — Group plan C11: pilot 2, the Unity project on the project layer (manifest, roles, procedure, UnityMCP server, requires; compile check and pipeline-status scripts moved into the project repo on the relay contract) + gate G4 on D2
 - ANML-D2-1007 — Project layer: the project's own manifest (simplex.yaml), roles, procedure, UnityMCP server, requires, systems file, and the compile check and pipeline-status commands on the brain's relay contract
 
+## 01-2026-10-21_c10-pilot-avionics-software-project-layer-manual-tests.md — 2026-10-21 12:45
+
+**Result:** C10 pilot avionics-software: 14 of 14 ticked by the user (PRE1, C3, E1, E2 theirs; 10 on the agent's pass, PRE3, B2 and D1 re-sent after the R5 correction at 2d62c32); E1's pasted session answer noted the ref-file marker's misleading 'too large' wording, ticketed as SIMP-L3-071
+
+**Tickets:**
+- SIMP-L3-066 — Group plan step C10: pilot 1 - avionics-software on the project layer (Mac)
+- SIMP-L3-071 — Ref-file read-mode marker says the file is 'too large for the 10,000-character hook limit' when only the digest plus the file is over budget
+
