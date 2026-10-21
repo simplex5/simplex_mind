@@ -11,3 +11,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - DASH-D1-072 — Startup check of the brain: the server refuses to start, with one message naming what is missing, when the simplex_mind checkout lacks a brain module or function the dashboard uses
 - SHOP-D1-366 — Shop Smart on simplex_mind's project layer: simplex.yaml with the four roles (data-engineer, device-verifier, frontend-engineer, security-auditor) and the code-simplifier plugin; ref file names the agents in both modes
 
+## 05-2026-10-21_c12a-projects-side-by-side-manual-tests.md — 2026-10-21 10:23
+
+**Result:** C12a projects side by side: 20 of 20 ticked by the user, 17 on the agent's pass; C6 run live (app_test2--security-auditor launched); D3 confirmed after the switch-off ran live (F15, the hand-over's order)
+
+**Tickets:**
+- SIMP-D1-131 — Project layer: two sessions on different projects at once - simplex project use replaces the previous project's generated agents, skills, MCP servers and plugins, so a running session in a manifest project loses them
+
