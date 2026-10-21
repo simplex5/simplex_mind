@@ -16,3 +16,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D1-121 — Group plan step C6: active_project setting and resolver order (stamp, SIMPLEX_PROJECT, setting, branch), session-start stamp + export, setting-drift marker, simplex project use/--clear writes the setting, doctor reports config.json branches, digest reads the project's systems file
 
+## 05-2026-10-20_project-generator-manual-tests.md — 2026-10-21 12:21
+
+**Result:** 20 of 20 ticked by the user in the runner, no notes: the generator, the changeover refusal, doctor's generation record and --clear plus clean --all confirmed
+
+**Tickets:**
+- SIMP-D2-179 — Group plan C8: generator (roles, procedures, uses, MCP servers, plugins) + generation record database/generated.json + simplex project use/--clear integration + changeover refusals (extra branch content; no merge base)
+

@@ -19,28 +19,48 @@ Two fixes found at plan step C11 (SIMP-D2-182, SIMP-D2-184):
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [x] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
       cd /h/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
-- [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `97db99f` or later.
+
+      **Seen:**
+      ```
+      [agent] PASS: live D2 Git Bash, source venv/Scripts/activate set VIRTUAL_ENV=H:\projects\simplex_mind\venv and simplex resolves to the venv.
+      ```
+- [x] `git branch --show-current` prints `develop`.
+
+      **Seen:**
+      ```
+      [agent] PASS: live checkout, git branch --show-current printed develop.
+      ```
+- [x] `git pull` prints `Already up to date.` or fast-forwards to `97db99f` or later.
+
+      **Seen:**
+      ```
+      [agent] PASS: live checkout, git pull fast-forwarded to 7d4be7d (later than the step's commit); after that 'Your branch is up to date with origin/develop'.
+      ```
 
 ---
 
 ## A. The timeout limit
 
-- [ ] **A1. The tests for the changed code pass.**
+- [x] **A1. The tests for the changed code pass.**
       ```
       python -m pytest tests/test_project_relay.py tests/test_doctor.py tests/test_project_generator.py
       ```
       Pass: `243 passed in …`
       Fail: any `failed`; paste the summary line.
 
-- [ ] **A2. A manifest over the limit is refused, and one exactly at it is accepted.** This builds a throwaway
+      **Seen:**
+      ```
+      [agent] PASS: live brain at 97db99f: 243 passed in 31.72s
+      ```
+
+- [x] **A2. A manifest over the limit is refused, and one exactly at it is accepted.** This builds a throwaway
       manifest in a temp folder and deletes the folder afterwards; nothing in the brain or any project changes.
       ```
       D=$(mktemp -d) && echo "print()" > "$D/a.py" && python -c "
@@ -56,32 +76,52 @@ Two fixes found at plan step C11 (SIMP-D2-182, SIMP-D2-184):
       `175 accepted`
       Fail: `accepted` on the first line (the limit is not checked), or a Traceback on the second.
 
-- [ ] **A3. The Unity project's manifest still passes (its compile check uses 170 s on stop).**
+      **Seen:**
+      ```
+      [agent] PASS: ManifestError: hooks.stop: timeouts add up to 180 s (slow 170, lint 10); the limit for stop is 175 s (Claude Code's 180 s minus 5) / 175 accepted
+      ```
+
+- [x] **A3. The Unity project's manifest still passes (its compile check uses 170 s on stop).**
       ```
       python -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); import project_resolver as r; from project_relay import manifest; s = manifest.load(r.get_project('animal-town')); print('ok', sorted((e, [c.timeout for c in cs]) for e, cs in s.hooks.hooks.items()))"
       ```
       Pass: `ok [('session_start', [5.0]), ('stop', [170.0]), ('subagent_stop', [170.0])]`
       Fail: a `ManifestError` naming a limit.
 
+      **Seen:**
+      ```
+      [agent] PASS: ok [('session_start', [5.0]), ('stop', [170.0]), ('subagent_stop', [170.0])]
+      ```
+
 ---
 
 ## B. Skill folders
 
-- [ ] **B1. Doctor no longer lists `synced`.**
+- [x] **B1. Doctor no longer lists `synced`.**
       ```
       simplex doctor | grep machine-level
       ```
       Pass: `[ OK ] machine-level content: 1 item(s) to decide at migration (plan step C13): MCP servers UnityMCP` <!-- src: doctor.py check_machine_content -->
       Fail: `skills synced` in the line.
 
-- [ ] **B2. The `synced` folder is still there, so B1 shows the filter working (not a missing folder).**
+      **Seen:**
+      ```
+      [agent] PASS: [ OK ] machine-level content: 1 item(s) to decide at migration (plan step C13): MCP servers UnityMCP
+      ```
+
+- [x] **B2. The `synced` folder is still there, so B1 shows the filter working (not a missing folder).**
       ```
       ls ~/.claude/skills/synced | head -2; ls ~/.claude/skills/synced/SKILL.md
       ```
       Pass: one or two long folder names (letters, digits and dashes), then
-      `ls: cannot access '/c/Users/…/.claude/skills/synced/SKILL.md': No such file or directory`.
+      `ls: cannot access '/c/Users/<user>/.claude/skills/synced/SKILL.md': No such file or directory`.
       Fail: `No such file or directory` on the first command (no `synced` folder on this machine: B1 then proves
       nothing; note it here).
+
+      **Seen:**
+      ```
+      [agent] PASS: e36606a4-..._9799fdf0-..., f3f46bc5-..._7782cc48-...; ls: cannot access '/c/Users/<user>/.claude/skills/synced/SKILL.md': No such file or directory
+      ```
 
 ---
 

@@ -32,3 +32,19 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D1-133 — Every reply in simplex_mind is an outline: bold group headings, one-line bullets, explanations as sub-bullets, no prose paragraphs
 
+## 03-2026-10-21_manifest-timeout-limit-and-skill-folders-manual-tests.md — 2026-10-21 12:21
+
+**Result:** 8 of 8 ticked by the user in the runner (5 on the agent's pass, 3 prerequisites answered live), no notes: the per-event timeout limit and the SKILL.md rule confirmed
+
+**Tickets:**
+- SIMP-D2-182 — Doctor and the relay do not check spec 5.3's timeout ceiling: a manifest whose timeouts for one event add up to more than the registered ceiling minus 5 s is accepted
+- SIMP-D2-184 — Doctor's machine-level content check counts ~/.claude/skills/synced (Claude Code's sync folder, no SKILL.md) as a skill outside any manifest and warns once a project is switched on
+
+## 02-2026-10-21_c11-pilot-unity-project-layer-manual-tests.md — 2026-10-21 12:21
+
+**Result:** 19 of 19 ticked by the user in the runner, no notes; section C (gate G5) answered live with the Unity editor open and confirmed: the compile marker through the relay from the project's own implementer
+
+**Tickets:**
+- SIMP-D2-181 — Group plan C11: pilot 2, the Unity project on the project layer (manifest, roles, procedure, UnityMCP server, requires; compile check and pipeline-status scripts moved into the project repo on the relay contract) + gate G4 on D2
+- ANML-D2-1007 — Project layer: the project's own manifest (simplex.yaml), roles, procedure, UnityMCP server, requires, systems file, and the compile check and pipeline-status commands on the brain's relay contract
+
