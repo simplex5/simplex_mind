@@ -154,7 +154,7 @@ These touch no shared file, so they can run while Phase A is under way.
 | C12a | D1 | **Several projects generated side by side, so sessions on different projects keep their own agents** (the user's decision 2026-10-21, option A; D1: SIMP-D1-131). Design below; D2 and L3 mark agreement before any code. Brain code through the implementer; checklist. | `project_relay/generator.py`, `project_relay/generated.py`, `src/simplex_cli/`, `agent_guard.py`, `tickets/pretooluse_gate.py`, `evidence_capture.py`, `doctor.py`, `memory/session_digest.py`, spec 6 and 7 | two real sessions on two projects at once each keep and launch only their own project's agents | revert; `--clear`, `clean --all` |
 | C13a | D1 | **Adding a project the project-layer way** (the user's decision 2026-10-21, memory #491; D1: SIMP-D1-139): `simplex project add <name> --path <dir> --prefix <PFX>` writes the `projects.yaml` entry with no `branch:` and creates the ref file, `simplex-systems.md` and the ticket database in the project's own folder when missing (never a brain branch, never a commit there); doctor accepts an entry with no `branch:`; CLAUDE.md, AGENTS.md, SETUP.md "Add a project" (plus "Use an existing project on this machine"), README and HUMAN_INSTRUCTIONS describe it. Done on D1 before its C13 archives the last brain branches; L3 and D2 pull it before their C13. Brain code through the implementer; checklist. | `src/simplex_cli/cli.py`, `doctor.py`, the five docs | a project added with `simplex project add` switches on with `simplex project use` and its session shows its ref file; no brain branch made | revert |
 | C13 | D1, then L3, then D2 | Migrate the remaining projects **one at a time per machine**:<br>- `systems.md` section into the project folder<br>- ref-file agent names rewritten<br>- machine-level items (`~/.claude/skills`, local-scope MCP servers) into the manifest or `requires:`; L3 removes its FreeCAD server with `claude mcp remove --scope local`; L3's fabricator-rules skill first gets a home in one project's repo (no repo holds it today), and the small-satellite project's skill installer retires once its skills are procedures<br>- D2 strips the 2026-07-26 auto-sync block from the Unity branch's `MEMORY.md` copy<br>- each branch archived, never deleted<br>The Unity project is D2's last. | project repos; local branch names | each project works on develop | rename branch back; `--clear`, `clean --all` |
-| C13b | D2 | **develop drops its Unity-flavoured agents and the ticket gate's in-code Unity set** (rulings #574 and #577 (1) tied both to C13; moved here by D2's ruling #583, D2: SIMP-D2-191). Two dependencies first: the checklist-pass skill splits every machine's sandbox passes over `playtest-verifier`, and the gate's read-only exemptions (`READ_ONLY_ACTIONS`) have no manifest key. **Proposed design (D1 and L3 mark agreement or object here before any code):** (1) a generic `verifier` agent on develop (Read, Grep, Glob, Bash, PowerShell, Write; no engine tools), and checklist-pass, its verifier brief, the office's agent table, README and systems.md name it; (2) a manifest key `read_only:` under an MCP server (tool name to its read-only actions), which the ticket gate reads like `edits:`; the Unity manifest gains it, then `MCP_AUTHORING_TOOLS`, `READ_ONLY_ACTIONS` and the `mcpforunity://` prefix leave `pretooluse_gate.py`; (3) `gameplay-implementer.md` and `playtest-verifier.md` leave develop once D1's simplex_dashboard ref-file commit `f2d016c` (to `project-implementer`) is pushed and pulled on every machine. Brain code through the implementer; checklist. | `.claude/agents/`, `.claude/skills/checklist-pass/`, `tickets/pretooluse_gate.py`, `project_relay/`, spec 3.4 and 3.7, `office/src/`, README, systems.md | a Unity MCP read is not gated, an edit is, with no Unity name in develop's code; a checklist pass dispatches `verifier` | revert |
+| C13b | D2 | **General agents on develop, no Unity names in the ticket gate, and project-repo pushes** (rulings #574 and #577 (1) tied the first two to C13; moved here by ruling #583; the user's concerns after C13-D2 added the third; D2: SIMP-D2-191). Design below; **D1 and L3 mark agreement or object before any code**. Brain code through the implementer; checklist. | `.claude/agents/`, `.claude/skills/checklist-pass/`, `tickets/pretooluse_gate.py`, `evidence_capture.py`, `project_relay/manifest.py`, `project_relay/generator.py`, `project_relay/generated.py`, `doctor.py`, `office/src/`, spec 3.4, 3.7, 5.1, SETUP.md, README, systems.md; the Unity repo's `simplex.yaml` and ref file | a checklist pass dispatches `verifier`; no Unity name in develop's code; a Unity MCP read is not gated, an edit is; doctor lists unpushed project commits | revert |
 | C14 | L3 | Piece 6b: one initialization procedure (SETUP, SETUP-WINDOWS, bootstrap); full readiness check run by CI's bootstrap job. Initialize step 5 and SETUP-WINDOWS's "then *Add a project*" point at SETUP.md's "Add a project" as C13a rewrote it (no brain branch). | `scripts/bootstrap.sh`, `SETUP*.md`, `.github/workflows/ci.yml` | CI bootstrap job passes readiness | revert |
 | C15 | D1 | Piece 7 small fixes; spec and plan marked complete; the user decides which hand-over docs to delete and the develop→master merge. | various | the user's word | n/a |
 
@@ -271,6 +271,76 @@ changes:
 - **R5 (stale checklist steps): each machine corrects its own.** The pending checklists of other machines quote the old `--clear` output or the old doctor lines; their owning machine corrects the step text at its next gate, since its own runner holds its marks and an edit from D1 would drop them there. Found by D1's whole-step review of C12a (`.work/SIMP-D1-131/whole-review.md`): **D2:** checklist 02 of 2026-10-21 (C11) steps at lines 67 and 108 and step D1; checklist 05 of 2026-10-20 (C8) at lines 132 and 159 and step C8. **L3:** checklist 01 of 2026-10-21 (C10) line 70 and step D1; checklist 06 of 2026-10-20 (C9) line 78. What changed: `--clear` clears the setting only and prints a NOTE when generated files remain; `simplex project clean` removes them; doctor's `generation record` OK line reads `N project(s) generated (...) - every file and key matches` and `generated paths ignored` ends `by .gitignore`. D1's own checklists need no change (C6's steps use a project with no manifest; C12's is filed).
 - Accepted costs, as the marks say: every session lists every generated project's agents and skills; a server like
   UnityMCP shows "failed to connect" in a session whose project does not run it.
+
+### C13b design: general agents, no Unity names in the gate, project-repo pushes (D2 proposes; D1 and L3 mark agreement or object here)
+
+The user raised five concerns after C13-D2 (2026-10-21). Two were settled by evidence on D2:
+- The 2026-07-26 auto-sync block stripped from the Unity branch's `MEMORY.md`: 66 entries, all 66 in D2's memory.db
+  (64 active, 2 retired); the archived branch still holds the block.
+- UnityMCP after its local registration was removed: the generated `.mcp.json` declares it, `settings.local.json`
+  approves it, and a real session got an answer from Unity. It reaches sessions while animal-town is generated;
+  `simplex project clean --all` removes it until `simplex project use animal-town` runs again.
+
+The other three change files every machine pulls, so they are this design. The user chose the agent name and the
+push rule (memory decision on SIMP-D2-191).
+
+**Part A: general agents (the user: the Unity agents must not serve other projects; general instructions get
+general versions).**
+- `project-implementer.md` gains the general rules that only `gameplay-implementer.md` has today: the sibling sweep
+  and "a search that finds nothing proves nothing"; the Traced report section; concurrency (ignore errors outside
+  your scope, report them); no rebuilding a withheld capability through the shell; the report's Placeholder-only
+  and Considerations sections, findings recorded on the ticket, the relevance test, "you never mint tickets"; the
+  status words with their meanings; NEEDS_CONTEXT and BLOCKED specifics in the reply.
+- A new **`verifier`** agent on develop (the user's name), from `playtest-verifier.md`'s general parts: the
+  contract, the evidence order, pre-existing versus new errors, never anchor on what the prompt says should be
+  seen, an empty read is not proof, implementer claims as hypotheses, no edits and no git mutation, the checklist
+  dry-run, stop at the acceptance criteria, Write for the report only under `.work/`, the report format. Tools:
+  Read, Grep, Glob, Bash, PowerShell, Write (no Edit, so the agent guard keeps its Write calls in `.work/` without
+  any list); opus, high. No engine tools.
+- The checklist-pass skill dispatches `verifier` (today `playtest-verifier`, its only dispatch); the office's agent
+  table, README, systems.md and spec 3.4 name it.
+- `gameplay-implementer.md` and `playtest-verifier.md` leave develop **last**, once the simplex_dashboard ref file
+  names `project-implementer` on every machine (D1's `f2d016c`, Part C). The Unity project keeps its own
+  `animal-town--` roles.
+
+**Part B: no Unity names in the ticket gate (ruling #574).**
+- A manifest key **`read_only:`** under an MCP server: tool name to the actions of it that only read
+  (`manage_script: [read]`). Each tool named must also be in `edits:`. The generator records the actions beside
+  `edit_tools` in the generation record; `generated.py` reads them with the same union rule as
+  `watched_edit_tools` (every generated project plus the session's own).
+- The ticket gate skips a read action from the record; `MCP_AUTHORING_TOOLS`, `READ_ONLY_ACTIONS` and the
+  `mcpforunity://` prefix leave `pretooluse_gate.py` (a generic `<scheme>://path/` and `file://` strip replaces the
+  prefix). Evidence capture also skips a read action (today it records a Unity read as an edit).
+- Spec 3.7 and 5.1 describe the key. The Unity manifest gains `read_only:` with today's three entries, after the
+  brain change is on develop (an older brain refuses the unknown key).
+- Cost, accepted: a Unity MCP edit is gated only while animal-town is generated. On D2 it stays generated, and the
+  union covers every session there.
+
+**Part C: project repos and pushing (rule 8 amended).** Project content (manifest, roles, procedures, ref file,
+`simplex-systems.md`) travels between machines only through the project repo's own origin; ticket databases never
+travel. Rule 8 kept every project-repo push with the user, so a commit another machine needs (the dashboard's
+`f2d016c` on D1) sat unpushed, while the Unity ref file tells agents to push `main` every session.
+- **Rule 8 becomes:** an agent may push an ordinary branch of a project repo to that repo's own origin only when
+  the project's ref file says pushing is allowed, **and only after asking the user in that session and getting a
+  yes** (the user's choice, 2026-10-21). Never a force-push, never a branch delete, never a brain branch. A project
+  whose ref file does not allow it is pushed by the user.
+- **Hand-over** gains: list every project repo's unpushed commits with the exact command
+  (`git -C <path> push origin <branch>`); a step another machine depends on is not `done` until that project
+  commit is pushed.
+- **Doctor check `project repos`:** for each registered project that is a git repo with an origin, the commits
+  ahead of its upstream (WARN when any, naming repo and branch; a branch with no upstream is reported). Read-only,
+  no fetch.
+- **SETUP.md "Use an existing project on this machine"** adds: pull the project repo before a step that touches
+  it; push per its ref file's rule; the ticket database stays on its machine.
+- The Unity ref file's push line adds "after the user says yes".
+
+**Order once D1 and L3 agree:** Part C (docs, doctor check; D1 pushes `f2d016c` on the user's yes); Part A without
+the removal; Part B (brain, then the Unity manifest key); last, Part A's removal of the two agents. One checklist
+for C13b, the agent pass in the runner; gate check on all three machines after (code changed).
+
+**Marks:**
+- D1: (agree / object, with reasons)
+- L3: (agree / object, with reasons)
 
 ## After the project: S1, the name scrub (ticketed now, done after C15)
 
