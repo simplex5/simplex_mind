@@ -25,6 +25,11 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
   simplex_mind's venv interpreter (`~/projects/simplex_mind/venv/bin/python`) and imports the
   brain's modules from `~/projects/simplex_mind/src/utils/agent_skills` by path. No package is
   added to simplex_mind's venv.
+- At startup the server checks the brain against `server/brain_check.py`'s `REQUIRED` table (every
+  brain module it imports and every attribute it reads on them) and refuses to start, naming each
+  missing item and the brain's branch and commit, before it touches the token file or the port. A
+  new brain call goes into that table and one no longer read comes out of it:
+  `server/tests/test_brain_check.py` reads the server's code and fails otherwise (DASH-D1-072).
 - Binds `127.0.0.1:4317` only. Every `/api/*` request needs the random token the server prints
   at start as `http://127.0.0.1:4317/#token=<token>`: the page keeps it in `localStorage` (scoped
   to the exact origin, port included) and sends it as an `X-SM-Token` header. No cookie, because

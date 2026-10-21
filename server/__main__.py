@@ -3,7 +3,9 @@
     --port N       port on 127.0.0.1 (default 4317)
     --new-token    rotate the access token in data/token
 
-Prints one line, `simplex_dashboard: http://127.0.0.1:<port>/#token=<token>`, then logs one
+First checks the simplex_mind brain (server/brain_check.py): when anything the server uses is missing it
+prints what, and how to put it right, to stderr and exits 1 before the token file or the port is touched.
+Otherwise prints one line, `simplex_dashboard: http://127.0.0.1:<port>/#token=<token>`, then logs one
 line per request to stderr. It also starts the screenshot watcher (server/captures.py) on the
 folder data/settings.json names. Ctrl-C stops it.
 """
@@ -12,7 +14,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from server import auth, captures, routes  # noqa: F401 - importing routes registers them
+from server import auth, brain, brain_check, captures, routes  # noqa: F401 - importing routes registers them
 from server.app import DashboardServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +52,10 @@ def start_line(server: DashboardServer) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    problems = brain_check.check()
+    if problems:
+        print(brain_check.message(brain.BRAIN_ROOT, problems), file=sys.stderr)
+        return 1
     try:
         server = build_server(args)
     except StartError as exc:
