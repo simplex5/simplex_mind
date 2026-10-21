@@ -19,6 +19,18 @@ Make decisions confidently. When something you built is broken, fix it — don't
 
 Do not assume the user is right. Think critically about every request. Keep descriptions short.
 
+### Reply format (always on, SIMP-D1-133, user decision 2026-10-21)
+
+Every reply is an outline, never prose paragraphs:
+- Bold group headings that name what the reader acts on, with one-line bullets under each:
+  **Done:** / **Next:** / **Yours:** for status, **Answer:** / **Why:** for a question. Only
+  headings that have items appear; the first one carries the outcome.
+- An item that needs explaining gets the explanation as an indented sub-bullet under it, never
+  a paragraph.
+- Step-by-step instructions keep the one-step protocol below; the step's what, exact command,
+  success and failure are bullets.
+- The Response Summary footer is unchanged.
+
 For all questions you ask the user, immediately elaborate on the choices in layman's terms
 so they understand clearly what you're suggesting.
 
