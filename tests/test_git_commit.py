@@ -140,3 +140,45 @@ def test_explicit_paths_stage_testing_anywhere(repo):
     (repo / "testing" / "t.md").write_text("- [ ] a\n", encoding="utf-8")
     _commit("forced", paths=["testing/t.md"])
     assert "testing/t.md" in _tracked(repo)
+
+
+@pytest.mark.parametrize("probe", [["-n", "auto"], []])
+def test_merge_master_pytest_runs_the_venv_without_q_and_in_parallel_per_the_probe(repo, monkeypatch, probe):
+    # merge-master's pytest call (SIMP-D1-135): never -q (pyproject's addopts carries it), -n auto
+    # only when pytest-xdist imports under the interpreter that will run the suite.
+    bindir = repo / "venv" / ("Scripts" if git_commit.sys.platform.startswith("win") else "bin")
+    bindir.mkdir(parents=True)
+    (bindir / "python").write_text("", encoding="utf-8")
+    probed = []
+    monkeypatch.setattr(git_commit.local_ci, "pytest_parallel_args", lambda python: probed.append(python) or probe)
+    cmd = git_commit._merge_master_pytest_cmd()
+    assert cmd == [str(bindir / "python"), "-m", "pytest"] + probe
+    assert "-q" not in cmd
+    assert probed == [str(bindir / "python")]
+
+
+def test_merge_master_pytest_falls_back_to_the_running_python(repo, monkeypatch):
+    monkeypatch.setattr(git_commit.local_ci, "pytest_parallel_args", lambda python: [])
+    assert git_commit._merge_master_pytest_cmd() == [git_commit.sys.executable, "-m", "pytest"]
+
+
+def test_merge_master_runs_the_command_it_builds(repo, monkeypatch, capsys):
+    # Driven to its pytest call: a red run stops the merge before master is touched.
+    for args in (["add", "."], ["commit", "-q", "-m", "base"], ["checkout", "-q", "-b", "develop"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    green = {ctx: "success" for ctx in git_commit.local_ci.REQUIRED_CONTEXTS}
+    monkeypatch.setattr(git_commit.local_ci, "ci_states", lambda sha, repo_root=None: dict(green))
+    monkeypatch.setattr(git_commit.local_ci, "pytest_parallel_args", lambda python: ["-n", "auto"])
+    real_run, ran = subprocess.run, []
+
+    def fake_run(cmd, *a, **kw):
+        if cmd[1:3] == ["-m", "pytest"]:
+            ran.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "1 failed in 0.10s\n", "")
+        return real_run(cmd, *a, **kw)
+    monkeypatch.setattr(git_commit.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=False))
+    assert exc.value.code == 1
+    assert ran == [[git_commit.sys.executable, "-m", "pytest", "-n", "auto"]]
+    assert "pytest failed" in capsys.readouterr().err

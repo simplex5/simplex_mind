@@ -297,9 +297,22 @@ def pytest_summary(output: str) -> str:
     return ""
 
 
+def pytest_parallel_args(python: str) -> List[str]:
+    """["-n", "auto"] when pytest-xdist imports under `python`, else [] (SIMP-D1-135).
+    A subprocess probe, since the caller's interpreter may not be the running one;
+    any error or a timeout means [] and the suite runs serially."""
+    try:
+        out = subprocess.run([python, "-c", "import xdist"], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return ["-n", "auto"] if out.returncode == 0 else []
+
+
 def step_pytest(ctx: dict) -> StepResult:
     # Never add -q: pyproject's addopts already carries it, and a second one hides the summary.
-    out = _run([sys.executable, "-m", "pytest"], ctx["clone"], ctx["env"])
+    out = _run([sys.executable, "-m", "pytest"] + pytest_parallel_args(sys.executable), ctx["clone"], ctx["env"])
     summary = pytest_summary(out.stdout)
     return StepResult(out.returncode == 0, summary or f"exit {out.returncode}", out.stdout)
 

@@ -96,7 +96,7 @@ The user's conditions:
 
 **Gate check** (each machine, after each step that changes code):
 - `git pull` on develop.
-- The test suite passes (`venv/bin/python -m pytest`; Windows: `venv/Scripts/python.exe -m pytest`).
+- The test suite passes (`venv/bin/python -m pytest -n auto`; Windows: `venv/Scripts/python.exe -m pytest -n auto`; drop `-n auto` until `pip install -r requirements-dev.txt` has added pytest-xdist).
 - `simplex doctor` prints no new failures.
 - A **new** Claude Code session on one project branch still shows `[ref-file: … injected` and the same digest as
   before. This proves branch mode is untouched. On D1 the branch used is one that does not track

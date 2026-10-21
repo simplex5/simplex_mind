@@ -563,6 +563,14 @@ def _local_ci_not_green(sha: str) -> tuple[list[str], str]:
              for ctx in local_ci.REQUIRED_CONTEXTS if states.get(ctx) != "success"], marks)
 
 
+def _merge_master_pytest_cmd() -> list[str]:
+    """The venv's pytest, in parallel when pytest-xdist is installed (SIMP-D1-135).
+    Never -q: pyproject's addopts already carries it, and a second one hides the summary."""
+    py = _PROJECT_ROOT / "venv" / ("Scripts" if sys.platform.startswith("win") else "bin") / "python"
+    exe = str(py) if py.exists() or py.with_suffix(".exe").exists() else sys.executable
+    return [exe, "-m", "pytest"] + local_ci.pytest_parallel_args(exe)
+
+
 def cmd_merge_master(args: argparse.Namespace) -> None:
     """develop -> master merge that never lets DEVELOP_ONLY_DIRS reach master
     (SIMP-D2-080). A .gitignore cannot differ per branch, so the exclusion is
@@ -609,9 +617,7 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
         print(f"[git_commit] WARNING --skip-ci-check: merging without the local CI check ({skip_reason})",
               file=sys.stderr)
     if not args.skip_tests:
-        py = _PROJECT_ROOT / "venv" / ("Scripts" if sys.platform.startswith("win") else "bin") / "python"
-        exe = str(py) if py.exists() or py.with_suffix(".exe").exists() else sys.executable
-        res = subprocess.run([exe, "-m", "pytest", "-q"], cwd=_PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        res = subprocess.run(_merge_master_pytest_cmd(), cwd=_PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             print("[git_commit] pytest failed — not merging:\n" + (res.stdout[-1500:]), file=sys.stderr)
             sys.exit(1)

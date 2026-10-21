@@ -47,7 +47,7 @@ Your shell starts in the simplex_mind checkout. Work there unless the brief name
 ## Checks before you report
 
 1. The focused tests while you work: `venv/bin/pytest tests/<file>.py`.
-2. The whole suite once at the end: `venv/bin/pytest`. Quote its `N passed` line as printed. Never add `-q`: `pyproject.toml` already carries it, and a second one hides the summary line.
+2. The whole suite once at the end: `venv/bin/pytest -n auto` (in parallel; plain `venv/bin/pytest` where pytest-xdist is not installed yet). Quote its `N passed` line as printed. Never add `-q`: `pyproject.toml` already carries it, and a second one hides the summary line.
 3. `venv/bin/ruff check .`: quote its last line.
 4. Read your own diff once (`git diff`): everything asked is there, nothing unasked is there, the tests check behaviour, the test output has no stray warning.
 

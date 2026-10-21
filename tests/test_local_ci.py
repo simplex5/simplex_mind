@@ -230,10 +230,54 @@ def test_fresh_clone_step_needs_a_nonzero_doctor_that_says_fresh_clone(monkeypat
 
 def test_pytest_step_never_adds_q_and_reports_the_counts(monkeypatch, tmp_path):
     calls = []
+    monkeypatch.setattr(local_ci, "pytest_parallel_args", lambda python: [])
     monkeypatch.setattr(local_ci, "_run", _fake_run([(1, "F.\n1 failed, 1 passed in 0.10s\n")], calls))
     res = local_ci.step_pytest({"clone": tmp_path, "env": {}})
     assert (res.ok, res.detail) == (False, "1 failed, 1 passed")
     assert calls[0][1:] == ["-m", "pytest"]
+
+
+def test_pytest_step_runs_in_parallel_when_xdist_is_there(monkeypatch, tmp_path):
+    calls, probed = [], []
+    monkeypatch.setattr(local_ci, "pytest_parallel_args", lambda python: probed.append(python) or ["-n", "auto"])
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "3 passed in 0.10s\n")], calls))
+    assert local_ci.step_pytest({"clone": tmp_path, "env": {}}).ok
+    assert calls[0][1:] == ["-m", "pytest", "-n", "auto"]
+    assert probed == [local_ci.sys.executable]
+
+
+@pytest.mark.parametrize("code,args", [(0, ["-n", "auto"]), (1, [])])
+def test_parallel_args_follow_the_probe_exit_code(monkeypatch, code, args):
+    seen = []
+
+    def fake(cmd, **kw):
+        seen.append((cmd, kw.get("timeout")))
+        return subprocess.CompletedProcess(cmd, code, "", "")
+    monkeypatch.setattr(local_ci.subprocess, "run", fake)
+    assert local_ci.pytest_parallel_args("/some/python") == args
+    assert seen[0][0] == ["/some/python", "-c", "import xdist"]
+    assert seen[0][1] and seen[0][1] <= 10
+
+
+@pytest.mark.parametrize("exc", [subprocess.TimeoutExpired(["p"], 10), FileNotFoundError("no such python"),
+                                 PermissionError("denied")])
+def test_parallel_args_are_empty_when_the_probe_fails(monkeypatch, exc):
+    def fake(cmd, **kw):
+        raise exc
+    monkeypatch.setattr(local_ci.subprocess, "run", fake)
+    assert local_ci.pytest_parallel_args("/some/python") == []
+
+
+def test_parallel_args_probe_a_real_interpreter(tmp_path):
+    # A missing interpreter means serial; the running one answers as its own xdist does.
+    assert local_ci.pytest_parallel_args(str(tmp_path / "no-such-python")) == []
+    want = ["-n", "auto"] if _xdist_importable() else []
+    assert local_ci.pytest_parallel_args(local_ci.sys.executable) == want
+
+
+def _xdist_importable() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("xdist") is not None
 
 
 def test_bootstrap_step_is_opt_in_and_skipped_on_windows(monkeypatch, tmp_path):
