@@ -1142,7 +1142,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job on ubuntu and macos
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (digest, recall, gate, memory-recall, ticket-gate, push-guard, pip-guard, evidence-capture, verify-gate, agent-guard, ingest, and the project relay on all six events, inert until a project with a manifest is switched on; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
-│   ├── agents/                        ← nine subagent definitions (the brain's implementer, the generic project-implementer and verifier, reviewer, researcher, scribe, and the Unity project's gameplay-implementer, playtest-verifier and game-designer, which leave develop in plan step C13b's last piece); the only place a model or an effort is set
+│   ├── agents/                        ← six subagent definitions (the brain's implementer, the generic project-implementer and verifier, reviewer, researcher, scribe; a project's own agents, such as the Unity project's, are generated from its manifest as <project>--<name>); the only place a model or an effort is set
 │   ├── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
 │   └── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")

@@ -622,8 +622,12 @@ def test_project_reached_through_a_git_bash_drive_path(guard_env):
             rc, out = guard_env.run(cmd, cwd=guard_env.tmp)
             assert _is_deny(out), cmd
             assert ("fired", reason) in _events(guard_env.tmp)
+        # The allowed push is read as the project's, not skipped as outside the brain (both return None).
+        allowed = ("skipped", "project-push-allowed:widget")
+        before = _events(guard_env.tmp).count(allowed)
         rc, out = guard_env.run(f"git -C {form} push origin main", cwd=guard_env.tmp)
         assert out is None
+        assert _events(guard_env.tmp).count(allowed) == before + 1, form
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Git Bash drive paths exist on Windows only")

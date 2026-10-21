@@ -209,8 +209,8 @@ claude_code:
 - **develop keeps a generic `project-implementer` and a generic `verifier`** with no engine tools, beside the
   generic reviewer. Most projects are plain code and need no role of their own. A project declares its own
   implementer or verifier only when it needs special tools. The `verifier` also runs the checklist-pass skill's
-  steps. develop's Unity-flavoured `gameplay-implementer`, `playtest-verifier` and `game-designer` are the Unity
-  project's roles (plan steps C7 and C11); their develop copies leave in plan step C13b's last piece.
+  steps. `gameplay-implementer`, `playtest-verifier` and `game-designer` are the Unity project's roles (plan steps C7
+  and C11). Their develop copies left in plan step C13b; the Unity project's manifest generates them.
 
 ### 3.5 Procedures
 
@@ -239,7 +239,9 @@ claude_code:
 - **`read_only:`** (plan step C13b) maps a tool of `edits:` to the values of its `action` argument that only read,
   for a tool that both reads and writes depending on that argument (Unity's and comfyui-mcp's tools take one).
   Each tool named **MUST** also be in `edits:`, and its list **MUST** be a non-empty list of action names; the
-  manifest is refused otherwise. A call whose `action` is listed is not an edit (section 5.1):
+  manifest is refused otherwise. The ticket gate and the evidence capture skip a call whose `action` is listed
+  (section 5.1). The relay does not: section 3.3's tool kinds still class the tool as `edit`, so a project hook
+  on `tools: [edit]` runs on its read calls too:
 
   ```yaml
   mcp_servers:
@@ -677,6 +679,7 @@ hooks:
 roles:
   - simplex/roles/gameplay-implementer.md
   - simplex/roles/playtest-verifier.md
+  - simplex/roles/game-designer.md
   - simplex/roles/code-reviewer.md
 procedures:
   - simplex/procedures/aline-debug-draw
@@ -688,7 +691,8 @@ mcp_servers:
     read_only:
       manage_script: [read]
       manage_asset: [search, get_info, get_components]
-      manage_prefabs: [get_info, get_hierarchy, open_prefab_stage, close_prefab_stage]
+      # close_prefab_stage is not listed: with saveBeforeClose it saves the prefab.
+      manage_prefabs: [get_info, get_hierarchy, open_prefab_stage]
 requires:
   skills: [unity-cli, unity-mcp-skill, unity-pipeline]
 ```
