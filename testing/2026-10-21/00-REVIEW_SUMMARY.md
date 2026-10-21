@@ -63,3 +63,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-D1-139 — Group plan step C13a: simplex project add and the add-a-project instructions for the project layer (no brain branch; ref file and systems file in the project's repo), plus using an existing project on another machine; doctor accepts an entry with no branch
 
+## 09-2026-10-21_c13b-general-agents-and-project-pushes-manual-tests.md — 2026-10-21 19:46
+
+**Result:** 18 of 18 ticked by the user, 17 on the agent's pass; E1 run live by the user: the ticket gate skipped a real Unity manage_asset search as read-only-action and no ticket-gate message appeared (the Unity call itself timed out on the editor side, outside this change)
+
+**Tickets:**
+- SIMP-D2-191 — Group plan step C13b: general agents on develop (verifier, project-implementer), no Unity names in the ticket gate (manifest read_only:), project-repo push rule (rule 8 amended) - design awaits D1 and L3 marks
+
