@@ -343,8 +343,15 @@ multiplies token cost.
 
 A change is **user-facing** when it alters anything the user runs, reads, or sees: `simplex`
 commands and their output, the session digest, hook markers, reports and checklists,
-README/SETUP text, ticket/memory CLI behaviour. Internal refactors, tests, and hook internals
-with no visible change are not. When in doubt, it is user-facing.
+ticket/memory CLI behaviour. Internal refactors, tests, and hook internals
+with no visible change are not. When in doubt, it is user-facing, unless it is docs-only.
+
+**Docs-only changes (SIMP-D1-135, user decision 2026-10-21).** A change that edits only `.md`
+files outside `src/` and `.claude/agents/`, or files under `docs/` or `testing/` (CLAUDE.md,
+AGENTS.md, README, SETUP, skills, plans, prompt text), runs no pytest and no ruff and gets no
+checklist: its ticket is not marked `--user-facing` and closes on the user's word in chat. An
+edit to `.claude/agents/*.md` or `.claude/skills/delegated-work/` runs only
+`tests/test_agent_definitions.py` (about a second), since those files set models and efforts.
 
 The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.py`):
 

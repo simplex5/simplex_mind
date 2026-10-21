@@ -261,8 +261,15 @@ simplex ci                         # local CI: tests HEAD in a fresh clone (ruff
 
 A change is **user-facing** when it alters anything the user runs, reads, or sees: `simplex`
 commands and their output, the session digest, hook markers, reports and checklists,
-README/SETUP text, ticket/memory CLI behaviour. Internal refactors, tests, and hook internals
-with no visible change are not. When in doubt, it is user-facing.
+ticket/memory CLI behaviour. Internal refactors, tests, and hook internals
+with no visible change are not. When in doubt, it is user-facing, unless it is docs-only.
+
+**Docs-only changes (SIMP-D1-135, user decision 2026-10-21).** A change that edits only `.md`
+files outside `src/` and `.claude/agents/`, or files under `docs/` or `testing/` (CLAUDE.md,
+AGENTS.md, README, SETUP, skills, plans, prompt text), runs no pytest and no ruff and gets no
+checklist: its ticket is not marked `--user-facing` and closes on the user's word in chat. An
+edit to `.claude/agents/*.md` or `.claude/skills/delegated-work/` runs only
+`tests/test_agent_definitions.py` (about a second), since those files set models and efforts.
 
 The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.py`):
 
@@ -870,6 +877,10 @@ is written at the moment it happens, never in a batch at the end:
   `xhigh` or `max`; Haiku never below `high`. A headless `claude -p` run always names both:
   a checklist pass runs `--model opus --effort low`; another mechanical headless check may run
   `--model haiku --effort high`.
+- **Test cadence (SIMP-D1-135, user decision 2026-10-21).** The implementer runs the focused
+  test files while it works and the whole suite once at the end of its piece. The orchestrator
+  runs the whole suite once before a push, never again after a commit when nothing changed since
+  a passing full run, and never for a docs-only change (User-Facing Changes, above).
 - **Reports are files.** An agent writes its full report to the path its brief names and
   replies in at most 15 lines; open the file only when something looks off.
 - **Clear between pieces.** When a piece is complete, write a note starting `HAND-OVER:` on
