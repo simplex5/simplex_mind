@@ -967,7 +967,7 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- projects.yaml                      <- maps project names -> paths (local, gitignored)
 |-- subconscious/                      <- reasoning-philosophy piece library (canonical, committed)
 |-- pyproject.toml                     <- `simplex` CLI entry point, pytest/ruff config
-|-- .github/workflows/ci.yml           <- cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job on ubuntu and macos
+|-- .github/workflows/ci.yml           <- cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job with the readiness check on ubuntu, macos and windows
 |-- .claude/                           <- Claude Code only: settings.json hook registrations + subagent definitions (other agents: ignore)
 |-- tests/                             <- pytest suite (hermetic; "a new tool needs a test")
 |-- office/                            <- agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)

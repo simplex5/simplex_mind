@@ -612,6 +612,10 @@ project's agents and skills until `simplex project use <name>` runs again. It go
 
 ## 9. Doctor checks (the readiness check, plan steps C9 and C14)
 
+CI's bootstrap job and `simplex ci --bootstrap` run these checks against a fixture project, on macOS, Linux and
+Windows: `scripts/readiness_check.sh` switches `tests/fixtures/readiness-project` on and off in a fresh brain
+clone and requires doctor to pass both ways.
+
 - `active_project` valid and registered.
 - Its manifest valid:
   - version known;

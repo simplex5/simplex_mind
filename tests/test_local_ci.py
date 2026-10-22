@@ -280,10 +280,10 @@ def _xdist_importable() -> bool:
     return importlib.util.find_spec("xdist") is not None
 
 
-def test_bootstrap_step_is_opt_in_and_skipped_on_windows(monkeypatch, tmp_path):
-    assert local_ci.step_bootstrap({"bootstrap": False}).skipped
-    monkeypatch.setattr(local_ci.platform, "system", lambda: "Windows")
-    assert local_ci.step_bootstrap({"bootstrap": True}).skipped
+def test_bootstrap_step_is_opt_in(monkeypatch):
+    for system in ("Linux", "Windows"):
+        monkeypatch.setattr(local_ci.platform, "system", lambda s=system: s)
+        assert local_ci.step_bootstrap({"bootstrap": False}).skipped
 
 
 def test_bootstrap_step_runs_the_cloud_job_in_its_own_clone(monkeypatch, tmp_path):
@@ -291,19 +291,75 @@ def test_bootstrap_step_runs_the_cloud_job_in_its_own_clone(monkeypatch, tmp_pat
     clone = tmp_path / "bootstrap"
     monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: dest)
     calls = []
-    answers = [(0, "")] * 3 + [(0, str(clone / "venv") + "\n"), (0, "# >>> block")]
+    answers = [(0, "")] * 3 + [(0, str(clone / "venv") + "\n"), (0, "# >>> block"), (0, "READINESS: PASS\n")]
     monkeypatch.setattr(local_ci, "_run", _fake_run(list(answers), calls))
     ctx = {"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": tmp_path}
     res = local_ci.step_bootstrap(ctx)
     assert res.ok and not res.skipped
     boot = ["bash", "scripts/bootstrap.sh", "--machine", "C1", "--no-cron", "--stay-on-branch"]
     assert calls[0] == boot and calls[1] == boot
-    assert calls[2][1:] == ["src/utils/agent_skills/doctor.py"]
+    assert calls[2] == [str(clone / "venv" / "bin" / "python"), "src/utils/agent_skills/doctor.py"]
+    assert calls[3] == ["sh", "-c", local_ci._HOOK_INTERPRETER]
+    assert "venv/bin/python" in calls[3][2]
     assert calls[4] == ["bash", "scripts/setup_cron.sh", "--print"]
+    assert calls[5] == ["bash", "scripts/readiness_check.sh"]
+    assert len(calls) == 6
     calls.clear()                                            # the hook interpreter is not the venv
     monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "")] * 3 + [(0, "/usr\n")], calls))
     res = local_ci.step_bootstrap(ctx)
     assert (res.ok, res.detail) == (False, "hook interpreter is not the venv")
+    calls.clear()                                            # the readiness check fails: its verdict line
+    answers[-1] = (1, "==> doctor\nREADINESS: FAIL - relay with readiness-demo on\n")
+    monkeypatch.setattr(local_ci, "_run", _fake_run(list(answers), calls))
+    res = local_ci.step_bootstrap(ctx)
+    assert (res.ok, res.detail) == (False, "READINESS: FAIL - relay with readiness-demo on")
+    assert "$ readiness_check.sh (exit 1)" in res.output
+
+
+def test_bootstrap_step_on_windows_uses_git_bash_and_the_venv_scripts_python(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Windows")
+    git_bash = r"C:\Program Files\Git\bin\bash.exe"
+    monkeypatch.setattr(local_ci, "_bash", lambda: git_bash)
+    clone = tmp_path / "bootstrap"
+    monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: dest)
+    calls = []
+    answers = [(0, "")] * 3 + [(0, str(clone / "venv") + "\r\n"), (0, "READINESS: PASS\r\n")]
+    monkeypatch.setattr(local_ci, "_run", _fake_run(list(answers), calls))
+    res = local_ci.step_bootstrap({"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": tmp_path})
+    assert res.ok and not res.skipped
+    boot = [git_bash, "scripts/bootstrap.sh", "--machine", "C1", "--no-cron", "--stay-on-branch"]
+    assert calls[0] == boot and calls[1] == boot
+    assert calls[2] == [str(clone / "venv" / "Scripts" / "python.exe"), "src/utils/agent_skills/doctor.py"]
+    assert calls[3] == [git_bash, "-c", local_ci._HOOK_INTERPRETER_WINDOWS]
+    assert 'venv/Scripts/python.exe"; [ -f "$P" ] || P=py;' in calls[3][2]
+    assert calls[4] == [git_bash, "scripts/readiness_check.sh"]      # no setup_cron.sh --print on Windows
+    assert len(calls) == 5
+
+
+def test_windows_hook_probe_matches_the_settings_hooks():
+    """The probe is the Windows arm every hook in .claude/settings.json runs (piece 2)."""
+    import json
+    settings = json.loads((local_ci.REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    command = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    windows_arm = local_ci._HOOK_INTERPRETER_WINDOWS.split('"$P" -c')[0]
+    posix_arm = local_ci._HOOK_INTERPRETER.split('"$P" -c')[0]
+    assert windows_arm in command and posix_arm in command
+
+
+def test_bash_on_windows_is_git_bash_never_a_bare_name_first(monkeypatch, tmp_path):
+    import agent_bench
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Linux")
+    assert local_ci._bash() == "bash"
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(agent_bench, "git_bash_path", lambda: r"D:\Git\bin\bash.exe")
+    assert local_ci._bash() == r"D:\Git\bin\bash.exe"
+    monkeypatch.setattr(agent_bench, "git_bash_path", lambda: None)
+    monkeypatch.setattr(agent_bench, "DEFAULT_GIT_BASH", tmp_path / "absent" / "bash.exe")
+    assert local_ci._bash() == "bash"
+    fake = tmp_path / "bash.exe"
+    fake.write_text("", encoding="utf-8")
+    monkeypatch.setattr(agent_bench, "DEFAULT_GIT_BASH", fake)
+    assert local_ci._bash() == str(fake)
 
 
 # ── reporting ────────────────────────────────────────────────────────────────

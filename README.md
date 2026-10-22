@@ -49,7 +49,7 @@ Cursor …) and the next one puts on the same backpack.
 │   ├── subconscious/          ← reasoning-philosophy piece library (canonical)
 │   ├── office/                ← agent office page: source, images, committed bundle (simplex office up)
 │   ├── testing/               ← manual-test checklists by day (develop only — never on master)
-│   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job)
+│   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job with the readiness check)
 │   ├── .claude/agents/        ← six subagent definitions (implementer for the brain's own code, project-implementer for any project's code, verifier for checking work and checklist passes, code-reviewer, researcher, scribe; a project's own agents, such as the Unity project's, are generated from its manifest as `<project>--<name>`); the only place a model or an effort is set; simplex bench has a suite for scribe
 │   ├── .claude/skills/        ← the delegated-work procedure and its three brief templates (loaded when used)
 │   ├── scripts/               ← bootstrap.sh, setup_cron.sh, setup_windows_tasks.ps1, statusline.sh (reference copy of the Claude Code statusline; install: cp to ~/.claude/statusline.sh)
@@ -379,8 +379,10 @@ ruff check .                          # lint
 CI runs locally on each machine, for its own OS: `simplex ci` clones HEAD into a temp
 folder, runs ruff and pytest there with the machine's venv, runs `simplex doctor` on the
 bare checkout and asserts it exits nonzero reporting a fresh clone, and with `--bootstrap`
-runs `scripts/bootstrap.sh` twice (the re-run proves idempotence) and requires a HEALTHY
-`doctor.py`. The result is posted to GitHub as a commit status `local-ci/<macos|linux|windows>`
+runs `scripts/bootstrap.sh` twice (the re-run proves idempotence), requires a HEALTHY
+`doctor.py`, and runs `scripts/readiness_check.sh`, which switches the fixture project
+`tests/fixtures/readiness-project` on and off and requires doctor's project-layer lines both
+ways (on macOS, Linux and Windows; it refuses unless the clone's machine is `C1`). The result is posted to GitHub as a commit status `local-ci/<macos|linux|windows>`
 through `gh` (free; needs `gh auth login` once per machine), `simplex ci status` shows the
 three, and `git_commit.py merge-master` refuses unless all three are green on develop's
 commit. A commit that changes only `docs/**`, `testing/**` or top-level `*.md` files keeps

@@ -9,7 +9,8 @@ other machines see it; merge-master needs all three green.
     simplex ci [--ref REF] [--keep] [--bootstrap]
         test one commit (default HEAD of this checkout) as the cloud job does, in a fresh
         clone in a temp folder: ruff, pytest, the fresh-clone doctor check, and with
-        --bootstrap the installer run (macOS/Linux). Records the result under
+        --bootstrap the installer run and the readiness check (scripts/readiness_check.sh:
+        a fixture project switched on and off). Records the result under
         database/ci/ (env SIMPLEX_CI_DIR overrides) and posts it. Exit 0 green, 1 red;
         a reporting problem is a WARN line and never changes the exit code.
     simplex ci report [--ref REF]
@@ -334,39 +335,71 @@ def step_fresh_clone(ctx: dict) -> StepResult:
     return StepResult(True, "", output)
 
 
-_HOOK_INTERPRETER = ('P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P=python3; '
-                     '"$P" -c "import sys, yaml, fastembed; print(sys.prefix)"')
+# The interpreter the hooks in .claude/settings.json run on, per OS arm (SIMP-L3-050: the
+# venv's on every OS, venv/Scripts/python.exe on Windows), asked to import what hooks need.
+_HOOK_PROBE = '"$P" -c "import sys, yaml, fastembed; print(sys.prefix)"'
+_HOOK_INTERPRETER = 'P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P=python3; ' + _HOOK_PROBE
+_HOOK_INTERPRETER_WINDOWS = 'P="${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe"; [ -f "$P" ] || P=py; ' + _HOOK_PROBE
+
+
+def _bash() -> str:
+    """The bash that runs the brain's scripts. On Windows Git Bash, found as agent_bench
+    finds it: a bare `bash` there can start WSL's bash from System32 instead."""
+    if platform.system() != "Windows":
+        return "bash"
+    try:
+        from . import agent_bench
+    except ImportError:
+        import agent_bench
+    found = agent_bench.git_bash_path()
+    if found:
+        return found
+    return str(agent_bench.DEFAULT_GIT_BASH) if agent_bench.DEFAULT_GIT_BASH.is_file() else "bash"
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
 def step_bootstrap(ctx: dict) -> StepResult:
     """The cloud bootstrap job, in its own fresh clone: the installer twice (the second run
-    proves it is idempotent), doctor healthy, the hook interpreter is the venv, cron --print."""
-    if platform.system() == "Windows":
-        return StepResult(True, "on Windows (as the cloud job)", skipped=True)
+    proves it is idempotent), doctor healthy, the hook interpreter is the venv, cron --print
+    (macOS/Linux), then the readiness check: a fixture project switched on and off."""
     if not ctx.get("bootstrap"):
         return StepResult(True, "not asked (--bootstrap)", skipped=True)
+    windows = platform.system() == "Windows"
     clone = clone_at(ctx["repo_root"], ctx["sha"], ctx["tmp"] / "bootstrap")
     env = {k: v for k, v in os.environ.items() if k not in _RUNNER_UNSET}
+    bash = _bash()
+    python = clone / "venv" / ("Scripts/python.exe" if windows else "bin/python")
     log = []
-    stages = [("bootstrap (first run)", ["bash", "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",
+    stages = [("bootstrap (first run)", [bash, "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",
                                          "--stay-on-branch"]),
-              ("bootstrap (re-run)", ["bash", "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",
+              ("bootstrap (re-run)", [bash, "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",
                                       "--stay-on-branch"]),
-              ("doctor", [str(clone / "venv" / "bin" / "python"), "src/utils/agent_skills/doctor.py"])]
+              ("doctor", [str(python), "src/utils/agent_skills/doctor.py"])]
     for label, cmd in stages:
         out = _run(cmd, clone, env)
         log.append(f"$ {label} (exit {out.returncode})\n{out.stdout}")
         if out.returncode != 0:
             return StepResult(False, f"{label} exit {out.returncode}", "\n".join(log))
-    out = _run(["sh", "-c", _HOOK_INTERPRETER], clone, {**env, "CLAUDE_PROJECT_DIR": str(clone)})
+    probe = [bash, "-c", _HOOK_INTERPRETER_WINDOWS] if windows else ["sh", "-c", _HOOK_INTERPRETER]
+    out = _run(probe, clone, {**env, "CLAUDE_PROJECT_DIR": str(clone)})
     log.append(f"$ hook interpreter (exit {out.returncode})\n{out.stdout}")
-    prefix = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ""
-    if out.returncode != 0 or os.path.realpath(prefix) != os.path.realpath(str(clone / "venv")):
+    prefix = out.stdout.strip().splitlines()[-1].strip() if out.stdout.strip() else ""
+    if out.returncode != 0 or not prefix or not _same_path(prefix, str(clone / "venv")):
         return StepResult(False, "hook interpreter is not the venv", "\n".join(log))
-    out = _run(["bash", "scripts/setup_cron.sh", "--print"], clone, env)
-    log.append(f"$ setup_cron.sh --print (exit {out.returncode})\n{out.stdout}")
+    if not windows:
+        out = _run([bash, "scripts/setup_cron.sh", "--print"], clone, env)
+        log.append(f"$ setup_cron.sh --print (exit {out.returncode})\n{out.stdout}")
+        if out.returncode != 0:
+            return StepResult(False, f"setup_cron.sh --print exit {out.returncode}", "\n".join(log))
+    out = _run([bash, "scripts/readiness_check.sh"], clone, env)
+    log.append(f"$ readiness_check.sh (exit {out.returncode})\n{out.stdout}")
     if out.returncode != 0:
-        return StepResult(False, f"setup_cron.sh --print exit {out.returncode}", "\n".join(log))
+        verdict = next((ln.strip() for ln in reversed(out.stdout.splitlines()) if ln.startswith("READINESS:")),
+                       f"readiness_check.sh exit {out.returncode}")
+        return StepResult(False, verdict[:80], "\n".join(log))
     return StepResult(True, "", "\n".join(log))
 
 
@@ -574,8 +607,8 @@ def main(argv=None) -> int:
     p_run.add_argument("--ref", default="HEAD", help="the commit to test (default HEAD)")
     p_run.add_argument("--keep", action="store_true", help="keep the temp folder")
     p_run.add_argument("--bootstrap", action="store_true",
-                       help="also run scripts/bootstrap.sh in a second clone (macOS/Linux; fills the pip "
-                            "and embedding-model caches in your home folder)")
+                       help="also run scripts/bootstrap.sh and scripts/readiness_check.sh in a second "
+                            "clone (fills the pip and embedding-model caches in your home folder)")
     p_rep = sub.add_parser("report", help="(re)post the saved record for a commit and this OS")
     p_rep.add_argument("--ref", default="HEAD")
     p_st = sub.add_parser("status", help="the local-ci state per OS for a commit on GitHub")

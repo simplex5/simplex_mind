@@ -354,8 +354,10 @@ ticket/memory rows count as an established machine — the session hooks create 
 `memory.db`/`tickets.db` on first launch, which had made a fresh macOS clone read as lost-config.
 CI (`.github/workflows/ci.yml`): pytest + ruff on ubuntu/macos/windows × py3.10/3.12, plus a
 live bare-checkout doctor assertion run AFTER the SessionStart digest hook (must exit nonzero
-and say "fresh clone"), plus a `bootstrap` job (ubuntu + macos) that runs `scripts/bootstrap.sh`
-twice and requires a healthy doctor and a venv hook interpreter.
+and say "fresh clone"), plus a `bootstrap` job (ubuntu + macos + windows in Git Bash, since SIMP-L3-050) that runs
+`scripts/bootstrap.sh` twice and requires a healthy doctor and a venv hook interpreter, then
+`scripts/readiness_check.sh`: the fixture project `tests/fixtures/readiness-project` registered,
+switched on and off, doctor's project-layer lines OK both ways (refuses unless `machine: C1`).
 
 **Initialize, macOS/Linux and since SIMP-L3-050 Windows** (SIMP-L3-005/002/003/004, 2026-09-28 — born from a buggy first macOS
 setup on L3): the user clones, opens Claude Code and says "initialize"; the agent asks machine ID
@@ -519,7 +521,7 @@ Evidence lives only in the runner: `git_commit.py commit` refuses an added `[age
 **Local CI** (SIMP-L3-059, 2026-10-20). GitHub Actions CI runs only by its manual button, since the private
 repo's minutes are billed (macOS 10x, Windows 2x; about 130 billed minutes per push). Each machine runs
 `simplex ci` for its own OS (`local_ci.py`): a fresh clone of HEAD, ruff, pytest and the bare-checkout doctor check
-(`--bootstrap` adds the installer), posted as the GitHub commit status `local-ci/<macos|linux|windows>` through
+(`--bootstrap` adds the installer and the readiness check, on every OS since SIMP-L3-050), posted as the GitHub commit status `local-ci/<macos|linux|windows>` through
 `gh`. `simplex ci status` shows the three, and `git_commit.py merge-master` refuses unless all three are green on
 develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). A commit that changes only docs/**, testing/** or top-level *.md keeps the marks of the newest commit before it that is green on all three. Doctor warns when gh is not logged in.
 
