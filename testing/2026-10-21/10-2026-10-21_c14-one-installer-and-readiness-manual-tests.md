@@ -10,7 +10,7 @@ What C14 changed (group plan step C14, your choices in memory #276):
 - Doctor has two new checks, `statusline` and `memory tree`, for 32 checks in all.
 - CI's bootstrap job and `simplex ci --bootstrap` now also switch a fixture project on and off with `scripts/readiness_check.sh`.
 
-**Verified against:** 658c16a859a4dc6bcd05eae622eeffbe4025d0ff
+**Verified against:** f0e4948668e0d6265c38767119dd2413e70b1b84
 **Covers:** scripts/bootstrap.sh, scripts/setup_windows_tasks.ps1, scripts/readiness_check.sh, src/utils/agent_skills/doctor.py, src/utils/agent_skills/memory/memory_tree.py, src/utils/agent_skills/local_ci.py, .claude/settings.json, .github/workflows/ci.yml, SETUP.md, SETUP-WINDOWS.md, tests/fixtures/readiness-project
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -142,11 +142,20 @@ before Claude Code is restarted on D2.
 
 - [ ] **E3. Local CI with the installer and readiness on Windows.**
       ```
-      venv/Scripts/simplex.exe ci run --bootstrap
+      venv/Scripts/simplex.exe ci --bootstrap
+      venv/Scripts/simplex.exe ci status --ref HEAD
       ```
-      Pass: the bootstrap step passes and its log ends `READINESS: PASS`; `simplex ci status` then shows
-      `local-ci/windows` `success`. Fail: the bootstrap step fails; paste its last lines (the first time the
-      installer runs on Windows).
+      Pass: the first command prints `[ OK ] bootstrap (…s)`, a `RESULT: GREEN — D2 …` line and
+      `OK reported local-ci/windows success for …`; the second shows `local-ci/windows  success`.
+      <!-- src: local_ci.py step_bootstrap, run_ci, status_cmd -->
+      The bootstrap step is green only when `scripts/readiness_check.sh` exited 0, which it does only right after
+      printing `READINESS: PASS`; a green run does not print that log (it is shown only when a step fails).
+      <!-- src: readiness_check.sh, local_ci.py step_bootstrap -->
+      Expected, do not report: `ci status` also prints `missing/red: macos, linux` and exits 1 when only D2 has
+      tested this commit; the other machines report their own.
+      Expected, do not report: `simplex ci run --bootstrap` is refused (`unrecognized arguments: run`):
+      `simplex ci` already means `run` (ticket SIMP-D2-195).
+      Fail: the bootstrap step fails; paste its last lines (the first time the installer runs on Windows).
 
 ---
 
@@ -156,7 +165,7 @@ before Claude Code is restarted on D2.
   on the py launcher finding the Python that `setup-python` installs, which only a cloud run shows.
 - Nothing in this change has run on Windows yet: section E is the first Windows run. The hook arm's file test on a
   backslashed project path and the installer's `cygpath` conversion were judged by reading in three reviews.
-- Linux (D1) runs `simplex ci run --bootstrap` at its gate; it is not part of this checklist.
+- Linux (D1) runs `simplex ci --bootstrap` at its gate; it is not part of this checklist.
 - SIMP-L3-044's digest line, CLAUDE.md walk-through and SETUP step for building the memory tree are not part of C14;
   only its tree check is.
 - SIMP-L3-075 (low): `agent_bench`'s Git Bash path is not checked to exist, so a stale `CLAUDE_CODE_GIT_BASH_PATH`
@@ -173,7 +182,7 @@ before Claude Code is restarted on D2.
 | `git clone -b develop …` + `scripts/bootstrap.sh --machine C1 --no-cron --stay-on-branch` | Fresh install in a temp folder; downloads packages, no crontab (B1) |
 | `scripts/readiness_check.sh` | Switches the fixture project on and off; refuses unless machine is C1 (B2, B3) |
 | `simplex ci status --ref <sha>` | Reads the local CI marks from GitHub (read-only) |
-| `simplex ci run --bootstrap` | Local CI with the installer and readiness; posts a GitHub commit status for a pushed commit (E3) |
+| `simplex ci --bootstrap` | Local CI with the installer and readiness; posts a GitHub commit status for a pushed commit (E3) |
 | `venv/Scripts/python.exe -m pip install -r requirements.txt` | Only if E1 fails, on D2 |
 
 Nothing here writes anything unless a step says so.
