@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-03_statusline-in-repo-manual-tests_reviewed.md`. Ticket SIMP-D2-143 closes only on your marks.
 
-**Verified against:** 621c72356088a4caa49b59f2bab28591875c136e; steps A1, C1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
+**Verified against:** 4615ac402ed4e79e57d9413661750f811f84fe05; steps A1, C1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
 **Covers:** scripts/statusline.sh, CLAUDE.md, src/utils/agent_skills/manifest.md, tests/test_statusline.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

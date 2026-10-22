@@ -4,7 +4,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-06_claude-code-compat-manual-tests_reviewed.md`. Tickets SIMP-D2-148 and
 SIMP-D2-147 close only on your marks.
 
-**Verified against:** f6ac447; steps P3, A1, A2, B2, E2, F1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
+**Verified against:** 47b0f4f; steps P3, A1, A2, B2, E2, F1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
 **Covers:** src/utils/agent_skills/_common.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/conversation/conversation_ingest.py, src/utils/agent_skills/conversation/conversation_db.py, src/utils/agent_skills/memory/hook_state.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/subconscious/subconscious_recall.py, src/utils/agent_skills/push_guard.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code). The `animal-town` branch does NOT carry it:

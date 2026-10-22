@@ -10,7 +10,7 @@ What C14 changed (group plan step C14, your choices in memory #276):
 - Doctor has two new checks, `statusline` and `memory tree`, for 32 checks in all.
 - CI's bootstrap job and `simplex ci --bootstrap` now also switch a fixture project on and off with `scripts/readiness_check.sh`.
 
-**Verified against:** f0e4948668e0d6265c38767119dd2413e70b1b84
+**Verified against:** a97a3f2f9b9f4e4a07ffcba3f519734e241b6541
 **Covers:** scripts/bootstrap.sh, scripts/setup_windows_tasks.ps1, scripts/readiness_check.sh, src/utils/agent_skills/doctor.py, src/utils/agent_skills/memory/memory_tree.py, src/utils/agent_skills/local_ci.py, .claude/settings.json, .github/workflows/ci.yml, SETUP.md, SETUP-WINDOWS.md, tests/fixtures/readiness-project
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

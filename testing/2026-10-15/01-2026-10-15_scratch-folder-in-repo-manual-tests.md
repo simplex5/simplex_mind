@@ -1,6 +1,6 @@
 # Manual tests: agent papers live inside the repository (SIMP-D1-088, SHOP-D1-363)
 
-**Verified against:** brain `718535c` on `app_test2` (A1 and A4 corrected on 2026-10-20 against `7df19a6` on `app_test2`) (the same change is `4b68b7a` on `develop`) for A and B; brain `334ebbc` on `develop` for C; project `49aaf41` on `feature/SHOP-D1-274-pantry-rebuild`
+**Verified against:** brain `718535c` on `app_test2` (A1 and A4 corrected on 2026-10-20 against `7df19a6` on `app_test2`) (the same change is `5bd5ead` on `develop`) for A and B; brain `62c13ca` on `develop` for C; project `49aaf41` on `feature/SHOP-D1-274-pantry-rebuild`
 **Covers:** `src/utils/agent_skills/review_package.py`, `.claude/skills/delegated-work/SKILL.md`, `src/utils/agent_skills/agent_guard.py`, `.gitignore`, `.claude/settings.json`; in app_test2: `.gitignore`, `.eslintignore`, `jest.config.js`, `tsconfig.json`, `metro.config.js`, `CLAUDE.md.ref`
 **Branch under test:** brain `app_test2` (the hooks of a Shop Smart session run from it) and app_test2 `feature/SHOP-D1-274-pantry-rebuild`. These checks are valid only on checkouts carrying those commits; `master` was left as it is, at your word.
 

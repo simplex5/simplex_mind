@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `04-2026-10-13_statusline-live-copy-manual-tests_reviewed.md`. Ticket SIMP-D1-087 closes only on your marks.
 
-**Verified against:** c0b06f0 (S2 corrected on 2026-10-20 against 26b85aa) (the repo copy `scripts/statusline.sh` is unchanged since 0ff69f2)
+**Verified against:** d5c20e6 (S2 corrected on 2026-10-20 against 740e4fc) (the repo copy `scripts/statusline.sh` is unchanged since 239114b)
 **Covers:** scripts/statusline.sh, ~/.claude/statusline.sh
 **Branch under test:** develop. The live copy is outside the repo, so the branch only matters
 for which `scripts/statusline.sh` step S1 compares against; on develop that is the reference.

@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `03-2026-10-20_ref-file-hook-limit-manual-tests_reviewed.md`. Ticket SIMP-D2-176 closes only on your marks.
 
-**Verified against:** 1fc3018a79ce8356e8703be82a77a4ac38e9239a
+**Verified against:** 8f5e17780740909f7110ab1e126ba7746a8fc71b
 **Covers:** src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/memory/protocol_gate.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before). The

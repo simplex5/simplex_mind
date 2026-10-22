@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-09-28_unity-advice-project-path-manual-tests_reviewed.md`. Ticket SIMP-D2-138 closes only on your marks.
 
-**Verified against:** animal-town at 5f79307 (the merge step corrected on 2026-10-20 against animal-town at 56393c3) — every command below was run as pasted on 2026-09-27
+**Verified against:** animal-town at 787a746 (the merge step corrected on 2026-10-20 against animal-town at 442d1f1) — every command below was run as pasted on 2026-09-27
 before this fix was parked, and the fix is unchanged since (same commit 21285d1, now merged).
 **Covers:** src/utils/agent_skills/unity_compile_check.py
 **Branch under test:** animal-town — the Unity compile hook lives on that branch only (your

@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-11_branch-drift-restart-hint-manual-tests_reviewed.md`. Ticket SIMP-D2-160 closes only on your marks.
 
-**Verified against:** f414918
+**Verified against:** c34fc1a
 **Covers:** src/utils/agent_skills/memory/protocol_gate.py, tests/test_protocol_gate.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

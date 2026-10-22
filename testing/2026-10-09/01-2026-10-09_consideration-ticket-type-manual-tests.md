@@ -4,7 +4,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-09_consideration-ticket-type-manual-tests_reviewed.md`. SIMP-D2-157
 closes only on your marks; section H holds four questions only you can answer.
 
-**Verified against:** 0ff69f2a219d78741a856e6b70eeaeb9c38457c4; steps P3, E1, F2 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
+**Verified against:** 239114bfe2f2d99d7bee780675f7dbde75dc7211; steps P3, E1, F2 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
 **Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_migrate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/doctor.py, scripts/statusline.sh, CLAUDE.md, AGENTS.md, AGENT_PROTOCOL.md, .claude/agents/gameplay-implementer.md, .claude/agents/playtest-verifier.md, .claude/agents/code-reviewer.md
 **Branch under test:** feature/SIMP-D2-157-consideration-type — this check is only valid on
 a checkout that carries the code (a different branch runs different code). That checkout is

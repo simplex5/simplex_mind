@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-11_agent-office-manual-tests_reviewed.md`. Ticket SIMP-D2-161 closes only on your marks.
 
-**Verified against:** fd972d8
+**Verified against:** a35b6f7
 **Covers:** office, src/utils/agent_skills/agent_office, src/simplex_cli/cli.py, tests/test_agent_office_watch.py, tests/test_agent_office_server.py, CLAUDE.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

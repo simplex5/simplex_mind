@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-05_statusline-macos-manual-tests_reviewed.md`. Ticket SIMP-L3-015 closes only on your marks.
 
-**Verified against:** 3210cdaa6e29cd90735681cd89480b06ce83b501; steps C1 corrected on 2026-10-19 against 81f7d17 for later code (SIMP-L3-047)
+**Verified against:** 66d31cdb17ea087ff76e69c19773ba79f28456ec; steps C1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
 **Covers:** scripts/statusline.sh
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
