@@ -876,9 +876,39 @@ def has_nodes(scope: str) -> bool:
         conn.close()
 
 
+TREE_STATE_NAME = "memory_tree_state.json"   # beside memory.db: the upkeep's own record (SIMP-D1-147)
+
+
+def tree_state_path() -> Path:
+    """The tree upkeep's state file, beside memory.db (database/memory/ on the
+    live database; beside a test's or a copy's memory.db otherwise):
+    {"tree_maintain": {at, summary, error}  the last real upkeep run,
+     "build": {draft, status, started_at, finished_at}  the first build}."""
+    return Path(memory_db.DB_PATH).parent / TREE_STATE_NAME
+
+
+def load_tree_state() -> Dict[str, Any]:
+    """The state file's contents; {} when it is missing or unreadable."""
+    try:
+        data = json.loads(tree_state_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def build_in_progress() -> bool:
+    """True while the first build is recorded as started and not complete
+    (memory_tree_backfill.maintain): the nodes so far are not a tree yet."""
+    build = load_tree_state().get("build")
+    return isinstance(build, dict) and build.get("status") == "in_progress"
+
+
 def tree_built() -> bool:
     """True when this machine's tree is built: an active node below a scope
-    root in any scope (SIMP-D1-147)."""
+    root in any scope (SIMP-D1-147), and no first build half done
+    (build_in_progress: nothing is filed into a half-built tree)."""
+    if build_in_progress():
+        return False
     conn = memory_db.get_connection()
     try:
         return conn.execute("SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL "
@@ -895,7 +925,8 @@ def file_auto(entry_id: int, content: str, scope: str) -> Optional[Dict[str, Any
     the scope's root: a project registered after the first build is filed
     too). Links use source 'write'. {"path", "score"}; score is None for
     unsorted. None, nothing linked: the tree is not built on this machine
-    (tree_built; the first build is the weekly job's), the memory's scope is
+    (tree_built: no node yet, or the first build is half done; the first
+    build is the weekly job's), the memory's scope is
     not a registered scope (no node can take it; quietly), or a link failed
     (a WARN on stderr). Never raises."""
     scope = scope or 'global'

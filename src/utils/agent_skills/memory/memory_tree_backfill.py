@@ -820,24 +820,14 @@ def _active_count(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM memory_entries WHERE is_active = 1").fetchone()[0]
 
 
-TREE_STATE_NAME = "memory_tree_state.json"   # beside memory.db: the upkeep's own record
-
-
 def tree_state_path() -> Path:
-    """The upkeep's state file, beside memory.db (database/memory/ on the live
-    database; beside a test's or a copy's memory.db otherwise):
-    {"tree_maintain": {at, summary, error}  the last real maintain run,
-     "build": {draft, status, started_at, finished_at}  the first build}."""
-    return Path(memory_db.DB_PATH).parent / TREE_STATE_NAME
+    """memory_tree.tree_state_path(): the upkeep's state file beside memory.db."""
+    return memory_tree.tree_state_path()
 
 
 def load_tree_state() -> Dict[str, Any]:
-    """The state file's contents; {} when it is missing or unreadable."""
-    try:
-        data = json.loads(tree_state_path().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    """memory_tree.load_tree_state(): {} when missing or unreadable."""
+    return memory_tree.load_tree_state()
 
 
 def _save_tree_state(state: Dict[str, Any]) -> None:
@@ -874,38 +864,95 @@ def _build_done(dry_run: bool, result: Dict[str, Any], applied: Dict[str, Any], 
         result["backup"] = applied.get("backup")
 
 
-def _resume_build(dry_run: bool, result: Dict[str, Any], build: Dict[str, Any]) -> bool:
-    """Re-apply the draft of a first build that stopped partway (apply keeps
-    the nodes already added, so it completes the build). True once it is
-    complete, so the file and grow steps may run."""
+_NODE_LINE = re.compile(r'^  - path: (".*")$')
+_MEMBER_LINE = re.compile(r"^      - (\d+)\b")
+
+
+def _refresh_draft(src: Path, dst: Path, conn) -> List[int]:
+    """Copy a recorded draft to `dst` (it may be `src`) without the ids apply
+    would now refuse: a memory retired, superseded or deleted since it was
+    drafted, or one whose scope no longer fits its node (R8). Returns the ids
+    dropped. A memory written since is not in it; the file step files it
+    once the build is complete."""
+    entries = {r["id"]: r for r in conn.execute("SELECT id, scope, is_active FROM memory_entries")}
+    lines, dropped, scope = [], [], None
+    for line in Path(src).read_text(encoding="utf-8").split("\n"):
+        node = _NODE_LINE.match(line)
+        if node:
+            scope = json.loads(node.group(1)).split("/", 1)[0]
+        member = _MEMBER_LINE.match(line) if scope is not None else None
+        if member:
+            entry = entries.get(int(member.group(1)))
+            if entry is None or not entry["is_active"] or (entry["scope"] or "global") not in (scope, "global"):
+                dropped.append(int(member.group(1)))
+                continue
+        if line.startswith("unplaced:"):
+            scope = None
+        lines.append(line)
+    with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines))
+    return dropped
+
+
+def _discard_build(build: Dict[str, Any]) -> None:
+    """Forget a first build that cannot be finished: its record and its draft."""
+    if build.get("draft"):
+        Path(str(build["draft"])).unlink(missing_ok=True)
+    _set_build(None)
+
+
+def _resume_build(dry_run: bool, result: Dict[str, Any], build: Dict[str, Any], nodes: int) -> bool:
+    """Finish a first build that stopped partway: its recorded draft, brought
+    up to date with memory.db (_refresh_draft), applied again (apply keeps the
+    nodes already added). When it still cannot be applied: with nodes in the
+    tree it stays in progress (the reason in errors); with none beyond the
+    roots, nothing of it was written, so it is discarded and a fresh build
+    starts in the same run (the reason in "restarted"). True once the tree is
+    built, so the file and grow steps may run."""
     result["resumed"] = True
     draft_path = str(build.get("draft") or "")
     result["draft"] = draft_path or None
     if not draft_path or not Path(draft_path).is_file():
-        result["build"] = "error"
-        result["errors"].append(f"build: the interrupted build's draft {draft_path or '(none recorded)'} is gone; "
-                                f"finish it by hand (simplex memory tree draft / apply)")
-        return False
-    applied = apply(draft_path, dry_run=dry_run)
-    if not applied["success"]:
+        reason = f"the interrupted build's draft {draft_path or '(none recorded)'} is gone"
+        applied = {"success": False, "error": reason}
+    else:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "draft.yaml" if dry_run else Path(draft_path)
+            conn = _ro_connect(Path(memory_db.DB_PATH))
+            try:
+                result["dropped"] = _refresh_draft(Path(draft_path), target, conn)
+            finally:
+                conn.close()
+            applied = apply(target, dry_run=dry_run)
+    if applied["success"]:
+        _build_done(dry_run, result, applied, draft_path)
+        if not dry_run:
+            _set_build(dict(build, status="complete", finished_at=_now()))
+        return not dry_run
+    if nodes:
         result["build"] = "error"
         result["errors"].append(_apply_error(applied))
         return False
-    _build_done(dry_run, result, applied, draft_path)
+    result["restarted"] = _apply_error(applied)[len("build: "):]
+    result["resumed"] = False
+    result["draft"] = None
+    result.pop("dropped", None)
     if not dry_run:
-        _set_build(dict(build, status="complete", finished_at=_now()))
-    return not dry_run
+        _discard_build(build)
+    if not memory_tree.TREE_BUILD_READY:
+        result["build"] = "waiting"
+        result["reason"] = WAITING_REASON
+        return False
+    return _fresh_build(dry_run, result)
 
 
 def _build_step(dry_run: bool, result: Dict[str, Any]) -> bool:
     """Build the tree when it has no node below a scope root and memory.db has
-    active memories: draft (beside memory.db), fill the descriptions, record
-    the build as in progress, apply (which checks, backs up and only adds),
-    record it complete. A build that stopped partway is resumed from its
-    recorded draft before anything else; until it completes the tree counts
-    as unbuilt. A refused build that wrote nothing removes its draft and its
-    record (the next upkeep drafts afresh). True when the tree is built
-    afterwards, so the file and grow steps may run."""
+    active memories (_fresh_build). A build that stopped partway is resumed
+    first (_resume_build); until it completes the tree counts as unbuilt.
+    True when the tree is built afterwards, so the file and grow steps may
+    run."""
     db_path = Path(memory_db.DB_PATH)
     if not db_path.is_file():
         result["build"] = "empty"
@@ -919,7 +966,7 @@ def _build_step(dry_run: bool, result: Dict[str, Any]) -> bool:
         conn.close()
     result["active"] = active
     if build.get("status") == "in_progress":
-        return _resume_build(dry_run, result, build)
+        return _resume_build(dry_run, result, build, nodes)
     if nodes:
         result["build"] = "exists"
         return True
@@ -930,6 +977,16 @@ def _build_step(dry_run: bool, result: Dict[str, Any]) -> bool:
         result["build"] = "waiting"
         result["reason"] = WAITING_REASON
         return False
+    return _fresh_build(dry_run, result)
+
+
+def _fresh_build(dry_run: bool, result: Dict[str, Any]) -> bool:
+    """Draft (beside memory.db), fill the descriptions, record the build as
+    in progress, apply (which checks, backs up and only adds), record it
+    complete. A refusal that wrote nothing removes its draft and its record
+    (the next upkeep drafts afresh). A dry run drafts into a temp folder and
+    applies with dry_run."""
+    db_path = Path(memory_db.DB_PATH)
     if dry_run:
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -1122,6 +1179,8 @@ def _maintain_summary(result: Dict[str, Any]) -> str:
     elif build == "error" and "filed" not in result.get("ran", ()):
         text = (f"first build incomplete (draft {result['draft']}): the next upkeep finishes it"
                 if result.get("draft") else "not built")
+        if result.get("restarted"):
+            text += f" (started over: {result['restarted']})"
     else:
         parts = []
         if build == "built":
@@ -1129,7 +1188,10 @@ def _maintain_summary(result: Dict[str, Any]) -> str:
                 if result.get("resumed") else ("would build" if dry else "built")
             parts.append(f"{verb} {result['nodes']} node(s), "
                          f"{result['placed']} of {result['active']} active memories placed"
-                         + (f" (backup {result['backup']})" if result.get("backup") else ""))
+                         + (f" (backup {result['backup']})" if result.get("backup") else "")
+                         + (f", {len(result['dropped'])} id(s) no longer filable dropped from the draft"
+                            if result.get("dropped") else "")
+                         + (f" (started over: {result['restarted']})" if result.get("restarted") else ""))
         if "filed" in result.get("ran", ()):
             unregistered = result["unregistered"]
             parts.append(f"{'would file' if dry else 'filed'} {result['filed']}"
@@ -1157,7 +1219,8 @@ def maintain(dry_run: bool = False) -> Dict[str, Any]:
      "filed", "unfiled", "unregistered": {scope: n}, "grown": [paths], "moved",
      "errors": [...], "summary"};
     a build adds "nodes", "placed" and (not a dry run) "draft" and "backup",
-    a resumed build "resumed", waiting adds "reason". A real run records
+    a resumed build "resumed" and "dropped" (ids taken out of its stale
+    draft), a build started over "restarted" (why), waiting adds "reason". A real run records
     {at, summary, error} as "tree_maintain" in tree_state_path()."""
     result: Dict[str, Any] = {"success": True, "dry_run": dry_run, "build": "error", "filed": 0, "unfiled": 0,
                               "unregistered": {}, "grown": [], "moved": 0, "errors": [], "ran": []}

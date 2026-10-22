@@ -1126,3 +1126,115 @@ def test_simplex_memory_tree_maintain_reaches_the_upkeep(up, capsys):
     assert cli.main(["memory", "tree", "maintain", "--dry-run", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert (data["success"], data["dry_run"], data["build"], data["moved"]) == (True, True, "exists", 3)
+
+
+# --- fix round 2: a stale draft never wedges the build; nothing is filed into a half-built tree ---
+
+def _interrupt_by_link_failure(up, monkeypatch):
+    """A first build whose nodes are all added and whose links failed."""
+    real_many = up.tree.link_many
+    monkeypatch.setattr(up.tree, "link_many", lambda pairs, source="backfill": {"success": False,
+                                                                                "error": "disk full"})
+    assert up.maintain()["build"] == "error"
+    monkeypatch.setattr(up.tree, "link_many", real_many)
+    build = _state(up)["build"]
+    assert build["status"] == "in_progress" and _tree_state_nodes(up) >= 1
+    return build
+
+
+def _draft_ids(path):
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    return {m for n in data["nodes"] for m in (n["memories"] or [])}
+
+
+def test_a_resume_drops_ids_retired_deleted_or_rescoped_since_the_draft(up, monkeypatch):
+    ids = _seeded_build(up, monkeypatch)
+    paint0, paint1, weld0, weld1, wifi, shared = ids
+    build = _interrupt_by_link_failure(up, monkeypatch)
+    assert {paint0, weld0, shared} <= _draft_ids(build["draft"])
+    # the week between: the sweep retires one, one is deleted outright, one changes scope
+    assert up.db.retire_entry(paint0, "weekly sweep")["success"]
+    assert up.db.delete_entry(weld0, soft_delete=False)["success"]
+    assert up.db.update_entry(shared, scope="alpha")["success"]          # its draft node is global's
+    done = up.maintain()
+    assert (done["success"], done["build"], done["resumed"]) == (True, "built", True), done
+    assert sorted(done["dropped"]) == sorted([paint0, weld0, shared])
+    assert "3 id(s) no longer filable dropped from the draft" in done["summary"]
+    assert _draft_ids(build["draft"]) & {paint0, weld0, shared} == set()   # the recorded draft is brought up to date
+    assert _state(up)["build"]["status"] == "complete"
+    # the build placed what it still could; the file step filed the re-scoped memory in its new scope
+    for mid in (paint1, weld1, wifi):
+        assert [link["source"] for link in _links_of(up, mid)] == ["backfill"]
+    assert [link["path"].split("/")[0] for link in _links_of(up, shared)] == ["alpha"]
+    assert done["filed"] == 1
+    status = up.tree.tree_status()
+    assert status["placed"] == status["active"] == 4
+
+
+def test_a_dry_run_resume_leaves_the_recorded_draft_alone(up, monkeypatch):
+    ids = _seeded_build(up, monkeypatch)
+    build = _interrupt_by_link_failure(up, monkeypatch)
+    before = Path(build["draft"]).read_text(encoding="utf-8")
+    assert up.db.retire_entry(ids[0], "weekly sweep")["success"]
+    result = up.maintain(dry_run=True)
+    assert (result["success"], result["build"], result["dropped"]) == (True, "built", [ids[0]])
+    assert result["summary"].startswith("would finish the interrupted build: ")
+    assert Path(build["draft"]).read_text(encoding="utf-8") == before
+    assert _state(up)["build"]["status"] == "in_progress"
+
+
+@pytest.mark.parametrize("damage", ["gone", "unreadable"])
+def test_an_unusable_draft_with_no_node_written_starts_over(up, monkeypatch, damage):
+    """Cut short before its first node: nothing of the build is in memory.db,
+    so a draft that cannot be applied is discarded and a fresh build runs."""
+    ids = _seeded_build(up, monkeypatch)
+    real_add = up.tree.add_node
+
+    def refuse_first(path, **kw):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(up.tree, "add_node", refuse_first)
+    assert up.maintain()["build"] == "error"
+    monkeypatch.setattr(up.tree, "add_node", real_add)
+    old = Path(_state(up)["build"]["draft"])
+    assert _state(up)["build"]["status"] == "in_progress" and _tree_state_nodes(up) == 0
+    if damage == "gone":
+        old.unlink()
+    else:
+        old.write_text("nodes: [unclosed\n", encoding="utf-8")
+    result = up.maintain()
+    assert (result["success"], result["build"]) == (True, "built"), result
+    assert result["restarted"] and "(started over: " in result["summary"]
+    # one draft left, the fresh one (it may reuse the old name within the same second)
+    assert _drafts(up) == [Path(_state(up)["build"]["draft"])]
+    assert _draft_ids(_state(up)["build"]["draft"]) == set(ids)
+    assert _state(up)["build"]["status"] == "complete"
+    status = up.tree.tree_status()
+    assert status["placed"] == status["active"] == len(ids)
+
+
+def test_an_unusable_draft_with_nodes_written_stays_in_progress(up, monkeypatch):
+    _seeded_build(up, monkeypatch)
+    build = _interrupt_by_link_failure(up, monkeypatch)
+    Path(build["draft"]).write_text("nodes: [unclosed\n", encoding="utf-8")
+    result = up.maintain()
+    assert (result["success"], result["build"]) == (False, "error")
+    assert "restarted" not in result and _state(up)["build"]["status"] == "in_progress"
+    assert result["summary"].startswith("first build incomplete (draft ")
+
+
+def test_nothing_is_filed_into_a_half_built_tree(up, monkeypatch):
+    """Review (piece 1's file_auto): while the first build is incomplete a new
+    memory is not filed; the upkeep files it once the build completes."""
+    _seeded_build(up, monkeypatch)
+    _interrupt_by_link_failure(up, monkeypatch)
+    assert up.tree.tree_built() is False
+    late = _mem(up, "paint primer coat written during the gap")
+    assert up.tree.file_auto(late, "paint primer coat written during the gap", "alpha") is None
+    assert _links_of(up, late) == []
+    from memory import memory_write
+    r = memory_write.write_to_memory("weld bracket preheat written during the gap", scope="alpha",
+                                     log_to_file=False)
+    assert r["success"] and up.tree.links_of(r["db_result"]["entry"]["id"]) == []
+    done = up.maintain()
+    assert done["build"] == "built" and done["filed"] == 2
+    assert _links_of(up, late) and up.tree.tree_built() is True
