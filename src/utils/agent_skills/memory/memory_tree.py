@@ -6,7 +6,8 @@ Purpose: A tree of context nodes in memory.db that memories hang under. Each
          linked to nodes (a memory can sit under several).
 
 Library only — the CLI is memory_tree_cli.py (`simplex memory tree`), the
-memory_write --path filing goes through link(). Every function returns a dict
+memory_write --path filing goes through link(), a write without --path through
+file_auto() (SIMP-D1-147). Every function returns a dict
 {"success": ..., ...} like memory_db's, except the term helpers,
 nearest_nodes(), and the situation and walk functions recall uses
 (SIMP-L3-033: situation(), walk()). Nothing is deleted: a merged node is
@@ -840,6 +841,63 @@ def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, floa
             scored.append((r["path"], round(score, 3)))
     scored.sort(key=lambda s: (-s[1], s[0]))
     return scored[:limit]
+
+
+UNSORTED_DESCRIPTION = "Holds memories that no group fits yet."
+
+
+def has_nodes(scope: str) -> bool:
+    """True when the tree is built for a memory of `scope`: an active node
+    below a scope root in any scope it may link under (_linkable_scopes)."""
+    scopes = _linkable_scopes(scope)
+    conn = memory_db.get_connection()
+    try:
+        return conn.execute("SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL "
+                            f"AND scope IN ({','.join('?' * len(scopes))}) LIMIT 1", scopes).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def file_auto(entry_id: int, content: str, scope: str) -> Optional[Dict[str, Any]]:
+    """File a memory with no --path in the tree (SIMP-D1-147, R1/R3): under
+    the best node below a scope root nearest_nodes() finds (SUGGEST_MIN_SCORE
+    or more; a root is never a target), else
+    under its own scope's '<scope>/unsorted' node, added when missing. Links
+    use source 'write'. {"path", "score"}; score is None for unsorted. None,
+    nothing linked: the tree is not built for the write (has_nodes; the first
+    build is the weekly job's), or a link failed (a WARN on stderr). Never
+    raises."""
+    scope = scope or 'global'
+    try:
+        if not has_nodes(scope):
+            return None
+        # A scope root is no filing target: recall reads a root-linked memory
+        # as unplaced. One more than the roots that can rank keeps a non-root.
+        ranked = nearest_nodes(content, scope, limit=len(_linkable_scopes(scope)) + 1)
+        hit = [(p, s) for p, s in ranked if _depth(p) > 0][:1]
+        if hit:
+            path, score = hit[0]
+        else:
+            path, score = f"{scope}/{UNSORTED}", None
+            conn = memory_db.get_connection()
+            try:
+                missing = _get_node(conn, path) is None
+            finally:
+                conn.close()
+            if missing:
+                added = add_node(path, description=UNSORTED_DESCRIPTION, allow_similar=True)
+                if not added.get("success"):
+                    print(f"WARN auto-filing #{entry_id}: adding {path} failed: {added.get('error')}",
+                          file=sys.stderr)
+                    return None
+        res = link(entry_id, path, source="write")
+        if not res.get("success"):
+            print(f"WARN auto-filing #{entry_id} under {path} failed: {res.get('error')}", file=sys.stderr)
+            return None
+        return {"path": res["path"], "score": score}
+    except Exception as e:
+        print(f"WARN auto-filing #{entry_id} failed: {e}", file=sys.stderr)
+        return None
 
 
 # --- the situation (SIMP-L3-033) --------------------------------------------

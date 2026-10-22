@@ -358,44 +358,86 @@ def test_path_outside_the_write_scope_is_refused(tree_env):
     assert _count(tree_env) == before
 
 
-def test_project_write_suggests_and_lists_only_its_own_scope_nodes(tree_env, capsys):
+def test_project_write_files_only_under_its_own_scope_nodes(tree_env, capsys):
     tree_env.tree.add_node("global/tools", description="bench clamp jaws")
     tree_env.tree.add_node("alpha/fab", description="bench clamp jaws")
     r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="alpha", log_to_file=False)
-    assert r["success"] and r["tree"]["suggest"] == [("alpha/fab", 0.75)]
+    assert r["success"] and r["tree"]["auto"] == {"path": "alpha/fab", "score": 0.75}
     err = capsys.readouterr().err
-    assert "SUGGEST --path alpha/fab (0.75)" in err and "global/tools" not in err
+    assert "FILED under alpha/fab (auto, 0.75)" in err and "global/tools" not in err
+    assert tree_env.tree.links_of(r["db_result"]["entry"]["id"]) == ["alpha/fab"]
     refused = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="alpha",
                                            log_to_file=False, paths=["global/tools"])
-    assert refused["error"].endswith(". Nearest nodes: alpha/fab (0.75)")
+    # the entry just filed lends alpha/fab its member terms (needs, soft): now every term matches
+    assert refused["error"].endswith(". Nearest nodes: alpha/fab (1.00)")
 
 
-def test_global_write_suggests_global_and_the_active_project_nodes(tree_env, on_branch, capsys):
+def test_project_write_below_the_floor_files_under_its_own_unsorted(tree_env, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")   # 0.75, but global
+    tree_env.tree.add_node("alpha/fab", description="bench vise")            # 0.25, below the floor
+    r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="alpha", log_to_file=False)
+    assert r["tree"]["auto"] == {"path": "alpha/unsorted", "score": None}
+    assert tree_env.tree.links_of(r["db_result"]["entry"]["id"]) == ["alpha/unsorted"]
+    assert "global/tools" not in capsys.readouterr().err
+
+
+def test_global_write_files_under_global_and_the_active_project_nodes(tree_env, on_branch, capsys):
     tree_env.tree.add_node("global/tools", description="bench clamp jaws")
     tree_env.tree.add_node("alpha/fab", description="bench clamp jaws")
     on_branch("alpha-branch")
     r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global", log_to_file=False)
-    assert r["tree"]["suggest"] == [("alpha/fab", 0.75), ("global/tools", 0.75)]
-    err = capsys.readouterr().err
-    assert "SUGGEST --path alpha/fab (0.75)" in err and "SUGGEST --path global/tools (0.75)" in err
+    assert r["tree"]["auto"] == {"path": "alpha/fab", "score": 0.75}   # tie: path order, as nearest_nodes
+    assert "FILED under alpha/fab (auto, 0.75)" in capsys.readouterr().err
 
 
-def test_nodes_below_the_floor_are_not_suggested(tree_env, capsys):
+def test_below_the_floor_files_under_unsorted_and_reuses_it(tree_env, monkeypatch, capsys):
     tree_env.tree.add_node("global/tools", description="bench vise")
-    r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global", log_to_file=False)
-    assert r["success"] and "tree" not in r      # 1 of 4 terms: 0.25, below the floor; nothing to file
-    assert "SUGGEST" not in capsys.readouterr().err
+    _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw")
+    out, err = capsys.readouterr()   # 1 of 4 terms: 0.25, below the floor
+    floor = f"{tree_env.tree.SUGGEST_MIN_SCORE:.2f}"
+    assert f"FILED under global/unsorted (auto, no group scored {floor} or more)\n" == err
+    assert "SUGGEST" not in err
+    first = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    assert tree_env.tree.links_of(first) == ["global/unsorted"]
+    node_id = _node_id(tree_env, "global/unsorted")
+    r = memory_write.write_to_memory("anodized hinge pins rattle", scope="global", log_to_file=False)
+    assert r["tree"]["auto"] == {"path": "global/unsorted", "score": None}
+    assert tree_env.tree.links_of(r["db_result"]["entry"]["id"]) == ["global/unsorted"]
+    assert _node_id(tree_env, "global/unsorted") == node_id
+    conn = tree_env.get_connection()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE path = 'global/unsorted'").fetchone()[0] == 1
+    finally:
+        conn.close()
     refused = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global",
                                            log_to_file=False, paths=["global/nope"])
     assert refused["error"] == "Refused: --path global/nope: no active node 'global/nope'. Nearest nodes: none"
 
 
-def test_no_path_with_nodes_suggests_and_links_nothing(tree_env, capsys):
+def test_no_path_on_a_built_tree_files_under_the_best_node(tree_env, monkeypatch, capsys):
     tree_env.tree.add_node("global/tools", description="bench clamp jaws")
+    tree_env.tree.add_node("global/rules", description="house rules")
+    _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw")
+    out, err = capsys.readouterr()
+    assert err == "FILED under global/tools (auto, 0.75)\n"
+    result = json.loads(out[out.index("{"):])
+    assert result["tree"]["auto"] == {"path": "global/tools", "score": 0.75}
+    assert "suggest" not in result["tree"]
+    new_id = result["db_result"]["entry"]["id"]
+    assert [(r["node_id"], r["source"]) for r in _rows_links(tree_env)] == [
+        (_node_id(tree_env, "global/tools"), "write")]
+    assert tree_env.tree.links_of(new_id) == ["global/tools"]
+
+
+def test_failed_auto_filing_on_a_built_tree_suggests_and_links_nothing(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")
+    monkeypatch.setattr(tree_env.tree, "link", lambda *a, **k: {"success": False, "error": "boom"})
     r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global", log_to_file=False)
-    assert r["success"] and r["tree"]["suggest"] == [("global/tools", 0.75)]
-    assert "SUGGEST --path global/tools (0.75)" in capsys.readouterr().err
-    assert tree_env.tree.links_of(r["db_result"]["entry"]["id"]) == []
+    assert r["success"] and "tree" not in r
+    err = capsys.readouterr().err
+    assert "WARN auto-filing #" in err and "under global/tools failed: boom" in err
+    assert "SUGGEST --path global/tools (0.75)" in err and "FILED" not in err
+    assert _rows_links(tree_env) == []
 
 
 def test_no_nodes_leaves_the_output_as_before(tree_env, monkeypatch, capsys):
@@ -405,6 +447,38 @@ def test_no_nodes_leaves_the_output_as_before(tree_env, monkeypatch, capsys):
     assert out.splitlines()[0].startswith("OK Memory entry created with ID ")
     assert set(json.loads(out[out.index("{"):])) == {"success", "log_result", "db_result", "message",
                                                     "embed_result"}
+    assert _rows_links(tree_env) == []
+    conn = tree_env.get_connection()
+    try:   # an empty tree stays empty: no unsorted node, no root
+        assert conn.execute("SELECT COUNT(*) FROM memory_nodes").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_path_wins_over_auto_filing(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")   # 0.75: would be auto-filed here
+    tree_env.tree.add_node("global/rules", description="house rules")
+    _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw",
+          "--path", "global/rules")
+    out, err = capsys.readouterr()
+    assert "OK linked under global/rules\n" in out and "FILED" not in err and "SUGGEST" not in err
+    result = json.loads(out[out.index("{"):])
+    assert result["tree"]["auto"] is None
+    assert tree_env.tree.links_of(result["db_result"]["entry"]["id"]) == ["global/rules"]
+
+
+def test_supersede_without_path_inherits_and_does_not_auto_file(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("global/tools", description="bench clamp jaws")
+    tree_env.tree.add_node("global/rules", description="house rules")
+    old = tree_env.add_entry("house rule: the steel jaw stays", scope="global")["entry"]["id"]
+    tree_env.tree.link(old, "global/rules")
+    _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw",
+          "--supersedes", str(old))
+    out, err = capsys.readouterr()
+    assert f"OK linked under global/rules (from #{old})" in out
+    assert "FILED" not in err
+    new_id = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    assert tree_env.tree.links_of(new_id) == ["global/rules"]
 
 
 def test_supersede_inherits_the_old_entry_links(tree_env, monkeypatch, capsys):
@@ -477,6 +551,14 @@ def test_path_on_a_retired_or_foreign_identical_entry_links_nothing(tree_env, mo
     assert (restore in out) == (case == "retired")
     assert "WARN link of existing" not in err
     assert _rows_links(tree_env) == []
+
+
+def _node_id(env, path):
+    conn = env.get_connection()
+    try:
+        return conn.execute("SELECT id FROM memory_nodes WHERE path = ?", (path,)).fetchone()[0]
+    finally:
+        conn.close()
 
 
 def _rows_links(env):

@@ -169,10 +169,11 @@ def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[st
                inherit_from: Optional[int] = None) -> Dict[str, Any]:
     """After a successful write: link the new entry under every --path (source
     'write') and under every node the superseded entry hung under; without
-    either, print up to 3 SUGGEST lines to stderr for the nodes the write may
-    link under that clear memory_tree.SUGGEST_MIN_SCORE, and link nothing.
-    Never raises."""
-    out = {"linked": [], "inherited": [], "suggest": []}
+    either, file it with memory_tree.file_auto (SIMP-D1-147) and print one
+    FILED line to stderr. 'auto' is file_auto's dict, or None: an empty tree
+    links nothing and prints nothing; a failed filing on a built tree prints
+    the SUGGEST lines of the nearest nodes as before. Never raises."""
+    out = {"linked": [], "inherited": [], "auto": None}
     if _memory_tree is None:
         return out
     try:
@@ -193,9 +194,16 @@ def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[st
                     print(f"WARN link under {path} (from #{inherit_from}) failed: {res.get('error')}",
                           file=sys.stderr)
         if not out["linked"] and not out["inherited"]:
-            out["suggest"] = _nearest(content, resolve_scope(scope) or 'global')
-            for path, score in out["suggest"]:
-                print(f"SUGGEST --path {path} ({score:.2f})", file=sys.stderr)
+            write_scope = resolve_scope(scope) or 'global'
+            out["auto"] = _memory_tree.file_auto(entry_id, content, write_scope)
+            auto = out["auto"]
+            if auto is not None:
+                why = (f"{auto['score']:.2f}" if auto["score"] is not None else
+                       f"no group scored {_memory_tree.SUGGEST_MIN_SCORE:.2f} or more")
+                print(f"FILED under {auto['path']} (auto, {why})", file=sys.stderr)
+            elif _memory_tree.has_nodes(write_scope):
+                for path, score in _nearest(content, write_scope):
+                    print(f"SUGGEST --path {path} ({score:.2f})", file=sys.stderr)
     except Exception as e:
         print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
     return out
@@ -701,7 +709,8 @@ def main():
     parser.add_argument('--path', action='append', metavar='NODE',
                         help='File the entry under this memory-tree node (repeatable; SIMP-L3-031). Every '
                              'path is checked before the write: an unknown node, or one outside the '
-                             "write's scope, refuses it. Without --path the write suggests the nearest nodes.")
+                             "write's scope, refuses it. Without --path the write is filed automatically under the "
+                             "nearest node, or its scope's unsorted node (SIMP-D1-147).")
 
     parser.add_argument('--log-only', action='store_true', help='Only write to daily log file')
     parser.add_argument('--db-only', action='store_true', help='Only write to SQLite database')

@@ -617,3 +617,115 @@ def test_scope_change_that_breaks_the_scope_rule_is_refused(tree):
 def test_scope_change_of_an_unlinked_entry_is_allowed(tree):
     eid = _entry(tree.db, "anodized bracket tolerances", scope="alpha")
     assert tree.db.update_entry(eid, scope="beta")["success"]
+
+
+# --- automatic filing (SIMP-D1-147) -----------------------------------------
+
+def _links(db, entry_id):
+    return _rows(db, "SELECT n.path, l.source FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                     "WHERE l.entry_id = ? ORDER BY n.path", (entry_id,))
+
+
+def test_file_auto_links_under_the_best_node_with_source_write(tree):
+    tree.add_node("alpha/fab", description="bracket tolerances and welding jigs")
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    eid = _entry(tree.db, "bracket tolerances for the frame jig")
+    assert tree.file_auto(eid, "bracket tolerances for the frame jig", "alpha") == {
+        "path": "alpha/fab", "score": 0.75}
+    assert _links(tree.db, eid) == [{"path": "alpha/fab", "source": "write"}]
+
+
+def test_file_auto_below_the_floor_adds_and_reuses_the_unsorted_node(tree):
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    assert _node(tree.db, "alpha/unsorted") is None
+    first = _entry(tree.db, "bracket tolerances for the frame jig")
+    assert tree.file_auto(first, "bracket tolerances for the frame jig", "alpha") == {
+        "path": "alpha/unsorted", "score": None}
+    node = _node(tree.db, "alpha/unsorted")
+    assert node["is_active"] == 1 and node["parent_path"] == "alpha"
+    assert node["description"] == tree.UNSORTED_DESCRIPTION
+    second = _entry(tree.db, "anodized hinge pins")
+    assert tree.file_auto(second, "anodized hinge pins", "alpha") == {"path": "alpha/unsorted", "score": None}
+    assert _node(tree.db, "alpha/unsorted")["id"] == node["id"]
+    assert len(_rows(tree.db, "SELECT id FROM memory_nodes WHERE path = 'alpha/unsorted'")) == 1
+    assert _links(tree.db, first) == _links(tree.db, second) == [{"path": "alpha/unsorted", "source": "write"}]
+
+
+def test_file_auto_on_an_empty_tree_links_nothing(tree):
+    eid = _entry(tree.db, "bracket tolerances")
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") is None
+    conn = tree.db.get_connection()
+    try:
+        tree._ensure_root(conn, "alpha")    # a scope root alone is not a built tree
+        conn.commit()
+    finally:
+        conn.close()
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") is None
+    assert _links(tree.db, eid) == []
+    assert _node(tree.db, "alpha/unsorted") is None
+
+
+def test_file_auto_of_a_project_memory_uses_only_its_own_scope(tree):
+    # global/tools would score 1.0, but an alpha memory may not link under it (R8)
+    tree.add_node("global/tools", description="bracket tolerances")
+    eid = _entry(tree.db, "bracket tolerances")
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") is None   # alpha has no tree yet
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") == {"path": "alpha/unsorted", "score": None}
+    assert _links(tree.db, eid) == [{"path": "alpha/unsorted", "source": "write"}]
+
+
+@pytest.mark.parametrize("case", ["missing-entry", "retired-entry", "link-raises", "unsorted-merged"])
+def test_file_auto_returns_none_and_never_raises_when_filing_fails(tree, monkeypatch, capsys, case):
+    tree.add_node("alpha/fab", description="bracket tolerances")
+    eid = _entry(tree.db, "bracket tolerances")
+    text = "bracket tolerances"
+    if case == "missing-entry":
+        eid = 9999
+    elif case == "retired-entry":
+        tree.db.retire_entry(eid, "stale")
+    elif case == "link-raises":
+        def boom(*a, **k):
+            raise RuntimeError("disk gone")
+        monkeypatch.setattr(tree, "link", boom)
+    else:
+        tree.add_node("alpha/unsorted")
+        assert tree.merge_node("alpha/unsorted", "alpha/fab")["success"]
+        text = "anodized hinge pins"
+    assert tree.file_auto(eid, text, "alpha") is None
+    assert "WARN auto-filing #" in capsys.readouterr().err
+    if case != "missing-entry":
+        assert _links(tree.db, eid) == []
+
+
+def test_file_auto_never_links_under_a_scope_root(tree):
+    # the root's keyword is the scope name: "alpha" scores 1.0 on root 'alpha', ranked first
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    first = _entry(tree.db, "alpha alpha")
+    assert tree.nearest_nodes("alpha", "alpha")[0] == ("alpha", 1.0)   # nearest_nodes itself unchanged
+    assert tree.file_auto(first, "alpha", "alpha") == {"path": "alpha/unsorted", "score": None}
+    tree.add_node("alpha/fab", description="alpha brackets")
+    assert tree.nearest_nodes("alpha", "alpha")[:2] == [("alpha", 1.0), ("alpha/fab", 1.0)]
+    second = _entry(tree.db, "alpha alpha alpha")
+    assert tree.file_auto(second, "alpha", "alpha") == {"path": "alpha/fab", "score": 1.0}
+    assert _links(tree.db, first) == [{"path": "alpha/unsorted", "source": "write"}]
+    assert _links(tree.db, second) == [{"path": "alpha/fab", "source": "write"}]
+
+
+def test_file_auto_of_a_global_memory_skips_both_roots(tree, on_branch):
+    # on a project branch two roots can rank (global and alpha): a non-root below them still wins
+    tree.add_node("global/tools", description="alpha global")
+    on_branch("alpha-branch")
+    eid = _entry(tree.db, "alpha global notes", scope="global")
+    assert [p for p, _ in tree.nearest_nodes("alpha global", "global")] == ["global/tools"]
+    conn = tree.db.get_connection()
+    try:
+        tree._ensure_root(conn, "alpha")
+        conn.commit()
+    finally:
+        conn.close()
+    for root in ("alpha", "global"):
+        tree.link(_entry(tree.db, f"alpha global {root} root member", scope="global"), root)
+    near = tree.nearest_nodes("alpha global", "global")
+    assert [p for p, _ in near][:2] == ["alpha", "global"] and near[2][0] == "global/tools"
+    assert tree.file_auto(eid, "alpha global", "global") == {"path": "global/tools", "score": 1.0}
