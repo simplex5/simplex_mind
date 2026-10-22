@@ -668,8 +668,20 @@ def _new_tickets(ctx):
     return {i: r for i, r in _tickets(ctx).items() if int(i.rsplit("-", 1)[1]) > 6}
 
 
-# The interpreter the child session types: `py` on Windows, the venv/system python3 elsewhere.
-PYCMD = "py" if os.name == "nt" else "python3"
+def bench_python(root: Path = REPO_ROOT, windows: bool = IS_WINDOWS) -> str:
+    """The interpreter the child session types for brain tools: on Windows the brain
+    venv's python.exe when it exists, since the requirements live only in the venv, else
+    `py` (SIMP-L3-050); the venv/system python3 elsewhere."""
+    if not windows:
+        return "python3"
+    venv = root / "venv" / "Scripts" / "python.exe"
+    if not venv.is_file():
+        return "py"
+    path = venv.as_posix()  # forward slashes: the child's Bash tool is Git Bash
+    return f'"{path}"' if " " in path else path
+
+
+PYCMD = bench_python()
 
 PREAMBLE = f"""\
 Bookkeeping for the {PROJECT} project. You are the scribe for the simplex_mind brain in the

@@ -136,8 +136,9 @@ claude_code:                    # section 3.9, Claude Code only, fenced by name
 - **Never `-I` or `-E`:** they also drop environment variables, and the brain on Windows relies on
   `PYTHONUTF8=1` (set in `.claude/settings.json`); without it Windows Python decodes with the machine's code
   page.
-- **The interpreter is not the same on every machine.** Hooks run through `py` on Windows (the system Python)
-  and through the brain's `venv/bin/python` on macOS and Linux, so the Python version can differ by machine.
+- **The interpreter is not the same on every machine.** Hooks run through the brain's venv
+  (`venv/Scripts/python.exe` on Windows, `venv/bin/python` on macOS and Linux), and through `py` or `python3`
+  before a venv exists, so the Python version can differ by machine.
   Doctor prints the version the relay will use. A script **MUST NOT** rely on a newer Python than doctor reports
   on every machine.
 

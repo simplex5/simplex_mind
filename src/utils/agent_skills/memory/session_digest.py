@@ -652,8 +652,8 @@ def _check_onboarding_state() -> List[str]:
                     "'python3 src/utils/agent_skills/init.py --mark-onboarded' (do NOT re-run onboarding)."]
         if state == "fresh_clone":
             return ["ONBOARDING INCOMPLETE: fresh clone, not initialized. Tell the user, and when they "
-                    "say 'initialize' run the Initialize procedure in SETUP.md (macOS/Linux: "
-                    "scripts/bootstrap.sh). Do not create tickets or memory before it finishes."]
+                    "say 'initialize' run the Initialize procedure in SETUP.md (scripts/bootstrap.sh; "
+                    "Git Bash on Windows). Do not create tickets or memory before it finishes."]
     except Exception as e:
         log.warning("digest: onboarding check failed (%s)", e)
     return []

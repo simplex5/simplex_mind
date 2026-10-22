@@ -1,8 +1,11 @@
 # CLAUDE.md — simplex_mind Brain
 
 > **Windows note:** command examples below are written for Linux/macOS. On native
-> Windows, run scripts with `py` instead of `python3` (see SETUP-WINDOWS.md);
-> cron jobs are replaced by Task Scheduler tasks (`scripts/setup_windows_tasks.ps1`).
+> Windows, run scripts with `venv/Scripts/python.exe` instead of `python3` (as `venv/bin/python`
+> elsewhere): the requirements live only in the venv, and `py` alone is the fallback before a venv
+> exists (see SETUP-WINDOWS.md); cron jobs are replaced by Task Scheduler tasks
+> (`scripts/setup_windows_tasks.ps1`).
+> The installer is the same `scripts/bootstrap.sh` on every OS, run in Git Bash on Windows.
 
 > **macOS/Linux note:** in an agent shell, run the `python3 src/...` commands below as
 > `venv/bin/python src/...` (and `simplex` as `venv/bin/simplex`). The agent's shell does not
@@ -90,7 +93,7 @@ At the start of every new session:
    - **Fresh clone** (digest line `ONBOARDING INCOMPLETE`): no `projects.yaml` and no recorded
      tickets or memory. Tell the user the checkout is not initialized; when they say
      **"initialize"**, run SETUP.md → *Initialize*: ask machine ID / cron / audit, then run
-     `scripts/bootstrap.sh --machine <ID>` (macOS/Linux; Windows: SETUP-WINDOWS.md), then ask
+     `scripts/bootstrap.sh --machine <ID>` (every OS; in Git Bash on Windows), then ask
      them to restart the agent. Create no tickets or memory until it finishes. Empty DB files
      prove nothing: the session hooks create them on first launch (SIMP-L3-002).
    - **Lost config** (digest line `CONFIG LOST`): `projects.yaml` or recorded tickets/memory
@@ -1147,9 +1150,9 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   └── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
 ├── scripts/
-│   ├── bootstrap.sh                   ← macOS/Linux one-command initialize (SETUP.md "Initialize"), idempotent
+│   ├── bootstrap.sh                   ← one-command initialize on macOS, Linux and Windows (Git Bash) (SETUP.md "Initialize"), idempotent
 │   ├── setup_cron.sh                  ← macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30, audit opt-in
-│   ├── setup_windows_tasks.ps1        ← Task Scheduler: Ingest every 5 min, SubconsciousAudit Sun 04:00, MemorySweep Sun 04:30
+│   ├── setup_windows_tasks.ps1        ← Task Scheduler: Ingest every 5 min, MemorySweep Sun 04:30, SubconsciousAudit Sun 04:00 only with -WithAudit
 │   └── statusline.sh                  ← reference copy of the Claude Code statusline; install: cp to ~/.claude/statusline.sh
 ├── office/                            ← agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)
 ├── testing/                           ← manual-test checklists by day (develop only; stripped from master by merge-master)

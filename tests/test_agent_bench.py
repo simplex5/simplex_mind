@@ -285,3 +285,18 @@ def test_spending_run_is_refused_when_bash_is_declared_and_no_git_bash_is_found(
     err = capsys.readouterr().err
     assert "Git Bash" in err and "CLAUDE_CODE_GIT_BASH_PATH" in err
     assert not out.exists()  # refused before any directory is made, so nothing is spent
+
+
+def test_child_python_is_the_venv_on_windows_else_py(tmp_path):
+    """SIMP-L3-050: the installer puts the requirements in the venv only, so a Windows
+    child that typed `py` would fail on `import yaml`; `py` stays the no-venv fallback."""
+    assert agent_bench.bench_python(tmp_path, windows=True) == "py"
+    venv = tmp_path / "venv" / "Scripts" / "python.exe"
+    venv.parent.mkdir(parents=True)
+    venv.write_bytes(b"")
+    assert agent_bench.bench_python(tmp_path, windows=True) == venv.as_posix()
+    assert agent_bench.bench_python(tmp_path, windows=False) == "python3"
+    spaced = tmp_path / "my brain"
+    (spaced / "venv" / "Scripts").mkdir(parents=True)
+    (spaced / "venv" / "Scripts" / "python.exe").write_bytes(b"")
+    assert agent_bench.bench_python(spaced, windows=True) == f'"{(spaced / "venv" / "Scripts" / "python.exe").as_posix()}"'

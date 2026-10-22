@@ -3,8 +3,11 @@
 simplex_mind is the **brain repo** that sits alongside your project repos. It provides persistent
 memory, ticket tracking, conversation history, and a response summary protocol.
 
-- **macOS / Linux:** follow [Initialize](#initialize-macos--linux) below: one script does the setup.
-- **Windows:** follow [SETUP-WINDOWS.md](SETUP-WINDOWS.md) (Git Bash / PowerShell, Task Scheduler).
+- **Every OS:** follow [Initialize](#initialize-macos-linux-windows) below: one script,
+  `scripts/bootstrap.sh`, does the setup.
+- **Windows:** first install the [Prerequisites in SETUP-WINDOWS.md](SETUP-WINDOWS.md#prerequisites)
+  (Git for Windows, Python with the py launcher, Claude Code), then follow the same Initialize in
+  **Git Bash**. SETUP-WINDOWS.md says what differs there.
 
 ## Your Behavior
 
@@ -29,12 +32,16 @@ Empty database files do **not** count as an established machine: the session hoo
 
 ---
 
-## Initialize (macOS / Linux)
+<a id="initialize-macos--linux"></a>
+## Initialize (macOS, Linux, Windows)
 
-The whole setup is one idempotent script, `scripts/bootstrap.sh`. Safe to re-run: every step
-checks before it acts, so a re-run repairs a half-finished setup.
+The whole setup is one idempotent script, `scripts/bootstrap.sh`, the same on every OS. Safe to
+re-run: every step checks before it acts, so a re-run repairs a half-finished setup.
 
 ### What the user does
+
+On Windows, install [SETUP-WINDOWS.md's Prerequisites](SETUP-WINDOWS.md#prerequisites) first and
+type everything below in **Git Bash** (Claude Code runs its commands and hooks in it too).
 
 ```bash
 git clone <simplex_mind repo URL> ~/projects/simplex_mind
@@ -54,11 +61,13 @@ established.
    on (`L1` = laptop 1, `D1` = desktop 1). It is stamped into every ticket ID
    (`SIMP-L1-001`) so tickets from different machines never collide. Ask which IDs their
    other machines already use.
-2. **Cron jobs** (recommended yes): every 5 min, backfill conversation history (the Stop hook
-   already captures it; this catches crashed sessions). Sundays 04:30, a local memory-sweep
-   proposal. Transcripts stay on this machine; see [PRIVACY.md](PRIVACY.md).
+2. **Scheduled jobs** (recommended yes; cron, or Task Scheduler on Windows): every 5 min,
+   backfill conversation history (the Stop hook already captures it; this catches crashed
+   sessions). Sundays 04:30, a local memory-sweep proposal. Transcripts stay on this machine;
+   see [PRIVACY.md](PRIVACY.md).
 3. **Weekly subconscious audit** (default no): Sundays 04:00, up to 5 headless `claude -p`
-   calls that use the user's plan. Only install it on an explicit yes.
+   calls that use the user's plan. Only install it on an explicit yes (`--with-audit`, on
+   Windows too).
 
 **Step 2 — Check the machine** (skip what the script will report anyway):
 
@@ -69,35 +78,40 @@ git --version && uname -s
 **Step 3 — Run the installer** with the answers:
 
 ```bash
-scripts/bootstrap.sh --machine L1                  # cron: yes, audit: no
-scripts/bootstrap.sh --machine L1 --no-cron        # cron: no
-scripts/bootstrap.sh --machine L1 --with-audit     # cron + weekly audit
+scripts/bootstrap.sh --machine L1                  # scheduled jobs: yes, audit: no
+scripts/bootstrap.sh --machine L1 --no-cron        # scheduled jobs: no
+scripts/bootstrap.sh --machine L1 --with-audit     # scheduled jobs + weekly audit
 ```
+
+On Windows the agent runs the same line in Git Bash (Claude Code's own shell there).
 
 It prints nine numbered steps:
 
 | # | Step | What it does |
 |---|---|---|
 | 1 | git branch | a fresh clone lands on `master`; switches to **`develop`**, the working branch (`--stay-on-branch` skips this) |
-| 2 | Python ≥ 3.10 | finds one: `python3.13` … `python3`, Homebrew, `/usr/local/bin`; `--python PATH` overrides |
-| 3 | venv | `venv/` + `requirements.txt` + `requirements-dev.txt` + editable install (`simplex` CLI) |
+| 2 | Python ≥ 3.10 | finds one: `python3.13` … `python3`, Homebrew, `/usr/local/bin`; on Windows through the py launcher (`py -3.13` … `py -3`), never a bare `python3`; `--python PATH` overrides |
+| 3 | venv | `venv/` + `requirements.txt` + `requirements-dev.txt` + editable install (`simplex` CLI); the interpreter is `venv/bin/python`, on Windows `venv/Scripts/python.exe` |
 | 4 | projects.yaml | local, gitignored: `machine: <ID>` and `projects: {}` |
 | 5 | git identity | repo-local `simplex5 <dev@simplex5.com>` unless this repo already has one (`--git-name/--git-email`); the global identity is never touched |
 | 6 | databases | `init.py`: `memory.db`, `tickets.db`, `conversation_history.db`, `logs/` |
 | 7 | subconscious index | first run downloads a small embedding model (needs internet) |
-| 8 | cron | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched |
+| 8 | scheduled jobs | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched. On Windows `scripts/setup_windows_tasks.ps1` registers per-user Task Scheduler tasks (`-WithAudit` with `--with-audit`) |
 | 9 | verify | marks onboarding complete, then runs `doctor.py` |
 
-**Success:** the output ends with `RESULT: HEALTHY with 2 warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with one continuation line, exit code 0. The two warnings (`subconscious audit: never run`, `memory sweep: never run`) are expected on a new machine. A third, `claude code: verified against <version>, installed <newer>`, appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`; it is a warning, not a failure.
+**Success:** the output ends with `RESULT: HEALTHY with 2 warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. The two warnings (`subconscious audit: never run`, `memory sweep: never run`) are expected on a new machine. A third, `claude code: verified against <version>, installed <newer>`, appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`; it is a warning, not a failure.
 **Failure:** a `bootstrap: FAILED — …` line naming the fix; see
-[Troubleshooting](#troubleshooting-macos--linux). Fix it and re-run the same command.
+[Troubleshooting](#troubleshooting). Fix it and re-run the same command.
 
 **Step 4 — Restart Claude Code.** Tell the user to quit and start `claude` again in the repo.
 The branch switch changed CLAUDE.md, and the hooks and digest must start from the new state.
 After the restart the digest has no `ONBOARDING INCOMPLETE` line.
 
-**Step 5 — Offer to add a project** ([Add a project](#add-a-project)). Brain-only is a
-complete setup; projects can be added any time.
+**Step 5 — Offer the projects.** Ask whether the user has a project to track:
+a new one is registered with [Add a project](#add-a-project); one already used on another
+machine (its repo carries its ref file) with
+[Use an existing project on this machine](#use-an-existing-project-on-this-machine). Brain-only
+is a complete setup; projects can be added any time.
 
 ### What bootstrap.sh runs (manual equivalent)
 
@@ -116,13 +130,17 @@ venv/bin/python src/utils/agent_skills/init.py --mark-onboarded
 venv/bin/python src/utils/agent_skills/doctor.py
 ```
 
+On Windows (Git Bash): `py -3.12 -m venv venv`, `venv/Scripts/python.exe` wherever the lines say
+`venv/bin/python`, and `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1`
+(add `-WithAudit` only on an explicit yes to the audit) instead of `scripts/setup_cron.sh`.
+
 ### Which Python runs the tools
 
 - **Hooks** run `venv/bin/python` when it exists and fall back to `python3`
-  (`.claude/settings.json`, SIMP-L3-003).
-- **Cron** runs `venv/bin/python`.
+  (`.claude/settings.json`, SIMP-L3-003); on Windows `venv/Scripts/python.exe`, else `py`.
+- **Cron** runs `venv/bin/python`; the Windows scheduled tasks run `venv/Scripts/pythonw.exe`.
 - **The agent's own commands:** CLAUDE.md and AGENTS.md write tool commands as `python3 …`.
-  On macOS/Linux, run them as `venv/bin/python …`. Claude Code's shell does not activate the
+  On macOS/Linux, run them as `venv/bin/python …`, on Windows as `venv/Scripts/python.exe …`. Claude Code's shell does not activate the
   venv, and system `python3` lacks the requirements: on macOS it may be Apple's 3.9.
 - **You, in a terminal:** `source venv/bin/activate`, then `python` and `simplex` are the
   venv's.
@@ -154,15 +172,18 @@ in this repo, on every platform:
   reads and edits under `~/projects/**/.work/`, and nothing cleans it. To put every folder
   under one root instead, set `"work_dir": "<path>"` in `database/config.json`.
 
-### Troubleshooting (macOS / Linux)
+<a id="troubleshooting-macos--linux"></a>
+### Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `no Python >= 3.10 found (python3 = /usr/bin/python3 …)` | macOS: `/usr/bin/python3` is Apple's Xcode Python 3.9 | `brew install python@3.12` (or the python.org installer), re-run |
+| `no Python >= 3.10 found through the py launcher` | Windows: no python.org Python, or its py launcher was left out | install it per [SETUP-WINDOWS.md Prerequisites](SETUP-WINDOWS.md#prerequisites), open a new Git Bash, re-run |
 | `could not create the venv` / `ensurepip is not available` | Debian/Ubuntu split `venv` into a package | `sudo apt install python3-venv` (or `python3.12-venv`), re-run |
 | `externally-managed-environment` from pip | PEP 668: system pip refuses installs | Never pip-install into system Python; use the venv (`bootstrap.sh` does) |
 | `setup_cron: 'crontab' not found` | minimal Linux without cron | Debian/Ubuntu `sudo apt install cron && sudo systemctl enable --now cron`; Fedora/Arch `cronie` + `crond`; re-run `scripts/setup_cron.sh` |
-| `ModuleNotFoundError: No module named 'yaml'` under a response | a hook ran system `python3` (no `venv/` yet, or an old checkout) | run `scripts/bootstrap.sh`, restart Claude Code |
+| `WARN scheduled tasks not registered` | Windows: PowerShell or Task Scheduler refused (the lines above it say why) | fix that, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1` (`-WithAudit` for the audit) |
+| `ModuleNotFoundError: No module named 'yaml'` under a response | a hook ran system `python3` (`py` on Windows): no `venv/` yet, or an old checkout | run `scripts/bootstrap.sh`, restart Claude Code |
 | cron jobs never write `logs/conversation_ingest.log` on macOS | the repo sits in a privacy-protected folder (`~/Documents`, `~/Desktop`, iCloud) that `cron` may not read | keep the repo outside those folders (e.g. `~/projects/`), or grant `/usr/sbin/cron` Full Disk Access |
 | `on master with uncommitted changes` | the branch switch would carry local edits | commit/stash them, or `--stay-on-branch` |
 | `projects.yaml already says machine: X` | re-run with a different ID | IDs are permanent per machine (ticket IDs depend on them); re-run with `--machine X` |
@@ -170,7 +191,8 @@ in this repo, on every platform:
 | `simplex cost` prints `ERROR: this conversation_history.db was last written before the token measure` | the checkout was updated from before 2026-10-13 and has not ingested since | `venv/bin/simplex history ingest --force` once (it also makes the stored token figures of transcripts still on disk exact; it re-reads every transcript on disk, so sessions removed with `simplex history purge` come back unless their JSONL files were deleted) |
 
 Remove the cron jobs: `scripts/setup_cron.sh --remove`. Show what would be installed:
-`scripts/setup_cron.sh --print`.
+`scripts/setup_cron.sh --print`. Windows: the remove line is in the header of
+`scripts/setup_windows_tasks.ps1`.
 
 Statusline (optional, not installed by `bootstrap.sh`): `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`. After pulling a change to the script, copy it again. PRIVACY.md says what it reads and sends.
 
@@ -273,7 +295,7 @@ The project's files travel between machines only through its repo:
 
 ## Python Virtual Environment
 
-`scripts/bootstrap.sh` creates and maintains `venv/`. To rebuild it by hand on macOS/Linux:
+`scripts/bootstrap.sh` creates and maintains `venv/` (re-running it repairs one). To rebuild it by hand on macOS/Linux:
 
 ```bash
 rm -rf venv
@@ -283,7 +305,8 @@ source venv/bin/activate         # optional: puts `python` and `simplex` on PATH
 # Optional extras: venv/bin/pip install openai rank_bm25
 ```
 
-Windows: see [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
+Windows (Git Bash): the same lines with `py -3.12 -m venv venv` and `venv/Scripts/python.exe` in place of
+`venv/bin/python`; `source venv/Scripts/activate` activates it.
 
 ---
 
@@ -301,9 +324,9 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Review rounds**: `checklist_new.py`, `checklist_complete.py`, `checklist_audit.py` — every user-facing change ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
 - **Distiller**: `memory/distiller.py` — manual `simplex distill`; summaries + memory candidates, nothing written without `--approve`
 - **Memory sweep**: `memory/memory_sweep.py` — weekly `simplex memory sweep`; deterministic retire proposal, nothing retired without `--approve`; `memory/memory_restore.py` reverses a retirement
-- **Setup (macOS/Linux)**: `scripts/bootstrap.sh` — one-command, idempotent initialize (venv, projects.yaml, identity, DBs, index, cron, doctor); `scripts/setup_cron.sh` — managed crontab block (`--print`, `--remove`, `--with-audit`)
+- **Setup**: `scripts/bootstrap.sh` — one-command, idempotent initialize on macOS, Linux and Windows (Git Bash) (venv, projects.yaml, identity, DBs, index, cron or Task Scheduler, doctor); `scripts/setup_cron.sh` — managed crontab block (`--print`, `--remove`, `--with-audit`); `scripts/setup_windows_tasks.ps1` — the Task Scheduler tasks (`-WithAudit`)
 - **Init**: `init.py` — creates the `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
-- **Doctor**: `doctor.py` — 29 health checks, exit 1 when degraded; `--status` compact page
+- **Doctor**: `doctor.py` — 32 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
 - **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench/review-package/agents/cost tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only, subconscious tools too apart from `simplex subconscious index|audit`; script paths stay canonical
 ```

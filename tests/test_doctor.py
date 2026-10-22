@@ -1000,15 +1000,20 @@ def test_brain_python_is_the_venv_else_python3_off_windows(fake_repo, monkeypatc
         doctor.FAIL, "no venv and no python3 on PATH", "scripts/bootstrap.sh")
 
 
-def test_brain_python_is_py_on_windows_even_with_a_venv(fake_repo, monkeypatch):
-    """The settings.json Windows arm runs `py`, never the venv's python.exe."""
+def test_brain_python_is_the_venv_else_py_on_windows(fake_repo, monkeypatch):
+    """The settings.json Windows arm runs the venv's python.exe when it exists, else `py`
+    (SIMP-L3-050)."""
     import subprocess
     root = fake_repo()
-    (root / "venv" / "Scripts").mkdir(parents=True)
-    (root / "venv" / "Scripts" / "python.exe").write_bytes(b"")
+    venv = root / "venv" / "Scripts" / "python.exe"
+    venv.parent.mkdir(parents=True)
+    venv.write_bytes(b"")
     monkeypatch.setattr(doctor, "_WINDOWS", True)
     monkeypatch.setattr(doctor.shutil, "which", lambda name: "C:/Windows/py.exe" if name == "py" else None)
-    assert doctor._brain_python(root) == ("C:/Windows/py.exe", "py, as the hooks run it on Windows")
+    assert doctor._brain_python(root) == (str(venv), "")
+    venv.unlink()
+    assert doctor._brain_python(root) == (
+        "C:/Windows/py.exe", "fallback: no venv, py as the hooks run it on Windows")
     seen = []
 
     def run(cmd, **kw):
@@ -1018,7 +1023,13 @@ def test_brain_python_is_py_on_windows_even_with_a_venv(fake_repo, monkeypatch):
     res = doctor.check_brain_python(root)
     assert seen == [["C:/Windows/py.exe", "-S"]]
     assert (res["level"], res["detail"]) == (
-        doctor.OK, "C:/Windows/py.exe (py, as the hooks run it on Windows) (3.12.4, -S ok)")
+        doctor.OK, "C:/Windows/py.exe (fallback: no venv, py as the hooks run it on Windows) (3.12.4, -S ok)")
+    venv.write_bytes(b"")
+    seen.clear()
+    res = doctor.check_brain_python(root)
+    assert seen == [[str(venv), "-S"]]
+    assert (res["level"], res["detail"]) == (doctor.OK, f"{venv} (3.12.4, -S ok)")
+    venv.unlink()
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
     res = doctor.check_brain_python(root)
     assert (res["level"], res["detail"], res["remedy"]) == (doctor.FAIL, "no py on PATH", "SETUP-WINDOWS.md")
@@ -1617,3 +1628,15 @@ def test_project_repos_leaves_out_an_entry_that_is_the_brain_folder(fake_repo, t
     _register_projects(root, [("brain-alias", root, None)])
     res = doctor.check_project_repos(root)
     assert (res["level"], res["detail"]) == (doctor.OK, "0 project repo(s) with a remote: nothing unpushed")
+
+
+@pytest.mark.parametrize("platform,fix", [
+    ("win32", "run scripts/bootstrap.sh in Git Bash — until venv/ exists the hooks fall back to py"),
+    ("darwin", "run scripts/bootstrap.sh — until venv/ exists the hooks fall back to system python3"),
+])
+def test_venv_missing_points_at_the_installer_on_every_os(fake_repo, monkeypatch, platform, fix):
+    """SIMP-L3-050: bootstrap.sh is the installer on Windows too; the hand-built venv
+    steps the Windows remedy named are gone from SETUP-WINDOWS.md."""
+    monkeypatch.setattr(doctor.sys, "platform", platform)
+    res = doctor.check_venv(fake_repo())
+    assert (res["level"], res["detail"], res["remedy"]) == (doctor.WARN, "no venv directory", fix)

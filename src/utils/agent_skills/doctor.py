@@ -11,7 +11,7 @@ Modes:
 Onboarding classification (the config.json untracking seam):
     onboarded    — config.json present with onboarding_complete: true
     fresh_clone  — no config, no projects.yaml, and no recorded tickets/memory → initialize
-                   (SETUP.md "Initialize"; scripts/bootstrap.sh on macOS/Linux). Empty DB files
+                   (SETUP.md "Initialize"; scripts/bootstrap.sh, Git Bash on Windows). Empty DB files
                    do not count: session hooks create them before anyone checks (SIMP-L3-002)
     lost_config  — no config but projects.yaml or recorded tickets/memory exist: an established
                    machine pulled the untracking migration → run init.py --mark-onboarded,
@@ -105,7 +105,7 @@ def check_onboarding(root: Path) -> dict:
         return _result("onboarding", OK, "complete")
     if state == "fresh_clone":
         return _result("onboarding", FAIL, "fresh clone detected — not initialized yet",
-                       "initialize: follow SETUP.md \"Initialize\" (macOS/Linux: scripts/bootstrap.sh)")
+                       "initialize: follow SETUP.md \"Initialize\" (scripts/bootstrap.sh; Git Bash on Windows)")
     return _result("onboarding", FAIL,
                    "config.json missing but projects.yaml or recorded tickets/memory exist (untracking migration)",
                    "run: python3 src/utils/agent_skills/init.py --mark-onboarded (do NOT re-run onboarding)")
@@ -265,7 +265,7 @@ def check_memory_sweep(root: Path) -> dict:
 def check_venv(root: Path) -> dict:
     if not (root / "venv").is_dir():
         if sys.platform.startswith("win"):
-            fix = "py -m venv venv && venv\\Scripts\\pip install -r requirements.txt -e . (SETUP-WINDOWS.md)"
+            fix = "run scripts/bootstrap.sh in Git Bash — until venv/ exists the hooks fall back to py"
         else:
             fix = "run scripts/bootstrap.sh — until venv/ exists the hooks fall back to system python3"
         return _result("venv", WARN, "no venv directory", fix)
@@ -663,10 +663,14 @@ def check_project_manifest(root: Path) -> dict:
 
 def _brain_python(root: Path):
     """(path, note) of the interpreter the hooks run (.claude/settings.json):
-    on Windows `py`, always; elsewhere the venv's, else python3 on PATH. The
-    path is None when it is not found."""
+    the venv's (venv/Scripts/python.exe on Windows, venv/bin/python elsewhere),
+    else `py` on Windows (SIMP-L3-050) and python3 elsewhere, on PATH. The path
+    is None when it is not found."""
     if _WINDOWS:
-        return shutil.which("py"), "py, as the hooks run it on Windows"
+        venv = root / "venv" / "Scripts" / "python.exe"
+        if venv.is_file():
+            return str(venv), ""
+        return shutil.which("py"), "fallback: no venv, py as the hooks run it on Windows"
     venv = root / "venv" / "bin" / "python"
     if venv.is_file():
         return str(venv), ""

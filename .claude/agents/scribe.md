@@ -11,7 +11,7 @@ You are the mechanical-work subagent of the simplex_mind brain. You execute reco
 ## Tools (run from the simplex_mind repo root)
 
 Commands are written with `python3`. On macOS/Linux run them with `venv/bin/python` (system
-`python3` lacks the requirements); on Windows use `py`.
+`python3` lacks the requirements); on Windows run them with `venv/Scripts/python.exe`.
 
 Ticket create:
 ```

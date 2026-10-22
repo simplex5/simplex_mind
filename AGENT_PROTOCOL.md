@@ -15,16 +15,17 @@ and structured git commit behaviour across all projects.
 
 **Which Python:** commands below are written `python3 src/...`. On macOS/Linux run them as
 `venv/bin/python src/...` inside agent shells (the venv is not activated there, and system
-`python3` lacks the requirements); on Windows use `py`. See
+`python3` lacks the requirements); on Windows as `venv/Scripts/python.exe src/...`. See
 [SETUP.md](SETUP.md#which-python-runs-the-tools).
 
 ---
 
 ## 2. Install dependencies
 
-On macOS/Linux, `scripts/bootstrap.sh --machine L1` does sections 2–3 in one idempotent run
-(venv, requirements, `simplex` CLI, `projects.yaml`, databases, cron, onboarding marker) — see
-[SETUP.md#initialize-macos--linux](SETUP.md#initialize-macos--linux). Install into the
+On every OS (in Git Bash on Windows), `scripts/bootstrap.sh --machine L1` does sections 2–3 in one
+idempotent run (venv, requirements, `simplex` CLI, `projects.yaml`, databases, cron or Task Scheduler,
+onboarding marker) — see
+[SETUP.md#initialize-macos-linux-windows](SETUP.md#initialize-macos-linux-windows). Install into the
 `venv/` only: pip without a venv fails on Homebrew Python and Debian 12+/Ubuntu 23.04+
 (PEP 668 `externally-managed-environment`). The commands below assume the venv is active.
 

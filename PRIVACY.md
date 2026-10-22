@@ -3,8 +3,10 @@
 simplex_mind is a local-first system: almost everything it collects lives under
 `database/` in this repo (SQLite files and a few JSON queues), which is gitignored runtime state; the table names the exceptions (`logs/`, `testing/`, the bench folder, the scratch folders `<repo>/.work/`, the statusline's files if you install it) — **nothing is synced, and of what it collects only the `testing/` checklists (on develop) and
 `database/memory/MEMORY.md`, which `memory_sync.py` keeps in step with memory.db, are committed**. One scheduled job sends data out: the weekly subconscious miss audit sends your
-recent prompts to the model provider to label them. On Windows it is registered by default; on
-macOS/Linux only if you opted in (`bootstrap.sh --with-audit` / `setup_cron.sh --with-audit`).
+recent prompts to the model provider to label them. A new install sets it up only if you opt in, on every OS
+(`bootstrap.sh --with-audit`, or `setup_cron.sh --with-audit` / `setup_windows_tasks.ps1 -WithAudit`). On a
+Windows machine set up before 2026-10-21 the task was registered by default, and re-running the setup without
+`-WithAudit` leaves it in place: check with `Get-ScheduledTask SimplexMind-SubconsciousAudit` in PowerShell.
 See "Where it does NOT go" for the limits and how to stop it. This file is the honest inventory.
 
 ## What is collected
@@ -38,7 +40,8 @@ See "Where it does NOT go" for the limits and how to stop it. This file is the h
 - Not to any storage server: there is no telemetry, no sync, and no remote copy of your databases.
   The only outbound traffic is the model-provider calls below. The optional statusline, if you install it, also asks api.anthropic.com for your usage figures (see its row above).
 - Two paths send data automatically. (1) The **weekly subconscious miss audit** (Sunday 04:00;
-  cron only if installed with `--with-audit`, Windows task `SimplexMind-SubconsciousAudit`)
+  cron only if installed with `--with-audit`; Windows task `SimplexMind-SubconsciousAudit`, registered
+  with `-WithAudit`, or by default on a machine set up before 2026-10-21, and never removed by a re-run)
   sends your not-yet-labelled prompts to the model provider through headless `claude -p`: at
   most 5 calls of 40 prompts per run, and long prompts are clipped to their first 600 and last
   200 characters. To stop it on macOS/Linux, re-run

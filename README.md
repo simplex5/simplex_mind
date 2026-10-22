@@ -6,7 +6,7 @@ The **brain repo** — a project-agnostic AI agent toolkit that provides persist
 
 > **New here?** [HUMAN_INSTRUCTIONS.md](HUMAN_INSTRUCTIONS.md) is the step-by-step quick start — clone, initialize, add a project, and how to verify it worked.
 
-> **On native Windows?** See [SETUP-WINDOWS.md](SETUP-WINDOWS.md) — use `py` instead of `python3`, the manual steps there instead of `scripts/bootstrap.sh`, and `scripts/setup_windows_tasks.ps1` instead of `scripts/setup_cron.sh`.
+> **On native Windows?** See [SETUP-WINDOWS.md](SETUP-WINDOWS.md) — install its prerequisites, then run the same `scripts/bootstrap.sh` in Git Bash; it registers Task Scheduler tasks (`scripts/setup_windows_tasks.ps1`) instead of cron jobs.
 
 > **What does it store about me?** [PRIVACY.md](PRIVACY.md) — the honest inventory: transcripts, token usage, memories; all stored on this machine, and how to remove any of it.
 
@@ -110,7 +110,7 @@ Cursor …) and the next one puts on the same backpack.
 
 Full procedure and troubleshooting: [SETUP.md](SETUP.md). Native Windows: [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 
-**macOS / Linux** — clone, open Claude Code in the repo, and type `initialize`:
+**macOS, Linux and Windows** (on Windows: in Git Bash, after the [SETUP-WINDOWS.md](SETUP-WINDOWS.md) prerequisites) — clone, open Claude Code in the repo, and type `initialize`:
 ```bash
 git clone <repo-url> ~/projects/simplex_mind
 cd ~/projects/simplex_mind
@@ -128,7 +128,8 @@ It is idempotent (re-running repairs a half-finished setup) and does everything:
 the fresh clone from `master` to `develop`, finds a Python ≥ 3.10, builds `venv/` with the
 requirements and the `simplex` CLI, writes `projects.yaml` (`machine: L1`, no projects),
 sets a repo-local git identity if none exists, creates the databases, builds the subconscious
-index, installs the cron jobs via `scripts/setup_cron.sh`, marks onboarding complete and runs
+index, installs the cron jobs via `scripts/setup_cron.sh` (on Windows the Task Scheduler tasks via
+`scripts/setup_windows_tasks.ps1`), marks onboarding complete and runs
 `doctor.py`. Success ends with `RESULT: HEALTHY with 2 warning(s)` (3 when your Claude Code is newer than the version the brain was last checked against) and
 `simplex_mind is initialized on machine L1`. A clone needs no `git_commit.py init`.
 

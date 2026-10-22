@@ -25,12 +25,12 @@ need `--scan-all`. **Windows (SIMP-D1-052,
 SIMP-D2-002):** framework runs on native Windows + Git Bash; transcript dirs are discovered by
 matching the first JSONL `cwd` field (Windows slug encoding is undocumented; scans up to 200 lines,
 newest files first, and a folder with transcripts but no cwd is reported as a `WARN:` in the ingest
-log instead of dropped silently — SIMP-L3-016), hooks auto-select `py`
-vs `python3` via uname, settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
+log instead of dropped silently — SIMP-L3-016), hooks auto-select the venv's interpreter, else `py`
+vs `python3`, via uname (the Windows venv arm since SIMP-L3-050), settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
 `scripts/setup_windows_tasks.ps1` registers Task Scheduler mirrors of the cron jobs
-(SimplexMind-Ingest 5-min safety net, SimplexMind-SubconsciousAudit Sun 4am, SimplexMind-MemorySweep
-Sun 4:30am; venv pythonw, per-user); it unregisters the retired SimplexMind-Autotune task the audit replaced.
-Onboarding: SETUP-WINDOWS.md.
+(SimplexMind-Ingest 5-min safety net, SimplexMind-SubconsciousAudit Sun 4am only with `-WithAudit`,
+SimplexMind-MemorySweep Sun 4:30am; venv pythonw, per-user); it unregisters the retired SimplexMind-Autotune task
+the audit replaced. Onboarding: `scripts/bootstrap.sh` in Git Bash (SETUP.md "Initialize", SETUP-WINDOWS.md).
 
 **Subconscious** (`src/utils/agent_skills/subconscious/` + `subconscious/` library): context-
 triggered reasoning-philosophy injection. Piece library (markdown) lives
@@ -357,14 +357,16 @@ live bare-checkout doctor assertion run AFTER the SessionStart digest hook (must
 and say "fresh clone"), plus a `bootstrap` job (ubuntu + macos) that runs `scripts/bootstrap.sh`
 twice and requires a healthy doctor and a venv hook interpreter.
 
-**macOS/Linux initialize** (SIMP-L3-005/002/003/004, 2026-09-28 — born from a buggy first macOS
+**Initialize, macOS/Linux and since SIMP-L3-050 Windows** (SIMP-L3-005/002/003/004, 2026-09-28 — born from a buggy first macOS
 setup on L3): the user clones, opens Claude Code and says "initialize"; the agent asks machine ID
 / cron / audit and runs `scripts/bootstrap.sh --machine <ID>` (SETUP.md "Initialize"): develop
 checkout, Python ≥ 3.10 discovery (Apple's 3.9 skipped), venv + requirements + dev tools +
 editable install, `projects.yaml`, repo-local simplex5 identity when none is set, init.py,
 subconscious index, `scripts/setup_cron.sh` (one path-labelled managed crontab block; the paid
 weekly audit only with `--with-audit`), mark onboarded, doctor. Idempotent: re-running repairs a
-half-finished setup. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
+half-finished setup. Since 2026-10-21 (SIMP-L3-050) the same script is the Windows installer, run in Git Bash:
+Python through the py launcher, `venv/Scripts/python.exe`, and `scripts/setup_windows_tasks.ps1` in place of
+cron (its audit task only with `-WithAudit`); the Windows hook arm runs `venv/Scripts/python.exe`, else `py`. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
 (CLAUDE.md/AGENTS.md macOS/Linux note) to run tools as `venv/bin/python`. Checklist scaffolds pick
 venv/bin vs venv/Scripts by platform. Linux is verified by CI only (no local Linux on L3). Since 2026-09 the suite is hermetic by fixture: autouse conftest
 isolation points memory_db/hook_state/conversation_db at tmp DBs and a session guard fails the run on any new
@@ -378,7 +380,7 @@ conversation ingest silently skipping the launch directory for 13 hours on 2026-
 facts the brain leans on live in `_common.py` — `CLAUDE_CODE_VERIFIED_VERSION` (2.1.291; bump only after
 re-running the audit), `HARNESS_PROMPT_PREFIXES` (the usage-limit auto-continuation wordings, one list for
 the hooks and the stored-row views) and `claude_project_folder` (every non-alphanumeric character of the
-launch path becomes `-`; None past 200 characters). `simplex doctor` (29 checks) warns when the installed
+launch path becomes `-`; None past 200 characters). `simplex doctor` (32 checks) warns when the installed
 CLI is newer than the verified one, when the brain's own transcript folder resolves to nothing, and when
 `conversation_history.db` is more than 15 minutes behind the transcripts (`conversation_ingest.ingest_health`,
 shared with the session digest's `INGEST STALE` / `INGEST NOT FINDING THIS REPO` lines). The recall hooks and
