@@ -794,9 +794,10 @@ def test_maintain_on_a_built_tree_files_unlinked_memories_through_file_auto(up, 
     calls = []
     real = up.tree.file_auto
 
-    def spy(entry_id, content, scope):
+    def spy(entry_id, content, scope, scopes=None):
         calls.append(entry_id)
-        return real(entry_id, content, scope)
+        assert scopes == [scope]                              # the upkeep searches the memory's own scope only
+        return real(entry_id, content, scope, scopes=scopes)
     monkeypatch.setattr(up.tree, "file_auto", spy)
     result = up.maintain()
     assert (result["success"], result["build"], result["filed"], result["unfiled"]) == (True, "exists", 2, 0)
@@ -1027,7 +1028,7 @@ def test_an_interrupted_first_build_is_resumed_not_treated_as_built(up, monkeypa
     ids = _seeded_build(up, monkeypatch)
     calls = []
     real_file_auto = up.tree.file_auto
-    monkeypatch.setattr(up.tree, "file_auto", lambda *a: calls.append(a) or real_file_auto(*a))
+    monkeypatch.setattr(up.tree, "file_auto", lambda *a, **k: calls.append(a) or real_file_auto(*a, **k))
     real_add, real_many = up.tree.add_node, up.tree.link_many
     added = []
     if where == "add_node-raises":
@@ -1238,3 +1239,72 @@ def test_nothing_is_filed_into_a_half_built_tree(up, monkeypatch):
     done = up.maintain()
     assert done["build"] == "built" and done["filed"] == 2
     assert _links_of(up, late) and up.tree.tree_built() is True
+
+
+# --- final fix round: unregistered scopes in grow and resume; global memories stay global ---
+
+def test_grow_leaves_the_unsorted_node_of_an_unregistered_scope_alone(up, monkeypatch):
+    """Final review M1: a project removed from projects.yaml keeps its unsorted
+    node; grow no longer tries (and fails) to add a node there every week."""
+    weld, pair, bare = _unsorted_world(up)
+    monkeypatch.setattr(up.tree, "known_scopes", lambda: ["global"])     # alpha removed from projects.yaml
+    result = up.maintain()
+    assert (result["success"], result["errors"], result["grown"], result["moved"]) == (True, [], [], 0)
+    assert result["skipped_unsorted"] == ["alpha/unsorted"]
+    assert result["summary"].endswith("moved 0 from unsorted (alpha/unsorted of unregistered scope(s) left as is)")
+    for mid in weld + pair + [bare]:
+        assert _links_of(up, mid)[0]["path"] == "alpha/unsorted"
+    assert _state(up)["tree_maintain"]["error"] is None
+
+
+def test_a_resume_drops_the_nodes_of_a_scope_removed_since_the_draft(up, monkeypatch):
+    """Final review F11: a project removed from projects.yaml during an
+    interrupted build no longer wedges the resume; its nodes and their
+    memories leave the draft, the rest of the build completes."""
+    ids = _seeded_build(up, monkeypatch)
+    alpha_ids, shared = ids[:5], ids[5]
+    build = _interrupt_by_link_failure(up, monkeypatch)
+    alpha_nodes = [r["path"] for r in _rows(up.db, "SELECT path FROM memory_nodes WHERE scope = 'alpha' "
+                                                   "AND parent_path IS NOT NULL")]
+    assert alpha_nodes
+    monkeypatch.setattr(up.tree, "known_scopes", lambda: ["global"])
+    done = up.maintain()
+    assert (done["success"], done["build"], done["resumed"]) == (True, "built", True), done
+    assert sorted(done["dropped_nodes"]) == sorted(alpha_nodes)
+    assert sorted(done["dropped"]) == sorted(alpha_ids)
+    assert f"{len(alpha_nodes)} node(s) of unregistered scope(s) dropped" in done["summary"]
+    assert [link["source"] for link in _links_of(up, shared)] == ["backfill"]
+    assert done["unregistered"] == {"alpha": 5} and done["unfiled"] == 0
+    assert _state(up)["build"]["status"] == "complete"
+    data = yaml.safe_load(Path(build["draft"]).read_text(encoding="utf-8"))
+    assert all(not n["path"].startswith("alpha/") for n in data["nodes"])
+
+
+def test_a_resume_whose_every_node_was_dropped_still_reads(up, monkeypatch):
+    _seeded_build(up, monkeypatch)
+    build = _interrupt_by_link_failure(up, monkeypatch)
+    conn = up._ro_connect(up.db.DB_PATH)
+    try:
+        assert up._refresh_draft(Path(build["draft"]), up.tmp / "copy.yaml", conn) == ([], [])   # nothing to drop
+        monkeypatch.setattr(up.tree, "known_scopes", lambda: [])
+        dropped, nodes = up._refresh_draft(Path(build["draft"]), up.tmp / "copy.yaml", conn)
+    finally:
+        conn.close()
+    assert nodes and len(dropped) == 6
+    data = yaml.safe_load((up.tmp / "copy.yaml").read_text(encoding="utf-8"))
+    assert data["nodes"] == [] and data["version"] == up.DRAFT_VERSION
+
+
+def test_the_upkeep_files_a_global_memory_under_global_nodes_only(up, on_branch):
+    """Final review M2: the unattended file step does not file a global memory
+    under the project active when the job runs; a write in a session still
+    may (piece 1's rule)."""
+    up.tree.add_node("global/tools", description="paint booth humidity")
+    up.tree.add_node("alpha/fab", description="bracket tolerances and welding jigs")
+    on_branch("alpha-branch")                                  # alpha is the active project at that hour
+    unattended = _mem(up, "bracket tolerances for the frame jig", scope="global")
+    in_session = _mem(up, "bracket tolerances for the welding jig", scope="global")
+    assert up.tree.file_auto(in_session, "bracket tolerances for the welding jig", "global")["path"] == "alpha/fab"
+    result = up.maintain()
+    assert (result["success"], result["filed"]) == (True, 1)
+    assert _links_of(up, unattended) == [{"path": "global/unsorted", "source": "write"}]

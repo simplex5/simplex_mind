@@ -819,14 +819,15 @@ def _linkable_scopes(scope: str) -> List[str]:
     return ['global'] + ([] if active == 'global' else [active])
 
 
-def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, float]]:
-    """Active nodes a memory of `scope` may link under (_linkable_scopes)
-    ranked against `text`: the cosine of the text's embedding and the node's
-    when both exist, else the share of the text's terms_of found in the
-    node's keywords. [(path, score)], best first, scores below
-    SUGGEST_MIN_SCORE and every unsorted node left out; [] when those scopes
-    have no nodes (the text is then never embedded)."""
-    scopes = _linkable_scopes(scope)
+def nearest_nodes(text: str, scope: str, limit: int = 3,
+                  scopes: Optional[List[str]] = None) -> List[Tuple[str, float]]:
+    """Active nodes a memory of `scope` may link under (_linkable_scopes, or
+    the node scopes given in `scopes`) ranked against `text`: the cosine of
+    the text's embedding and the node's when both exist, else the share of
+    the text's terms_of found in the node's keywords. [(path, score)], best
+    first, scores below SUGGEST_MIN_SCORE and every unsorted node left out;
+    [] when those scopes have no nodes (the text is then never embedded)."""
+    scopes = list(scopes) if scopes else _linkable_scopes(scope)
     conn = memory_db.get_connection()
     try:
         rows = conn.execute("SELECT id, path, embedding FROM memory_nodes WHERE is_active = 1 "
@@ -917,7 +918,8 @@ def tree_built() -> bool:
         conn.close()
 
 
-def file_auto(entry_id: int, content: str, scope: str) -> Optional[Dict[str, Any]]:
+def file_auto(entry_id: int, content: str, scope: str,
+              scopes: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """File a memory with no --path in the tree (SIMP-D1-147, R1/R3): under
     the best node below a scope root nearest_nodes() finds (SUGGEST_MIN_SCORE
     or more; a root is never a target), else
@@ -928,14 +930,18 @@ def file_auto(entry_id: int, content: str, scope: str) -> Optional[Dict[str, Any
     (tree_built: no node yet, or the first build is half done; the first
     build is the weekly job's), the memory's scope is
     not a registered scope (no node can take it; quietly), or a link failed
-    (a WARN on stderr). Never raises."""
+    (a WARN on stderr). `scopes` narrows the node scopes searched (the weekly
+    upkeep passes the memory's own, so a global memory is never filed under
+    whatever project is active when the job runs); None = _linkable_scopes,
+    the rule for a write in a session. Never raises."""
     scope = scope or 'global'
     try:
         if not tree_built() or scope not in known_scopes():
             return None
+        linkable = list(scopes) if scopes else _linkable_scopes(scope)
         # A scope root is no filing target: recall reads a root-linked memory
         # as unplaced. One more than the roots that can rank keeps a non-root.
-        ranked = nearest_nodes(content, scope, limit=len(_linkable_scopes(scope)) + 1)
+        ranked = nearest_nodes(content, scope, limit=len(linkable) + 1, scopes=linkable)
         hit = [(p, s) for p, s in ranked if _depth(p) > 0][:1]
         if hit:
             path, score = hit[0]

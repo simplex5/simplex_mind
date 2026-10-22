@@ -868,30 +868,44 @@ _NODE_LINE = re.compile(r'^  - path: (".*")$')
 _MEMBER_LINE = re.compile(r"^      - (\d+)\b")
 
 
-def _refresh_draft(src: Path, dst: Path, conn) -> List[int]:
-    """Copy a recorded draft to `dst` (it may be `src`) without the ids apply
-    would now refuse: a memory retired, superseded or deleted since it was
-    drafted, or one whose scope no longer fits its node (R8). Returns the ids
-    dropped. A memory written since is not in it; the file step files it
-    once the build is complete."""
+def _refresh_draft(src: Path, dst: Path, conn) -> Tuple[List[int], List[str]]:
+    """Copy a recorded draft to `dst` (it may be `src`) without what apply
+    would now refuse: a node whose scope projects.yaml no longer registers
+    (with its memories), and the ids of memories retired, superseded or
+    deleted since it was drafted, or whose scope no longer fits their node
+    (R8). Returns (ids dropped, node paths dropped). A memory written since
+    is not in it; the file step files it once the build is complete."""
     entries = {r["id"]: r for r in conn.execute("SELECT id, scope, is_active FROM memory_entries")}
-    lines, dropped, scope = [], [], None
+    known = set(memory_tree.known_scopes())
+    lines, dropped, gone_nodes, scope, skipping = [], [], [], None, False
     for line in Path(src).read_text(encoding="utf-8").split("\n"):
         node = _NODE_LINE.match(line)
         if node:
-            scope = json.loads(node.group(1)).split("/", 1)[0]
+            path = json.loads(node.group(1))
+            scope = path.split("/", 1)[0]
+            skipping = scope not in known
+            if skipping:
+                gone_nodes.append(path)
+                continue
+        elif line.startswith("unplaced:"):
+            scope, skipping = None, False
+        elif skipping and line.startswith("    "):
+            member = _MEMBER_LINE.match(line)
+            if member:
+                dropped.append(int(member.group(1)))
+            continue
         member = _MEMBER_LINE.match(line) if scope is not None else None
         if member:
             entry = entries.get(int(member.group(1)))
             if entry is None or not entry["is_active"] or (entry["scope"] or "global") not in (scope, "global"):
                 dropped.append(int(member.group(1)))
                 continue
-        if line.startswith("unplaced:"):
-            scope = None
         lines.append(line)
+    if not any(_NODE_LINE.match(line) for line in lines):
+        lines = ["nodes: []" if line == "nodes:" else line for line in lines]
     with open(dst, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines))
-    return dropped
+    return sorted(set(dropped)), gone_nodes
 
 
 def _discard_build(build: Dict[str, Any]) -> None:
@@ -921,7 +935,7 @@ def _resume_build(dry_run: bool, result: Dict[str, Any], build: Dict[str, Any], 
             target = Path(tmp) / "draft.yaml" if dry_run else Path(draft_path)
             conn = _ro_connect(Path(memory_db.DB_PATH))
             try:
-                result["dropped"] = _refresh_draft(Path(draft_path), target, conn)
+                result["dropped"], result["dropped_nodes"] = _refresh_draft(Path(draft_path), target, conn)
             finally:
                 conn.close()
             applied = apply(target, dry_run=dry_run)
@@ -938,6 +952,7 @@ def _resume_build(dry_run: bool, result: Dict[str, Any], build: Dict[str, Any], 
     result["resumed"] = False
     result["draft"] = None
     result.pop("dropped", None)
+    result.pop("dropped_nodes", None)
     if not dry_run:
         _discard_build(build)
     if not memory_tree.TREE_BUILD_READY:
@@ -1055,7 +1070,10 @@ def _file_step(dry_run: bool, result: Dict[str, Any]) -> None:
         result["filed"] = len(filable)
         return
     for r in filable:
-        if memory_tree.file_auto(r["id"], r["content"] or "", r["scope"] or "global") is None:
+        # The memory's own scope only: an unattended run has no session, so a
+        # global memory never goes under whatever project is active then.
+        scope = r["scope"] or "global"
+        if memory_tree.file_auto(r["id"], r["content"] or "", scope, scopes=[scope]) is None:
             result["unfiled"] += 1
         else:
             result["filed"] += 1
@@ -1087,12 +1105,20 @@ def _grow_step(dry_run: bool, result: Dict[str, Any]) -> None:
     over their stored embeddings); a group of DRAFT_MIN_CHILD or more becomes
     a new level-1 node named as the draft names one, and its members move
     there with the source their unsorted link had. Memories with no embedding
-    stay."""
+    stay. The unsorted node of a scope projects.yaml no longer registers is
+    left as it is (no node can be added there), named in "skipped_unsorted"."""
     conn = _ro_connect(Path(memory_db.DB_PATH))
     try:
-        holders = [r for r in conn.execute("SELECT id, path, scope FROM memory_nodes WHERE is_active = 1 "
-                                           "AND parent_path IS NOT NULL ORDER BY path")
-                   if memory_tree.is_unsorted(r["path"])]
+        known = set(memory_tree.known_scopes())
+        holders = []
+        for r in conn.execute("SELECT id, path, scope FROM memory_nodes WHERE is_active = 1 "
+                              "AND parent_path IS NOT NULL ORDER BY path"):
+            if not memory_tree.is_unsorted(r["path"]):
+                continue
+            if r["scope"] in known:
+                holders.append(r)
+            else:
+                result["skipped_unsorted"].append(r["path"])
         if not holders:
             return
         everyone = conn.execute("SELECT id, content, scope, expires_at FROM memory_entries "
@@ -1191,6 +1217,8 @@ def _maintain_summary(result: Dict[str, Any]) -> str:
                          + (f" (backup {result['backup']})" if result.get("backup") else "")
                          + (f", {len(result['dropped'])} id(s) no longer filable dropped from the draft"
                             if result.get("dropped") else "")
+                         + (f", {len(result['dropped_nodes'])} node(s) of unregistered scope(s) dropped"
+                            if result.get("dropped_nodes") else "")
                          + (f" (started over: {result['restarted']})" if result.get("restarted") else ""))
         if "filed" in result.get("ran", ()):
             unregistered = result["unregistered"]
@@ -1202,7 +1230,9 @@ def _maintain_summary(result: Dict[str, Any]) -> str:
             grown = result["grown"]
             parts.append(f"{'would grow' if dry else 'grew'} {len(grown)} node(s)"
                          + (f" ({', '.join(grown)})" if grown else "")
-                         + f", {'would move' if dry else 'moved'} {result['moved']} from unsorted")
+                         + f", {'would move' if dry else 'moved'} {result['moved']} from unsorted"
+                         + (f" ({', '.join(result['skipped_unsorted'])} of unregistered scope(s) left as is)"
+                            if result["skipped_unsorted"] else ""))
         text = "; ".join(parts) or "tree exists"
     errors = result["errors"]
     if errors:
@@ -1217,13 +1247,14 @@ def maintain(dry_run: bool = False) -> Dict[str, Any]:
     above). dry_run computes and reports, writing nothing. Never raises.
     {"success", "dry_run", "build": "built"|"waiting"|"exists"|"empty"|"error",
      "filed", "unfiled", "unregistered": {scope: n}, "grown": [paths], "moved",
-     "errors": [...], "summary"};
+     "skipped_unsorted": [paths], "errors": [...], "summary"};
     a build adds "nodes", "placed" and (not a dry run) "draft" and "backup",
-    a resumed build "resumed" and "dropped" (ids taken out of its stale
-    draft), a build started over "restarted" (why), waiting adds "reason". A real run records
+    a resumed build "resumed", "dropped" (ids taken out of its stale
+    draft) and "dropped_nodes" (nodes of unregistered scopes), a build started over "restarted" (why), waiting adds "reason". A real run records
     {at, summary, error} as "tree_maintain" in tree_state_path()."""
     result: Dict[str, Any] = {"success": True, "dry_run": dry_run, "build": "error", "filed": 0, "unfiled": 0,
-                              "unregistered": {}, "grown": [], "moved": 0, "errors": [], "ran": []}
+                              "unregistered": {}, "grown": [], "moved": 0, "skipped_unsorted": [], "errors": [],
+                              "ran": []}
     try:
         built = _build_step(dry_run, result)
     except Exception as e:

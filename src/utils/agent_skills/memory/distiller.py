@@ -73,6 +73,14 @@ try:
 except ImportError:
     import project_resolver
 
+try:
+    from . import memory_tree as _memory_tree
+except ImportError:
+    try:
+        import memory_tree as _memory_tree
+    except ImportError:
+        _memory_tree = None
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conversation"))
 import conversation_db  # noqa: E402
 
@@ -393,6 +401,23 @@ def review() -> int:
     return 0
 
 
+def _file_approved(entry_id, content: str, scope: str) -> None:
+    """File an approved memory in the tree as memory_write files a write
+    (memory_tree.file_auto, SIMP-D1-147): on a built tree, under its best node
+    or <scope>/unsorted, one FILED line on stderr. Nothing on an unbuilt tree.
+    Never raises: a failure is a WARN and the next weekly upkeep files it."""
+    if _memory_tree is None or not entry_id:
+        return
+    try:
+        auto = _memory_tree.file_auto(int(entry_id), content, scope or "global")
+        if auto is not None:
+            why = (f"{auto['score']:.2f}" if auto["score"] is not None else
+                   f"no group scored {_memory_tree.SUGGEST_MIN_SCORE:.2f} or more")
+            print(f"FILED #{entry_id} under {auto['path']} (auto, {why})", file=sys.stderr)
+    except Exception as e:
+        print(f"WARN filing memory #{entry_id} in the tree failed: {e}", file=sys.stderr)
+
+
 def resolve(approve_ids: list, reject_ids: list) -> int:
     """Validate every id first (exists, not in both lists); apply atomically."""
     state = load_state()
@@ -426,6 +451,7 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
         state["applied"].append(c)
         journal(f"APPROVE {cid} -> memory #{c['memory_id']}")
         print(f"APPROVE {cid} -> memory #{c['memory_id']}")
+        _file_approved(c["memory_id"], c["content"], c["scope"])
     for cid in [c["id"] for c in state["pending"] if c["id"] in reject]:
         c = pending[cid]
         c["rejected_at"] = _now()

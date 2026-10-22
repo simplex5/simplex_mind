@@ -94,7 +94,7 @@ Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, 
 - `embed_memory.py` — `store_embedding()` fills `embedding`/`embedding_model` (local fastembed `BAAI/bge-small-en-v1.5`, 384-dim; OpenAI fallback); `memory_write.py` auto-embeds each new entry
 - `memory_write.py --sync <date>` — `sync_log_to_db()` upserts `daily_logs`
 - `tickets/ticket_renumber.py` — rewrites legacy ticket ids in tags/content
-- `memory_tree.py` — `memory_nodes`, `node_keywords`, `memory_node_links` (`simplex memory tree add/move/merge/link/unlink`); `memory_write.py --path <node>` links a new entry (source `write`), a `--supersedes` write inherits the old entry's links, and any other write on a built tree is filed by `memory_tree.file_auto` (source `write`, SIMP-D1-147); `memory_tree_backfill.maintain` (the weekly upkeep in `memory_sweep.py`) adds nodes and links only
+- `memory_tree.py` — `memory_nodes`, `node_keywords`, `memory_node_links` (`simplex memory tree add/move/merge/link/unlink`); `memory_write.py --path <node>` links a new entry (source `write`), a `--supersedes` write inherits the old entry's links, and any other write on a built tree is filed by `memory_tree.file_auto` (source `write`, SIMP-D1-147); `memory_tree_backfill.maintain` (the weekly upkeep in `memory_sweep.py`) adds nodes and links, and its grow step moves links out of `<scope>/unsorted` (link under the new node first, then unlink); memory_entries is never written
 
 ### Readers
 

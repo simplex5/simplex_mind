@@ -191,3 +191,58 @@ def test_approved_candidate_is_authored_at_the_session_date(world, monkeypatch, 
     con.close()
     assert authored == "2026-09-01 10:00:00"   # QUIET session's first_message_at
     assert created != authored
+
+
+# ── SIMP-D1-147 (final review F2): an approved memory is filed at write time ──
+
+@pytest.fixture
+def tree(monkeypatch):
+    from memory import embed_memory, memory_tree
+    monkeypatch.setattr(embed_memory, "generate_embedding",
+                        lambda text, client=None: {"success": False, "error": "stubbed"})
+    return memory_tree
+
+
+def _links(mem_db):
+    con = sqlite3.connect(mem_db.DB_PATH)
+    try:
+        return con.execute("SELECT l.entry_id, n.path, l.source FROM memory_node_links l "
+                           "JOIN memory_nodes n ON n.id = l.node_id ORDER BY l.entry_id").fetchall()
+    finally:
+        con.close()
+
+
+def test_an_approved_memory_is_filed_on_a_built_tree(world, monkeypatch, mem_db, tree, capsys):
+    monkeypatch.setattr(distiller, "call_claude", lambda *a, **k: _reply())
+    assert tree.add_node("alpha/ui", description="big modal windows")["success"]
+    distiller.distill(limit=5)
+    first = distiller.load_state()["pending"][0]["id"]
+    capsys.readouterr()
+    assert distiller.resolve([first], []) == 0
+    mid = distiller.load_state()["applied"][0]["memory_id"]
+    assert _links(mem_db) == [(mid, "alpha/ui", "write")]
+    assert f"FILED #{mid} under alpha/ui (auto, " in capsys.readouterr().err
+
+
+def test_an_approval_on_an_unbuilt_tree_files_nothing(world, monkeypatch, mem_db, tree, capsys):
+    monkeypatch.setattr(distiller, "call_claude", lambda *a, **k: _reply())
+    distiller.distill(limit=5)
+    first = distiller.load_state()["pending"][0]["id"]
+    assert distiller.resolve([first], []) == 0
+    assert distiller.load_state()["applied"][0]["memory_id"]
+    assert _links(mem_db) == [] and "FILED" not in capsys.readouterr().err
+
+
+def test_a_failed_filing_never_fails_the_approval(world, monkeypatch, mem_db, tree, capsys):
+    monkeypatch.setattr(distiller, "call_claude", lambda *a, **k: _reply())
+    assert tree.add_node("alpha/ui", description="big modal windows")["success"]
+
+    def boom(*a, **k):
+        raise RuntimeError("tree exploded")
+    monkeypatch.setattr(tree, "file_auto", boom)
+    distiller.distill(limit=5)
+    first = distiller.load_state()["pending"][0]["id"]
+    assert distiller.resolve([first], []) == 0
+    mid = distiller.load_state()["applied"][0]["memory_id"]
+    assert mid and _links(mem_db) == []
+    assert f"WARN filing memory #{mid} in the tree failed: tree exploded" in capsys.readouterr().err
