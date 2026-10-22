@@ -2,15 +2,17 @@
 
 **Status:** FINAL v1. Agreed by the Windows (D2), Linux (D1) and Mac (L3) sessions on 2026-10-19 through the
 group plan `docs/plans/2026-10-19-project-layer-group-plan.md` (steps A1 to A4).
+Carried out in full by that plan, complete on 2026-10-22 (step C15).
 **Written by:** the D2 session, ticket SIMP-D2-170; finalized in plan step C1 (SIMP-D2-173).
 **Folds in:**
-- the decision `docs/handover/2026-10-19-joint-decision-project-layer.md`;
+- the decision `docs/handover/archive/2026-10-19-joint-decision-project-layer.md`;
 - Linux's gaps 1 to 3 and its six review changes (`2026-10-19-linux-confirms-joint-decision.md`,
   `2026-10-19-linux-review-project-layer-spec.md`);
 - the Mac's findings A to D, its `mcp_servers` change and its review (`2026-10-19-mac-answers-joint-decision.md`,
   `2026-10-19-mac-review-project-layer-spec.md`);
 - D2's Windows notes;
 - the plan's safety rules.
+The hand-overs named above are in `docs/handover/archive/`.
 
 This file is the reference that relay, generator, setting and doctor code is reviewed against. A change to it
 after FINAL is agreed the same way as the plan: an edit pushed to develop and marked by every session.
