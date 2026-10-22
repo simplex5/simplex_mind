@@ -283,3 +283,68 @@ def test_run_on_empty_db_and_failed_run_records_error(world, monkeypatch, capsys
     assert sweep.main([]) == 1
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert "pool exploded" in state["last_run_error"]["error"]
+
+
+# ── the memory tree upkeep rides the weekly run (SIMP-D1-147, R2) ───────────
+
+def _fake_maintain(monkeypatch, result=None, raises=None):
+    from memory import memory_tree_backfill
+    calls = []
+
+    def fake(dry_run=False):
+        calls.append(dry_run)
+        if raises:
+            raise raises
+        return result or {"success": True, "errors": [], "summary": "filed 2; grew 0 node(s), moved 0 from unsorted"}
+    monkeypatch.setattr(memory_tree_backfill, "maintain", fake)
+    return calls
+
+
+def test_run_calls_the_tree_upkeep_and_records_it(world, monkeypatch, capsys):
+    calls = _fake_maintain(monkeypatch)
+    stale = _add(world.db, "old event", authored_at="2020-01-01")
+    assert sweep.run() == 0
+    out = capsys.readouterr().out
+    assert calls == [False]
+    assert "TREE filed 2; grew 0 node(s), moved 0 from unsorted" in out.splitlines()
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert [c["id"] for c in state["pending"]] == [stale]
+    upkeep = state["tree_maintain"]
+    assert (upkeep["summary"], upkeep["error"]) == ("filed 2; grew 0 node(s), moved 0 from unsorted", None)
+    assert datetime.fromisoformat(upkeep["at"]).tzinfo is not None
+    assert "TREE filed 2" in sweep.JOURNAL_PATH.read_text(encoding="utf-8")
+
+
+def test_dry_run_passes_through_and_records_nothing(world, monkeypatch, capsys):
+    calls = _fake_maintain(monkeypatch, {"success": True, "errors": [], "summary": "would file 1 (dry run, nothing written)"})
+    assert sweep.run(dry_run=True) == 0
+    assert calls == [True]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == ["TREE would file 1 (dry run, nothing written)", "DRY RUN — nothing written."]
+    assert not sweep.STATE_PATH.exists() and not sweep.JOURNAL_PATH.exists()
+
+
+@pytest.mark.parametrize("how", ["raises", "fails"])
+def test_a_failed_upkeep_keeps_the_sweeps_exit_code_and_candidates(world, monkeypatch, capsys, how):
+    if how == "raises":
+        _fake_maintain(monkeypatch, raises=RuntimeError("tree exploded"))
+        expected = "RuntimeError: tree exploded"
+    else:
+        _fake_maintain(monkeypatch, {"success": False, "errors": ["grow: disk full", "file: locked"],
+                                     "summary": "filed 0; 2 error(s): grow: disk full ..."})
+        expected = "grow: disk full; file: locked"
+    stale = _add(world.db, "old event", authored_at="2020-01-01")
+    assert sweep.main([]) == 0
+    assert "TREE " in capsys.readouterr().out
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert [c["id"] for c in state["pending"]] == [stale]
+    assert state["last_run_error"] is None
+    assert state["tree_maintain"]["error"] == expected
+
+
+def test_the_real_upkeep_waits_on_an_unbuilt_tree(world, capsys):
+    _add(world.db, "a fact", entry_type="fact")
+    assert sweep.run() == 0
+    assert "TREE not built: 1 active memories; the first build waits for the recall settings" in capsys.readouterr().out
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert state["tree_maintain"]["error"] is None

@@ -13,10 +13,13 @@ Usage:
     simplex memory tree keywords <path> [--db COPY]
     simplex memory tree draft [--out PATH] [--join 0.75] [--db COPY]
     simplex memory tree apply <file> [--dry-run] [--db COPY]
+    simplex memory tree maintain [--dry-run]
 
 Every subcommand takes --json (the result dict). Errors print ERROR <message>
 and exit 1; nothing is deleted (a merged node is deactivated). draft and apply
-file a machine's existing memories once (memory_tree_backfill.py, SIMP-L3-032).
+file a machine's existing memories once (memory_tree_backfill.py, SIMP-L3-032);
+maintain is the weekly upkeep the memory sweep runs (build once ready, file the
+unplaced, grow nodes out of unsorted; SIMP-D1-147), exit 1 when a step failed.
 --db runs show, keywords, draft and apply on a copy of memory.db instead of the
 live one (memory_db.use_db, SIMP-D1-098); a refused --db exits 2.
 
@@ -137,6 +140,17 @@ def _apply(args) -> int:
     return 0
 
 
+def _maintain(args) -> int:
+    result = memory_tree_backfill.maintain(dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(result, default=str))
+    else:
+        print(f"{'OK' if result['success'] else 'ERROR'} {result['summary']}")
+        for error in result["errors"]:
+            print(f"  {error}")
+    return 0 if result["success"] else 1
+
+
 def _finish(result: dict, as_json: bool) -> int:
     if not result["success"]:
         return _fail(result["error"], as_json)
@@ -149,6 +163,8 @@ def _run(args) -> int:
         return _draft(args)
     if args.command == "apply":
         return _apply(args)
+    if args.command == "maintain":
+        return _maintain(args)
     if args.command == "show":
         return _show(args)
     if args.command == "keywords":
@@ -204,11 +220,14 @@ def main(argv=None) -> int:
     p = sub.add_parser("apply", parents=[common, on_copy], help="check a draft file, back up, then add its nodes and links")
     p.add_argument("file", type=Path)
     p.add_argument("--dry-run", action="store_true", help="check and print the plan; write nothing")
+    p = sub.add_parser("maintain", parents=[common], help="the weekly upkeep: build once ready, file the unplaced "
+                                                          "memories, grow nodes out of unsorted")
+    p.add_argument("--dry-run", action="store_true", help="compute and print what it would do; write nothing")
     args = ap.parse_args(argv)
 
     if args.command is None:
         ap.print_usage(sys.stderr)
-        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords, draft, apply)",
+        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords, draft, apply, maintain)",
               file=sys.stderr)
         return 2
     with contextlib.ExitStack() as stack:

@@ -963,10 +963,25 @@ def check_statusline(root: Path) -> dict:
                    "(an edit made in the live copy goes the other way and is committed)")
 
 
+def _tree_upkeep_state(root: Path) -> dict:
+    """The last tree upkeep the weekly memory sweep recorded (SIMP-D1-147):
+    {at, summary, error}, or {} when none (or the state file is unreadable,
+    which check_memory_sweep reports)."""
+    try:
+        state = json.loads((root / "database" / "memory" / "memory_sweep_state.json").read_text(encoding="utf-8"))
+        upkeep = state.get("tree_maintain")
+        return upkeep if isinstance(upkeep, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def check_memory_tree(root: Path) -> dict:
-    """The memory tree is built on this machine (SIMP-L3-044 item 3): WARN when
-    memory.db holds active memories and no node beyond the scope roots.
-    Read-only; a missing memory.db is check_memory_db's to report."""
+    """The memory tree on this machine (SIMP-L3-044 item 3, SIMP-D1-147): the
+    weekly memory sweep builds it once memory_tree.TREE_BUILD_READY, files
+    every new memory and grows it. WARN when it should be built and is not,
+    when memories stay unplaced on a built tree (those of a scope projects.yaml
+    does not register are named, not warned about), or when the last upkeep
+    recorded an error. Read-only; a missing memory.db is check_memory_db's."""
     name = "memory tree"
     from memory import memory_tree
     status = memory_tree.tree_status(root / "database" / "memory" / "memory.db")
@@ -975,13 +990,36 @@ def check_memory_tree(root: Path) -> dict:
     if not status["exists"]:
         return _result(name, OK, "no memory.db yet")
     if not status["active"]:
-        return _result(name, OK, "no memories yet (the tree grows through memory_write --path)")
+        return _result(name, OK, "no memories yet (each new memory is filed when it is written)")
     if not status["built"]:
-        return _result(name, WARN, f"{status['active']} active memories have no place in the memory tree",
-                       "build it: simplex memory tree draft, review the draft file, then "
-                       "simplex memory tree apply <file> (CLAUDE.md, Memory tree)")
-    return _result(name, OK, f"{status['nodes']} node(s), {status['placed']} of {status['active']} "
-                             "active memories placed")
+        if not memory_tree.TREE_BUILD_READY:
+            return _result(name, OK, "not built yet: waits for the recall settings (SIMP-D1-098, SIMP-D1-092); "
+                                     "the weekly memory sweep builds it after")
+        return _result(name, WARN, "not built yet",
+                       "the weekly memory sweep builds it; to build now: simplex memory tree maintain")
+    upkeep = _tree_upkeep_state(root)
+    last = str(upkeep.get("at") or "")[:10] or "never"
+    detail = (f"{status['nodes']} node(s), {status['placed']} of {status['active']} active memories placed, "
+              f"{status['unsorted']} in unsorted, last upkeep {last}")
+    # A memory of a scope projects.yaml no longer registers cannot be filed:
+    # reported, never warned about (SIMP-D1-147).
+    known = {"global"} | {p["name"] for p in _root_projects(root)}
+    unregistered = {s: n for s, n in status["unplaced_scopes"].items() if s not in known}
+    if unregistered:
+        detail += (f"; {sum(unregistered.values())} in unregistered scope(s) {', '.join(sorted(unregistered))} "
+                   "(not in projects.yaml): not filed")
+    unplaced = status["active"] - status["placed"] - sum(unregistered.values())
+    error = upkeep.get("error")
+    if not unplaced and not error:
+        return _result(name, OK, detail)
+    remedy = []
+    if unplaced:
+        remedy.append(f"{unplaced} unplaced: the weekly memory sweep files them; to file now: "
+                      "simplex memory tree maintain")
+    if error:
+        remedy.append(f"the last upkeep failed ({error}): see logs/memory_sweep.log, then "
+                      "simplex memory tree maintain")
+    return _result(name, WARN, detail, "; ".join(remedy))
 
 
 def check_branch_mapping(root: Path) -> dict:

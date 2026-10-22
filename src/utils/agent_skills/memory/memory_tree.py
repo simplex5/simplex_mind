@@ -61,6 +61,11 @@ MIN_TERM_CHARS = 3         # shorter terms are dropped by terms_of()
 SUGGEST_MIN_SCORE = 0.6    # nearest_nodes() drops nodes scoring below this
 LINK_SOURCES = ('write', 'backfill', 'miss', 'manual')
 DERIVED_SOURCES = ('name', 'description', 'member')   # rebuilt; 'miss'/'manual' survive
+# The first automatic build of a machine's tree (memory_tree_backfill.maintain,
+# SIMP-D1-147) waits for the recall scoring battery's chosen settings
+# (SIMP-D1-098): the commit that makes the chosen RecallConfig the default sets
+# this True (SIMP-D1-092), and every machine then builds on its next upkeep.
+TREE_BUILD_READY = False
 
 
 # --- terms ------------------------------------------------------------------
@@ -754,6 +759,8 @@ def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
       placed  active memories linked to at least one active node, the scope
               roots and each scope's `unsorted` node included: placed is
               not "sorted"; nodes, unlike placed, leaves the roots out
+      unsorted  active memories linked under a scope's `unsorted` node
+      unplaced_scopes  {scope: count} of the active memories not placed
       built   False only when the tree needs building: at least one active
               memory and no node other than the scope roots (missing tree
               tables count as no node). Zero active memories, or no
@@ -762,7 +769,7 @@ def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
     {"success": False, "error": ...} when the file cannot be read."""
     db = Path(db_path or memory_db.DB_PATH)
     status = {"success": True, "exists": db.exists(), "tables": False,
-              "active": 0, "nodes": 0, "placed": 0, "built": True}
+              "active": 0, "nodes": 0, "placed": 0, "unsorted": 0, "unplaced_scopes": {}, "built": True}
     if not status["exists"]:
         return status
     try:
@@ -782,6 +789,17 @@ def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
                         "SELECT COUNT(DISTINCT l.entry_id) FROM memory_node_links l "
                         "JOIN memory_nodes n ON n.id = l.node_id JOIN memory_entries e ON e.id = l.entry_id "
                         "WHERE n.is_active = 1 AND e.is_active = 1").fetchone()[0]
+                    status["unsorted"] = con.execute(
+                        "SELECT COUNT(DISTINCT l.entry_id) FROM memory_node_links l "
+                        "JOIN memory_nodes n ON n.id = l.node_id JOIN memory_entries e ON e.id = l.entry_id "
+                        "WHERE n.is_active = 1 AND e.is_active = 1 AND n.path = n.scope || '/' || ?",
+                        (UNSORTED,)).fetchone()[0]
+                    has_scope = "scope" in {r[1] for r in con.execute("PRAGMA table_info(memory_entries)")}
+                    scope_sql = "COALESCE(e.scope, 'global')" if has_scope else "'global'"
+                    status["unplaced_scopes"] = dict(con.execute(
+                        f"SELECT {scope_sql} AS s, COUNT(*) FROM memory_entries e WHERE e.is_active = 1 AND NOT EXISTS "
+                        "(SELECT 1 FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                        "WHERE l.entry_id = e.id AND n.is_active = 1) GROUP BY s ORDER BY s").fetchall())
         finally:
             con.close()
     except sqlite3.Error as e:
@@ -858,18 +876,31 @@ def has_nodes(scope: str) -> bool:
         conn.close()
 
 
+def tree_built() -> bool:
+    """True when this machine's tree is built: an active node below a scope
+    root in any scope (SIMP-D1-147)."""
+    conn = memory_db.get_connection()
+    try:
+        return conn.execute("SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL "
+                            "LIMIT 1").fetchone() is not None
+    finally:
+        conn.close()
+
+
 def file_auto(entry_id: int, content: str, scope: str) -> Optional[Dict[str, Any]]:
     """File a memory with no --path in the tree (SIMP-D1-147, R1/R3): under
     the best node below a scope root nearest_nodes() finds (SUGGEST_MIN_SCORE
     or more; a root is never a target), else
-    under its own scope's '<scope>/unsorted' node, added when missing. Links
-    use source 'write'. {"path", "score"}; score is None for unsorted. None,
-    nothing linked: the tree is not built for the write (has_nodes; the first
-    build is the weekly job's), or a link failed (a WARN on stderr). Never
-    raises."""
+    under its own scope's '<scope>/unsorted' node, added when missing (with
+    the scope's root: a project registered after the first build is filed
+    too). Links use source 'write'. {"path", "score"}; score is None for
+    unsorted. None, nothing linked: the tree is not built on this machine
+    (tree_built; the first build is the weekly job's), the memory's scope is
+    not a registered scope (no node can take it; quietly), or a link failed
+    (a WARN on stderr). Never raises."""
     scope = scope or 'global'
     try:
-        if not has_nodes(scope):
+        if not tree_built() or scope not in known_scopes():
             return None
         # A scope root is no filing target: recall reads a root-linked memory
         # as unplaced. One more than the roots that can rank keeps a non-root.

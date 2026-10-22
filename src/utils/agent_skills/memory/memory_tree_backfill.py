@@ -16,6 +16,10 @@ subject when the ticket has none); the rest is placed by meaning: a memory
 close to a subject node's centroid joins it, the remainder is clustered
 (average linkage over cosine), singletons join the nearest group or
 '<scope>/unsorted'. A level-1 group over DRAFT_SPLIT is split once more.
+
+maintain() (SIMP-D1-147) is the weekly upkeep the memory sweep runs and
+`simplex memory tree maintain` runs by hand: the first build through draft()
+and apply() once memory_tree.TREE_BUILD_READY, then file and grow.
 """
 
 import json
@@ -270,17 +274,23 @@ class _Siblings:
         self.conn.close()
 
 
+def _slug_parts(terms: List[str]) -> List[str]:
+    """The distinct non-empty slugs of `terms`, in order."""
+    parts = []
+    for term in terms:
+        part = slugify(term)
+        if part and part not in parts:
+            parts.append(part)
+    return parts
+
+
 def _auto_slug(terms: List[str], siblings: _Siblings, parent: str) -> str:
     """DRAFT_NAME_TERMS terms joined by '-' ('cluster' when no term survives),
     added under `parent`. When that slug is taken or too similar to a sibling,
     the next pairs of distinctive terms are tried (the first term kept as long
     as possible); only when none clears memory_tree's sibling check does the
     slug get '-2', '-3' — still checked, the first free one when none clears."""
-    parts = []
-    for term in terms:
-        part = slugify(term)
-        if part and part not in parts:
-            parts.append(part)
+    parts = _slug_parts(terms)
     if len(parts) >= DRAFT_NAME_TERMS:
         candidates = ["-".join(c) for c in combinations(parts, DRAFT_NAME_TERMS)]
     else:
@@ -760,4 +770,309 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
         if item["id"] in refused:
             item["reason"] = f"link refused: {refused[item['id']]}"
     result.update(placed=len(active) - len(unplaced), active=len(active), unplaced=unplaced)
+    return result
+
+
+# --- maintain (SIMP-D1-147) -------------------------------------------------
+#
+# The weekly upkeep, run inside memory_sweep.py (R2) and by `simplex memory tree
+# maintain`: build the first tree once TREE_BUILD_READY, file every memory left
+# unplaced through memory_tree.file_auto (R3, the one filing rule), and grow new
+# level-1 nodes out of each scope's unsorted node. Links use the existing
+# sources (R1). Each step is guarded: one that fails is reported in `errors`
+# and the others still run; maintain never raises.
+
+WAITING_REASON = "waits for the recall settings (SIMP-D1-098, SIMP-D1-092)"
+AUTO_DESCRIPTION = "Memories about {terms}."     # an automatic node's description, from its terms
+AUTO_DESCRIPTION_EMPTY = "Memories grouped by the weekly memory tree upkeep."
+
+
+def _auto_description(terms: List[str], unsorted: bool = False) -> str:
+    """The description of a node the upkeep makes (the draft leaves it for a
+    reviewer; apply refuses a node without one)."""
+    if unsorted:
+        return memory_tree.UNSORTED_DESCRIPTION
+    return AUTO_DESCRIPTION.format(terms=", ".join(terms)) if terms else AUTO_DESCRIPTION_EMPTY
+
+
+def _describe(path: Path) -> None:
+    """Fill every empty description of a draft file in place, from the node's
+    terms (unsorted: memory_tree.UNSORTED_DESCRIPTION)."""
+    import yaml
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    nodes = list((yaml.safe_load(text) or {}).get("nodes") or [])
+    lines, k = [], 0
+    for line in text.split("\n"):
+        if line == '    description: ""' and k < len(nodes):
+            node = nodes[k]
+            k += 1
+            terms = [t.strip() for t in str(node.get("terms") or "").split(",") if t.strip()]
+            line = f"    description: {_q(_auto_description(terms, node.get('seed') == UNSORTED))}"
+        lines.append(line)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines))
+
+
+def _active_count(conn) -> int:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'").fetchone() is None:
+        return 0
+    return conn.execute("SELECT COUNT(*) FROM memory_entries WHERE is_active = 1").fetchone()[0]
+
+
+def _build_step(dry_run: bool, result: Dict[str, Any]) -> bool:
+    """Build the tree when it has no node below a scope root and memory.db has
+    active memories: draft, fill the descriptions, apply (which checks, backs
+    up and only adds). True when the tree is built afterwards, so the file and
+    grow steps may run."""
+    db_path = Path(memory_db.DB_PATH)
+    if not db_path.is_file():
+        result["build"] = "empty"
+        return False
+    conn = _ro_connect(db_path)
+    try:
+        active = _active_count(conn)
+        nodes = _tree_node_count(conn)
+    finally:
+        conn.close()
+    result["active"] = active
+    if nodes:
+        result["build"] = "exists"
+        return True
+    if not active:
+        result["build"] = "empty"
+        return False
+    if not memory_tree.TREE_BUILD_READY:
+        result["build"] = "waiting"
+        result["reason"] = WAITING_REASON
+        return False
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        drafted = draft(Path(tmp) / "memory_tree_draft.yaml" if dry_run else None)
+        if drafted["success"]:
+            _describe(Path(drafted["path"]))
+            applied = apply(drafted["path"], dry_run=dry_run)
+    if not drafted["success"]:
+        applied = drafted
+    if not applied["success"]:
+        result["build"] = "error"
+        details = applied.get("errors") or []
+        result["errors"].append(f"build: {applied['error']}" + (f" ({'; '.join(details[:3])})" if details else ""))
+        return False
+    result["build"] = "built"
+    result["nodes"] = len(applied["nodes"])
+    result["placed"] = applied["placed"]
+    if not dry_run:
+        result["draft"] = drafted["path"]
+        result["backup"] = applied.get("backup")
+    return not dry_run
+
+
+def _file_step(dry_run: bool, result: Dict[str, Any]) -> None:
+    """Every active memory linked under no active node goes through
+    memory_tree.file_auto (R3). A memory whose scope is not a registered
+    scope (a project removed from projects.yaml) cannot be filed: it is
+    counted under 'unregistered', by scope."""
+    conn = _ro_connect(Path(memory_db.DB_PATH))
+    try:
+        rows = conn.execute(
+            "SELECT e.id, e.content, e.scope FROM memory_entries e WHERE e.is_active = 1 AND NOT EXISTS "
+            "(SELECT 1 FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+            "WHERE l.entry_id = e.id AND n.is_active = 1) ORDER BY e.id").fetchall()
+    finally:
+        conn.close()
+    known = set(memory_tree.known_scopes())
+    filable = []
+    for r in rows:
+        scope = r["scope"] or "global"
+        if scope in known:
+            filable.append(r)
+        else:
+            result["unregistered"][scope] = result["unregistered"].get(scope, 0) + 1
+    if dry_run:
+        result["filed"] = len(filable)
+        return
+    for r in filable:
+        if memory_tree.file_auto(r["id"], r["content"] or "", r["scope"] or "global") is None:
+            result["unfiled"] += 1
+        else:
+            result["filed"] += 1
+
+
+def _grow_slugs(terms: List[str], siblings: _Siblings, parent: str) -> List[Tuple[str, bool]]:
+    """The slugs a grown node tries, in order, as (slug, allow_similar): the
+    draft's own candidates (_auto_slug's term pairs), then the first 3 and 4
+    terms, each kept only when it clears memory_tree's sibling rule; last the
+    draft's suffixed fallback, added with allow_similar so that no group stays
+    in unsorted for want of a name."""
+    parts = _slug_parts(terms)
+    if len(parts) >= DRAFT_NAME_TERMS:
+        candidates = ["-".join(c) for c in combinations(parts, DRAFT_NAME_TERMS)]
+    else:
+        candidates = ["-".join(parts) or "cluster"]
+    for n in (3, 4):
+        longer = "-".join(parts[:n])
+        if len(parts) >= n and longer not in candidates:
+            candidates.append(longer)
+    tries = [(slug, False) for slug in candidates if siblings.clears(parent, slug)]
+    base = candidates[0]
+    fallback = next(f"{base}-{n}" for n in range(2, siblings.count(parent) + 3) if siblings.free(parent, f"{base}-{n}"))
+    return tries + [(fallback, True)]
+
+
+def _grow_step(dry_run: bool, result: Dict[str, Any]) -> None:
+    """Cluster each scope's unsorted node's members (cluster() at DRAFT_JOIN
+    over their stored embeddings); a group of DRAFT_MIN_CHILD or more becomes
+    a new level-1 node named as the draft names one, and its members move
+    there with the source their unsorted link had. Memories with no embedding
+    stay."""
+    conn = _ro_connect(Path(memory_db.DB_PATH))
+    try:
+        holders = [r for r in conn.execute("SELECT id, path, scope FROM memory_nodes WHERE is_active = 1 "
+                                           "AND parent_path IS NOT NULL ORDER BY path")
+                   if memory_tree.is_unsorted(r["path"])]
+        if not holders:
+            return
+        everyone = conn.execute("SELECT id, content, scope, expires_at FROM memory_entries "
+                                "WHERE is_active = 1 ORDER BY id").fetchall()
+        plans = []
+        for holder in holders:
+            members = conn.execute(
+                "SELECT e.id, e.embedding, l.source FROM memory_node_links l "
+                "JOIN memory_entries e ON e.id = l.entry_id WHERE l.node_id = ? AND e.is_active = 1 "
+                "ORDER BY e.id", (holder["id"],)).fetchall()
+            vectors = _vectors(members)
+            groups = [g for g in cluster(sorted(vectors), vectors, DRAFT_JOIN) if len(g) >= DRAFT_MIN_CHILD]
+            if groups:
+                siblings = conn.execute("SELECT path, parent_path, name, is_active FROM memory_nodes "
+                                        "WHERE parent_path = ?", (holder["scope"],)).fetchall()
+                plans.append((holder, groups, {m["id"]: m["source"] for m in members}, siblings))
+    finally:
+        conn.close()
+    if not plans:
+        return
+    scorer = _TermScorer(everyone)
+    try:
+        for holder, groups, sources, existing in plans:
+            scope = holder["scope"]
+            siblings = _Siblings()
+            siblings.conn.executemany("INSERT INTO memory_nodes VALUES (?, ?, ?, ?)",
+                                      [(r["path"], r["parent_path"], r["name"], r["is_active"]) for r in existing])
+            try:
+                for group in groups:
+                    terms = scorer.terms(group, scope)
+                    tries = _grow_slugs(terms, siblings, scope)
+                    if dry_run:
+                        siblings.add(scope, tries[0][0])
+                        result["grown"].append(f"{scope}/{tries[0][0]}")
+                        result["moved"] += len(group)
+                        continue
+                    for slug, allow_similar in tries:
+                        path = f"{scope}/{slug}"
+                        added = memory_tree.add_node(path, description=_auto_description(terms[:DRAFT_SHOW_TERMS]),
+                                                     name=memory_tree._default_name(path), allow_similar=allow_similar)
+                        if added["success"] or not added.get("similar"):
+                            break
+                    if not added["success"]:
+                        result["errors"].append(f"grow: {added['error']}")
+                        continue
+                    siblings.add(scope, slug)
+                    result["grown"].append(path)
+                    by_source: Dict[str, List[Tuple[int, str]]] = {}
+                    for mid in group:
+                        source = sources.get(mid)
+                        by_source.setdefault(source if source in memory_tree.LINK_SOURCES else "write",
+                                             []).append((mid, path))
+                    linked = set()
+                    for source, pairs in sorted(by_source.items()):
+                        links = memory_tree.link_many(pairs, source=source)
+                        if not links["success"]:
+                            result["errors"].append(f"grow: {links['error']}")
+                            continue
+                        refused = {r["entry_id"] for r in links.get("refusals", [])}
+                        for r in links.get("refusals", []):
+                            result["errors"].append(f"grow: memory #{r['entry_id']} under {path}: {r['error']}")
+                        linked |= {mid for mid, _ in pairs if mid not in refused}
+                    # Linked under the new node first, then out of unsorted: a
+                    # failure on the way never leaves a memory with no place.
+                    for mid in sorted(linked):
+                        res = memory_tree.unlink(mid, holder["path"])
+                        if res["success"]:
+                            result["moved"] += 1
+                        else:
+                            result["errors"].append(f"grow: {res['error']}")
+            finally:
+                siblings.close()
+    finally:
+        scorer.close()
+
+
+def _maintain_summary(result: Dict[str, Any]) -> str:
+    dry = result["dry_run"]
+    build = result["build"]
+    if build == "empty":
+        text = "no memories yet: nothing to build or file"
+    elif build == "waiting":
+        text = f"not built: {result.get('active', 0)} active memories; the first build {WAITING_REASON}"
+    elif build == "error" and "filed" not in result.get("ran", ()):
+        text = "not built"
+    else:
+        parts = []
+        if build == "built":
+            parts.append(f"{'would build' if dry else 'built'} {result['nodes']} node(s), "
+                         f"{result['placed']} of {result['active']} active memories placed"
+                         + (f" (backup {result['backup']})" if result.get("backup") else ""))
+        if "filed" in result.get("ran", ()):
+            unregistered = result["unregistered"]
+            parts.append(f"{'would file' if dry else 'filed'} {result['filed']}"
+                         + (f", {result['unfiled']} not filed" if result["unfiled"] else "")
+                         + (f", {sum(unregistered.values())} in unregistered scope(s) ({', '.join(sorted(unregistered))})"
+                            if unregistered else ""))
+        if "grown" in result.get("ran", ()):
+            grown = result["grown"]
+            parts.append(f"{'would grow' if dry else 'grew'} {len(grown)} node(s)"
+                         + (f" ({', '.join(grown)})" if grown else "")
+                         + f", {'would move' if dry else 'moved'} {result['moved']} from unsorted")
+        text = "; ".join(parts) or "tree exists"
+    errors = result["errors"]
+    if errors:
+        text += f"; {len(errors)} error(s): {errors[0]}" + (" ..." if len(errors) > 1 else "")
+    if dry:
+        text += " (dry run, nothing written)"
+    return text
+
+
+def maintain(dry_run: bool = False) -> Dict[str, Any]:
+    """The weekly memory tree upkeep (SIMP-D1-147): build, file, grow (see
+    above). dry_run computes and reports, writing nothing. Never raises.
+    {"success", "dry_run", "build": "built"|"waiting"|"exists"|"empty"|"error",
+     "filed", "unfiled", "unregistered": {scope: n}, "grown": [paths], "moved",
+     "errors": [...], "summary"};
+    a build adds "nodes", "placed" and (not a dry run) "draft" and "backup",
+    waiting adds "reason"."""
+    result: Dict[str, Any] = {"success": True, "dry_run": dry_run, "build": "error", "filed": 0, "unfiled": 0,
+                              "unregistered": {}, "grown": [], "moved": 0, "errors": [], "ran": []}
+    try:
+        built = _build_step(dry_run, result)
+    except Exception as e:
+        result["build"] = "error"
+        result["errors"].append(f"build: {type(e).__name__}: {e}")
+        try:
+            conn = _ro_connect(Path(memory_db.DB_PATH))
+            try:
+                built = _tree_node_count(conn) > 0
+            finally:
+                conn.close()
+        except Exception:
+            built = False
+    if built:
+        for name, step in (("filed", _file_step), ("grown", _grow_step)):
+            result["ran"].append(name)
+            try:
+                step(dry_run, result)
+            except Exception as e:
+                result["errors"].append(f"{'file' if name == 'filed' else 'grow'}: {type(e).__name__}: {e}")
+    result["success"] = not result["errors"]
+    result["summary"] = _maintain_summary(result)
+    del result["ran"]
     return result

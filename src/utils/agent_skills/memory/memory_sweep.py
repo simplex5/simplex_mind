@@ -30,8 +30,15 @@ Never proposed: preferences (they only leave via a user correction or
 --supersedes), entries already superseded or carrying an expires_at, ids
 already pending, and (id, rule) pairs the user rejected before.
 
+Memory tree upkeep (SIMP-D1-147, R2): after its own work every run, a dry run
+included, calls memory_tree_backfill.maintain (build the tree once ready, file
+unplaced memories, grow nodes out of unsorted) and prints its summary as one
+`TREE <summary>` line. Fail-open: it never changes the sweep's exit code or
+its candidates.
+
 State: database/memory/memory_sweep_state.json (machine-local, gitignored)
     {last_run, last_run_summary, last_run_error,
+     tree_maintain: {at, summary, error},
      pending:  [{id, rule, reason, snippet, type, importance, authored, scope, queued_at}],
      applied:  [... + approved_at, retire_result],
      rejected: [{id, rule, rejected_at, ...}]}
@@ -316,6 +323,21 @@ def refresh_pending(state: dict) -> int:
 
 # ------------------------------------------------------------------ commands
 
+def tree_upkeep(dry_run: bool = False) -> tuple:
+    """(summary, error) of memory_tree_backfill.maintain; error is None when
+    every step succeeded. Never raises: an import or a crash is the error."""
+    try:
+        try:
+            from . import memory_tree_backfill
+        except ImportError:
+            import memory_tree_backfill
+        res = memory_tree_backfill.maintain(dry_run=dry_run)
+        error = "; ".join(res.get("errors") or []) or None
+        return res.get("summary") or "", (error[:300] if error else None)
+    except Exception as e:
+        return f"upkeep failed: {type(e).__name__}: {e}", f"{type(e).__name__}: {e}"[:300]
+
+
 def run(dry_run: bool = False) -> int:
     state = load_state()
     n_dropped = refresh_pending(state)
@@ -329,6 +351,7 @@ def run(dry_run: bool = False) -> int:
                f"{len(state['pending'])} already pending")
     print(summary)
     if dry_run:
+        print(f"TREE {tree_upkeep(dry_run=True)[0]}")
         print("DRY RUN — nothing written.")
         return 0
     for c in queued:
@@ -337,6 +360,13 @@ def run(dry_run: bool = False) -> int:
     state["last_run"] = _now()
     state["last_run_summary"] = summary
     state["last_run_error"] = None
+    save_state(state)
+    # The tree upkeep runs after the sweep's own state is saved: nothing it
+    # does can cost the queue (R2, fail-open).
+    tree_summary, tree_error = tree_upkeep()
+    print(f"TREE {tree_summary}")
+    journal(f"TREE {tree_summary}")
+    state["tree_maintain"] = {"at": _now(), "summary": tree_summary, "error": tree_error}
     save_state(state)
     return 0
 

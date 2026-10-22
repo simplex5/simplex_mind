@@ -668,11 +668,30 @@ def test_file_auto_on_an_empty_tree_links_nothing(tree):
 def test_file_auto_of_a_project_memory_uses_only_its_own_scope(tree):
     # global/tools would score 1.0, but an alpha memory may not link under it (R8)
     tree.add_node("global/tools", description="bracket tolerances")
-    eid = _entry(tree.db, "bracket tolerances")
-    assert tree.file_auto(eid, "bracket tolerances", "alpha") is None   # alpha has no tree yet
     tree.add_node("alpha/paint", description="paint booth humidity")
+    eid = _entry(tree.db, "bracket tolerances")
     assert tree.file_auto(eid, "bracket tolerances", "alpha") == {"path": "alpha/unsorted", "score": None}
     assert _links(tree.db, eid) == [{"path": "alpha/unsorted", "source": "write"}]
+
+
+def test_file_auto_files_a_scope_with_no_node_on_a_built_tree(tree):
+    """SIMP-D1-147: built is machine-wide; a project with no node yet (registered
+    after the first build) gets its root and <scope>/unsorted."""
+    tree.add_node("global/tools", description="bracket tolerances")
+    assert _node(tree.db, "alpha") is None
+    eid = _entry(tree.db, "bracket tolerances")
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") == {"path": "alpha/unsorted", "score": None}
+    assert _node(tree.db, "alpha")["parent_path"] is None
+    assert _node(tree.db, "alpha/unsorted")["description"] == tree.UNSORTED_DESCRIPTION
+    assert _links(tree.db, eid) == [{"path": "alpha/unsorted", "source": "write"}]
+
+
+def test_file_auto_of_an_unregistered_scope_files_nothing_quietly(tree, capsys):
+    tree.add_node("global/tools", description="bracket tolerances")
+    eid = _entry(tree.db, "bracket tolerances", scope="beta")
+    assert tree.file_auto(eid, "bracket tolerances", "beta") is None
+    assert capsys.readouterr().err == ""
+    assert _links(tree.db, eid) == [] and _node(tree.db, "beta") is None
 
 
 @pytest.mark.parametrize("case", ["missing-entry", "retired-entry", "link-raises", "unsorted-merged"])

@@ -697,3 +697,313 @@ def test_an_interrupted_apply_completes_on_rerun(bf, monkeypatch, capsys):
     assert out[2].startswith('OK node alpha/unsorted added ("unsorted", ')
     assert out[3] == "OK 3 link(s) added, 0 already present, under 2 node(s)"
     assert out[-1] == "placed 3 of 3 active memories"
+
+
+# --- maintain: the weekly upkeep (SIMP-D1-147) -------------------------------
+
+@pytest.fixture
+def up(bf, monkeypatch):
+    """bf with the draft's default folder in tmp and the build switch off."""
+    monkeypatch.setattr(bf, "MEMORY_DIR", bf.tmp / "memdir")
+    monkeypatch.setattr(bf.tree, "TREE_BUILD_READY", False)
+    return bf
+
+
+def _counts(bf):
+    return {t: _rows(bf.db, f"SELECT COUNT(*) AS n FROM {t}")[0]["n"] for t in bf.TREE_TABLES}
+
+
+def _links_of(bf, entry_id):
+    return _rows(bf.db, "SELECT n.path, l.source FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                        "WHERE l.entry_id = ? ORDER BY n.path", (entry_id,))
+
+
+def _drafts(bf):
+    folder = bf.tmp / "memdir"
+    return sorted(folder.glob("memory_tree_draft-*.yaml")) if folder.is_dir() else []
+
+
+def _seed_memories(bf):
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
+    ids = [_mem(bf, f"paint primer coat {n}", vec=[1, n / 10, 0, 0], tags=["ALPH-T9-001"]) for n in range(2)]
+    ids += [_mem(bf, "weld bracket fillet", vec=[0, 1, 0, 0]), _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])]
+    ids += [_mem(bf, "office wifi password rotation"), _mem(bf, "global tooling fact", scope="global")]
+    return ids
+
+
+def test_maintain_waits_on_an_empty_tree_until_the_build_is_ready(up):
+    _seed_memories(up)
+    before = _counts(up)
+    result = up.maintain()
+    assert (result["success"], result["build"], result["filed"], result["grown"], result["moved"]) == (
+        True, "waiting", 0, [], 0)
+    assert result["reason"] == "waits for the recall settings (SIMP-D1-098, SIMP-D1-092)"
+    assert result["summary"] == ("not built: 6 active memories; the first build waits for the recall settings "
+                                 "(SIMP-D1-098, SIMP-D1-092)")
+    assert _counts(up) == before and up.backups == [] and _drafts(up) == []
+
+
+def test_maintain_with_no_memories_does_nothing(up, monkeypatch):
+    monkeypatch.setattr(up.tree, "TREE_BUILD_READY", True)
+    result = up.maintain()
+    assert (result["success"], result["build"]) == (True, "empty")
+    assert result["summary"] == "no memories yet: nothing to build or file"
+    assert not up.db.DB_PATH.exists()          # never created
+    up.db.get_connection().close()             # an empty, migrated memory.db
+    assert up.maintain()["build"] == "empty"
+    assert up.backups == [] and _drafts(up) == []
+
+
+def test_maintain_builds_the_tree_once_ready(up, monkeypatch):
+    monkeypatch.setattr(up.tree, "TREE_BUILD_READY", True)
+    ids = _seed_memories(up)
+    result = up.maintain()
+    assert (result["success"], result["build"], result["errors"]) == (True, "built", []), result
+    assert up.backups == ["backup"] and result["backup"] == str(up.tmp / "backups" / "stamp")
+    status = up.tree.tree_status()
+    assert status["placed"] == status["active"] == len(ids) == result["placed"]
+    assert result["summary"].startswith(f"built {result['nodes']} node(s), 6 of 6 active memories placed (backup ")
+    nodes = _rows(up.db, "SELECT path, description FROM memory_nodes WHERE parent_path IS NOT NULL ORDER BY path")
+    assert {n["path"] for n in nodes} >= {"alpha/paint", "alpha/unsorted"}
+    assert all(n["description"] for n in nodes)
+    described = {n["path"]: n["description"] for n in nodes}
+    assert described["alpha/unsorted"] == up.tree.UNSORTED_DESCRIPTION
+    assert described["alpha/paint"].startswith("Memories about ")
+    assert {link["source"] for i in ids for link in _links_of(up, i)} == {"backfill"}
+    # the filled draft stays as the record of the build
+    assert _drafts(up) == [Path(result["draft"])]
+    assert 'description: ""' not in Path(result["draft"]).read_text(encoding="utf-8")
+    # the next upkeep finds it built
+    again = up.maintain()
+    assert (again["build"], again["filed"], up.backups) == ("exists", 0, ["backup"])
+
+
+def test_maintain_on_a_built_tree_files_unlinked_memories_through_file_auto(up, monkeypatch):
+    up.tree.add_node("alpha/fab", description="bracket tolerances and welding jigs")
+    placed = _mem(up, "paint booth humidity")
+    up.tree.link(placed, "alpha/fab", source="manual")
+    near = _mem(up, "bracket tolerances for the frame jig")
+    far = _mem(up, "anodized hinge pins")
+    stray = _mem(up, "a memory of an unregistered project", scope="beta")
+    calls = []
+    real = up.tree.file_auto
+
+    def spy(entry_id, content, scope):
+        calls.append(entry_id)
+        return real(entry_id, content, scope)
+    monkeypatch.setattr(up.tree, "file_auto", spy)
+    result = up.maintain()
+    assert (result["success"], result["build"], result["filed"], result["unfiled"]) == (True, "exists", 2, 0)
+    assert result["unregistered"] == {"beta": 1}             # counted apart, never sent to file_auto
+    assert calls == [near, far]                              # the placed memory is not touched
+    assert _links_of(up, near) == [{"path": "alpha/fab", "source": "write"}]
+    assert _links_of(up, far) == [{"path": "alpha/unsorted", "source": "write"}]
+    assert _links_of(up, placed) == [{"path": "alpha/fab", "source": "manual"}]
+    assert _links_of(up, stray) == []
+    assert result["summary"] == ("filed 2, 1 in unregistered scope(s) (beta); grew 0 node(s), "
+                                 "moved 0 from unsorted")
+
+
+def test_maintain_files_a_project_with_no_node_under_its_own_unsorted(up):
+    """SIMP-D1-147: a project registered after the first build (no node of its
+    own) gets <scope>/unsorted, its root made with it."""
+    up.tree.add_node("global/tools", description="bench clamp jaws")
+    eid = _mem(up, "an alpha memory about anodized hinge pins")
+    assert _rows(up.db, "SELECT path FROM memory_nodes WHERE scope = 'alpha'") == []
+    result = up.maintain()
+    assert (result["success"], result["filed"], result["unregistered"]) == (True, 1, {})
+    assert _links_of(up, eid) == [{"path": "alpha/unsorted", "source": "write"}]
+    assert {r["path"] for r in _rows(up.db, "SELECT path FROM memory_nodes WHERE scope = 'alpha'")} == {
+        "alpha", "alpha/unsorted"}
+
+
+def _unsorted_world(bf):
+    """A built alpha tree whose unsorted node holds 3 alike memories, 2 others
+    alike and one with no embedding."""
+    bf.tree.add_node("alpha/paint", description="paint booth humidity")
+    bf.tree.add_node("alpha/unsorted", description=bf.tree.UNSORTED_DESCRIPTION, allow_similar=True)
+    weld = [_mem(bf, "weld bracket fillet size", vec=[0, 1, 0, 0]),
+            _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0]),
+            _mem(bf, "weld bracket grinding", vec=[0.05, 0.98, 0, 0.05])]
+    pair = [_mem(bf, "harness connector pinout", vec=[0, 0, 0, 1]),
+            _mem(bf, "harness connector crimp", vec=[0.1, 0, 0, 0.99])]
+    bare = _mem(bf, "weld bracket notes with no embedding")
+    for mid, source in zip(weld + pair + [bare], ["backfill", "write", "write", "write", "write", "write"]):
+        assert bf.tree.link(mid, "alpha/unsorted", source=source)["success"]
+    return weld, pair, bare
+
+
+def test_grow_turns_three_alike_unsorted_memories_into_a_node(up):
+    weld, pair, bare = _unsorted_world(up)
+    result = up.maintain()
+    assert result["success"] and result["errors"] == [], result
+    assert len(result["grown"]) == 1 and result["moved"] == 3
+    path = result["grown"][0]
+    assert path.startswith("alpha/") and path.count("/") == 1 and path != "alpha/unsorted"
+    assert "weld" in path and "bracket" in path
+    node = _rows(up.db, "SELECT name, description, parent_path FROM memory_nodes WHERE path = ?", (path,))[0]
+    assert node["parent_path"] == "alpha" and node["name"] == path.split("/")[1].replace("-", " ")
+    assert node["description"].startswith("Memories about ")
+    # moved with the source their unsorted link had
+    assert [_links_of(up, m) for m in weld] == [[{"path": path, "source": "backfill"}],
+                                                [{"path": path, "source": "write"}],
+                                                [{"path": path, "source": "write"}]]
+    # two alike are not enough; no embedding stays
+    for mid in pair + [bare]:
+        assert _links_of(up, mid) == [{"path": "alpha/unsorted", "source": "write"}]
+    assert result["summary"] == f"filed 0; grew 1 node(s) ({path}), moved 3 from unsorted"
+    # the next run finds nothing more to grow
+    again = up.maintain()
+    assert (again["grown"], again["moved"]) == ([], 0)
+
+
+def test_grow_names_a_new_node_clear_of_its_siblings(up):
+    weld, _, _ = _unsorted_world(up)
+    first = up.maintain()["grown"][0]
+    # three more alike memories whose top terms are the same: the name moves on
+    more = [_mem(up, "weld bracket fillet size again", vec=[0, 1, 0, 0]),
+            _mem(up, "weld bracket preheat again", vec=[0, 0.99, 0.1, 0]),
+            _mem(up, "weld bracket grinding again", vec=[0.05, 0.98, 0, 0.05])]
+    for mid in more:
+        up.tree.link(mid, "alpha/unsorted", source="write")
+    result = up.maintain()
+    assert result["success"], result
+    assert len(result["grown"]) == 1 and result["grown"][0] != first
+
+
+def test_dry_run_writes_nothing_on_a_built_tree(up):
+    _unsorted_world(up)
+    loose = _mem(up, "anodized hinge pins")
+    before = _counts(up), _rows(up.db, "SELECT * FROM memory_node_links ORDER BY entry_id, node_id")
+    result = up.maintain(dry_run=True)
+    assert (result["success"], result["dry_run"], result["filed"], result["moved"]) == (True, True, 1, 3)
+    assert len(result["grown"]) == 1
+    assert (_counts(up), _rows(up.db, "SELECT * FROM memory_node_links ORDER BY entry_id, node_id")) == before
+    assert _links_of(up, loose) == []
+    assert result["summary"] == (f"would file 1; would grow 1 node(s) ({result['grown'][0]}), would move 3 "
+                                 "from unsorted (dry run, nothing written)")
+    # the real run does what the dry run said
+    real = up.maintain()
+    assert (real["filed"], real["grown"], real["moved"]) == (1, result["grown"], 3)
+
+
+def test_dry_run_of_a_build_writes_nothing(up, monkeypatch):
+    monkeypatch.setattr(up.tree, "TREE_BUILD_READY", True)
+    _seed_memories(up)
+    before = _counts(up)
+    result = up.maintain(dry_run=True)
+    assert (result["success"], result["build"], result["placed"]) == (True, "built", 6), result
+    assert "draft" not in result and "backup" not in result
+    assert result["summary"].startswith("would build ") and result["summary"].endswith("(dry run, nothing written)")
+    assert _counts(up) == before and up.backups == [] and _drafts(up) == []
+
+
+@pytest.mark.parametrize("broken", ["_build_step", "_file_step", "_grow_step"])
+def test_a_step_that_raises_is_reported_and_the_others_still_run(up, monkeypatch, broken):
+    weld, _, _ = _unsorted_world(up)
+    loose = _mem(up, "anodized hinge pins")
+
+    def boom(dry_run, result):
+        raise RuntimeError("disk gone")
+    monkeypatch.setattr(up, broken, boom)
+    result = up.maintain()
+    step = {"_build_step": "build", "_file_step": "file", "_grow_step": "grow"}[broken]
+    assert result["success"] is False
+    assert result["errors"] == [f"{step}: RuntimeError: disk gone"]
+    assert result["summary"].endswith(f"; 1 error(s): {step}: RuntimeError: disk gone")
+    assert (result["filed"] == 1) is (broken != "_file_step")
+    assert (result["moved"] == 3) is (broken != "_grow_step")
+    assert (_links_of(up, loose) != []) is (broken != "_file_step")
+
+
+def test_maintain_never_raises(up, monkeypatch):
+    monkeypatch.setattr(up, "_ro_connect", lambda path: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    _mem(up, "a memory")
+    result = up.maintain()
+    assert (result["success"], result["build"]) == (False, "error")
+    assert result["errors"] == ["build: OperationalError: locked"]
+    assert result["summary"] == "not built; 1 error(s): build: OperationalError: locked"
+
+
+def test_maintain_cli_prints_the_summary_and_exits_by_success(up, monkeypatch, capsys):
+    from memory import memory_tree_cli
+    _unsorted_world(up)
+    assert memory_tree_cli.main(["maintain", "--dry-run"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1 and out[0].startswith("OK would file 0; would grow 1 node(s)")
+    assert memory_tree_cli.main(["maintain", "--dry-run", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert (data["success"], data["dry_run"], data["moved"]) == (True, True, 3)
+
+    def boom(dry_run, result):
+        raise RuntimeError("disk gone")
+    monkeypatch.setattr(up, "_grow_step", boom)
+    assert memory_tree_cli.main(["maintain"]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("ERROR filed 0; grew 0 node(s), moved 0 from unsorted; 1 error(s): grow:")
+    assert out[1:] == ["  grow: RuntimeError: disk gone"]
+    assert memory_tree_cli.main(["maintain", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["errors"] == ["grow: RuntimeError: disk gone"]
+
+
+def _alike_in_unsorted(bf, contents):
+    """Three alike memories in alpha/unsorted, one per content (the same words
+    in other orders: identical contents are refused)."""
+    vecs = ([0, 1, 0, 0], [0, 0.99, 0.1, 0], [0.05, 0.98, 0, 0.05])
+    ids = [_mem(bf, content, vec=v) for content, v in zip(contents, vecs)]
+    for mid in ids:
+        assert bf.tree.link(mid, "alpha/unsorted", source="write")["success"]
+    return ids
+
+
+def test_grow_takes_more_terms_when_every_pair_is_taken(up, monkeypatch):
+    """Every two-term name is a path a merged node still holds: the first three
+    terms make the name, no near-duplicate allowed."""
+    up.tree.add_node("alpha/paint", description="paint booth humidity")
+    up.tree.add_node("alpha/unsorted", description=up.tree.UNSORTED_DESCRIPTION, allow_similar=True)
+    ids = _alike_in_unsorted(up, ["fan jig zygomorphically", "jig zygomorphically fan", "zygomorphically fan jig"])
+    scorer = up._TermScorer(_rows(up.db, "SELECT id, content, scope, expires_at FROM memory_entries"))
+    parts = up._slug_parts(scorer.terms(ids, "alpha"))
+    scorer.close()
+    assert len(parts) == 3
+    for a, b in [(0, 1), (0, 2), (1, 2)]:
+        path = f"alpha/{parts[a]}-{parts[b]}"
+        assert up.tree.add_node(path, allow_similar=True)["success"]
+        assert up.tree.merge_node(path, "alpha/paint")["success"]           # deactivated: the path stays taken
+    calls = []
+    real = up.tree.add_node
+
+    def spy(path, **kw):
+        calls.append((path, kw.get("allow_similar")))
+        return real(path, **kw)
+    monkeypatch.setattr(up.tree, "add_node", spy)
+    result = up.maintain()
+    assert result["success"], result
+    assert result["grown"] == ["alpha/" + "-".join(parts)] and result["moved"] == 3
+    assert calls == [("alpha/" + "-".join(parts), False)]
+    assert all(_links_of(up, m) == [{"path": "alpha/" + "-".join(parts), "source": "write"}] for m in ids)
+
+
+def test_grow_adds_a_similar_name_rather_than_leave_a_group_in_unsorted(up, monkeypatch):
+    """Two terms, their name taken by an active sibling and no longer name to
+    try: the draft's suffixed name is added with allow_similar."""
+    up.tree.add_node("alpha/unsorted", description=up.tree.UNSORTED_DESCRIPTION, allow_similar=True)
+    ids = _alike_in_unsorted(up, ["weld bracket", "bracket weld", "weld bracket weld bracket"])
+    scorer = up._TermScorer(_rows(up.db, "SELECT id, content, scope, expires_at FROM memory_entries"))
+    parts = up._slug_parts(scorer.terms(ids, "alpha"))
+    scorer.close()
+    taken = "alpha/" + "-".join(parts)
+    assert len(parts) == 2 and up.tree.add_node(taken)["success"]
+    calls = []
+    real = up.tree.add_node
+
+    def spy(path, **kw):
+        calls.append((path, kw.get("allow_similar")))
+        return real(path, **kw)
+    monkeypatch.setattr(up.tree, "add_node", spy)
+    result = up.maintain()
+    assert result["success"], result
+    assert result["grown"] == [f"{taken}-2"] and result["moved"] == 3
+    assert calls == [(f"{taken}-2", True)]
+    assert all(_links_of(up, m) == [{"path": f"{taken}-2", "source": "write"}] for m in ids)
+    assert up.maintain(dry_run=True)["grown"] == []          # nothing left in unsorted to grow

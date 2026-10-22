@@ -1383,19 +1383,23 @@ def test_statusline_unreadable_copy_warns_and_never_fails(fake_repo, home, monke
 
 # check_memory_tree (tree_status: memory_tree.py)
 
-def _memory_db(root, version, memories=0, nodes=(), links=()):
+def _memory_db(root, version, memories=0, nodes=(), links=(), scopes=None):
     """A memory.db under root at schema `version` (5: no tree tables, 6: with
     them), `memories` active entries plus one inactive, `nodes` paths
-    (a path without '/' is a scope root) and `links` (entry id, path)."""
+    (a path without '/' is a scope root) and `links` (entry id, path).
+    `scopes` (one per memory) adds a scope column; without it there is none."""
     import sqlite3
     from memory import memory_db
     db = root / "database" / "memory" / "memory.db"
     con = sqlite3.connect(db)
     try:
         con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT, "
-                    "is_active INTEGER DEFAULT 1)")
+                    "is_active INTEGER DEFAULT 1" + (", scope TEXT" if scopes else "") + ")")
         for i in range(memories):
-            con.execute("INSERT INTO memory_entries (content) VALUES (?)", (f"memory {i}",))
+            if scopes:
+                con.execute("INSERT INTO memory_entries (content, scope) VALUES (?, ?)", (f"memory {i}", scopes[i]))
+            else:
+                con.execute("INSERT INTO memory_entries (content) VALUES (?)", (f"memory {i}",))
         con.execute("INSERT INTO memory_entries (content, is_active) VALUES ('retired', 0)")
         if version >= 6:
             memory_db._migration_6_memory_tree(con)
@@ -1426,7 +1430,8 @@ def test_tree_status_without_the_tree_tables_is_not_built_and_adds_none(fake_rep
     db = _memory_db(fake_repo(), 5, memories=3)
     before = _tables(db)
     assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": False,
-                                           "active": 3, "nodes": 0, "placed": 0, "built": False}
+                                           "active": 3, "nodes": 0, "placed": 0, "unsorted": 0,
+                                           "unplaced_scopes": {}, "built": False}
     assert _tables(db) == before == ["memory_entries"]
 
 
@@ -1443,7 +1448,21 @@ def test_tree_status_of_a_loaded_tree_counts_nodes_and_placed(fake_repo):
                     links=((1, "global/tools"), (1, "global/tools/clamps"), (2, "global/tools/clamps"),
                            (5, "global/tools")))                       # entry 5 is the inactive one
     assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": True,
-                                           "active": 4, "nodes": 2, "placed": 2, "built": True}
+                                           "active": 4, "nodes": 2, "placed": 2, "unsorted": 0,
+                                           "unplaced_scopes": {"global": 2}, "built": True}
+
+
+def test_tree_status_counts_the_memories_in_each_scopes_unsorted_node(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 6, memories=5,
+                    nodes=("global", "global/unsorted", "global/tools", "global/tools/unsorted",
+                           "alpha", "alpha/unsorted"),
+                    links=((1, "global/unsorted"), (1, "alpha/unsorted"), (2, "alpha/unsorted"),
+                           (3, "global/tools/unsorted"), (4, "global/tools"),
+                           (6, "global/unsorted")))           # entry 6 is the inactive one
+    status = memory_tree.tree_status(db)
+    # a level-2 node named unsorted is an ordinary node; #1 counts once
+    assert (status["placed"], status["unsorted"]) == (4, 2)
 
 
 @pytest.mark.parametrize("version", [5, 6])
@@ -1464,7 +1483,8 @@ def test_tree_status_never_creates_a_missing_db(fake_repo):
     from memory import memory_tree
     db = fake_repo() / "database" / "memory" / "memory.db"
     assert memory_tree.tree_status(db) == {"success": True, "exists": False, "tables": False,
-                                           "active": 0, "nodes": 0, "placed": 0, "built": True}
+                                           "active": 0, "nodes": 0, "placed": 0, "unsorted": 0,
+                                           "unplaced_scopes": {}, "built": True}
     assert not db.exists()
 
 
@@ -1476,21 +1496,103 @@ def test_tree_status_defaults_to_memory_dbs_path(mem_db):
     assert memory_tree.tree_status()["active"] == 1
 
 
-def test_memory_tree_check_warns_until_built(fake_repo):
+def _upkeep(root, at="2026-10-18T04:30:00+00:00", error=None):
+    """The tree upkeep record the weekly memory sweep keeps in its state file."""
+    import json
+    (root / "database" / "memory" / "memory_sweep_state.json").write_text(json.dumps(
+        {"last_run": at, "pending": [], "tree_maintain": {"at": at, "summary": "filed 0", "error": error}}),
+        encoding="utf-8")
+
+
+def test_memory_tree_check_unbuilt_is_ok_while_the_build_waits(fake_repo, monkeypatch):
+    from memory import memory_tree
+    monkeypatch.setattr(memory_tree, "TREE_BUILD_READY", False)
     root = fake_repo()
     _memory_db(root, 5, memories=3)
     res = doctor.check_memory_tree(root)
-    assert (res["name"], res["level"], res["detail"]) == (
-        "memory tree", doctor.WARN, "3 active memories have no place in the memory tree")
-    assert res["remedy"] == ("build it: simplex memory tree draft, review the draft file, then "
-                             "simplex memory tree apply <file> (CLAUDE.md, Memory tree)")
+    assert (res["name"], res["level"], res["detail"], res["remedy"]) == (
+        "memory tree", doctor.OK, "not built yet: waits for the recall settings (SIMP-D1-098, SIMP-D1-092); "
+                                  "the weekly memory sweep builds it after", "")
 
 
-def test_memory_tree_check_ok_once_built(fake_repo):
+def test_memory_tree_check_unbuilt_warns_once_the_build_is_ready(fake_repo, monkeypatch):
+    from memory import memory_tree
+    monkeypatch.setattr(memory_tree, "TREE_BUILD_READY", True)
+    root = fake_repo()
+    _memory_db(root, 6, memories=3, nodes=("global",), links=((1, "global"),))     # roots only
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN, "not built yet",
+        "the weekly memory sweep builds it; to build now: simplex memory tree maintain")
+
+
+def test_memory_tree_check_ok_once_built_and_every_memory_placed(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=3, nodes=("global", "global/tools", "global/unsorted"),
+               links=((1, "global/tools"), (2, "global/unsorted"), (3, "global/unsorted")))
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 node(s), 3 of 3 active memories placed, 2 in unsorted, last upkeep never")
+    _upkeep(root)
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 node(s), 3 of 3 active memories placed, 2 in unsorted, last upkeep 2026-10-18")
+
+
+def test_memory_tree_check_warns_when_memories_stay_unplaced(fake_repo):
     root = fake_repo()
     _memory_db(root, 6, memories=3, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    _upkeep(root)
     res = doctor.check_memory_tree(root)
-    assert (res["level"], res["detail"]) == (doctor.OK, "1 node(s), 1 of 3 active memories placed")
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "1 node(s), 1 of 3 active memories placed, 0 in unsorted, last upkeep 2026-10-18")
+    assert res["remedy"] == ("2 unplaced: the weekly memory sweep files them; to file now: "
+                             "simplex memory tree maintain")
+
+
+def test_memory_tree_check_warns_when_the_last_upkeep_failed(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=1, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    _upkeep(root, error="grow: disk full")
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "1 node(s), 1 of 1 active memories placed, 0 in unsorted, last upkeep 2026-10-18"
+    assert res["remedy"] == ("the last upkeep failed (grow: disk full): see logs/memory_sweep.log, then "
+                             "simplex memory tree maintain")
+
+
+def test_memory_tree_check_names_unregistered_scopes_without_warning(fake_repo):
+    """SIMP-D1-147: a memory of a project projects.yaml no longer registers
+    cannot be filed; doctor names the scope and stays OK. A registered
+    project's unplaced memory still warns."""
+    root = fake_repo()
+    (root / "projects.yaml").write_text("machine: T9\nprojects:\n  alpha:\n    path: /tmp/alpha\n",
+                                        encoding="utf-8")
+    _memory_db(root, 6, memories=4, nodes=("global", "global/tools"), links=((1, "global/tools"),),
+               scopes=["global", "beta", "beta", "gamma"])
+    _upkeep(root)
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.OK, "1 node(s), 1 of 4 active memories placed, 0 in unsorted, last upkeep 2026-10-18; "
+                   "3 in unregistered scope(s) beta, gamma (not in projects.yaml): not filed", "")
+    import sqlite3
+    con = sqlite3.connect(root / "database" / "memory" / "memory.db")
+    con.execute("INSERT INTO memory_entries (content, scope) VALUES ('an alpha memory', 'alpha')")
+    con.commit()
+    con.close()
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"].endswith("3 in unregistered scope(s) beta, gamma (not in projects.yaml): not filed")
+    assert res["remedy"].startswith("1 unplaced: ")
+
+
+def test_memory_tree_check_reads_an_unreadable_sweep_state_as_no_upkeep(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=1, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    (root / "database" / "memory" / "memory_sweep_state.json").write_text("{not json", encoding="utf-8")
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "1 node(s), 1 of 1 active memories placed, 0 in unsorted, last upkeep never")
 
 
 def test_memory_tree_check_ok_with_no_memories_or_no_db(fake_repo):
@@ -1502,7 +1604,7 @@ def test_memory_tree_check_ok_with_no_memories_or_no_db(fake_repo):
     _memory_db(root, 6)
     res = doctor.check_memory_tree(root)
     assert (res["level"], res["detail"]) == (
-        doctor.OK, "no memories yet (the tree grows through memory_write --path)")
+        doctor.OK, "no memories yet (each new memory is filed when it is written)")
 
 
 def test_memory_tree_check_warns_on_an_unreadable_db(fake_repo):

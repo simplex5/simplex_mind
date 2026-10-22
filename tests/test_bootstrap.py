@@ -18,9 +18,11 @@ TASKS = "-NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps
 
 # One fake interpreter for the base Python and the venv's: it logs its argv, answers a
 # -c query with a version line (\r\n on Windows, as Windows Python prints), and turns
-# `-m venv DIR` into DIR/<layout> holding a copy of itself.
+# `-m venv DIR` into DIR/<layout> holding a copy of itself. The memory tree upkeep
+# (`... memory_tree_cli.py maintain`) exits with FAKE_MAINTAIN_EXIT.
 FAKE_PYTHON = """#!/bin/sh
 echo "$0 $*" >> "$FAKE_LOG"
+if [ "$2" = maintain ]; then echo "OK no memories yet: nothing to build or file"; exit "${FAKE_MAINTAIN_EXIT:-0}"; fi
 case "$1" in
   -c) printf '3.12.4%s\\n' "$FAKE_CR" ;;
   -m) if [ "$2" = venv ]; then mkdir -p "$3/$FAKE_VENV_SUB" && cp "$0" "$3/$FAKE_VENV_SUB/$FAKE_VENV_EXE"; fi ;;
@@ -92,7 +94,8 @@ def boot(tmp_path):
     log = tmp_path / "calls.log"
     ps_log = tmp_path / "powershell.log"
 
-    def run(*args, system="MINGW64_NT-10.0-19045", py_has="-3.12", ps_exit=0, py_prints="", cygpath=False):
+    def run(*args, system="MINGW64_NT-10.0-19045", py_has="-3.12", ps_exit=0, py_prints="", cygpath=False,
+            maintain_exit=0):
         windows = system.startswith("MINGW")
         _exe(stubs / "uname", f"#!/bin/sh\necho {system}\n")
         if cygpath:
@@ -108,7 +111,7 @@ def boot(tmp_path):
         env = {"PATH": f"{stubs}:{tools}", "HOME": str(tmp_path),
                "GIT_CONFIG_NOSYSTEM": "1", "FAKE_LOG": str(log), "FAKE_PS_LOG": str(ps_log),
                "FAKE_BASE": str(base), "FAKE_PY_HAS": py_has, "FAKE_PS_EXIT": str(ps_exit),
-               "FAKE_PY_PRINTS": py_prints,
+               "FAKE_PY_PRINTS": py_prints, "FAKE_MAINTAIN_EXIT": str(maintain_exit),
                "FAKE_CR": "\r" if windows else "",
                "FAKE_VENV_SUB": "Scripts" if windows else "bin",
                "FAKE_VENV_EXE": "python.exe" if windows else "python"}
@@ -135,7 +138,8 @@ def test_windows_takes_python_from_the_py_launcher_and_builds_venv_scripts(boot)
         "py -3.12 -c import sys; print(sys.executable)"]
     assert f"{boot.base} -m venv {boot.repo}/venv" in calls
     assert f"{venv_py} -m pip install --quiet -r requirements.txt -r requirements-dev.txt -e ." in calls
-    for script in ("init.py", "subconscious/subconscious_index.py", "init.py --mark-onboarded", "doctor.py"):
+    for script in ("init.py", "subconscious/subconscious_index.py", "init.py --mark-onboarded",
+                   "memory/memory_tree_cli.py maintain", "doctor.py"):
         assert f"{venv_py} src/utils/agent_skills/{script}" in calls, script
     assert not [c for c in calls if c.startswith("python3-stub")]
     assert not (boot.repo / "venv" / "bin").exists()
@@ -210,8 +214,10 @@ def test_macos_and_linux_run_the_same_commands_as_before(boot, system):
         f"{py} {sk}/subconscious/subconscious_index.py",
         "setup_cron ",
         f"{py} {sk}/init.py --mark-onboarded",
+        f"{py} {sk}/memory/memory_tree_cli.py maintain",
         f"{py} {sk}/doctor.py",
     ]
+    assert "    OK no memories yet: nothing to build or file" in r.stdout
     assert boot.ps() is None
     r = boot("--machine", "L1", "--with-audit", system=system)
     assert "setup_cron --with-audit" in boot.calls()
@@ -236,3 +242,17 @@ def test_windows_without_cygpath_turns_backslashes_into_slashes(boot):
     assert r.returncode == 0, r.stdout + r.stderr
     assert not [c for c in boot.calls() if c.startswith("cygpath")]
     assert f"{boot.base} -m venv {boot.repo}/venv" in boot.calls()
+
+
+@pytest.mark.parametrize("system", ["Linux", "MINGW64_NT-10.0-19045"])
+def test_a_failed_memory_tree_upkeep_is_a_warning(boot, system):
+    """SIMP-D1-147: step 9 runs the upkeep once before the health check; its failure never
+    fails the install."""
+    r = boot("--machine", "L1", system=system, maintain_exit=1)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "    WARN memory tree upkeep failed (see above) — setup continues" in r.stdout
+    calls = boot.calls()
+    upkeep = [i for i, c in enumerate(calls) if c.endswith("memory/memory_tree_cli.py maintain")]
+    doctor_run = [i for i, c in enumerate(calls) if c.endswith("agent_skills/doctor.py")]
+    assert len(upkeep) == 1 and doctor_run and upkeep[0] < doctor_run[0]
+    assert "simplex_mind is initialized on machine L1." in r.stdout
