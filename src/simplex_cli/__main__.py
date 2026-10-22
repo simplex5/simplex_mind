@@ -1,5 +1,6 @@
-"""`python -m simplex_cli` entry point; also works via direct path invocation
-(`py src/simplex_cli/__main__.py`)."""
+"""`python -m simplex_cli` entry point (the venv's python: `venv/bin/python -m simplex_cli`,
+on Windows `venv/Scripts/python.exe -m simplex_cli`, where the requirements live); also works
+via direct path invocation (`venv/Scripts/python.exe src/simplex_cli/__main__.py`)."""
 import sys
 from pathlib import Path
 

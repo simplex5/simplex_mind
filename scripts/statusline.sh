@@ -120,11 +120,44 @@ CWD="${CWD/#$HOME/$TILDE}"
 
 PROJECT=$(basename "${CWD/#\~/$HOME}" 2>/dev/null || printf '%s' "$CWD")
 
-# Active project resolution (from projects.yaml, matched by simplex_mind git branch)
-# Logic mirrors project_resolver.py:get_active_project() — SIMP-014.
+# Active project resolution: the active_project setting in database/config.json when it
+# names a project in projects.yaml, else the project whose branch: is the simplex_mind git
+# branch. Mirrors steps 3 and 4 of project_resolver.py:get_active_project() (SIMP-014,
+# SIMP-D1-121); its steps 1 and 2, the session's stamp and SIMPLEX_PROJECT, are not
+# visible to the status line, so a setting changed mid-session shows here before the
+# session follows it.
 ACTIVE_PROJECT_NAME=""
 ACTIVE_PROJECT_PATH=""
 PROJECTS_YAML="${CWD/#\~/$HOME}/projects.yaml"
+CONFIG_JSON="${CWD/#\~/$HOME}/database/config.json"
+
+# The setting: a slug only, as the resolver accepts (anything else falls to the branch)
+_SETTING=""
+if [[ -f "$CONFIG_JSON" ]]; then
+    _config_text=$(cat "$CONFIG_JSON" 2>/dev/null || true)
+    _setting_re='"active_project"[[:space:]]*:[[:space:]]*"([A-Za-z0-9][A-Za-z0-9_.-]*)"'
+    if [[ "$_config_text" =~ $_setting_re ]]; then
+        _SETTING="${BASH_REMATCH[1]}"
+    fi
+fi
+if [[ -n "$_SETTING" ]] && [[ -f "$PROJECTS_YAML" ]]; then
+    _current_name=""
+    _current_path=""
+    while IFS= read -r line; do
+        line=${line%$'\r'}
+        if [[ "$line" =~ ^[[:space:]]{2}([a-zA-Z0-9_.-]+):$ ]]; then
+            [[ "$_current_name" == "$_SETTING" ]] && break
+            _current_name="${BASH_REMATCH[1]}"
+            _current_path=""
+        elif [[ "$line" =~ ^[[:space:]]+path:[[:space:]]*(.+)$ ]]; then
+            _current_path="${BASH_REMATCH[1]}"
+        fi
+    done < "$PROJECTS_YAML"
+    if [[ "$_current_name" == "$_SETTING" ]]; then
+        ACTIVE_PROJECT_NAME="$_SETTING"
+        ACTIVE_PROJECT_PATH="${_current_path/#\~/$HOME}"
+    fi
+fi
 
 # Current git branch of the simplex_mind workspace
 _CURRENT_BRANCH=""
@@ -132,7 +165,7 @@ if command -v git &>/dev/null; then
     _CURRENT_BRANCH=$(git -C "${CWD/#\~/$HOME}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
 fi
 
-if [[ -f "$PROJECTS_YAML" ]] && [[ -n "$_CURRENT_BRANCH" ]]; then
+if [[ -z "$ACTIVE_PROJECT_NAME" ]] && [[ -f "$PROJECTS_YAML" ]] && [[ -n "$_CURRENT_BRANCH" ]]; then
     _current_name=""
     _current_path=""
     while IFS= read -r line; do
@@ -428,7 +461,9 @@ fi
 
 if [[ "$TICKET_NEEDS_REFRESH" == "true" ]]; then
     if [[ -f "$TICKET_DB" ]]; then
-        QUERY="SELECT 'active', priority, COUNT(*) FROM tickets WHERE status NOT IN ('done','wont_fix','merged') GROUP BY priority UNION ALL SELECT 'done', ticket_type, COUNT(*) FROM tickets WHERE status='done' GROUP BY ticket_type UNION ALL SELECT 'awaiting', ticket_type, COUNT(*) FROM tickets WHERE status='pending_user_verification' GROUP BY ticket_type;"
+        # Considerations (SIMP-D2-157) wait on placeholder content: they are counted on their own,
+        # not under "active".
+        QUERY="SELECT 'active', priority, COUNT(*) FROM tickets WHERE status NOT IN ('done','wont_fix','merged') AND ticket_type != 'consideration' GROUP BY priority UNION ALL SELECT 'consider', 'open', COUNT(*) FROM tickets WHERE ticket_type = 'consideration' AND status NOT IN ('done','wont_fix','merged') UNION ALL SELECT 'done', ticket_type, COUNT(*) FROM tickets WHERE status='done' GROUP BY ticket_type UNION ALL SELECT 'awaiting', ticket_type, COUNT(*) FROM tickets WHERE status='pending_user_verification' GROUP BY ticket_type;"
         if command -v sqlite3 &>/dev/null; then
             TICKET_DATA=$(sqlite3 "$TICKET_DB" "$QUERY" 2>/dev/null || true)
         else
@@ -453,10 +488,10 @@ fi
 TICKET_DATA=${TICKET_DATA//$'\r'/}
 
 # Parse counts by priority
-T_CRIT=0; T_HIGH=0; T_MED=0; T_LOW=0; T_DONE=0; T_AWAIT=0
-# Per-type counts, in display order: feature bug improvement task documentation other
-D_FEAT=0; D_BUG=0; D_IMPR=0; D_TASK=0; D_DOCS=0; D_OTHER=0
-A_FEAT=0; A_BUG=0; A_IMPR=0; A_TASK=0; A_DOCS=0; A_OTHER=0
+T_CRIT=0; T_HIGH=0; T_MED=0; T_LOW=0; T_DONE=0; T_AWAIT=0; T_CONS=0
+# Per-type counts, in display order: feature bug improvement task documentation consideration other
+D_FEAT=0; D_BUG=0; D_IMPR=0; D_TASK=0; D_DOCS=0; D_CONS=0; D_OTHER=0
+A_FEAT=0; A_BUG=0; A_IMPR=0; A_TASK=0; A_DOCS=0; A_CONS=0; A_OTHER=0
 while IFS='|' read -r tag col2 col3; do
     [[ -z "$tag" ]] && continue
     [[ "$col3" =~ ^[0-9]+$ ]] || continue   # counts only — never evaluate cache text
@@ -467,6 +502,8 @@ while IFS='|' read -r tag col2 col3; do
             medium)   T_MED=$col3 ;;
             low)      T_LOW=$col3 ;;
         esac
+    elif [[ "$tag" == "consider" ]]; then
+        T_CONS=$col3
     elif [[ "$tag" == "done" ]]; then
         T_DONE=$(( T_DONE + col3 ))
         case "$col2" in
@@ -475,6 +512,7 @@ while IFS='|' read -r tag col2 col3; do
             improvement)   D_IMPR=$col3 ;;
             task)          D_TASK=$col3 ;;
             documentation) D_DOCS=$col3 ;;
+            consideration) D_CONS=$col3 ;;
             *)             D_OTHER=$(( D_OTHER + col3 )) ;;
         esac
     elif [[ "$tag" == "awaiting" ]]; then
@@ -485,6 +523,7 @@ while IFS='|' read -r tag col2 col3; do
             improvement)   A_IMPR=$col3 ;;
             task)          A_TASK=$col3 ;;
             documentation) A_DOCS=$col3 ;;
+            consideration) A_CONS=$col3 ;;
             *)             A_OTHER=$(( A_OTHER + col3 )) ;;
         esac
     fi
@@ -494,15 +533,16 @@ T_TOTAL=$(( T_CRIT + T_HIGH + T_MED + T_LOW ))
 
 # "feat 113 · bug 164 · impr 113 · task 63 · docs 33" — the DONE and AWAITING rows share
 # column widths (the wider of the two counts), so every type lines up; zeros are kept for
-# the same reason. "other" appears only when either row has one.
-D_COUNTS=("$D_FEAT" "$D_BUG" "$D_IMPR" "$D_TASK" "$D_DOCS" "$D_OTHER")
-A_COUNTS=("$A_FEAT" "$A_BUG" "$A_IMPR" "$A_TASK" "$A_DOCS" "$A_OTHER")
+# the same reason. "cons" (considerations) and "other" appear only when either row has one.
+D_COUNTS=("$D_FEAT" "$D_BUG" "$D_IMPR" "$D_TASK" "$D_DOCS" "$D_CONS" "$D_OTHER")
+A_COUNTS=("$A_FEAT" "$A_BUG" "$A_IMPR" "$A_TASK" "$A_DOCS" "$A_CONS" "$A_OTHER")
 T_SUM_W=${#T_DONE}; (( ${#T_AWAIT} > T_SUM_W )) && T_SUM_W=${#T_AWAIT}
 type_breakdown() {
     # Usage: type_breakdown D|A
-    local labels=(feat bug impr task docs other) out="" i n w
-    for (( i=0; i<6; i++ )); do
-        (( i == 5 && D_OTHER == 0 && A_OTHER == 0 )) && continue
+    local labels=(feat bug impr task docs cons other) out="" i n w
+    for (( i=0; i<7; i++ )); do
+        (( i == 5 && D_CONS == 0 && A_CONS == 0 )) && continue
+        (( i == 6 && D_OTHER == 0 && A_OTHER == 0 )) && continue
         w=${#D_COUNTS[$i]}; (( ${#A_COUNTS[$i]} > w )) && w=${#A_COUNTS[$i]}
         if [[ "$1" == "D" ]]; then n=${D_COUNTS[$i]}; else n=${A_COUNTS[$i]}; fi
         [[ -n "$out" ]] && out+=" ${DIM}·${RESET} "
@@ -590,6 +630,11 @@ printf '%s'   "$(two_col "$L7_LEFT" "$L7_RIGHT" 42)"
 # Line 8: Tickets (only if DB exists in this workspace)
 if [[ -f "$TICKET_DB" ]]; then
     L8_LINE="${LABEL}TICKETS${RESET}  ${DIM}${ACTIVE_PROJECT_NAME}${RESET}  ${WHT}${T_TOTAL} active${RESET}   ${RED}C:${T_CRIT}${RESET}  ${ORANGE}H:${T_HIGH}${RESET}  ${YEL}M:${T_MED}${RESET}  ${WHT}L:${T_LOW}${RESET}"
+    # Open considerations, shown only when there are some (SIMP-D2-157)
+    if (( T_CONS > 0 )); then
+        T_CONS_WORD=considerations; (( T_CONS == 1 )) && T_CONS_WORD=consideration
+        L8_LINE+="   ${DIM}·${RESET}  ${CYAN}${T_CONS} ${T_CONS_WORD}${RESET}"
+    fi
     printf '\n%s' "$L8_LINE"
     # Done and awaiting counts by ticket type, one line each (SIMP-D2-141)
     if (( T_DONE > 0 )); then

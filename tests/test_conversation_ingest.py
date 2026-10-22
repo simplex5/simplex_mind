@@ -96,10 +96,10 @@ def test_migration_3_adds_kind_to_existing_v2_db(tmp_path, monkeypatch):
                 "VALUES ('m1', 'old', 'user', 'hello there', '2020-01-01T00:00:00Z')")
     con.commit()
     con.close()
-    conn = conversation_db.get_connection()  # runs migrations 3 + 4
+    conn = conversation_db.get_connection()  # runs migrations 3 to 5
     row = conn.execute("SELECT kind FROM messages WHERE uuid='m1'").fetchone()
     assert row["kind"] == "text"
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
     assert conversation_db.search_messages(conn, "hello", kind="text")[0]["uuid"] == "m1"
     conn.close()
 
@@ -128,7 +128,7 @@ def test_migration_4_rebuilds_ingest_state_keeping_legacy_rows(tmp_path, monkeyp
     con.commit()
     con.close()
     conn = conversation_db.get_connection()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
     cols = {r[1] for r in conn.execute("PRAGMA table_info(ingest_state)")}
     assert {"source_dir", "tail_hash", "byte_offset"} <= cols
     scols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
@@ -561,3 +561,317 @@ def test_posix_reports_no_unresolved_dirs(transcript, tmp_path, monkeypatch):
     result = conversation_ingest.run_ingestion(extra_dirs=[str(transcript.parent)])
     assert result["unresolved_dirs"] == []
     assert conversation_ingest.unresolved_warning(result) is None
+
+
+# ── SIMP-D1-079 token measure: one counted row per response, subagent usage ──
+
+def _reply(uuid, session, message_id, tokens, ts="2026-10-13T10:00:00Z", agent=None):
+    """One assistant transcript record: `tokens` is (input, output, cache write, cache read)."""
+    rec = {
+        "type": "assistant", "uuid": uuid, "sessionId": session, "timestamp": ts,
+        "message": {"role": "assistant", "id": message_id, "model": "m",
+                    "content": [{"type": "text", "text": f"reply {uuid}"}],
+                    "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1],
+                              "cache_creation_input_tokens": tokens[2],
+                              "cache_read_input_tokens": tokens[3]}},
+    }
+    if agent:
+        rec.update({"agentId": agent, "isSidechain": True})
+    return json.dumps(rec)
+
+
+def _usage_rows(conn):
+    return {r["uuid"]: dict(r) for r in conn.execute("SELECT * FROM message_usage")}
+
+
+def test_a_response_written_as_several_records_is_counted_once(tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    p = tmp_path / "s.jsonl"
+    p.write_text("\n".join([
+        _reply("a1", "S1", "msg_1", (2, 10, 100, 1000)),
+        _reply("a2", "S1", "msg_1", (2, 10, 100, 1000)),
+        _reply("a3", "S1", "msg_1", (2, 10, 100, 1000)),
+        _reply("b1", "S1", "msg_2", (2, 5, 0, 1100)),
+        _reply("b2", "S1", "msg_2", (2, 50, 0, 1100)),   # the last record carries the full figure
+    ]) + "\n", encoding="utf-8")
+    result = conversation_ingest.ingest_file(conn, str(p))
+    assert result["usage_new"] == 5, "every record is still stored"
+    rows = _usage_rows(conn)
+    assert sorted(u for u, r in rows.items() if r["counted"]) == ["a3", "b2"]
+    assert rows["a1"]["message_id"] == "msg_1"
+    usage = conversation_db.get_stats(conn)["token_usage"]
+    assert usage["responses"] == 2
+    assert usage["total_tokens"] == (2 + 10 + 100 + 1000) + (2 + 50 + 0 + 1100)
+    assert usage["uncounted_rows"] == 3
+    assert conversation_db.get_stats(conn)["token_usage_by_month"][0]["total_tokens"] == usage["total_tokens"]
+    conversation_ingest.ingest_file(conn, str(p), force=True)
+    assert sorted(u for u, r in _usage_rows(conn).items() if r["counted"]) == ["a3", "b2"], \
+        "a forced re-ingest leaves the same rows counted"
+    conn.close()
+
+
+def test_a_record_arriving_in_a_later_chunk_takes_the_count(tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    p = tmp_path / "s.jsonl"
+    p.write_text(_reply("a1", "S1", "msg_1", (2, 5, 0, 1000)) + "\n", encoding="utf-8")
+    conversation_ingest.ingest_file(conn, str(p))
+    assert conversation_db.get_stats(conn)["token_usage"]["output_tokens"] == 5
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(_reply("a2", "S1", "msg_1", (2, 80, 0, 1000)) + "\n")
+    conversation_ingest.ingest_file(conn, str(p))
+    rows = _usage_rows(conn)
+    assert (rows["a1"]["counted"], rows["a2"]["counted"]) == (0, 1)
+    assert conversation_db.get_stats(conn)["token_usage"]["output_tokens"] == 80
+    conn.close()
+
+
+def test_migration_5_flags_legacy_duplicates_and_deletes_nothing(tmp_path, monkeypatch):
+    db = tmp_path / "v4.db"
+    monkeypatch.setattr(conversation_db, "DB_PATH", db)
+    con = sqlite3.connect(db)
+    for migrate in (conversation_db._migration_1_base_schema, conversation_db._migration_2_byte_offset,
+                    conversation_db._migration_3_message_kind,
+                    conversation_db._migration_4_session_header_and_ingest_identity):
+        migrate(con)
+    con.execute("PRAGMA user_version = 4")
+    legacy = [("u1", "S", 2, 10, 100, 1000), ("u2", "S", 2, 10, 100, 1000),   # one response, two records
+              ("u3", "S", 2, 11, 100, 1000),                                  # another response
+              ("u4", "T", 2, 10, 100, 1000)]                                  # same figures, another session
+    for row in legacy:
+        con.execute("INSERT INTO message_usage (uuid, session_id, timestamp, model, input_tokens, "
+                    "output_tokens, cache_creation_tokens, cache_read_tokens) "
+                    "VALUES (?, ?, '2026-07-01T00:00:00Z', 'm', ?, ?, ?, ?)", row)
+    con.commit()
+    con.close()
+    conn = conversation_db.get_connection()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    rows = _usage_rows(conn)
+    assert len(rows) == 4, "flagged, never deleted"
+    assert {u: r["counted"] for u, r in rows.items()} == {"u1": 1, "u2": 0, "u3": 1, "u4": 1}
+    usage = conversation_db.get_stats(conn)["token_usage"]
+    assert (usage["responses"], usage["uncounted_rows"]) == (3, 1)
+    assert usage["total_tokens"] == 1112 + 1113 + 1112
+    assert conversation_db.flag_legacy_usage_duplicates(conn) == 1, "re-runnable with the same result"
+    conn.close()
+
+
+def test_forced_reingest_makes_legacy_rows_exact(tmp_path, monkeypatch):
+    """Rows stored before v5 have no message_id; when their transcript is still on
+    disk a forced re-ingest gives it to them and the count follows the id."""
+    conn = _db(tmp_path, monkeypatch)
+    for uuid, out in (("a1", 10), ("a2", 10), ("b1", 10)):   # b1 has a1's figures but is another response
+        conn.execute("INSERT INTO message_usage (uuid, session_id, timestamp, model, input_tokens, "
+                     "output_tokens, cache_creation_tokens, cache_read_tokens) "
+                     "VALUES (?, 'S1', '2026-10-13T10:00:00Z', 'm', 2, ?, 0, 1000)", (uuid, out))
+    assert conversation_db.flag_legacy_usage_duplicates(conn) == 2, "the rule alone merges all three"
+    p = tmp_path / "s.jsonl"
+    p.write_text("\n".join([_reply("a1", "S1", "msg_1", (2, 10, 0, 1000)),
+                            _reply("a2", "S1", "msg_1", (2, 10, 0, 1000)),
+                            _reply("b1", "S1", "msg_2", (2, 10, 0, 1000))]) + "\n", encoding="utf-8")
+    result = conversation_ingest.ingest_file(conn, str(p), force=True)
+    assert result["usage_new"] == 0
+    rows = _usage_rows(conn)
+    assert {u: (r["message_id"], r["counted"]) for u, r in rows.items()} == {
+        "a1": ("msg_1", 0), "a2": ("msg_1", 1), "b1": ("msg_2", 1)}
+    conn.close()
+
+
+def _subagent(project, session, agent, records, meta=None, prompt="Review the piece."):
+    folder = project / session / "subagents"
+    folder.mkdir(parents=True, exist_ok=True)
+    first = json.dumps({"type": "user", "uuid": f"{agent}-p", "sessionId": session, "agentId": agent,
+                        "isSidechain": True, "timestamp": "2026-10-13T10:00:00Z",
+                        "message": {"role": "user", "content": prompt}})
+    path = folder / f"agent-{agent}.jsonl"
+    path.write_text("\n".join([first] + records) + "\n", encoding="utf-8")
+    if meta is not None:
+        (folder / f"agent-{agent}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return path
+
+
+def test_subagent_usage_is_filed_under_the_parent_session(tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    conn.close()
+    monkeypatch.setattr(conversation_ingest, "_UNRESOLVED_DIRS", [])
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", [])  # hermetic: no real home dirs
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "S1.jsonl").write_text(
+        _line("user", "u1", "S1", "review piece 4 please", "2026-10-13T09:59:00Z") + "\n"
+        + _reply("m1", "S1", "msg_main", (2, 20, 0, 5000)) + "\n", encoding="utf-8")
+    _subagent(project, "S1", "abc123def", [
+        _reply("r1", "S1", "msg_a", (2, 16, 300, 0), agent="abc123def"),
+        _reply("r2", "S1", "msg_a", (2, 238, 300, 0), agent="abc123def"),
+        _reply("r3", "S1", "msg_b", (2, 144, 0, 300), agent="abc123def"),
+    ], meta={"agentType": "code-reviewer", "description": "Review piece 4"},
+        prompt="Review of piece 4 of ALPH-D1-007 (it follows ALPH-D1-003).")
+
+    result = conversation_ingest.run_ingestion(extra_dirs=[str(project)])
+    assert (result["subagent_files_total"], result["subagent_files_processed"]) == (1, 1)
+    assert (result["usage_new"], result["subagent_usage_new"]) == (4, 3)
+
+    conn = conversation_db.get_connection()
+    rows = _usage_rows(conn)
+    for uuid in ("r1", "r2", "r3"):
+        assert (rows[uuid]["session_id"], rows[uuid]["agent_id"], rows[uuid]["agent_type"],
+                rows[uuid]["ticket"]) == ("S1", "abc123def", "code-reviewer", "ALPH-D1-007")
+    assert rows["m1"]["agent_id"] is None
+    assert sorted(u for u, r in rows.items() if r["counted"]) == ["m1", "r2", "r3"]
+    usage = conversation_db.get_stats(conn)["token_usage"]
+    assert usage["subagents"]["total_tokens"] == (2 + 238 + 300) + (2 + 144 + 300)
+    assert (usage["subagents"]["responses"], usage["subagents"]["agents"]) == (2, 1)
+    assert usage["total_tokens"] == usage["subagents"]["total_tokens"] + 5022
+    assert conn.execute("SELECT COUNT(*) FROM messages WHERE uuid LIKE 'r%' OR uuid LIKE 'abc%'"
+                        ).fetchone()[0] == 0, "a subagent's messages stay out of the store"
+    conn.close()
+
+    again = conversation_ingest.run_ingestion(extra_dirs=[str(project)])
+    assert (again["subagent_files_processed"], again["usage_new"]) == (0, 0)
+
+
+def test_subagent_file_that_grew_keeps_its_identity(tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    path = _subagent(tmp_path / "proj", "S1", "abc", [_reply("r1", "S1", "msg_a", (1, 1, 1, 1), agent="abc")],
+                     meta={"agentType": "scribe"}, prompt="Records for ALPH-D1-009.")
+    assert conversation_ingest.ingest_subagent_file(conn, str(path))["usage_new"] == 1
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(_reply("r2", "S1", "msg_b", (2, 2, 2, 2), agent="abc") + "\n")
+    assert conversation_ingest.ingest_subagent_file(conn, str(path))["usage_new"] == 1
+    row = _usage_rows(conn)["r2"]
+    assert (row["agent_id"], row["agent_type"], row["ticket"]) == ("abc", "scribe", "ALPH-D1-009")
+    conn.close()
+
+
+def test_subagent_identity_without_meta_or_ticket(tmp_path):
+    bare = _subagent(tmp_path / "proj", "S9", "zzz", [], meta=None, prompt="Look something up.")
+    assert conversation_ingest.subagent_identity(str(bare)) == {
+        "session_id": "S9", "agent_id": "zzz", "agent_type": None, "ticket": None}
+    described = _subagent(tmp_path / "proj", "S9", "yyy", [], prompt="Look something up.",
+                          meta={"agentType": "researcher", "description": "Lookup for ALPH-D1-011"})
+    assert conversation_ingest.subagent_identity(str(described))["ticket"] == "ALPH-D1-011"
+    broken = _subagent(tmp_path / "proj", "S9", "xxx", [], prompt="For ALPH-D1-012.")
+    broken.with_suffix(".meta.json").write_text("{not json", encoding="utf-8")
+    assert conversation_ingest.subagent_identity(str(broken)) == {
+        "session_id": "S9", "agent_id": "xxx", "agent_type": None, "ticket": "ALPH-D1-012"}
+
+
+@pytest.mark.parametrize("separator", [chr(0x2028), chr(0x2029), chr(0x85)])
+def test_a_record_holding_a_unicode_line_separator_is_not_dropped(separator, tmp_path, monkeypatch):
+    """Claude Code writes these characters unescaped inside a record's text; a
+    splitter that cuts there breaks the JSON and loses the record."""
+    conn = _db(tmp_path, monkeypatch)
+    main = tmp_path / "s.jsonl"
+    rec = json.loads(_reply("a1", "S1", "msg_1", (1, 2, 3, 4)))
+    rec["message"]["content"][0]["text"] = f"before{separator}after"
+    main.write_bytes((json.dumps(rec, ensure_ascii=False) + "\n"
+                      + _reply("a2", "S1", "msg_2", (1, 1, 1, 1)) + "\n").encode("utf-8"))
+    result = conversation_ingest.ingest_file(conn, str(main))
+    assert (result["lines"], result["usage_new"], result["messages_new"]) == (2, 2, 2)
+    stored = conn.execute("SELECT content FROM messages WHERE uuid = 'a1'").fetchone()[0]
+    assert stored == f"before{separator}after"
+
+    agent = _subagent(tmp_path / "proj", "S1", "abc", [])
+    rec["uuid"], rec["message"]["id"] = "r1", "msg_3"
+    with open(agent, "ab") as f:
+        f.write((json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+    assert conversation_ingest.ingest_subagent_file(conn, str(agent)) == {
+        "skipped": False, "usage_new": 1, "lines": 2}
+    conn.close()
+
+
+def test_a_response_the_migration_fell_in_the_middle_of_is_counted_once(tmp_path, monkeypatch):
+    conn = _db(tmp_path, monkeypatch)
+    conn.execute("INSERT INTO message_usage (uuid, session_id, timestamp, model, input_tokens, "
+                 "output_tokens, cache_creation_tokens, cache_read_tokens) "
+                 "VALUES ('a1', 'S1', '2026-10-13T10:00:00Z', 'm', 2, 10, 0, 1000)")   # stored before v5
+    p = tmp_path / "s.jsonl"
+    first = _reply("a1", "S1", "msg_1", (2, 10, 0, 1000))
+    p.write_text(first + "\n" + _reply("a2", "S1", "msg_1", (2, 10, 0, 1000)) + "\n", encoding="utf-8")
+    rows, _, _ = conversation_ingest.parse_jsonl_file(str(p), start_offset=len(first.encode("utf-8")) + 1)
+    urow = rows["S1"]["usage"][0]                      # only the second record: the incremental chunk
+    conversation_db.insert_usage(conn, session_id="S1", **urow)
+    stored = _usage_rows(conn)
+    assert (stored["a1"]["counted"], stored["a2"]["counted"]) == (0, 1)
+    assert conversation_db.get_stats(conn)["token_usage"]["total_tokens"] == 1012
+    conn.close()
+
+
+def test_wrong_typed_fields_are_stored_as_absent(tmp_path, monkeypatch):
+    """The transcript format is undocumented: a field of the wrong type must not
+    reach SQLite as a binding error (it stopped every later file)."""
+    conn = _db(tmp_path, monkeypatch)
+    odd = json.loads(_reply("r1", "S1", "msg_a", (1, 1, 1, 1), agent="abc"))
+    odd["message"]["usage"]["input_tokens"] = [5]
+    odd["message"]["usage"]["output_tokens"] = True
+    odd["message"]["id"] = {"no": "id"}
+    odd["message"]["model"] = 7
+    odd["sessionId"] = {"not": "a string"}
+    no_uuid = json.loads(_reply("r2", "S1", "msg_b", (1, 1, 1, 1), agent="abc"))
+    no_uuid["uuid"] = ["r2"]
+    undated = json.loads(_reply("r4", "S1", "msg_e", (1, 1, 1, 1), agent="abc"))
+    undated["timestamp"] = None
+    path = _subagent(tmp_path / "proj", "S1", "abc",
+                     [json.dumps(odd), json.dumps(no_uuid), json.dumps(undated),
+                      _reply("r3", "S1", "msg_c", (2, 2, 2, 2), agent="abc")])
+    assert conversation_ingest.ingest_subagent_file(conn, str(path))["usage_new"] == 2
+    row = _usage_rows(conn)["r1"]
+    assert (row["session_id"], row["model"], row["message_id"]) == ("S1", None, None)
+    assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"]) == (0, 0, 1)
+    assert "r4" not in _usage_rows(conn), "a record with no timestamp gives no row"
+
+    main = tmp_path / "m.jsonl"
+    main_odd = json.loads(_reply("m1", "S2", "msg_d", (1, 1, 1, 1)))
+    main_odd["message"]["usage"]["cache_read_input_tokens"] = "many"
+    main.write_text(json.dumps(main_odd) + "\n", encoding="utf-8")
+    assert conversation_ingest.ingest_file(conn, str(main))["usage_new"] == 1
+    assert _usage_rows(conn)["m1"]["cache_read_tokens"] == 0
+    conn.close()
+
+
+def test_one_failing_subagent_file_does_not_stop_the_others(tmp_path, monkeypatch, capsys):
+    conn = _db(tmp_path, monkeypatch)
+    conn.close()
+    monkeypatch.setattr(conversation_ingest, "_UNRESOLVED_DIRS", [])
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", [])
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "S1.jsonl").write_text(_reply("m1", "S1", "msg_main", (1, 1, 1, 1)) + "\n", encoding="utf-8")
+    for agent in ("aaa", "bbb", "ccc"):
+        _subagent(project, "S1", agent, [_reply(f"r-{agent}", "S1", f"msg_{agent}", (1, 1, 1, 1), agent=agent)])
+    real = conversation_ingest.ingest_subagent_file
+
+    def odd(conn, filepath, **kwargs):
+        if filepath.endswith("agent-bbb.jsonl"):
+            conn.execute("INSERT INTO message_usage (uuid, session_id, timestamp) "
+                         "VALUES ('half', 'S1', '2026-10-13T10:00:00Z')")
+            raise sqlite3.ProgrammingError("Error binding parameter 3")
+        return real(conn, filepath, **kwargs)
+    monkeypatch.setattr(conversation_ingest, "ingest_subagent_file", odd)
+
+    result = conversation_ingest.run_ingestion(extra_dirs=[str(project)])
+    assert result["subagent_files_processed"] == 2
+    assert result["subagent_errors"] == ["agent-bbb.jsonl: ProgrammingError: Error binding parameter 3"]
+    assert conversation_ingest.subagent_warning(result) == (
+        "WARN: 1 subagent transcript(s) not ingested: "
+        "agent-bbb.jsonl: ProgrammingError: Error binding parameter 3")
+    conn = conversation_db.get_connection()
+    assert sorted(_usage_rows(conn)) == ["m1", "r-aaa", "r-ccc"], "the failed file leaves nothing half-written"
+    stats = conversation_db.get_stats(conn)
+    assert (stats["files_ingested"], stats["subagent_files_ingested"]) == (1, 2)
+    conn.close()
+    assert conversation_ingest.subagent_warning({"subagent_errors": []}) is None
+
+    # the same failure through main(): in the log line, and on stderr
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(conversation_ingest, "_REPO_ROOT", repo)
+    monkeypatch.setattr("sys.argv", ["conversation_ingest.py", "--force", "--quiet", "--log",
+                                     "--source-dirs", str(project)])
+    conversation_ingest.main()
+    log = (repo / "logs" / "conversation_ingest.log").read_text(encoding="utf-8")
+    assert "WARN: 1 subagent transcript(s) not ingested: agent-bbb.jsonl: ProgrammingError" in log
+    monkeypatch.setattr("sys.argv", ["conversation_ingest.py", "--force", "--quiet",
+                                     "--source-dirs", str(project)])
+    capsys.readouterr()
+    conversation_ingest.main()
+    assert "WARN: 1 subagent transcript(s) not ingested: agent-bbb.jsonl" in capsys.readouterr().err

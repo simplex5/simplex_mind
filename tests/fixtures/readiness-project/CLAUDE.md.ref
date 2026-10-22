@@ -1,0 +1,4 @@
+# readiness-demo
+
+The ref file of the readiness check's fixture project (SIMP-L3-050). It exists only so that
+`scripts/readiness_check.sh` can switch a real project on and off in a CI clone of the brain.

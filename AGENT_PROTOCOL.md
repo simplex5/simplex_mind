@@ -15,16 +15,17 @@ and structured git commit behaviour across all projects.
 
 **Which Python:** commands below are written `python3 src/...`. On macOS/Linux run them as
 `venv/bin/python src/...` inside agent shells (the venv is not activated there, and system
-`python3` lacks the requirements); on Windows use `py`. See
+`python3` lacks the requirements); on Windows as `venv/Scripts/python.exe src/...`. See
 [SETUP.md](SETUP.md#which-python-runs-the-tools).
 
 ---
 
 ## 2. Install dependencies
 
-On macOS/Linux, `scripts/bootstrap.sh --machine L1` does sections 2–3 in one idempotent run
-(venv, requirements, `simplex` CLI, `projects.yaml`, databases, cron, onboarding marker) — see
-[SETUP.md#initialize-macos--linux](SETUP.md#initialize-macos--linux). Install into the
+On every OS (in Git Bash on Windows), `scripts/bootstrap.sh --machine L1` does sections 2–3 in one
+idempotent run (venv, requirements, `simplex` CLI, `projects.yaml`, databases, cron or Task Scheduler,
+onboarding marker) — see
+[SETUP.md#initialize-macos-linux-windows](SETUP.md#initialize-macos-linux-windows). Install into the
 `venv/` only: pip without a venv fails on Homebrew Python and Debian 12+/Ubuntu 23.04+
 (PEP 668 `externally-managed-environment`). The commands below assume the venv is active.
 
@@ -34,13 +35,17 @@ pip install -r requirements.txt
 pip install -e .
 # Installs the `simplex` CLI into the venv — a unified front for every tool below:
 # simplex doctor / status / digest / init / backup / distill
-# simplex ticket create|list|read|update
+# simplex ticket create|list|read|update|merge
 # simplex memory write|search|read|sync|explain|retire|restore|sweep
 # simplex history ingest|search|stats|purge
 # simplex checklist new|complete|audit
-# simplex project use <name> (= git checkout of the project's branch) / project list
+# simplex project use <name> | --clear (writes the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects, refusing a project whose old brain branch carries more than its systems.md section; --clear clears the setting only) / project clean <name> | --all (removes generated files) / project list
+# back to branch mode: simplex project use --clear, then simplex project clean --all, then git checkout <branch>; a Claude Code session uses only its own project's generated agents and skills, a branch-mode session none
 # simplex subconscious audit|index
 # simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
+# simplex agents (the subagent launches the Claude Code agent guard logged: type, ticket, model/effort, launched or refused)
+# simplex cost (tokens counted once per API response: per session, per agent with --session, per ticket with --ticket)
+# simplex review-package (the diff for a review as a file in <repo>/.work/<TICKET-ID>/)
 # Output is forced to UTF-8, so piping it in Git Bash is safe (SIMP-D2-104).
 # The script paths in this document remain canonical and always work without the
 # install — hooks and cron call them directly.
@@ -118,8 +123,8 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 No exceptions. Pure questions (using the `question:` prefix) are the only exemption.
 
 **Routing:** Each registered project has its own ticket database at
-`<project_path>/database/tickets.db`. Commands auto-target the active project (derived from
-the current simplex_mind git branch); use `--target <name>` to override. Ticket ID prefix is
+`<project_path>/database/tickets.db`. Commands auto-target the active project (the session's
+`active_project` setting, else the current simplex_mind git branch); use `--target <name>` to override. Ticket ID prefix is
 auto-inferred for read/update operations (e.g. PROJ-L1-122 → my-project). On `master` or `develop`
 (no active project), tickets fall through to simplex_mind's own `database/tickets.db` under prefix `SIMP`.
 
@@ -130,7 +135,7 @@ auto-inferred for read/update operations (e.g. PROJ-L1-122 → my-project). On `
 # --origin is REQUIRED for --type bug
 # --user-facing: the change alters what the user runs/reads/sees: closes only on a checklist + their marks (SIMP-D2-080)
 python3 src/utils/agent_skills/tickets/ticket_create.py \
-    --type <bug|feature|task|improvement|documentation> \
+    --type <bug|feature|task|improvement|documentation|consideration> \
     --title "Short summary" \
     --project <name> \
     --priority <low|medium|high|critical> \
@@ -140,9 +145,17 @@ python3 src/utils/agent_skills/tickets/ticket_create.py \
 # Create targeting a specific project
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type task --title "..." --target other-project
-# Split during diagnosis of another ticket: record the parent
+# An ENTIRELY NEW bug found while working another ticket: record the ticket being worked
+# (prints the new-bug test; inherits that ticket's subject and epic)
 python3 src/utils/agent_skills/tickets/ticket_create.py \
     --type bug --origin agent_found --split-from PROJ-L1-001 --title "..."
+# Group related tickets: a subject slug, and the ticket that is their epic (same DB)
+python3 src/utils/agent_skills/tickets/ticket_create.py \
+    --type bug --origin agent_found --title "..." --subject mob-combat --epic PROJ-L1-009
+# A consideration (SIMP-D2-157): seen on placeholder content, may still apply once real content
+# replaces it. --subject (the placeholder) is REQUIRED, --origin is not; recorded, not worked until then
+python3 src/utils/agent_skills/tickets/ticket_create.py \
+    --type consideration --origin agent_found --subject placeholder-mobs --title "..."
 
 # Read / list
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
@@ -152,8 +165,12 @@ python3 src/utils/agent_skills/tickets/ticket_list.py --target other-project
 python3 src/utils/agent_skills/tickets/ticket_list.py --all-projects
 python3 src/utils/agent_skills/tickets/ticket_list.py --query "campfire"  # duplicate check: LIKE over title+description, all statuses, no cap
 python3 src/utils/agent_skills/tickets/ticket_list.py --all --limit 0     # full plain listing (default limit 50 prints a truncation banner)
+python3 src/utils/agent_skills/tickets/ticket_list.py --next 10           # the 10 open bugs to work next (0 = all)
+python3 src/utils/agent_skills/tickets/ticket_list.py --subject mob-combat   # one group ("none" = ungrouped); --epic <ID> likewise
+python3 src/utils/agent_skills/tickets/ticket_list.py --type bug --group-by subject   # or --group-by epic: counts per group, then its rows
+python3 src/utils/agent_skills/tickets/ticket_list.py --epics             # one row per epic: tickets tied to it by status, open findings
 ```
-List output is table-only; add `--json` for the machine-readable block.
+List output is table-only; add `--json` for the machine-readable block. Every listing is ordered critical → high → medium → low, oldest first within a priority; take bugs in that order (`--next N`). The `Find` column is open/total findings; merged tickets are hidden from `--all` (a `+N merged` line says so; `--include-merged`, `--status merged` and `--query` show them).
 ```bash
 # Update (auto-infers project from ticket ID prefix)
 python3 src/utils/agent_skills/tickets/ticket_update.py \
@@ -162,6 +179,27 @@ python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --checklist testing/<date>/NN-<date>_<slug>-manual-tests.md --status pending_user_verification
+# Re-type (appends the note "Re-typed <old> -> <new>"). A user-reported bug leaves `bug` only
+# with --user-confirmed "<the user's words>"; refused on a merged ticket
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --type consideration --subject placeholder-mobs
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --subject mob-combat --epic PROJ-L1-009      # "" or none clears either
+
+# Findings: what was found while working PROJ-L1-001 goes ON PROJ-L1-001 (repeat --finding)
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --finding "Chase also stalls on slopes" --found-by reviewer
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --resolve-finding 1 --as fixed               # several numbers share one --as
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --resolve-finding 2 --as accepted_limit --finding-note "Slopes over 40 degrees still stall"
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --promote-finding 3                          # entirely new bug after all: its own ticket
+
+# Merge: a ticket that was part of another's work becomes ONE finding on it; nothing is deleted
+python3 src/utils/agent_skills/tickets/ticket_merge.py PROJ-L1-014 --into PROJ-L1-009 --dry-run
+python3 src/utils/agent_skills/tickets/ticket_merge.py PROJ-L1-014 --into PROJ-L1-009 --reason "..."
+python3 src/utils/agent_skills/tickets/ticket_merge.py PROJ-L1-014 --undo   # its own ticket again
 ```
 
 **Closure guard (SIMP-D2-063):** `done`/`wont_fix` on a user-reported bug
@@ -179,8 +217,7 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 `--user-confirmed` quoting the user's marks. Scaffold the checklist with `checklist_new.py
 --feature <slug> --ticket <ID> --covers <paths>` (records the path), close the round with
 `checklist_complete.py <path> --result "…" --tickets <IDs>` after the user's `_reviewed.md` copy
-comes back (tickets from the annotations first, then the summary, then the move into
-`completed/`). Authoring rules: the Checklist Authoring Protocol in CLAUDE.md / AGENTS.md.
+comes back (the annotations first: what the user found about this change is a finding on its ticket, `--finding "..." --found-by user`, an entirely new bug its own ticket; then the summary, then the move into `completed/`). Authoring rules: the Checklist Authoring Protocol in CLAUDE.md / AGENTS.md.
 **Declined before anything ships (SIMP-D2-136, user decision 2026-09-27).** The closure guard
 has no exception. Scaffold a one-box decline checklist with
 `simplex checklist new --feature <slug>-declined --ticket <ID>`: it states what was proposed
@@ -189,18 +226,62 @@ and the user's words, and has one box
 reason. Park at `pending_user_verification`; when the ticked copy comes back,
 `simplex checklist complete`, then close `--status wont_fix --user-confirmed "<their mark>"`.
 
+**Closure guard rule 3 (SIMP-D2-155):** `pending_user_verification`, `done` and `wont_fix`
+are DENIED while any finding on the ticket is `open`; the denial lists them and names the
+exits per finding: `--resolve-finding N --as fixed`, `--resolve-finding N --as accepted_limit
+--finding-note "<the limit, as the user will be told>"`, or `--promote-finding N` (an entirely
+new bug: its own ticket). `--as wont_fix` also needs `--finding-note`; `--as open` reopens.
+Rules 1 and 2 still apply afterwards. `checklist_new.py` copies accepted limits into the
+scaffold's Known limits section.
+
+**Findings, groups, merge (SIMP-D2-155):** a finding (`F1`, `F2`, … per ticket; states `open`,
+`fixed`, `accepted_limit`, `wont_fix`, `moved`) is recorded on the ticket being worked and
+printed by `ticket_read`; it is refused on a `done`/`wont_fix`/`merged` ticket and warned
+about on a parked one. `--subject <slug>` groups related tickets; `--epic <ID>` ties a ticket
+to its epic in the same DB (one level deep). `ticket_merge.py CHILD --into PARENT` turns the
+child into one finding on the parent (open, `fixed` or `wont_fix` by the child's status),
+moves the child's findings over and leaves the child `merged`. The parent inherits what the
+child still owed the user (rules 1 and 2), and unfinished work cannot be folded into a
+`done`/`wont_fix` parent. Full text: AGENTS.md, Ticket Protocol.
+
 **Duplicate warning and note ordering (SIMP-D2-071):** `ticket_create.py` prints a `WARN`
 listing near-duplicate titles already in the routed DB (any status, difflib/Jaccard ≥ 0.6)
 before creating — advisory only, creation proceeds; check the listed IDs before minting a
-twin. `ticket_update.py` applies field updates (status/priority/title/description) BEFORE
-`--note`, so a closure-guard denial leaves the ticket untouched.
+twin. `ticket_update.py` runs finding steps first (each stays recorded), then field updates (status/priority/type/title/description), then `--note`: a closure-guard denial leaves the ticket's fields and notes untouched.
+
+**A finding made while resolving a ticket is NOT a new ticket (SIMP-D2-155, user decision
+2026-10-07).** It is recorded on the ticket being worked (`ticket_update.py --id <ID>
+--finding "..." --found-by <role>`), and that ticket closes the way its kind closes (closure
+guard rules 1 to 3). An entirely new bug gets its own ticket (`ticket_create.py --split-from
+<ID>`, or `--promote-finding N`): recorded, not worked right away. A ticket that turns out to
+be part of another's work is folded back with `ticket_merge.py CHILD --into PARENT`.
+
+**The relevance test comes first (SIMP-D2-157, user decision 2026-10-09).** A project's ref
+file says what in it is placeholder content — stand-in models, test scenes, temporary assets.
+Before anything an agent finds is recorded, it is sorted:
+- **A bug** — a user of the final product would meet it whatever replaces the placeholder →
+  the new-bug test (CLAUDE.md / AGENTS.md, "When to create tickets") decides finding or ticket.
+- **Placeholder-only** — it exists only because of the placeholder itself, or of a rig built
+  for the test → one line in the report. No ticket, no finding, no fix.
+- **A consideration** — seen on a placeholder, but may still apply once real content replaces
+  it → `ticket_create.py --type consideration --origin agent_found --subject
+  placeholder-<what>`. It is recorded and NOT worked until that placeholder is replaced;
+  `ticket_list.py --type consideration --subject placeholder-<what>` is the list to revisit
+  then. The origin is given so that a consideration later re-typed to a bug is not taken
+  for one the user reported.
+
+"Found in the test scene" is not the test; whether the problem depends on the placeholder is.
+What the user reports is never sorted away: their symptom is a bug until they say otherwise.
+A project whose ref file names no placeholder content skips this test. (In eleven days one
+project collected 76 agent-found bugs against 1 user-reported, about half tied to test
+content.)
 
 **Also create a ticket immediately (without being asked) for:**
-1. Bug discovered mid-task — log it even if it's not the current focus.
+1. An entirely new bug (the new-bug test in CLAUDE.md / AGENTS.md): recorded, not worked now. What is part of the ticket being worked is a finding on it (`ticket_update.py --finding`), not a ticket.
 2. Feature or improvement mentioned in passing.
 3. Topic shifted before resolution — log what was left unresolved.
 4. Deferred work — user says "let's do X first" while discussing Y.
-5. Anything unexpected — odd behaviour, suspicious code, missing file.
+5. Anything unexpected that is neither placeholder-only nor part of the ticket being worked: odd behaviour, suspicious code, missing file.
 6. Memory writes — any time MEMORY.md or the DB is updated as part of a task.
 7. Task incomplete — work stopped before finishing.
 
@@ -208,8 +289,10 @@ twin. `ticket_update.py` applies field updates (status/priority/title/descriptio
 - **Start**: run `ticket_list.py --status open`, report count + any critical/high items.
 - When the user asks about tickets without naming a project, ask which project — do not guess.
 - `--all-projects` only on master/develop; with a project active every ticket query scopes to it.
-- **During work**: create tickets as issues surface — do not batch at the end.
-- **End**: summarise tickets created this session by ID and title.
+- **During work**: record findings on the ticket being worked and ticket entirely new bugs as they surface; do not batch at the end.
+- **End**: summarise tickets created and findings recorded this session by ID and title.
+
+Work handed to subagents follows the delegated-work protocol in CLAUDE.md ("Delegated Work"); it is Claude Code's, and an agent without subagents skips it.
 
 ---
 
@@ -305,7 +388,7 @@ Append this block after **every** response that makes changes:
 **DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items, anything actionable — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `question:`
+**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
 ```
 
 Valid "no commit" reasons: read-only task, no source changes, benchmark run.
@@ -329,7 +412,7 @@ reports are always-on rules (4.0) instead (SIMP-D2-130).
   `subconscious/archive/` and are never indexed.
 - **Engine:** a `UserPromptSubmit` hook runs `src/utils/agent_skills/subconscious/subconscious_recall.py`
   (Claude Code only): keyword-only, whole-word matching, at most 2 pieces, each re-armed after
-  30 eligible prompts (SIMP-D2-074), skips task notifications (SIMP-D2-020), always fails open.
+  30 eligible prompts (SIMP-D2-074), skips task notifications (SIMP-D2-020) and harness-sent prompts (SIMP-D2-148), always fails open.
 - **Piece format:** frontmatter (`name`, `summary`, `moment`, `keywords`, `source`) + prose body.
 - **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults; personal
   tuning lives in the gitignored overlay `database/memory/subconscious_keywords.json`
@@ -363,6 +446,7 @@ Prefix messages to lock in the ticket type and skip inference:
 | `task:` | task | Work that doesn't fit above |
 | `improvement:` | improvement | Enhancing something that works |
 | `docs:` | documentation | Updating docs, CLAUDE.md or AGENTS.md, manifests |
+| `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
 | `question:` | — (none) | Just asking — no work tracked |
 
 When a prefix is present: ticket is created at the start, prefix stripped before processing.
@@ -372,11 +456,13 @@ When a prefix is present: ticket is created at the start, prefix stripped before
 
 ## 6. Schema Reference
 
-**Ticket fields:** `id` (`PREFIX-<MACHINE>-NNN`), `ticket_type` (CLI flag: `--type`), `status`, `priority`, `title`, `description`, `project`, `how_discovered`, `notes`, `origin` (set-only; required for bugs), `split_from`, `user_facing` (set-only), `checklist`, `created_at`, `updated_at`, `resolved_at`
+**Ticket fields:** `id` (`PREFIX-<MACHINE>-NNN`), `ticket_type` (CLI flag: `--type`), `status`, `priority`, `title`, `description`, `project`, `how_discovered`, `notes`, `origin` (set-only; required for bugs), `split_from`, `user_facing` (set-only), `checklist`, `subject` (group slug; required on a consideration), `epic` (a ticket in the same DB), `merged_into` (set with status `merged`), `created_at`, `updated_at`, `resolved_at`
 
-**Ticket types:** `bug` · `feature` · `task` · `improvement` · `documentation`
+**Ticket types:** `bug` · `feature` · `task` · `improvement` · `documentation` · `consideration` (needs a `subject`; not worked until its placeholder is replaced — SIMP-D2-157)
 
-**Ticket statuses:** `open` · `in_progress` · `blocked` · `pending_user_verification` (non-terminal — awaiting the user's confirmation or checklist marks) · `done` · `wont_fix`
+**Ticket statuses:** `open` · `in_progress` · `blocked` · `pending_user_verification` (non-terminal — awaiting the user's confirmation or checklist marks) · `done` · `wont_fix` · `merged` (set only by `ticket_merge.py`; `--status` can neither set nor undo it, `--undo` can)
+
+**Finding states:** `open` · `fixed` · `accepted_limit` (a known limit the user is told about) · `wont_fix` · `moved` (promoted to its own ticket, or un-merged)
 
 **Ticket origins:** `user_report` · `agent_found` · `checklist_review` · `automated`
 
@@ -435,6 +521,14 @@ Ingestion also captures per-response API token usage into the `message_usage` ta
 (input/output/cache counts — including tool-call-only responses), so token accounting
 survives Claude Code's ~30-day transcript cleanup. Lifetime totals + per-month breakdown:
 `conversation_read.py --action stats`.
+Each API response is counted once: a response is written as several transcript records, and
+the repeats stay stored, flagged, never deleted (SIMP-D1-079). Subagent transcripts are
+ingested for their usage under the parent session; their messages are not stored. `simplex cost` shows tokens per session,
+per agent and per ticket. On a machine updated from before this measure, run
+`simplex history ingest --force` once so the figures of its on-disk transcripts are exact;
+until its first ingest after the update `simplex cost` refuses and says so.
+A forced ingest re-reads every transcript still on disk, so a session removed with
+`simplex history purge` comes back unless its JSONL file was deleted first (PRIVACY.md).
 
 **Delete stored transcripts** (retention/removal — see [PRIVACY.md](PRIVACY.md)):
 ```bash
@@ -454,14 +548,16 @@ Run at the start of every session for focused context (< 200 lines; the ref-file
 python3 src/utils/agent_skills/memory/session_digest.py
 ```
 
-Outputs: open ticket count (the uncapped total — SIMP-D2-058) + critical/high items, in-progress
+Outputs: open ticket count (the uncapped total — SIMP-D2-058; open considerations are left out
+and get their own `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line when
+there is one — SIMP-D2-157) + critical/high items, the `Open bugs by subject:` and `Open findings:` lines (SIMP-D2-155), in-progress
 and AWAITING YOUR CONFIRMATION lists (capped at 50 rows; a longer queue ends with
 `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), the 5 newest decisions from the last 14 days (up to 800
 chars each — SIMP-D2-071; dated by `authored_at`), active systems summary, last 5 git commits,
 the `Pending checklists:` line, and — when non-empty — the distiller queue (`## Memory
 Candidates`), the subconscious audit (`PENDING SUBCONSCIOUS CANDIDATES`, `SUBCONSCIOUS REVIEW DUE`, run failure) and the retire sweep
 (`## Memory Sweep`: last run, `PENDING RETIRE CANDIDATES: N`, cron failure). On a project
-branch the project's ref file is injected verbatim under a `[ref-file: …]` marker. Broken
+branch the project's ref file is injected verbatim under a `[ref-file: …]` marker. Under the Branch line a `RESUME: <ID> (<title>), noted <UTC time>: <note>` line shows the newest ticket note starting `HAND-OVER:` on an open, in-progress, blocked or parked ticket, cut at 300 characters and left out after 7 days (SIMP-D1-079). Broken
 subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` — never as a healthy-looking zero. The digest also self-heals onboarding state: it prints
 `CONFIG LOST: …` (config.json missing but databases exist → run `init.py --mark-onboarded`)
 or `ONBOARDING INCOMPLETE: …` (fresh clone → follow SETUP.md) under `## Environment`.
@@ -512,13 +608,13 @@ python3 src/utils/agent_skills/doctor.py --status   # compact status page, alway
 python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 ```
 
-Sixteen read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
+Twenty-nine read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
 onboarding classification, projects.yaml validity (incl. each project's ref file existing),
-every ticket DB, closure-guard schema (v3: origin + user_facing/checklist), memory.db,
-conversation DB + FTS, subconscious index freshness, subconscious audit state, memory sweep state
+every ticket DB, closure-guard schema (v5: origin, user_facing/checklist, findings/groups/merged, the consideration type), memory.db,
+conversation DB + FTS, ingest discovery (the brain's own transcript directory resolves) and ingest freshness (no transcript message more than 15 minutes ahead of the DB; SIMP-D2-147), subconscious index freshness, subconscious audit state, memory sweep state
 (the weekly retire proposal, SIMP-D2-102), venv deps vs pins, hook
-registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard,
-evidence-capture, verify-gate), hook events (degraded-outcome scan of hooks.db), db integrity
+registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard, pip-guard,
+evidence-capture, verify-gate, agent-guard), hook events (degraded-outcome scan of hooks.db), Claude Code version (WARN when the installed CLI is newer than the last compatibility audit; SIMP-D2-148), db integrity
 (FK + integrity_check over all local DBs incl. hooks.db), git identity, branch→project
 mapping, and master free of the develop-only `testing/` tree. `classify_onboarding()` (the
 fresh-clone vs lost-config distinction from §3) is exported for reuse — session_digest.py

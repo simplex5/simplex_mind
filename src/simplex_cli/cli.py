@@ -8,11 +8,26 @@ convenience. Supported install is editable only (`pip install -e .`) — the
 dispatcher resolves the agent-skills tree relative to this file inside the
 repo checkout.
 
-`simplex project use <name>` is deliberately just a `git checkout` of the
-project's branch: the branch IS the active-project selector (no state to
-drift), this command only saves the projects.yaml lookup.
+`simplex project use <name>` writes the local `active_project` setting in
+database/config.json (project layer, SIMP-D1-121) and never runs git
+checkout; `--clear` removes the setting only. Since plan step C8
+(SIMP-D2-179) it first refuses a project whose old brain branch still
+carries more than its systems.md section (project_relay/changeover.py), then
+generates the project's agents, skills and MCP servers from its manifest
+(project_relay/generator.py), writing the setting last. Several projects'
+generated files sit side by side (plan step C12a, SIMP-D1-131);
+`simplex project clean <name> | --all` removes them. The way back to branch
+mode is `simplex project use --clear`, then `simplex project clean --all`,
+then `git checkout <branch>`. `simplex project add` (plan step C13a,
+SIMP-D1-139) registers a project the project-layer way: a projects.yaml entry
+with no `branch:`, and the project's ref file, simplex-systems.md and
+tickets.db in its own folder; it never touches a brain branch.
 """
 import importlib
+import json
+import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +54,9 @@ COMMANDS = {
     ("memory", "retire"): ("memory.memory_retire", []),
     ("memory", "restore"): ("memory.memory_restore", []),
     ("memory", "sweep"): ("memory.memory_sweep", []),
+    ("memory", "miss"): ("memory.recall_miss", []),
+    ("memory", "tree"): ("memory.memory_tree_cli", []),
+    ("memory", "battery"): ("memory.recall_battery", []),
     ("history", "ingest"): ("conversation.conversation_ingest", []),
     ("history", "search"): ("conversation.conversation_read", ["--action", "search"]),
     ("history", "stats"): ("conversation.conversation_read", ["--action", "stats"]),
@@ -47,18 +65,35 @@ COMMANDS = {
     ("checklist", "audit"): ("checklist_audit", []),
     ("checklist", "new"): ("checklist_new", []),
     ("checklist", "complete"): ("checklist_complete", []),
+    ("checklist", "marks"): ("checklist_marks", []),
     ("distill",): ("memory.distiller", []),
     ("subconscious", "audit"): ("subconscious_audit", []),
     ("subconscious", "index"): ("subconscious_index", []),
     ("bench",): ("agent_bench", []),
+    ("office", "up"): ("agent_office.office_cmd", ["up"]),
+    ("office", "down"): ("agent_office.office_cmd", ["down"]),
+    ("office", "status"): ("agent_office.office_cmd", ["status"]),
+    ("review-package",): ("review_package", []),
+    ("agents",): ("agent_usage", ["launches"]),
+    ("cost",): ("agent_usage", ["cost"]),
+    ("ci",): ("local_ci", ["run"]),
+    ("ci", "status"): ("local_ci", ["status"]),
+    ("ci", "report"): ("local_ci", ["report"]),
 }
 
 
 def _print_usage(file=None):
     file = file or sys.stdout
     print("simplex — simplex_mind brain CLI\n", file=file)
-    print("  simplex project use <name>   checkout the project's branch (= activate it)", file=file)
-    print("  simplex project list         registered projects, active one starred", file=file)
+    print("  simplex project use <name>   set the active project (database/config.json) and generate "
+          "its agents, skills and MCP servers", file=file)
+    print("  simplex project use --clear  clear the setting only; back to branch mode: then "
+          "simplex project clean --all, then git checkout <branch>", file=file)
+    print("  simplex project clean <name> | --all   remove one project's or every project's generated "
+          "files", file=file)
+    print("  simplex project list         the setting, then registered projects, active one starred", file=file)
+    print("  simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   register a "
+          "project with no brain branch and create its ref file, simplex-systems.md and tickets.db", file=file)
     for words in sorted(COMMANDS):
         print(f"  simplex {' '.join(words)}", file=file)
     print("\nEvery subcommand forwards to the corresponding agent-skills tool —", file=file)
@@ -89,37 +124,513 @@ def _dispatch(module_name: str, args: list, label: str) -> int:
     return rc if isinstance(rc, int) else 0
 
 
+_USE_USAGE = "usage: simplex project use <name> | --clear"
+_CLEAN_USAGE = "usage: simplex project clean <name> | --all"
+_ADD_USAGE = "simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]"
+
+
+class _SettingError(Exception):
+    """database/config.json could not be written; the generator puts its files back."""
+
+
+def _read_config(project_resolver):
+    """database/config.json as a dict, or None when there is no file. Raises
+    when the file is not a readable JSON object: it carries the onboarding
+    flag, so it is refused, never rewritten."""
+    config = project_resolver._CONFIG_JSON
+    if not config.exists():
+        return None
+    data = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{config} is not a JSON object; not rewritten")
+    return data
+
+
+def _setting_refused(e) -> None:
+    print(f"ERROR database/config.json cannot be read ({e}); the setting was not written",
+          file=sys.stderr)
+
+
+def _setter(project_resolver, name):
+    """The callable the generator runs last: writes (or, name None, removes)
+    active_project; a failure raises _SettingError so the generator undoes."""
+    def write():
+        try:
+            project_resolver.set_active_setting(name)
+        except Exception as e:
+            raise _SettingError(str(e)) from e
+    return write
+
+
+def _generator_refused(e) -> None:
+    """A generator failure. "nothing was changed" holds unless the undo failed
+    too: that GeneratorError is raised from the original error and names what
+    was not put back and where the backup is."""
+    from project_relay.generator import GeneratorError
+    if isinstance(e, GeneratorError):
+        text = str(e)
+        undo_failed = e.__cause__ is not None
+    else:
+        text, undo_failed = f"{type(e).__name__}: {e}", False
+    print(f"ERROR {text}" + ("" if undo_failed else "; nothing was changed"), file=sys.stderr)
+
+
+def _counts(active) -> str:
+    """`<a> agent(s), <s> skill(s), <m> MCP server(s), <p> plugin(s)` from one
+    generated project's entry in the generation record."""
+    servers = (active.get("mcp_json") or {}).get("servers") or {}
+    plugins = (active.get("settings_local") or {}).get("enabledPlugins") or []
+    return (f"{len(active.get('files') or {})} agent(s), {len(active.get('dirs') or {})} skill(s), "
+            f"{len(servers)} MCP server(s), {len(plugins)} plugin(s)")
+
+
+def _had_outputs(active) -> bool:
+    """True when a generated project's record entry lists any file, folder, server or key."""
+    local = active.get("settings_local") or {}
+    return bool(active.get("files") or active.get("dirs")
+                or (active.get("mcp_json") or {}).get("servers")
+                or local.get("enabledMcpjsonServers") or local.get("enabledPlugins"))
+
+
 def _project_use(args: list) -> int:
-    if not args:
-        print("usage: simplex project use <name>", file=sys.stderr)
+    clear = "--clear" in args
+    names = [a for a in args if a != "--clear"]
+    if (clear and names) or (not clear and len(names) != 1):
+        print(_USE_USAGE, file=sys.stderr)
         return 2
     _ensure_skills_path()
     import project_resolver
-    name = args[0]
-    proj = project_resolver.get_project(name)
-    if not proj:
+    if clear:
+        return _project_clear(project_resolver)
+    name = names[0]
+    project = project_resolver.get_project(name)
+    if not project:
         print(f"ERROR unknown project '{name}' — not registered in projects.yaml", file=sys.stderr)
         return 1
-    branch = proj.get("branch")
-    if not branch:
-        print(f"ERROR project '{name}' has no branch: in projects.yaml", file=sys.stderr)
+    if not project_resolver.is_valid_project_name(name):
+        if name == "simplex_mind":   # the implicit brain entry, not registered in projects.yaml
+            print("ERROR simplex_mind is the brain, not a project — use "
+                  "simplex project use --clear for no project", file=sys.stderr)
+        else:
+            print(f"ERROR project name '{name}' must be a slug (letters, digits, . _ -) "
+                  "to be exported as SIMPLEX_PROJECT", file=sys.stderr)
         return 1
-    result = subprocess.run(["git", "checkout", branch], cwd=str(REPO_ROOT))
-    if result.returncode != 0:
-        return result.returncode
-    print(f"OK active project: {name} (branch {branch})")
+    from project_relay import changeover, core, generator
+    from project_relay.core import DEFAULT_MANIFEST, ManifestError
+    message = changeover.refusal(project)          # spec 6 item 2: before anything is written
+    if message:
+        print(f"ERROR {message}", file=sys.stderr)
+        return 1
+    try:
+        _read_config(project_resolver)             # an unreadable config.json: refused before any write
+    except Exception as e:
+        _setting_refused(e)
+        return 1
+    already = project_resolver.get_active_setting() == name
+    # The same project again regenerates; its config.json is not rewritten.
+    set_setting = (lambda: None) if already else _setter(project_resolver, name)
+    try:
+        before = generator.read_record()["generated"].get(name) or {}
+    except Exception:
+        before = {}              # use() refuses a damaged record itself
+    try:
+        warnings = generator.use(project, set_setting=set_setting)
+    except _SettingError as e:
+        _setting_refused(e)
+        return 1
+    except ManifestError as e:
+        print(f"ERROR manifest of {name}: {e}; nothing was changed", file=sys.stderr)
+        return 1
+    except Exception as e:
+        _generator_refused(e)
+        return 1
+    for line in warnings:
+        print(line)
+    try:
+        has_manifest = core.manifest_path(project) is not None
+    except Exception:
+        has_manifest = True      # use() accepted it a moment ago; never claim there is none
+    counts = ""
+    if has_manifest:
+        try:
+            counts = ": " + _counts(generator.read_record()["generated"].get(name) or {})
+        except Exception as e:
+            print(f"WARN the generation record cannot be read back ({e}); the counts are unavailable")
+    if already:
+        print(f"OK active_project already {name}"
+              + (f"; generated files refreshed{counts} — start a new session (/clear or a fresh claude) "
+                 "for them to take effect" if has_manifest else ""))
+    else:
+        print(f"OK active_project: {name} — start a new session (/clear or a fresh claude) for it to "
+              "take effect; a resumed session keeps its project")
+        if has_manifest:
+            print(f"OK generated for {name}{counts}")
+    if not has_manifest and before.get("project") == name and _had_outputs(before):
+        # its manifest is gone, so use() removed what it generated earlier
+        print(f"OK removed the generated files of {name} — start a new session (/clear or a fresh claude)")
+    if not has_manifest:
+        print(f"OK {name} has no manifest ({DEFAULT_MANIFEST}): nothing to generate")
+    branch = project_resolver._get_current_branch()
+    if branch and branch != "develop":   # ruling R8: warn, never refuse
+        print(f"WARN the brain is on branch {branch}; the setting overrides that branch's project. "
+              "The project layer expects develop: git checkout develop")
+    return 0
+
+
+def _project_clear(project_resolver) -> int:
+    """Clears the setting only (ruling R1 of plan step C12a): every generated
+    project's files stay for the sessions still using them; a NOTE names them.
+    A damaged generation record does not stop it: the setting does not depend
+    on the record, and a WARN says the remaining files are unknown."""
+    import re
+    from project_relay import generator
+    had = project_resolver.get_active_setting()
+    # A missing file is not created. An existing one is read first: an unparseable
+    # file is refused rather than called branch mode, and a file with no
+    # active_project key is left exactly as it is (no rewrite, no reformat).
+    try:
+        data = _read_config(project_resolver)
+    except Exception as e:
+        _setting_refused(e)
+        return 1
+    damaged = None
+    try:
+        entries = generator.read_record()["generated"]
+    except generator.GeneratorError as e:
+        why = re.search(r"is damaged \((.*)\); move it aside", str(e))
+        damaged, entries = (why.group(1) if why else str(e)), {}
+    remaining = [n for n, entry in sorted(entries.items()) if _had_outputs(entry)]
+    if data is not None and "active_project" in data:
+        try:
+            _setter(project_resolver, None)()
+        except _SettingError as e:
+            _setting_refused(e)
+            return 1
+    if had:
+        print("OK active_project cleared — branch mode (the brain's branch picks the project); "
+              "start a new session (/clear or a fresh claude)")
+    else:
+        print("OK no active_project set — already branch mode")
+    if damaged is not None:
+        print(f"WARN database/generated.json is damaged ({damaged}); the setting was cleared but which "
+              "generated files remain is unknown: run simplex doctor")
+    elif remaining:
+        print(f"NOTE generated files remain for {', '.join(remaining)}: run simplex project clean --all "
+              "before any git checkout of a brain branch")
+    return 0
+
+
+def _project_clean(args: list) -> int:
+    everything = "--all" in args
+    names = [a for a in args if a != "--all"]
+    if (args.count("--all") > 1 or (everything and names) or (not everything and len(names) != 1)
+            or any(n.startswith("-") for n in names)):
+        print(_CLEAN_USAGE, file=sys.stderr)
+        return 2
+    _ensure_skills_path()
+    from project_relay import generator
+    try:
+        removed, warnings = generator.clean(None if everything else names[0], all=everything)
+    except Exception as e:
+        _generator_refused(e)
+        return 1
+    for line in warnings:
+        print(line)
+    for name in removed:
+        print(f"OK removed the generated files of {name}")
+    if not removed:
+        print("OK nothing generated" if everything else f"OK {names[0]} has nothing generated")
     return 0
 
 
 def _project_list() -> int:
     _ensure_skills_path()
     import project_resolver
+    setting = project_resolver.get_active_setting()
+    if not setting:
+        print("active_project: none (branch mode)")
+    elif project_resolver.is_valid_project_name(setting):
+        print(f"active_project: {setting}")
+    else:
+        print(f"active_project: {setting} (ignored: not a registered project or not a slug)")
     active = project_resolver.get_active_project()
     active_name = active["name"] if active else None
     for proj in project_resolver.get_all_projects():
         marker = "*" if proj["name"] == active_name else " "
         print(f"{marker} {proj['name']}  (branch {proj.get('branch') or '-'}, "
               f"prefix {proj['ticket_prefix']})")
+    return 0
+
+
+_PREFIX_RE = re.compile(r"[A-Z]{3,5}")            # whole prefix (fullmatch)
+_PROJECTS_KEY_RE = re.compile(r"projects:(?P<rest>[^\r\n]*)")
+_ADD_COMMIT_MESSAGE = "docs: simplex_mind project files"
+_REF_TEMPLATE = """\
+# {name}: project reference
+
+Facts every agent needs about this project. simplex_mind reads this file at session start when the project is
+active (`simplex project use {name}`).
+
+## Project
+- Path: {path}
+- Ticket prefix: {prefix}
+- What it is:
+- Tech stack:
+
+## Git
+- Working branch: {branch}
+- Pushing: the user's
+
+## Testing
+- How a change is checked:
+
+## Claude Code only: subagent delegation
+Code in this repo goes to simplex_mind's `project-implementer` agent and every review to `code-reviewer`, unless
+this project's `simplex.yaml` declares its own roles.
+"""
+_SYSTEMS_TEMPLATE = """\
+# Systems: {name}
+
+The session digest reads this file when {name} is the active project (`simplex project use {name}`).
+"""
+
+
+def _git(folder, *args):
+    """`git -C <folder> <args>` as a CompletedProcess, or None when git cannot run."""
+    try:
+        return subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=10)
+    except Exception:
+        return None
+
+
+def _yaml_scalar(value: str, yaml_mod, key: bool = False) -> str:
+    """value as written into projects.yaml: plain when YAML reads it back as the
+    same string, else single-quoted. Without PyYAML (the resolver's own parser,
+    which reads values plain) it is always plain."""
+    if yaml_mod is None:
+        return value
+    probe = f"{value}: x" if key else f"k: {value}"
+    try:
+        if yaml_mod.safe_load(probe) == ({value: "x"} if key else {"k": value}):
+            return value
+    except Exception:
+        pass
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _with_entry(text: str, entry_lines: list) -> str:
+    """projects.yaml's text with entry_lines appended at the end of its
+    `projects:` block, every other byte kept. A `projects: {}` (as bootstrap
+    writes it) becomes `projects:`; no `projects:` key appends one at the end.
+    Raises ValueError for any other value on the `projects:` line."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    entry = "".join(line + nl for line in entry_lines)
+    lines = text.splitlines(keepends=True)
+    at = next((i for i, line in enumerate(lines) if _PROJECTS_KEY_RE.match(line)), None)
+    if at is None:
+        sep = "" if not text or text.endswith(("\n", "\r")) else nl
+        return text + sep + "projects:" + nl + entry
+    line = lines[at]
+    body = line.rstrip("\r\n")
+    ending = line[len(body):] or nl
+    value, hash_, comment = _PROJECTS_KEY_RE.match(body).group("rest").partition("#")
+    if value.strip() == "{}":
+        lines[at] = "projects:" + (" #" + comment if hash_ else "") + ending
+    elif value.strip():
+        raise ValueError(f"its projects: line holds '{value.strip()}'; add the entry by hand")
+    elif not line.endswith(("\n", "\r")):
+        lines[at] = line + nl
+    # The block runs to the next top-level key; blank lines and column-0
+    # comments inside it do not end it. The entry goes after its last indented line.
+    last = at
+    for j in range(at + 1, len(lines)):
+        stripped = lines[j].strip()
+        if lines[j][:1] in (" ", "\t") and stripped:
+            last = j
+        elif stripped and not stripped.startswith("#"):
+            break
+    if not lines[last].endswith(("\n", "\r")):
+        lines[last] += nl
+    lines.insert(last + 1, entry)
+    return "".join(lines)
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _read_back(project_resolver, name, target, prefix, ref, names_before) -> str:
+    """'' when projects.yaml, read again by the resolver, registers `name` as
+    written and still every project it registered before; else what is wrong."""
+    try:
+        projects = project_resolver.load_projects(refresh=True)
+    except Exception as e:
+        return f"unparseable: {type(e).__name__}: {e}"
+    lost = sorted(names_before - set(projects))
+    if lost:
+        return f"{', '.join(lost)} no longer read"
+    cfg = project_resolver.get_project(name)
+    if not cfg or name not in projects:
+        return f"{name} not found"
+    if Path(cfg["path"]).expanduser().resolve() != target:
+        return f"path reads as {cfg['path']}"
+    if cfg.get("ticket_prefix") != prefix or cfg.get("ref_file") != ref or cfg.get("branch"):
+        return "its keys read differently"
+    return ""
+
+
+def _add_refusals(project_resolver, name, given_path, prefix, ref) -> list:
+    """Every reason `simplex project add` cannot go ahead, as ERROR texts."""
+    errors = []
+    if name == "simplex_mind":
+        errors.append("simplex_mind is the brain, not a project")
+    elif not project_resolver._PROJECT_NAME_RE.fullmatch(name):
+        errors.append(f"project name '{name}' must be a slug (letters, digits, . _ -, "
+                      "starting with a letter or digit)")
+    if not _PREFIX_RE.fullmatch(prefix):
+        errors.append(f"ticket prefix '{prefix}' must be 3 to 5 uppercase letters A-Z")
+    if not ref or "/" in ref or "\\" in ref or ".." in ref or ref == ".":
+        errors.append(f"--ref-file '{ref}' must be a plain file name (no /, no ..)")
+    elif ref.lower() == "simplex-systems.md":      # any case: macOS and Windows folders ignore it
+        errors.append(f"--ref-file '{ref}' would make the ref file and the systems file one file")
+    folder = Path(given_path).expanduser()
+    if not folder.is_dir():
+        errors.append(f"--path {given_path} is not an existing directory")
+    try:
+        project_resolver.load_projects(refresh=True)
+        known = project_resolver.get_all_projects()
+    except Exception as e:
+        return errors + [f"projects.yaml cannot be read ({type(e).__name__}: {e})"]
+    target = folder.resolve()
+    for proj in known:
+        if proj["name"] == name and name != "simplex_mind":
+            errors.append(f"project '{name}' is already registered in projects.yaml")
+        elif proj["name"].lower() == name.lower() and name != "simplex_mind":
+            errors.append(f"project '{name}' differs only in letter case from the registered "
+                          f"'{proj['name']}'")
+        if str(proj.get("ticket_prefix") or "").upper() == prefix.upper():
+            errors.append(f"ticket prefix {prefix} is already used by {proj['name']} "
+                          f"({proj['ticket_prefix']})")
+        if proj.get("path") not in (None, "", "."):
+            if Path(proj["path"]).expanduser().resolve() == target:
+                errors.append(f"path {given_path} is already registered as {proj['name']}")
+    return errors
+
+
+def _project_add(args: list) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="simplex project add", usage=_ADD_USAGE,
+        description="Register a project with no brain branch (project layer) in projects.yaml, and create "
+                    "its ref file, simplex-systems.md and database/tickets.db in its folder when missing.")
+    parser.add_argument("name", help="the project's name, a slug")
+    parser.add_argument("--path", required=True, help="the project's folder (an existing directory)")
+    parser.add_argument("--prefix", required=True, help="its ticket prefix, 3 to 5 uppercase letters")
+    parser.add_argument("--ref-file", default="CLAUDE.md.ref", help="its ref file's name (default CLAUDE.md.ref)")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 2
+    _ensure_skills_path()
+    import project_resolver
+    name, given_path, prefix, ref = opts.name, opts.path, opts.prefix, opts.ref_file
+    # A ~ path is kept as typed; any other path becomes absolute against the
+    # current folder: the resolver reads projects.yaml from the brain folder,
+    # where a relative path would name the brain's own files (SIMP-D1-139).
+    if not given_path.startswith("~"):
+        given_path = os.path.abspath(given_path)
+    yaml_path = project_resolver._PROJECTS_YAML
+    errors = _add_refusals(project_resolver, name, given_path, prefix, ref)
+    before = None
+    if not yaml_path.is_file():
+        errors.append(f"{yaml_path} is missing: initialize this checkout first (SETUP.md \"Initialize\")")
+    else:
+        before = yaml_path.read_bytes()
+        y = project_resolver.yaml
+        entry = [f"  {_yaml_scalar(name, y, key=True)}:",
+                 f"    path: {_yaml_scalar(given_path, y)}",
+                 f"    ref_file: {_yaml_scalar(ref, y)}",
+                 f"    ticket_prefix: {_yaml_scalar(prefix, y)}"]
+        try:
+            new_text = _with_entry(before.decode("utf-8"), entry)
+        except (ValueError, UnicodeDecodeError) as e:
+            errors.append(f"projects.yaml cannot take the entry ({e})")
+    if errors:
+        for text in errors:
+            print(f"ERROR {text}", file=sys.stderr)
+        return 1
+
+    folder = Path(given_path).expanduser()
+    target = folder.resolve()
+    names_before = set(project_resolver.load_projects())
+    _write_atomic(yaml_path, new_text.encode("utf-8"))
+    problem = _read_back(project_resolver, name, target, prefix, ref, names_before)
+    if problem:
+        _write_atomic(yaml_path, before)
+        project_resolver.load_projects(refresh=True)
+        print(f"ERROR projects.yaml did not read back as written ({problem}); its previous contents were "
+              "put back", file=sys.stderr)
+        return 1
+
+    out = [f"OK wrote {yaml_path}: added {name} (path, ref_file, ticket_prefix; no branch)"]
+    rev = _git(folder, "rev-parse", "--is-inside-work-tree")
+    is_repo = bool(rev and rev.returncode == 0 and rev.stdout.strip() == "true")
+    if is_repo:
+        shown = _git(folder, "branch", "--show-current")
+        branch = (shown.stdout.strip() if shown and shown.returncode == 0 else "") or "detached HEAD"
+    else:
+        branch = "not a git repo"
+    created, wrote = [], []        # created: what to remove if a later step fails
+    db = folder / "database" / "tickets.db"
+    try:
+        for file_name, template in ((ref, _REF_TEMPLATE), ("simplex-systems.md", _SYSTEMS_TEMPLATE)):
+            path = folder / file_name
+            if path.exists():
+                out.append(f"OK kept {path}")
+                continue
+            path.write_text(template.format(name=name, path=given_path, prefix=prefix, branch=branch),
+                            encoding="utf-8", newline="\n")
+            created.append(path)
+            wrote.append(file_name)
+            out.append(f"OK wrote {path}")
+        if db.exists():
+            out.append(f"OK kept {db}")
+        else:
+            if not db.parent.exists():
+                created.append(db.parent)
+            created += [db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")]
+            import ticket_db
+            ticket_db.get_connection(db_path=db).close()
+            out.append(f"OK wrote {db}")
+    except Exception as e:
+        for path in reversed(created):
+            try:
+                path.rmdir() if path.is_dir() else path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        _write_atomic(yaml_path, before)
+        project_resolver.load_projects(refresh=True)
+        print(f"ERROR could not create the project files in {folder} ({type(e).__name__}: {e}); "
+              "projects.yaml and this run's files were put back", file=sys.stderr)
+        return 1
+
+    if not is_repo:
+        out.append(f"WARN {given_path} is not a git repo")
+    else:
+        ignored = _git(folder, "check-ignore", "-q", "database/tickets.db")
+        if not ignored or ignored.returncode != 0:
+            out.append(f"WARN {given_path}'s git does not ignore database/tickets.db: add database/ to its "
+                       ".gitignore")
+        if wrote:
+            where = shlex.quote(str(folder))
+            out.append(f"git -C {where} add {' '.join(shlex.quote(f) for f in wrote)} && "
+                       f"git -C {where} commit -m \"{_ADD_COMMIT_MESSAGE}\"")
+    out.append(f"Next: simplex project use {name}, then start a new session (/clear or a fresh claude)")
+    for line in out:
+        print(line)
     return 0
 
 
@@ -159,8 +670,12 @@ def main(argv=None) -> int:
         sub = args[1] if len(args) > 1 else ""
         if sub == "use":
             return _project_use(args[2:])
+        if sub == "clean":
+            return _project_clean(args[2:])
         if sub == "list":
             return _project_list()
+        if sub == "add":
+            return _project_add(args[2:])
         print(f"ERROR unknown command: project {sub}".rstrip(), file=sys.stderr)
         _print_usage(file=sys.stderr)
         return 2

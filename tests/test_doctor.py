@@ -1,5 +1,7 @@
 """Doctor: onboarding classification (the config-untracking seam) and exit
 codes (SIMP-D2-021)."""
+from pathlib import Path
+
 import pytest
 
 import doctor
@@ -7,12 +9,29 @@ import doctor
 _REAL_VERSION_PROBE = doctor._installed_claude_version
 
 
+def _gh_answers(installed=True, logged_in=True, auth_status_rc=0):
+    import subprocess
+    import local_ci
+
+    def fake(args):
+        if not installed:
+            raise local_ci.CIUnavailable("gh not found — install the GitHub CLI, then run: gh auth login")
+        if args[:2] == ["auth", "status"]:
+            return subprocess.CompletedProcess(args, auth_status_rc, "", "")
+        if logged_in:
+            return subprocess.CompletedProcess(args, 0, "someone\n", "")
+        return subprocess.CompletedProcess(args, 1, "", "HTTP 401: Bad credentials (https://api.github.com/user)")
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def _no_machine_probes(monkeypatch):
     """Whole-doctor runs must not shell out to the installed `claude` nor scan the
     real ~/.claude/projects; the tests of those checks stub what they need."""
     from conversation import conversation_ingest
+    import local_ci
     monkeypatch.setattr(doctor, "_installed_claude_version", lambda: None)
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed=False))   # no real gh call
     monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
     monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
 
@@ -171,6 +190,23 @@ def test_projects_yaml_warns_on_missing_ref_file(fake_repo):
     assert doctor.check_projects_yaml(root)["level"] == doctor.OK
 
 
+# ── SIMP-D1-139: an entry with no branch: is normal (project layer) ──────────
+
+def test_projects_yaml_accepts_a_branchless_entry_and_still_warns_on_a_missing_path(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    proj = root / "proj"
+    proj.mkdir()
+    (proj / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    entry = "  p:\n    path: {}\n    ref_file: CLAUDE.md.ref\n    ticket_prefix: PRJ\n"
+    (root / "projects.yaml").write_text(f"machine: T9\nprojects:\n{entry.format(proj)}", encoding="utf-8")
+    assert doctor.check_projects_yaml(root) == doctor._result("projects.yaml", doctor.OK, "1 project(s), machine T9")
+    (root / "projects.yaml").write_text(f"machine: T9\nprojects:\n{entry.format(root / 'gone')}", encoding="utf-8")
+    res = doctor.check_projects_yaml(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == f"project 'p' path does not exist: {root / 'gone'}"
+
+
 # ── SIMP-D2-102 weekly retire sweep ──────────────────────────────────────────
 
 def test_memory_sweep_check_states(fake_repo):
@@ -247,7 +283,7 @@ def test_installed_version_probe_never_raises(monkeypatch):
 
 def test_verified_version_is_stamped_in_common():
     import _common
-    assert doctor._version_tuple(_common.CLAUDE_CODE_VERIFIED_VERSION) == (2, 1, 291)
+    assert doctor._version_tuple(_common.CLAUDE_CODE_VERIFIED_VERSION) == (2, 1, 293)
     assert doctor.check_claude_code_version in doctor.CHECKS
 
 
@@ -258,6 +294,46 @@ def test_a_newer_claude_is_a_warning_and_never_changes_the_exit_code(fake_repo, 
     out = capsys.readouterr().out
     assert rc == 0
     assert "[WARN] claude code: verified against" in out and "RESULT: HEALTHY with 1 warning(s)" in out
+
+
+# ── SIMP-L3-059: local ci can report ──────────────────────────────────────────
+
+def test_local_ci_ok_when_gh_is_logged_in(fake_repo, monkeypatch, capsys):
+    import local_ci
+    assert doctor.check_local_ci in doctor.CHECKS
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers())
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    assert _run_main(monkeypatch, ["--root", str(fake_repo())]) == 0
+    assert "[ OK ] local ci: gh logged in (reports as local-ci/macos)" in capsys.readouterr().out
+
+
+def test_local_ci_ok_when_gh_auth_status_fails_but_the_api_works(fake_repo, monkeypatch, capsys):
+    """gh auth status exits 1 for a problem on any other account or host; doctor judges by the API."""
+    import local_ci
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(auth_status_rc=1))
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    assert _run_main(monkeypatch, ["--root", str(fake_repo())]) == 0
+    assert "[ OK ] local ci: gh logged in" in capsys.readouterr().out
+
+
+def test_local_ci_warn_names_ghs_own_error(fake_repo, monkeypatch, capsys):
+    import local_ci
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(logged_in=False))
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    _run_main(monkeypatch, ["--root", str(fake_repo())])
+    assert "-> gh api user failed: HTTP 401: Bad credentials" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("installed,logged_in", [(False, False), (True, False)])
+def test_local_ci_warns_and_never_fails_without_gh(fake_repo, monkeypatch, capsys, installed, logged_in):
+    import local_ci
+    monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed, logged_in))
+    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_local_ci])
+    assert _run_main(monkeypatch, ["--root", str(fake_repo())]) == 0
+    out = capsys.readouterr().out
+    assert ("[WARN] local ci: gh not found / not logged in — simplex ci cannot report; run: gh auth login"
+            in out) and "RESULT: HEALTHY with 1 warning(s)" in out
 
 
 # ── SIMP-D2-147: ingest staleness and discovery ──────────────────────────────
@@ -349,3 +425,1218 @@ def test_doctor_and_digest_share_one_staleness_measure(fake_repo, tmp_path, monk
     conn.close()
     assert doctor.check_ingest_freshness(root)["level"] == doctor.OK
     assert session_digest._get_ingest_status() == []
+
+
+# ── SIMP-D1-121: the active-project setting and branches tracking config.json ──
+
+def _git(root, *args):
+    import subprocess
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          encoding="utf-8", check=True).stdout
+
+
+def _brain_repo(fake_repo, branch="develop", config=None):
+    """A git brain root on `branch`, one commit, one registered project `alpha`."""
+    root = fake_repo(config=config)
+    (root / "projects.yaml").write_text(
+        "machine: T9\nprojects:\n  alpha:\n    path: /nowhere\n    ticket_prefix: ALPH\n"
+        "    branch: alpha-branch\n  bad+name:\n    path: /nowhere\n    branch: bad-branch\n",
+        encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    (root / "README").write_text("x\n", encoding="utf-8")
+    _git(root, "add", "README")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "branch", "-M", branch)
+    return root
+
+
+def test_active_project_none_is_branch_mode(fake_repo):
+    root = _brain_repo(fake_repo, config={"onboarding_complete": True})
+    res = doctor.check_active_project(root)
+    assert (res["name"], res["level"], res["detail"]) == ("active project", doctor.OK, "none — branch mode")
+
+
+def test_active_project_valid_on_develop_is_ok(fake_repo):
+    root = _brain_repo(fake_repo, config={"active_project": "alpha"})
+    res = doctor.check_active_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "alpha (from database/config.json)")
+
+
+@pytest.mark.parametrize("name", ["nope", "bad+name", "simplex_mind"])
+def test_active_project_invalid_warns(fake_repo, name):
+    root = _brain_repo(fake_repo, config={"active_project": name})
+    res = doctor.check_active_project(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == (f"{name} is not a registered project (or not a slug); sessions ignore it "
+                             "and fall back to the branch")
+    assert res["remedy"] == (f"simplex project use {name} with a registered name, "
+                             "or simplex project use --clear")
+
+
+def test_active_project_off_develop_warns(fake_repo):
+    root = _brain_repo(fake_repo, branch="alpha-branch", config={"active_project": "alpha"})
+    res = doctor.check_active_project(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "alpha is set while the brain is on alpha-branch; the setting overrides the branch"
+    assert res["remedy"] == "git checkout develop"
+
+
+def test_config_branches_none(fake_repo):
+    root = _brain_repo(fake_repo)
+    _git(root, "branch", "plain")
+    res = doctor.check_config_branches(root)
+    assert (res["name"], res["level"], res["detail"]) == ("config.json branches", doctor.OK, "none")
+
+
+def _branch_tracking_config(root, name):
+    _git(root, "checkout", "-q", "-b", name)
+    (root / "database" / "config.json").write_text("{}", encoding="utf-8")
+    _git(root, "add", "-f", "database/config.json")
+    _git(root, "commit", "-q", "-m", "tracks config")
+    _git(root, "checkout", "-q", "develop")
+
+
+def test_config_branches_counts_archived_and_warns_on_the_rest(fake_repo):
+    root = _brain_repo(fake_repo)
+    _git(root, "branch", "plain")                 # does not track it
+    _branch_tracking_config(root, "archive/old")
+    res = doctor.check_config_branches(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "none (1 archived branches carry it; never check them out)")
+    _branch_tracking_config(root, "old-project")
+    res = doctor.check_config_branches(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "1 branch(es) track database/config.json: old-project"
+    assert res["remedy"] == ("never check them out (git erases the local config.json); "
+                             "archive: git branch -m <name> archive/<name>")
+
+
+def test_config_branches_outside_git_warns(fake_repo):
+    res = doctor.check_config_branches(fake_repo())
+    assert res["level"] == doctor.WARN
+
+
+def test_branch_mapping_names_a_valid_setting(fake_repo):
+    root = _brain_repo(fake_repo, config={"active_project": "alpha"})
+    res = doctor.check_branch_mapping(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "develop — active project from setting: alpha")
+
+
+@pytest.mark.parametrize("branch,detail", [
+    ("develop", "develop — no active project (brain/SIMP mode)"),
+    ("alpha-branch", "alpha-branch — active project: alpha"),
+])
+def test_branch_mapping_without_a_valid_setting_is_unchanged(fake_repo, branch, detail):
+    import json
+    root = _brain_repo(fake_repo, branch=branch)
+    config = root / "database" / "config.json"
+    for content in (None, {"onboarding_complete": True}, {"active_project": "nope"}):
+        if content is not None:
+            config.write_text(json.dumps(content), encoding="utf-8")
+        res = doctor.check_branch_mapping(root)
+        assert (res["name"], res["level"], res["detail"], res["remedy"]) == ("branch", doctor.OK, detail, "")
+
+
+def test_new_checks_run_beside_branch_mapping():
+    names = [c.__name__ for c in doctor.CHECKS]
+    i = names.index("check_branch_mapping")
+    assert names[i + 1:i + 3] == ["check_active_project", "check_config_branches"]
+
+
+def test_branch_mapping_unmapped_branch_remedy_names_both_ways(fake_repo):
+    """R14: the remedy no longer says project use checks out a branch."""
+    root = _brain_repo(fake_repo, branch="stray")
+    res = doctor.check_branch_mapping(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "stray is not mapped to any project in projects.yaml")
+    assert res["remedy"] == ("add a projects.yaml entry, checkout a mapped branch (git checkout <branch>) "
+                             "or set a project (simplex project use <name>)")
+
+
+# ── SIMP-D2-179: the generation record ───────────────────────────────────────
+
+def _record_root(fake_repo, fake_projects, setting=None):
+    """A brain root whose projects.yaml registers alpha (the fake project), with
+    alpha's manifest of one role; `setting` goes into its config.json."""
+    root = fake_repo(config={"active_project": setting} if setting else {"onboarding_complete": True})
+    (root / "projects.yaml").write_text(fake_projects["yaml"].read_text(encoding="utf-8"), encoding="utf-8")
+    proj = fake_projects["proj_dir"]
+    (proj / "roles").mkdir()
+    (proj / "roles" / "builder.md").write_text("---\nname: builder\ndescription: Builds.\n---\nBuild.\n",
+                                               encoding="utf-8")
+    (proj / "simplex.yaml").write_text("version: 1\nroles: [roles/builder.md]\n", encoding="utf-8")
+    return root
+
+
+def _generate_alpha():
+    import project_resolver
+    from project_relay import generator
+    generator.use(project_resolver.get_project("alpha"), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents" / "alpha--builder.md"
+
+
+def test_generation_record_none(fake_repo, fake_projects):
+    res = doctor.check_generation_record(_record_root(fake_repo, fake_projects))
+    assert (res["name"], res["level"], res["detail"]) == ("generation record", doctor.OK, "none (nothing generated)")
+
+
+def test_generation_record_damaged(fake_repo, fake_projects):
+    from project_relay import generated
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    generated.GENERATED_JSON.write_text("[]", encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "database/generated.json is damaged (not a JSON object)")
+    assert res["remedy"] == ("move it aside and run simplex project use alpha again "
+                             "(the ticket gate reads MCP edit tools from it)")
+
+
+def test_generation_record_matches_then_drifts(fake_repo, fake_projects):
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    agent = _generate_alpha()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "1 project(s) generated (alpha) - every file and key matches")
+    agent.unlink()
+    (fake_projects["proj_dir"] / "simplex.yaml").write_text("version: 1\nroles: []\n", encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == ("alpha - manifest or its files changed since simplex project use alpha; "
+                             "run it again (+1 more)")
+    assert res["remedy"] == "simplex project use alpha"
+
+
+def test_generation_record_setting_not_generated_and_no_setting(fake_repo, fake_projects):
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    res = doctor.check_generation_record(root)             # a setting, no record yet
+    assert (res["level"], res["detail"]) == (doctor.WARN, "no record, while the active_project setting is alpha")
+    assert res["remedy"] == "simplex project use alpha (or simplex project use --clear)"
+    _generate_alpha()
+    (root / "database" / "config.json").write_text('{"onboarding_complete": true}', encoding="utf-8")
+    res = doctor.check_generation_record(root)             # the setting cleared: alpha's files stay (C12a)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.OK, "1 project(s) generated (alpha) - every file and key matches", "")
+
+
+def test_generation_record_setting_without_manifest_or_record_is_ok(fake_repo, fake_projects):
+    """F9: nothing is generated for a project with no manifest, so a setting
+    from before plan step C8 with no record is not a difference."""
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    (fake_projects["proj_dir"] / "simplex.yaml").unlink()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "none (alpha has no manifest: nothing to generate)")
+
+
+def test_generation_record_setting_without_manifest_beside_a_generated_project_is_ok(fake_repo, fake_projects,
+                                                                                    tmp_path):
+    """C12a review I1: another project generated beside a setting whose project has no
+    manifest is not a difference; use of it would write nothing."""
+    root = _record_root(fake_repo, fake_projects, setting="beta")
+    beta = tmp_path / "proj_beta"
+    beta.mkdir()
+    with open(root / "projects.yaml", "a", encoding="utf-8") as f:
+        f.write(f"  beta:\n    path: {beta.as_posix()}\n    ticket_prefix: BETA\n")
+    _generate_alpha()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 project(s) generated (alpha) - every file and key matches")
+    (beta / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")       # with a manifest it is one
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "the active_project setting beta is not generated")
+    assert res["remedy"] == "simplex project use beta (or simplex project use --clear)"
+
+
+def _add_beta(root, fake_projects, tmp_path):
+    """beta registered in both projects.yaml files, with a manifest of one role."""
+    import project_resolver
+    beta = tmp_path / "proj_beta"
+    (beta / "roles").mkdir(parents=True)
+    (beta / "roles" / "helper.md").write_text("---\nname: helper\ndescription: Helps.\n---\nHelp.\n",
+                                              encoding="utf-8")
+    (beta / "simplex.yaml").write_text("version: 1\nroles: [roles/helper.md]\n", encoding="utf-8")
+    for path in (root / "projects.yaml", fake_projects["yaml"]):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"  beta:\n    path: {beta.as_posix()}\n    ticket_prefix: BETA\n")
+    project_resolver._projects_cache = None
+    return beta
+
+
+def _generate(name):
+    import project_resolver
+    from project_relay import generator
+    generator.use(project_resolver.get_project(name), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents"
+
+
+@pytest.mark.parametrize("setting", ["alpha", "beta", None])
+def test_generation_record_checks_every_generated_project(fake_repo, fake_projects, tmp_path, setting):
+    """C12a: two projects side by side; the check names each one whose files
+    differ, whichever project the setting names."""
+    root = _record_root(fake_repo, fake_projects, setting=setting)
+    _add_beta(root, fake_projects, tmp_path)
+    _generate("alpha")
+    agents = _generate("beta")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.OK, "2 project(s) generated (alpha, beta) - every file and key matches", "")
+    (agents / "beta--helper.md").write_text("edited by hand\n", encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "beta - .claude/agents/beta--helper.md was changed since it was generated; "
+                     "run simplex project use beta again")
+    assert res["remedy"] == "simplex project use beta"
+    (agents / "alpha--builder.md").unlink()
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "alpha - .claude/agents/alpha--builder.md is missing; run simplex project use alpha again; "
+                     "beta - .claude/agents/beta--helper.md was changed since it was generated; "
+                     "run simplex project use beta again")
+    assert res["remedy"] == "simplex project use alpha; simplex project use beta"
+
+
+def test_generation_record_damaged_entry_beside_a_good_one(fake_repo, fake_projects, tmp_path):
+    import json
+    from project_relay import generated
+    root = _record_root(fake_repo, fake_projects, setting="alpha")
+    _add_beta(root, fake_projects, tmp_path)
+    _generate("alpha")
+    _generate("beta")
+    record = json.loads(generated.GENERATED_JSON.read_text(encoding="utf-8"))
+    record["generated"]["beta"]["files"][".claude/settings.json"] = "0" * 64
+    generated.GENERATED_JSON.write_text(json.dumps(record), encoding="utf-8")
+    res = doctor.check_generation_record(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "database/generated.json is damaged "
+                     "(generated.beta.files names '.claude/settings.json', not a generated path)")
+    assert res["remedy"] == ("move it aside and run simplex project use alpha again "
+                             "(the ticket gate reads MCP edit tools from it)")
+
+
+def test_generation_record_check_runs_after_config_branches():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_config_branches") + 1] == "check_generation_record"
+
+
+# ── SIMP-L3-062: project layer readiness checks (plan step C9) ───────────────
+
+READINESS = ["check_project_manifest", "check_brain_python", "check_relay_registration",
+             "check_generated_ignored", "check_changeover", "check_machine_content"]
+
+
+def test_readiness_checks_run_after_the_generation_record():
+    names = [c.__name__ for c in doctor.CHECKS]
+    i = names.index("check_generation_record")
+    assert names[i + 1:i + 7] == READINESS
+    assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
+    assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
+    assert len(doctor.CHECKS) == 32
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A fake home folder: Path.home() points into tmp_path."""
+    from pathlib import Path
+    fake = tmp_path / "home"
+    fake.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake))
+    return fake
+
+
+def _brain_copy(root):
+    """The brain's own .gitignore and .claude/settings.json in a temp root."""
+    import shutil
+    from conftest import REPO_ROOT
+    (root / ".claude").mkdir(exist_ok=True)
+    shutil.copy(REPO_ROOT / ".gitignore", root / ".gitignore")
+    shutil.copy(REPO_ROOT / ".claude" / "settings.json", root / ".claude" / "settings.json")
+
+
+def test_readiness_checks_stay_quiet_in_branch_mode(fake_repo, home, monkeypatch):
+    """Memory #263: a machine in branch mode with no manifests and no setting gets
+    no new warning, whatever machine-level content it has."""
+    import json
+    import sys
+    root = _brain_repo(fake_repo, config={"onboarding_complete": True})
+    _brain_copy(root)
+    _git(root, "branch", "alpha-branch")                       # alpha still has its brain branch
+    (home / ".claude" / "skills" / "kit").mkdir(parents=True)
+    (home / ".claude" / "skills" / "kit" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    (home / ".claude" / "agents").mkdir()
+    (home / ".claude" / "agents" / "helper.md").write_text("x\n", encoding="utf-8")
+    (home / ".claude.json").write_text(json.dumps(
+        {"projects": {str(root): {"mcpServers": {"cad": {}}}}}), encoding="utf-8")
+    monkeypatch.setattr(doctor, "_brain_python", lambda r: (sys.executable, ""))
+    results = {r["name"]: r for r in doctor.run_checks(root)}
+    six = ["project manifest", "brain python", "relay", "generated paths ignored", "changeover",
+           "machine-level content"]
+    assert [(n, results[n]["level"]) for n in six] == [(n, doctor.OK) for n in six]
+    assert results["machine-level content"]["detail"] == (
+        "3 item(s) to decide at migration (plan step C13): skills kit; agents helper; MCP servers cad")
+
+
+# check_project_manifest
+
+def _manifest_root(fake_repo, fake_projects, manifest=None, setting="alpha"):
+    """A brain root registering alpha (the fake project) with `setting` active;
+    `manifest` is written as alpha's simplex.yaml."""
+    root = fake_repo(config={"active_project": setting} if setting else {"onboarding_complete": True})
+    (root / "projects.yaml").write_text(fake_projects["yaml"].read_text(encoding="utf-8"), encoding="utf-8")
+    if manifest is not None:
+        (fake_projects["proj_dir"] / "simplex.yaml").write_text(manifest, encoding="utf-8")
+    return root
+
+
+def test_project_manifest_branch_mode(fake_repo, fake_projects):
+    for setting in (None, "nope"):
+        res = doctor.check_project_manifest(_manifest_root(fake_repo, fake_projects, setting=setting))
+        assert (res["name"], res["level"], res["detail"]) == ("project manifest", doctor.OK, "none — branch mode")
+
+
+def test_project_manifest_without_manifest_checks_the_systems_file(fake_repo, fake_projects):
+    root = _manifest_root(fake_repo, fake_projects)
+    systems = fake_projects["proj_dir"] / "simplex-systems.md"
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, f"alpha: no systems file at {systems}; the digest shows no systems for it")
+    assert res["remedy"] == "create it (the project's section of its old brain branch's database/memory/systems.md)"
+    systems.write_text("# alpha\n", encoding="utf-8")
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, f"alpha: no manifest; systems file {systems}")
+
+
+def test_project_manifest_error_fails(fake_repo, fake_projects):
+    root = _manifest_root(fake_repo, fake_projects, manifest="version: 2\n")
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.FAIL, "alpha: unknown version 2")
+    assert res["remedy"] == (f"fix {fake_projects['proj_dir'] / 'simplex.yaml'} "
+                             "(simplex project use alpha checks it again)")
+
+
+def test_project_manifest_over_the_event_timeout_limit_fails(fake_repo, fake_projects):
+    """SIMP-D2-182: the relay's per-event limit (core.validate) reaches doctor's line."""
+    root = _manifest_root(fake_repo, fake_projects, manifest=(
+        "version: 1\nhooks:\n  stop:\n"
+        "    - {id: unity-compile, script: a.py, timeout: 170}\n"
+        "    - {id: lint, script: b.py, timeout: 10}\n"))
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.FAIL, "alpha: hooks.stop: timeouts add up to 180 s (unity-compile 170, lint 10); "
+                     "the limit for stop is 175 s (Claude Code's 180 s minus 5)")
+
+
+def _full_project(fake_projects, home, monkeypatch):
+    """alpha with a project venv, one program (this test's own python, put first
+    on PATH), a required skill and program, and a systems file."""
+    import os
+    import shutil
+    import sys
+    from pathlib import Path
+    proj = fake_projects["proj_dir"]
+    bindir = proj / "venv" / ("Scripts" if os.name == "nt" else "bin")
+    bindir.mkdir(parents=True)
+    (proj / "venv" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    python = bindir / ("python.exe" if os.name == "nt" else "python")
+    try:
+        os.symlink(sys.executable, python)
+    except OSError:     # Windows without the symlink privilege: a stand-in file the version run answers for
+        python.write_bytes(b"")
+        real = doctor._python_version
+        monkeypatch.setattr(doctor, "_python_version",
+                            lambda exe, *a: real(sys.executable, *a) if Path(exe) == python else real(exe, *a))
+    monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
+    program = Path(sys.executable).name
+    (home / ".claude" / "skills" / "kit").mkdir(parents=True)
+    (home / ".claude" / "skills" / "kit" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    (proj / "simplex-systems.md").write_text("# alpha\n", encoding="utf-8")
+    rel = python.relative_to(proj).as_posix()
+    (proj / "simplex.yaml").write_text(
+        f"version: 1\npython: {rel}\nprograms: [{program}]\n"
+        f"requires:\n  skills: [kit]\n  programs: [{program}]\n"
+        f"hooks:\n  stop:\n    - {{id: prog, run: program, program: {program}, timeout: 10}}\n"
+        f"    - {{id: rec, script: hooks/rec.py, timeout: 10}}\n", encoding="utf-8")
+    return program, shutil.which(program)
+
+
+def test_project_manifest_ok_names_python_programs_requires_and_systems(fake_repo, fake_projects, home,
+                                                                         monkeypatch):
+    import platform
+    root = _manifest_root(fake_repo, fake_projects)
+    program, resolved = _full_project(fake_projects, home, monkeypatch)
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, f"alpha - manifest ok; python {platform.python_version()}; programs {program}={resolved}; "
+                   "requires 2 present; systems simplex-systems.md")
+
+
+def test_project_manifest_warns_on_every_missing_need(fake_repo, fake_projects, home, monkeypatch):
+    import shutil
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    shutil.rmtree(home / ".claude" / "skills" / "kit")
+    (fake_projects["proj_dir"] / "simplex-systems.md").unlink()
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills (+1 more)")
+    assert res["remedy"] == "install the skill kit into ~/.claude/skills/kit"
+
+
+def test_project_manifest_required_skill_needs_its_skill_md(fake_repo, fake_projects, home, monkeypatch):
+    """SIMP-D2-184: a required skill's folder without SKILL.md is not a skill."""
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    (home / ".claude" / "skills" / "kit" / "SKILL.md").unlink()
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills")
+
+
+def test_project_manifest_warns_when_the_project_python_is_gone(fake_repo, fake_projects, home, monkeypatch):
+    import os
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    python = next(p for p in (fake_projects["proj_dir"] / "venv").rglob("python*"))
+    os.unlink(python)
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, f"alpha - project python {python} not found")
+
+
+def test_project_manifest_warns_when_the_project_python_will_not_run(fake_repo, fake_projects, home, monkeypatch):
+    import os
+    original = doctor._python_version        # _full_project may stand it in on Windows
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    monkeypatch.setattr(doctor, "_python_version", original)
+    python = next(p for p in (fake_projects["proj_dir"] / "venv").rglob("python*"))
+    os.unlink(python)
+    python.write_bytes(b"")                  # there, but no interpreter: the run fails
+    res = doctor.check_project_manifest(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"].startswith(f"alpha - project python {python} does not run (")
+    assert res["remedy"] == f"repair the project's venv at {python}"
+
+
+def test_project_manifest_warns_on_a_missing_required_program(fake_repo, fake_projects, home, monkeypatch):
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    real_which = doctor.shutil.which
+    monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **k: None if name == "nosuchreq"
+                        else real_which(name, *a, **k))
+    manifest = fake_projects["proj_dir"] / "simplex.yaml"
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count("\n  programs: [") == 1          # the requires: entry, not the top-level programs:
+    manifest.write_text(text.replace("\n  programs: [", "\n  programs: [nosuchreq, ", 1), encoding="utf-8")
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "alpha - required program nosuchreq not found on PATH")
+    assert res["remedy"] == "install nosuchreq"
+
+
+def test_project_manifest_warns_on_a_program_not_on_path(fake_repo, fake_projects, home, monkeypatch):
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    real_which = doctor.shutil.which
+    monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **k: None if name == "nosuchtool"
+                        else real_which(name, *a, **k))
+    manifest = fake_projects["proj_dir"] / "simplex.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("programs: [", "programs: [nosuchtool, ", 1),
+                        encoding="utf-8")
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "alpha - program nosuchtool not found on PATH")
+    assert res["remedy"] == "install nosuchtool or put it on PATH"
+
+
+def _relay_row(root, monkeypatch, check, reason):
+    """One project_relay event in <root>/database/hooks.db, written by hook_state."""
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "DB_PATH", root / "database" / "hooks.db")
+    hook_state.log_event("project_relay", "s1", check, "ok", reason=reason)
+
+
+def test_project_manifest_compares_the_relays_program_path(fake_repo, fake_projects, home, monkeypatch):
+    """Rows are matched by check name (<event>/<command id>) of the commands that
+    run the program; another command's same-named interpreter is not compared."""
+    from pathlib import Path
+    root = _manifest_root(fake_repo, fake_projects)
+    program, resolved = _full_project(fake_projects, home, monkeypatch)
+    other = str(Path(resolved).parent.parent / "elsewhere" / Path(resolved).name)
+    _relay_row(root, monkeypatch, "stop/prog", f"project=alpha path={resolved} repeat=False")
+    assert doctor.check_project_manifest(root)["level"] == doctor.OK          # same path: nothing to say
+    _relay_row(root, monkeypatch, "stop/rec", f"project=alpha path={other} repeat=False")   # brain-python, same name
+    _relay_row(root, monkeypatch, "stop/prog", f"project=beta path={other} repeat=False")   # another project's row
+    assert doctor.check_project_manifest(root)["level"] == doctor.OK
+    _relay_row(root, monkeypatch, "stop/prog", f"project=alpha path={other}: exited 1")
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, f"alpha - relay resolved {program} to {other}, doctor to {resolved}")
+    assert res["remedy"] == f"make {program} resolve to one path on Claude Code's PATH and the shell's"
+    why = f"program {program} not found on the hook's PATH"
+    _relay_row(root, monkeypatch, "stop/prog", f"project=alpha path={why}: could not start: {why}")
+    res = doctor.check_project_manifest(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, f"alpha - relay could not start {program} ({why}), doctor finds {resolved}")
+
+
+# check_brain_python
+
+def test_brain_python_ok_with_this_interpreter(fake_repo, monkeypatch):
+    import platform
+    import sys
+    monkeypatch.setattr(doctor, "_brain_python", lambda r: (sys.executable, ""))
+    res = doctor.check_brain_python(fake_repo())
+    assert (res["name"], res["level"], res["detail"]) == (
+        "brain python", doctor.OK, f"{sys.executable} ({platform.python_version()}, -S ok)")
+
+
+def test_brain_python_is_the_venv_else_python3_off_windows(fake_repo, monkeypatch):
+    root = fake_repo()
+    monkeypatch.setattr(doctor, "_WINDOWS", False)
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert doctor._brain_python(root) == ("/usr/bin/python3", "fallback: no venv")
+    venv = root / "venv" / "bin" / "python"
+    venv.parent.mkdir(parents=True)
+    venv.write_bytes(b"")
+    assert doctor._brain_python(root) == (str(venv), "")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    venv.unlink()
+    res = doctor.check_brain_python(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.FAIL, "no venv and no python3 on PATH", "scripts/bootstrap.sh")
+
+
+def test_brain_python_is_the_venv_else_py_on_windows(fake_repo, monkeypatch):
+    """The settings.json Windows arm runs the venv's python.exe when it exists, else `py`
+    (SIMP-L3-050)."""
+    import subprocess
+    root = fake_repo()
+    venv = root / "venv" / "Scripts" / "python.exe"
+    venv.parent.mkdir(parents=True)
+    venv.write_bytes(b"")
+    monkeypatch.setattr(doctor, "_WINDOWS", True)
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "C:/Windows/py.exe" if name == "py" else None)
+    assert doctor._brain_python(root) == (str(venv), "")
+    venv.unlink()
+    assert doctor._brain_python(root) == (
+        "C:/Windows/py.exe", "fallback: no venv, py as the hooks run it on Windows")
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(cmd[:2])
+        return subprocess.CompletedProcess(cmd, 0, "3.12.4\n", "")
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    res = doctor.check_brain_python(root)
+    assert seen == [["C:/Windows/py.exe", "-S"]]
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "C:/Windows/py.exe (fallback: no venv, py as the hooks run it on Windows) (3.12.4, -S ok)")
+    venv.write_bytes(b"")
+    seen.clear()
+    res = doctor.check_brain_python(root)
+    assert seen == [[str(venv), "-S"]]
+    assert (res["level"], res["detail"]) == (doctor.OK, f"{venv} (3.12.4, -S ok)")
+    venv.unlink()
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    res = doctor.check_brain_python(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (doctor.FAIL, "no py on PATH", "SETUP-WINDOWS.md")
+
+
+def test_brain_python_fails_below_3_10_or_when_it_does_not_run(fake_repo, monkeypatch):
+    import subprocess
+    root = fake_repo()
+    monkeypatch.setattr(doctor, "_brain_python", lambda r: ("/opt/py", "fallback: no venv"))
+    seen = []
+
+    def old(cmd, **kw):
+        seen.append(cmd[:2])
+        return subprocess.CompletedProcess(cmd, 0, "3.9.6\n", "")
+    monkeypatch.setattr(doctor.subprocess, "run", old)
+    res = doctor.check_brain_python(root)
+    assert seen == [["/opt/py", "-S"]]
+    assert (res["level"], res["detail"]) == (
+        doctor.FAIL, "/opt/py (fallback: no venv) is Python 3.9.6; the brain needs 3.10 or newer")
+    assert res["remedy"] in ("scripts/bootstrap.sh", "SETUP-WINDOWS.md")
+    monkeypatch.setattr(doctor.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, "", "Traceback\nModuleNotFoundError: No module named 'json'\n"))
+    res = doctor.check_brain_python(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.FAIL, "/opt/py (fallback: no venv) does not run with -S (ModuleNotFoundError: No module named 'json')")
+
+
+# check_relay_registration
+
+def test_relay_registration_ok_on_the_brains_settings(fake_repo):
+    root = fake_repo()
+    _brain_copy(root)
+    res = doctor.check_relay_registration(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "relay", doctor.OK, "registered on 6 events; ticket gate and evidence capture on ^mcp__")
+
+
+def test_relay_registration_names_every_missing_item(fake_repo):
+    import json
+    root = fake_repo()
+    _brain_copy(root)
+    path = root / ".claude" / "settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["hooks"]["SubagentStop"]
+    data["hooks"]["Stop"] = [e for e in data["hooks"]["Stop"]
+                             if "project_relay" not in json.dumps(e)]
+    data["hooks"]["PreToolUse"] = [e for e in data["hooks"]["PreToolUse"] if e.get("matcher") != "^mcp__"]
+    for entry in data["hooks"]["PostToolUse"]:
+        if entry.get("matcher") == "^mcp__":
+            entry["matcher"] = "mcp"                      # the wrong matcher does not count
+    path.write_text(json.dumps(data), encoding="utf-8")
+    res = doctor.check_relay_registration(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.FAIL, "not registered: project_relay/claude_code.py on Stop, project_relay/claude_code.py on "
+                     "SubagentStop, tickets/pretooluse_gate.py on PreToolUse ^mcp__, evidence_capture.py on "
+                     "PostToolUse ^mcp__")
+    assert res["remedy"] == "restore .claude/settings.json from git"
+
+
+def test_relay_registration_fails_on_a_missing_or_broken_file(fake_repo):
+    root = fake_repo()
+    assert doctor.check_relay_registration(root)["level"] == doctor.FAIL
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").write_text("{nope", encoding="utf-8")
+    res = doctor.check_relay_registration(root)
+    assert res["level"] == doctor.FAIL and "unparseable" in res["detail"]
+
+
+# check_generated_ignored
+
+def test_generated_paths_ignored_by_the_brains_gitignore(fake_repo):
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    res = doctor.check_generated_ignored(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "generated paths ignored", doctor.OK, "6 generated path patterns ignored by .gitignore")
+
+
+def test_generated_paths_not_ignored_fail(fake_repo):
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    gitignore = root / ".gitignore"
+    lines = gitignore.read_text(encoding="utf-8").splitlines()
+    gitignore.write_text("\n".join(line for line in lines if line not in (".mcp.json", ".claude/agents/*--*.md")) + "\n",
+                         encoding="utf-8")
+    res = doctor.check_generated_ignored(root)
+    assert (res["level"], res["detail"]) == (doctor.FAIL, "not ignored: .claude/agents/demo--role.md, .mcp.json")
+    assert res["remedy"] == "restore .gitignore from git"
+
+
+def _without(root, *patterns):
+    """Drop `patterns` from root's .gitignore."""
+    gitignore = root / ".gitignore"
+    lines = gitignore.read_text(encoding="utf-8").splitlines()
+    gitignore.write_text("\n".join(line for line in lines if line not in patterns) + "\n", encoding="utf-8")
+
+
+def test_generated_paths_also_in_the_exclude_block_are_ok(fake_repo):
+    """R4: piece 1's per-clone block beside an intact .gitignore: .gitignore decides."""
+    from project_relay import generator
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    (root / ".git" / "info" / "exclude").write_text(
+        "\n".join([generator.EXCLUDE_BEGIN, *generator.EXCLUDE_PATTERNS, generator.EXCLUDE_END]) + "\n",
+        encoding="utf-8")
+    res = doctor.check_generated_ignored(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "6 generated path patterns ignored by .gitignore")
+
+
+def test_generated_paths_ignored_only_by_the_exclude_block_warn(fake_repo):
+    """R4: the per-clone block hides a broken tracked rule unless the check asks
+    git where each match comes from."""
+    from project_relay import generator
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    _without(root, ".mcp.json", ".claude/agents/*--*.md")
+    (root / ".git" / "info" / "exclude").write_text(
+        "\n".join([generator.EXCLUDE_BEGIN, *generator.EXCLUDE_PATTERNS, generator.EXCLUDE_END]) + "\n",
+        encoding="utf-8")
+    res = doctor.check_generated_ignored(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "not ignored by .gitignore: "
+                     ".claude/agents/demo--role.md only by .git/info/exclude:4 (.claude/agents/*--*.md); "
+                     ".mcp.json only by .git/info/exclude:3 (.mcp.json)")
+    assert res["remedy"] == ".gitignore must carry every generated pattern: restore .gitignore from git"
+
+
+def test_generated_paths_ignored_only_by_a_global_excludes_file_warn(fake_repo, tmp_path):
+    """An absolute source path (a drive colon on Windows) is named whole."""
+    from pathlib import Path
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    _without(root, ".claude/settings.local.json")
+    excludes = tmp_path / "global ignore"
+    excludes.write_text("# mine\n.claude/settings.local.json\n", encoding="utf-8")
+    _git(root, "config", "core.excludesFile", str(excludes))
+    res = doctor.check_generated_ignored(root)
+    assert res["level"] == doctor.WARN
+    source = res["detail"].split(" only by ", 1)[1].rsplit(":2 (", 1)[0]
+    assert res["detail"].startswith("not ignored by .gitignore: .claude/settings.local.json only by ")
+    assert res["detail"].endswith(":2 (.claude/settings.local.json)")
+    assert Path(source) == excludes
+
+
+def test_generated_path_unignored_by_a_negation_fails(fake_repo):
+    root = _brain_repo(fake_repo)
+    _brain_copy(root)
+    with open(root / ".gitignore", "a", encoding="utf-8") as f:
+        f.write("!.mcp.json\n")
+    (root / ".git" / "info" / "exclude").write_text(".mcp.json\n", encoding="utf-8")
+    res = doctor.check_generated_ignored(root)
+    assert (res["level"], res["detail"]) == (doctor.FAIL, "not ignored: .mcp.json")
+
+
+def test_generated_paths_outside_git_warns(fake_repo):
+    res = doctor.check_generated_ignored(fake_repo())
+    assert res["level"] == doctor.WARN and res["detail"].startswith("cannot run git check-ignore")
+
+
+# check_changeover
+
+def test_changeover_no_projects(fake_repo):
+    root = fake_repo(projects_yaml=True)
+    res = doctor.check_changeover(root)
+    assert (res["name"], res["level"], res["detail"]) == ("changeover", doctor.OK, "no registered projects")
+
+
+def test_changeover_counts_manifests_branches_and_refusals(fake_repo, tmp_path):
+    root = _brain_repo(fake_repo)
+    res = doctor.check_changeover(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 project(s): 0 with a manifest, 0 in branch mode, 2 with no manifest, no branch")
+    _git(root, "branch", "bad-branch")                     # only systems.md-free history: not refused
+    _git(root, "checkout", "-q", "-b", "alpha-branch")     # carries brain code: refused
+    (root / "src").mkdir()
+    (root / "src" / "x.py").write_text("x = 1\n", encoding="utf-8")
+    _git(root, "add", "src/x.py")
+    _git(root, "commit", "-q", "-m", "brain code")
+    _git(root, "checkout", "-q", "develop")
+    res = doctor.check_changeover(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 project(s): 0 with a manifest, 2 in branch mode (alpha, bad+name); "
+                   "project use would refuse 1: alpha")
+    proj = tmp_path / "with_manifest"
+    proj.mkdir()
+    (proj / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")
+    yaml = root / "projects.yaml"
+    yaml.write_text(yaml.read_text(encoding="utf-8").replace("path: /nowhere\n    ticket_prefix: ALPH",
+                                                             f"path: {proj}\n    ticket_prefix: ALPH"),
+                    encoding="utf-8")
+    res = doctor.check_changeover(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 project(s): 1 with a manifest, 1 in branch mode (bad+name)")
+
+
+def test_changeover_counts_a_failing_project_as_unknown(fake_repo, monkeypatch):
+    from project_relay import changeover
+    root = _brain_repo(fake_repo)
+    _git(root, "branch", "alpha-branch")
+
+    def boom(project, repo=None):
+        raise RuntimeError("kaput")
+    monkeypatch.setattr(changeover, "refusal", boom)
+    res = doctor.check_changeover(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 project(s): 0 with a manifest, 0 in branch mode, 1 with no manifest, no branch, "
+                   "1 unknown (alpha)")
+
+
+# check_machine_content
+
+def test_machine_content_none(fake_repo, home):
+    res = doctor.check_machine_content(fake_repo())
+    assert (res["name"], res["level"], res["detail"]) == ("machine-level content", doctor.OK, "none outside requires:")
+
+
+def _machine_items(root, home):
+    import json
+    for skill in ("kit", "solo", ".hidden"):
+        (home / ".claude" / "skills" / skill).mkdir(parents=True)
+        (home / ".claude" / "skills" / skill / "SKILL.md").write_text("x\n", encoding="utf-8")
+    (home / ".claude" / "agents").mkdir()
+    (home / ".claude" / "agents" / "helper.md").write_text("x\n", encoding="utf-8")
+    (home / ".claude.json").write_text(json.dumps({"projects": {
+        str(root): {"mcpServers": {"cad": {"command": "x"}}},
+        "/somewhere/else": {"mcpServers": {"other": {}}}}}), encoding="utf-8")
+
+
+def test_machine_content_branch_mode_lists_what_to_decide(fake_repo, fake_projects, home):
+    root = _manifest_root(fake_repo, fake_projects, setting=None)
+    _machine_items(root, home)
+    res = doctor.check_machine_content(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "4 item(s) to decide at migration (plan step C13): skills kit, solo; agents helper; "
+                   "MCP servers cad")
+    (fake_projects["proj_dir"] / "simplex.yaml").write_text("version: 1\nrequires:\n  skills: [kit]\n",
+                                                           encoding="utf-8")
+    res = doctor.check_machine_content(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "3 item(s) to decide at migration (plan step C13): skills solo; agents helper; MCP servers cad")
+
+
+def test_machine_content_warns_while_a_setting_is_active(fake_repo, fake_projects, home):
+    root = _manifest_root(fake_repo, fake_projects, manifest="version: 1\nrequires:\n  skills: [kit, solo]\n")
+    _machine_items(root, home)
+    res = doctor.check_machine_content(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "2 item(s) outside any manifest: agents helper; "
+                                                          "MCP servers cad")
+    assert res["remedy"] == ("move each into a project's manifest (procedures, roles, mcp_servers) "
+                             "or name it under requires:")
+    (home / ".claude" / "agents" / "helper.md").unlink()
+    (home / ".claude.json").unlink()
+    res = doctor.check_machine_content(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "none outside requires: (2 expected)")
+
+
+def test_machine_content_warns_on_an_unreadable_claude_json(fake_repo, home):
+    (home / ".claude.json").write_text("{nope", encoding="utf-8")
+    res = doctor.check_machine_content(fake_repo())
+    assert res["level"] == doctor.WARN and res["detail"].startswith("cannot read ~/.claude.json (JSONDecodeError")
+
+
+def test_machine_content_counts_only_folders_holding_skill_md(fake_repo, home):
+    """SIMP-D2-184: ~/.claude/skills/synced is Claude's account-wide sync (bucket
+    files, uuid folders with skills one level down), not a skill; nor is any
+    folder without its own SKILL.md."""
+    skills = home / ".claude" / "skills"
+    (skills / "synced" / "0f1e-uuid" / "some-skill").mkdir(parents=True)
+    (skills / "synced" / ".bucket-x").write_text("x\n", encoding="utf-8")
+    (skills / "synced" / "0f1e-uuid" / "some-skill" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    (skills / "empty").mkdir()
+    res = doctor.check_machine_content(fake_repo())
+    assert (res["level"], res["detail"]) == (doctor.OK, "none outside requires:")
+    (skills / "real").mkdir()
+    (skills / "real" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    res = doctor.check_machine_content(fake_repo())
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 item(s) to decide at migration (plan step C13): skills real")
+
+
+# ── SIMP-L3-050: statusline and memory tree readiness (plan step C14) ─────────
+
+# check_statusline
+
+STATUSLINE = "#!/bin/bash\necho line one\necho line two\n"
+
+
+def _statusline(root, home, repo=None, live=None):
+    """Write the repo copy and the live copy as bytes (None leaves one out)."""
+    if repo is not None:
+        (root / "scripts").mkdir(exist_ok=True)
+        (root / "scripts" / "statusline.sh").write_bytes(repo.encode("utf-8"))
+    if live is not None:
+        (home / ".claude").mkdir(exist_ok=True)
+        (home / ".claude" / "statusline.sh").write_bytes(live.encode("utf-8"))
+
+
+def test_statusline_not_installed_is_ok(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "statusline", doctor.OK, 'not installed (optional; SETUP.md "Statusline")')
+
+
+def test_statusline_equal_copies_are_ok(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE, live=STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "~/.claude/statusline.sh matches scripts/statusline.sh")
+
+
+@pytest.mark.parametrize("crlf_side", ["repo", "live"])
+def test_statusline_equal_after_crlf_is_ok(fake_repo, home, crlf_side):
+    """A Windows checkout may give the repo copy CRLF line endings."""
+    root = fake_repo()
+    crlf = STATUSLINE.replace("\n", "\r\n")
+    _statusline(root, home, repo=crlf if crlf_side == "repo" else STATUSLINE,
+                live=crlf if crlf_side == "live" else STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "~/.claude/statusline.sh matches scripts/statusline.sh")
+
+
+def test_statusline_different_copies_warn_with_both_directions(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE, live=STATUSLINE.replace("two", "2"))
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "~/.claude/statusline.sh differs from scripts/statusline.sh")
+    assert res["remedy"] == ("copy the one you want over the other: cp scripts/statusline.sh "
+                             "~/.claude/statusline.sh (an edit made in the live copy goes the other way "
+                             "and is committed)")
+
+
+def test_statusline_without_the_repo_copy_is_ok(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, live=STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "scripts/statusline.sh not on this branch: nothing to compare")
+
+
+def test_statusline_unreadable_copy_warns_and_never_fails(fake_repo, home, monkeypatch):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE, live=STATUSLINE)
+
+    def refuse(self):
+        raise PermissionError("denied")
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "cannot read the statusline copies (PermissionError: denied)")
+
+
+# check_memory_tree (tree_status: memory_tree.py)
+
+def _memory_db(root, version, memories=0, nodes=(), links=()):
+    """A memory.db under root at schema `version` (5: no tree tables, 6: with
+    them), `memories` active entries plus one inactive, `nodes` paths
+    (a path without '/' is a scope root) and `links` (entry id, path)."""
+    import sqlite3
+    from memory import memory_db
+    db = root / "database" / "memory" / "memory.db"
+    con = sqlite3.connect(db)
+    try:
+        con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT, "
+                    "is_active INTEGER DEFAULT 1)")
+        for i in range(memories):
+            con.execute("INSERT INTO memory_entries (content) VALUES (?)", (f"memory {i}",))
+        con.execute("INSERT INTO memory_entries (content, is_active) VALUES ('retired', 0)")
+        if version >= 6:
+            memory_db._migration_6_memory_tree(con)
+            for path in nodes:
+                parent = path.rsplit("/", 1)[0] if "/" in path else None
+                con.execute("INSERT INTO memory_nodes (path, scope, parent_path, name) VALUES (?, ?, ?, ?)",
+                            (path, path.split("/")[0], parent, path))
+            for entry_id, path in links:
+                con.execute("INSERT INTO memory_node_links (entry_id, node_id, source) "
+                            "SELECT ?, id, 'manual' FROM memory_nodes WHERE path = ?", (entry_id, path))
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def _tables(db):
+    import sqlite3
+    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        return sorted(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'"))
+    finally:
+        con.close()
+
+
+def test_tree_status_without_the_tree_tables_is_not_built_and_adds_none(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 5, memories=3)
+    before = _tables(db)
+    assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": False,
+                                           "active": 3, "nodes": 0, "placed": 0, "built": False}
+    assert _tables(db) == before == ["memory_entries"]
+
+
+def test_tree_status_with_roots_only_is_not_built(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 6, memories=2, nodes=("global", "alpha"), links=((1, "global"),))
+    status = memory_tree.tree_status(db)
+    assert (status["tables"], status["active"], status["nodes"], status["built"]) == (True, 2, 0, False)
+
+
+def test_tree_status_of_a_loaded_tree_counts_nodes_and_placed(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 6, memories=4, nodes=("global", "global/tools", "global/tools/clamps"),
+                    links=((1, "global/tools"), (1, "global/tools/clamps"), (2, "global/tools/clamps"),
+                           (5, "global/tools")))                       # entry 5 is the inactive one
+    assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": True,
+                                           "active": 4, "nodes": 2, "placed": 2, "built": True}
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_tree_status_with_no_memories_is_built(fake_repo, version):
+    from memory import memory_tree
+    status = memory_tree.tree_status(_memory_db(fake_repo(), version))
+    assert (status["active"], status["built"]) == (0, True)
+
+
+def test_tree_status_on_a_file_with_no_tables_is_built(fake_repo):
+    from memory import memory_tree
+    root = fake_repo(dbs=["database/memory/memory.db"])        # a hook-created empty file
+    status = memory_tree.tree_status(root / "database" / "memory" / "memory.db")
+    assert (status["exists"], status["tables"], status["active"], status["built"]) == (True, False, 0, True)
+
+
+def test_tree_status_never_creates_a_missing_db(fake_repo):
+    from memory import memory_tree
+    db = fake_repo() / "database" / "memory" / "memory.db"
+    assert memory_tree.tree_status(db) == {"success": True, "exists": False, "tables": False,
+                                           "active": 0, "nodes": 0, "placed": 0, "built": True}
+    assert not db.exists()
+
+
+def test_tree_status_defaults_to_memory_dbs_path(mem_db):
+    from memory import memory_tree
+    assert not mem_db.DB_PATH.exists()
+    assert memory_tree.tree_status()["exists"] is False
+    mem_db.add_entry("a fact about clamps")
+    assert memory_tree.tree_status()["active"] == 1
+
+
+def test_memory_tree_check_warns_until_built(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 5, memories=3)
+    res = doctor.check_memory_tree(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "memory tree", doctor.WARN, "3 active memories have no place in the memory tree")
+    assert res["remedy"] == ("build it: simplex memory tree draft, review the draft file, then "
+                             "simplex memory tree apply <file> (CLAUDE.md, Memory tree)")
+
+
+def test_memory_tree_check_ok_once_built(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=3, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 node(s), 1 of 3 active memories placed")
+
+
+def test_memory_tree_check_ok_with_no_memories_or_no_db(fake_repo):
+    root = fake_repo()
+    db = root / "database" / "memory" / "memory.db"
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "no memory.db yet")
+    assert not db.exists()
+    _memory_db(root, 6)
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "no memories yet (the tree grows through memory_write --path)")
+
+
+def test_memory_tree_check_warns_on_an_unreadable_db(fake_repo):
+    root = fake_repo()
+    (root / "database" / "memory" / "memory.db").write_bytes(b"not a database at all, just text" * 4)
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN and res["detail"].startswith("unreadable (")
+
+
+def test_fresh_clone_gets_no_new_warning(fake_repo, home):
+    """SIMP-L3-050: no live statusline and no memories - both checks OK, so a
+    new machine's doctor warning list is unchanged (piece 2 and 3 rely on it)."""
+    import shutil
+    from conftest import REPO_ROOT
+    root = fake_repo(dbs=["database/memory/memory.db"])
+    (root / "scripts").mkdir()
+    shutil.copy(REPO_ROOT / "scripts" / "statusline.sh", root / "scripts" / "statusline.sh")
+    results = {r["name"]: r for r in doctor.run_checks(root)}
+    assert [(n, results[n]["level"]) for n in ("statusline", "memory tree")] == [
+        ("statusline", doctor.OK), ("memory tree", doctor.OK)]
+
+
+# ── SIMP-D2-191: project repos with unpushed commits (plan step C13b Part C) ──
+
+def _commit(repo, label):
+    (repo / f"{label}.txt").write_text(label + "\n", encoding="utf-8")
+    _git(repo, "add", f"{label}.txt")
+    _git(repo, "commit", "-q", "-m", label)
+
+
+def _project_repo(tmp_path, name, remote=True, upstream=True):
+    """A project repo on `main` with one commit; with remote, a bare repo cloned
+    from it is its origin (fetched, so origin/main exists: no push needed)."""
+    repo = tmp_path / "projects" / name
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    _commit(repo, "base")
+    _git(repo, "branch", "-M", "main")
+    if remote:
+        bare = tmp_path / "remotes" / f"{name}.git"
+        bare.parent.mkdir(exist_ok=True)
+        _git(tmp_path, "clone", "-q", "--bare", str(repo), str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+        _git(repo, "fetch", "-q", "origin")
+        if upstream:
+            _git(repo, "branch", "-q", "-u", "origin/main")
+    return repo
+
+
+def _register_projects(root, entries):
+    """entries: (name, path, ref-file text or None)."""
+    lines = ["machine: T9", "projects:"]
+    for name, path, ref in entries:
+        lines += [f"  {name}:", f"    path: {Path(path).as_posix()}", f"    ticket_prefix: {name[:4].upper()}"]
+        if ref is not None:
+            lines.append("    ref_file: CLAUDE.md.ref")
+            (Path(path) / "CLAUDE.md.ref").write_text(f"## Git\n{ref}\n", encoding="utf-8")
+    (root / "projects.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_project_repos_ok_when_nothing_is_ahead(fake_repo, tmp_path):
+    root = fake_repo()
+    _register_projects(root, [("alpha", _project_repo(tmp_path, "alpha"), "- Pushing: the user's")])
+    res = doctor.check_project_repos(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "project repos", doctor.OK, "1 project repo(s) with a remote: nothing unpushed")
+
+
+def test_project_repos_warns_on_commits_ahead_of_the_upstream(fake_repo, tmp_path):
+    root = fake_repo()
+    repo = _project_repo(tmp_path, "alpha")
+    _commit(repo, "one")
+    _commit(repo, "two")
+    _register_projects(root, [("alpha", repo, None)])
+    res = doctor.check_project_repos(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "1 of 1 project repo(s) with a remote: alpha main 2 unpushed"
+    assert res["remedy"] == ("push per each ref file's Pushing line (git -C <path> push origin <branch>); "
+                             "a clone behind its origin is not shown (no fetch)")
+
+
+def test_project_repos_counts_commits_on_no_remote_when_there_is_no_upstream(fake_repo, tmp_path):
+    root = fake_repo()
+    repo = _project_repo(tmp_path, "alpha")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    for label in ("a", "b", "c"):
+        _commit(repo, label)
+    _register_projects(root, [("alpha", repo, None)])
+    res = doctor.check_project_repos(root)
+    # 3, not 4: the base commit is on origin (git rev-list --count HEAD --not --remotes)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "1 of 1 project repo(s) with a remote: alpha feature (no upstream) 3 unpushed")
+
+
+def test_project_repos_leaves_out_no_remote_never_detached_missing_and_the_brain(fake_repo, tmp_path):
+    root = fake_repo()
+    lonely = _project_repo(tmp_path, "lonely", remote=False)
+    _commit(lonely, "x")
+    never = _project_repo(tmp_path, "never")
+    _commit(never, "x")
+    detached = _project_repo(tmp_path, "detached")
+    _commit(detached, "x")
+    _git(detached, "checkout", "-q", "--detach")
+    brain_named = _project_repo(tmp_path, "brainnamed")
+    _commit(brain_named, "x")
+    ok = _project_repo(tmp_path, "ok")
+    _register_projects(root, [("lonely", lonely, None), ("never", never, "- Pushing: Never (no remote here)"),
+                              ("detached", detached, None), ("simplex_mind", brain_named, None),
+                              ("gone", tmp_path / "nowhere", None), ("ok", ok, None)])
+    res = doctor.check_project_repos(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 project repo(s) with a remote: nothing unpushed")
+
+
+def test_project_repos_leaves_out_an_entry_that_is_the_brain_folder(fake_repo, tmp_path):
+    root = fake_repo()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _commit(root, "base")
+    _git(root, "remote", "add", "origin", str(tmp_path / "nowhere.git"))   # no upstream: every commit counts
+    _register_projects(root, [("brain-alias", root, None)])
+    res = doctor.check_project_repos(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "0 project repo(s) with a remote: nothing unpushed")
+
+
+@pytest.mark.parametrize("platform,fix", [
+    ("win32", "run scripts/bootstrap.sh in Git Bash — until venv/ exists the hooks fall back to py"),
+    ("darwin", "run scripts/bootstrap.sh — until venv/ exists the hooks fall back to system python3"),
+])
+def test_venv_missing_points_at_the_installer_on_every_os(fake_repo, monkeypatch, platform, fix):
+    """SIMP-L3-050: bootstrap.sh is the installer on Windows too; the hand-built venv
+    steps the Windows remedy named are gone from SETUP-WINDOWS.md."""
+    monkeypatch.setattr(doctor.sys, "platform", platform)
+    res = doctor.check_venv(fake_repo())
+    assert (res["level"], res["detail"], res["remedy"]) == (doctor.WARN, "no venv directory", fix)

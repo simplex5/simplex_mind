@@ -39,10 +39,12 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     from memory import hook_state
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
 
-    def run(session_id="s1", prompt=None):
+    def run(session_id="s1", prompt=None, transcript_path=None):
         body = {"session_id": session_id}
         if prompt is not None:
             body["prompt"] = prompt
+        if transcript_path is not None:
+            body["transcript_path"] = str(transcript_path)
         payload = json.dumps(body).encode()
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload)))
         import contextlib
@@ -186,7 +188,9 @@ def test_branch_drift_fires_every_prompt_while_drifted(gate_env, on_branch):
     assert out is None  # first prompt stamps the starting branch
     on_branch("other-branch")
     rc, out = gate_env.run("bd1")
-    assert "[branch-drift: session started on alpha-branch, now on other-branch]" in out["systemMessage"]
+    # SIMP-D2-160: the marker carries the remedy and the risk, not only the condition
+    assert ("[branch-drift: session started on alpha-branch, now on other-branch — restart Claude Code,"
+            " or tickets and memory may be filed under the wrong project]") in out["systemMessage"]
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "BRANCH DRIFT" in ctx and "alpha-branch" in ctx and "other-branch" in ctx
     rc, out = gate_env.run("bd1")  # still drifted: fires again, no once-guard
@@ -215,8 +219,27 @@ def test_ref_drift_demands_reread_once(gate_env, fake_projects):
     rc, out = gate_env.run("rd1")
     assert "ref_drift" in out["systemMessage"]
     assert "REF FILE CHANGED" in out["hookSpecificOutput"]["additionalContext"]
+    assert "The copy injected at SessionStart is a snapshot" in out["hookSpecificOutput"]["additionalContext"]
     rc, out = gate_env.run("rd1")
     assert out is None  # once per session
+
+
+def test_ref_drift_in_read_mode_does_not_speak_of_an_injected_copy(gate_env, fake_projects):
+    """SIMP-D2-176: a ref file too large to inject was read, not injected."""
+    import time
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    _ref_state("rd3", mode="read", path=ref.as_posix(), lines=434, read_at="2026-10-20 10:00:00")
+    rc, out = gate_env.run("rd3")
+    assert out is None
+    time.sleep(1.1)  # session_start has second resolution
+    ref.write_text("changed\n", encoding="utf-8")
+    rc, out = gate_env.run("rd3")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (f"- REF FILE CHANGED: {ref.as_posix()} was modified after this session started. It was "
+            f"too large to inject at SessionStart, so a read of it from before the change is out of "
+            f"date — Read the whole file again now and follow the current version for the rest of "
+            f"the session.") in ctx
+    assert "snapshot" not in ctx and "injected at SessionStart" not in ctx
 
 
 def test_ref_present_before_session_is_quiet(gate_env, fake_projects):
@@ -478,3 +501,558 @@ def test_substitution_check_is_quiet_when_the_folder_name_is_unknowable(gate_env
     con.close()
     rc, out = gate_env.run("sub2", prompt=NEUTRAL)
     assert rc == 0 and out is None
+
+
+# ── SIMP-D1-079: delegation — launches against ticket writes ─────────────────
+
+OLD, LATER = "2000-01-01 00:00:00", "2099-01-01 00:00:00"
+
+
+def _full_tickets(db, rows=()):
+    """Build (or replace the fixture's one-column) tickets table with the columns the
+    two SIMP-D1-079 checks read; rows are (id, status, created, updated, resolved)."""
+    con = sqlite3.connect(db)
+    con.execute("DROP TABLE IF EXISTS tickets")
+    con.execute("CREATE TABLE tickets (id TEXT, status TEXT, created_at TEXT, updated_at TEXT, "
+                "resolved_at TEXT)")
+    con.executemany("INSERT INTO tickets VALUES (?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+def _set_ticket(db, ticket_id, status, updated, resolved=None):
+    con = sqlite3.connect(db)
+    con.execute("UPDATE tickets SET status = ?, updated_at = ?, resolved_at = ? WHERE id = ?",
+                (status, updated, resolved, ticket_id))
+    con.commit()
+    con.close()
+
+
+def _launch(n, session="dg1", agent_type="code-reviewer", ticket="ALPH-T9-001", outcome="launched"):
+    from memory import hook_state
+    for _ in range(n):
+        assert hook_state.log_launch(session, agent_type, outcome, ticket=ticket)
+
+
+def test_three_launches_after_the_last_ticket_write_demand_the_dispatch_notes(gate_env):
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(2)
+    _launch(1, agent_type="scribe", ticket=None)
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert out["systemMessage"] == "[protocol-gate: delegation]"
+    ctx = _ctx(out)
+    assert "DELEGATION: 3 agents were launched" in ctx
+    assert "code-reviewer for ALPH-T9-001, code-reviewer for ALPH-T9-001, scribe (no ticket named)" in ctx
+    assert "simplex agents --session dg1" in ctx
+
+
+def test_a_ticket_write_after_the_launches_keeps_the_gate_quiet(gate_env):
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, LATER, None)])
+    _launch(3)
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert out is None
+
+
+def test_searches_plans_refusals_and_other_sessions_are_not_dispatches(gate_env):
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(2)                                   # two dispatches: under the threshold
+    for allowed in ("Explore", "Plan", "claude-code-guide"):
+        _launch(2, agent_type=allowed, ticket=None)
+    _launch(3, agent_type="general-purpose", outcome="refused")
+    _launch(3, session="another")
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert out is None
+    _launch(1)                                   # the third dispatch
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert "DELEGATION: 3 agents" in _ctx(out)
+
+
+def test_delegation_demand_repeats_only_after_three_more_prompts(gate_env):
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(3)
+    fired = [gate_env.run("dg1", prompt=NEUTRAL)[1] is not None for _ in range(5)]
+    assert fired == [True, False, False, True, False]
+
+
+def test_launches_that_name_no_ticket_are_asked_about_once_with_a_way_out(gate_env):
+    """Three lookups in a question: session have no work ticket to write on."""
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(3, agent_type="researcher", ticket=None)
+    outs = [gate_env.run("dg1", prompt=NEUTRAL)[1] for _ in range(7)]
+    assert [o is not None for o in outs] == [True] + [False] * 6
+    assert "ignore this line" in _ctx(outs[0])
+    _launch(1, agent_type="researcher", ticket=None)        # a further launch raises it once more
+    fired = [gate_env.run("dg1", prompt=NEUTRAL)[1] is not None for _ in range(4)]
+    assert fired == [True, False, False, False]
+
+
+def test_delegation_is_silent_on_a_ticket_table_without_the_columns(gate_env):
+    _launch(3)                                   # the fixture's table holds resolved_at only
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert rc == 0 and out is None               # skipped, not degraded
+
+
+def test_delegation_reason_is_logged(gate_env):
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(4)
+    gate_env.run("dg1", prompt=NEUTRAL)
+    con = sqlite3.connect(gate_env.tmp / "hooks.db")
+    (reason,) = con.execute("SELECT reason FROM hook_events WHERE hook='protocol_gate' "
+                            "AND check_name='delegation' AND outcome='fired'").fetchone()
+    con.close()
+    assert reason == f"4 launches since {OLD}"
+
+
+# ── SIMP-D1-079: clear due — a completed piece in a large context ────────────
+
+def _assistant(tokens, sidechain=False):
+    return {"type": "assistant", "isSidechain": sidechain,
+            "message": {"role": "assistant", "usage": {
+                "input_tokens": 2, "cache_creation_input_tokens": 98,
+                "cache_read_input_tokens": tokens - 100, "output_tokens": 5000}}}
+
+
+def _transcript(path, *records):
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return path
+
+
+def _big(gate_env, tokens=600_000):
+    return _transcript(gate_env.tmp / "session.jsonl",
+                       {"type": "user", "message": {"role": "user", "content": "go"}},
+                       _assistant(tokens), {"type": "last-prompt"})
+
+
+@pytest.fixture
+def clock(gate_env, monkeypatch):
+    """The gate's clock and the session start, set by the test: the mark the
+    clear-due check keeps is a second-precision stamp, so events are placed
+    around it by hand."""
+    from memory import hook_state
+    now = ["2026-01-01 10:00:00"]
+    monkeypatch.setattr(protocol_gate, "_now", lambda: now[0])
+    hook_state.stamp_session_start("cd1", "2026-01-01 09:00:00")
+    return now
+
+
+def _evidence(gate_env, when, kind="commit", passed=1, session="cd1"):
+    from memory import hook_state
+    con = hook_state.get_connection()
+    con.execute("INSERT INTO evidence (session_id, kind, tool, passed, scope, created_at) "
+                "VALUES (?, ?, 'Bash', ?, 'git commit -m x', ?)", (session, kind, passed, when))
+    con.commit()
+    con.close()
+
+
+def test_a_commit_in_a_large_context_demands_the_hand_over_once(gate_env, clock):
+    _evidence(gate_env, "2026-01-01 09:30:00")
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env))
+    assert out["systemMessage"] == "[protocol-gate: clear_due]"
+    ctx = _ctx(out)
+    assert "CLEAR DUE: a piece of work was completed since the last check (1 commit)" in ctx
+    assert "about 600,000 tokens (large from 500,000)" in ctx
+    assert 'HAND-OVER:' in ctx and "/clear" in ctx and "RESUME line" in ctx
+    clock[0] = "2026-01-01 10:05:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env))
+    assert out is None                                    # once per completed piece
+    _evidence(gate_env, "2026-01-01 10:06:00")
+    _evidence(gate_env, "2026-01-01 10:07:00")
+    clock[0] = "2026-01-01 10:10:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env))
+    assert "(2 commits)" in _ctx(out)                     # the next piece raises it again
+
+
+def test_no_completed_piece_no_demand_however_large_the_context(gate_env, clock):
+    _evidence(gate_env, "2026-01-01 09:30:00", kind="test")           # a test run is not a piece
+    _evidence(gate_env, "2026-01-01 09:31:00", passed=0)              # a commit that failed
+    _evidence(gate_env, "2026-01-01 09:32:00", passed=None)           # a commit nobody saw succeed
+    _evidence(gate_env, "2026-01-01 09:33:00", session="another")     # someone else's commit
+    _evidence(gate_env, "2026-01-01 08:00:00")                        # before this session started
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 900_000))
+    assert out is None
+
+
+def test_a_piece_finished_in_a_small_context_does_not_raise_the_demand_later(gate_env, clock):
+    _evidence(gate_env, "2026-01-01 09:30:00")
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 60_000))
+    assert out is None                                    # below the threshold
+    clock[0] = "2026-01-01 10:30:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 600_000))
+    assert out is None                                    # large now, but mid-piece: nothing new completed
+
+
+def test_an_unreadable_transcript_is_silent_and_loses_nothing(gate_env, clock):
+    _evidence(gate_env, "2026-01-01 09:30:00")
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL)                                  # no path in the payload
+    assert rc == 0 and out is None
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=gate_env.tmp / "gone.jsonl")
+    assert rc == 0 and out is None                                                 # no such file
+    empty = _transcript(gate_env.tmp / "empty.jsonl", {"type": "user"})
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=empty)
+    assert rc == 0 and out is None                                                 # no response yet
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env))
+    assert "CLEAR DUE" in _ctx(out)                                                # the mark had stayed
+
+
+def test_a_parked_or_resolved_ticket_is_a_completed_piece_once_per_status(gate_env, clock):
+    _full_tickets(gate_env.tickets_db, [
+        ("ALPH-T9-001", "in_progress", OLD, "2026-01-01 09:10:00", None),
+        ("ALPH-T9-002", "done", OLD, "2026-01-01 08:00:00", "2026-01-01 08:00:00")])   # before the session
+    big = _big(gate_env)
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)
+    assert out is None                                    # in progress: nothing completed
+    _set_ticket(gate_env.tickets_db, "ALPH-T9-001", "pending_user_verification", "2026-01-01 10:01:00")
+    clock[0] = "2026-01-01 10:02:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)
+    assert "(ALPH-T9-001 parked)" in _ctx(out)
+    # a note on the parked ticket moves updated_at; that is not a second completion
+    _set_ticket(gate_env.tickets_db, "ALPH-T9-001", "pending_user_verification", "2026-01-01 10:03:00")
+    clock[0] = "2026-01-01 10:04:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)
+    assert out is None
+    _set_ticket(gate_env.tickets_db, "ALPH-T9-001", "done", "2026-01-01 10:05:00", "2026-01-01 10:05:00")
+    clock[0] = "2026-01-01 10:06:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)
+    assert "(ALPH-T9-001 resolved)" in _ctx(out)
+
+
+def test_the_large_context_threshold_comes_from_config_when_set(gate_env, clock):
+    (gate_env.tmp / "database").mkdir(exist_ok=True)
+    cfg = gate_env.tmp / "database" / "config.json"
+    cfg.write_text(json.dumps({"clear_context_tokens": 800_000}), encoding="utf-8")
+    assert protocol_gate.clear_threshold() == 800_000
+    _evidence(gate_env, "2026-01-01 09:30:00")
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env, 600_000))
+    assert out is None
+    for bad in ({"clear_context_tokens": "many"}, {"clear_context_tokens": 0}, {"clear_context_tokens": True}, {}):
+        cfg.write_text(json.dumps(bad), encoding="utf-8")
+        assert protocol_gate.clear_threshold() == protocol_gate.CLEAR_CONTEXT_TOKENS
+    cfg.write_text("{not json", encoding="utf-8")
+    assert protocol_gate.clear_threshold() == protocol_gate.CLEAR_CONTEXT_TOKENS
+
+
+def test_context_is_the_last_main_session_response(tmp_path):
+    path = _transcript(tmp_path / "t.jsonl",
+                       _assistant(40_000), {"type": "user"}, _assistant(120_000),
+                       _assistant(900_000, sidechain=True),                       # a subagent's record
+                       {"type": "assistant", "message": {"model": "<synthetic>", "usage": {
+                           "input_tokens": 0, "cache_creation_input_tokens": 0,
+                           "cache_read_input_tokens": 0, "output_tokens": 0}}},   # an error notice
+                       {"type": "attachment", "note": "usage"})
+    assert protocol_gate.context_tokens(path) == 120_000    # input + cache_creation + cache_read; output left out
+    assert protocol_gate.context_tokens(str(path)) == 120_000
+
+
+def test_context_reader_widens_its_window_past_a_long_tail(tmp_path, monkeypatch):
+    monkeypatch.setattr(protocol_gate, "TRANSCRIPT_TAIL_BYTES", (300, 100_000))
+    path = _transcript(tmp_path / "t.jsonl", _assistant(120_000),
+                       {"type": "user", "message": {"content": "x" * 5000}})     # a large tool result
+    assert protocol_gate.context_tokens(path) == 120_000
+    monkeypatch.setattr(protocol_gate, "TRANSCRIPT_TAIL_BYTES", (300, 600))
+    assert protocol_gate.context_tokens(path) is None       # beyond both windows: unknown, not guessed
+
+
+def test_a_cleared_session_starts_its_own_count(gate_env, clock):
+    """After /clear the session id is new: the old session's commit and launches are not its own."""
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _evidence(gate_env, "2026-01-01 09:30:00")
+    _launch(3, session="cd1")
+    rc, out = gate_env.run("fresh", prompt=NEUTRAL, transcript_path=_big(gate_env))
+    assert out is None
+
+
+def test_clear_due_names_four_completed_things_and_counts_the_rest(gate_env, clock):
+    _full_tickets(gate_env.tickets_db, [
+        (f"ALPH-T9-00{i}", "done", OLD, f"2026-01-01 09:1{i}:00", f"2026-01-01 09:1{i}:00") for i in range(1, 7)])
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env))
+    assert ("(ALPH-T9-001 resolved, ALPH-T9-002 resolved, ALPH-T9-003 resolved, ALPH-T9-004 resolved, "
+            "+2 more)") in _ctx(out)
+
+
+# ── SIMP-D1-079, piece 4 review: findings I1, M1, M3 ─────────────────────────
+
+def test_a_note_on_a_ticket_parked_before_the_session_is_not_a_completed_piece(gate_env, clock):
+    """The review round: the user's marks are recorded as findings on a ticket parked days
+    ago. That moves its updated_at into this session; nothing was completed (finding I1)."""
+    _full_tickets(gate_env.tickets_db, [
+        ("ALPH-T9-001", "pending_user_verification", OLD, "2025-12-31 12:00:00", None)])
+    big = _big(gate_env)
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)
+    assert out is None                                    # the first look sets the baseline
+    _set_ticket(gate_env.tickets_db, "ALPH-T9-001", "pending_user_verification", "2026-01-01 10:01:00")
+    clock[0] = "2026-01-01 10:02:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)
+    assert out is None                                    # a note, not a parking
+    # reopened for the fix, then parked again: that is a piece completed in this session
+    _set_ticket(gate_env.tickets_db, "ALPH-T9-001", "in_progress", "2026-01-01 10:03:00")
+    clock[0] = "2026-01-01 10:04:00"
+    assert gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)[1] is None
+    _set_ticket(gate_env.tickets_db, "ALPH-T9-001", "pending_user_verification", "2026-01-01 10:05:00")
+    clock[0] = "2026-01-01 10:06:00"
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=big)
+    assert "(ALPH-T9-001 parked)" in _ctx(out)
+
+
+def test_a_ticket_parked_while_the_transcript_was_unreadable_is_weighed_later(gate_env, clock):
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    assert gate_env.run("cd1", prompt=NEUTRAL)[1] is None                # baseline: nothing parked
+    _set_ticket(gate_env.tickets_db, "ALPH-T9-001", "pending_user_verification", "2026-01-01 10:01:00")
+    assert gate_env.run("cd1", prompt=NEUTRAL)[1] is None                # parked, but no transcript
+    rc, out = gate_env.run("cd1", prompt=NEUTRAL, transcript_path=_big(gate_env))
+    assert "(ALPH-T9-001 parked)" in _ctx(out)
+
+
+def test_a_broken_agent_guard_degrades_the_delegation_check_alone(gate_env, monkeypatch):
+    def broken():
+        raise SyntaxError("agent_guard.py does not parse")
+    monkeypatch.setattr(protocol_gate, "_allow_without_file", broken)
+    protocol_gate.DISTILLER_STATE.write_text(json.dumps({"pending": [{"id": "a"}]}), encoding="utf-8")
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert rc == 0
+    assert "delegation check failed (SyntaxError)" in out["systemMessage"]
+    assert "PENDING MEMORY CANDIDATES: 1" in _ctx(out)    # the other checks still ran
+
+
+def test_the_allow_list_is_the_agent_guards_own(gate_env):
+    import agent_guard
+    assert protocol_gate._allow_without_file() == tuple(agent_guard.ALLOW_WITHOUT_FILE)
+
+
+@pytest.fixture
+def temp_brain(gate_env, monkeypatch):
+    """The brain's own project entry (prefix SIMP) holds the real repo path, set at import;
+    point it at the temp root so no test reads this machine's tickets.db."""
+    import project_resolver
+    monkeypatch.setitem(project_resolver._SIMPLEX_MIND_ENTRY, "path", str(gate_env.tmp))
+    return gate_env.tmp / "database" / "tickets.db"
+
+
+def test_a_note_on_a_work_ticket_outside_the_routed_db_quiets_delegation(gate_env, temp_brain):
+    """Finding M3: a brain ticket worked from a project branch lives in the brain's DB."""
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    brain_db = temp_brain
+    brain_db.parent.mkdir(exist_ok=True)
+    _full_tickets(brain_db, [("SIMP-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(3, ticket="ALPH-T9-001,SIMP-T9-001")
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert "DELEGATION: 3 agents" in _ctx(out)            # neither DB was written after the launches
+    _set_ticket(brain_db, "SIMP-T9-001", "in_progress", LATER)
+    for _ in range(3):
+        rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert out is None                                    # the note in the brain's DB counts
+
+
+def test_a_named_ticket_whose_db_is_missing_or_unknown_is_left_out(gate_env, temp_brain):
+    _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
+    _launch(3, ticket="SIMP-T9-001,ZZZZ-T9-004")          # no brain DB in the temp root, no such project
+    rc, out = gate_env.run("dg1", prompt=NEUTRAL)
+    assert rc == 0 and "DELEGATION: 3 agents" in _ctx(out) and "degraded" not in out["systemMessage"]
+
+
+
+# ── SIMP-D1-121 setting drift / branch drift in setting mode ─────────────────
+
+def _register_beta(fake_projects):
+    import project_resolver
+    beta = fake_projects["root"] / "proj_beta"
+    (beta / "database").mkdir(parents=True, exist_ok=True)
+    with open(fake_projects["yaml"], "a", encoding="utf-8") as f:
+        f.write(f"  beta:\n    path: {beta}\n    ticket_prefix: BETA\n    branch: beta-branch\n")
+    project_resolver._projects_cache = None
+
+
+@pytest.mark.parametrize("start,live", [(None, "beta"), ("alpha", None), ("alpha", "beta")])
+def test_setting_drift_fires_every_prompt_for_each_mismatch(gate_env, fake_projects, start, live):
+    import project_resolver
+    from memory import hook_state
+    _register_beta(fake_projects)
+    hook_state.stamp_session_start("sd1", "2026-10-19 08:00:00", project=start)
+    if live:
+        project_resolver.set_active_setting(live)
+    for _ in range(2):   # no once-guard: every prompt while drifted
+        rc, out = gate_env.run("sd1")
+        assert rc == 0
+        assert (f"[setting-drift: session started with {start or 'no project'}, setting now "
+                f"{live or 'none'} — start a new session (/clear or a fresh claude; a resumed session "
+                f"keeps its project)]") in out["systemMessage"]
+        assert "setting_drift" in out["systemMessage"] and "setting-invalid" not in out["systemMessage"]
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        assert "SETTING DRIFT" in ctx and ("Start a new session to pick up the new setting (/clear or a "
+                                           "fresh claude; a resumed session keeps its project).") in ctx
+        assert "Restart Claude Code" not in ctx
+        if start:
+            assert f"keep routing tickets and memory to this session's project '{start}'" in ctx
+        else:
+            assert "hooks now follow the new setting while the context does not" in ctx
+    assert hook_state.get_state("protocol_gate", "sd1")["setting_drift"] == [start, live]
+
+
+@pytest.mark.parametrize("project", [None, "alpha"])
+def test_setting_drift_quiet_when_the_setting_matches_the_stamp(gate_env, project):
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("sq1", "2026-10-19 08:00:00", project=project)
+    if project:
+        project_resolver.set_active_setting(project)
+    rc, out = gate_env.run("sq1")
+    assert out is None
+
+
+INVALID_MARKER = ("[setting-invalid: gone is not a registered project; sessions ignore it"
+                  " — run simplex doctor]")
+
+
+def test_invalid_setting_without_a_stamp_demands_once_and_is_no_drift(gate_env):
+    """R12: a setting naming no registered project is ignored by every session,
+    so it is not drift (a restart changes nothing); it is said once per session."""
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("si1", "2026-10-19 08:00:00")
+    project_resolver.set_active_setting("gone")
+    rc, out = gate_env.run("si1")
+    assert INVALID_MARKER in out["systemMessage"] and "setting-drift" not in out["systemMessage"]
+    assert "[protocol-gate: setting_invalid]" in out["systemMessage"]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "SETTING INVALID" in ctx and "'gone', which is not a registered project" in ctx
+    assert "SETTING DRIFT" not in ctx
+    rc, out = gate_env.run("si1")
+    assert out is None                                   # once per session
+    rc, out = gate_env.run("si2")                        # another session hears it once too
+    assert INVALID_MARKER in out["systemMessage"]
+
+
+def test_stamp_and_invalid_setting_is_drift_to_none_plus_invalid_once(gate_env):
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("si3", "2026-10-19 08:00:00", project="alpha")
+    project_resolver.set_active_setting("gone")
+    rc, out = gate_env.run("si3")
+    drift = ("[setting-drift: session started with alpha, setting now none — start a new session "
+             "(/clear or a fresh claude; a resumed session keeps its project)]")
+    assert drift in out["systemMessage"] and INVALID_MARKER in out["systemMessage"]
+    assert hook_state.get_state("protocol_gate", "si3")["setting_drift"] == ["alpha", None]
+    rc, out = gate_env.run("si3")
+    assert drift in out["systemMessage"] and "setting-invalid" not in out["systemMessage"]
+
+
+def test_branch_drift_in_setting_mode_says_routing_stays_with_the_stamp(gate_env, on_branch):
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("bs1", "2026-10-19 08:00:00", project="alpha")
+    project_resolver.set_active_setting("alpha")
+    rc, out = gate_env.run("bs1")
+    assert out is None
+    on_branch("other-branch")
+    rc, out = gate_env.run("bs1")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "BRANCH DRIFT" in ctx and "route by the CURRENT" not in ctx
+    assert ("Ticket and memory routing stays with this session's project 'alpha', but the brain "
+            "code that runs changed with the checkout") in ctx
+    assert "Return to 'alpha-branch', or start a new session (/clear or a fresh claude;" in ctx
+    assert ("[branch-drift: session started on alpha-branch, now on other-branch — start a new session;"
+            " tickets and memory stay with this session's project alpha]") in out["systemMessage"]
+    assert "filed under the wrong project" not in out["systemMessage"]
+
+
+def test_branch_drift_wording_unchanged_in_branch_mode(gate_env, on_branch):
+    rc, out = gate_env.run("bb1")
+    on_branch("other-branch")
+    rc, out = gate_env.run("bb1")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (
+        "- BRANCH DRIFT: this session started on simplex_mind branch 'alpha-branch' but "
+        "the checkout is now on 'other-branch'. Ticket and memory writes route by the CURRENT "
+        "branch, while your context (and any subagent definitions loaded at launch) belong "
+        "to 'alpha-branch'. Branch switches are session boundaries: return to "
+        "'alpha-branch', or start a new session on 'other-branch'. Until then pass explicit "
+        "--target/--scope on every write and expect recall to differ.") in ctx
+    assert "setting-drift" not in out["systemMessage"]
+    assert (" [branch-drift: session started on alpha-branch, now on other-branch — restart Claude Code,"
+            " or tickets and memory may be filed under the wrong project]") in out["systemMessage"]
+
+
+def test_gate_resolves_through_the_session_stamp(gate_env, on_branch, tmp_path):
+    """The gate pins its session: with the checkout on an unmapped branch and the
+    stamp naming alpha, the ref-drift check still sees alpha's ref file."""
+    import os
+    from memory import hook_state
+    ref = gate_env.tmp / "proj_alpha" / "CLAUDE.md.ref"
+    ref.write_text("rules\n", encoding="utf-8")
+    os.utime(ref, (2_000_000_000, 2_000_000_000))      # modified after the stamp below
+    hook_state.stamp_session_start("rs1", "2026-10-19 08:00:00", project="alpha")
+    on_branch("develop")                               # no setting, no mapped branch: only the stamp
+    rc, out = gate_env.run("rs1")
+    assert "REF FILE CHANGED" in out["hookSpecificOutput"]["additionalContext"]
+
+
+# ── SIMP-D2-176: the ref file too large to inject is read before anything else ─
+
+REF_UNREAD_PATH = "/projects/alpha/CLAUDE.md.ref"
+
+
+def _ref_state(session_id, **state):
+    from memory import hook_state
+    hook_state.set_state(hook_state.REF_FILE_HOOK, session_id, state)
+
+
+def test_an_unread_ref_file_is_demanded_on_every_prompt(gate_env):
+    _ref_state("ru1", mode="read", path=REF_UNREAD_PATH, lines=434, read_at=None)
+    for _ in range(2):
+        rc, out = gate_env.run("ru1", prompt="what is next")
+        assert rc == 0
+        assert out["systemMessage"].startswith("[protocol-gate: ref_unread]")
+        assert f"[ref-file-unread: {REF_UNREAD_PATH}]" in out["systemMessage"]
+        assert (f"- REF FILE NOT READ: {REF_UNREAD_PATH} (434 lines) was too large for Claude Code's "
+                f"10,000-character hook limit, so it was not injected at session start. Read the whole "
+                f"file now with the Read tool, before anything else, and follow it for the rest of the "
+                f"session.") in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_recorded_read_ends_the_demand(gate_env):
+    _ref_state("ru2", mode="read", path=REF_UNREAD_PATH, lines=434, read_at=None)
+    rc, out = gate_env.run("ru2", prompt="what is next")
+    assert "ref_unread" in out["systemMessage"]
+    _ref_state("ru2", mode="read", path=REF_UNREAD_PATH, lines=434, read_at="2026-10-20 10:00:00")
+    rc, out = gate_env.run("ru2", prompt="what is next")
+    assert out is None
+
+
+@pytest.mark.parametrize("state", [None, {"mode": "inline"}])
+def test_inline_or_no_ref_state_is_quiet(gate_env, state):
+    if state is not None:
+        _ref_state("ru3", **state)
+    rc, out = gate_env.run("ru3", prompt="what is next")
+    assert out is None
+
+
+def test_a_new_session_start_after_a_read_brings_the_demand_back(gate_env, monkeypatch, capsys):
+    """A compaction drops the read from context; its SessionStart rewrites the state."""
+    from memory import session_digest
+    owed = {"mode": "read", "path": REF_UNREAD_PATH, "lines": 434, "read_at": None}
+    monkeypatch.setattr(session_digest, "render_hook", lambda: ("digest", "[ref-file: …]", dict(owed)))
+    monkeypatch.setattr(session_digest, "_export_session_project", lambda sid: None)
+
+    def session_start(source):
+        payload = json.dumps({"session_id": "ru4", "hook_event_name": "SessionStart",
+                              "source": source}).encode()
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload), isatty=lambda: False))
+        session_digest.main(["--hook"])
+        capsys.readouterr()
+
+    session_start("startup")
+    rc, out = gate_env.run("ru4", prompt="what is next")
+    assert "ref_unread" in out["systemMessage"]
+    _ref_state("ru4", **{**owed, "read_at": "2026-10-20 10:00:00"})     # the Read was recorded
+    rc, out = gate_env.run("ru4", prompt="what is next")
+    assert out is None
+    session_start("compact")
+    rc, out = gate_env.run("ru4", prompt="what is next")
+    assert f"[ref-file-unread: {REF_UNREAD_PATH}]" in out["systemMessage"]
+
+
+def test_a_broken_ref_unread_check_degrades_visibly(gate_env, monkeypatch):
+    def boom(session_id, state):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(protocol_gate, "check_ref_unread", boom)
+    rc, out = gate_env.run("ru5", prompt="what is next")
+    assert rc == 0 and "ref_unread check failed (RuntimeError)" in out["systemMessage"]

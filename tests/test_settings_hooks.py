@@ -1,7 +1,9 @@
 """Hook interpreter contract (SIMP-L3-003): every non-Windows hook command runs
 the repo venv's python when it exists and falls back to python3 otherwise. Bare
 python3 is system python on macOS — no requirements installed — so the Stop-hook
-ingest crashed on `import yaml` and recall/digest silently lost fastembed."""
+ingest crashed on `import yaml` and recall/digest silently lost fastembed. The
+Windows arm does the same with venv/Scripts/python.exe and `py` (SIMP-L3-050): the
+installer puts the requirements in the venv only."""
 import json
 import os
 import shutil
@@ -12,6 +14,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 VENV_PREFIX = r'P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P=python3; "$P" '
+# -f, not -x: CLAUDE_PROJECT_DIR is a Windows path there (C:\...), and a file test is all
+# the arm needs to know the venv was built.
+WINDOWS_PREFIX = r'P="${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe"; [ -f "$P" ] || P=py; "$P" '
 
 
 def _commands():
@@ -24,11 +29,25 @@ def _unix_arm(cmd):
     return cmd.split(";; *) ", 1)[1]
 
 
+def _windows_arm(cmd):
+    return cmd.split("MINGW*|MSYS*|CYGWIN*) ", 1)[1].split(" ;; *) ", 1)[0]
+
+
 def test_every_unix_hook_prefers_venv():
     cmds = _commands()
     assert cmds
     for cmd in cmds:
         assert _unix_arm(cmd).startswith(VENV_PREFIX), cmd
+
+
+def test_every_windows_hook_prefers_venv():
+    """Both arms run the same script with the same arguments; only the interpreter differs."""
+    cmds = _commands()
+    assert cmds
+    for cmd in cmds:
+        win = _windows_arm(cmd)
+        assert win.startswith(WINDOWS_PREFIX), cmd
+        assert win[len(WINDOWS_PREFIX):] == _unix_arm(cmd).split(" ;; esac")[0][len(VENV_PREFIX):], cmd
 
 
 def _hooks_running(script):
@@ -38,20 +57,38 @@ def _hooks_running(script):
             for g in groups for h in g["hooks"] if script in h["command"]]
 
 
-def test_push_guard_matcher_names_every_gated_tool():
-    """SIMP-D2-148: a tool in push_guard.GATED_TOOLS the matcher does not name never
-    reaches the guard (Monitor carried a shell command past both)."""
-    import push_guard
-    (matcher, _), = _hooks_running("push_guard.py")
-    assert set(matcher.split("|")) == push_guard.GATED_TOOLS
+@pytest.mark.parametrize("module", ["push_guard", "pip_guard"])
+def test_guard_matcher_names_every_gated_tool(module):
+    """SIMP-D2-148: a tool in a guard's GATED_TOOLS the matcher does not name never
+    reaches the guard (Monitor carried a shell command past both). pip_guard: SIMP-L3-062."""
+    import importlib
+    guard = importlib.import_module(module)
+    (matcher, _), = _hooks_running(f"{module}.py")
+    assert set(matcher.split("|")) == guard.GATED_TOOLS
 
 
-@pytest.mark.parametrize("script", ["push_guard.py", "pretooluse_gate.py", "protocol_gate.py"])
+@pytest.mark.parametrize("script", ["push_guard.py", "pip_guard.py", "pretooluse_gate.py", "protocol_gate.py"])
 def test_gate_hooks_get_thirty_seconds(script):
     """Measured cancellations at the old limits: push_guard at 10 s (4x on 2026-09-27 — a
-    timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s."""
-    (_, hook), = _hooks_running(script)
-    assert hook["timeout"] >= 30
+    timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s.
+    pretooluse_gate is registered twice (the exact edit tools, and ^mcp__; SIMP-D2-177): both count."""
+    registrations = _hooks_running(script)
+    assert registrations
+    for _, hook in registrations:
+        assert hook["timeout"] >= 30
+
+
+def test_no_hook_script_starts_with_a_shebang():
+    """SIMP-D2-165: the Windows arm runs `py script.py` when there is no venv, and the py launcher follows a
+    `#!/usr/bin/env python3` line to the Microsoft Store alias - the hook exits 49
+    ("Python was not found") and never runs. agent_guard.py arrived with one."""
+    import re
+    scripts = sorted({m for cmd in _commands()
+                      for m in re.findall(r"agent_skills/[\w/]+\.py", cmd)})
+    assert scripts
+    for rel in scripts:
+        first = (ROOT / "src" / "utils" / rel).read_text(encoding="utf-8").splitlines()[0]
+        assert not first.startswith("#!"), f"{rel} starts with {first!r}"
 
 
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="POSIX shell arm")
@@ -66,3 +103,23 @@ def test_interpreter_selection(tmp_path, with_venv):
     out = subprocess.run(["sh", "-c", probe], capture_output=True, text=True,
                          env={**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)})
     assert out.stdout.strip() == ("venv" if with_venv else "system")
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="runs the arm under POSIX sh")
+@pytest.mark.parametrize("with_venv", [True, False])
+def test_windows_arm_interpreter_selection(tmp_path, with_venv):
+    """The Windows arm's own logic, run here with stand-ins: the venv's python.exe when the
+    file exists (a plain file, as -f asks), else the `py` launcher on PATH."""
+    if with_venv:
+        fake = tmp_path / "venv" / "Scripts" / "python.exe"
+        fake.parent.mkdir(parents=True)
+        fake.write_text("#!/bin/sh\necho venv\n")
+        fake.chmod(0o755)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "py").write_text("#!/bin/sh\necho py\n")
+    (bindir / "py").chmod(0o755)
+    out = subprocess.run(["sh", "-c", WINDOWS_PREFIX + "script.py"], capture_output=True, text=True,
+                         env={**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path),
+                              "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"})
+    assert out.stdout.strip() == ("venv" if with_venv else "py")

@@ -17,17 +17,18 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 >   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
 >   at all**, which silently disables every registered hook in Claude Code — conversation-history
 >   ingest, subconscious recall, memory recall, the session-start digest, the protocol
->   gate, the ticket-gate, the push guard, evidence capture and the verify-gate. Nothing
+>   gate, the ticket-gate, the push guard, the pip guard, the agent guard, evidence capture and the verify-gate. Nothing
 >   errors — the features just never fire.
 > - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
 >   PowerShell equivalent, so **any** agent (Codex, Cursor, Windsurf included) needs Git Bash
 >   to follow them.
 >
-> The commands below are otherwise written for Linux/macOS and **will fail on native Windows** —
-> the venv layout and Python launcher differ. Follow
-> [SETUP-WINDOWS.md](SETUP-WINDOWS.md) instead: `py` instead of `python3`,
-> `venv/Scripts/activate` instead of `venv/bin/activate`, and Task Scheduler
-> (`scripts/setup_windows_tasks.ps1`) instead of the cron job in Step 4.
+> Install the [SETUP-WINDOWS.md](SETUP-WINDOWS.md) prerequisites (Git for Windows, Python from
+> python.org with the py launcher), then follow the steps below in Git Bash: the installer is the
+> same `scripts/bootstrap.sh` on every OS. What differs on Windows: the venv is
+> `venv/Scripts/` (`venv/Scripts/python.exe`, `venv/Scripts/activate`) instead of `venv/bin/`,
+> and the scheduled jobs are Task Scheduler tasks (`scripts/setup_windows_tasks.ps1`) instead of
+> the cron job in Step 4.
 
 ---
 
@@ -38,7 +39,7 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 - Git — **on Windows this must be [Git for Windows](https://gitforwindows.org/)**, and you
   should work in Git Bash (see the callout above for why)
 - An AI coding assistant (Claude Code, Codex, Cursor, Windsurf, or similar)
-- cron (optional; Linux/macOS scheduled jobs — Step 4)
+- cron (optional; Linux/macOS scheduled jobs — Step 4; Windows uses Task Scheduler)
 
 ## Step 1 — Clone simplex_mind
 
@@ -61,19 +62,20 @@ claude            # then type: initialize
 ```
 
 The agent asks three questions — your machine ID (`L1` = laptop 1, `D1` = desktop 1; unique
-per computer), whether to install the cron jobs (recommended), and whether to add the weekly
+per computer), whether to install the scheduled jobs (recommended; cron, or Task Scheduler on
+Windows), and whether to add the weekly
 subconscious audit (default no) — then runs `scripts/bootstrap.sh`. That one script switches
 the fresh clone from `master` to `develop`, builds the `venv/` (requirements + the `simplex`
 CLI), writes `projects.yaml`, creates the databases, builds the search index, installs the
-cron jobs and runs the health check. Success ends with `RESULT: HEALTHY with 2 warning(s)`
+scheduled jobs and runs the health check. Success ends with `RESULT: HEALTHY with 2 warning(s)` (3 when your Claude Code is newer than the version the brain was last checked against)
 and `simplex_mind is initialized on machine L1`.
 
 **Then quit Claude Code and start `claude` again in the repo.** The hooks and the session
 digest must start from the new state; after the restart the digest no longer says
 `ONBOARDING INCOMPLETE`.
 
-**Codex / Cursor / Windsurf, or no agent:** run the installer yourself (pick one line) — it is
-idempotent, so re-running it repairs a half-finished setup:
+**Codex / Cursor / Windsurf, or no agent:** run the installer yourself (pick one line; in Git Bash
+on Windows) — it is idempotent, so re-running it repairs a half-finished setup:
 
 ```bash
 cd ~/projects/simplex_mind
@@ -83,16 +85,16 @@ scripts/bootstrap.sh --machine L1 --with-audit     # cron + weekly subconscious 
 ```
 
 If it stops with `bootstrap: FAILED — …`, the line names the fix; see
-[SETUP.md#troubleshooting-macos--linux](SETUP.md#troubleshooting-macos--linux).
+[SETUP.md#troubleshooting](SETUP.md#troubleshooting).
 
-**Windows:** don't run the above — see [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
+**Windows:** the same lines, in Git Bash; [SETUP-WINDOWS.md](SETUP-WINDOWS.md) says what differs.
 
 ## Step 3 — Add your project
 
 After initialize the agent offers to add a project (or just say `add a project`). Give it the
-project's path (e.g. `~/projects/my-project`); it asks for a name, ticket prefix and goals, creates the
-project's own simplex_mind branch from `master`, registers it in `projects.yaml` (local
-config — gitignored, never committed) and writes the project's reference file. The full flow
+project's path (e.g. `~/projects/my-project`); it asks for a name, ticket prefix and goals, registers the
+project in `projects.yaml` with `simplex project add` (local config, gitignored, never committed; no
+simplex_mind branch) and writes the project's reference file in the project's own folder. The full flow
 is [SETUP.md#add-a-project](SETUP.md#add-a-project). Brain-only is a complete setup; projects
 can be added any time.
 
@@ -116,8 +118,10 @@ scripts/setup_cron.sh --remove        # remove it
 
 It writes one managed block into your crontab and leaves every other line alone.
 
-**Windows:** run `scripts/setup_windows_tasks.ps1` instead — it registers the equivalent
-Task Scheduler jobs (per-user, no admin required).
+**Windows:** `bootstrap.sh` registers the equivalent Task Scheduler jobs instead (per-user, no
+admin required). To add or change them later, run
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1` (add
+`-WithAudit` for the Sunday subconscious audit).
 
 > This step turns on verbatim transcript storage — your prompts and the agent's responses are
 > saved to a local database. [PRIVACY.md](PRIVACY.md) lists exactly what is collected, where
@@ -137,7 +141,7 @@ simplex doctor
 This runs a battery of health checks — databases, config, hooks, search index, venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
 (exit 0). A fresh setup may warn `subconscious audit: never run`, `memory sweep: never run`
-(both clear after the first weekly run) and, on Windows, `git identity` (see SETUP-WINDOWS.md).
+(both clear after the first weekly run) and `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against).
 
 Then see the digest your agent gets at session start:
 
@@ -160,10 +164,17 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 
 - **Start every session in `simplex_mind`**, not in your project folder. The agent reads the
   session digest, works out which project is active, and loads that project's instructions.
-- **Which project is active is derived from the git branch** in `simplex_mind`. To switch
-  projects, `git checkout <branch>` — or the friendlier `simplex project use <name>`
-  (`simplex project list` shows the registered projects with the active one starred), which
-  looks the branch up for you. On `master` or `develop`, no project is active; a freshly
+- **Which project is active:** the local `active_project` setting when one is set, otherwise
+  the git branch in `simplex_mind` (branch mode). `simplex project use <name>` writes the setting
+  and generates the project's agents, skills and MCP servers from its manifest, beside those of
+  projects generated before (it refuses a project whose old brain branch still carries more than its
+  systems.md section). Each session uses only its own project's agents and skills: the others are
+  listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only, and
+  `simplex project clean <name>` (or `--all`) removes generated files; start a new session after either (`/clear` or a
+  fresh `claude`). In branch mode, `git checkout <branch>` switches projects as before; the way back to
+  it is `simplex project use --clear`, then `simplex project clean --all`, then `git checkout <branch>`.
+  `simplex project list` shows the setting and the registered projects with the active one
+  starred. On `master` or `develop` with no setting, no project is active; a freshly
   initialized machine works on `develop` (`bootstrap.sh` switches the clone there).
 - **To add another project**, see [Adding a Project](README.md#adding-a-project) — one brain
   serves all of them.
@@ -177,6 +188,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   output. Run it, mark the boxes, paste what you saw, and send it back as
   `<name>_reviewed.md`. The ticket cannot close until you do; the session digest lists what
   is waiting under AWAITING YOUR CONFIRMATION with the file path.
+- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (the built-in `Explore`, `Plan` and `claude-code-guide` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done. The Superpowers plugin, if you have it, is switched off for sessions in this repo by `.claude/settings.json`.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
   with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or
@@ -195,8 +207,8 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 ## Notes
 
 - Docs write agent scripts as `python3 src/...`. On Linux/macOS run them as
-  `venv/bin/python src/...` (or `python` with the venv active); on Windows use `py`
-  (see [SETUP-WINDOWS.md](SETUP-WINDOWS.md))
+  `venv/bin/python src/...` (or `python` with the venv active); on Windows run them as
+  `venv/Scripts/python.exe src/...` (see [SETUP-WINDOWS.md](SETUP-WINDOWS.md))
 - simplex_mind is a **sibling** of your project repos — it does not go inside them
 - `CLAUDE.md` and `AGENTS.md` can coexist: the same tooling, worded for different agents.
   Your agent reads whichever applies to it.

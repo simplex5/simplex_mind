@@ -100,6 +100,8 @@ def test_checklist_new_scaffolds_and_records(fake_projects, on_branch, capsys):
                              "--mark-user-facing"])
     out = capsys.readouterr().out
     assert rc == 0 and "created and recorded" in out
+    assert out.splitlines()[-1] == ("Then the agent pass: load the checklist-pass skill; results go to the runner "
+                                    "with simplex checklist marks <results.json>, never into the file.")
     t = ticket_db.get_ticket(tid)["ticket"]
     assert t["user_facing"] == 1
     assert t["checklist"].startswith("testing/") and t["checklist"].endswith("_digest-count-manual-tests.md")
@@ -174,9 +176,26 @@ def _git(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 
 
+_GREEN = {"local-ci/macos": "success", "local-ci/linux": "success", "local-ci/windows": "success"}
+
+
+def _ci_states(monkeypatch, states=None, raises=None):
+    """Stand in for local_ci.ci_states (never a real gh call); records the shas asked for."""
+    asked = []
+
+    def fake(sha, repo_root=None):
+        asked.append(sha)
+        if raises is not None:
+            raise raises
+        return dict(states if states is not None else _GREEN)
+    monkeypatch.setattr(git_commit.local_ci, "ci_states", fake)
+    return asked
+
+
 def test_merge_master_strips_testing_and_returns_to_develop(tmp_path, monkeypatch, capsys):
     root = _repo_with_develop_and_master(tmp_path)
     monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch)
     git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
     out = capsys.readouterr().out
     assert "testing/ stripped" in out and "back on develop" in out
@@ -294,11 +313,156 @@ def test_merge_master_note_stays_on_subject_line(tmp_path, monkeypatch, capsys):
     """A multi-line message keeps its trailer intact; the strip note joins line 1."""
     root = _repo_with_develop_and_master(tmp_path)
     monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch)
     msg = "merge: develop into master (X-1)\n\nCo-Authored-By: Bot <bot@example.com>"
     git_commit.cmd_merge_master(SimpleNamespace(message=msg, skip_tests=True))
     log = _git(root, "log", "-1", "--format=%B", "master").splitlines()
     assert log[0].endswith("(testing/ stripped — develop-only)")
     assert log[-1] == "Co-Authored-By: Bot <bot@example.com>"
+    assert not any("Local CI check skipped" in line for line in log)   # green: nothing recorded
+
+
+# ── merge-master: local CI must be green on all three OSes (SIMP-L3-059) ──────
+
+def test_merge_master_merges_when_local_ci_green(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    asked = _ci_states(monkeypatch)
+    develop_sha = _git(root, "rev-parse", "develop")
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    out = capsys.readouterr().out
+    assert asked == [develop_sha]                                         # develop's exact commit
+    assert f"[git_commit] local CI green on macos, linux, windows ({develop_sha[:7]})" in out
+    assert "x = 2" in _git(root, "show", "master:src/a.py")
+    assert _git(root, "branch", "--show-current") == "develop"
+
+
+def test_merge_master_refuses_when_local_ci_not_green(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch, {"local-ci/macos": "success", "local-ci/linux": None, "local-ci/windows": "failure"})
+    master_before = _git(root, "rev-parse", "master")
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "not merging: linux not reported, windows failure." in err
+    assert "macos" not in err.split("not merging:")[1].split(".")[0]      # the green OS is not named
+    assert "--skip-ci-check" in err and "simplex ci status" in err
+    assert _git(root, "rev-parse", "master") == master_before            # nothing merged
+    assert _git(root, "branch", "--show-current") == "develop"
+    assert _git(root, "status", "--porcelain") == ""
+
+
+def test_merge_master_refuses_when_local_ci_unavailable(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch, raises=git_commit.local_ci.CIUnavailable("gh is not logged in — run: gh auth login"))
+    master_before = _git(root, "rev-parse", "master")
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "not merging" in err and "gh is not logged in — run: gh auth login" in err
+    assert "--skip-ci-check" in err
+    assert _git(root, "rev-parse", "master") == master_before
+    assert _git(root, "branch", "--show-current") == "develop"
+
+
+def test_merge_master_skip_ci_check_records_the_reason(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch, {"local-ci/macos": "success", "local-ci/linux": None, "local-ci/windows": "failure"})
+    msg = "merge: develop into master (X-2)\n\nCo-Authored-By: Bot <bot@example.com>"
+    git_commit.cmd_merge_master(SimpleNamespace(message=msg, skip_tests=True, skip_ci_check=True))
+    err = capsys.readouterr().err
+    assert ("[git_commit] WARNING --skip-ci-check: merging without the local CI check "
+            "(linux not reported, windows failure)") in err
+    assert "x = 2" in _git(root, "show", "master:src/a.py")
+    body = _git(root, "log", "-1", "--format=%B", "master").splitlines()
+    assert body[0].endswith("(testing/ stripped — develop-only)")
+    assert body[1] == ""
+    assert body[2] == "Local CI check skipped (--skip-ci-check): linux not reported, windows failure"
+    assert _git(root, "log", "-1", "--format=%(trailers)", "master") == "Co-Authored-By: Bot <bot@example.com>"
+
+
+def test_merge_master_skip_ci_check_on_all_green_is_a_normal_merge(tmp_path, monkeypatch, capsys):
+    """Nothing was skipped: no WARNING and no 'Local CI check skipped' line in master's history."""
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch)
+    develop_sha = _git(root, "rev-parse", "develop")
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True, skip_ci_check=True))
+    captured = capsys.readouterr()
+    assert f"[git_commit] local CI green on macos, linux, windows ({develop_sha[:7]})" in captured.out
+    assert "WARNING" not in captured.err
+    assert "Local CI check skipped" not in _git(root, "log", "-1", "--format=%B", "master")
+    assert "x = 2" in _git(root, "show", "master:src/a.py")
+
+
+def test_merge_master_skip_ci_check_merges_when_ci_unavailable(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    _ci_states(monkeypatch, raises=git_commit.local_ci.CIUnavailable("gh not found"))
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True, skip_ci_check=True))
+    assert "WARNING --skip-ci-check" in capsys.readouterr().err
+    body = _git(root, "log", "-1", "--format=%B", "master").splitlines()
+    assert body[2] == "Local CI check skipped (--skip-ci-check): not checked (gh not found)"
+    assert "x = 2" in _git(root, "show", "master:src/a.py")
+
+
+def _commit_on_develop(root, rel, text, message):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "add", rel], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, check=True)
+    return _git(root, "rev-parse", "HEAD")
+
+
+def _ci_states_by_sha(monkeypatch, table):
+    """Stand in for local_ci.ci_states per sha (nothing reported for any other sha)."""
+    asked = []
+
+    def fake(sha, repo_root=None):
+        asked.append(sha)
+        return dict(table.get(sha, {ctx: None for ctx in git_commit.local_ci.REQUIRED_CONTEXTS}))
+    monkeypatch.setattr(git_commit.local_ci, "ci_states", fake)
+    return asked
+
+
+def test_merge_master_merges_on_marks_inherited_by_a_docs_only_commit(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    green_sha = _git(root, "rev-parse", "develop")
+    head = _commit_on_develop(root, "docs/notes.md", "hand-over\n", "docs only")
+    _ci_states_by_sha(monkeypatch, {green_sha: _GREEN})
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    out = capsys.readouterr().out
+    assert (f"[git_commit] local CI green on macos, linux, windows ({head[:7]}; marks from {green_sha[:7]}, "
+            "later commits change only docs/checklists)") in out
+    assert _git(root, "show", "master:docs/notes.md") == "hand-over"
+    assert _git(root, "branch", "--show-current") == "develop"
+
+
+def test_merge_master_refuses_when_a_code_commit_follows_the_green_one(tmp_path, monkeypatch, capsys):
+    root = _repo_with_develop_and_master(tmp_path)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    green_sha = _git(root, "rev-parse", "develop")
+    _commit_on_develop(root, "src/a.py", "x = 3\n", "code")
+    head = _commit_on_develop(root, "docs/notes.md", "hand-over\n", "docs only")
+    _ci_states_by_sha(monkeypatch, {green_sha: _GREEN,
+                                    head: {"local-ci/macos": "success", "local-ci/linux": None,
+                                           "local-ci/windows": None}})
+    master_before = _git(root, "rev-parse", "master")
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert (f"[git_commit] local CI not green on develop {head[:7]} — not merging: "
+            "linux not reported, windows not reported.") in err                # HEAD's own states
+    assert _git(root, "rev-parse", "master") == master_before
+    assert _git(root, "branch", "--show-current") == "develop"
 
 
 def test_subprocess_text_calls_name_their_encoding():

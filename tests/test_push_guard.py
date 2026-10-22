@@ -1,9 +1,10 @@
 """Push guard PreToolUse hook contract (SIMP-D2-053): DENIES agent-driven
 `git push` of any simplex_mind branch outside {master, develop} — the family's
 first denying hook. Zero ask rows: every ambiguity after a brain-push is
-established denies, with a hand-run remediation in the message. Project-repo
-pushes and non-push commands stay silent; the guard fails open on its own
-errors (degraded marker, no decision)."""
+established denies, with a hand-run remediation in the message. Pushes into a
+registered project repo follow its ref file's `- Pushing:` line and are never a
+force-push or a delete (SIMP-D2-191); other folders and non-push commands stay
+silent; the guard fails open on its own errors (degraded marker, no decision)."""
 import io
 import json
 import sqlite3
@@ -81,6 +82,8 @@ def guard_env(tmp_path, monkeypatch):
 
     branch_box = {"value": "animal-town"}
     monkeypatch.setattr(push_guard, "_current_branch", lambda d: branch_box["value"])
+    projects = []   # what projects.yaml registers: never the live file
+    monkeypatch.setattr(push_guard, "_registered_projects", lambda: list(projects))
 
     def run(command, session_id="s1", tool_name="Bash", cwd=None, raw=None):
         payload = raw if raw is not None else json.dumps({
@@ -98,7 +101,7 @@ def guard_env(tmp_path, monkeypatch):
         return rc, (json.loads(out) if out else None)
 
     return SimpleNamespace(run=run, brain=brain, project=project, tmp=tmp_path,
-                           branch=branch_box)
+                           branch=branch_box, projects=projects)
 
 
 def _events(tmp):
@@ -154,6 +157,11 @@ def test_deny_force_to_protected(guard_env):
     assert _is_deny(out)
     rc, out = guard_env.run("git push origin +develop")
     assert _is_deny(out)
+    # SIMP-D2-191: the `=<ref>` form and --force-if-includes are force too (the first was allowed before)
+    for cmd in ("git push --force-with-lease=develop origin develop", "git push --force-if-includes origin develop"):
+        rc, out = guard_env.run(cmd)
+        assert _is_deny(out), cmd
+    assert ("fired", "force-to-protected") in _events(guard_env.tmp)
 
 
 def test_deny_all_and_mirror(guard_env):
@@ -313,7 +321,8 @@ def test_doctor_requires_push_guard_registration(tmp_path):
         {"command": "... session_digest.py ..."}, {"command": "... subconscious_recall.py ..."},
         {"command": "... protocol_gate.py ..."}, {"command": "... conversation_ingest.py ..."},
         {"command": "... pretooluse_gate.py ..."}, {"command": "... memory_recall.py ..."},
-        {"command": "... evidence_capture.py ..."}, {"command": "... verification_stop.py ..."}]}]}}
+        {"command": "... evidence_capture.py ..."}, {"command": "... verification_stop.py ..."},
+        {"command": "... agent_guard.py ..."}, {"command": "... pip_guard.py ..."}]}]}}
     (root / ".claude" / "settings.json").write_text(json.dumps(hooks), encoding="utf-8")
     result = doctor.check_hooks(root)
     assert result["level"] == doctor.FAIL and "push_guard.py" in result["detail"]
@@ -359,3 +368,315 @@ def test_redirect_only_push_resolves_current_branch(tmp_path):
     assert parsed.remote == "origin" and parsed.refspecs == []
     assert _decide_at(tmp_path, "git push origin 2>&1", branch="develop")[0] == "allow"
     assert _decide_at(tmp_path, "git push origin 2>&1", branch="animal-town")[0] == "deny"
+
+
+# ------------------------------------------- ~ and $HOME (SIMP-L3-063)
+
+@pytest.fixture
+def fake_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+@pytest.mark.parametrize("target,rest", [("~", ()), ("~/x/y", ("x", "y")), ("$HOME", ()),
+                                         ("$HOME/x", ("x",)), ("${HOME}/x", ("x",))])
+def test_cd_home_forms_resolve_to_the_real_home(fake_home, tmp_path, target, rest):
+    pairs = push_guard.effective_dirs(push_guard.split_segments(f"cd {target} && git push"), str(tmp_path))
+    assert pairs[1][1] == str(fake_home) + "".join("/" + part for part in rest)
+
+
+def test_home_lookalikes_are_left_alone(fake_home, tmp_path):
+    for target in ("~other/x", "$HOMEDIR/x", "a~b"):
+        pairs = push_guard.effective_dirs(push_guard.split_segments(f"cd {target} && git push"), str(tmp_path))
+        assert pairs[1][1].startswith(str(tmp_path)) and not pairs[1][1].startswith(str(fake_home)), target
+
+
+@pytest.mark.parametrize("cmd", ["git -C ~/brainroot push origin animal-town",
+                                 "git -C $HOME/brainroot push origin animal-town",
+                                 "git -C ${HOME}/brainroot push origin animal-town",
+                                 "cd ~/brainroot && git push origin animal-town",
+                                 "cd $HOME/brainroot && git push origin animal-town"])
+def test_brain_reached_through_home_is_guarded(guard_env, fake_home, monkeypatch, cmd):
+    """Before SIMP-L3-063 these resolved to <cwd>/~/brainroot and were skipped."""
+    brain = fake_home / "brainroot"
+    brain.mkdir()
+    monkeypatch.setattr(push_guard, "_REPO_ROOT", brain)
+    rc, out = guard_env.run(cmd, cwd=guard_env.tmp)
+    assert _is_deny(out), cmd
+    assert ("fired", "ref-not-allowed") in _events(guard_env.tmp)
+
+
+def test_git_c_home_alone_is_the_home(fake_home, tmp_path):
+    parsed = push_guard.parse_push("git -C ~ push origin animal-town")
+    kind, reason, _ = push_guard.decide(parsed, str(tmp_path), fake_home, lambda d: "animal-town")
+    assert (kind, reason) == ("deny", "ref-not-allowed")
+
+
+# ------------------------------------- registered project repos (SIMP-D2-191)
+
+ALLOWED_LINE = "- Pushing: allowed after the user says yes"
+
+
+def _register(env, line=ALLOWED_LINE, name="widget", path=None, ref_file="CLAUDE.md.ref"):
+    """Register a project in the fake projects.yaml; its ref file holds `line`
+    (None: a ref file without one; ref_file None: no ref file at all)."""
+    path = path or env.project
+    path.mkdir(parents=True, exist_ok=True)
+    if ref_file:
+        body = "## Git\n- Working branch: main\n" + (f"{line}\n" if line is not None else "")
+        (path / ref_file).write_text(body, encoding="utf-8")
+    env.projects.append({"name": name, "path": str(path), "ref_file": ref_file})
+    return path
+
+
+def _reason_of(out):
+    return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_project_allowed_line_allows_a_plain_push(guard_env):
+    _register(guard_env)
+    for cmd in ("git push origin main", "git push", "git push origin feature/x", "git push --tags origin"):
+        rc, out = guard_env.run(cmd, cwd=guard_env.project)
+        assert rc == 0 and out is None, cmd
+    assert ("skipped", "project-push-allowed:widget") in _events(guard_env.tmp)
+
+
+def test_project_allowed_line_is_read_case_insensitively_before_the_bracket(guard_env):
+    _register(guard_env, line="-   pushing:   ALLOWED after the user  says yes (origin is ours)  ")
+    rc, out = guard_env.run("git push origin main", cwd=guard_env.project)
+    assert out is None
+
+
+@pytest.mark.parametrize("line,reason,said", [
+    (None, "project-push-users:widget", "its ref file has no `- Pushing:` line"),
+    ("- Pushing: the user's", "project-push-users:widget", "its ref file's Pushing line says the user's"),
+    ("- Pushing is the user's.", "project-push-users:widget", "no `- Pushing:` line"),   # the old free form
+    ("- Pushing: allowed", "project-push-users:widget", "says allowed"),                  # not the fixed form
+    ("- Pushing: never (no remote)", "project-push-never:widget", "says never (no remote)"),
+])
+def test_project_push_denied_unless_the_line_allows_it(guard_env, line, reason, said):
+    _register(guard_env, line=line)
+    rc, out = guard_env.run("git push origin main", cwd=guard_env.project)
+    assert rc == 0 and _is_deny(out)
+    text = _reason_of(out)
+    assert "widget" in text and said in text
+    assert ("fired", reason) in _events(guard_env.tmp)
+    if reason.startswith("project-push-users"):
+        assert f"ask the user to push: git -C {guard_env.project.resolve().as_posix()} push origin main" in text
+    assert "[push-guard: denied — " in out["systemMessage"]
+
+
+def test_project_without_a_ref_file_is_the_users(guard_env):
+    _register(guard_env, ref_file=None)
+    rc, out = guard_env.run("git push", cwd=guard_env.project)
+    assert _is_deny(out)
+    assert "push origin animal-town" in _reason_of(out)   # the current branch names the way out
+    assert ("fired", "project-push-users:widget") in _events(guard_env.tmp)
+
+
+@pytest.mark.parametrize("cmd", ["git push -f origin main", "git push --force origin main",
+                                 "git push --force-with-lease origin main",
+                                 "git push --force-with-lease=main origin main",
+                                 "git push --force-if-includes origin main",
+                                 "git push origin +main", "git push origin +HEAD:main",
+                                 "git push --mirror origin"])
+def test_project_force_push_denied_even_when_allowed(guard_env, cmd):
+    _register(guard_env)
+    rc, out = guard_env.run(cmd, cwd=guard_env.project)
+    assert _is_deny(out), cmd
+    assert "force-push of widget is never an agent's" in _reason_of(out)
+    assert ("fired", "project-force:widget") in _events(guard_env.tmp)
+
+
+@pytest.mark.parametrize("cmd", ["git push --delete origin topic", "git push -d origin topic",
+                                 "git push origin :topic", "git push origin :refs/tags/v1",
+                                 "git push --prune origin main"])
+def test_project_delete_denied_even_when_allowed(guard_env, cmd):
+    _register(guard_env)
+    rc, out = guard_env.run(cmd, cwd=guard_env.project)
+    assert _is_deny(out), cmd
+    assert "deleting a branch or tag of widget is never an agent's" in _reason_of(out)
+    assert ("fired", "project-delete:widget") in _events(guard_env.tmp)
+
+
+@pytest.mark.parametrize("cmd,remote", [("git push upstream main", "upstream"),
+                                        ("git push git@github.com:someone/widget.git main",
+                                         "git@github.com:someone/widget.git"),
+                                        ("git push https://example.com/widget.git main",
+                                         "https://example.com/widget.git"),
+                                        ("git push ../elsewhere.git main", "../elsewhere.git")])
+def test_project_push_to_a_remote_other_than_origin_denied_even_when_allowed(guard_env, cmd, remote):
+    _register(guard_env)
+    rc, out = guard_env.run(cmd, cwd=guard_env.project)
+    assert _is_deny(out), cmd
+    assert "an agent pushes a project only to its own origin" in _reason_of(out)
+    assert f"'{remote}'" in _reason_of(out)
+    assert ("fired", "project-remote:widget") in _events(guard_env.tmp)
+
+
+def test_project_push_all_denied_even_when_allowed(guard_env):
+    _register(guard_env)
+    rc, out = guard_env.run("git push --all origin", cwd=guard_env.project)
+    assert _is_deny(out)
+    assert "never --all" in _reason_of(out)
+    assert "push the branch: git -C " in _reason_of(out)
+    assert ("fired", "project-all:widget") in _events(guard_env.tmp)
+    rc, out = guard_env.run("git push --tags origin", cwd=guard_env.project)   # --tags alone stays allowed
+    assert out is None
+
+
+def test_project_unknown_flag_denies(guard_env):
+    _register(guard_env)
+    rc, out = guard_env.run("git push --weird-flag value origin main", cwd=guard_env.project)
+    assert _is_deny(out)
+    assert ("fired", "project-parse-ambiguity:widget") in _events(guard_env.tmp)
+
+
+def test_project_reached_by_cd_and_git_c_from_the_brain(guard_env):
+    _register(guard_env, line=None)
+    sub = guard_env.project / "src"
+    sub.mkdir()
+    for cmd in (f'cd "{guard_env.project}" && git push origin main',
+                f'git -C "{guard_env.project}" push origin main',
+                f'git -C "{sub}" push origin main'):
+        rc, out = guard_env.run(cmd)                     # cwd: the brain
+        assert _is_deny(out), cmd
+        assert "pushing widget is the user's" in _reason_of(out)
+
+
+def test_project_reached_through_home(guard_env, fake_home):
+    _register(guard_env, line=None, path=fake_home / "projects" / "widget")
+    for cmd in ("git -C ~/projects/widget push origin main",
+                "git -C $HOME/projects/widget push origin main",
+                "cd ~/projects/widget && git push origin main",
+                "cd $HOME/projects/widget && git push -f origin main"):
+        rc, out = guard_env.run(cmd, cwd=guard_env.tmp)
+        assert _is_deny(out), cmd
+    assert ("fired", "project-force:widget") in _events(guard_env.tmp)
+
+
+def test_project_path_written_with_tilde_in_projects_yaml(guard_env, fake_home):
+    path = fake_home / "projects" / "widget"
+    _register(guard_env, line=None, path=path)
+    guard_env.projects[-1]["path"] = "~/projects/widget"
+    rc, out = guard_env.run("git push origin main", cwd=path)
+    assert _is_deny(out)
+
+
+def test_unregistered_folder_is_still_skipped(guard_env):
+    _register(guard_env)
+    other = guard_env.tmp / "elsewhere"
+    other.mkdir()
+    rc, out = guard_env.run("git push -f origin main", cwd=other)
+    assert out is None
+    assert ("skipped", "outside-brain") in _events(guard_env.tmp)
+
+
+def test_brain_entry_never_gets_the_project_rules(guard_env):
+    """projects.yaml may register the brain itself; its rules stay the brain's."""
+    _register(guard_env, name="simplex_mind", path=guard_env.brain)
+    _register(guard_env, name="brain-again", path=guard_env.brain)
+    rc, out = guard_env.run("git push origin animal-town")
+    assert _is_deny(out)
+    assert ("fired", "ref-not-allowed") in _events(guard_env.tmp)
+    rc, out = guard_env.run("git push origin develop")
+    assert out is None
+
+
+def test_nested_projects_take_the_deepest(guard_env):
+    _register(guard_env, line=None, name="outer", path=guard_env.tmp / "outer")
+    inner = _register(guard_env, name="inner", path=guard_env.tmp / "outer" / "inner")
+    rc, out = guard_env.run("git push origin main", cwd=inner)
+    assert out is None
+    assert ("skipped", "project-push-allowed:inner") in _events(guard_env.tmp)
+
+
+@pytest.mark.parametrize("written,windows,expected", [
+    ("/h/projects/x", True, "h:/projects/x"), ("/cygdrive/h/projects/x", True, "h:/projects/x"),
+    ("/H", True, "H:/"), ("/proj", True, "/proj"), ("/hh/x", True, "/hh/x"), ("h/x", True, "h/x"),
+    ("/h/projects/x", False, "/h/projects/x"), ("/cygdrive/h/x", False, "/cygdrive/h/x"),
+])
+def test_git_bash_drive_paths_are_drive_paths_on_windows_only(monkeypatch, written, windows, expected):
+    monkeypatch.setattr(push_guard, "_WINDOWS", windows)
+    assert push_guard._shell_path(written) == expected
+
+
+def _git_bash_forms(path):
+    """`/c/Users/…` and `/cygdrive/c/Users/…` for a Windows path."""
+    p = path.resolve()
+    rest = p.as_posix()[len(p.drive) + 1:]
+    return f"/{p.drive[0].lower()}/{rest}", f"/cygdrive/{p.drive[0].lower()}/{rest}"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash drive paths exist on Windows only")
+def test_project_reached_through_a_git_bash_drive_path(guard_env):
+    """Review of SIMP-D2-191: `cd /h/projects/X && git push -f` resolved to H:/h/projects/X and was skipped."""
+    _register(guard_env)
+    for form in _git_bash_forms(guard_env.project):
+        for cmd, reason in ((f"cd {form} && git push -f origin main", "project-force:widget"),
+                            (f"git -C {form} push --delete origin topic", "project-delete:widget"),
+                            (f"git -C {form} push upstream main", "project-remote:widget")):
+            rc, out = guard_env.run(cmd, cwd=guard_env.tmp)
+            assert _is_deny(out), cmd
+            assert ("fired", reason) in _events(guard_env.tmp)
+        # The allowed push is read as the project's, not skipped as outside the brain (both return None).
+        allowed = ("skipped", "project-push-allowed:widget")
+        before = _events(guard_env.tmp).count(allowed)
+        rc, out = guard_env.run(f"git -C {form} push origin main", cwd=guard_env.tmp)
+        assert out is None
+        assert _events(guard_env.tmp).count(allowed) == before + 1, form
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash drive paths exist on Windows only")
+def test_brain_reached_through_a_git_bash_drive_path(guard_env):
+    for form in _git_bash_forms(guard_env.brain):
+        for cmd in (f"cd {form} && git push origin animal-town", f"git -C {form} push origin animal-town"):
+            rc, out = guard_env.run(cmd, cwd=guard_env.tmp)
+            assert _is_deny(out), cmd
+
+
+def test_repo_flag_is_the_remote():
+    assert push_guard.parse_push("git push --repo upstream").remote == "upstream"
+    assert push_guard.parse_push("git push --repo=upstream").remote == "upstream"
+    assert push_guard.parse_push("git push --repo=origin").remote is None
+    parsed = push_guard.parse_push("git push --repo=upstream origin develop")   # never a way round
+    assert parsed.remote == "upstream" and parsed.refspecs == ["develop"]
+
+
+def test_brain_push_with_a_repo_flag_other_than_origin_denied(guard_env):
+    """Before the review of SIMP-D2-191 `--repo=upstream` was skipped as an option and the push allowed."""
+    guard_env.branch["value"] = "develop"
+    for cmd in ("git push --repo=upstream", "git push --repo upstream", "git push --repo=upstream origin develop"):
+        rc, out = guard_env.run(cmd)
+        assert _is_deny(out), cmd
+    assert ("fired", "remote-not-origin") in _events(guard_env.tmp)
+    rc, out = guard_env.run("git push --repo=origin")
+    assert out is None
+
+
+def test_project_push_with_a_repo_flag_other_than_origin_denied(guard_env):
+    _register(guard_env)
+    for cmd in ("git push --repo=upstream", "git push --repo upstream"):
+        rc, out = guard_env.run(cmd, cwd=guard_env.project)
+        assert _is_deny(out), cmd
+        assert "'upstream'" in _reason_of(out)
+    assert ("fired", "project-remote:widget") in _events(guard_env.tmp)
+    rc, out = guard_env.run("git push --repo=origin", cwd=guard_env.project)
+    assert out is None
+
+
+def test_pushing_rule_values(tmp_path):
+    def rule(text):
+        (tmp_path / "r.md").write_text(text, encoding="utf-8")
+        return push_guard.pushing_rule({"path": str(tmp_path), "ref_file": "r.md"})
+    assert rule("- Pushing: allowed after the user says yes\n") == (
+        push_guard.PUSHING_ALLOWED, "allowed after the user says yes")
+    assert rule("- Pushing: Never (origin is not ours)\n") == (push_guard.PUSHING_NEVER, "Never (origin is not ours)")
+    assert rule("- Pushing: the user’s\n")[0] == push_guard.PUSHING_USERS
+    assert rule("nothing here\n") == (push_guard.PUSHING_USERS, None)
+    assert push_guard.pushing_rule({"path": str(tmp_path), "ref_file": "missing.md"}) == (
+        push_guard.PUSHING_USERS, None)
+    assert push_guard.pushing_rule({"path": str(tmp_path), "ref_file": None}) == (push_guard.PUSHING_USERS, None)

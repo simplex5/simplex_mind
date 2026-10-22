@@ -12,6 +12,19 @@ Unlike memory_read.py which dumps everything, this produces focused output:
    (SIMP-D2-062): the ref-file load was the only session-start step with zero
    machine enforcement, and a task-shaped first prompt made a session skip it.
    Appended AFTER the 200-line cap (the animal-town ref alone is 214 lines).
+   In hook mode the whole text stays within HOOK_TEXT_BUDGET (SIMP-D2-176):
+   Claude Code shows a longer hook string only as a 2,000-character preview.
+   A ref file that does not fit is replaced by a directive to Read it, which
+   the protocol gate repeats until evidence capture records the read.
+7. RESUME line — under the Branch line, the newest `HAND-OVER:` note on an
+   open, in-progress, blocked or parked ticket, with the time it was written
+   (SIMP-D1-079): SessionStart also fires after /clear, so the session that
+   follows a cleared one starts from the note the last one left. No such note
+   within RESUME_MAX_AGE_DAYS, no line.
+8. GENERATED FILES DIFFER line — under the Project line, when a project is
+   active through the setting and the generation record (database/
+   generated.json) differs from its manifest or the generated files
+   (SIMP-D2-179). Branch mode: no line.
 
 Usage:
     python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
@@ -29,6 +42,7 @@ Output:
 
 import argparse
 import os
+import re
 import sys
 import json
 import logging
@@ -41,11 +55,11 @@ log = logging.getLogger(__name__)
 
 # Paths
 try:
-    from .._common import REPO_ROOT as PROJECT_ROOT
+    from .._common import REPO_ROOT as PROJECT_ROOT, HOOK_TEXT_LIMIT, HOOK_TEXT_BUDGET, hook_text_len  # noqa: F401
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as PROJECT_ROOT
+    from _common import REPO_ROOT as PROJECT_ROOT, HOOK_TEXT_LIMIT, HOOK_TEXT_BUDGET, hook_text_len  # noqa: F401
 MEMORY_DIR = PROJECT_ROOT / "database" / "memory"
 DIGEST_DECISIONS = 5      # newest decisions shown (SIMP-D2-071)
 DECISION_CHARS = 800      # per-decision cap; avg entry is ~800 chars, 150 made the section decorative
@@ -70,17 +84,66 @@ except ImportError:
 # Import ticket_db and project_resolver
 _ticket_list = None
 _get_active = None
+_resolver = None   # project_resolver itself: the setting, the session pin, the answer's source
 try:
     from ..tickets.ticket_db import list_tickets as _ticket_list
     from ..project_resolver import get_active_project as _get_active
+    from .. import project_resolver as _resolver
 except ImportError:
     try:
         sys.path.insert(0, str(Path(__file__).parent.parent / "tickets"))
         from ticket_db import list_tickets as _ticket_list
         sys.path.insert(0, str(Path(__file__).parent.parent))
         from project_resolver import get_active_project as _get_active
+        import project_resolver as _resolver
     except ImportError:
         pass
+
+
+RESUME_MAX_AGE_DAYS = 7    # an older hand-over is history, not where the work stands
+RESUME_CHARS = 300         # the note is cut here; ticket_read has the rest
+# Where a hand-over can sit: the gate's clear-due demand also follows a ticket
+# being parked, and that ticket may be the one that carries the note.
+# A blocked ticket still carries work (it waits on a decision), so it is read too.
+RESUME_STATUSES = ("in_progress", "open", "blocked", "pending_user_verification")
+# One note in a ticket's notes text: "[<UTC stamp>] <text>", notes parted by a blank line.
+_STAMP = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
+_HANDOVER_RE = re.compile(
+    rf"^\[({_STAMP})\] HAND-OVER:(.*?)(?=\n\n\[{_STAMP}\] |\Z)", re.M | re.S)
+
+
+def _get_resume_line() -> str:
+    """`RESUME: <ID> (<title>), noted <UTC time>: <note>` for the newest ticket
+    note starting `HAND-OVER:` on an open, in-progress, blocked or parked ticket in the
+    routed DB (SIMP-D1-079), or '' when there is none within
+    RESUME_MAX_AGE_DAYS. The time is on the line so an old hand-over is not
+    read as where the work stands today. Fail-open: a broken ticket system is
+    reported by the Tickets section."""
+    if not _ticket_list:
+        return ""
+    try:
+        active = _get_active() if _get_active else None
+        target = active["name"] if active else None
+        newest = None  # (stamp, ticket, note text)
+        for status in RESUME_STATUSES:
+            result = _ticket_list(status=status, limit=0, target=target)
+            for t in (result.get("tickets", []) if result.get("success") else []):
+                for stamp, text in _HANDOVER_RE.findall(t.get("notes") or ""):
+                    if newest is None or stamp > newest[0]:
+                        newest = (stamp, t, text)
+        if not newest:
+            return ""
+        stamp, ticket, text = newest
+        written = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - written > timedelta(days=RESUME_MAX_AGE_DAYS):
+            return ""
+        note = " ".join(text.split())
+        if len(note) > RESUME_CHARS:
+            note = note[:RESUME_CHARS].rstrip() + "…"
+        return f"RESUME: {ticket.get('id')} ({ticket.get('title')}), noted {stamp[:16]} UTC: {note}"
+    except Exception as e:
+        log.warning("digest: resume line unavailable (%s)", e)
+        return ""
 
 
 def _get_open_tickets() -> Dict[str, Any]:
@@ -112,8 +175,20 @@ def _get_open_tickets() -> Dict[str, Any]:
         pv_result = _ticket_list(status='pending_user_verification', target=active_target)
         pv_tickets = pv_result.get('tickets', []) if pv_result.get('success') else []
 
-        critical = [t for t in tickets if t.get('priority') == 'critical']
-        high = [t for t in tickets if t.get('priority') == 'high']
+        # Open considerations by subject (SIMP-D2-157) — uncapped. They wait on
+        # placeholder content being replaced, so they are not part of the open
+        # queue: left out of the count and of the CRITICAL / HIGH rows.
+        cons_result = _ticket_list(status='open', ticket_type=CONSIDERATION, limit=0,
+                                   target=active_target)
+        considerations: Dict[str, int] = {}
+        for t in (cons_result.get('tickets', []) if cons_result.get('success') else []):
+            if t.get('ticket_type') == CONSIDERATION:
+                key = t.get('subject') or ''
+                considerations[key] = considerations.get(key, 0) + 1
+        queue = [t for t in tickets if t.get('ticket_type') != CONSIDERATION]
+
+        critical = [t for t in queue if t.get('priority') == 'critical']
+        high = [t for t in queue if t.get('priority') == 'high']
 
         # Open bugs by subject group (SIMP-D2-155) — uncapped, so the counts are the queue.
         bug_result = _ticket_list(status='open', ticket_type='bug', limit=0, target=active_target)
@@ -124,10 +199,11 @@ def _get_open_tickets() -> Dict[str, Any]:
 
         return {
             "bug_subjects": bug_subjects,
+            "considerations": considerations,
             "findings": result.get('findings_summary') or {},
             # 'total' is the uncapped COUNT(*); the row list is capped at the
             # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
-            "count": result.get('total', len(tickets)),
+            "count": result.get('total', len(tickets)) - sum(considerations.values()),
             "critical": critical,
             "high": high,
             "in_progress": ip_tickets,
@@ -140,6 +216,7 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
+CONSIDERATION = 'consideration'   # ticket type (SIMP-D2-157): waits on placeholder content
 BUG_SUBJECT_GROUPS = 5   # subject groups named on the digest line; the rest are summed
 FINDING_TICKETS = 5      # tickets named on the open-findings line
 
@@ -157,6 +234,18 @@ def _bug_subject_line(bug_subjects: Dict[str, int]) -> str:
     if bug_subjects.get(''):
         parts.append(f"ungrouped {bug_subjects['']}")
     return "Open bugs by subject: " + " · ".join(parts)
+
+
+def _considerations_line(considerations: Dict[str, int]) -> str:
+    """`Considerations: 6 (placeholder-mobs 4 · placeholder-scene 2)` — open
+    considerations per subject, largest first, then slug (SIMP-D2-157). They
+    are left out of `Open: N`; '' when there is none."""
+    total = sum(considerations.values())
+    if not total:
+        return ""
+    groups = sorted(((n, s or 'ungrouped') for s, n in considerations.items()),
+                    key=lambda g: (-g[0], g[1]))
+    return f"Considerations: {total} (" + " · ".join(f"{s} {n}" for n, s in groups) + ")"
 
 
 def _findings_lines(findings: Dict[str, Any]) -> List[str]:
@@ -194,6 +283,12 @@ def _get_checklist_line() -> str:
             active = get_project('simplex_mind')
             if not active:
                 return ''
+        try:
+            from ..project_resolver import checklists_enabled
+        except ImportError:
+            from project_resolver import checklists_enabled
+        if not checklists_enabled(active.get('name')):  # checklists: false (SIMP-L3-025)
+            return ''
         try:
             from ..checklist_audit import digest_line
         except ImportError:
@@ -233,32 +328,38 @@ def _get_recent_decisions(days: int = 14):
         return [], f"{type(e).__name__}: {e}"
 
 
-def _get_active_systems_summary() -> List[str]:
-    """Get one-line summaries from systems.md Active Systems section.
-
-    systems.md entries are prose paragraphs under ###/#### headings — take
-    each heading plus the first non-empty line beneath it as the summary.
-    """
-    if not SYSTEMS_FILE.exists():
-        return []
-
-    content = SYSTEMS_FILE.read_text(encoding='utf-8')
+def _systems_summaries(content: str, whole_file: bool = False) -> List[str]:
+    """One-line summaries of a systems file: each ###/#### heading plus the
+    first non-empty line beneath it. The brain's systems.md is read inside its
+    `## Active Systems` section only. With whole_file (a project's
+    simplex-systems.md, SIMP-D1-121) the whole file is read when it has no such
+    section, and a heading with no qualifying line is still listed as
+    `- **<heading>**`."""
     lines = content.split('\n')
+    # The whole file is read when a project's file has no Active Systems section.
+    whole = whole_file and not any(line.strip() == '## Active Systems' for line in lines)
     summaries = []
-    in_active = False
+    in_active = whole
     current_name = None
 
     for line in lines:
         if line.strip() == '## Active Systems':
             in_active = True
             continue
-        if line.startswith('## ') and in_active:
+        if line.startswith('## ') and in_active and not whole:
             break
         if not in_active:
             continue
 
         if line.startswith('### ') or line.startswith('#### '):
+            if whole_file and current_name:
+                summaries.append(f"- **{current_name}**")
             current_name = line.lstrip('#').strip()
+        elif whole_file and line.startswith('#'):
+            # another heading level ends the system above and is no summary line
+            if current_name:
+                summaries.append(f"- **{current_name}**")
+            current_name = None
         elif current_name and line.strip() and not line.strip().startswith('*'):
             first_line = line.strip()
             # Legacy '- **Purpose:**' bullets stay supported
@@ -269,7 +370,137 @@ def _get_active_systems_summary() -> List[str]:
             summaries.append(f"- **{current_name}**: {first_line}")
             current_name = None
 
+    if whole_file and current_name:
+        summaries.append(f"- **{current_name}**")
     return summaries
+
+
+def _get_active_systems_summary() -> List[str]:
+    """Get one-line summaries from systems.md Active Systems section.
+
+    systems.md entries are prose paragraphs under ###/#### headings — take
+    each heading plus the first non-empty line beneath it as the summary.
+    """
+    if not SYSTEMS_FILE.exists():
+        return []
+    return _systems_summaries(SYSTEMS_FILE.read_text(encoding='utf-8'))
+
+
+PROJECT_SYSTEMS_FILE = 'simplex-systems.md'   # a project's systems file (spec 3.10)
+
+
+def _setting_project():
+    """The active project's config when it came from this session's stamp,
+    SIMPLEX_PROJECT or the active_project setting (SIMP-D1-121), else None: in
+    branch mode the digest adds no Project line and no project systems block."""
+    if not _get_active or not _resolver:
+        return None
+    try:
+        if _resolver.active_source() not in ('session', 'env', 'setting'):
+            return None
+        return _get_active()
+    except Exception as e:
+        log.warning("digest: active project source unavailable (%s)", e)
+        return None
+
+
+def _project_relay():
+    """(manifest, generator, ManifestError) from project_relay, importable as
+    a top-level package once agent_skills is on sys.path."""
+    try:
+        from project_relay import generator, manifest
+        from project_relay.core import ManifestError
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from project_relay import generator, manifest
+        from project_relay.core import ManifestError
+    return manifest, generator, ManifestError
+
+
+def _project_systems_block(project) -> List[str]:
+    """`### <name> (<file name>)` and the summaries of the project's systems
+    file (spec 3.10): the manifest's `systems:` key, or simplex-systems.md
+    beside the manifest, or in the project root when there is no manifest
+    (manifest.systems_path). A manifest error, such as a path outside the
+    project folder, is one line."""
+    name = project.get('name')
+    try:
+        manifest, _, ManifestError = _project_relay()
+        try:
+            path = manifest.systems_path(project)
+        except ManifestError as e:
+            return [f"### {name} ({PROJECT_SYSTEMS_FILE})", f"- (manifest error: {e})"]
+    except Exception as e:
+        log.warning("digest: project systems file unreadable (%s)", e)
+        return [f"### {name} ({PROJECT_SYSTEMS_FILE})",
+                f"- ({PROJECT_SYSTEMS_FILE} unreadable: {type(e).__name__}: {e})"]
+    lines = [f"### {name} ({path.name})"]
+    try:
+        if not path.is_file():
+            lines.append(f"- (no {path.name} in {name})")
+            return lines
+        lines.extend(_systems_summaries(path.read_text(encoding='utf-8'), whole_file=True))
+    except Exception as e:
+        log.warning("digest: project systems file unreadable (%s)", e)
+        lines.append(f"- ({path.name} unreadable: {type(e).__name__}: {e})")
+    return lines
+
+
+GENERATED_DIFFER_CHARS = 200    # the first difference is cut here; simplex doctor shows it whole
+
+
+def _nothing_to_generate(generator, project) -> bool:
+    """True when the record has no generated entry for the project and the
+    project has no manifest: nothing would be generated, so a missing entry is
+    no difference (a setting written before plan step C8, or other projects
+    generated beside it since C12a). A damaged record or a manifest error is
+    False: check() reports those."""
+    from project_relay import core
+    try:
+        if project.get('name') in generator.read_record()["generated"]:
+            return False
+        return core.manifest_path(project) is None
+    except Exception:
+        return False
+
+
+def _not_generated(generator, name) -> bool:
+    """True when the record is readable and has no generated entry for `name`;
+    a damaged record is False (check()'s one line names the damage)."""
+    try:
+        return name not in generator.read_record()["generated"]
+    except generator.GeneratorError:
+        return False
+
+
+def _generated_line(project) -> str:
+    """`GENERATED FILES DIFFER: …` when the generation record of the session's
+    own project (the one the digest stamps) differs from its manifest or from
+    the files (spec 7, ruling 10), else "". Another project generated beside it
+    is never this session's line (plan step C12a, design item 1): doctor checks
+    every one. Never raises: a failed check is a log warning and no line."""
+    if not project:
+        return ""
+    try:
+        _, generator, _ = _project_relay()
+        name = project.get('name')
+        if _nothing_to_generate(generator, project):
+            return ""
+        diffs = generator.check(name)
+        if len(diffs) > 1 and _not_generated(generator, name):
+            # check() goes on with every other entry's differences: not this session's
+            diffs = diffs[:1]
+        if not diffs:
+            return ""
+        first = diffs[0]
+        if len(first) > GENERATED_DIFFER_CHARS:
+            first = first[:GENERATED_DIFFER_CHARS].rstrip() + "…"
+        more = f" (+{len(diffs) - 1} more)" if len(diffs) > 1 else ""
+        return (f"GENERATED FILES DIFFER: {first}{more} — run simplex project use {name}, "
+                f"then start a new session")
+    except Exception as e:
+        log.warning("digest: generation record check failed (%s)", e)
+        return ""
 
 
 def _get_recent_git(count: int = 5):
@@ -421,8 +652,8 @@ def _check_onboarding_state() -> List[str]:
                     "'python3 src/utils/agent_skills/init.py --mark-onboarded' (do NOT re-run onboarding)."]
         if state == "fresh_clone":
             return ["ONBOARDING INCOMPLETE: fresh clone, not initialized. Tell the user, and when they "
-                    "say 'initialize' run the Initialize procedure in SETUP.md (macOS/Linux: "
-                    "scripts/bootstrap.sh). Do not create tickets or memory before it finishes."]
+                    "say 'initialize' run the Initialize procedure in SETUP.md (scripts/bootstrap.sh; "
+                    "Git Bash on Windows). Do not create tickets or memory before it finishes."]
     except Exception as e:
         log.warning("digest: onboarding check failed (%s)", e)
     return []
@@ -528,7 +759,11 @@ def ref_section():
     """Render the project ref-file section. Returns (section_text, marker):
     the marker is the one-line terminal notice (systemMessage) so the user can
     see the injection happen (visible-markers rule, memory #78)."""
-    info = _get_ref_file()
+    return _ref_section_for(_get_ref_file())
+
+
+def _ref_section_for(info):
+    """ref_section() for an already-read _get_ref_file() result."""
     branch = _get_current_branch()
     if info is None:
         return (f"## Project Ref File\nNo active project on branch `{branch}` — brain tools only "
@@ -551,14 +786,53 @@ def ref_section():
             f"[ref-file: {shown} injected — {n} lines]")
 
 
-def generate_digest() -> str:
-    """Generate the session digest."""
+def _collect() -> Dict[str, Any]:
+    """Everything the digest shows, gathered once, in the order the sections
+    are written. _compose renders it; the hook path renders it again with
+    fewer rows when the text must shrink (SIMP-D2-176)."""
+    data: Dict[str, Any] = {
+        "title": f"# Session Digest — {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "branch": _get_current_branch(),
+    }
+    data["setting_project"] = _setting_project()
+    data["generated"] = _generated_line(data["setting_project"])
+    data["resume"] = _get_resume_line()
+    data["tickets"] = _get_open_tickets()
+    data["checklist"] = _get_checklist_line()
+    data["decisions"], data["decisions_error"] = _get_recent_decisions()
+    data["systems"] = _get_active_systems_summary()
+    data["project_systems"] = (_project_systems_block(data["setting_project"])
+                               if data["setting_project"] else [])
+    data["commits"], data["git_error"] = _get_recent_git()
+    data["subconscious"] = _get_subconscious_status()
+    data["distiller"] = _get_distiller_status()
+    data["sweep"] = _get_sweep_status()
+    data["env"] = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
+    return data
+
+
+def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions=None,
+             systems=None, commits=None) -> str:
+    """The digest text from _collect's data. `directive` is a line placed
+    under the Branch / Project / RESUME lines. awaiting, decisions, systems
+    and commits keep only that many rows of their list (None: all of them)."""
     parts = []
-    parts.append(f"# Session Digest — {datetime.now().strftime('%Y-%m-%d %H:%M')}")
-    parts.append(f"Branch: `{_get_current_branch()}`\n")
+    parts.append(data["title"])
+    parts.append(f"Branch: `{data['branch']}`")
+    setting_project = data["setting_project"]
+    if setting_project:
+        parts.append(f"Project: `{setting_project.get('name')}` (active_project setting; "
+                     f"this session's tickets and memory go to it)")
+        if data.get("generated"):
+            parts.append(data["generated"])
+    if data["resume"]:
+        parts.append(data["resume"])
+    if directive:
+        parts.append(directive)
+    parts.append("")
 
     # 1. Open tickets
-    tickets = _get_open_tickets()
+    tickets = data["tickets"]
     parts.append("## Tickets")
     if tickets.get("error"):
         parts.append(f"Open: UNAVAILABLE — {tickets['error']} (run doctor.py)")
@@ -573,6 +847,9 @@ def generate_digest() -> str:
     subject_line = _bug_subject_line(tickets.get('bug_subjects') or {})
     if subject_line:
         parts.append(subject_line)
+    considerations_line = _considerations_line(tickets.get('considerations') or {})
+    if considerations_line:
+        parts.append(considerations_line)
     parts.extend(_findings_lines(tickets.get('findings') or {}))
     if tickets['in_progress']:
         parts.append("In progress:")
@@ -580,29 +857,31 @@ def generate_digest() -> str:
             parts.append(f"  {t.get('id')} — {t.get('title')}")
     if tickets.get('pending_user'):
         parts.append("AWAITING YOUR CONFIRMATION (user-reported fixes — please test):")
-        for t in tickets['pending_user']:
+        shown = tickets['pending_user'][:awaiting]
+        for t in shown:
             line = f"  {t.get('id')} — {t.get('title')}"
             if t.get('checklist'):  # the file to run (SIMP-D2-080)
                 line += f" — checklist: {t['checklist']}"
             parts.append(line)
-        hidden = tickets.get('pending_total', 0) - len(tickets['pending_user'])
+        # counted against the uncapped total, so a list cut here or by the DB cap reads the same
+        total = max(tickets.get('pending_total', 0), len(tickets['pending_user']))
+        hidden = total - len(shown)
         if hidden > 0:  # a cut list must say so (SIMP-D2-135: 116 awaiting rendered as 50)
             parts.append(f"  …and {hidden} more — run "
                          f"`simplex ticket list --status pending_user_verification --limit 0`")
-    checklist_line = _get_checklist_line()
-    if checklist_line:
-        parts.append(checklist_line)
+    if data["checklist"]:
+        parts.append(data["checklist"])
     parts.append("")
 
-    # 2. Recent decisions
-    decisions, decisions_error = _get_recent_decisions()
-    if decisions_error:
+    # 2. Recent decisions (newest first: a cut drops the oldest)
+    decision_rows = data["decisions"][:decisions]
+    if data["decisions_error"]:
         parts.append("## Recent Decisions (14d)")
-        parts.append(f"UNAVAILABLE — {decisions_error} (run doctor.py)")
+        parts.append(f"UNAVAILABLE — {data['decisions_error']} (run doctor.py)")
         parts.append("")
-    elif decisions:
+    elif decision_rows:
         parts.append("## Recent Decisions (14d)")
-        for d in decisions:
+        for d in decision_rows:
             created = _decided_at(d)[:10]
             content = d.get('content', '')
             if len(content) > DECISION_CHARS:
@@ -611,73 +890,164 @@ def generate_digest() -> str:
         parts.append("")
 
     # 3. Active systems summary
-    systems = _get_active_systems_summary()
-    if systems:
+    system_lines = list(data["systems"])
+    if data["project_systems"]:
+        if system_lines:
+            system_lines.append("")
+        system_lines.extend(data["project_systems"])
+    system_lines = system_lines[:systems]
+    while system_lines and not system_lines[-1]:
+        system_lines.pop()
+    if system_lines:
         parts.append("## Active Systems")
-        for s in systems:
-            parts.append(s)
+        parts.extend(system_lines)
         parts.append("")
 
     # 4. Recent git
-    commits, git_error = _get_recent_git()
-    if git_error:
+    commit_rows = data["commits"][:commits]
+    if data["git_error"]:
         parts.append("## Recent Commits")
-        parts.append(f"UNAVAILABLE — {git_error}")
+        parts.append(f"UNAVAILABLE — {data['git_error']}")
         parts.append("")
-    elif commits:
+    elif commit_rows:
         parts.append("## Recent Commits")
-        for c in commits:
+        for c in commit_rows:
             parts.append(f"- {c}")
         parts.append("")
 
     # 5. Subconscious miss audit — only when there is something to act on
-    sub = _get_subconscious_status()
-    if sub:
+    if data["subconscious"]:
         parts.append("## Subconscious")
-        for line in sub:
+        for line in data["subconscious"]:
             parts.append(line)
         parts.append("")
 
     # 6. Distiller queue — only when candidates await review
-    pending_mem = _get_distiller_status()
-    if pending_mem:
+    if data["distiller"]:
         parts.append("## Memory Candidates")
-        parts.extend(pending_mem)
+        parts.extend(data["distiller"])
         parts.append("")
 
     # 7. Retire sweep — only once the weekly job has run (SIMP-D2-102)
-    sweep = _get_sweep_status()
-    if sweep:
+    if data["sweep"]:
         parts.append("## Memory Sweep")
-        parts.extend(sweep)
+        parts.extend(data["sweep"])
         parts.append("")
 
-    env_issues = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
-    if env_issues:
+    if data["env"]:
         parts.append("## Environment")
-        for line in env_issues:
+        for line in data["env"]:
             parts.append(line)
         parts.append("")
 
     return '\n'.join(parts)
 
 
-def render(include_ref: bool = True):
-    """Digest body (capped at 200 lines) + the ref-file section appended
-    AFTER the cap. Returns (text, marker)."""
-    digest = generate_digest()
-    line_count = len(digest.split('\n'))
+def generate_digest() -> str:
+    """Generate the session digest."""
+    return _compose(_collect())
 
-    if line_count > 200:
+
+def _cap_lines(digest: str) -> str:
+    """The digest body capped at 200 lines; the ref section is appended after."""
+    if len(digest.split('\n')) > 200:
         # Trim to keep under 200 lines — the ref section below is exempt
         lines = digest.split('\n')[:200]
         lines.append("\n*[truncated — digest exceeded 200 lines]*")
         digest = '\n'.join(lines)
+    return digest
 
+
+def render(include_ref: bool = True):
+    """Digest body (capped at 200 lines) + the ref-file section appended
+    AFTER the cap. Returns (text, marker)."""
+    digest = _cap_lines(generate_digest())
     if not include_ref:
         return digest, ""
     section, marker = ref_section()
     return digest.rstrip('\n') + '\n\n' + section, marker
+
+
+# Claude Code's 10,000-character cap on a hook string (SIMP-D2-176): the
+# limit, the budget and the length rule live in _common, shared with the
+# project hook relay.
+SHORTENED_LINE = ("(digest shortened to fit Claude Code's 10,000-character hook limit — "
+                  "run `simplex digest` to see all of it)")
+# What gives way, in order, when the hook text is over budget: a _compose
+# keyword and the _collect list it cuts.
+SHRINK_ORDER = (("awaiting", lambda d: d["tickets"].get("pending_user") or []),
+                ("decisions", lambda d: d["decisions"]),
+                ("systems", lambda d: d["systems"] + ([""] if d["systems"] and d["project_systems"] else [])
+                 + d["project_systems"]),
+                ("commits", lambda d: d["commits"]))
+
+
+def ref_read_directive(path: Path, lines: int) -> str:
+    """The line that replaces an oversized ref file near the digest's top."""
+    return (f"[ref-file: {path.as_posix()} — {lines} lines, not injected: too large for Claude "
+            f"Code's 10,000-character hook limit] Read the whole file now with the Read tool, "
+            f"before anything else, and follow it for the rest of the session; these are the "
+            f"active project's standing instructions. The protocol gate repeats this demand on "
+            f"every prompt until the read is recorded.")
+
+
+def render_hook():
+    """The SessionStart hook text within HOOK_TEXT_BUDGET. Returns (text,
+    marker, ref_state), ref_state being what the protocol gate reads.
+
+    When the digest and the whole ref section fit, the output is render()'s.
+    Otherwise the ref file is left out and a directive to Read it goes under
+    the Branch lines (read mode), and if the text is still over budget the
+    awaiting rows, decisions, systems and commits give way in that order,
+    then whole lines from the end; a shortened digest ends with SHORTENED_LINE."""
+    data = _collect()
+    info = _get_ref_file()
+    section, marker = _ref_section_for(info)
+    text = _cap_lines(_compose(data)).rstrip('\n') + '\n\n' + section
+    if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+        return text, marker, {"mode": "inline"}
+
+    directive, tail, ref_state = "", section, {"mode": "inline"}
+    if info is not None and info[1] is not None:   # a ref file that was read: Read it instead
+        path, content, _ = info
+        n = len(content.splitlines())
+        directive, tail = ref_read_directive(path, n), ""
+        marker = f"[ref-file: {path.as_posix()} — {n} lines, too large to inject: the agent must Read it]"
+        ref_state = {"mode": "read", "path": path.as_posix(), "lines": n, "read_at": None}
+
+    limits: Dict[str, Any] = {}
+
+    def build(shortened: bool) -> str:
+        body = _cap_lines(_compose(data, directive, **limits)).rstrip('\n')
+        if tail:
+            body += '\n\n' + tail.rstrip('\n')
+        return body + ('\n\n' + SHORTENED_LINE if shortened else '') + '\n'
+
+    text = build(False)
+    if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+        return text, marker, ref_state
+    for key, rows in SHRINK_ORDER:
+        for keep in range(len(rows(data)) - 1, -1, -1):
+            limits[key] = keep
+            text = build(True)
+            if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+                return text, marker, ref_state
+    # Last resort: whole lines from the end, the directive near the top stays.
+    lines = build(False).rstrip('\n').split('\n')
+    while lines:
+        text = '\n'.join(lines) + '\n\n' + SHORTENED_LINE + '\n'
+        if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+            break
+        lines.pop()
+    return text, marker, ref_state
+
+
+def _hook_state():
+    try:
+        from . import hook_state
+    except ImportError:
+        import hook_state
+    return hook_state
 
 
 def _stamp_session_start_from_stdin() -> str:
@@ -690,35 +1060,104 @@ def _stamp_session_start_from_stdin() -> str:
     gate's first-call-minus-120 s fallback missed a touch 135 s earlier
     (round 16, 2026-09-07). Reads the harness payload from stdin; a tty,
     empty, or malformed stdin stamps nothing and never blocks. Output is
-    untouched (the digest stays byte-stable, SIMP-D2-036)."""
+    untouched (the digest stays byte-stable, SIMP-D2-036).
+    SIMP-D1-121: the stamp also records the active_project setting when it is
+    set and names a registered project, and this process is pinned to the
+    session, so the digest resolves through the stamp just written. Returns
+    the session id ('' when there is none)."""
     try:
-        try:
-            from . import hook_state
-        except ImportError:
-            import hook_state
+        hook_state = _hook_state()
         stdin = sys.stdin
         if stdin is None or stdin.isatty():
             return ""
         raw = stdin.buffer.read().decode("utf-8-sig")
         data = json.loads(raw) if raw.strip() else {}
-        import re
         sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id") or ""))[:64]
         if not sid:
             return ""
-        return hook_state.stamp_session_start(sid) or ""
+        setting = None
+        if _resolver:
+            try:
+                setting = _resolver.get_active_setting()
+                if not _resolver.is_valid_project_name(setting):
+                    setting = None
+            except Exception:
+                setting = None
+        hook_state.stamp_session_start(sid, project=setting)
+        if _resolver:
+            _resolver.use_session(sid)
+        return sid
     except Exception:
         return ""
+
+
+def _export_session_project(sid: str) -> None:
+    """Spec 4.4 item 2 (SIMP-D1-121): when this session's stamp names a
+    project, append `export SIMPLEX_PROJECT=<name>` to the file Claude Code
+    names in CLAUDE_ENV_FILE, so brain tools the agent runs through its shell
+    follow the session's project. Read back from the stamp, so a resumed
+    session exports the project it started with. A literal value only: no
+    quotes, no `$` (checked live in plan step C4). In branch mode the stamp
+    has no project and nothing is written. A failure never reaches the
+    digest; it is logged to hooks.db."""
+    if not sid:
+        return
+    hook_state = _hook_state()
+    try:
+        state = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        project = state.get("project") if isinstance(state, dict) else None
+        if not project:
+            return
+        target = os.environ.get("CLAUDE_ENV_FILE")
+        if not target:
+            return
+        if not (_resolver and _resolver.is_valid_project_name(project)):
+            raise ValueError(f"stamped project {project!r} is not a registered project")
+        path = Path(target)
+        lead = ""
+        if path.is_file():
+            with open(path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                if size:
+                    f.seek(size - 1)
+                    lead = "" if f.read(1) == b"\n" else "\n"
+        with open(path, "a", encoding="utf-8", newline="") as f:
+            f.write(f"{lead}export SIMPLEX_PROJECT={project}\n")
+    except Exception as e:
+        hook_state.log_event("session_digest", sid, "env_export", "degraded",
+                             reason=f"{type(e).__name__}: {e}")
+
+
+def _record_ref_state(sid: str, ref_state) -> None:
+    """Write this SessionStart's ref-file mode to hooks.db for the protocol
+    gate and evidence capture (SIMP-D2-176). Every SessionStart rewrites it,
+    so a compaction, which drops an earlier read from context, makes the gate
+    demand the read again. A failure is logged and never reaches the digest."""
+    if not sid:
+        return
+    hook_state = _hook_state()
+    try:
+        if not hook_state.set_state(hook_state.REF_FILE_HOOK, sid, ref_state):
+            raise RuntimeError("hooks.db write failed")
+    except Exception as e:
+        hook_state.log_event("session_digest", sid, "ref_state", "degraded",
+                             reason=f"{type(e).__name__}: {e}")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Session-start digest")
     ap.add_argument('--hook', action='store_true',
                     help='SessionStart hook mode: JSON envelope with additionalContext + a '
-                         'visible systemMessage marker (plain text otherwise)')
+                         'visible systemMessage marker, within Claude Code\'s hook-text limit '
+                         '(plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
-        _stamp_session_start_from_stdin()
-    text, marker = render()
+        sid = _stamp_session_start_from_stdin()
+        _export_session_project(sid)
+        text, marker, ref_state = render_hook()
+        _record_ref_state(sid, ref_state)
+    else:
+        text, marker = render()
     if args.hook:
         print(json.dumps({
             "systemMessage": marker,

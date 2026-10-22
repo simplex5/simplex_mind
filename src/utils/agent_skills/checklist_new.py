@@ -216,6 +216,12 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     ticket_id = args.ticket.upper()
+    if not project_resolver.checklists_enabled_for_ticket(ticket_id):
+        proj = project_resolver.infer_project_from_prefix(ticket_id)
+        print(f"ERROR checklists are off for project '{proj}' (checklists: false in projects.yaml, "
+              f"SIMP-L3-025): its work closes on the user's word in chat, not on a checklist. "
+              f"Nothing written.")
+        return 1
     got = ticket_db.get_ticket(ticket_id)
     if not got.get('success'):
         print(f"ERROR {got.get('error')}")
@@ -251,6 +257,8 @@ def main(argv=None) -> int:
     print(f"OK {rel} created and recorded on {ticket_id}")
     print("Next: replace the template step(s) from the repo's current state, then park the ticket:")
     print(f"  ticket_update.py --id {ticket_id} --status pending_user_verification")
+    print("Then the agent pass: load the checklist-pass skill; results go to the runner with "
+          "simplex checklist marks <results.json>, never into the file.")
     return 0
 
 

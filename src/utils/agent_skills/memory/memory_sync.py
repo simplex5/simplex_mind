@@ -60,6 +60,17 @@ except ImportError:
             return {"success": False, "entries": []}
 
 
+# The commit guard's matchers (SIMP-D1-120, ruling R9): an entry the guard would
+# refuse in MEMORY.md is skipped here, so the synced file stays committable.
+try:
+    from .. import git_commit as _commit_guard
+except ImportError:
+    try:
+        import git_commit as _commit_guard
+    except ImportError:
+        _commit_guard = None
+
+
 # Tags that identify automated run metrics (excluded from insight section)
 AUTOMATED_INSIGHT_TAGS = {'run', 'metrics'}
 
@@ -106,59 +117,89 @@ def _format_entry(entry: Dict[str, Any]) -> str:
     return f"- [imp:{importance}] {content}"
 
 
-def generate_auto_block() -> str:
-    """Generate the auto-sync block content from memory.db."""
+def _guard_patterns() -> list:
+    """The commit guard's project and private-name patterns, read from the same
+    projects.yaml and database/config.json the guard reads (this repo's root).
+    Raises ValueError when the guard cannot be loaded or a file cannot be parsed:
+    the guard would refuse the commit, so the sync refuses too."""
+    if _commit_guard is None:
+        raise ValueError("the commit guard (git_commit.py) cannot be imported")
+    projects, names, errors = _commit_guard.load_guard_terms(_REPO_ROOT)
+    if errors:
+        raise ValueError("; ".join(errors))
+    return projects + names
+
+
+def _build_block() -> tuple:
+    """(block, skipped): the auto-sync block from memory.db, and how many entries
+    were left out because the commit guard would refuse them. Global entries
+    only, whichever project is active: MEMORY.md is tracked in the brain repo,
+    which never carries project content (SIMP-D1-120)."""
+    patterns = _guard_patterns()
+    skipped = 0
+
+    def keep(lines):
+        nonlocal skipped
+        kept = [line for line in lines if not _commit_guard.text_hits(line, patterns)]
+        skipped += len(lines) - len(kept)
+        return kept
+
     parts = []
     parts.append(BLOCK_BEGIN)
     parts.append(f"## Auto-Synced from memory.db — {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
 
     # Decisions
-    result = list_entries(entry_type='decision', min_importance=1, limit=50)
+    result = list_entries(entry_type='decision', min_importance=1, limit=50, project_scope='global')
     decisions = result.get('entries', []) if result.get('success') else []
+    lines = keep([_format_decision(entry) for entry in decisions])
     parts.append("### Decisions\n")
-    if decisions:
-        for entry in decisions:
-            parts.append(_format_decision(entry))
+    if lines:
+        parts.extend(lines)
     else:
         parts.append("*No decisions recorded yet.*")
     parts.append("")
 
     # High-importance facts (skip noisy rolling-average entries)
-    result = list_entries(entry_type='fact', min_importance=6, limit=30)
+    result = list_entries(entry_type='fact', min_importance=6, limit=30, project_scope='global')
     facts = result.get('entries', []) if result.get('success') else []
     facts = [f for f in facts if 'rolling average' not in f.get('content', '').lower()]
+    lines = keep([_format_entry(entry) for entry in facts])
     parts.append("### Key Facts (importance ≥ 6)\n")
-    if facts:
-        for entry in facts:
-            parts.append(_format_entry(entry))
+    if lines:
+        parts.extend(lines)
     else:
         parts.append("*No high-importance facts recorded.*")
     parts.append("")
 
     # Insights (manual only — exclude automated run metrics)
-    result = list_entries(entry_type='insight', min_importance=1, limit=50)
+    result = list_entries(entry_type='insight', min_importance=1, limit=50, project_scope='global')
     all_insights = result.get('entries', []) if result.get('success') else []
     manual_insights = [e for e in all_insights if not _is_automated_insight(e)]
+    lines = keep([_format_entry(entry) for entry in manual_insights])
     parts.append("### Insights\n")
-    if manual_insights:
-        for entry in manual_insights:
-            parts.append(_format_entry(entry))
+    if lines:
+        parts.extend(lines)
     else:
         parts.append("*No manual insights recorded.*")
     parts.append("")
 
     # Events (recent, high importance)
-    result = list_entries(entry_type='event', min_importance=6, limit=20)
+    result = list_entries(entry_type='event', min_importance=6, limit=20, project_scope='global')
     events = result.get('entries', []) if result.get('success') else []
-    if events:
+    lines = keep([f"- [{entry.get('created_at', '')[:10]}] {_neutralize(entry.get('content', ''))}"
+                  for entry in events])
+    if lines:
         parts.append("### Events\n")
-        for entry in events:
-            created = entry.get('created_at', '')[:10]
-            parts.append(f"- [{created}] {_neutralize(entry.get('content', ''))}")
+        parts.extend(lines)
         parts.append("")
 
     parts.append(BLOCK_END)
-    return '\n'.join(parts)
+    return '\n'.join(parts), skipped
+
+
+def generate_auto_block() -> str:
+    """Generate the auto-sync block content from memory.db (see _build_block)."""
+    return _build_block()[0]
 
 
 def merge_block_into_file(existing: str, block: str) -> str:
@@ -219,7 +260,12 @@ def sync(dry_run: bool = False) -> Dict[str, Any]:
     Returns:
         dict with success status
     """
-    block = generate_auto_block()
+    try:
+        block, skipped = _build_block()
+    except ValueError as e:
+        return {"success": False, "error": f"not synced: {e}"}
+    # The count only, never the terms: they are what must stay out of the file.
+    print(f"skipped {skipped} entries that name a registered project or a private name")
 
     if MEMORY_FILE.exists():
         existing = MEMORY_FILE.read_text(encoding='utf-8')
@@ -242,6 +288,7 @@ def sync(dry_run: bool = False) -> Dict[str, Any]:
         return {
             "success": True,
             "dry_run": True,
+            "skipped": skipped,
             "lines": line_count,
             "message": f"Preview: {line_count} lines (not written)"
         }
@@ -250,6 +297,7 @@ def sync(dry_run: bool = False) -> Dict[str, Any]:
     return {
         "success": True,
         "path": str(MEMORY_FILE),
+        "skipped": skipped,
         "lines": line_count,
         "message": f"MEMORY.md auto-sync block updated ({line_count} lines total; curated content preserved)"
     }

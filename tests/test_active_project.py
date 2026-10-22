@@ -1,0 +1,306 @@
+"""The active_project setting and the resolver order (SIMP-D1-121, project layer
+spec 1.7 and 4.4): the session's stamp, then SIMPLEX_PROJECT, then the setting in
+database/config.json, then the branch. A name that is not a registered project
+is ignored with one WARN line. With no setting, nothing changes."""
+import io
+import json
+import sys
+import textwrap
+from types import SimpleNamespace
+
+import pytest
+
+import project_resolver as pr
+from memory import hook_state
+
+
+@pytest.fixture
+def projects(tmp_path, monkeypatch):
+    """Three registered projects; the branch maps to alpha."""
+    dirs = {}
+    for name in ("alpha", "beta", "gamma"):
+        dirs[name] = tmp_path / f"proj_{name}"
+        (dirs[name] / "database").mkdir(parents=True)
+    yaml_path = tmp_path / "projects.yaml"
+    yaml_path.write_text(textwrap.dedent(f"""\
+        machine: T9
+        projects:
+          alpha:
+            path: {dirs['alpha']}
+            ticket_prefix: ALPH
+            branch: alpha-branch
+          beta:
+            path: {dirs['beta']}
+            ticket_prefix: BETA
+            branch: beta-branch
+          gamma:
+            path: {dirs['gamma']}
+            ticket_prefix: GAMM
+            branch: gamma-branch
+            manifest: tools/simplex.yaml
+    """), encoding="utf-8")
+    monkeypatch.setattr(pr, "_PROJECTS_YAML", yaml_path)
+    monkeypatch.setattr(pr, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(pr, "_projects_cache", None)
+    monkeypatch.setattr(pr, "_machine_cache", ...)
+    monkeypatch.setattr(pr, "_branch_cache", "alpha-branch")
+    return dirs
+
+
+def _stamp(sid, project=None):
+    hook_state.stamp_session_start(sid, "2026-10-19 08:00:00", project=project)
+
+
+def _resolver_rows():
+    conn = hook_state.get_connection()
+    try:
+        return [dict(r) for r in conn.execute(
+            "SELECT session_id, check_name, outcome, reason FROM hook_events "
+            "WHERE hook = 'project_resolver'")]
+    finally:
+        conn.close()
+
+
+def _name():
+    active = pr.get_active_project()
+    return active["name"] if active else None
+
+
+# ── the order ─────────────────────────────────────────────────────────────────
+
+def test_branch_mode_answers_from_the_branch(projects):
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    pr._branch_cache = "develop"
+    assert (_name(), pr.active_source()) == (None, None)
+
+
+def test_setting_wins_over_branch(projects):
+    pr.set_active_setting("beta")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+
+
+def test_env_wins_over_setting(projects, monkeypatch):
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
+    assert (_name(), pr.active_source()) == ("gamma", "env")
+
+
+def test_session_stamp_wins_over_env(projects, monkeypatch):
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
+    _stamp("s1", project="alpha")
+    pr._branch_cache = "develop"
+    pr.use_session("s1")
+    assert (_name(), pr.active_source()) == ("alpha", "session")
+
+
+def test_the_stamp_is_read_only_for_a_pinned_session(projects):
+    _stamp("s1", project="beta")
+    assert _name() == "alpha"           # no pin: shell tools and CLIs never read hooks.db
+    pr.use_session("s1")
+    assert _name() == "beta"
+    pr.use_session("other")             # a session with no stamp
+    assert _name() == "alpha"
+
+
+def test_use_session_sanitizes_like_the_hooks(projects):
+    _stamp("a_b_c", project="beta")
+    pr.use_session("a/b c")
+    assert pr._session_id == "a_b_c" and _name() == "beta"
+    pr.use_session("")
+    assert pr._session_id is None and _name() == "alpha"
+
+
+def test_stamp_without_project_falls_through(projects, monkeypatch):
+    _stamp("s1")
+    pr.use_session("s1")
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
+    assert (_name(), pr.active_source()) == ("gamma", "env")
+
+
+@pytest.mark.parametrize("step", ["session", "env", "setting"])
+def test_an_invalid_name_falls_through_with_one_warning(projects, monkeypatch, capsys, step):
+    source = {"session": "this session's stamp", "env": "SIMPLEX_PROJECT",
+              "setting": "database/config.json active_project"}[step]
+    if step == "session":
+        _stamp("s1", project="nope")
+        pr.use_session("s1")
+    elif step == "env":
+        monkeypatch.setenv("SIMPLEX_PROJECT", "nope")
+    else:
+        pr.set_active_setting("nope")
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    assert _name() == "alpha"           # asked again in the same process
+    err = capsys.readouterr().err
+    assert err == f"WARN {source} names 'nope', which is not a registered project; ignored\n"
+
+
+def test_an_invalid_stamp_falls_to_the_env_then_the_setting(projects, monkeypatch, capsys):
+    _stamp("s1", project="nope")
+    pr.use_session("s1")
+    pr.set_active_setting("beta")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
+    assert (_name(), pr.active_source()) == ("gamma", "env")
+    assert "this session's stamp names 'nope'" in capsys.readouterr().err
+
+
+def test_brain_name_is_valid_only_when_registered(projects, tmp_path, capsys):
+    assert not pr.is_valid_project_name("simplex_mind")
+    pr.set_active_setting("simplex_mind")
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    assert "names 'simplex_mind'" in capsys.readouterr().err
+    with open(pr._PROJECTS_YAML, "a", encoding="utf-8") as f:
+        f.write(f"  simplex_mind:\n    path: {tmp_path}\n    ticket_prefix: SIMP\n")
+    pr._projects_cache = None
+    assert pr.is_valid_project_name("simplex_mind")
+    assert (_name(), pr.active_source()) == ("simplex_mind", "setting")
+
+
+@pytest.mark.parametrize("name", ["", "-alpha", "al pha", "alpha\n", "../alpha", None, 3, ["alpha"]])
+def test_names_that_are_not_slugs_are_invalid(projects, name):
+    assert not pr.is_valid_project_name(name)
+
+
+def test_slug_names_registered_are_valid(projects):
+    assert pr.is_valid_project_name("alpha")
+    assert not pr.is_valid_project_name("delta")
+
+
+# ── the no-stamp event ────────────────────────────────────────────────────────
+
+def test_no_stamp_event_logged_once_in_setting_mode(projects):
+    pr.set_active_setting("beta")
+    _stamp("s1")                        # stamped before the setting existed
+    pr.use_session("s1")
+    assert _name() == "beta" and _name() == "beta"
+    assert _resolver_rows() == [{"session_id": "s1", "check_name": "resolve", "outcome": "no-stamp",
+                                 "reason": "no session stamp: using setting beta"}]
+
+
+def test_no_stamp_event_not_logged_without_a_pin_or_in_branch_mode(projects):
+    pr.set_active_setting("beta")
+    assert _name() == "beta"            # no pinned session: a CLI or a scheduled task
+    pr.set_active_setting(None)
+    pr.use_session("s1")
+    assert _name() == "alpha"           # branch mode
+    assert _resolver_rows() == []
+
+
+def test_a_stamp_that_names_the_project_logs_nothing(projects):
+    pr.set_active_setting("beta")
+    _stamp("s1", project="beta")
+    pr.use_session("s1")
+    assert _name() == "beta"
+    assert _resolver_rows() == []
+
+
+# ── the setting file ──────────────────────────────────────────────────────────
+
+def test_set_active_setting_keeps_other_keys_and_their_order(projects):
+    cfg = pr._CONFIG_JSON
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps({"onboarding_complete": True, "private_names": ["x"], "zeta": 1}),
+                   encoding="utf-8")
+    pr.set_active_setting("beta")
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert list(data) == ["onboarding_complete", "private_names", "zeta", "active_project"]
+    assert data["private_names"] == ["x"] and pr.get_active_setting() == "beta"
+    pr.set_active_setting("gamma")
+    assert list(json.loads(cfg.read_text(encoding="utf-8"))) == list(data)
+    pr.set_active_setting(None)
+    text = cfg.read_text(encoding="utf-8")
+    assert text == json.dumps({"onboarding_complete": True, "private_names": ["x"], "zeta": 1},
+                              indent=2) + "\n"
+    assert pr.get_active_setting() is None
+    assert [p.name for p in cfg.parent.iterdir()] == ["config.json"]   # no temp file left
+
+
+def test_set_active_setting_creates_a_missing_file(projects):
+    assert not pr._CONFIG_JSON.exists()
+    pr.set_active_setting("alpha")
+    assert pr._CONFIG_JSON.read_text(encoding="utf-8") == '{\n  "active_project": "alpha"\n}\n'
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", ""])
+def test_set_active_setting_raises_on_an_unreadable_file_and_leaves_it(projects, content):
+    cfg = pr._CONFIG_JSON
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        pr.set_active_setting("alpha")
+    with pytest.raises(ValueError):
+        pr.set_active_setting(None)
+    assert cfg.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.parametrize("content", [None, "{not json", "[1]", '{"other": 1}', '{"active_project": ""}',
+                                     '{"active_project": 7}', '{"active_project": null}'])
+def test_get_active_setting_is_none_and_never_raises(projects, content):
+    if content is not None:
+        pr._CONFIG_JSON.parent.mkdir(parents=True, exist_ok=True)
+        pr._CONFIG_JSON.write_text(content, encoding="utf-8")
+    assert pr.get_active_setting() is None
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+
+
+def test_get_active_setting_returns_the_raw_string(projects):
+    pr.set_active_setting("not-registered")
+    assert pr.get_active_setting() == "not-registered"
+
+
+def test_manifest_key_is_loaded(projects):
+    assert pr.load_projects()["gamma"]["manifest"] == "tools/simplex.yaml"
+    assert pr.load_projects()["alpha"]["manifest"] is None
+
+
+# ── hooks pin their session ──────────────────────────────────────────────────
+
+def _feed(monkeypatch, body):
+    raw = json.dumps(body).encode()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw), isatty=lambda: False))
+
+
+@pytest.mark.parametrize("hook", ["protocol_gate", "memory_recall", "pretooluse_gate"])
+def test_the_three_prompt_and_tool_hooks_pin_their_session(projects, monkeypatch, capsys, hook):
+    """Each hook pins first thing in main(); the payloads below return early,
+    after the pin, so nothing else in the hook runs."""
+    pinned = []
+    monkeypatch.setattr(pr, "use_session", lambda sid: pinned.append(sid))
+    if hook == "protocol_gate":
+        from memory import protocol_gate as mod
+        body = {"session_id": "p/1", "prompt": "<task-notification><task-id>x</task-id>"}
+    elif hook == "memory_recall":
+        from memory import memory_recall as mod
+        monkeypatch.setattr(sys, "argv", ["memory_recall.py"])
+        body = {"session_id": "p/1", "prompt": "hi"}
+    else:
+        from tickets import pretooluse_gate as mod
+        body = {"session_id": "p/1", "tool_name": "Read"}
+    _feed(monkeypatch, body)
+    assert mod.main() == 0
+    assert pinned == ["p_1"]
+
+
+# ── how the resolver loads hook_state (R13) ──────────────────────────────────
+
+def test_resolver_reuses_the_loaded_hook_state():
+    assert pr._hook_state() is hook_state
+
+
+def test_resolver_never_loads_the_memory_package_in_a_hook():
+    """Script mode, as the protocol gate runs: the resolver takes the gate's own
+    top-level hook_state and never runs memory/__init__.py, which loads the
+    search and embedding stack (about 0.4 s per prompt)."""
+    import os
+    import subprocess
+    from pathlib import Path
+    memory_dir = Path(pr.__file__).resolve().parent / "memory"
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import protocol_gate as g; "
+            "h = g.project_resolver._hook_state(); "
+            "print(h is g.hook_state, 'memory' in sys.modules, h.__name__)")
+    env = {k: v for k, v in os.environ.items() if k not in ("SIMPLEX_PROJECT", "CLAUDE_ENV_FILE")}
+    out = subprocess.run([sys.executable, "-c", code, str(memory_dir)], capture_output=True, text=True,
+                         encoding="utf-8", env=env, timeout=60)
+    assert out.stdout.split() == ["True", "False", "hook_state"], out.stderr

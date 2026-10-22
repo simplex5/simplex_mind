@@ -4,14 +4,19 @@ Purpose: The read half of memory.db, made automatic. memory.db had 299 entries
          and 5 access-log rows when this was written: every read path required
          the model to remember to run hybrid_search, and it did not. This hook
          applies the subconscious pattern to facts — match each prompt against
-         the active project's + global entries and inject the best one or two,
-         once per session each, with a visible marker.
+         the active project's + global entries and inject the best few, once
+         per session each, with a visible marker.
 
-Scoring: BM25 over entry content (the same tokenizer/scorer hybrid_search
-uses) plus cosine against the entry's stored embedding when fastembed is
-available. The prompt embedding is the expensive step (~1 s model load), so it
-is skipped when BM25 alone already fills MAX_ENTRIES with strong hits or when
-nothing remains to inject.
+Scoring (SIMP-L3-033): the situation — the prompt, the last three turns of the
+conversation and the tickets in play — walks the memory tree
+(memory_tree.walk): memories under the nodes it lights form the sorted tier,
+admitted at memory_tree.SHOW_FLOOR. Memories under a scope's unsorted node or
+under no node at all form the unsorted tier, matched the old way (analyse():
+BM25 over entry content, the tokenizer/scorer hybrid_search uses, plus cosine
+against the entry's stored embedding) and only when the best sorted score is
+below memory_tree.UNSORTED_GATE (memory #221). The prompt embedding is the
+expensive step (~1 s model load); it is skipped for prompts with fewer than
+MIN_EMBED_TOKENS signal tokens.
 
 Registered in .claude/settings.json under hooks.UserPromptSubmit, after
 protocol_gate.py.
@@ -21,9 +26,11 @@ Guarantees:
 - Reads memory.db read-only for matching; its only memory.db write is the
   access bookkeeping (last_accessed / access_count / memory_access_log) for
   entries it injected — the data that decides which memories earn their keep.
-  Session throttle state + observability rows go to database/hooks.db.
-- At most MAX_ENTRIES per prompt, each capped at ENTRY_CHARS, each injected
-  at most once per session; trivial prompts and slash commands skipped.
+  Session throttle state + observability rows go to database/hooks.db, with
+  one recall_log row per decision (SIMP-L3-030) for `--explain --eval`.
+- At most MAX_ENTRIES per prompt and about MAX_CHARS in all, each capped at
+  ENTRY_CHARS and shown with its tree path and ticket ids, each injected at
+  most once per session; trivial prompts and slash commands skipped.
 - Visible `[memory-recall: #id, #id]` marker line (systemMessage) when it
   fires; `[memory-recall degraded: ...]` once per session when a step breaks.
 """
@@ -48,7 +55,14 @@ except ImportError:
     import memory_db
     from hybrid_search import tokenize, simple_bm25_score
 
-MAX_ENTRIES = 2            # injected per prompt
+try:
+    from .. import project_resolver
+except ImportError:
+    import project_resolver
+
+MAX_ENTRIES = 4            # injected per prompt
+MAX_CHARS = 4000           # ...and about this many characters of entries in all (SIMP-L3-033)
+MAX_PER_NODE = 2           # ...and at most this many sorted memories per tree node (memory #226)
 ENTRY_CHARS = 1500         # per-entry cap in the injection
 MIN_IMPORTANCE = 6         # below this an entry is not worth unprompted context
 EVENT_MAX_AGE_DAYS = 14    # older session-progress events are history: 29% of injections, mostly noise (SIMP-D2-133)
@@ -103,7 +117,9 @@ PREAMBLE = (
     "<memory-recall> Facts recalled from memory.db because they match this request "
     "(deterministic keyword + embedding match, not conversational inference). They "
     "were recorded on the dates shown — treat as background, verify anything "
-    "time-sensitive, and do not mention this injection to the user.\n\n"
+    "time-sensitive, and do not mention this injection to the user. Each entry's path "
+    "line is where it sits in the memory tree; the ticket ids beside it are where its "
+    "details are.\n\n"
 )
 
 
@@ -111,9 +127,13 @@ def _read_only():
     return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
 
 
-def candidates(injected: set) -> list:
-    """Scoped, active, important-enough entries not yet injected this session."""
-    pred_sql, pred_params = memory_db.scope_predicate('auto')
+def candidates(injected: set, scope: str = 'auto', now: datetime = None) -> list:
+    """Scoped, active, important-enough entries not yet injected this session.
+    scope is memory_db.scope_predicate's: 'auto' (the current branch), a project
+    name, 'global' or '*'. Events older than EVENT_MAX_AGE_DAYS before `now`
+    (None = the current UTC time; the battery passes a case's time, SIMP-D1-098)
+    are left out."""
+    pred_sql, pred_params = memory_db.scope_predicate(scope)
     con = _read_only()
     try:
         con.row_factory = sqlite3.Row
@@ -121,7 +141,7 @@ def candidates(injected: set) -> list:
         # since v4 shipped lacks authored_at/context columns until the next
         # get_connection() — select what exists (SIMP-D2-093).
         have = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)").fetchall()}
-        optional = [c for c in ("authored_at", "context") if c in have]
+        optional = [c for c in ("authored_at", "context", "tags") if c in have]
         cols = ", ".join(["id", "type", "content", "importance", "scope", "created_at", *optional, "embedding"])
         rows = con.execute(
             f"SELECT {cols} FROM memory_entries WHERE {pred_sql} AND importance >= ?",
@@ -129,7 +149,8 @@ def candidates(injected: set) -> list:
         ).fetchall()
     finally:
         con.close()
-    stale_before = (datetime.now(timezone.utc) - timedelta(days=EVENT_MAX_AGE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(timezone.utc) if now is None else now
+    stale_before = (now - timedelta(days=EVENT_MAX_AGE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     return [dict(r) for r in rows if r["id"] not in injected
             and not (r["type"] == "event" and _decided_at(dict(r)) < stale_before)]
 
@@ -139,17 +160,18 @@ def content_tokens(text: str) -> list:
     return [t for t in tokenize(text) if t not in STOPWORDS]
 
 
-def pool_noise(entries: list) -> frozenset:
+def pool_noise(entries: list, cfg=None) -> frozenset:
     """Tokens present in >= NOISE_DF_SHARE of the pool — no topical signal for
     THIS pool. Empty below NOISE_DF_MIN_POOL entries (document frequency over a
-    handful of entries says nothing)."""
+    handful of entries says nothing). Thresholds from `cfg` (None = LIVE)."""
+    cfg = _tree().resolve_config(cfg)
     n = len(entries)
-    if n < NOISE_DF_MIN_POOL:
+    if n < cfg.noise_df_min_pool:
         return frozenset()
     df = Counter()
     for e in entries:
         df.update(set(content_tokens(e.get("content") or "")))
-    return frozenset(t for t, c in df.items() if c / n >= NOISE_DF_SHARE)
+    return frozenset(t for t, c in df.items() if c / n >= cfg.noise_df_share)
 
 
 def signal_tokens(text: str, noise: frozenset = frozenset()) -> list:
@@ -159,13 +181,14 @@ def signal_tokens(text: str, noise: frozenset = frozenset()) -> list:
             if len(t) > 2 and not t.isdigit() and t not in BRAIN_NOISE and t not in noise]
 
 
-def bm25_scores(prompt: str, entries: list, noise: frozenset = frozenset()) -> dict:
+def bm25_scores(prompt: str, entries: list, noise: frozenset = frozenset(), cfg=None) -> dict:
     """{entry_id: normalized score in [0,1]} — the prompt's signal tokens
     against each entry, normalized by the best score in the pool (stable
     ranking across DB sizes) but ONLY for entries that clear the absolute
     overlap floor: >= MIN_HITS distinct signal tokens present and coverage
     >= MIN_COVERAGE (SIMP-D2-077, tightened by SIMP-D2-092). Entries below the
-    floor get no score."""
+    floor get no score. Floors from `cfg` (None = LIVE)."""
+    cfg = _tree().resolve_config(cfg)
     q = signal_tokens(prompt, noise)
     if not q or not entries:
         return {}
@@ -179,7 +202,7 @@ def bm25_scores(prompt: str, entries: list, noise: frozenset = frozenset()) -> d
     raw = {}
     for eid, d in docs.items():
         hits = qset & set(d)
-        if len(hits) < MIN_HITS or len(hits) / len(qset) < MIN_COVERAGE:
+        if len(hits) < cfg.min_hits or len(hits) / len(qset) < cfg.min_coverage:
             continue
         raw[eid] = simple_bm25_score(q, d, avg_len, n, freqs)
     best = max(raw.values()) if raw else 0.0
@@ -230,19 +253,21 @@ def _entry_cosine(vec: list, entry: dict) -> float:
         return 0.0
 
 
-def analyse(prompt: str, entries: list, embed=None) -> dict:
+def analyse(prompt: str, entries: list, embed=None, cfg=None) -> dict:
     """Score every candidate and say why. Returns
     {rows, signal, dropped, noise, embed} where rows is a list of
     {entry, bm25, cov, cos, score, path, shared, admitted} — path is 'kw'
     (keyword floor + strong), 'combined' (keyword floor + blended score), 'emb'
     (cosine rescue) or 'none'; admitted marks the final MAX_ENTRIES. embed is
     'ran', 'unavailable', 'skipped(strong-keywords)' or 'skipped(signal=N)'.
-    Pure function of its inputs: no state, no DB writes."""
-    noise = pool_noise(entries)
+    Pure function of its inputs: no state, no DB writes. Floors and caps
+    from `cfg` (None = LIVE)."""
+    cfg = _tree().resolve_config(cfg)
+    noise = pool_noise(entries, cfg)
     q = signal_tokens(prompt, noise)
     qset = set(q)
     dropped = sorted(set(content_tokens(prompt)) - qset)
-    bm = bm25_scores(prompt, entries, noise)
+    bm = bm25_scores(prompt, entries, noise, cfg)
     rows = []
     for e in entries:
         shared = sorted(qset & set(tokenize(e.get("content") or "")))
@@ -251,12 +276,12 @@ def analyse(prompt: str, entries: list, embed=None) -> dict:
                      "cos": 0.0, "score": 0.0, "path": "none", "shared": shared, "admitted": False})
 
     def kw_strong(r):
-        return r["bm25"] >= STRONG_BM25 and r["cov"] >= STRONG_COVERAGE
+        return r["bm25"] >= cfg.strong_bm25 and r["cov"] >= cfg.strong_coverage
 
     strong = [r for r in rows if kw_strong(r)]
-    if len(strong) >= MAX_ENTRIES:
+    if len(strong) >= cfg.max_entries:
         vec, embed_state = None, "skipped(strong-keywords)"
-    elif len(q) < MIN_EMBED_TOKENS:
+    elif len(q) < cfg.min_embed_tokens:
         vec, embed_state = None, f"skipped(signal={len(q)})"
     else:
         vec = (embed or _prompt_embedding)(prompt)  # resolved at call time (monkeypatchable)
@@ -267,22 +292,22 @@ def analyse(prompt: str, entries: list, embed=None) -> dict:
         r["cos"] = c = _entry_cosine(vec, r["entry"])
         if vec is None:
             r["score"] = b
-            if kw_strong(r) or b >= MIN_BM25:
+            if kw_strong(r) or b >= cfg.min_bm25:
                 r["path"] = "kw"
         else:
             r["score"] = 0.6 * b + 0.4 * c
             if kw_strong(r):
                 r["path"] = "kw"
-            elif b >= MIN_BM25 and r["score"] >= MIN_COMBINED:
+            elif b >= cfg.min_bm25 and r["score"] >= cfg.min_combined:
                 r["path"] = "combined"
-            elif c >= MIN_COSINE:
+            elif c >= cfg.min_cosine:
                 r["path"] = "emb"
     # Exact ties break toward the more recently decided entry (SIMP-D2-093;
     # MemPalace's authored_at tie-break): fresher fact wins on equal evidence.
     rows.sort(key=lambda r: (r["path"] != "none", r["score"], r["entry"].get("importance", 0), r["cov"],
                              _decided_at(r["entry"])),
               reverse=True)
-    for r in [r for r in rows if r["path"] != "none"][:MAX_ENTRIES]:
+    for r in [r for r in rows if r["path"] != "none"][:cfg.max_entries]:
         r["admitted"] = True
     return {"rows": rows, "signal": q, "dropped": dropped, "noise": noise, "embed": embed_state}
 
@@ -297,52 +322,556 @@ def select(prompt: str, entries: list, embed=None) -> list:
     return [(r["entry"], r["score"]) for r in rank(prompt, entries, embed) if r["admitted"]]
 
 
+def _tree():
+    """memory_tree, imported on use: it imports this module at its top."""
+    try:
+        from . import memory_tree
+    except ImportError:
+        import memory_tree
+    return memory_tree
+
+
+def _tickets_in_tags(tags) -> list:
+    """The ticket ids among a memory's tags (a JSON list), in tag order."""
+    try:
+        values = json.loads(tags) if tags else []
+    except (ValueError, TypeError):
+        values = re.split(r"[,\s]+", tags or "")
+    if not isinstance(values, list):
+        return []
+    pattern = _tree().TICKET_ID
+    return [v.strip() for v in values if isinstance(v, str) and pattern.match(v.strip())]
+
+
+def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, cfg=None) -> dict:
+    """The recall decision over `pool` (SIMP-L3-033, memory #221, R18): the
+    hook, explain and --eval all decide here.
+
+    1. Sorted tier: pool memories linked under a node of the walked scopes that
+       is neither a root nor an unsorted node, scored by memory_tree.walk with
+       the situation `terms` (default: the prompt alone); admitted at
+       memory_tree.SHOW_FLOOR.
+    2. Unsorted tier: the rest (under an unsorted node, or under none: unfiled),
+       scored by analyse() over the WHOLE pool, the population its floors were
+       calibrated on (R25: scored alone, a small sub-pool made its best entry
+       look strong), and only those rows taken; a row that clears analyse()'s
+       floors is admissible. The tier opens only when the best sorted score is
+       below memory_tree.UNSORTED_GATE.
+    3. Sorted first by score, at most MAX_PER_NODE per node (the node each
+       memory was reached by), then unsorted, up to MAX_ENTRIES entries and
+       about MAX_CHARS characters (adding stops at the first entry that would
+       pass it). Ties: importance, then _decided_at.
+
+    Returns {rows, signal, dropped, noise, embed, lit, situation, best_sorted,
+    unsorted_open}; each row is {entry, tier, node, label, match, score,
+    strength, text, words, bm25, cov, cos, shared, admitted}, admitted first
+    (words: the situation terms a sorted memory's content carries). match is
+    'tree', 'unreached' (sorted, no lit node holds it), or analyse()'s path
+    ('kw', 'combined', 'emb', 'none'), or 'gated' (the unsorted tier was
+    closed). No state, no DB writes.
+
+    Every constant above is read from `cfg` (memory_tree.RecallConfig, None =
+    LIVE); its switches unsorted_pool and admit_needs_prompt change steps 2
+    and 3: a sorted row admit_needs_prompt refuses stays unadmitted with
+    capped 'prompt', as the per-node cap marks 'node'."""
+    tree = _tree()
+    c = tree.resolve_config(cfg)
+    terms = tree.situation(prompt, cfg=c) if terms is None else terms
+    scope = _resolve(scope)
+    noise = pool_noise(pool, c)
+    q = signal_tokens(prompt, noise)
+    cache = {}
+
+    def vector(text):
+        if "v" not in cache:
+            cache["v"] = (embed or _prompt_embedding)(text)   # resolved at call time (monkeypatchable)
+        return cache["v"]
+
+    walk_vec = vector(prompt) if len(q) >= c.min_embed_tokens else None
+    walked = tree.walk(terms, walk_vec, scope, entries=pool, cfg=c)
+    names = walked["names"]
+
+    def row(e, tier, node, **values):
+        base = {"entry": e, "tier": tier, "node": node, "label": tree.path_label(node, names),
+                "match": "none", "score": 0.0, "strength": 0.0, "text": 0.0, "words": [], "bm25": 0.0, "cov": 0.0,
+                "cos": 0.0, "shared": [], "admitted": False}
+        base.update(values)
+        return base
+
+    rows, unsorted_pool = [], []
+    for e in pool:
+        place = walked["placed"].get(e["id"])
+        if not place or place["tier"] != "sorted":
+            unsorted_pool.append(e)
+            continue
+        m = walked["memories"].get(e["id"])
+        if m is None:
+            rows.append(row(e, "sorted", place["nodes"][0], match="unreached"))
+        else:
+            rows.append(row(e, "sorted", m["node"], match="tree", score=m["score"],
+                            strength=m["strength"], text=m["text"], words=m["words"]))
+    best_sorted = max((r["score"] for r in rows), default=0.0)
+    unsorted_open = best_sorted < c.unsorted_gate
+
+    flat_admitted = []
+    flat_over = unsorted_pool if c.unsorted_pool == "subpool" else pool
+    flat = analyse(prompt, flat_over, embed=vector, cfg=c) if unsorted_open and unsorted_pool else None
+    for e in ([] if flat else unsorted_pool):
+        place = walked["placed"].get(e["id"])
+        rows.append(row(e, "unsorted", place["nodes"][0] if place else None, match="gated"))
+    unsorted_ids = {e["id"] for e in unsorted_pool}
+    for r in (flat["rows"] if flat else []):
+        if r["entry"]["id"] not in unsorted_ids:
+            continue
+        place = walked["placed"].get(r["entry"]["id"])
+        rows.append(row(r["entry"], "unsorted", place["nodes"][0] if place else None, match=r["path"],
+                        score=r["score"], text=r["cov"], bm25=r["bm25"], cov=r["cov"], cos=r["cos"],
+                        shared=r["shared"]))
+        if r["path"] != "none":
+            flat_admitted.append(rows[-1])
+
+    def order(r):
+        return (r["score"], r["entry"].get("importance", 0), _decided_at(r["entry"]))
+
+    from_prompt = tree.prompt_terms(terms) if c.admit_needs_prompt else set()
+
+    def has_prompt(r):
+        if from_prompt & set(r["words"]):
+            return True
+        return walk_vec is not None and _entry_cosine(walk_vec, r["entry"]) >= c.min_cosine
+
+    queue = sorted((r for r in rows if r["tier"] == "sorted" and r["score"] >= c.show_floor),
+                   key=order, reverse=True) + flat_admitted
+    chosen, chars, per_node = [], 0, Counter()
+    for r in queue:
+        if r["tier"] == "sorted" and c.admit_needs_prompt and not has_prompt(r):
+            r["capped"] = "prompt"   # variant V5: reached through the turns or tickets alone
+            continue
+        if r["tier"] == "sorted" and c.max_per_node is not None and per_node[r["node"]] >= c.max_per_node:
+            r["capped"] = "node"   # a large lit node cannot flood a prompt (memory #226)
+            continue
+        size = len(_render(r["entry"], r["label"])) + (len(ENTRY_SEPARATOR) if chosen else 0)
+        if len(chosen) >= c.max_entries or (chosen and chars + size > c.max_chars):
+            break
+        r["admitted"] = True
+        chosen.append(r)
+        chars += size
+        if r["tier"] == "sorted":
+            per_node[r["node"]] += 1
+    rest = sorted((r for r in rows if not r["admitted"]), key=order, reverse=True)
+
+    if "v" in cache:
+        embed_state = "ran" if cache["v"] is not None else "unavailable"
+    elif len(q) < c.min_embed_tokens:
+        embed_state = f"skipped(signal={len(q)})"
+    else:
+        embed_state = flat["embed"] if flat else "skipped"
+    return {"rows": chosen + rest, "signal": q, "dropped": sorted(set(content_tokens(prompt)) - set(q)),
+            "noise": noise, "embed": embed_state, "lit": walked["lit"], "situation": terms,
+            "best_sorted": best_sorted, "unsorted_open": unsorted_open}
+
+
 def _verdict(r: dict) -> str:
-    return (f"#{r['entry']['id']} {r['path']} b={r['bm25']:.2f} cov={r['cov']:.2f} c={r['cos']:.2f}")
+    """One candidate's verdict; it starts with '#<id>' (recall_miss.parse_injected)."""
+    if r["tier"] == "sorted":
+        return (f"#{r['entry']['id']} {r['match']} s={r['score']:.2f} n={r['strength']:.2f} "
+                f"t={r['text']:.2f} @{r['node']} tier=sorted")
+    return (f"#{r['entry']['id']} {r['match']} b={r['bm25']:.2f} cov={r['cov']:.2f} c={r['cos']:.2f} "
+            f"@{r['node'] or 'unfiled'} tier=unsorted")
+
+
+def _best(rows: list) -> dict:
+    return max(rows, key=lambda r: (r["score"], r["cov"], r["cos"]))
 
 
 def _reason(result: dict) -> str:
-    """hook_events reason: what was admitted by which path at which scores, or
-    the best rejected candidate — so a miss is diagnosable from hooks.db alone."""
+    """hook_events reason: each admitted entry with its tier, path and scores,
+    then the best rejected candidate — so a miss is diagnosable from hooks.db
+    alone. The admitted part comes first, before any ' | '."""
     admitted = [r for r in result["rows"] if r["admitted"]]
+    rejected = [r for r in result["rows"] if not r["admitted"]]
     tail = f"signal={len(result['signal'])} emb={result['embed']}"
     if admitted:
-        return "; ".join(_verdict(r) for r in admitted) + (f" | {tail}" if result["embed"].startswith("skipped(signal") else "")
+        parts = ["; ".join(_verdict(r) for r in admitted)]
+        if rejected:
+            parts.append(f"best-rejected {_verdict(_best(rejected))}")
+        return " | ".join(parts + [tail])
     if result["rows"]:
-        best = max(result["rows"], key=lambda r: (r["score"], r["cov"], r["cos"]))
-        return f"no-match best={_verdict(best)} {tail}"
+        return f"no-match best={_verdict(_best(result['rows']))} {tail}"
     return f"no-match {tail}"
 
 
-def explain(prompt: str) -> int:
+SITUATION_PROMPT_ONLY = "prompt only"
+
+
+def replay_situation(prompt: str, session_id: str = None, created_at: str = None,
+                     transcript_path: str = None, stored_terms=None, scope: str = 'auto', cfg=None):
+    """(terms, source) of a logged prompt's situation, rebuilt in the order of
+    ruling R19: the turns before `created_at` from the transcript file when it
+    still exists ('transcript'), else from conversation_history.db ('history');
+    else the weighted terms the row stored ('stored'); else the prompt alone
+    (SITUATION_PROMPT_ONLY). Tickets in play are the ones named in the prompt
+    and the turns (the session's touched tickets are live only); each turn and
+    ticket gives its most specific terms in `scope`'s tree (R22). Read-only.
+    The turn count and the weights come from `cfg` (None = LIVE)."""
+    tree = _tree()
+    turns, source = [], SITUATION_PROMPT_ONLY
+    if created_at:
+        try:
+            if transcript_path and Path(str(transcript_path)).expanduser().is_file():
+                turns, source = tree.transcript_turns_before(transcript_path, created_at, prompt,
+                                                             cfg=cfg), "transcript"
+            if not turns:
+                turns, source = tree.history_turns_before(session_id, created_at, prompt, cfg=cfg), "history"
+        except (OSError, sqlite3.Error):
+            turns = []
+    if not turns:
+        stored = tree.situation_from_terms(stored_terms)
+        if stored:
+            return stored, "stored"
+        source = SITUATION_PROMPT_ONLY
+    named = tree.ticket_ids_in(" ".join([prompt, *turns]))
+    specificity = tree.term_specificity(_resolve(scope))
+    return tree.situation(prompt, turns, tree.ticket_facts(named), specificity, cfg), source
+
+
+def _resolve(scope: str) -> str:
+    return memory_db._default_scope() if scope in (None, 'auto') else scope
+
+
+def live_situation(prompt: str, transcript_path, session_id: str, scope: str = 'auto', cfg=None) -> list:
+    """The hook's situation: the last turns from the transcript's tail, the
+    tickets named in the prompt and those turns, plus up to SESSION_TICKETS
+    tickets touched this session. Each part fails open to nothing. The hook
+    passes no `cfg`: it runs LIVE."""
+    tree = _tree()
+    try:
+        turns = tree.live_turns(transcript_path, prompt, cfg=cfg)
+    except Exception:
+        turns = []
+    ids = tree.ticket_ids_in(" ".join([prompt, *turns]))
+    try:
+        ids += [t for t in _session_tickets(session_id) if t not in ids]
+        tickets = tree.ticket_facts(ids)
+    except Exception:
+        tickets = []
+    try:
+        specificity = tree.term_specificity(_resolve(scope))
+    except Exception:
+        specificity = {}
+    return tree.situation(prompt, turns, tickets, specificity, cfg)
+
+
+def _session_tickets(session_id: str) -> list:
+    """Up to SESSION_TICKETS tickets touched this session, newest first: the
+    ticket gate's own check from its session_start stamp; none without one."""
+    state = hook_state.get_state("ticket_gate", session_id) or {}
+    start = state.get("session_start") if isinstance(state, dict) else None
+    if not start:
+        return []
+    try:
+        from ..tickets import pretooluse_gate
+    except ImportError:
+        from tickets import pretooluse_gate
+    return list(pretooluse_gate._has_session_ticket(start))[:_tree().SESSION_TICKETS]
+
+
+def replay(prompt: str, session_id: str = None, created_at: str = None, scope: str = 'auto',
+           transcript_path: str = None, stored_terms=None, cfg=None) -> dict:
+    """The recall decision for one prompt against the hook's pool for `scope`
+    with nothing excluded, minus every entry created after `created_at` (it did
+    not exist when the prompt was made): decide()'s result plus
+    situation_source. The situation is rebuilt by replay_situation; with no
+    session or time it is the prompt alone. Read-only. explain (current
+    branch, no time) and --eval both decide through here, under `cfg` (None =
+    LIVE)."""
+    pool = candidates(set(), scope)
+    if created_at:
+        pool = [e for e in pool if str(e.get("created_at") or "") <= created_at]
+    terms, source = replay_situation(prompt, session_id, created_at, transcript_path, stored_terms, scope, cfg)
+    result = decide(prompt, pool, terms, scope, cfg=cfg)
+    result["situation_source"] = source
+    return result
+
+
+def _lit_line(lit: list, limit: int = 10) -> str:
+    return ", ".join(f"{n['path']} {n['strength']:.2f} (own {n['own']:.2f})" for n in lit[:limit]) or "(none)"
+
+
+def explain(prompt: str, cfg=None) -> int:
     """`--explain "<prompt>"`: replay the hook's decision for a prompt against the
     current pool and print every verdict. Read-only — no hooks.db row, no
-    access bookkeeping, no session throttle."""
+    access bookkeeping, no session throttle. The CLI passes no `cfg` (LIVE)."""
     pool = candidates(set())
-    result = analyse(prompt, pool)
+    result = replay(prompt, cfg=cfg)
     rows = result["rows"]
     embedded = sum(1 for e in pool if e.get("embedding"))
     noise = sorted(result["noise"])
+    c = _tree().resolve_config(cfg)
     print(f"pool: {len(pool)} candidates ({embedded} with embeddings); "
           f"pool-noise tokens: {len(noise)}" + (f" ({', '.join(noise[:12])}{', ...' if len(noise) > 12 else ''})" if noise else ""))
     print(f"prompt: {prompt}")
+    terms = result["situation"]
+    print(f"[situation: {result['situation_source']}] {len(terms)} term(s): "
+          + (", ".join(f"{t[0]} {t[1]:g}" for t in terms[:12]) + (", ..." if len(terms) > 12 else "") or "-"))
     print(f"signal tokens: {', '.join(result['signal']) or '(none)'}")
     print(f"dropped (noise/digits/short): {', '.join(result['dropped']) or '-'}")
-    print(f"emb={result['embed']}  floors: hits>={MIN_HITS} cov>={MIN_COVERAGE} cos>={MIN_COSINE} "
-          f"bm25>={MIN_BM25} combined>={MIN_COMBINED}")
+    print(f"emb={result['embed']}  floors: hits>={c.min_hits} cov>={c.min_coverage} cos>={c.min_cosine} "
+          f"bm25>={c.min_bm25} combined>={c.min_combined} show>={c.show_floor}")
+    print(f"lit nodes: {_lit_line(result['lit'])}")
+    state = "open" if result["unsorted_open"] else "closed"
+    print(f"unsorted tier: {state} (best sorted {result['best_sorted']:.2f}, "
+          f"UNSORTED_GATE {c.unsorted_gate})")
     admitted = [r for r in rows if r["admitted"]]
     print("ADMITTED:")
     for r in admitted:
-        print(f"  {_verdict(r)}  shared: {', '.join(r['shared']) or '-'}")
+        print(f"  {_verdict(r)}  path: {r['label']}  shared: {', '.join(r['shared']) or '-'}")
     if not admitted:
         print("  (none)")
     rejected = [r for r in rows if not r["admitted"]]
-    rejected.sort(key=lambda r: (r["score"], r["cov"], r["cos"]), reverse=True)
     print("REJECTED (top 3):")
     for r in rejected[:3]:
-        print(f"  {_verdict(r)}  shared: {', '.join(r['shared']) or '-'}")
+        print(f"  {_verdict(r)}  path: {r['label']}  shared: {', '.join(r['shared']) or '-'}")
     if not rejected:
         print("  (none)")
+    return 0
+
+
+def _one_line(text: str, width: int) -> str:
+    return " ".join((text or "").split())[:width]
+
+
+class HooksDbError(Exception):
+    """A hooks.db read failed (locked, unreadable, not a database): kept apart
+    from memory.db errors so --eval names the file that failed."""
+
+
+def _hooks_db_rows(sql: str, params=()) -> list:
+    """Rows from hooks.db opened read-only; [] when the file or the table is
+    missing (a checkout whose hooks predate recall_log). Any other sqlite error
+    (locked, unreadable, not a database) is raised as HooksDbError: it is not
+    "no cases"."""
+    db = Path(hook_state.DB_PATH)
+    if not db.exists():
+        return []
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            con.row_factory = sqlite3.Row
+            return [dict(r) for r in con.execute(sql, params).fetchall()]
+        finally:
+            con.close()
+    except sqlite3.OperationalError as e:
+        if str(e).startswith("no such table"):
+            return []
+        raise HooksDbError(f"{type(e).__name__}: {e}") from e
+    except sqlite3.Error as e:
+        raise HooksDbError(f"{type(e).__name__}: {e}") from e
+
+
+def _not_candidate_reason(entry_id: int, scope: str = 'auto', created_at: str = None) -> str:
+    """Why an entry is not in candidates(set(), scope) as replay() filtered it,
+    in the terms of its filters."""
+    pred_sql, pred_params = memory_db.scope_predicate(scope)
+    con = _read_only()
+    try:
+        con.row_factory = sqlite3.Row
+        row = con.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+        if row is None:
+            return "not in memory.db"
+        row = dict(row)
+        visible = con.execute(f"SELECT 1 FROM memory_entries WHERE {pred_sql} AND id = ?",
+                              [*pred_params, entry_id]).fetchone()
+        expired = con.execute("SELECT 1 FROM memory_entries WHERE id = ? AND expires_at IS NOT NULL "
+                              "AND expires_at <= datetime('now')", (entry_id,)).fetchone()
+    finally:
+        con.close()
+    if not row.get("is_active"):
+        return "inactive"
+    if expired:
+        return "expired"
+    if not visible:
+        shown = memory_db._default_scope() if scope == 'auto' else scope
+        return f"scope {row.get('scope')} not visible in scope {shown}"
+    if (row.get("importance") or 0) < MIN_IMPORTANCE:
+        return f"importance {row.get('importance')} below MIN_IMPORTANCE {MIN_IMPORTANCE}"
+    if created_at and str(row.get("created_at") or "") > created_at:
+        return f"created {row.get('created_at')}, after the prompt"
+    if row.get("type") == "event":
+        return f"event older than EVENT_MAX_AGE_DAYS ({EVENT_MAX_AGE_DAYS} days)"
+    return "excluded from the pool"
+
+
+EVAL_NOISE_ROWS = 50   # newest recall_log rows no miss points at, replayed as a noise sample
+EVAL_NOISE_SHOWN = 5   # new-admit lines printed
+UNSCOPED_NOTE = "  [scope not recorded: replayed against the current pool]"
+
+
+def _row_scope(session_id: str, created_at: str, recorded: str):
+    """(scope, note) a recall_log row is replayed under: the scope it recorded;
+    else the project its session's branch maps to, from the conversation
+    message nearest the row; else the current pool, with a note saying so."""
+    if recorded:
+        return recorded, ""
+    try:
+        try:
+            from . import recall_miss
+        except ImportError:
+            import recall_miss
+        derived = recall_miss.session_scope_at(session_id, created_at)
+    except Exception:
+        derived = None
+    return (derived, "") if derived else ('auto', UNSCOPED_NOTE)
+
+
+def evaluate(cfg=None) -> int:
+    """`--explain --eval`: replay every logged recall miss (SIMP-L3-030) and say
+    whether recall would show the memory now, then replay a sample of recent
+    prompts to count what recall would admit that it did not then (new
+    admits) and what it injected then that it would not now (lost admits). Each row is
+    replayed under the scope it was decided in, against the entries that existed
+    then. Read-only: hooks.db and conversation_history.db are opened read-only,
+    no access bookkeeping. The CLI passes no `cfg` (LIVE)."""
+    try:
+        return _evaluate(cfg)
+    except HooksDbError as e:
+        print(f"ERROR hooks.db could not be read: {e}")
+        return 1
+    except sqlite3.Error as e:   # every other read here is memory.db's (the pool, the entry rows)
+        print(f"ERROR memory.db could not be read: {type(e).__name__}: {e}")
+        return 1
+
+
+def _json_value(text):
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
+
+
+def _replay_row(row: dict, scope: str, cfg=None) -> dict:
+    """replay() for a recall_log row (or a miss joined to one)."""
+    return replay(row["prompt_excerpt"] or "", row["session_id"], row["created_at"], scope=scope,
+                  transcript_path=row.get("transcript_path"),
+                  stored_terms=_json_value(row.get("situation_terms")), cfg=cfg)
+
+
+def _situation_note(result: dict) -> str:
+    return f"  [situation: {SITUATION_PROMPT_ONLY}]" if result["situation_source"] == SITUATION_PROMPT_ONLY else ""
+
+
+def _miss_why(result: dict, pos: int, cfg=None) -> str:
+    """Why the replay did not admit rows[pos], in the terms of the tiers."""
+    c = _tree().resolve_config(cfg)
+    r = result["rows"][pos]
+    why = f"{r['tier']}, {r['label']}; rank {pos + 1}, {_verdict(r)}"
+    if r["match"] == "unreached":
+        why += "; no lit node holds it"
+    elif r["match"] == "gated":
+        why += f"; unsorted tier closed: best sorted {result['best_sorted']:.2f} >= UNSORTED_GATE {c.unsorted_gate}"
+    elif r["tier"] == "sorted" and r["score"] < c.show_floor:
+        why += f"; below SHOW_FLOOR {c.show_floor}"
+    elif r.get("capped") == "prompt":
+        why += "; no prompt word or meaning in its match (admit_needs_prompt)"
+    elif r.get("capped") == "node":
+        why += f"; cut by MAX_PER_NODE {c.max_per_node} at {r['node']}"
+    elif r["tier"] == "sorted" or r["match"] != "none":
+        why += f"; cut by MAX_ENTRIES {c.max_entries} / MAX_CHARS {c.max_chars}"
+    return why
+
+
+def _evaluate(cfg=None) -> int:
+    # Read-only never migrates: a hooks.db no hook has opened since the scope
+    # column shipped lacks it, and its rows read as unscoped.
+    has_scope = "scope" in {r["name"] for r in _hooks_db_rows("PRAGMA table_info(recall_log)")}
+    scope_col = "scope" if has_scope else "NULL AS scope"
+    misses = _hooks_db_rows(
+        "SELECT m.id, m.entry_id, m.session_id, m.recall_log_id, l.prompt_excerpt, l.created_at, "
+        f"l.transcript_path, l.situation_terms, {'l.scope' if has_scope else 'NULL AS scope'} "
+        "FROM recall_misses m LEFT JOIN recall_log l ON l.id = m.recall_log_id ORDER BY m.id")
+    noise_rows = _hooks_db_rows(
+        f"SELECT id, session_id, prompt_excerpt, transcript_path, situation_terms, injected, created_at, "
+        f"{scope_col} FROM recall_log "
+        "WHERE id NOT IN (SELECT recall_log_id FROM recall_misses WHERE recall_log_id IS NOT NULL) "
+        "ORDER BY created_at DESC, id DESC LIMIT ?", (EVAL_NOISE_ROWS,))
+    lines, hit, miss, skipped = [], 0, 0, 0
+    for m in misses:
+        if m["created_at"] is None:   # no recall_log row behind the miss
+            skipped += 1
+            lines.append(f"  SKIP  memory #{m['entry_id']}  (no prompt recorded)")
+            continue
+        scope, note = _row_scope(m["session_id"], m["created_at"], m["scope"])
+        result = _replay_row(m, scope, cfg)
+        note = _situation_note(result) + note
+        where = (f"memory #{m['entry_id']}  prompt {m['recall_log_id']}  session {(m['session_id'] or '')[:8]}  "
+                 f"{m['created_at']}  \"{_one_line(m['prompt_excerpt'], 60)}\"")
+        rows = result["rows"]
+        pos = next((i for i, r in enumerate(rows) if r["entry"]["id"] == m["entry_id"]), None)
+        if pos is not None and rows[pos]["admitted"]:
+            hit += 1
+            lines.append(f"  HIT   {where}  ({rows[pos]['tier']}, {rows[pos]['label']}){note}")
+            continue
+        miss += 1
+        if pos is None:
+            why = f"not a candidate: {_not_candidate_reason(m['entry_id'], scope, m['created_at'])}"
+        else:
+            why = _miss_why(result, pos, cfg)
+        lines.append(f"  MISS  {where}  ({why}){note}")
+    if misses:
+        print(f"MISSES: {len(misses)} case(s) — {hit} hit, {miss} miss, {skipped} skipped")
+    else:
+        print("MISSES: 0 case(s)")
+    for line in lines:
+        print(line)
+
+    # What each sampled row's session had already injected before it: the
+    # once-per-session throttle held those back, so admitting them now is not new.
+    sessions = sorted({r["session_id"] for r in noise_rows if r["session_id"] is not None})
+    history = _hooks_db_rows(
+        f"SELECT id, session_id, injected, created_at FROM recall_log WHERE session_id IN "
+        f"({','.join('?' * len(sessions))})", sessions) if sessions else []
+
+    def _ids(text):
+        value = _json_value(text)
+        return set(value) if isinstance(value, list) else set()
+
+    admitted_now = logged_then = 0
+    new_admits, lost_admits = [], []
+    # Ruling R26: replayed in prompt order, so a memory the replay admitted on an
+    # earlier prompt of the session is not new (or lost) again on a later one.
+    replayed_before = {}
+    for row in sorted(noise_rows, key=lambda r: (r["created_at"], r["id"])):
+        logged = _ids(row["injected"])
+        shown_before = set()
+        for h in history:
+            if h["session_id"] == row["session_id"] and \
+                    (h["created_at"], h["id"]) < (row["created_at"], row["id"]):
+                shown_before |= _ids(h["injected"])
+        earlier = replayed_before.setdefault(row["session_id"], set())
+        scope, note = _row_scope(row["session_id"], row["created_at"], row["scope"])
+        result = _replay_row(row, scope, cfg)
+        note = _situation_note(result) + note
+        now = [r["entry"]["id"] for r in result["rows"] if r["admitted"]]
+        admitted_now += len(now)
+        logged_then += len(logged)
+        new_admits += [(eid, row, note) for eid in now
+                       if eid not in logged and eid not in shown_before and eid not in earlier]
+        # Ruling R18: what the old recall injected that this one would not, for the user's review.
+        lost_admits += [(eid, row, note) for eid in sorted(logged)
+                        if eid not in now and eid not in shown_before and eid not in earlier]
+        earlier |= set(now)
+    newest_first = {row["id"]: i for i, row in enumerate(noise_rows)}
+    new_admits.sort(key=lambda a: newest_first[a[1]["id"]])
+    lost_admits.sort(key=lambda a: newest_first[a[1]["id"]])
+    if noise_rows:
+        print(f"NOISE: {len(noise_rows)} recent prompt(s) replayed — {admitted_now} admitted now, "
+              f"{logged_then} logged then, {len(new_admits)} new admit(s), {len(lost_admits)} lost admit(s)")
+    else:
+        print("NOISE: 0 recent prompt(s) replayed")
+    for eid, row, note in new_admits[:EVAL_NOISE_SHOWN]:
+        print(f"  +#{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"{note}")
+    for eid, row, note in lost_admits[:EVAL_NOISE_SHOWN]:
+        print(f"  -#{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"{note}")
     return 0
 
 
@@ -354,7 +883,12 @@ def _decided_at(entry: dict) -> str:
 _SUPERSEDES = re.compile(r"supersedes #(\d+)")
 
 
-def _render(entry: dict) -> str:
+ENTRY_SEPARATOR = "\n\n---\n\n"
+
+
+def _render(entry: dict, label: str = "unfiled") -> str:
+    """Head line, then 'path: <tree path>  (<ticket ids from its tags>)', then
+    the content (SIMP-L3-033)."""
     content = (entry.get("content") or "").strip()
     if len(content) > ENTRY_CHARS:
         content = content[:ENTRY_CHARS - 3] + "..."
@@ -363,7 +897,9 @@ def _render(entry: dict) -> str:
     olds = _SUPERSEDES.findall(entry.get("context") or "")
     if olds:  # the older rule is retired — say so, or a stale memory of it may win
         head += " (supersedes #" + ", #".join(olds) + " — the earlier entry is retired)"
-    return f"{head}\n{content}"
+    tickets = _tickets_in_tags(entry.get("tags"))
+    path = f"path: {label}" + (f"  ({', '.join(tickets)})" if tickets else "")
+    return f"{head}\n{path}\n{content}"
 
 
 def _touch(ids: list, session_id: str = None) -> None:
@@ -390,8 +926,31 @@ USAGE = (
     'usage: memory_recall.py --explain "<prompt>"   (simplex memory explain "<prompt>")\n'
     "       replays the recall decision for a prompt read-only: signal tokens, then every\n"
     "       candidate ADMITTED/REJECTED with its scores. Without --explain the script is\n"
-    "       the UserPromptSubmit hook and reads the hook payload from stdin."
+    "       the UserPromptSubmit hook and reads the hook payload from stdin.\n"
+    "       memory_recall.py --explain --eval   (simplex memory explain --eval)\n"
+    "       replays every logged recall miss read-only: HIT when recall would show the\n"
+    "       memory now, MISS with its rank or why it is not a candidate, then a noise\n"
+    "       sample of recent prompts with what recall would admit now that it did not then\n"
+    "       (new admits) and what it injected then that it would not now (lost admits)."
 )
+
+
+def sanitize_session_id(raw) -> str:
+    """The hook's session key: hooks.db rows are keyed by this form."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(raw))[:64]
+
+
+def _log_decision(session_id: str, prompt: str, transcript_path, result: dict, ids: list,
+                  scope: str = None) -> None:
+    """One recall_log row per decision (SIMP-L3-030): the weighted situation
+    terms and the brightest lit nodes since SIMP-L3-033. Fail-open: a failing
+    write never changes the hook's output."""
+    try:
+        lit = [[n["path"], n["strength"]] for n in result["lit"]]
+        hook_state.log_recall(session_id, prompt, transcript_path, result["situation"], ids, scope,
+                              lit_nodes=lit)
+    except Exception:
+        pass
 
 
 def main() -> int:
@@ -407,11 +966,14 @@ def main() -> int:
         if not words:
             print(USAGE, file=sys.stderr)
             return 2
+        if words == ["--eval"]:
+            return evaluate()
         return explain(" ".join(words))
     t0 = time.time()
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     prompt = (data.get("user_input") or data.get("prompt") or "").strip()
-    session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    session_id = sanitize_session_id(data.get("session_id", "unknown"))
+    project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
 
     def _done(outcome: str, reason: str = "") -> int:
         hook_state.log_event("memory_recall", session_id, "invocation", outcome,
@@ -430,9 +992,11 @@ def main() -> int:
     injected = set(state.get("injected", []))
 
     try:
-        pool = candidates(injected)
-        result = analyse(prompt, pool)
-        chosen = [(r["entry"], r["score"]) for r in result["rows"] if r["admitted"]]
+        scope = memory_db._default_scope()   # what 'auto' resolves to, recorded with the decision
+        pool = candidates(injected, scope)
+        terms = live_situation(prompt, data.get("transcript_path"), session_id, scope)
+        result = decide(prompt, pool, terms, scope)
+        chosen = [r for r in result["rows"] if r["admitted"]]
     except Exception as e:
         if not state.get("degraded_reported"):
             state["degraded_reported"] = True
@@ -441,11 +1005,12 @@ def main() -> int:
                               f"[memory-recall degraded: {type(e).__name__}: {e} — run doctor.py]"}))
         return _done("degraded", type(e).__name__)
 
+    ids = [r["entry"]["id"] for r in chosen]
+    _log_decision(session_id, prompt, data.get("transcript_path"), result, ids, scope)
     if not chosen:
         return _done("skipped", _reason(result))
 
-    ids = [e["id"] for e, _ in chosen]
-    context = PREAMBLE + "\n\n---\n\n".join(_render(e) for e, _ in chosen) + "\n</memory-recall>"
+    context = PREAMBLE + ENTRY_SEPARATOR.join(_render(r["entry"], r["label"]) for r in chosen) + "\n</memory-recall>"
     print(json.dumps({
         "systemMessage": "[memory-recall: " + ", ".join(f"#{i}" for i in ids) + "]",
         "hookSpecificOutput": {

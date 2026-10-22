@@ -6,14 +6,23 @@ Purpose: Deterministic enforcement of the hardest rule in CLAUDE.md — "create 
          condition-shaped instructions fire ~0% of the time. protocol_gate
          proved the fix: detect the condition in code, inject the demand.
 
-Fires on Edit/Write/NotebookEdit tool calls AND the Unity MCP authoring tools
-(apply_text_edits, script_apply_edits, create/delete/manage_script,
-manage_asset, manage_prefabs, manage_material, execute_code — SIMP-D2-049:
-the gameplay-implementer's main write surface bypassed the gate entirely).
-Read-only MCP actions (manage_asset search/get_info, manage_script read, …)
-are skipped. MCP paths are Assets-relative, never absolute, so they cannot be
-containment-checked — the Unity project is always a managed path, the gate
-runs.
+Fires on the plain edit tools (Edit/Write/NotebookEdit/MultiEdit) and every
+mcp__ tool (settings.json: an exact list and a separate `^mcp__` group). Of the
+MCP tools it gates the projects' MCP edit tools (project layer spec 5.1,
+SIMP-D2-177): those the generation record (project_relay/generated.py) lists as
+edits for any generated project or for the project this session's SessionStart
+stamp names (plan step C12a: projects sit side by side, so every session,
+branch mode too, watches all of them). An agent's main write surface is often
+an engine's MCP tools (SIMP-D2-049: script edits and code execution bypassed
+the gate entirely), so a project's manifest names them under `edits:`. A call
+whose `action` argument the record lists as read-only for that tool (manifest
+`read_only:`, plan step C13b, memory #574) is skipped. The gate still routes to
+the session's own ticket database. Any other MCP tool is not gated. Run as the
+hook, such a call is told apart by fast_not_an_edit() (project_relay/fastcheck.py)
+before the memory package and the resolver load, and exits writing nothing
+(memory #575). MCP paths are mostly project-relative, behind `file://` or a
+server's `<scheme>://path/`, which is stripped; a relative path cannot be
+containment-checked, so a gated MCP tool's relative target runs the gate.
 
 Subagent semantics (measured 2026-09-05, SIMP-D2-049): a subagent's PreToolUse
 payload carries the PARENT session_id (a haiku subagent's Write landed in
@@ -55,6 +64,40 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# Standard library only: the fast check below runs before anything heavy loads.
+try:
+    from ..project_relay import fastcheck, generated
+except ImportError:
+    from project_relay import fastcheck, generated
+
+
+def fast_not_an_edit(raw: bytes) -> bool:
+    """True only for an MCP call that cannot be gated: not in the generation
+    record's edit lists of the generated projects and of the project this
+    session's SessionStart stamp names. Decided by project_relay/fastcheck.py,
+    standard library only (memory #575), so the memory package, which loads
+    fastembed (about 0.5 s), the resolver and PyYAML are never imported for it.
+    A read action of a listed tool goes on: the full path skips it. Any doubt or
+    failure answers False and the full path decides."""
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+        return fastcheck.not_an_mcp_edit(data.get("tool_name"),
+                                         fastcheck.clean_session(data.get("session_id", "unknown")))
+    except Exception:
+        return False
+
+
+# Run as the hook (every MCP call reaches it, SIMP-D2-177): an MCP call that
+# cannot be gated exits here, writing nothing, before the heavy imports below.
+_HOOK_INPUT = None
+if __name__ == "__main__":
+    try:
+        _HOOK_INPUT = sys.stdin.buffer.read()
+    except Exception:
+        sys.exit(0)
+    if fast_not_an_edit(_HOOK_INPUT):
+        sys.exit(0)
+
 try:
     from .. import project_resolver
     from ..memory import hook_state
@@ -64,22 +107,9 @@ except ImportError:
     from _common import REPO_ROOT as _REPO_ROOT
     from memory import hook_state
 
-MCP_AUTHORING_TOOLS = {
-    "mcp__UnityMCP__apply_text_edits", "mcp__UnityMCP__script_apply_edits",
-    "mcp__UnityMCP__create_script", "mcp__UnityMCP__delete_script",
-    "mcp__UnityMCP__manage_script", "mcp__UnityMCP__manage_asset",
-    "mcp__UnityMCP__manage_prefabs", "mcp__UnityMCP__manage_material",
-    "mcp__UnityMCP__execute_code",
-}
-GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"} | MCP_AUTHORING_TOOLS
-# action= values on the routed MCP tools that never mutate the project
-READ_ONLY_ACTIONS = {
-    "mcp__UnityMCP__manage_script": {"read"},
-    "mcp__UnityMCP__manage_asset": {"search", "get_info", "get_components"},
-    "mcp__UnityMCP__manage_prefabs": {"get_info", "get_hierarchy",
-                                      "open_prefab_stage", "close_prefab_stage"},
-}
-_MCP_URI_PREFIXES = ("mcpforunity://path/", "file://")
+GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+# An MCP target's scheme: file://, or any <scheme>://path/ an MCP server puts before a project-relative path
+_MCP_URI_PREFIX_RE = re.compile(r"^(?:file://|[a-z][a-z0-9+.-]*://path/)")
 FALLBACK_GRACE_SECONDS = 120  # own-stamp fallback looks back this far (ticket minted just before the first edit)
 
 DEMAND = (
@@ -112,31 +142,54 @@ def _managed_roots() -> list:
     return roots
 
 
-def _read_only_action(data: dict) -> bool:
-    """True for MCP calls whose action= cannot mutate the project (SIMP-D2-049)."""
-    ro = READ_ONLY_ACTIONS.get(data.get("tool_name"))
-    if not ro:
+def _stamped_project(session_id: str):
+    """The project this session's SessionStart stamp names, or None (branch
+    mode, no stamp). Read from the stamp alone, as protocol_gate.stamped_project
+    does: the live setting and SIMPLEX_PROJECT never choose the edit list (spec
+    5.1), and no git call is spent on every MCP tool call."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    project = stamp.get("project") if isinstance(stamp, dict) else None
+    return project if isinstance(project, str) and project else None
+
+
+def _manifest_edit_tool(session_id: str, tool) -> bool:
+    """True for an MCP tool the generation record lists as an edit for any
+    generated project or for this session's stamped project (SIMP-D2-177; every
+    session watches them all since plan step C12a)."""
+    if not (isinstance(tool, str) and tool.startswith("mcp__")):
         return False
-    return (data.get("tool_input") or {}).get("action") in ro
+    return tool in generated.watched_edit_tools(_stamped_project(session_id))
+
+
+def _read_only_action(session_id: str, data: dict) -> bool:
+    """True for an MCP call whose `action` argument the generation record lists
+    as read-only for that tool, for any generated project or for this session's
+    stamped project (manifest `read_only:`, plan step C13b; SIMP-D2-049)."""
+    tool = data.get("tool_name")
+    if not (isinstance(tool, str) and tool.startswith("mcp__")):
+        return False
+    action = (data.get("tool_input") or {}).get("action")
+    if not isinstance(action, str):
+        return False
+    return action in generated.watched_read_only_actions(_stamped_project(session_id)).get(tool, ())
 
 
 def _target_path(data: dict) -> Path:
     """Best-effort path of the file being edited, resolved against the hook's cwd.
-    MCP payloads carry uri/path/prefab_path (Assets-relative or
-    mcpforunity://path/…); a relative MCP target returns None so the gate runs
-    — the Unity project is always inside a registered project path."""
+    MCP payloads carry uri/path/prefab_path (project-relative, or behind
+    file:// or a server's <scheme>://path/); a relative MCP target returns None
+    so the gate runs — the project is always inside a registered project path.
+    Only gated tools get here, so an MCP tool is a manifest edit tool."""
     tool_input = data.get("tool_input") or {}
     raw = (tool_input.get("file_path") or tool_input.get("notebook_path")
            or tool_input.get("uri") or tool_input.get("path")
            or tool_input.get("prefab_path") or "")
     if not raw:
         return None
-    for prefix in _MCP_URI_PREFIXES:
-        if raw.startswith(prefix):
-            raw = raw[len(prefix):]
+    raw = _MCP_URI_PREFIX_RE.sub("", raw, count=1)
     p = Path(raw)
     if not p.is_absolute():
-        if data.get("tool_name") in MCP_AUTHORING_TOOLS:
+        if str(data.get("tool_name") or "").startswith("mcp__"):
             return None
         p = Path(data.get("cwd") or ".") / p
     return p.resolve()
@@ -166,10 +219,13 @@ def _session_start(session_id: str, state: dict) -> str:
     return start
 
 
-def _has_session_ticket(session_start: str) -> bool:
+def _has_session_ticket(session_start: str) -> list:
     """Read-only check in the routed ticket DB (active project, brain fallback):
-    an open/in_progress/pending_user_verification ticket that was created or
-    touched (status change, note, edit -> updated_at) since the session started.
+    the ids of the open/in_progress/pending_user_verification tickets that were
+    created or touched (status change, note, edit -> updated_at) since the
+    session started, newest updated_at first. The gate reads the list for its
+    truthiness ([] = no session ticket); memory_recall takes the newest few as
+    the tickets in play (SIMP-L3-033).
     pending_user_verification counts (SIMP-D2-099): review-round work —
     re-issued checklists, notes, fixes from the user's marks — legitimately
     happens under a parked ticket, and the v2 gate nagged on every such Write.
@@ -181,13 +237,14 @@ def _has_session_ticket(session_start: str) -> bool:
     db_path = Path(project_resolver.get_ticket_db_path(None))
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
-        (n,) = con.execute(
-            "SELECT COUNT(*) FROM tickets "
+        rows = con.execute(
+            "SELECT id FROM tickets "
             "WHERE status IN ('open', 'in_progress', 'pending_user_verification') "
-            "AND (created_at >= ? OR updated_at >= ?)",
+            "AND (created_at >= ? OR updated_at >= ?) "
+            "ORDER BY COALESCE(updated_at, created_at) DESC, id DESC",
             (session_start, session_start),
-        ).fetchone()
-        return n > 0
+        ).fetchall()
+        return [r[0] for r in rows]
     finally:
         con.close()
 
@@ -195,19 +252,22 @@ def _has_session_ticket(session_start: str) -> bool:
 def main() -> int:
     t0 = time.time()
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        raw = _HOOK_INPUT if _HOOK_INPUT is not None else sys.stdin.buffer.read()
+        data = json.loads(raw.decode("utf-8-sig"))
     except Exception:
         return 0  # unparseable hook payload — nothing sane to do, fail open
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
 
     def _done(outcome: str, reason: str = "") -> int:
         hook_state.log_event("ticket_gate", session_id, "invocation", outcome,
                              reason=reason, duration_ms=int((time.time() - t0) * 1000))
         return 0
 
-    if data.get("tool_name") not in GATED_TOOLS:
+    tool = data.get("tool_name")
+    if tool not in GATED_TOOLS and not _manifest_edit_tool(session_id, tool):
         return _done("skipped", "ungated-tool")
-    if _read_only_action(data):
+    if _read_only_action(session_id, data):
         return _done("skipped", "read-only-action")
 
     state = hook_state.get_state("ticket_gate", session_id) or {}

@@ -1,9 +1,23 @@
 """memory_sync delimiter hardening (SIMP-D2-044): generated content cannot
 open/close an HTML comment, a damaged marker layout refuses to merge, and the
 write is atomic (temp file + os.replace)."""
+import json
+import textwrap
+
 import pytest
 
 from memory import memory_sync
+
+
+@pytest.fixture(autouse=True)
+def _guard_root(tmp_path, monkeypatch):
+    """The commit-guard filter reads projects.yaml and database/config.json at
+    memory_sync._REPO_ROOT: point it at an empty temp root, never the live files.
+    Its own folder, so a fake_projects projects.yaml in tmp_path is not read."""
+    root = tmp_path / "sync-root"
+    (root / "database").mkdir(parents=True)
+    monkeypatch.setattr(memory_sync, "_REPO_ROOT", root)
+    return root
 
 
 def test_generated_content_cannot_carry_markers():
@@ -68,3 +82,74 @@ def test_sync_writes_atomically(tmp_path, monkeypatch):
     text = target.read_text(encoding="utf-8")
     assert "curated" in text and "fact one" in text
     assert not list(tmp_path.glob(".MEMORY.md.*.tmp"))  # temp file replaced, not left behind
+
+
+@pytest.mark.parametrize("entry_type,importance", [
+    ("decision", 7), ("fact", 8), ("insight", 7), ("event", 8),
+])
+def test_block_carries_global_entries_only_while_a_project_is_active(
+        mem_db, fake_projects, on_branch, entry_type, importance):
+    """SIMP-D1-120: the tracked MEMORY.md never takes a project-scoped entry,
+    whichever project is active."""
+    on_branch("alpha-branch")
+    mem_db.add_entry(f"alpha-only {entry_type} text", entry_type=entry_type,
+                     importance=importance, scope="alpha")
+    mem_db.add_entry(f"framework {entry_type} text", entry_type=entry_type,
+                     importance=importance, scope="global")
+    block = memory_sync.generate_auto_block()
+    assert f"framework {entry_type} text" in block
+    assert "alpha-only" not in block
+
+
+def _entries_by_type(**by_type):
+    return lambda **kw: {"success": True, "entries": by_type.get(kw.get("entry_type"), [])}
+
+
+def test_entries_the_commit_guard_would_refuse_are_skipped_and_counted(
+        _guard_root, tmp_path, monkeypatch, capsys):
+    """Ruling R9 (memory #464): an entry naming a registered project or holding
+    a private name never reaches MEMORY.md; the count is printed, never the terms."""
+    (_guard_root / "projects.yaml").write_text(textwrap.dedent("""\
+        projects:
+          orchard:
+            path: ~/work/grove
+            ticket_prefix: ORCH
+            branch: orchard-dev
+    """), encoding="utf-8")
+    (_guard_root / "database" / "config.json").write_text(
+        json.dumps({"private_names": ["Zebulon"]}), encoding="utf-8")
+    target = tmp_path / "MEMORY.md"
+    target.write_text("# Memory\n", encoding="utf-8")
+    monkeypatch.setattr(memory_sync, "MEMORY_FILE", target)
+    monkeypatch.setattr(memory_sync, "MEMORY_DIR", tmp_path)
+    monkeypatch.setattr(memory_sync, "list_entries", _entries_by_type(
+        decision=[{"content": "the orchard site ships weekly", "created_at": "2026-10-01"},
+                  {"content": "framework rule stays", "created_at": "2026-10-01"}],
+        fact=[{"content": "Zebulon prefers short answers", "importance": 8},
+              {"content": "ticket ORCH-D1-004 is the pilot", "importance": 8}],
+        event=[{"content": "moved ~/work/grove/assets", "created_at": "2026-10-02"}],
+    ))
+    block = memory_sync.generate_auto_block()
+    assert "framework rule stays" in block
+    for gone in ("orchard", "Zebulon", "ORCH-", "grove"):
+        assert gone not in block
+    assert "*No high-importance facts recorded.*" in block and "### Events" not in block
+
+    result = memory_sync.sync()
+    out = capsys.readouterr().out
+    assert result["success"] and result["skipped"] == 4
+    assert "skipped 4 entries that name a registered project or a private name" in out
+    assert "Zebulon" not in out and "orchard" not in out
+    written = target.read_text(encoding="utf-8")
+    assert "framework rule stays" in written and "Zebulon" not in written
+
+
+def test_sync_refuses_when_a_guard_file_cannot_be_parsed(_guard_root, tmp_path, monkeypatch):
+    (_guard_root / "database" / "config.json").write_text("{not json", encoding="utf-8")
+    target = tmp_path / "MEMORY.md"
+    target.write_text("# Memory\n", encoding="utf-8")
+    monkeypatch.setattr(memory_sync, "MEMORY_FILE", target)
+    monkeypatch.setattr(memory_sync, "list_entries", _entries_by_type())
+    result = memory_sync.sync()
+    assert result["success"] is False and "database/config.json cannot be parsed" in result["error"]
+    assert target.read_text(encoding="utf-8") == "# Memory\n"

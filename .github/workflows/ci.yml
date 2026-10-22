@@ -1,13 +1,24 @@
 # CI (SIMP-D2-025): pytest + ruff on Linux, macOS and Windows, plus a live
 # fresh-clone assertion — a bare checkout has no config.json/projects.yaml/DBs,
 # which is exactly the state that bit the first external install (SIMP-D2-021).
-# The bootstrap job runs the real macOS/Linux installer end to end (SIMP-L3-005).
+# The bootstrap job runs the real installer end to end on macOS, Linux and Windows
+# (Git Bash), then the readiness check: a fixture project switched on and off
+# (SIMP-L3-005, SIMP-L3-050).
+#
+# Manual only (SIMP-L3-059, user decision 2026-10-20): the repo is private, so
+# Actions minutes past the allowance are billed (macOS 10x, Windows 2x), about
+# 130 billed minutes per push (SIMP-L3-054). Each machine runs CI locally for
+# its own OS with `simplex ci` and posts a GitHub commit status local-ci/<os>;
+# merge-master needs all three green. Run this workflow by hand (Actions tab ->
+# CI -> Run workflow, or `gh workflow run CI --ref develop`) for a full cloud
+# check, e.g. of the Python 3.10 floor that the local runs do not cover.
 name: CI
 on:
-  push:
-    branches: [develop, master]
-  pull_request:
-    branches: [develop, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
@@ -48,13 +59,19 @@ jobs:
 
   bootstrap:
     # The one-command installer on a clean runner, twice (the second run proves it
-    # is idempotent), then doctor must be HEALTHY. --no-cron: runners have no
-    # persistent crontab; scripts/setup_cron.sh is covered by tests/test_setup_cron.py.
+    # is idempotent), then doctor must be HEALTHY, then scripts/readiness_check.sh
+    # switches the fixture project tests/fixtures/readiness-project on and off.
+    # --no-cron: runners have no persistent crontab or Task Scheduler to keep;
+    # scripts/setup_cron.sh is covered by tests/test_setup_cron.py. On Windows every
+    # step runs in Git Bash (shell: bash), as the installer does there.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -65,10 +82,21 @@ jobs:
       - name: bootstrap (re-run is idempotent)
         run: scripts/bootstrap.sh --machine C1 --no-cron --stay-on-branch < /dev/null
       - name: doctor is healthy and hooks resolve the venv interpreter
-        shell: bash
         run: |
-          venv/bin/python src/utils/agent_skills/doctor.py
-          out=$(CLAUDE_PROJECT_DIR=$PWD sh -c 'P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P=python3; "$P" -c "import sys, yaml, fastembed; print(sys.prefix)"')
+          # The interpreter each OS arm of the hooks in .claude/settings.json runs on:
+          # the venv's, venv/Scripts/python.exe on Windows (SIMP-L3-050).
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*)
+              venv/Scripts/python.exe src/utils/agent_skills/doctor.py
+              out=$(CLAUDE_PROJECT_DIR=$PWD sh -c 'P="${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe"; [ -f "$P" ] || P=py; "$P" -c "import sys, yaml, fastembed; print(sys.prefix)"' | tr -d '\r')
+              out=$(cygpath -u "$out") ;;
+            *)
+              venv/bin/python src/utils/agent_skills/doctor.py
+              out=$(CLAUDE_PROJECT_DIR=$PWD sh -c 'P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P=python3; "$P" -c "import sys, yaml, fastembed; print(sys.prefix)"') ;;
+          esac
           echo "$out"
           [ "$out" = "$PWD/venv" ] || { echo "ERROR: hook interpreter is not the venv"; exit 1; }
-      - run: scripts/setup_cron.sh --print
+      - if: runner.os != 'Windows'
+        run: scripts/setup_cron.sh --print
+      - name: readiness (a fixture project switched on and off)
+        run: scripts/readiness_check.sh

@@ -1,0 +1,18 @@
+# Fixture project for the readiness check (SIMP-L3-050): scripts/readiness_check.sh copies this
+# folder to a temp folder, registers it and switches it on and off in a CI clone of the brain.
+# One role, one procedure, one MCP server, one hook. Nothing here is ever run by the check.
+version: 1
+hooks:
+  stop:
+    - id: readiness-quiet
+      run: brain-python
+      script: hooks/quiet.py
+      timeout: 5
+roles:
+  - roles/helper.md
+procedures:
+  - procedures/hello
+mcp_servers:
+  readiness-echo:
+    url: http://127.0.0.1:9/mcp     # nothing listens there: the server is listed, it never connects
+    edits: [echo]

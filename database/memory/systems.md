@@ -15,19 +15,22 @@ per-file byte offsets; dedup by message uuid. **Token accounting (SIMP-040):** `
 table captures per-response API token counts (input/output/cache write/cache read, model) for
 every assistant response — including tool-call-only responses that carry usage but no text and
 never reach `messages`. Backfilled 2026-07-15 (6,893 responses, 1.37B tokens, coverage from
-2026-06-03; older usage unrecoverable — source files already cleaned). Totals + per-month
+2026-06-03; older usage unrecoverable — source files already cleaned).
+Since 2026-10-13 (SIMP-D1-079) totals count each API response once; the figures above were taken
+when every transcript record was counted, which counted most main-session responses about twice.
+Totals + per-month
 breakdown in `conversation_read.py --action stats`. Caveat: default source dirs derive from
-`projects.yaml` paths; sessions launched from unregistered subdirs (e.g. ~/projects/comfy/ComfyUI)
-need `--scan-all` — the ComfyUI transcripts were rescued this way. **Windows (SIMP-D1-052,
+`projects.yaml` paths; sessions launched from unregistered subdirs (e.g. a subfolder of a project)
+need `--scan-all`. **Windows (SIMP-D1-052,
 SIMP-D2-002):** framework runs on native Windows + Git Bash; transcript dirs are discovered by
 matching the first JSONL `cwd` field (Windows slug encoding is undocumented; scans up to 200 lines,
 newest files first, and a folder with transcripts but no cwd is reported as a `WARN:` in the ingest
-log instead of dropped silently — SIMP-L3-016), hooks auto-select `py`
-vs `python3` via uname, settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
+log instead of dropped silently — SIMP-L3-016), hooks auto-select the venv's interpreter, else `py`
+vs `python3`, via uname (the Windows venv arm since SIMP-L3-050), settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
 `scripts/setup_windows_tasks.ps1` registers Task Scheduler mirrors of the cron jobs
-(SimplexMind-Ingest 5-min safety net, SimplexMind-SubconsciousAudit Sun 4am, SimplexMind-MemorySweep
-Sun 4:30am; venv pythonw, per-user); it unregisters the retired SimplexMind-Autotune task the audit replaced.
-Onboarding: SETUP-WINDOWS.md.
+(SimplexMind-Ingest 5-min safety net, SimplexMind-SubconsciousAudit Sun 4am only with `-WithAudit`,
+SimplexMind-MemorySweep Sun 4:30am; venv pythonw, per-user); it unregisters the retired SimplexMind-Autotune task
+the audit replaced. Onboarding: `scripts/bootstrap.sh` in Git Bash (SETUP.md "Initialize", SETUP-WINDOWS.md).
 
 **Subconscious** (`src/utils/agent_skills/subconscious/` + `subconscious/` library): context-
 triggered reasoning-philosophy injection. Piece library (markdown) lives
@@ -82,18 +85,20 @@ from which the session renders the MANDATORY proposal table locked in CLAUDE.md/
 2026-09-06 decision after rejecting the first-60-characters snippet (SIMP-D2-109).
 
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
-SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): six generic
-game-dev subagent definitions with per-agent model+effort pins, set once in frontmatter
+SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): six project-agnostic
+subagent definitions (`implementer`, the brain's own since SIMP-D1-085, 2026-10-13; `project-implementer`,
+`verifier`, `code-reviewer`, `researcher`, `scribe`), with per-agent model+effort pins, set once in frontmatter
 and NOT tied to whatever model the orchestrating session happens to be running — the pins
 stay fixed even if the orchestrator later runs a cheaper/pricier model itself. Opus 5's
 release (same $5/$25 price as Opus 4.8, stronger agentic coding, review accurate at lower
 effort; `model: opus` is an alias so opus pins auto-resolve to it) motivated promoting
 implementer/verifier from sonnet to opus. Current pins (synced to frontmatter
-2026-10-10, SIMP-D1-076: no agent runs at xhigh, by user decision): gameplay-implementer (opus/high, codes to spec, never commits),
-code-reviewer (opus/high, read-only diff review), playtest-verifier (opus/high,
-engine-side verification with evidence, never saves mutated scenes), scribe
-(opus/low, tickets/memory/checklists via the CLI tools), game-designer (opus/high,
-read-only design proposals), researcher (opus/medium, sourced lookups). All project-agnostic per the framework guardrail; the
+2026-10-10, SIMP-D1-076: no agent runs at xhigh, by user decision): implementer (opus/high, since 2026-10-13, SIMP-D1-085: builds one piece of the brain's own code from a brief file, runs pytest and ruff, never commits), project-implementer (opus/high, builds one piece of a project's own code, no engine tools, never commits),
+verifier (opus/high, since 2026-10-21, SIMP-D2-191: develop's generic verifier, checks work and runs checklist-pass steps in a sandbox with evidence, never fixes, no engine tools),
+code-reviewer (opus/high, read-only diff review), scribe
+(opus/low, record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), researcher (opus/medium, sourced lookups). All project-agnostic per the framework guardrail.
+gameplay-implementer, playtest-verifier and game-designer left develop in plan step C13b (SIMP-D2-191, 2026-10-21):
+they are the Unity project's roles, generated from its manifest as `<project>--<name>`. The
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
 workflow. A project branch may retier its own copies. Those pins are recorded on that branch
 and never here.
@@ -160,6 +165,22 @@ non-origin remotes, and all post-establishment ambiguity — zero ask rows; deny
 names the hand-run remediation). Born from the 2026-08-04 incident where the orchestrator
 pushed `animal-town` to origin by momentum. Live-fire verified same day: the harness
 denied a real `git push --dry-run origin animal-town` tool call.
+Extended 2026-10-21 (SIMP-D2-191, plan rule 8 amended, memory #584/#585): in a project repo
+registered in projects.yaml (never the brain's own entry) it denies every force-push and
+delete, a push to a remote other than `origin` and `--all`, and any other push unless the ref file holds `- Pushing: allowed after the user
+says yes` (a missing line is the user's); asking the user first stays the agent's. `~` and
+`$HOME` in cd and `git -C` paths now resolve to the home (SIMP-L3-063). Doctor's `project
+repos` check lists unpushed commits per project repo (current branch, no fetch).
+Extended 2026-10-20 (SIMP-L3-062): `pip_guard.py`, a second denying PreToolUse hook on
+Bash/PowerShell/Monitor (memory #262: installs never go into the brain's venv) — denies an
+agent's `pip`/`python -m pip`/`py -m pip`/`uv pip` install or uninstall whose target is the
+brain's venv (an explicit path inside the brain folder, the brain's venv activated or in
+`VIRTUAL_ENV`, or a bare pip in the brain folder with no venv), except the setup lines the
+brain's own documents run; refuses a `--user`, `--break-system-packages` or system-Python
+install too (memory #265; a conda environment counts as an environment); a project's own
+venv passes silently. Born from agents forgetting which venv they are in. The brain-venv
+refusal names the project's venv, `uv run --with` and `requirements.txt`; the outside-venv
+refusal names the project's venv, `uv run --with`, `uv tool install` and `pipx`.
 Extended 2026-08-11 (SIMP-D2-063): **closure guard**, the layer's second denying
 enforcement — a deny inside `ticket_db.update_ticket()` (the single status-transition
 choke point, covering CLI/simplex/direct callers with no hook registration): `done`/
@@ -196,6 +217,14 @@ consecutive noise injections (~1,100 tokens) on 2026-09-06.
 Tuned 2026-09-27 (SIMP-D2-133): `event` entries older than 14 days (by `authored_at`) leave the
 recall pool — old progress notes were 29% of injections and mostly noise — and fixed
 harness-sent prompts (the usage-limit-reset notice) are skipped (reason `harness-prompt`).
+Rebuilt 2026-10-15 (SIMP-L3-033): it injects up to four entries (about 4,000 characters) chosen
+by walking the memory tree with the keywords of the prompt, the last three turns and the tickets
+in play, each with its tree path and ticket ids, and memories not yet sorted into the tree are
+matched by words and meaning only when no sorted memory matches well.
+Extended 2026-10-16 (SIMP-D1-098): every scoring choice is one `RecallConfig` (live values
+unchanged), the tree tools take `--db <copy>`, and `simplex memory battery` replays frozen
+labelled cases under named scoring variants on a memory.db snapshot, so the setting is picked
+from a controlled comparison rather than one example.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review
@@ -211,8 +240,10 @@ file exists), closing the last unenforced session-start step after the 2026-08-1
 (ANML-D2-533); protocol_gate gained `ref_drift` (re-read demand once when the file changes
 mid-session) and `branch_drift` (SIMP-D2-061: `[branch-drift: session started on X, now on
 Y]` on every prompt while the checkout differs — branch switches are session boundaries)
-and re-surfaces the distiller queue. **Ticket gate covers Unity MCP authoring tools**
-(SIMP-D2-049; measured: subagent hook payloads carry the parent session_id). **Verification
+and re-surfaces the distiller queue. **Ticket gate covers a project's MCP edit tools**
+(SIMP-D2-049; since plan step C13b the manifest's `edits:` and `read_only:` keys, read from the
+generation record, replace the in-code Unity set; measured: subagent hook payloads carry the
+parent session_id). **Verification
 evidence** (SIMP-D2-042, warn-only v1): `evidence_capture.py` (PostToolUse) records edits by
 suffix and classified test/lint/build runs with pass/fail into hooks.db `evidence` (measured
 Bash payload has no exit code — output heuristics, keys logged); `verification_stop.py`
@@ -284,7 +315,7 @@ an entry the new one can see (same scope or global) REFUSES with the exits super
 (`--supersedes`, `--supersedes --scope global`, `--allow-duplicate`), 0.6–0.85 or another
 project's pool WARNS; the DB write runs before the daily-log line so a refusal leaves no
 trace; verdicts in hooks.db `memory_write/dup`. **Preference detector** (the only adopted
-item with a runtime token cost, ~80 tokens per matching prompt): protocol_gate check 8
+item with a runtime token cost, ~80 tokens per matching prompt): protocol_gate check 9
 matches directive shapes in the user's own words, demands the write, and re-demands once on
 the next prompt if `MAX(created_at)` did not move; pasted/harness prompts and slash commands
 excluded; replay over 635 user-authored prompts measured 2.8%. `cadence_followup` rows
@@ -306,11 +337,14 @@ GPT 5.6 review of a friend's failed fresh-clone install): `pip install -e .` ins
 script paths stay canonical for hooks/cron/other agents). Subcommands: init, doctor, status,
 digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, `history purge` (transcript retention/deletion, preserves
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
-gitignored `database/backups/<UTC>/`), `project use <name>` (= git checkout of the project's
-branch), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `bench`
-(SIMP-D2-126), `project list`. Since 2026-09-06 (SIMP-D2-104) the CLI forces
+gitignored `database/backups/<UTC>/`), `project use <name>` (writes the local `active_project`
+setting and generates the project's files beside other projects'; `--clear` clears the setting only), `project clean
+<name>|--all` (removes generated files; back to branch mode: `--clear`, `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `bench`
+(SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
-reporting `Binary file matches`). `doctor.py` runs 16 health checks with per-check remediation, exit 1 when degraded;
+reporting `Binary file matches`). `doctor.py` runs 32 health checks with per-check remediation, exit 1 when degraded;
+six of them, since 2026-10-20 (SIMP-L3-062, plan step C9), are project-layer readiness checks (project manifest, brain python, relay, generated paths ignored, changeover, machine-level content), all OK on a machine in branch mode with no setting (memory #263);
+two more since 2026-10-21 (SIMP-L3-050, plan step C14): statusline (WARN when `~/.claude/statusline.sh` differs from `scripts/statusline.sh`, never FAIL) and memory tree (WARN when memory.db holds active memories and no node beyond the scope roots, `memory_tree.tree_status()`), both OK on a fresh clone;
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established
@@ -320,20 +354,24 @@ ticket/memory rows count as an established machine — the session hooks create 
 `memory.db`/`tickets.db` on first launch, which had made a fresh macOS clone read as lost-config.
 CI (`.github/workflows/ci.yml`): pytest + ruff on ubuntu/macos/windows × py3.10/3.12, plus a
 live bare-checkout doctor assertion run AFTER the SessionStart digest hook (must exit nonzero
-and say "fresh clone"), plus a `bootstrap` job (ubuntu + macos) that runs `scripts/bootstrap.sh`
-twice and requires a healthy doctor and a venv hook interpreter.
+and say "fresh clone"), plus a `bootstrap` job (ubuntu + macos + windows in Git Bash, since SIMP-L3-050) that runs
+`scripts/bootstrap.sh` twice and requires a healthy doctor and a venv hook interpreter, then
+`scripts/readiness_check.sh`: the fixture project `tests/fixtures/readiness-project` registered,
+switched on and off, doctor's project-layer lines OK both ways (refuses unless `machine: C1`).
 
-**macOS/Linux initialize** (SIMP-L3-005/002/003/004, 2026-09-28 — born from a buggy first macOS
+**Initialize, macOS/Linux and since SIMP-L3-050 Windows** (SIMP-L3-005/002/003/004, 2026-09-28 — born from a buggy first macOS
 setup on L3): the user clones, opens Claude Code and says "initialize"; the agent asks machine ID
 / cron / audit and runs `scripts/bootstrap.sh --machine <ID>` (SETUP.md "Initialize"): develop
 checkout, Python ≥ 3.10 discovery (Apple's 3.9 skipped), venv + requirements + dev tools +
 editable install, `projects.yaml`, repo-local simplex5 identity when none is set, init.py,
 subconscious index, `scripts/setup_cron.sh` (one path-labelled managed crontab block; the paid
 weekly audit only with `--with-audit`), mark onboarded, doctor. Idempotent: re-running repairs a
-half-finished setup. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
+half-finished setup. Since 2026-10-21 (SIMP-L3-050) the same script is the Windows installer, run in Git Bash:
+Python through the py launcher, `venv/Scripts/python.exe`, and `scripts/setup_windows_tasks.ps1` in place of
+cron (its audit task only with `-WithAudit`); the Windows hook arm runs `venv/Scripts/python.exe`, else `py`. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
 (CLAUDE.md/AGENTS.md macOS/Linux note) to run tools as `venv/bin/python`. Checklist scaffolds pick
 venv/bin vs venv/Scripts by platform. Linux is verified by CI only (no local Linux on L3). Since 2026-09 the suite is hermetic by fixture: autouse conftest
-isolation points memory_db/hook_state at tmp DBs and a session guard fails the run on any new
+isolation points memory_db/hook_state/conversation_db at tmp DBs and a session guard fails the run on any new
 `database/*.db` (a test had leaked a live memory.db onto the bare CI checkout and doctor called
 it lost-config — SIMP-D2-113). Every test git runs with `core.fsmonitor=false`, after 1,406
 orphaned fsmonitor daemons (~5.3 GB) piled up on D2 (SIMP-D2-129). Deferred: full bootstrap state machine (SIMP-D2-028, do not start
@@ -344,13 +382,14 @@ conversation ingest silently skipping the launch directory for 13 hours on 2026-
 facts the brain leans on live in `_common.py` — `CLAUDE_CODE_VERIFIED_VERSION` (2.1.291; bump only after
 re-running the audit), `HARNESS_PROMPT_PREFIXES` (the usage-limit auto-continuation wordings, one list for
 the hooks and the stored-row views) and `claude_project_folder` (every non-alphanumeric character of the
-launch path becomes `-`; None past 200 characters). `simplex doctor` (19 checks) warns when the installed
+launch path becomes `-`; None past 200 characters). `simplex doctor` (32 checks) warns when the installed
 CLI is newer than the verified one, when the brain's own transcript folder resolves to nothing, and when
 `conversation_history.db` is more than 15 minutes behind the transcripts (`conversation_ingest.ingest_health`,
 shared with the session digest's `INGEST STALE` / `INGEST NOT FINDING THIS REPO` lines). The recall hooks and
 the protocol gate skip task notifications and harness prompts; `push_guard` also gates the `Monitor` tool;
-prompts typed mid-turn (`queued_command` attachments) are stored as user rows. Known gaps, ticketed: token
-usage stored once per content block (SIMP-D2-149), subagent transcripts not ingested (SIMP-D2-150).
+prompts typed mid-turn (`queued_command` attachments) are stored as user rows. The two gaps named here on 2026-10-06 (token usage stored once per content block, SIMP-D2-149;
+subagent transcripts not ingested, SIMP-D2-150) were closed on 2026-10-13 by the token measure of
+SIMP-D1-079.
 
 **Ticket findings, merge, subject groups and epics** (SIMP-D2-155, 2026-10-07 — user decision after agents
 created 56 bug tickets against 37 handled in three days, 35 of them split off a ticket being fixed): a
@@ -367,6 +406,124 @@ ticket's id); `ticket_list` gains `--subject`, `--epic`, `--group-by subject|epi
 prints open bugs by subject and open findings. tickets.db migration 4; level-3 code keeps working on a
 migrated file but does not see findings or apply rule 3, so findings and merges are recorded in a
 project's DB only once that project's branch carries this code.
+
+**Consideration ticket type and the relevance test** (SIMP-D2-157, 2026-10-09 — user decision after one
+project collected 76 agent-found bugs against 1 user-reported in eleven days, about half tied to test
+content): a project's ref file says what in it is placeholder content, and what an agent finds is sorted
+before it is recorded — a bug (a user of the final product would meet it whatever replaces the
+placeholder), placeholder-only (one line in the report; no ticket, no finding, no fix), or a
+consideration (seen on a placeholder, may still apply once real content replaces it). `consideration`
+is a ticket type: `ticket_create --type consideration` needs `--subject placeholder-<what>`,
+`ticket_update --type` re-types an existing ticket (a user-reported bug leaves `bug` only with
+`--user-confirmed`; refused on a merged ticket), considerations never enter `--next`, and the session
+digest and the statusline count them apart from open work (`Considerations: N (…)`, `N considerations`).
+The implementer, verifier and reviewer reports carry Placeholder-only and Considerations lists; the
+verifier stops at the acceptance criteria and sibling sweeps stay inside the delegated scope.
+tickets.db migration 5 rebuilds the type CHECK; level-4 code reads, updates and closes consideration
+rows but cannot create or filter them and counts them as open.
+
+**Agent office** (`src/utils/agent_skills/agent_office/`, `office/`, `simplex office up|down|status`,
+SIMP-D2-161, 2026-10-11): a page that shows what the running subagents are doing. Each subagent is a
+pixel-art character at a desk, labelled with its type and its current step (the task is in the activity
+log beside the room and in the label's tooltip), and it leaves when it really finishes, background
+agents included. Agents beyond the eight free desks wait and are seated as desks free up. The page
+prints only what real events say: upstream's random announcements and replies were removed. One Python process (standard library only) reads
+the per-agent files Claude Code writes under `~/.claude/projects/<folder>/<session>/subagents/`, serves
+the committed ready-built page from `office/dist` with the images in `office/public`, and streams
+events to it on 127.0.0.1 (default port 3333); no hook, no settings change, nothing stored, never
+started on its own. The page is a trimmed and patched copy of W17ant/Claude-Office (MIT, commit
+291e7608; origin and changes in `office/NOTICE.md`); Node is needed only to rebuild the page after
+changing `office/src`. It is a brain feature, not a project, because it has to watch while another
+project's branch is checked out.
+
+**Delegated-work protocol, agent guard and the token measure** (SIMP-D1-079, 2026-10-13: user
+decision after phase 1 of one project ran under a plugin whose git-ignored progress file took 67
+rulings and about 25 deferred findings, of which one decision reached memory.db): when work is
+handed to subagents, tickets.db and memory.db are the only record (CLAUDE.md "Delegated Work"). The
+procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (one implementer per
+piece, a review with two verdicts, a fix loop capped at five rounds, three brief templates); parts
+of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off for this repo in
+`.claude/settings.json`. Papers (briefs, reports, diff packages) live in
+`<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, ignored by git (SIMP-D1-088, 2026-10-15; config key `work_dir` moves every folder under one root), never cleaned automatically;
+`simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
+`Agent|Write|Skill`) refuses a launch that sets its own model or effort and an agent type with no
+definition file (`Explore`, `Plan` and `claude-code-guide` excepted), and since C12a (SIMP-D1-131) a
+generated `<project>--` agent or skill of a project other than the session's own (every one in a
+branch-mode session), logs every launch to hooks.db `agent_launches` (`simplex agents` shows the log)
+and every Skill call to `hook_events`, and keeps the Write-tool calls of report-only agents
+(`Write` without `Edit`) inside the scratch root; a file written through a shell is not seen. The
+protocol gate gained two checks: a demand for
+dispatch notes after 3 agent launches with no ticket write, and a demand for a `HAND-OVER:` note
+plus `/clear` when a piece is completed in a context of 500,000 tokens or more (config
+`clear_context_tokens`), a completed piece being a commit that `evidence_capture.py` recorded in hooks.db `evidence`
+(a new `commit` kind), a ticket resolved, or a ticket newly parked; the session digest shows the newest hand-over note on a `RESUME:` line.
+Token measure: `message_usage` counts one row per API response (conversation_history.db migration
+5: `message_id`, `agent_id`, `agent_type`, `ticket`, `counted`; repeats flagged, never deleted),
+subagent transcripts are ingested for their usage under the parent session, and `simplex cost`
+shows tokens per session, per agent and per ticket. A machine updated from before the measure runs
+`simplex history ingest --force` once so the figures of its on-disk transcripts are exact.
+A forced ingest re-reads every transcript still on disk, so a session removed with
+`simplex history purge` comes back unless its JSONL file was deleted first (PRIVACY.md).
+
+**Project layer, step C6: the project setting** (SIMP-D1-121, 2026-10-20; group plan
+`docs/plans/2026-10-19-project-layer-group-plan.md`, spec `docs/project-layer-spec.md` 1.7, 3.10, 4.4).
+`project_resolver.get_active_project()` answers in order: the session's stamp in hooks.db (hooks pin
+their session with `use_session`), `SIMPLEX_PROJECT`, the local `active_project` in
+`database/config.json`, the brain branch. The SessionStart stamp records the project and the hook
+exports `export SIMPLEX_PROJECT=<name>` through `CLAUDE_ENV_FILE` only when the setting is set, so
+branch mode is unchanged. The digest adds a `Project:` line and the project's `simplex-systems.md`
+in setting mode; protocol_gate adds `[setting-drift: …]` (every prompt) and `[setting-invalid: …]`
+(once). `simplex project use <name>` / `--clear` writes the setting and never runs `git checkout`;
+doctor reports the setting and branches tracking `config.json`; the status line reads the setting.
+
+**Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
+`src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands
+run in order under `-S` brain-python, project-python or an allow-listed `.exe` program, first block ends
+the chain, timeouts kill the whole process tree, every failure fails open with a `[project-hook: …]`
+marker, repeat per command, hooks.db logging, output within the 9,500-unit hook-text budget),
+`claude_code.py` (the translator and hook entry, registered on all six events incl. SubagentStop),
+`generated.py` (reads the edit-tool list per project from `database/generated.json`, which C8 writes),
+`fastcheck.py` (the standard-library stamp and MCP-edit check shared by the relay, the ticket gate and
+evidence capture). Inert unless the session started with the project setting: it exits in about 12 ms
+over a bare Python start otherwise, and never runs in branch mode. The ticket gate and evidence capture
+run for every MCP tool (an exact plain-tool group plus an anchored `^mcp__` group) and count one as an
+edit from the session's generated list. Since plan step C13b the gate holds no project's tool names: a
+server's `read_only:` key (a tool of `edits:` to the values of its `action` argument that only read) goes into
+the generation record as `read_only_actions`, and the gate and evidence capture skip such a call (the same
+union as the edit lists); an engine's MCP edit is gated only while its project is generated or is the
+session's own. develop gained the
+generic `project-implementer` agent.
+
+**Project layer, step C8: the generator** (SIMP-D2-179, 2026-10-20; spec sections 3, 6, 7).
+`simplex project use <name>` refuses a project whose old brain branch still carries more than its
+systems.md section or shares no history with develop (`project_relay/changeover.py`; a manifest or an
+archived branch lifts both), validates the whole manifest (`manifest.py`) and generates its agents
+(`.claude/agents/<project>--<name>.md`), skills, `.mcp.json` servers and `settings.local.json` keys
+(`generator.py`), recording exactly what it added in `database/generated.json` and writing the setting
+last, with every step undone on a failure. Since C12a (SIMP-D1-131) several projects are generated side
+by side, each session uses only its own project's agents and skills (the agent guard refuses the others', and every one in a branch-mode session),
+`--clear` clears the setting only, `simplex project clean <name>|--all` removes generated files, and the way
+back to branch mode is `--clear`, then `clean --all`, then `git checkout <branch>`. The digest reads the project's
+systems file from the manifest's `systems:` key and adds a `GENERATED FILES DIFFER:` line when the
+record has drifted; doctor has a `generation record` check.
+Since C13a (SIMP-D1-139) `simplex project add <name> --path <dir> --prefix <PFX>` registers a new project with no
+brain branch: a `projects.yaml` entry with no `branch:`, and its ref file, `simplex-systems.md` and ticket database
+created in its own folder when missing; doctor accepts a branchless entry. C13 migrates existing projects the same way
+and archives their brain branches.
+
+**Checklist agent pass** (SIMP-D1-110, 2026-10-20). After a checklist is written the agent runs it first: the
+`checklist-pass` skill (`.claude/skills/checklist-pass/`: procedure, verifier brief, `make_brain_sandbox.sh` for a
+copy cut off from live data and the runner) and `simplex checklist marks <results.json>`, which puts the results
+into the dashboard's checklist runner as marks (merge, never over the user's), for any project's checklist.
+Evidence lives only in the runner: `git_commit.py commit` refuses an added `[agent]` line in a checklist, and
+`simplex checklist audit` and the digest's `Pending checklists:` line flag one.
+
+**Local CI** (SIMP-L3-059, 2026-10-20). GitHub Actions CI runs only by its manual button, since the private
+repo's minutes are billed (macOS 10x, Windows 2x; about 130 billed minutes per push). Each machine runs
+`simplex ci` for its own OS (`local_ci.py`): a fresh clone of HEAD, ruff, pytest and the bare-checkout doctor check
+(`--bootstrap` adds the installer and the readiness check, on every OS since SIMP-L3-050), posted as the GitHub commit status `local-ci/<macos|linux|windows>` through
+`gh`. `simplex ci status` shows the three, and `git_commit.py merge-master` refuses unless all three are green on
+develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). A commit that changes only docs/**, testing/** or top-level *.md keeps the marks of the newest commit before it that is green on all three. Doctor warns when gh is not logged in.
 
 ---
 

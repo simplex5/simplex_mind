@@ -2,7 +2,7 @@
 
 Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
-`hooks.db` (§4 — hook-layer session state + event log).
+`hooks.db` (§4 — hook-layer session state + event log, verification evidence and the agent launch log).
 Non-DB state also lives under `database/`: the subconscious index + miss-audit state (§5),
 `backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
 onboarding state) and the memory retire-sweep queue (§9) — all local, none committed.
@@ -12,10 +12,10 @@ personal keyword overlay `database/memory/subconscious_keywords.json` (§5), and
 `memory_sweep.log`). `subconscious_autotune_state.json` and `logs/subconscious_autotune.log`
 are leftovers of the retired autotune (SIMP-D2-130); nothing reads them and they can be
 deleted. `simplex bench` writes nothing under `database/`: its sandboxes and report live in
-`<system temp>/simplex-bench/`.
+`<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, which git ignores (config key `work_dir`, §8).
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–4), `ticket_db.py` (1–4), `conversation_db.py` (1–4) — declare an ordered
+(migrations 1–6), `ticket_db.py` (1–5), `conversation_db.py` (1–5) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -36,8 +36,11 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `memory_entries` | Long-term facts, insights, preferences, events, tasks, relationships |
 | `daily_logs` | Per-day summaries and raw logs (date-keyed) |
 | `memory_access_log` | Analytics trail — which entries were read/searched/updated, or injected by the memory-recall hook (`access_type = 'reference'`, SIMP-D2-072) |
+| `memory_nodes` | Context nodes of the memory tree (migration v6, SIMP-L3-028) |
+| `node_keywords` | Abstraction terms per node, one row per (node, term, source) (v6) |
+| `memory_node_links` | Which memory hangs under which node; a memory can sit under several (v6) |
 
-`memory_access_log` columns: `id`, `memory_id` (FK), `access_type` (`read`/`search`/`update`/`reference`), `query`, `accessed_at`, `session_id`.
+`memory_access_log` columns: `id`, `memory_id` (FK), `access_type` (`read`/`search`/`update`/`reference`), `query`, `accessed_at`, `session_id`. Migration v5 (SIMP-D1-064) rebuilds this table on databases where migration 2's rename had left its foreign key pointing at `memory_entries_old`; rows are kept, and it is a no-op on a healthy DB.
 
 ### `memory_entries` columns
 
@@ -67,6 +70,16 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 
 Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way without a successor and carry `retired <date>: <reason>` in `context`. Nothing is deleted; `memory_read --id` shows the chain.
 
+### Memory tree (migration v6, SIMP-L3-028)
+
+Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, parent_path)`, `node_keywords(term)`, `memory_node_links(node_id)`); `memory_entries` keeps every row, column and value. Managed by `memory_tree.py`; nothing reads the tree for recall yet.
+
+`memory_nodes` columns: `id`, `path` (UNIQUE, `<scope>/<context>/<sub-context>`: segments below the scope `[a-z0-9]+(-[a-z0-9]+)*`, at most 3 levels below the root), `scope` (the first segment: `'global'` or a project name as registered in `projects.yaml`), `parent_path` (NULL for a scope root, whose path is the scope itself and which is created on first use), `name` (display name; default the last segment with `-` as spaces), `description`, `embedding` / `embedding_model` (the vector of `"<name>. <description>"`; NULL when no backend is available), `is_active` (0 once merged into another node — nodes are never deleted), `created_at`, `updated_at`.
+
+`node_keywords` columns: `node_id`, `term` (`memory_tree.normalize_term` form), `weight`, `source` (`name` 1.0, `description` 0.7, `member` up to 0.6 — the 12 most distinctive tf × idf terms of the node's active linked memories against the active memories of its scope plus global; `miss` and `manual`), `created_at`. Primary key (`node_id`, `term`, `source`): a rebuild replaces the `name`/`description`/`member` rows and keeps `miss`/`manual`; readers take `MAX(weight)` per (node, term). A link, unlink or merge rebuilds the node; `retire_entry`, `restore_entry`, `supersede_entry` (the old entry), `delete_entry` and an `update_entry` of content, `is_active` or scope rebuild every node the entry hangs under, fail-open; a hard `delete_entry` removes the entry's links in its own transaction, and `update_entry` refuses a scope change that would leave the entry under a node of another scope.
+
+`memory_node_links` columns: `entry_id`, `node_id`, `source` (`write`, `backfill`, `miss`, `manual`), `created_at`. Primary key (`entry_id`, `node_id`). A memory links under a node of its own scope, or anywhere when global; moves and merges stay within one scope.
+
 ### Writers
 
 - `memory_write.py` — manual writes via CLI (`--supersedes`, `--authored` — SIMP-D2-093); near-duplicate guard before every plain write (SIMP-D2-094: coverage ≥ 0.85 on a visible entry refuses and names `--supersedes`/`--allow-duplicate`, ≥ 0.6 warns; outcomes in hooks.db `memory_write`/`dup`)
@@ -81,6 +94,7 @@ Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way
 - `embed_memory.py` — `store_embedding()` fills `embedding`/`embedding_model` (local fastembed `BAAI/bge-small-en-v1.5`, 384-dim; OpenAI fallback); `memory_write.py` auto-embeds each new entry
 - `memory_write.py --sync <date>` — `sync_log_to_db()` upserts `daily_logs`
 - `tickets/ticket_renumber.py` — rewrites legacy ticket ids in tags/content
+- `memory_tree.py` — `memory_nodes`, `node_keywords`, `memory_node_links` (`simplex memory tree add/move/merge/link/unlink`); `memory_write.py --path <node>` links a new entry (source `write`), and a `--supersedes` write inherits the old entry's links
 
 ### Readers
 
@@ -89,6 +103,7 @@ Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way
 - `semantic_search.py`
 - `memory_recall.py` (hook), `session_digest.py` (Recent Decisions by `authored_at`), `protocol_gate.py` (cadence via `MAX(created_at)`), `memory_sweep.py` (candidate scan), `memory_sync.py` (AUTO-SYNC block)
 - `agent_bench.py` (leak-guard fingerprint)
+- `memory_tree_cli.py` (`simplex memory tree show/keywords`), `memory_write.py` (`SUGGEST --path` lines from `memory_tree.nearest_nodes`)
 
 ---
 
@@ -111,6 +126,14 @@ not know, `SELECT *` tolerates the new columns, inserts name theirs. It does not
 findings, does not apply closure-guard rule 3, lists `merged` rows under `--all`, and its
 `--status` can re-status a merged ticket (`ticket_merge.py <ID> --undo` on new code repairs
 that). Nothing is damaged; the gaps close when the branch merges the change.
+Migration 5 (SIMP-D2-157) adds the ticket type `consideration`. The type list is a CHECK on
+`ticket_type`, so the table is rebuilt a third time by the same atomic pattern (`tickets` →
+`tickets_v4` → new `tickets` → copy by named column in rowid order → row-presence assertion →
+drop → indexes recreated), with every state check inside the `BEGIN IMMEDIATE`. No column
+changes; `ticket_findings` and `ticket_counter` are not touched. **Level-4 code on a level-5
+file** reads, lists, updates, merges and closes a consideration row like any other. It cannot
+create one or filter on the type, its digest counts open considerations in `Open: N`, and it
+does not apply the subject rule.
 
 **One database per project:** each project registered in `projects.yaml` has its own DB at
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
@@ -132,7 +155,7 @@ are historical records and are not rewritten.
 
 | Table | Purpose |
 |-------|---------|
-| `tickets` | Bug/feature/task/improvement/documentation tracking |
+| `tickets` | Bug/feature/task/improvement/documentation/consideration tracking |
 | `ticket_findings` | What was found while a ticket was being worked (SIMP-D2-155) — one row per finding, numbered per ticket |
 | `ticket_counter` | Auto-increment counter for the numeric segment of ticket IDs |
 
@@ -141,7 +164,7 @@ are historical records and are not rewritten.
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | TEXT PK | Format: `<PREFIX>-<MACHINE>-NNN` (e.g. `SIMP-L1-042`; prefix + machine id from projects.yaml; `NNN` = 3-digit minimum, grows past 999) |
-| `ticket_type` | TEXT | `bug`, `feature`, `task`, `improvement`, `documentation` |
+| `ticket_type` | TEXT | `bug`, `feature`, `task`, `improvement`, `documentation`, `consideration` (v5, SIMP-D2-157: a problem seen on placeholder content that may still apply once real content replaces it; needs a `subject`; never in the `--next` bug order); enforced by a CHECK constraint |
 | `status` | TEXT | `open`, `in_progress`, `blocked`, `pending_user_verification` (fix awaiting the user's test — non-terminal), `done`, `wont_fix`, `merged` (v4: set only by `merge_ticket`, never by `--status`; a pointer — hidden from open counts and from `--all`) |
 | `priority` | TEXT | `low`, `medium`, `high`, `critical` |
 | `title` | TEXT | Short description |
@@ -156,7 +179,7 @@ are historical records and are not rewritten.
 | `split_from` | TEXT | The ticket that was being worked when this entirely new bug was found (also set by `promote_finding`); indexed; read by protocol_gate's reframe check |
 | `user_facing` | INTEGER | 1 when the change alters what the user runs/reads/sees (migration v3, SIMP-D2-080); set-only. Drives closure-guard rule 2 |
 | `checklist` | TEXT | Path of the manual-test checklist (`testing/<date>/NN-<date>_<slug>-manual-tests.md`, validated to exist); required before a user-facing ticket can park at `pending_user_verification` |
-| `subject` | TEXT | Group slug for related tickets (kebab-case, ≤ 40 chars, e.g. `mob-combat`); indexed (v4, SIMP-D2-155) |
+| `subject` | TEXT | Group slug for related tickets (kebab-case, ≤ 40 chars, e.g. `mob-combat`); indexed (v4, SIMP-D2-155); required on a `consideration`, where it names the placeholder content the ticket waits on and cannot be cleared (v5) |
 | `epic` | TEXT | Id of the ticket in the SAME DB that acts as this one's epic; validated to exist, one level deep (an epic has no epic); indexed (v4) |
 | `merged_into` | TEXT | Set with status `merged`: the ticket this one was folded into; indexed (v4) |
 
@@ -180,7 +203,7 @@ are historical records and are not rewritten.
 ### Writers
 
 - `ticket_create.py` — manual ticket creation; warns on near-duplicate titles via `find_similar_tickets()` (SIMP-D2-071, advisory)
-- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; rule 2 (SIMP-D2-080) denies `pending_user_verification` on `user_facing` rows without a recorded `checklist` and `done`/`wont_fix` without checklist + confirmation; outcomes logged to hooks.db event `closure_guard`
+- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; rule 2 (SIMP-D2-080) denies `pending_user_verification` on `user_facing` rows without a recorded `checklist` and `done`/`wont_fix` without checklist + confirmation; outcomes logged to hooks.db event `closure_guard`; `--type` re-types a ticket (SIMP-D2-157): refused on a merged ticket, a user-reported bug leaves `bug` only with a `user_confirmed` string (hooks.db reason `retype:<type>`), and the write appends the note `Re-typed <old> -> <new>`
 - `ticket_update.py` → `add_finding()` / `resolve_finding()` / `promote_finding()` (SIMP-D2-155) — findings on the ticket being worked; closure-guard rule 3 denies `pending_user_verification`/`done`/`wont_fix` while one is `open` (hooks.db reason `findings:open`); `promote_finding` mints an open agent_found bug (user_report when the finding was found by the user) with `split_from` set
 - `ticket_merge.py` → `merge_ticket()` / `unmerge_ticket()` — child becomes one finding on the parent and status `merged`; one transaction (`--dry-run` rolls it back); the parent inherits the child's unmet closure requirements
 - `checklist_new.py` — records the scaffolded checklist path (`checklist` column) and, with `--mark-user-facing`, the flag
@@ -193,13 +216,13 @@ are historical records and are not rewritten.
 - `ticket_list.py` — list/filter tickets (`--all-projects` iterates every project's DB; `--query` LIKE-searches title+description across all statuses, uncapped; `--next N`, `--subject`, `--epic`, `--group-by subject|epic`, `--epics` — SIMP-D2-155; order is priority, then `created_at`, then rowid)
 - `ticket_read.py` — read single ticket by ID, with its findings and merge pointer
 - `memory_post_run.py` — reads open tickets for dedup before creating new ones
-- `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`); open bugs by subject and the open-findings summary (SIMP-D2-155)
+- `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`); open bugs by subject and the open-findings summary (SIMP-D2-155); open considerations by subject, left out of the open count (SIMP-D2-157); the `RESUME:` line, read from the newest note starting `HAND-OVER:` on an open, in-progress, blocked or parked ticket (SIMP-D1-079)
 - `checklist_new.py` — reads the ticket's `accepted_limit` findings into the scaffold's Known limits section
-- `scripts/statusline.sh` — read-only counts by status; `merged` is not active
+- `scripts/statusline.sh` — read-only counts by status; `merged` is not active; open considerations are counted apart (SIMP-D2-157)
 - `tickets/pretooluse_gate.py` — read-only: any open/in_progress/pending_user_verification ticket created or touched since session start (SIMP-D2-071/099); session start = the SessionStart stamp in hooks.db (SIMP-D2-108)
 - `memory/memory_sweep.py` — read-only `get_ticket()` per cited ticket id for the `closed-ticket` rule (SIMP-D2-102)
 - `checklist_audit.py` / `checklist_complete.py` — read ticket status/titles for the checklist staleness report and the review summary
-- `memory/protocol_gate.py` — read-only; cadence counts `resolved_at`, the reframe check joins `split_from`/`origin`
+- `memory/protocol_gate.py` — read-only; cadence counts `resolved_at`, the reframe check joins `split_from`/`origin`; the delegation check reads `MAX(created_at)` / `MAX(updated_at)` (also in the DB of a ticket a launch names), and the clear-due check reads tickets resolved since its mark and the ones parked now (both SIMP-D1-079)
 - `doctor.py` — `ticket DBs` and `closure-guard schema` checks
 - `agent_bench.py` — leak guard fingerprints every registered tickets.db before and after each run
 
@@ -216,8 +239,8 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 | `sessions` | One row per Claude Code session (UUID, project, timestamps) + `header` / `keywords` (deterministic, built at ingest — migration v4, SIMP-D2-043) and `summary` / `summary_source` (written by the distiller, SIMP-D2-046) |
 | `messages` | Verbatim transcript messages (role, content, timestamp) plus compact tool rows — `kind` = `text` / `tool_use` / `tool_result` (migration v3, SIMP-D2-073) |
 | `messages_fts` | FTS5 full-text index over message content |
-| `message_usage` | Per-response API token counts (uuid, session_id, timestamp, model, input/output/cache_creation/cache_read tokens); includes tool-call-only responses that never reach `messages`; survives Claude Code's ~30-day JSONL cleanup and `conversation_purge.py` by default (`--with-usage` deletes it) |
-| `ingest_state` | Per-file byte offsets for incremental ingestion; since migration v4 keyed by (`source_dir`, `file_name`) with a `tail_hash` fingerprint of the bytes before the offset — a rewritten file reparses in full (SIMP-D2-041); legacy rows (`source_dir=''`) are adopted on first lookup |
+| `message_usage` | API token counts, one row per transcript record (`uuid`, `session_id`, `timestamp`, `model`, input/output/cache_creation/cache_read tokens). Migration v5 (SIMP-D1-079) adds `message_id` (the API response the record belongs to), `agent_id` / `agent_type` / `ticket` (set on a subagent's rows, NULL on the main session's) and `counted`. A response is written as several records, so one row per (`session_id`, `message_id`) carries `counted = 1` (the record ingested last, which holds the full figure) and every total sums `WHERE counted = 1`. Rows stored before v5 have no `message_id`: the migration flags as `counted = 0` all but one row of each group with the same session, model and four figures, and one `simplex history ingest --force` per machine gives the rows of transcripts still on disk their `message_id`, which makes them exact (a forced ingest also brings back a purged session whose JSONL file still exists: see the `conversation_ingest.py` writer below). Nothing is deleted. Includes tool-call-only responses that never reach `messages`; survives Claude Code's ~30-day JSONL cleanup and `conversation_purge.py` by default (`--with-usage` deletes it) |
+| `ingest_state` | Per-file byte offsets for incremental ingestion; since migration v4 keyed by (`source_dir`, `file_name`) with a `tail_hash` fingerprint of the bytes before the offset — a rewritten file reparses in full (SIMP-D2-041); legacy rows (`source_dir=''`) are adopted on first lookup; subagent transcripts (`agent-<id>.jsonl`) have their own rows, keyed by their `subagents/` folder (SIMP-D1-079) |
 | `distilled_sessions` | Distiller coverage: `session_id`, `distilled_at`, `model`, `candidates_n`, `summary_chars` (SIMP-D2-046; created lazily by distiller.py) |
 
 ### `messages` columns
@@ -241,18 +264,24 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
   `projects.yaml`); incremental via byte offsets; emits text rows plus `tool_use`/`tool_result`
   rows (SIMP-D2-073). Triggered by the Stop hook in
   `.claude/settings.json` after every response, plus an optional 5-minute cron as safety net.
+  Subagent transcripts (`<session>/subagents/agent-<id>.jsonl` under each source dir) are read
+  for token usage only: their rows go to `message_usage` under the parent session with
+  `agent_id`, `agent_type` (the sibling `.meta.json`, `agentType`) and `ticket` (the first
+  ticket id in the agent's first prompt, else in the launch description); their messages are
+  not stored (SIMP-D1-079). `--force` re-ingests every file regardless of `ingest_state`, so a session removed with `conversation_purge.py` comes back unless its JSONL file was deleted first.
 - `conversation_purge.py` — deletes `messages` rows by project/age/session (the `messages_ad`
   trigger keeps `messages_fts` consistent), tombstones `sessions` (`message_count = 0`);
   `--with-usage` additionally deletes `message_usage` + the session rows. `ingest_state`
-  untouched — byte offsets prevent purged content from silently re-ingesting. See PRIVACY.md.
+  untouched — byte offsets prevent purged content from silently re-ingesting, except when a transcript is read from the start again: under `--force`, or when the file was rewritten or shrank since its last ingest. See PRIVACY.md.
 
 ### Readers
 
-- `conversation_read.py` — list sessions (`--query` ranks by keyword coverage), session views (header + outline by default; `--full` head+tail truncated; `--query` context windows; `--around` one window), FTS search grouped by session with `--kind`, recent messages, stats incl. per-kind counts
+- `conversation_read.py` — list sessions (`--query` ranks by keyword coverage), session views (header + outline by default; `--full` head+tail truncated; `--query` context windows; `--around` one window), FTS search grouped by session with `--kind`, recent messages, stats incl. per-kind counts, session and subagent transcript file counts, token totals over `counted = 1` rows with the subagents' share and the number of uncounted rows
+- `agent_usage.py`: `simplex cost`, tokens per session split into main session and subagents, one session by agent (`--session`), one ticket (`--ticket`); sums `counted = 1` rows of `message_usage`; opens the DB read-only and refuses while `user_version` is below 5 (SIMP-D1-079)
 - `memory/distiller.py` — reads quiet undistilled sessions, writes `sessions.summary` + `distilled_sessions` (SIMP-D2-046)
 - `subconscious/subconscious_audit.py` — weekly miss audit; reads user `text` rows read-only to label prompts (SIMP-D2-130)
 - `subconscious/subconscious_mine.py` — manual trigger-gap research
-- `doctor.py` — `conversation DB` and `db integrity` checks
+- `doctor.py` — `conversation DB`, `ingest freshness` and `db integrity` checks; `ingest freshness` and the session digest share `conversation_ingest.ingest_health()` (read-only, SIMP-D2-147)
 
 ---
 
@@ -269,14 +298,17 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 |-------|---------|
 | `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`). The row `hook = 'session'` carries the authoritative `session_start`, stamped by the SessionStart digest (`stamp_session_start`, SIMP-D2-108) and preferred by the ticket-gate and protocol_gate over their lazy stamps |
 | `hook_events` | Append-only observability log of every hook check outcome. Columns: `id`, `session_id`, `hook`, `check_name`, `outcome`, `reason`, `duration_ms`, `created_at`; two indexes; auto-pruned past `RETENTION_DAYS = 90` |
-| `evidence` | Verification evidence (SIMP-D2-042): `id`, `session_id`, `kind` (`edit` / `test` / `lint` / `build`), `tool`, `passed` (1/0/NULL), `scope` (file suffix — `docs:` prefix for docs-only — or the command), `created_at`; same retention |
+| `evidence` | Verification evidence (SIMP-D2-042): `id`, `session_id`, `kind` (`edit` / `test` / `lint` / `build` / `commit`; a `commit` row is written when the command runs `git commit` or `git_commit.py commit`, beside any test row of the same command, with `passed = 1` only when the output shows the commit; SIMP-D1-079), `tool`, `passed` (1/0/NULL), `scope` (file suffix — `docs:` prefix for docs-only — or the command), `created_at`; same retention |
+| `agent_launches` | One row per subagent launch the agent guard saw (SIMP-D1-079): `id`, `session_id`, `tool_use_id`, `agent_type`, `ticket` (every ticket id the launch's description and prompt name, comma-joined, at most 8), `model` and `effort` (what the agent's definition file sets; NULL for a type that has no file), `outcome` (`launched` / `refused`), `reason` (`definition-file`, `definition-file:no-model` / `:no-effort` / `:no-model,no-effort`, `allow-list`, `own-model` / `own-effort` / `own-model-effort`, `no-definition-file`), `description` (first 200 chars), `created_at`; one index (`session_id`, `created_at`); same retention, pruned on each launch write. A resumed agent is not a new launch and gets no row |
+| `recall_log` | One row per `memory_recall` decision (SIMP-L3-030) — fired, or skipped on no-match; none for short/command prompts, task notifications, harness prompts or degraded runs: `id`, `session_id`, `prompt_excerpt` (first 2,000 chars), `transcript_path` (from the hook payload), `situation_terms` (JSON `[[term, weight, source], ...]` since SIMP-L3-033: the prompt's terms at 1.0, the last three turns' at 0.6/0.4/0.25 and the tickets in play at 0.5, at most 8 per turn or ticket; older rows hold a plain list of the prompt's signal tokens and replay on the prompt alone), `lit_nodes` (JSON `[[path, strength], ...]`, the 10 brightest memory-tree nodes the walk lit; NULL on rows written before SIMP-L3-033), `injected` (JSON list of the entry ids injected, `[]` on no-match), `scope` (the pool the hook decided against: the active project or `global`; added by an idempotent ALTER on open, NULL on rows written before it), `created_at`; one index (`session_id`, `created_at`); same retention, pruned on each write, except rows a `recall_misses` row points at. `simplex memory miss --at` adds rows built from conversation history (`situation_terms` NULL, `scope` from the message's `git_branch` through projects.yaml). `--eval` replays each row in its scope (a NULL scope is derived from the session's conversation messages, else the current pool with a note) against the entries created by its `created_at` |
+| `recall_misses` | One row per memory that should have been shown in a session and was not (SIMP-L3-030): `id`, `session_id`, `recall_log_id` (the prompt that should have shown it; NULL when the session has no row), `entry_id`, `detected_by` (`manual` / `overlap-write`), `refile_state` (`none`), `created_at`; UNIQUE index (`session_id`, `entry_id`); never pruned. Written by `recall_miss.record_miss()` only |
 
 ### Writers / Readers
 
-- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `evidence_capture.py` (evidence rows), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`)
-- Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), same hooks for their own state
+- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `pip_guard.py`, `evidence_capture.py` (evidence rows), `agent_guard.py` (launch rows, its invocation events, its degraded flag), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`; recall misses through `recall_miss.record_miss`), `memory/memory_recall.py` (`recall_log` rows), `memory/recall_miss.py` (`recall_misses`, and `recall_log` rows for `--at`)
+- Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), `agent_usage.py` (`simplex agents`, read-only), `memory_recall.py --explain --eval` (`recall_log`, `recall_misses`, read-only), `protocol_gate.py` (`agent_launches` for its delegation check, `commit` evidence for its clear-due check), same hooks for their own state
 
-Recall hooks log every invocation as `hook = memory_recall|subconscious_recall`, `check_name = invocation`, outcome `fired`/`skipped`/`degraded`; skip reasons include `short-or-command-prompt`, `task-notification` (SIMP-D2-020), `harness-prompt` (memory_recall only, SIMP-D2-133), `no-index`, `all-pieces-cooling`, `no-match`.
+Recall hooks log every invocation as `hook = memory_recall|subconscious_recall`, `check_name = invocation`, outcome `fired`/`skipped`/`degraded`; skip reasons include `short-or-command-prompt`, `task-notification` (SIMP-D2-020), `harness-prompt` (both hooks; SIMP-D2-133, SIMP-D2-148), `no-index`, `all-pieces-cooling`, `no-match`. The agent guard logs `hook = agent_guard`, `check_name = invocation`: `fired` when it refuses, `skipped` otherwise, with reason `launch:<type>:<reason>` or `write:<type>:<reason>`, `ungated-tool` or `main-session`.
 
 ---
 
@@ -358,6 +390,11 @@ present+true = onboarded; missing with no local state = fresh clone (run onboard
 missing but databases exist = lost config (run `init.py --mark-onboarded`, never
 re-onboard). Also holds user-supplied project metadata (name, description, tech stack,
 ticket prefix) — see PRIVACY.md.
+Two optional keys are set by hand and read by tools; `init.py` merges into the file and leaves
+them alone: `work_dir` (root of the per-ticket scratch folders `simplex review-package` writes
+and the agent guard keeps report-only agents' writes in; default `<repo>/.work/` of the ticket's own checkout) and
+`clear_context_tokens` (the context size from which the protocol gate's clear demand counts a
+context as large; a positive whole number, default 500,000).
 
 ## 9. `database/memory/memory_sweep_state.json` — pending retire candidates
 

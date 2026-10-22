@@ -127,7 +127,7 @@ def main():
 
     print("\nRuntime initialized.\n")
     if not args.mark_onboarded:
-        print("Next: finish setup with SETUP.md \"Initialize\" (macOS/Linux: scripts/bootstrap.sh,")
+        print("Next: finish setup with SETUP.md \"Initialize\" (scripts/bootstrap.sh, Git Bash on Windows,")
         print("      which also runs this step). A fresh clone needs no git_commit.py init.")
 
 

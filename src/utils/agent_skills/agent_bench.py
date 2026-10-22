@@ -71,8 +71,10 @@ CHILD_SETTINGS = json.dumps({"disableAllHooks": True})
 # effort under test, so the child gets none of it — only machine config it needs.
 CHILD_ENV_KEEP = {"CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CONFIG_DIR"}
 # Never inherited by anything the bench spawns: an OpenAI key turns the sandbox's
-# embedding fallback into paid calls; VIRTUAL_ENV points at the real brain venv.
-ENV_DROP = {"OPENAI_API_KEY", "VIRTUAL_ENV"}
+# embedding fallback into paid calls; VIRTUAL_ENV points at the real brain venv;
+# SIMPLEX_PROJECT is a setting-mode session's project (SIMP-D1-121), which would
+# make the sandbox's brain tools warn about, or route to, a real project.
+ENV_DROP = {"OPENAI_API_KEY", "VIRTUAL_ENV", "SIMPLEX_PROJECT"}
 
 # Claude Code on Windows gives a session its Bash tool only when it finds Git Bash:
 # at DEFAULT_GIT_BASH or via CLAUDE_CODE_GIT_BASH_PATH. Users with Git elsewhere set
@@ -666,8 +668,20 @@ def _new_tickets(ctx):
     return {i: r for i, r in _tickets(ctx).items() if int(i.rsplit("-", 1)[1]) > 6}
 
 
-# The interpreter the child session types: `py` on Windows, the venv/system python3 elsewhere.
-PYCMD = "py" if os.name == "nt" else "python3"
+def bench_python(root: Path = REPO_ROOT, windows: bool = IS_WINDOWS) -> str:
+    """The interpreter the child session types for brain tools: on Windows the brain
+    venv's python.exe when it exists, since the requirements live only in the venv, else
+    `py` (SIMP-L3-050); the venv/system python3 elsewhere."""
+    if not windows:
+        return "python3"
+    venv = root / "venv" / "Scripts" / "python.exe"
+    if not venv.is_file():
+        return "py"
+    path = venv.as_posix()  # forward slashes: the child's Bash tool is Git Bash
+    return f'"{path}"' if " " in path else path
+
+
+PYCMD = bench_python()
 
 PREAMBLE = f"""\
 Bookkeeping for the {PROJECT} project. You are the scribe for the simplex_mind brain in the

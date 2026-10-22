@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Nine read-only checks per prompt:
+Fourteen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -29,27 +29,53 @@ Nine read-only checks per prompt:
 5. Ref-file drift — the active project's ref file was modified after this
    session started (SIMP-D2-062): the SessionStart injection is a snapshot
    (prompt-cache law forbids re-injecting it), so demand a re-read once.
+   When the file was too large to inject (5b), the demand says so instead.
+5b. Ref file unread (SIMP-D2-176) — SessionStart left the ref file out
+   because it was too large for Claude Code's 10,000-character hook limit
+   (hooks.db REF_FILE_HOOK mode 'read') and evidence capture has recorded no
+   whole Read of it yet -> demand the read EVERY prompt, with a
+   `[ref-file-unread: …]` marker. A new SessionStart (a compaction included)
+   writes the state afresh, so the demand returns after one.
 6. Branch drift — the simplex_mind checkout is on a different branch than
    the one this session started on (SIMP-D2-061): ticket/memory routing now
    follows the new branch while the session's context (and any subagent
    definitions loaded at launch) belong to the old one. Fires EVERY prompt
    while drifted, with a `[branch-drift: …]` marker — branch switches are
-   session boundaries.
+   session boundaries. When the session's stamp names a project
+   (SIMP-D1-121), routing stays with that project and the demand says so.
+6b. Setting drift (SIMP-D1-121) — the active_project setting in
+   database/config.json differs from the project this session's
+   SessionStart stamp recorded: the context belongs to the start. Fires
+   EVERY prompt while drifted, with a `[setting-drift: …]` marker. A setting
+   that names no registered project counts as none here; instead it gets a
+   once-per-session demand with a `[setting-invalid: …]` marker.
 7. Pending distiller candidates — the memory distiller queued candidates
    that await the user's approve/reject (SIMP-D2-046); same shape as the
    subconscious audit check, once per session.
 8. Pending retire candidates — the weekly memory sweep queued entries to
    retire (SIMP-D2-102); re-surfaced once per session, never applied.
-9. Preference/correction detector — the user's own words carry a directive
-   or correction and memory.db has not been written since (SIMP-D2-095):
-   demand the write.
-8. Preference / correction detector (SIMP-D2-095) — the user's own words
+9. Preference / correction detector (SIMP-D2-095) — the user's own words
    match a directive shape ("from now on", "i'd prefer", "stop doing",
    "don't push …", "you keep …") -> demand the memory.db write now; on the
    NEXT prompt, if no write followed, re-demand once. Pasted documents,
    harness-composed prompts and slash commands never count; one detection
    per PREF_THROTTLE prompts; the matched phrase is the hooks.db reason.
    Replay over 635 user-authored prompts on 2026-09-06: 2.8% fire rate.
+10. Delegation (SIMP-D1-079) — 3+ agents launched in this session (hooks.db
+   agent_launches, written by agent_guard.py; the allow-list types Explore,
+   Plan and claude-code-guide left out) later than the newest write to the
+   routed tickets.db or to the DB of a ticket a launch names -> demand a
+   dispatch note on each work ticket. Repeats at most every
+   DELEGATION_NAG_EVERY prompts while it holds.
+11. Clear due (SIMP-D1-079) — a piece of work was completed since the last
+   mark (a commit that happened, from hooks.db evidence; or a ticket in the
+   routed tickets.db resolved since the mark, or parked now and not parked
+   when the gate last looked) and the session's context is large
+   (the last response's input + cache tokens, read from the tail of the
+   transcript the payload names; CLEAR_CONTEXT_TOKENS, or config.json
+   `clear_context_tokens`) -> demand the HAND-OVER: note and tell the user
+   to /clear. No hook can run /clear itself. Once per completed piece; an
+   unreadable transcript is silent.
 Plus one measurement that never demands: cadence_followup logs whether a
 cadence demand was followed by a memory write within two prompts (the
 evidence a Stop-hook block mode would need).
@@ -63,7 +89,9 @@ Guarantees:
   to database/hooks.db — durable session throttle state plus an append-only
   event log, replacing the leaked temp-dir JSON files (SIMP-D2-038).
 - Throttled: the cadence nag repeats at most every CADENCE_NAG_EVERY prompts
-  while the condition holds; the subconscious audit and substitution nag once per session.
+  while the condition holds, the delegation demand every DELEGATION_NAG_EVERY;
+  the subconscious audit and substitution nag once per session; clear-due
+  once per completed piece.
 - Background-task notifications and harness-sent prompts are not the user's
   turn (SIMP-D2-148): the gate returns before loading its state, so they count
   toward no prompt window and consume no once-per-session demand — whatever
@@ -112,6 +140,15 @@ CADENCE_THRESHOLD = 5        # resolved tickets since last memory write that tri
 CADENCE_NAG_EVERY = 10       # min prompts between repeated cadence nags
 SUBSTITUTION_STALE_HOURS = 2   # memory.db must be at least this silent
 SUBSTITUTION_FRESH_HOURS = 24  # auto-memory write must be at most this old
+DELEGATION_THRESHOLD = 3     # launches since the last ticket write that trigger the demand
+DELEGATION_NAG_EVERY = 3     # min prompts between repeated delegation demands
+DELEGATION_NAMED = 5         # launches named in the demand; the rest are counted
+CLEAR_CONTEXT_TOKENS = 500_000   # a context this size is "large"; config.json clear_context_tokens overrides
+CLEAR_NAMED = 4              # completed things named in the demand; the rest are counted
+# How much of the transcript's end is read for the last response's usage: a
+# first look, then a wider one for a transcript that ends in large tool results
+# (the reader and its windows live in hook_state since SIMP-L3-033).
+TRANSCRIPT_TAIL_BYTES = hook_state.TRANSCRIPT_TAIL_BYTES
 EPOCH = "1970-01-01 00:00:00"
 
 PREAMBLE = (
@@ -326,8 +363,10 @@ def check_reframe(state: dict) -> str:
     )
 
 
-def check_ref_drift(state: dict, active) -> str:
-    """Active project's ref file modified after session start -> re-read demand, once."""
+def check_ref_drift(state: dict, active, session_id: str = None) -> str:
+    """Active project's ref file modified after session start -> re-read demand, once.
+    In read mode (SIMP-D2-176) nothing was injected, so the demand says the
+    file must be read again rather than calling the copy a snapshot."""
     if "ref_drift" in state["once"]:
         return ""
     if not active or not active.get("ref_file"):
@@ -340,6 +379,14 @@ def check_ref_drift(state: dict, active) -> str:
     if path.stat().st_mtime <= start:
         return ""
     state["once"].append("ref_drift")
+    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id) if session_id else None
+    if isinstance(ref, dict) and ref.get("mode") == "read":
+        return (
+            f"- REF FILE CHANGED: {path.as_posix()} was modified after this session started. "
+            f"It was too large to inject at SessionStart, so a read of it from before the change "
+            f"is out of date — Read the whole file again now and follow the current version for "
+            f"the rest of the session."
+        )
     return (
         f"- REF FILE CHANGED: {path.as_posix()} was modified after this session started. "
         f"The copy injected at SessionStart is a snapshot — Read the file now and follow "
@@ -347,7 +394,29 @@ def check_ref_drift(state: dict, active) -> str:
     )
 
 
-def check_branch_drift(state: dict) -> str:
+def check_ref_unread(session_id: str, state: dict) -> str:
+    """The ref file SessionStart could not inject has not been Read yet ->
+    demand every prompt until evidence capture records the read (SIMP-D2-176)."""
+    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id)
+    if not isinstance(ref, dict) or ref.get("mode") != "read" or ref.get("read_at"):
+        return ""
+    state["ref_unread"] = ref.get("path")
+    return (
+        f"- REF FILE NOT READ: {ref.get('path')} ({ref.get('lines')} lines) was too large for "
+        f"Claude Code's 10,000-character hook limit, so it was not injected at session start. "
+        f"Read the whole file now with the Read tool, before anything else, and follow it for "
+        f"the rest of the session."
+    )
+
+
+def stamped_project(session_id: str):
+    """The project this session's SessionStart stamp recorded (SIMP-D1-121),
+    or None: branch mode, or a session that started before the setting."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    return (stamp.get("project") or None) if isinstance(stamp, dict) else None
+
+
+def check_branch_drift(state: dict, stamped: str = None) -> str:
     """Checkout branch differs from the session's starting branch -> demand every prompt."""
     current = project_resolver._get_current_branch()
     if not current:
@@ -359,6 +428,17 @@ def check_branch_drift(state: dict) -> str:
     if current == start_branch:
         return ""
     state["branch_drift"] = [start_branch, current]
+    if stamped:
+        # Setting mode: tickets and memory route by the session's stamp, not
+        # the branch (SIMP-D1-121); only the brain code changed with the checkout.
+        return (
+            f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
+            f"the checkout is now on '{current}'. Ticket and memory routing stays with this "
+            f"session's project '{stamped}', but the brain code that runs changed with the "
+            f"checkout, while your context (and any subagent definitions loaded at launch) belong "
+            f"to '{start_branch}'. Return to '{start_branch}', or start a new session (/clear or a "
+            f"fresh claude; a resumed session keeps its project and its starting branch)."
+        )
     return (
         f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
         f"the checkout is now on '{current}'. Ticket and memory writes route by the CURRENT "
@@ -366,6 +446,56 @@ def check_branch_drift(state: dict) -> str:
         f"to '{start_branch}'. Branch switches are session boundaries: return to "
         f"'{start_branch}', or start a new session on '{current}'. Until then pass explicit "
         f"--target/--scope on every write and expect recall to differ."
+    )
+
+
+def check_setting_drift(state: dict, stamped: str = None) -> str:
+    """The active_project setting differs from the project this session was
+    stamped with (SIMP-D1-121) -> demand every prompt, like branch drift.
+    A setting that names no registered project counts as none: sessions
+    ignore it, so a restart would not change anything (check_setting_invalid
+    says so instead)."""
+    live = project_resolver.get_active_setting()
+    if not project_resolver.is_valid_project_name(live):
+        live = None
+    start = stamped or None
+    if start == live:
+        return ""
+    state["setting_drift"] = [start, live]
+    if start:
+        routing = (f"Hooks and shell-run brain tools keep routing tickets and memory to this "
+                   f"session's project '{start}' for as long as this session lasts, a resumed "
+                   f"session included.")
+    else:
+        routing = ("This session started with no project, so hooks now follow the new setting "
+                   "while the context does not.")
+    return (
+        f"- SETTING DRIFT: the active_project setting changed after this session started "
+        f"(started with {start or 'no project'}, setting now {live or 'none'}). The session's "
+        f"context (its ref file, its agents) belongs to its start. {routing} Start a new "
+        f"session to pick up the new setting (/clear or a fresh claude; a resumed session "
+        f"keeps its project)."
+    )
+
+
+def check_setting_invalid(state: dict) -> str:
+    """The active_project setting names something that is not a registered
+    project (renamed or removed in projects.yaml, or a hand edit): every
+    session and brain tool ignores it (SIMP-D1-121) -> demand once per session."""
+    if "setting_invalid" in state["once"]:
+        return ""
+    live = project_resolver.get_active_setting()
+    if not live or project_resolver.is_valid_project_name(live):
+        return ""
+    state["once"].append("setting_invalid")
+    state["setting_invalid"] = live
+    return (
+        f"- SETTING INVALID: the active_project setting in database/config.json names "
+        f"'{live}', which is not a registered project in projects.yaml. Sessions and brain "
+        f"tools ignore it and fall back to the next source (the branch, when nothing else "
+        f"names a project); restarting does not change that. Tell the user, and run simplex "
+        f"doctor: either register the project in projects.yaml or point the setting at a "
+        f"registered project."
     )
 
 
@@ -447,11 +577,247 @@ def check_preference(prompt: str, last_mem, state: dict, reasons: dict) -> str:
     return "\n".join(out)
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _ticket_columns(con) -> set:
+    return {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
+
+
+def _allow_without_file() -> tuple:
+    """The agent guard's allow list. Imported when the check runs, inside its
+    own try: a broken agent_guard degrades this one check, not the gate."""
+    try:
+        from ..agent_guard import ALLOW_WITHOUT_FILE
+    except ImportError:
+        from agent_guard import ALLOW_WITHOUT_FILE
+    return tuple(ALLOW_WITHOUT_FILE)
+
+
+def _ticket_dbs(launches) -> list:
+    """The routed tickets.db first, then the DB of every ticket the launches
+    name (by its prefix: a project in projects.yaml, or the brain itself).
+    A work ticket may live outside the routed DB (--target, a brain ticket
+    worked from a project branch); its note must quiet the demand too."""
+    paths = [Path(project_resolver.get_ticket_db_path(None))]
+    for row in launches:
+        for ticket_id in (row["ticket"] or "").split(","):
+            ticket_id = ticket_id.strip()
+            if not ticket_id:
+                continue
+            name = project_resolver.infer_project_from_prefix(ticket_id)
+            if not name:
+                continue
+            path = Path(project_resolver.get_ticket_db_path(name))
+            if path not in paths:
+                paths.append(path)
+    return paths
+
+
+def _newest_ticket_write(paths: list):
+    """Newest created_at/updated_at over the ticket DBs, or None when the
+    routed one (the first) lacks the columns: an un-migrated state, skipped.
+    Another DB that is missing or unreadable is left out."""
+    newest = EPOCH
+    for i, path in enumerate(paths):
+        try:
+            con = _read_only(path)
+            try:
+                if not {"created_at", "updated_at"} <= _ticket_columns(con):
+                    if i == 0:
+                        return None
+                    continue
+                row = con.execute("SELECT MAX(created_at), MAX(updated_at) FROM tickets").fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            if i == 0:
+                raise
+            continue
+        newest = max(newest, row[0] or EPOCH, row[1] or EPOCH)
+    return newest
+
+
+def check_delegation(session_id: str, state: dict, reasons: dict) -> str:
+    """3+ agents launched this session after the newest ticket write -> demand
+    the dispatch notes (SIMP-D1-079: a dispatch is recorded when it happens).
+
+    Counts launches the agent guard let through, the allow-list types left out
+    (a search or a plan is not a dispatch of work). "Ticket write" is the newest
+    created_at/updated_at in the routed tickets.db and in the DB of any ticket a
+    launch names: notes, findings and status changes all move updated_at.
+
+    When no counted launch names a ticket (lookups in a `question:` session,
+    which has no ticket to write on) the demand is made once and again only
+    after a further launch; it always ends with the way out."""
+    if state["prompts"] - state.get("delegation_last_nag", -DELEGATION_NAG_EVERY) < DELEGATION_NAG_EVERY:
+        return ""
+    allow = _allow_without_file()
+    marks = ",".join("?" * len(allow))
+    con = hook_state.get_connection()
+    try:
+        launches = con.execute(
+            "SELECT id, agent_type, ticket, created_at FROM agent_launches "
+            f"WHERE session_id = ? AND outcome = 'launched' AND agent_type NOT IN ({marks}) "
+            "ORDER BY id", (session_id, *allow)).fetchall()
+    finally:
+        con.close()
+    if len(launches) < DELEGATION_THRESHOLD:
+        return ""
+    last_write = _newest_ticket_write(_ticket_dbs(launches))
+    if last_write is None:
+        return ""
+    unrecorded = [r for r in launches if r["created_at"] > last_write]
+    if len(unrecorded) < DELEGATION_THRESHOLD:
+        return ""
+    newest = unrecorded[-1]["id"]
+    if not any(r["ticket"] for r in unrecorded) and newest <= state.get("delegation_nagged_id", 0):
+        return ""
+    state["delegation_nagged_id"] = newest
+    state["delegation_last_nag"] = state["prompts"]
+    reasons["delegation"] = f"{len(unrecorded)} launches since {last_write}"
+    named = ", ".join(
+        f"{r['agent_type']} for {r['ticket']}" if r["ticket"] else f"{r['agent_type']} (no ticket named)"
+        for r in unrecorded[:DELEGATION_NAMED])
+    if len(unrecorded) > DELEGATION_NAMED:
+        named += f", +{len(unrecorded) - DELEGATION_NAMED} more"
+    return (
+        f"- DELEGATION: {len(unrecorded)} agents were launched in this session after the last "
+        f"write to the ticket database ({named}). A dispatch is recorded when it happens: write "
+        f"a note on each work ticket NOW (the agent's id, its scratch folder, the base commit) "
+        f"via ticket_update.py --id <ID> --note \"...\", then continue. `simplex agents "
+        f"--session {session_id}` lists the launches. If none of them was a dispatch of "
+        f"ticketed work (lookups in a question: session), ignore this line."
+    )
+
+
+def context_tokens(transcript_path):
+    """Tokens in the main session's context at its last response: input +
+    cache_creation + cache_read of the newest assistant record that carries a
+    usage, read from the tail of the transcript. None when it cannot be read
+    (no path, no file, no such record) — the caller stays silent then.
+
+    The transcript can lag the live turn; at UserPromptSubmit that makes the
+    figure the context as the previous turn ended, which is the one wanted.
+    Subagent records (isSidechain) and zero-usage records (synthetic error
+    messages) are passed over."""
+    for rec in hook_state.transcript_tail_records(transcript_path, want=b'"usage"',
+                                                  windows=TRANSCRIPT_TAIL_BYTES):
+        if rec.get("type") != "assistant":
+            continue
+        message = rec.get("message")
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        total = 0
+        for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+            val = usage.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                total += val
+        if total > 0:
+            return total
+    return None
+
+
+def clear_threshold() -> int:
+    """Context size that counts as large: config.json `clear_context_tokens`
+    when it is a positive whole number, else CLEAR_CONTEXT_TOKENS."""
+    try:
+        cfg = json.loads((_REPO_ROOT / "database" / "config.json").read_text(encoding="utf-8"))
+        val = cfg.get("clear_context_tokens")
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    except Exception:
+        pass
+    return CLEAR_CONTEXT_TOKENS
+
+
+def _completed_since(session_id: str, mark: str, parked_before):
+    """(what was completed, the ids parked now): commits this session made
+    after `mark`, tickets in the routed tickets.db resolved after it, and
+    tickets parked now that were not in `parked_before`.
+
+    Parking has no timestamp of its own (updated_at moves with every note and
+    finding, also on a ticket parked weeks ago), so it is read as a change
+    between two looks. `parked_before` None is the session's first look: it
+    sets the baseline and counts nothing. The ids are None when the table
+    lacks the columns."""
+    done = []
+    con = hook_state.get_connection()
+    try:
+        commits = con.execute(
+            "SELECT COUNT(*) FROM evidence WHERE session_id = ? AND kind = 'commit' "
+            "AND passed = 1 AND created_at > ?", (session_id, mark)).fetchone()[0]
+    finally:
+        con.close()
+    if commits:
+        done.append(f"{commits} commit" + ("s" if commits != 1 else ""))
+    con = _read_only(Path(project_resolver.get_ticket_db_path(None)))
+    try:
+        if not {"id", "status", "resolved_at"} <= _ticket_columns(con):
+            return done, None
+        resolved = [r[0] for r in con.execute(
+            "SELECT id FROM tickets WHERE status IN ('done', 'wont_fix') AND resolved_at > ? "
+            "ORDER BY resolved_at, id", (mark,)).fetchall()]
+        parked_now = [r[0] for r in con.execute(
+            "SELECT id FROM tickets WHERE status = 'pending_user_verification' ORDER BY id").fetchall()]
+    finally:
+        con.close()
+    done.extend(f"{ticket_id} resolved" for ticket_id in resolved)
+    if parked_before is not None:
+        done.extend(f"{ticket_id} parked" for ticket_id in parked_now if ticket_id not in parked_before)
+    return done, parked_now
+
+
+def check_clear_due(session_id: str, transcript_path, state: dict, reasons: dict) -> str:
+    """A piece of work was completed since the last mark and the context is
+    large -> demand the HAND-OVER: note and the /clear (SIMP-D1-079).
+
+    The mark starts at the session start and moves to now whenever a completed
+    piece was weighed against a measured context, demand or not: clearing
+    belongs between pieces, so a piece that finished in a small context must
+    not raise the demand later, in the middle of the next one. With an
+    unreadable transcript nothing is weighed: the mark and the list of parked
+    tickets stay as they were, so the piece is weighed at the next prompt."""
+    mark = state.get("clear_mark") or state.get("session_start") or EPOCH
+    parked_before = state.get("clear_parked")
+    done, parked_now = _completed_since(session_id, mark, parked_before)
+    if not done:
+        state["clear_parked"] = parked_now
+        return ""
+    tokens = context_tokens(transcript_path)
+    if tokens is None:
+        if parked_before is None:
+            state["clear_parked"] = parked_now   # the first look still sets the baseline
+        return ""
+    state["clear_mark"] = _now()
+    state["clear_parked"] = parked_now
+    threshold = clear_threshold()
+    if tokens < threshold:
+        return ""
+    what = ", ".join(done[:CLEAR_NAMED])
+    if len(done) > CLEAR_NAMED:
+        what += f", +{len(done) - CLEAR_NAMED} more"
+    reasons["clear_due"] = f"tokens={tokens} threshold={threshold} {what}"
+    return (
+        f"- CLEAR DUE: a piece of work was completed since the last check ({what}) and this "
+        f"session's context is about {tokens:,} tokens (large from {threshold:,}). Before any "
+        f"further work: make sure a note starting \"HAND-OVER:\" (what is done, what is next, "
+        f"the last dispatch) is on the ticket that carries the work still to do, via "
+        f"ticket_update.py --id <ID> --note \"HAND-OVER: ...\", then tell the user to type "
+        f"/clear. The next session's digest shows the newest such note on its RESUME line; it "
+        f"reads open, in-progress, blocked and parked tickets, so a note on a closed ticket is "
+        f"not shown."
+    )
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
+    project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
     prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
     if prompt.startswith("/"):
         prompt = ""  # slash commands are not the user's words
@@ -489,6 +855,11 @@ def main() -> int:
     last_mem_cadence = None
     errors = []  # (check name, error type)
     active = None
+    stamped = None
+    try:
+        stamped = stamped_project(session_id)
+    except Exception as e:
+        errors.append(("setting_drift", type(e).__name__))
     try:
         active = project_resolver.get_active_project()
         project = active["name"] if active else None
@@ -514,9 +885,14 @@ def main() -> int:
         ("sweep", lambda: check_sweep(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
-        ("ref_drift", lambda: check_ref_drift(state, active)),
-        ("branch_drift", lambda: check_branch_drift(state)),
+        ("ref_drift", lambda: check_ref_drift(state, active, session_id)),
+        ("ref_unread", lambda: check_ref_unread(session_id, state)),
+        ("branch_drift", lambda: check_branch_drift(state, stamped)),
+        ("setting_drift", lambda: check_setting_drift(state, stamped)),
+        ("setting_invalid", lambda: check_setting_invalid(state)),
         ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
+        ("delegation", lambda: check_delegation(session_id, state, reasons)),
+        ("clear_due", lambda: check_clear_due(session_id, data.get("transcript_path"), state, reasons)),
     ):
         try:
             msg = check()
@@ -548,9 +924,31 @@ def main() -> int:
     out = {}
     if demands:
         out["systemMessage"] = "[protocol-gate: " + ", ".join(n for n, _ in demands) + "]"
+        if any(n == "ref_unread" for n, _ in demands):
+            out["systemMessage"] += f" [ref-file-unread: {state.get('ref_unread')}]"
         if any(n == "branch_drift" for n, _ in demands):
             a, b = state.get("branch_drift", ["?", "?"])
-            out["systemMessage"] += f" [branch-drift: session started on {a}, now on {b}]"
+            # The marker names the remedy and the risk (SIMP-D2-160): a user who
+            # did not build the guard cannot know a restart clears it.
+            if stamped:
+                # Setting mode: routing follows the stamp, not the branch (SIMP-D1-121).
+                out["systemMessage"] += (
+                    f" [branch-drift: session started on {a}, now on {b} — start a new session;"
+                    f" tickets and memory stay with this session's project {stamped}]")
+            else:
+                out["systemMessage"] += (
+                    f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
+                    f" or tickets and memory may be filed under the wrong project]")
+        if any(n == "setting_drift" for n, _ in demands):
+            a, b = state.get("setting_drift", [None, None])
+            out["systemMessage"] += (
+                f" [setting-drift: session started with {a or 'no project'}, setting now"
+                f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
+                f" session keeps its project)]")
+        if any(n == "setting_invalid" for n, _ in demands):
+            out["systemMessage"] += (
+                f" [setting-invalid: {state.get('setting_invalid')} is not a registered project;"
+                f" sessions ignore it — run simplex doctor]")
         out["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": (

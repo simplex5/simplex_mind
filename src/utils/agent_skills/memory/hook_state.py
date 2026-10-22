@@ -6,19 +6,31 @@ Purpose: Durable per-session state + append-only event log for the hook layer
          those leaked forever (never cleaned), died on temp wipes, and left no
          queryable trail of what the enforcement layer actually did.
 
-Three tables:
+Six tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
         throttle state the hooks already kept, now durable and inspectable.
     hook_events — append-only observability: one row per check outcome plus one
         'invocation' row per hook run (with duration_ms).
     evidence — verification evidence per session (SIMP-D2-042): edits with
-        their file suffix, and test/lint/build runs with pass/fail, written by
+        their file suffix, test/lint/build runs with pass/fail, and commits, written by
         evidence_capture.py (PostToolUse) and read by verification_stop.py. This is the
         measurement substrate the reports batch called for: gate fire rates
         decide warn->deny, invocation latency decides the warm-daemon question,
         piece injection counts decide whether subconscious pieces earn their
         keep. Rows older than RETENTION_DAYS are pruned opportunistically on
         write, so the log stays bounded (no new unbounded-growth store).
+    agent_launches — one row per subagent launch the agent guard saw
+        (SIMP-D1-079): the agent type, the ticket named in its prompt, the model
+        and effort its definition file sets, and whether it was launched or
+        refused. Read by `simplex agents` and the protocol gate's delegation check.
+    recall_log — one row per memory_recall decision (SIMP-L3-030): the prompt,
+        its situation terms, the memory-tree nodes it lit (SIMP-L3-033) and the
+        entry ids injected ([] on no-match), so a recall miss can be pinned to
+        the prompt that should have shown the memory.
+    recall_misses — one row per memory that should have been shown in a session
+        and was not (`simplex memory miss`, or a memory write that re-records a
+        fact recall never showed). Never pruned; the recall_log rows they point
+        at survive retention.
 
 Contract: every public function is fail-open and silent — hook state must
 never crash a hook or block a prompt. A broken hooks.db degrades to
@@ -72,7 +84,102 @@ CREATE TABLE IF NOT EXISTS evidence (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id, created_at);
+CREATE TABLE IF NOT EXISTS agent_launches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    tool_use_id TEXT,
+    agent_type TEXT NOT NULL,
+    ticket TEXT,
+    model TEXT,
+    effort TEXT,
+    outcome TEXT NOT NULL,
+    reason TEXT,
+    description TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_agent_launches_session ON agent_launches(session_id, created_at);
+CREATE TABLE IF NOT EXISTS recall_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    prompt_excerpt TEXT,
+    transcript_path TEXT,
+    situation_terms TEXT,
+    lit_nodes TEXT,
+    injected TEXT,
+    scope TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_recall_log_session ON recall_log(session_id, created_at);
+CREATE TABLE IF NOT EXISTS recall_misses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    recall_log_id INTEGER,
+    entry_id INTEGER NOT NULL,
+    detected_by TEXT NOT NULL,
+    refile_state TEXT NOT NULL DEFAULT 'none',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recall_misses_session_entry ON recall_misses(session_id, entry_id);
 """
+
+RECALL_PROMPT_CHARS = 2000   # recall_log.prompt_excerpt cap
+RECALL_LIT_NODES = 10        # recall_log.lit_nodes keeps the brightest this many
+
+# How much of a session transcript's end is read: a first look, then a wider
+# one for a transcript that ends in large tool results. Shared by
+# protocol_gate.context_tokens and memory_recall's situation (SIMP-L3-033).
+TRANSCRIPT_TAIL_BYTES = (512 * 1024, 8 * 1024 * 1024)
+
+
+def transcript_tail_records(transcript_path, want: bytes = None, windows=None):
+    """Parsed records of a session transcript (JSONL), newest first, read from
+    its tail: the last windows[0] bytes, then, if the caller keeps reading, the
+    bytes before those up to windows[1], and so on (TRANSCRIPT_TAIL_BYTES when
+    windows is None). A window's first line is usually cut mid-record and is
+    left for the next, wider window; no record is yielded twice. Lines without
+    the bytes `want` are passed over unparsed; records that are not JSON
+    objects and subagent records (isSidechain) are skipped. Yields nothing
+    when there is no path or the file cannot be read."""
+    if not transcript_path:
+        return
+    path = Path(str(transcript_path)).expanduser()
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    end = size   # every complete record from here on has been yielded
+    for window in (windows or TRANSCRIPT_TAIL_BYTES):
+        start = max(0, size - window)
+        if start >= end:
+            continue
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, start - 1))
+                chunk = f.read(end - start + (1 if start else 0))
+        except OSError:
+            return
+        if start:
+            if chunk[:1] == b"\n":          # the window starts on a line boundary
+                chunk, next_end = chunk[1:], start
+            else:
+                cut = chunk.find(b"\n")
+                if cut < 0:
+                    continue                  # one line longer than this window
+                chunk, next_end = chunk[cut + 1:], start - 1 + cut + 1
+        else:
+            next_end = 0
+        for line in reversed(chunk.splitlines()):
+            if want is not None and want not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and not rec.get("isSidechain"):
+                yield rec
+        end = next_end
+        if start == 0:
+            return
 
 
 TASK_NOTIFICATION_TAG = "<task-notification>"
@@ -127,21 +234,51 @@ def get_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
+    _add_missing_columns(conn)
     return conn
 
 
+# Columns added after a table first shipped: CREATE TABLE IF NOT EXISTS leaves
+# an existing table as it is, so each is added here when PRAGMA table_info
+# lacks it. (table, column, declaration)
+_ADDED_COLUMNS = (
+    ("recall_log", "scope", "TEXT"),   # SIMP-L3-030 fix round 1: the scope the hook resolved
+)
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    for table, column, decl in _ADDED_COLUMNS:
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in have:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass   # a concurrent hook added it first
+
+
 SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
+# The ref-file mode SessionStart chose (SIMP-D2-176): {"mode": "inline"}, or
+# {"mode": "read", "path", "lines", "read_at"} when the file was too large to
+# inject. Written by session_digest, read_at set by evidence_capture, read by
+# the protocol gate.
+REF_FILE_HOOK = "ref_file"
 
 
-def stamp_session_start(session_id: str, when: str = None) -> str:
+def stamp_session_start(session_id: str, when: str = None, project: str = None) -> str:
     """Record the one authoritative session_start for a session (SIMP-D2-108).
     Written by the SessionStart hook (session_digest --hook), read by every
     gate that scopes "this session". Idempotent: a resume re-fires SessionStart
     with the same id and must keep the original start. Fail-open: returns the
-    stamp it holds (or just computed) even if the write failed."""
+    stamp it holds (or just computed) even if the write failed.
+    `project` (SIMP-D1-121) is the active_project setting at session start; it
+    is recorded only on the first stamp, so the session keeps its project
+    through a resume. None (branch mode) records no `project` key."""
     state = get_state(SESSION_HOOK, session_id) or {}
     if not state.get("session_start"):
         state["session_start"] = when or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        if project:
+            state["project"] = project
         set_state(SESSION_HOOK, session_id, state)
     return state["session_start"]
 
@@ -188,8 +325,8 @@ def set_state(hook: str, session_id: str, state) -> bool:
 
 def log_evidence(session_id: str, kind: str, tool: str = None, passed=None,
                  scope: str = None) -> bool:
-    """Append one verification-evidence row (SIMP-D2-042): kind is 'edit' or
-    'test' | 'lint' | 'build'; passed is 1/0/None. Pruned with the same
+    """Append one verification-evidence row (SIMP-D2-042): kind is 'edit',
+    'test' | 'lint' | 'build', or 'commit'; passed is 1/0/None. Pruned with the same
     retention as hook_events. Fail-open: returns False, never raises."""
     try:
         conn = get_connection()
@@ -205,6 +342,65 @@ def log_evidence(session_id: str, kind: str, tool: str = None, passed=None,
         return True
     except Exception:
         return False
+
+
+def log_launch(session_id: str, agent_type: str, outcome: str, reason: str = "",
+               ticket: str = None, model: str = None, effort: str = None,
+               tool_use_id: str = None, description: str = None) -> bool:
+    """Append one agent-launch row (SIMP-D1-079): outcome is 'launched' or
+    'refused'; model and effort are what the agent's definition file sets, None
+    for a type that has no file. Read by `simplex agents` and by the protocol
+    gate's delegation check. Pruned with the same retention as hook_events.
+    Fail-open: returns False, never raises."""
+    try:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT INTO agent_launches (session_id, tool_use_id, agent_type, ticket, model, "
+                "effort, outcome, reason, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, tool_use_id, agent_type, ticket, model, effort, outcome,
+                 reason or None, (description or "")[:200] or None))
+            conn.execute("DELETE FROM agent_launches WHERE created_at < datetime('now', ?)",
+                         (f"-{RETENTION_DAYS} days",))
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def log_recall(session_id: str, prompt: str, transcript_path: str = None,
+               situation_terms=None, injected=None, scope: str = None, lit_nodes=None):
+    """Append one recall_log row (SIMP-L3-030): one per memory_recall decision.
+    situation_terms, injected and lit_nodes are stored as JSON lists:
+    situation_terms in the weighted form [[term, weight, source], ...] since
+    SIMP-L3-033 (older rows hold plain strings; readers accept both), lit_nodes
+    as [[path, strength], ...], the brightest RECALL_LIT_NODES (NULL when not
+    given); scope is the pool the hook decided against (a project name or
+    'global'), which --eval replays the row under.
+    Rows past RETENTION_DAYS are pruned on the way, except the ones a
+    recall_misses row points at. Fail-open: returns the new row id, or None."""
+    try:
+        conn = get_connection()
+        try:
+            lit = None if lit_nodes is None else json.dumps(list(lit_nodes)[:RECALL_LIT_NODES])
+            cur = conn.execute(
+                "INSERT INTO recall_log (session_id, prompt_excerpt, transcript_path, situation_terms, "
+                "lit_nodes, injected, scope) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session_id, (prompt or "")[:RECALL_PROMPT_CHARS], transcript_path,
+                 json.dumps(list(situation_terms or [])), lit, json.dumps(list(injected or [])), scope))
+            row_id = cur.lastrowid
+            conn.execute(
+                "DELETE FROM recall_log WHERE created_at < datetime('now', ?) AND id NOT IN "
+                "(SELECT recall_log_id FROM recall_misses WHERE recall_log_id IS NOT NULL)",
+                (f"-{RETENTION_DAYS} days",))
+            conn.commit()
+        finally:
+            conn.close()
+        return row_id
+    except Exception:
+        return None
 
 
 def log_event(hook: str, session_id: str = None, check_name: str = None,

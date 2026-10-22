@@ -435,3 +435,75 @@ def test_find_similar_entries_snippet_ends_on_a_word_boundary(mem_db):
     assert not hit["snippet"].endswith("the b")
     assert hit["snippet"].endswith("…") or hit["snippet"] == PUSH + " and never lets a project branch reach origin"
     assert hit["snippet"].rstrip("…").split(" ")[-1] in (PUSH + " and never lets a project branch reach origin").split(" ")
+
+
+# --- memory tree, migration v6 (SIMP-L3-031): no memory may be lost ---
+
+def _v5_db(db_path):
+    """A database at user_version 5 with active, retired and superseded entries
+    and access-log rows, built by the shipped migrations 1-5."""
+    import sqlite3
+    from _common import run_migrations
+    from memory import memory_db
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    assert run_migrations(conn, memory_db.MIGRATIONS[:5]) == 5
+    conn.executemany(
+        "INSERT INTO memory_entries (type, content, content_hash, source, importance, tags, context, scope, "
+        "provenance, embedding, embedding_model, authored_at) VALUES (?, ?, ?, 'user', ?, ?, ?, ?, 'agent', ?, ?, ?)",
+        [("fact", "active global fact", "h1", 7, '["x"]', None, "global", b"\x00\x01", "m", "2026-01-01 00:00:00"),
+         ("decision", "project decision", "h2", 8, '["project:alpha"]', "ctx", "alpha", None, None, None),
+         ("fact", "superseded fact", "h3", 5, None, None, "global", None, None, None),
+         ("fact", "successor fact", "h4", 5, None, "supersedes #3", "global", None, None, None),
+         ("event", "retired event", "h5", 4, None, "retired 2026-02-01: stale", "alpha", None, None, None)])
+    conn.execute("UPDATE memory_entries SET is_active = 0, superseded_by = 4, expires_at = '2026-02-01 00:00:00' "
+                 "WHERE id = 3")
+    conn.execute("UPDATE memory_entries SET is_active = 0, expires_at = '2026-02-01 00:00:00' WHERE id = 5")
+    conn.execute("INSERT INTO memory_access_log (memory_id, access_type) VALUES (1, 'read')")
+    conn.commit()
+    conn.close()
+
+
+def _entries_snapshot(conn):
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(memory_entries)")]
+    rows = [tuple(r) for r in conn.execute("SELECT * FROM memory_entries ORDER BY id")]
+    return cols, rows
+
+
+def test_migration_6_keeps_every_entry(tmp_path, monkeypatch):
+    import sqlite3
+    from memory import memory_db
+    db_path = tmp_path / "v5.db"
+    _v5_db(db_path)
+    conn = sqlite3.connect(db_path)
+    before = _entries_snapshot(conn)
+    conn.close()
+    assert len(before[1]) == 5
+
+    monkeypatch.setattr(memory_db, "DB_PATH", db_path)
+    monkeypatch.setattr(memory_db, "_schema_ready", False)
+    conn = memory_db.get_connection()
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        after = _entries_snapshot(conn)
+        assert after == before   # column list, ids, content_hash and every value per row
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert {"memory_nodes", "node_keywords", "memory_node_links"} <= tables
+        indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        assert {"idx_memory_nodes_scope_parent", "idx_node_keywords_term", "idx_memory_node_links_node"} <= indexes
+        schema = sorted(tuple(r) for r in conn.execute("SELECT type, name, sql FROM sqlite_master"))
+        memory_db._migration_6_memory_tree(conn)   # a second run is a no-op
+        assert sorted(tuple(r) for r in conn.execute("SELECT type, name, sql FROM sqlite_master")) == schema
+        assert _entries_snapshot(conn) == before
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        conn.close()
+
+
+def test_migration_6_is_frozen_literal_sql(mem_db):
+    import inspect
+    src = inspect.getsource(mem_db._migration_6_memory_tree)
+    assert "f'''" not in src and 'f"""' not in src and "format(" not in src
+    body = src.split('"""')[2]   # the code after the docstring
+    for verb in ("ALTER", "UPDATE", "DELETE", "DROP", "INSERT"):   # it only adds tables and indexes
+        assert verb not in body, verb

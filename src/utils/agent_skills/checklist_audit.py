@@ -14,6 +14,9 @@ Two drift classes it surfaces (origin: ANML-D2-324 audit, F6/F7):
    the whole-repo commit count is reported, labelled (unscoped) — an unscoped
    number on an active repo alarms every session and trains ignoring.
 
+It also WARNs about agent evidence written into the file (SIMP-D1-110): a line
+starting `[agent]` belongs in the runner's marks (simplex checklist marks).
+
 Layout is configured per project in projects.yaml, never hardcoded:
     testing_dir: testing          # default
     completed_subdir: completed   # default; comma-separated list allowed for
@@ -57,6 +60,8 @@ DEFAULT_COMPLETED_SUBDIR = 'completed'
 SUMMARY_PREFIX = '00-'   # per-day review summaries are outputs, not checklists
 CHECKLIST_GLOB = '*-manual-tests.md'   # the CLAUDE.md naming convention; reports, notes and
                                        # *_reviewed.md annotations are not checklists
+AGENT_EVIDENCE_TAG = '[agent]'         # agent evidence goes to the runner's marks (SIMP-D1-110)
+AGENT_LINES_SHOWN = 10
 
 
 def pending_checklists(project: dict) -> list:
@@ -102,6 +107,12 @@ def ticket_refs(text: str) -> list:
             seen.add(tid)
             refs.append((tid, n, line.strip()))
     return refs
+
+
+def agent_lines(text: str) -> list:
+    """1-based numbers of the lines whose stripped text starts with [agent]."""
+    return [n for n, line in enumerate(text.splitlines(), 1)
+            if line.strip().startswith(AGENT_EVIDENCE_TAG)]
 
 
 def ticket_status(ticket_id: str):
@@ -157,6 +168,7 @@ def audit_checklist(project: dict, path: Path) -> dict:
         'commits_since': [],
         'unscoped': False,
         'error': None,
+        'agent_lines': agent_lines(text),
     }
     if sha:
         commits, unscoped, err = commits_since(Path(project['path']), sha, covers)
@@ -179,6 +191,7 @@ def audit(project: dict) -> dict:
             'citing_closed': sum(1 for e in entries if e['closed_refs']),
             'stale': sum(1 for e in entries if e['commits_since']),
             'errors': sum(1 for e in entries if e['error']),
+            'agent_evidence': sum(1 for e in entries if e['agent_lines']),
         },
     }
 
@@ -199,6 +212,8 @@ def digest_line(project: dict) -> str:
                   f"{s['stale']} have commits since verification"]
         if s['errors']:
             detail.append(f"{s['errors']} unreadable header(s)")
+        if s['agent_evidence']:
+            detail.append(f"{s['agent_evidence']} hold agent evidence in the file")
         parts.append(' — ' + ', '.join(detail) + ' (checklist_audit.py)')
     return ''.join(parts)
 
@@ -210,7 +225,8 @@ def render(result: dict) -> str:
         return '\n'.join(lines)
     s = result['summary']
     lines.append(f"  pending: {s['pending']}   citing closed tickets: {s['citing_closed']}   "
-                 f"commits since verification: {s['stale']}   header errors: {s['errors']}")
+                 f"commits since verification: {s['stale']}   header errors: {s['errors']}   "
+                 f"agent evidence: {s['agent_evidence']}")
     for e in result['checklists']:
         lines.append('')
         lines.append(f"- {e['path']}")
@@ -226,6 +242,13 @@ def render(result: dict) -> str:
         else:
             lines.append(f"    no commits since {e['verified_against'][:10]}"
                          + (' (unscoped)' if e['unscoped'] else ''))
+        if e['agent_lines']:
+            shown = ', '.join(f"L{n}" for n in e['agent_lines'][:AGENT_LINES_SHOWN])
+            more = len(e['agent_lines']) - AGENT_LINES_SHOWN
+            if more > 0:
+                shown += f", … {more} more"
+            lines.append(f"    WARN agent evidence in the file: {shown} - move it to the runner "
+                         "(simplex checklist marks) and remove it")
         for t in e['tickets']:
             tag = 'WARN closed' if t['closed'] else (t['status'] or 'unknown')
             lines.append(f"    {t['id']:<14} {tag:<12} L{t['line_no']}: {t['line'][:90]}")

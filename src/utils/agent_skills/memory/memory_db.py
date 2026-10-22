@@ -30,6 +30,7 @@ import json
 import sqlite3
 import argparse
 import hashlib
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -122,6 +123,60 @@ def get_connection():
     run_migrations(conn, MIGRATIONS)
     _schema_ready = True
     return conn
+
+
+# The copy use_db() has swapped in, None on the live database (SIMP-D1-098).
+_copy_path = None
+
+
+def _loaded_modules() -> list:
+    """Every loaded module object that is this file: the package module and the
+    bare `memory_db` are two objects, each with its own DB_PATH."""
+    me = Path(__file__).resolve()
+    mods = []
+    for name, mod in list(sys.modules.items()):
+        if mod is None or not (name == "memory_db" or name.endswith(".memory_db")):
+            continue
+        source = getattr(mod, "__file__", None)
+        if source and Path(source).resolve() == me and mod not in mods:
+            mods.append(mod)
+    return mods
+
+
+def copy_in_use() -> Optional[Path]:
+    """The copy use_db() points this process at, or None on the live database."""
+    return _copy_path
+
+
+@contextmanager
+def use_db(path):
+    """While open, every reader and writer of memory.db in the process uses
+    `path`, a copy of it (SIMP-D1-098). DB_PATH is swapped on every loaded
+    memory_db module object and _schema_ready reset so the copy gets its
+    migrations; both are restored on exit, also on an exception. Refuses, with
+    a ValueError, the live database and a path that does not exist: a copy is
+    made first, never created empty."""
+    path = Path(path)
+    mods = _loaded_modules()
+    for mod in mods:
+        live = Path(mod.DB_PATH)
+        if path.resolve() == live.resolve():
+            raise ValueError(f"{path} is the live memory database ({live}); use_db needs a copy")
+    if not path.is_file():
+        raise ValueError(f"no database file at {path}; make the copy first, use_db never creates one "
+                         f"(the live database is {Path(DB_PATH)})")
+    saved = [(mod, mod.DB_PATH, mod._schema_ready, mod._copy_path) for mod in mods]
+    try:
+        for mod in mods:
+            mod.DB_PATH = path
+            mod._schema_ready = False
+            mod._copy_path = path
+        yield path
+    finally:
+        for mod, db_path, ready, copy in saved:
+            mod.DB_PATH = db_path
+            mod._schema_ready = ready
+            mod._copy_path = copy
 
 
 def _migration_1_base_schema(conn):
@@ -297,12 +352,70 @@ def _migration_5_repair_access_log_fk(conn):
         raise
 
 
+def _migration_6_memory_tree(conn):
+    """v6: the memory tree (SIMP-L3-028, piece SIMP-L3-031).
+
+    memory_nodes — context nodes. path is '<scope>/<context>/<sub-context>',
+    its first segment the scope ('global' or a project name); a scope root's
+    path is the scope itself and its parent_path NULL. name is the display
+    name, embedding the vector of '<name>. <description>'. Deactivated, never
+    deleted (a merged node keeps its row with is_active = 0).
+    node_keywords — abstraction terms per node, one row per (node, term,
+    source): 'miss'/'manual' rows survive a rebuild of the derived
+    'name'/'description'/'member' rows, and readers take MAX(weight) per
+    (node, term).
+    memory_node_links — which memory hangs under which node; a memory can sit
+    under several. memory_entries is untouched: the migration only adds
+    tables and indexes. Idempotent (IF NOT EXISTS). DDL is frozen literal
+    SQL (SIMP-D2-040)."""
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS memory_nodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT NOT NULL UNIQUE,
+            scope TEXT NOT NULL,
+            parent_path TEXT,
+            name TEXT NOT NULL,
+            description TEXT,
+            embedding BLOB,
+            embedding_model TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS node_keywords (
+            node_id INTEGER NOT NULL REFERENCES memory_nodes(id),
+            term TEXT NOT NULL,
+            weight REAL NOT NULL DEFAULT 1.0,
+            source TEXT NOT NULL CHECK (source IN ('name', 'description', 'member', 'miss', 'manual')),
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (node_id, term, source)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS memory_node_links (
+            entry_id INTEGER NOT NULL REFERENCES memory_entries(id),
+            node_id INTEGER NOT NULL REFERENCES memory_nodes(id),
+            source TEXT NOT NULL CHECK (source IN ('write', 'backfill', 'miss', 'manual')),
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (entry_id, node_id)
+        )
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_memory_nodes_scope_parent ON memory_nodes(scope, parent_path)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_node_keywords_term ON node_keywords(term)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_memory_node_links_node ON memory_node_links(node_id)')
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migrate_type_constraint),
     (3, _migration_3_scope_provenance),
     (4, _migration_4_supersede_authored),
     (5, _migration_5_repair_access_log_fk),
+    (6, _migration_6_memory_tree),
 ]
 
 
@@ -503,6 +616,49 @@ def resolve_scope(scope: Optional[str]) -> Optional[str]:
     return scope
 
 
+def _refresh_tree_keywords(entry_id: int) -> None:
+    """Rebuild the keywords of every memory-tree node the entry hangs under
+    (SIMP-L3-031 F1): retiring, restoring, superseding or editing an entry
+    changes which terms its nodes draw from it. Called after the change has
+    committed. Lazy import (memory_tree imports this module); a no-op when the
+    entry has no links or the tree tables do not exist; never raises, so the
+    caller's result never changes."""
+    try:
+        try:
+            from . import memory_tree
+        except ImportError:
+            import memory_tree
+        memory_tree.rebuild_for_entry(entry_id)
+    except Exception:
+        pass
+
+
+def _refresh_tree_nodes(node_ids: List[int]) -> None:
+    """Rebuild the keywords of these memory-tree nodes (a hard delete has
+    already removed the entry's links, so the entry no longer leads to them).
+    Same lazy import, never raises."""
+    if not node_ids:
+        return
+    try:
+        try:
+            from . import memory_tree
+        except ImportError:
+            import memory_tree
+        memory_tree.rebuild_nodes(node_ids)
+    except Exception:
+        pass
+
+
+def _linked_nodes(conn, entry_id: int, active_only: bool = False) -> list:
+    """(id, path, scope) of the memory-tree nodes the entry hangs under; []
+    when the tree tables do not exist."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'").fetchone() is None:
+        return []
+    sql = ("SELECT n.id, n.path, n.scope FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+           "WHERE l.entry_id = ?" + (" AND n.is_active = 1" if active_only else "") + " ORDER BY n.path")
+    return conn.execute(sql, (entry_id,)).fetchall()
+
+
 def supersede_entry(old_id: int, **new_entry) -> Dict[str, Any]:
     """Replace one entry with another at a single instant (SIMP-D2-093;
     MemPalace's KG supersede()). One transaction: insert the successor, then
@@ -567,6 +723,7 @@ def supersede_entry(old_id: int, **new_entry) -> Dict[str, Any]:
         conn.commit()
         res['superseded'] = old_id
         res['message'] = f"Memory entry created with ID {new_id}, superseding #{old_id}"
+        _refresh_tree_keywords(old_id)
         return res
     finally:
         conn.close()
@@ -603,8 +760,10 @@ def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
                        (entry_id, 'update'))
         conn.commit()
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
-        return {"success": True, "entry": row_to_dict(cursor.fetchone()),
-                "message": f"Memory entry {entry_id} retired: {reason}"}
+        result = {"success": True, "entry": row_to_dict(cursor.fetchone()),
+                  "message": f"Memory entry {entry_id} retired: {reason}"}
+        _refresh_tree_keywords(entry_id)
+        return result
     finally:
         conn.close()
 
@@ -647,8 +806,10 @@ def restore_entry(entry_id: int, reason: str) -> Dict[str, Any]:
                        (entry_id, 'update'))
         conn.commit()
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
-        return {"success": True, "entry": row_to_dict(cursor.fetchone()),
-                "message": f"Memory entry {entry_id} restored: {reason}"}
+        result = {"success": True, "entry": row_to_dict(cursor.fetchone()),
+                  "message": f"Memory entry {entry_id} restored: {reason}"}
+        _refresh_tree_keywords(entry_id)
+        return result
     finally:
         conn.close()
 
@@ -936,6 +1097,19 @@ def update_entry(entry_id: int, **kwargs) -> Dict[str, Any]:
         conn.close()
         return {"success": False, "error": f"Memory entry {entry_id} not found"}
 
+    # Scope rule of the memory tree (R8, SIMP-L3-031 F7): a project entry sits
+    # only under its own scope's nodes, a global one anywhere. A scope change
+    # that would break it for a node the entry hangs under is refused.
+    new_scope = kwargs.get('scope')
+    if 'scope' in kwargs and new_scope != 'global':
+        clash = [n['path'] for n in _linked_nodes(conn, entry_id, active_only=True) if n['scope'] != new_scope]
+        if clash:
+            conn.close()
+            return {"success": False,
+                    "error": (f"Refused: memory entry {entry_id} hangs under {', '.join(clash)}, outside scope "
+                              f"'{new_scope}' — a project entry may only sit under its own scope's nodes. "
+                              f"Unlink it first (simplex memory tree unlink {entry_id} <path>), or keep it global.")}
+
     updates = []
     values = []
 
@@ -984,6 +1158,9 @@ def update_entry(entry_id: int, **kwargs) -> Dict[str, Any]:
 
     conn.close()
 
+    if 'content' in kwargs or 'is_active' in kwargs or 'scope' in kwargs:
+        _refresh_tree_keywords(entry_id)
+
     return {"success": True, "entry": entry, "message": f"Memory entry {entry_id} updated"}
 
 
@@ -1006,16 +1183,27 @@ def delete_entry(entry_id: int, soft_delete: bool = True) -> Dict[str, Any]:
         conn.close()
         return {"success": False, "error": f"Memory entry {entry_id} not found"}
 
+    nodes = []
     if soft_delete:
         cursor.execute('UPDATE memory_entries SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?', (entry_id,))
         message = f"Memory entry {entry_id} marked as inactive"
     else:
+        # Its memory-tree links go in the same transaction: a dangling link
+        # fails PRAGMA foreign_key_check (SIMP-L3-031 F6).
+        nodes = [n['id'] for n in _linked_nodes(conn, entry_id)]
+        if nodes:
+            cursor.execute('DELETE FROM memory_node_links WHERE entry_id = ?', (entry_id,))
         cursor.execute('DELETE FROM memory_access_log WHERE memory_id = ?', (entry_id,))
         cursor.execute('DELETE FROM memory_entries WHERE id = ?', (entry_id,))
         message = f"Memory entry {entry_id} permanently deleted"
 
     conn.commit()
     conn.close()
+
+    if soft_delete:
+        _refresh_tree_keywords(entry_id)
+    else:
+        _refresh_tree_nodes(nodes)
 
     return {"success": True, "message": message}
 

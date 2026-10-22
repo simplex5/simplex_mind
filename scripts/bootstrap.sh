@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# simplex_mind — one-command setup for a fresh clone on macOS or Linux (SIMP-L3-005).
-# Windows: follow SETUP-WINDOWS.md instead.
+# simplex_mind — one-command setup for a fresh clone on macOS, Linux or Windows (SIMP-L3-005).
+# Windows: run it in Git Bash (Git for Windows), with Python from python.org and its py launcher
+# (SETUP-WINDOWS.md Prerequisites); the scheduled jobs are Task Scheduler tasks there (SIMP-L3-050).
 #
 # Usage (from anywhere; the script finds its own checkout):
 #   scripts/bootstrap.sh --machine L1               # full setup
@@ -9,10 +10,12 @@
 # Options:
 #   --machine ID       this machine's ticket-ID segment: a letter + number, e.g. L1 (laptop 1),
 #                      D2 (desktop 2). Must differ from every other machine you use.
-#   --no-cron          do not install cron jobs (scripts/setup_cron.sh can be run later)
+#   --no-cron          do not install the scheduled jobs (later: scripts/setup_cron.sh, or on
+#                      Windows scripts/setup_windows_tasks.ps1)
 #   --with-audit       also install the weekly subconscious audit (runs `claude -p`, spends usage)
 #   --stay-on-branch   do not switch a fresh master checkout to develop
-#   --python PATH      use this interpreter (must be Python >= 3.10)
+#   --python PATH      use this interpreter (must be Python >= 3.10); otherwise python3.13 ...
+#                      python3 on macOS/Linux, the py launcher (py -3.13 ... py -3) on Windows
 #   --git-name NAME / --git-email EMAIL
 #                      repo-local commit identity (default: simplex5 / dev@simplex5.com).
 #                      An identity already set in this repo's .git/config is never overwritten.
@@ -56,10 +59,24 @@ step() { printf '\n==> %s\n' "$*"; }
 ok() { printf '    OK  %s\n' "$*"; }
 die() { printf '\nbootstrap: FAILED — %s\n' "$*" >&2; exit 1; }
 
-case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) die "this is the macOS/Linux installer — on Windows follow SETUP-WINDOWS.md" ;;
-esac
 os="$(uname -s)"
+windows=0
+case "$os" in
+    MINGW*|MSYS*|CYGWIN*) windows=1 ;;
+esac
+# Windows Python ends its printed lines with \r\n: every captured value goes through this.
+nocr() { tr -d '\r'; }
+# A Windows path (C:\...\python.exe) has no '/', so bash would look it up on PATH instead of
+# running it: turn it into a path bash runs (/c/.../python.exe). cygpath ships with Git Bash;
+# when it is missing the backslashes become slashes (C:/.../python.exe): the '/' makes bash run
+# it as a path, and the MSYS/Cygwin runtime opens a drive-letter path.
+winpath() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -u "$1"
+    else
+        printf '%s\n' "$1" | tr '\\' '/'
+    fi
+}
 
 # ── 1. machine id ───────────────────────────────────────────────────────────
 existing_machine=""
@@ -113,9 +130,20 @@ fi
 step "2/9  Python >= 3.10"
 is_ok_python() { [ -n "$1" ] && "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; }
 PYBASE=""
+if [ -n "$python_arg" ] && [ "$windows" = 1 ]; then
+    python_arg="$(winpath "$python_arg")"
+fi
 if [ -n "$python_arg" ]; then
     is_ok_python "$python_arg" || die "--python $python_arg is not a working Python >= 3.10"
     PYBASE="$python_arg"
+elif [ "$windows" = 1 ]; then
+    # The py launcher names the real interpreter; a bare python3/python on Windows is often
+    # the Microsoft Store stub, so it is never taken on trust.
+    for ver in -3.13 -3.12 -3.11 -3.10 -3; do
+        path="$(py "$ver" -c 'import sys; print(sys.executable)' 2>/dev/null | nocr || true)"
+        [ -n "$path" ] && path="$(winpath "$path")"
+        if is_ok_python "$path"; then PYBASE="$path"; break; fi
+    done
 else
     for cand in python3.13 python3.12 python3.11 python3.10 python3 \
                 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
@@ -125,7 +153,12 @@ else
 fi
 if [ -z "$PYBASE" ]; then
     found="$(command -v python3 2>/dev/null || echo none)"
-    if [ "$os" = Darwin ]; then
+    if [ "$windows" = 1 ]; then
+        die "no Python >= 3.10 found through the py launcher (py -3.13 ... py -3).
+    Install Python 3.10+ from https://www.python.org/downloads/windows/ with the \"py launcher\"
+    component selected (SETUP-WINDOWS.md Prerequisites), then re-run in a new Git Bash
+    (or pass --python /path/to/python.exe)."
+    elif [ "$os" = Darwin ]; then
         die "no Python >= 3.10 found (python3 = $found; the Xcode one is 3.9).
     Install one:  brew install python@3.12   (or the python.org installer), then re-run."
     else
@@ -134,11 +167,15 @@ if [ -z "$PYBASE" ]; then
     Then re-run (or pass --python /path/to/python3.X)."
     fi
 fi
-ok "$PYBASE ($("$PYBASE" -c 'import platform; print(platform.python_version())'))"
+ok "$PYBASE ($("$PYBASE" -c 'import platform; print(platform.python_version())' | nocr))"
 
 # ── 4. venv + dependencies ──────────────────────────────────────────────────
 step "3/9  virtual environment (venv/) + dependencies"
-PY="$REPO/venv/bin/python"
+if [ "$windows" = 1 ]; then
+    PY="$REPO/venv/Scripts/python.exe"
+else
+    PY="$REPO/venv/bin/python"
+fi
 if [ -x "$PY" ] && ! is_ok_python "$PY"; then
     echo "    venv/ uses Python < 3.10 or is broken — rebuilding it"
     rm -rf "$REPO/venv"
@@ -154,7 +191,7 @@ fi
 "$PY" -m pip install --quiet --upgrade pip
 "$PY" -m pip install --quiet -r requirements.txt -r requirements-dev.txt -e . \
     || die "pip install failed (see the output above)"
-ok "venv/ ready — $("$PY" -c 'import sys; print(sys.version.split()[0])'), requirements + dev tools + simplex CLI"
+ok "venv/ ready — $("$PY" -c 'import sys; print(sys.version.split()[0])' | nocr), requirements + dev tools + simplex CLI"
 
 # ── 5. projects.yaml ────────────────────────────────────────────────────────
 step "4/9  projects.yaml (local, gitignored)"
@@ -191,16 +228,25 @@ idx_out="$("$PY" src/utils/agent_skills/subconscious/subconscious_index.py 2>&1)
 $idx_out"
 printf '%s\n' "$idx_out" | { grep -v -E 'HF Hub|Fetching [0-9]+ files' || true; } | sed 's/^/    /'
 
-# ── 9. cron ─────────────────────────────────────────────────────────────────
-step "8/9  scheduled jobs (cron)"
-if [ "$cron" = 1 ]; then
+# ── 9. cron / Task Scheduler ────────────────────────────────────────────────
+step "8/9  scheduled jobs (cron / Task Scheduler)"
+if [ "$cron" = 1 ] && [ "$windows" = 1 ]; then
+    tasks=(-NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1)
+    [ "$audit" = 1 ] && tasks+=(-WithAudit)
+    powershell "${tasks[@]}" 2>&1 | nocr | sed 's/^/    /' \
+        || echo "    WARN scheduled tasks not registered (see above) — setup continues"
+elif [ "$cron" = 1 ]; then
     if [ "$audit" = 1 ]; then
         bash scripts/setup_cron.sh --with-audit | sed 's/^/    /' || echo "    WARN cron not installed (see above) — setup continues"
     else
         bash scripts/setup_cron.sh | sed 's/^/    /' || echo "    WARN cron not installed (see above) — setup continues"
     fi
 else
-    ok "skipped (--no-cron); install later with scripts/setup_cron.sh"
+    if [ "$windows" = 1 ]; then
+        ok "skipped (--no-cron); install later with scripts/setup_windows_tasks.ps1 (-WithAudit for the audit)"
+    else
+        ok "skipped (--no-cron); install later with scripts/setup_cron.sh"
+    fi
 fi
 
 # ── 10. mark onboarded + verify ─────────────────────────────────────────────
@@ -219,5 +265,6 @@ else
     echo "simplex_mind setup finished, but the health check above reports a FAIL — fix that line first."
 fi
 echo "Next: restart Claude Code in this folder so the hooks and the venv take effect."
-echo "      To add a project, tell Claude its path (see SETUP.md \"Add a project\")."
+echo "      To add a project, tell Claude its path (see SETUP.md \"Add a project\"); for a project"
+echo "      already in use on another machine, see SETUP.md \"Use an existing project on this machine\"."
 exit $rc

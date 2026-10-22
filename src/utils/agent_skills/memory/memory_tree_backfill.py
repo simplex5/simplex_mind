@@ -1,0 +1,763 @@
+"""
+Tool: Memory Tree Backfill (SIMP-L3-032, epic SIMP-L3-028)
+Purpose: File a machine's existing memories into the empty memory tree, once:
+         draft() writes a reviewable draft file in which every active memory
+         sits under one node; apply() checks the edited file, takes a backup
+         and loads it.
+
+Library only — the CLI is memory_tree_cli.py (`simplex memory tree draft` /
+`apply`). No memory may be lost (memory #212): draft() writes nothing to any
+database; apply() only adds nodes, keywords and links (memory_entries is never
+written); every active memory ends up linked or is listed by id with a reason.
+
+Draft (memory #217, R12-R15): each memory stays in its own scope's tree (R8).
+Level 1 comes from the ticket subjects of the tickets in its tags (the epic's
+subject when the ticket has none); the rest is placed by meaning: a memory
+close to a subject node's centroid joins it, the remainder is clustered
+(average linkage over cosine), singletons join the nearest group or
+'<scope>/unsorted'. A level-1 group over DRAFT_SPLIT is split once more.
+"""
+
+import json
+import re
+import sqlite3
+import sys
+from collections import Counter
+from datetime import datetime, timezone
+from itertools import combinations
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from . import memory_db, memory_tree
+    from .memory_recall import _cosine
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import memory_db
+    import memory_tree
+    from memory_recall import _cosine
+
+try:
+    from .. import backup_db, project_resolver
+    from .._common import MEMORY_DIR
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import backup_db
+    import project_resolver
+    from _common import MEMORY_DIR
+
+DRAFT_JOIN = 0.75        # average-linkage cosine at which two groups merge
+DRAFT_ATTACH = 0.80      # cosine of a memory to a group's centroid at which it joins that group
+DRAFT_SPLIT = 12         # a level-1 group larger than this is split
+DRAFT_JOIN_L2 = 0.85     # ...at this join threshold
+DRAFT_MIN_CHILD = 3      # a subgroup this size or larger becomes a child node
+DRAFT_NAME_TERMS = 2     # terms in an auto-named cluster's slug
+DRAFT_SHOW_TERMS = 8     # terms on a node's 'terms:' line in the draft file
+UNSORTED = "unsorted"
+DRAFT_VERSION = 1
+TREE_TABLES = ("memory_nodes", "node_keywords", "memory_node_links")   # migration v6
+HEAD_CHARS = 90          # the head of each memory in its review comment
+
+TICKET_ID = re.compile(r"^[A-Z][A-Z0-9]*-[A-Z0-9]+-\d+$")
+# Characters YAML does not accept raw (PyYAML's reader), plus the three it
+# reads as line breaks inside a quoted scalar.
+_YAML_UNSAFE = re.compile("[^\x09\x0A\x0D\x20-\x7E\xA0-‧‪-퟿-�\U00010000-\U0010FFFF]")
+
+
+# --- small helpers ----------------------------------------------------------
+
+def _ro_connect(path: Path) -> sqlite3.Connection:
+    """A read-only connection: never creates or writes the file."""
+    conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _q(text: str) -> str:
+    """A YAML double-quoted scalar for any string (JSON escapes are YAML
+    escapes); characters YAML refuses raw are written as \\u escapes."""
+    out = json.dumps(text, ensure_ascii=False)
+    return _YAML_UNSAFE.sub(lambda m: "\\u%04x" % ord(m.group(0)) if ord(m.group(0)) <= 0xFFFF
+                            else "\\U%08x" % ord(m.group(0)), out)
+
+
+def _head(content: str) -> str:
+    """One line of the memory for its review comment."""
+    line = _YAML_UNSAFE.sub(" ", " ".join((content or "").split()))
+    return line[:HEAD_CHARS]
+
+
+def slugify(text: str) -> str:
+    """Lowercase, every run outside [a-z0-9] -> '-', trimmed of '-'."""
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+
+
+def _centroid(vectors: List[List[float]]) -> Optional[List[float]]:
+    if not vectors:
+        return None
+    n = len(vectors)
+    return [sum(col) / n for col in zip(*vectors)]
+
+
+def _tickets_of(tags: Optional[str]) -> List[str]:
+    """The ticket ids among a memory's tags (a JSON list)."""
+    try:
+        values = json.loads(tags) if tags else []
+    except (ValueError, TypeError):
+        values = re.split(r"[,\s]+", tags or "")
+    if not isinstance(values, list):
+        return []
+    return [v.strip() for v in values if isinstance(v, str) and TICKET_ID.match(v.strip())]
+
+
+class _Subjects:
+    """Ticket subject lookup across the ticket DBs, read-only and cached. A
+    missing DB, ticket or subject is None; no DB is ever created."""
+
+    def __init__(self):
+        self.conns: Dict[str, Optional[sqlite3.Connection]] = {}
+        self.cache: Dict[str, Optional[str]] = {}
+
+    def _conn(self, ticket_id: str) -> Optional[sqlite3.Connection]:
+        project = project_resolver.infer_project_from_prefix(ticket_id)
+        if not project:
+            return None
+        try:
+            path = Path(project_resolver.get_ticket_db_path(project))
+        except Exception:
+            return None
+        key = str(path)
+        if key not in self.conns:
+            conn = None
+            if path.is_file():
+                try:
+                    conn = _ro_connect(path)
+                except sqlite3.Error:
+                    conn = None
+            self.conns[key] = conn
+        return self.conns[key]
+
+    def subject(self, ticket_id: str) -> Optional[str]:
+        if ticket_id not in self.cache:
+            self.cache[ticket_id] = self._lookup(ticket_id)
+        return self.cache[ticket_id]
+
+    def _lookup(self, ticket_id: str) -> Optional[str]:
+        conn = self._conn(ticket_id)
+        if conn is None:
+            return None
+        try:
+            row = conn.execute("SELECT subject, epic FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+            if row is None:
+                return None
+            if (row["subject"] or "").strip():
+                return row["subject"].strip()
+            if row["epic"]:
+                epic = conn.execute("SELECT subject FROM tickets WHERE id = ?", (row["epic"],)).fetchone()
+                if epic is not None and (epic["subject"] or "").strip():
+                    return epic["subject"].strip()
+        except sqlite3.Error:
+            return None
+        return None
+
+    def close(self):
+        for conn in self.conns.values():
+            if conn is not None:
+                conn.close()
+
+
+def _memory_subject(tickets: List[str], subjects: _Subjects) -> Optional[str]:
+    """The most common subject slug over the memory's tickets, ties to the
+    alphabetically first; None when none of them has one."""
+    counts = Counter()
+    for ticket_id in tickets:
+        slug = slugify(subjects.subject(ticket_id) or "")
+        if slug:
+            counts[slug] += 1
+    if not counts:
+        return None
+    return min(counts, key=lambda s: (-counts[s], s))
+
+
+# --- clustering -------------------------------------------------------------
+
+def cluster(ids: List[int], vectors: Dict[int, List[float]], join: float) -> List[List[int]]:
+    """Average-linkage agglomerative clustering over cosine: merge the most
+    similar pair of groups while its similarity >= join (ties: the pair with
+    the lowest smallest-member id). Returns sorted groups, ordered by their
+    smallest id. Deterministic for the same input."""
+    groups: Dict[int, List[int]] = {i: [m] for i, m in enumerate(sorted(ids))}
+    sim: Dict[Tuple[int, int], float] = {}
+    keys = sorted(groups)
+    for x, a in enumerate(keys):
+        for b in keys[x + 1:]:
+            sim[(a, b)] = _cosine(vectors[groups[a][0]], vectors[groups[b][0]])
+    while len(groups) > 1:
+        best, best_key = None, None
+        for (a, b), s in sim.items():
+            low, high = sorted((groups[a][0], groups[b][0]))
+            key = (-s, low, high)
+            if best_key is None or key < best_key:
+                best, best_key = (a, b), key
+        if best is None or -best_key[0] < join:
+            break
+        a, b = best
+        size_a, size_b = len(groups[a]), len(groups[b])
+        for c in groups:
+            if c in (a, b):
+                continue
+            s_ac = sim.pop((min(a, c), max(a, c)))
+            s_bc = sim.pop((min(b, c), max(b, c)))
+            sim[(min(a, c), max(a, c))] = (size_a * s_ac + size_b * s_bc) / (size_a + size_b)
+        del sim[(a, b)]
+        groups[a] = sorted(groups[a] + groups[b])
+        del groups[b]
+    return sorted(groups.values(), key=lambda g: g[0])
+
+
+# --- terms ------------------------------------------------------------------
+
+class _TermScorer:
+    """memory_tree._member_terms over an in-memory copy of the active
+    memories, so a draft node's terms are scored exactly as a real node's
+    member keywords will be — without a node or a link in memory.db."""
+
+    def __init__(self, rows: List[sqlite3.Row]):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT, scope TEXT, "
+                          "is_active INTEGER, expires_at DATETIME)")
+        self.conn.execute("CREATE TABLE memory_node_links (entry_id INTEGER, node_id INTEGER)")
+        self.conn.executemany("INSERT INTO memory_entries VALUES (?, ?, ?, 1, ?)",
+                              [(r["id"], r["content"], r["scope"] or "global", r["expires_at"]) for r in rows])
+
+    def terms(self, members: List[int], scope: str) -> List[str]:
+        self.conn.execute("DELETE FROM memory_node_links")
+        self.conn.executemany("INSERT INTO memory_node_links VALUES (?, 1)", [(m,) for m in members])
+        return [term for term, _ in memory_tree._member_terms(self.conn, 1, scope)]
+
+    def close(self):
+        self.conn.close()
+
+
+class _Siblings:
+    """The draft's node names on an in-memory copy of memory_nodes, so a new
+    slug is tested by memory_tree's own sibling rule — the one apply runs."""
+
+    def __init__(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("CREATE TABLE memory_nodes (path TEXT, parent_path TEXT, name TEXT, is_active INTEGER)")
+
+    def add(self, parent: str, slug: str):
+        path = f"{parent}/{slug}"
+        self.conn.execute("INSERT INTO memory_nodes VALUES (?, ?, ?, 1)",
+                          (path, parent, memory_tree._default_name(path)))
+
+    def free(self, parent: str, slug: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM memory_nodes WHERE path = ?",
+                                 (f"{parent}/{slug}",)).fetchone() is None
+
+    def clears(self, parent: str, slug: str) -> bool:
+        path = f"{parent}/{slug}"
+        return self.free(parent, slug) and memory_tree._similar_sibling(
+            self.conn, parent, path, memory_tree._default_name(path)) is None
+
+    def count(self, parent: str) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE parent_path = ?", (parent,)).fetchone()[0]
+
+    def close(self):
+        self.conn.close()
+
+
+def _auto_slug(terms: List[str], siblings: _Siblings, parent: str) -> str:
+    """DRAFT_NAME_TERMS terms joined by '-' ('cluster' when no term survives),
+    added under `parent`. When that slug is taken or too similar to a sibling,
+    the next pairs of distinctive terms are tried (the first term kept as long
+    as possible); only when none clears memory_tree's sibling check does the
+    slug get '-2', '-3' — still checked, the first free one when none clears."""
+    parts = []
+    for term in terms:
+        part = slugify(term)
+        if part and part not in parts:
+            parts.append(part)
+    if len(parts) >= DRAFT_NAME_TERMS:
+        candidates = ["-".join(c) for c in combinations(parts, DRAFT_NAME_TERMS)]
+    else:
+        candidates = ["-".join(parts) or "cluster"]
+    chosen = next((slug for slug in candidates if siblings.clears(parent, slug)), None)
+    if chosen is None:
+        base = candidates[0]
+        suffixed = [f"{base}-{n}" for n in range(2, siblings.count(parent) + 3)]
+        chosen = next((slug for slug in suffixed if siblings.clears(parent, slug)),
+                      next(slug for slug in suffixed if siblings.free(parent, slug)))
+    siblings.add(parent, chosen)
+    return chosen
+
+
+# --- draft ------------------------------------------------------------------
+
+def _tree_node_count(conn) -> int:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_nodes'").fetchone() is None:
+        return 0
+    return conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL"
+                        ).fetchone()[0]
+
+
+def _vectors(rows: List[sqlite3.Row]) -> Dict[int, List[float]]:
+    """id -> embedding for the rows whose embedding has the most common
+    length (the others count as having none)."""
+    embed_memory = memory_tree._embedding_module()
+    decoded = {}
+    for r in rows:
+        if r["embedding"]:
+            try:
+                decoded[r["id"]] = embed_memory.bytes_to_embedding(r["embedding"])
+            except Exception:
+                continue
+    if not decoded:
+        return {}
+    lengths = Counter(len(v) for v in decoded.values())
+    size = max(lengths, key=lambda n: (lengths[n], n))
+    return {i: v for i, v in decoded.items() if len(v) == size and size > 0}
+
+
+def _best_group(vector: List[float], centroids: Dict[Any, Optional[List[float]]],
+                order) -> Tuple[Optional[Any], float]:
+    best, score = None, -2.0
+    for key in sorted(centroids, key=order):
+        c = centroids[key]
+        if c is None:
+            continue
+        s = _cosine(vector, c)
+        if s > score:
+            best, score = key, s
+    return best, score
+
+
+def _draft_scope(scope: str, members: List[sqlite3.Row], subject_of: Dict[int, Optional[str]],
+                 vectors: Dict[int, List[float]], join: float, scorer: _TermScorer) -> List[Dict[str, Any]]:
+    """The nodes of one scope's tree: [{path, name, seed, terms, memories}]."""
+    subjects: Dict[str, List[int]] = {}
+    pool = []
+    for r in members:
+        slug = subject_of.get(r["id"])
+        if slug:
+            subjects.setdefault(slug, []).append(r["id"])
+        else:
+            pool.append(r["id"])
+
+    def centroid(ids):
+        return _centroid([vectors[i] for i in ids if i in vectors])
+
+    # Attach: a pool memory close to a subject node's centroid joins it.
+    seeds = {slug: centroid(ids) for slug, ids in subjects.items()}
+    rest = []
+    for mid in pool:
+        if mid in vectors:
+            slug, score = _best_group(vectors[mid], seeds, order=lambda s: s)
+            if slug is not None and score >= DRAFT_ATTACH:
+                subjects[slug].append(mid)
+                continue
+        rest.append(mid)
+
+    # Cluster what is left; singletons join the nearest group or unsorted.
+    embedded = [m for m in rest if m in vectors]
+    unsorted = [m for m in rest if m not in vectors]
+    groups = cluster(embedded, vectors, join)
+    clusters = [g for g in groups if len(g) >= 2]
+    singles = [g[0] for g in groups if len(g) == 1]
+    targets: Dict[Tuple[int, Any], Optional[List[float]]] = {}
+    for slug, ids in subjects.items():
+        targets[(0, slug)] = centroid(ids)
+    for n, g in enumerate(clusters):
+        targets[(1, n)] = centroid(g)
+    for mid in singles:
+        key, score = _best_group(vectors[mid], targets, order=lambda k: k)
+        if key is not None and score >= DRAFT_ATTACH:
+            (subjects[key[1]] if key[0] == 0 else clusters[key[1]]).append(mid)
+        else:
+            unsorted.append(mid)
+    if unsorted and UNSORTED in subjects:      # a subject spelled 'unsorted' is the same path
+        subjects[UNSORTED] += unsorted
+        unsorted = []
+
+    siblings = _Siblings()
+    for slug in sorted(set(subjects) | {UNSORTED}):
+        siblings.add(scope, slug)
+    level1 = [{"slug": slug, "seed": f"subject {slug}", "ids": sorted(ids)} for slug, ids in subjects.items()]
+    for g in sorted((sorted(g) for g in clusters), key=lambda g: g[0]):
+        level1.append({"slug": _auto_slug(scorer.terms(g, scope), siblings, scope), "seed": "cluster", "ids": g})
+    nodes = []
+    for group in level1:
+        path = f"{scope}/{group['slug']}"
+        direct = list(group["ids"])
+        children = []
+        if len(group["ids"]) > DRAFT_SPLIT:
+            sub = cluster([m for m in group["ids"] if m in vectors], vectors, DRAFT_JOIN_L2)
+            for g in sub:
+                if len(g) >= DRAFT_MIN_CHILD:
+                    slug = _auto_slug(scorer.terms(g, scope), siblings, path)
+                    children.append({"path": f"{path}/{slug}", "seed": "cluster", "ids": g})
+                    direct = [m for m in direct if m not in g]
+        nodes.append({"path": path, "seed": group["seed"], "ids": direct, "terms_of": group["ids"]})
+        for child in children:
+            nodes.append({"path": child["path"], "seed": "cluster", "ids": child["ids"], "terms_of": child["ids"]})
+    if unsorted:
+        ids = sorted(unsorted)
+        nodes.append({"path": f"{scope}/{UNSORTED}", "seed": UNSORTED, "ids": ids, "terms_of": ids})
+    siblings.close()
+    out = []
+    for node in nodes:
+        out.append({"path": node["path"], "name": node["path"].rsplit("/", 1)[-1].replace("-", " "),
+                    "seed": node["seed"],
+                    "terms": scorer.terms(node["terms_of"], scope)[:DRAFT_SHOW_TERMS],
+                    "memories": sorted(node["ids"])})
+    return out
+
+
+def _render(nodes: List[Dict[str, Any]], unplaced: List[Dict[str, Any]], rows: Dict[int, sqlite3.Row],
+            active: int, max_id: int, drafted_at: str) -> str:
+    lines = [
+        "# Memory tree draft (SIMP-L3-032). Edit names, descriptions and placement, then:",
+        "#   simplex memory tree apply <this file> --dry-run",
+        "# Every node needs a description before apply. A memory may be listed under several nodes.",
+        f"version: {DRAFT_VERSION}",
+        f"drafted_at: {_q(drafted_at)}",
+        f"active_memories: {active}",
+        f"max_entry_id: {max_id}",
+        "nodes:" if nodes else "nodes: []",
+    ]
+    for node in nodes:
+        lines += [f"  - path: {_q(node['path'])}",
+                  f"    name: {_q(node['name'])}",
+                  '    description: ""',
+                  f"    seed: {_q(node['seed'])}",
+                  f"    terms: {_q(', '.join(node['terms']))}",
+                  "    memories:" if node["memories"] else "    memories: []"]
+        for mid in node["memories"]:
+            r = rows[mid]
+            lines.append(f"      - {mid}   # [{r['type']} {r['importance']}] {_head(r['content'])}")
+    lines.append("unplaced:" if unplaced else "unplaced: []")
+    for item in unplaced:
+        lines += [f"  - id: {item['id']}", f"    reason: {_q(item['reason'])}"]
+    return "\n".join(lines) + "\n"
+
+
+def draft(out_path: Optional[Path] = None, join: float = DRAFT_JOIN) -> Dict[str, Any]:
+    """Write a draft tree file placing every active memory under one node
+    (see the module docstring). Reads memory.db and the ticket DBs read-only;
+    writes only the file. Refused when the tree already has a node below a
+    scope root."""
+    db_path = Path(memory_db.DB_PATH)
+    if not db_path.is_file():
+        return {"success": False, "error": f"no memory database at {db_path}"}
+    conn = _ro_connect(db_path)
+    try:
+        existing = _tree_node_count(conn)
+        if existing:
+            return {"success": False,
+                    "error": (f"the tree already has {existing} node(s); draft is for an empty tree — "
+                              f"use simplex memory tree show")}
+        rows = conn.execute("SELECT id, type, importance, content, scope, tags, embedding, expires_at "
+                            "FROM memory_entries WHERE is_active = 1 ORDER BY id").fetchall()
+        max_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM memory_entries").fetchone()[0]
+    finally:
+        conn.close()
+
+    scopes = memory_tree.known_scopes()
+    vectors = _vectors(rows)
+    by_scope: Dict[str, List[sqlite3.Row]] = {}
+    unplaced = []
+    for r in rows:
+        scope = r["scope"] or "global"
+        if scope not in scopes:
+            unplaced.append({"id": r["id"], "reason": f"scope '{scope}' is not a registered scope"})
+            continue
+        by_scope.setdefault(scope, []).append(r)
+
+    subjects = _Subjects()
+    try:
+        subject_of = {r["id"]: _memory_subject(_tickets_of(r["tags"]), subjects) for r in rows}
+    finally:
+        subjects.close()
+
+    scorer = _TermScorer(rows)
+    try:
+        nodes = []
+        for scope in sorted(by_scope):
+            nodes += _draft_scope(scope, by_scope[scope], subject_of, vectors, join, scorer)
+    finally:
+        scorer.close()
+    nodes.sort(key=lambda n: n["path"].split("/"))
+
+    drafted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if out_path is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+        copy = memory_db.copy_in_use()     # on a copy (--db) the draft goes beside it (SIMP-D1-098)
+        out_path = (copy.parent if copy is not None else MEMORY_DIR) / f"memory_tree_draft-{stamp}.yaml"
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    text = _render(nodes, unplaced, {r["id"]: r for r in rows}, len(rows), max_id, drafted_at)
+    with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    placed = len({m for n in nodes for m in n["memories"]})
+    return {"success": True, "path": str(out_path), "nodes": len(nodes), "placed": placed,
+            "active": len(rows), "unplaced": unplaced}
+
+
+# --- apply ------------------------------------------------------------------
+
+def _load(path: Path) -> Tuple[Optional[dict], List[str]]:
+    import yaml
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except OSError as e:
+        return None, [f"cannot read {path}: {e}"]
+    except yaml.YAMLError as e:
+        return None, [f"{path} is not valid YAML: {' '.join(str(e).split())}"]
+    if not isinstance(data, dict):
+        return None, ["the file is not a mapping (version, nodes, unplaced)"]
+    errors = []
+    if data.get("version") != DRAFT_VERSION:
+        errors.append(f"version is {data.get('version')!r}, expected {DRAFT_VERSION}")
+    nodes = data.get("nodes")
+    if not isinstance(nodes, list):
+        errors.append("'nodes' is not a list")
+    return data, errors
+
+
+def _check_ids(where: str, memories, path: str, scope: Optional[str], keep: bool, entries: dict,
+               conn, errors: List[str]) -> List[int]:
+    """The usable ids of one node's `memories`; every problem appended to
+    `errors`: not an id, unknown, inactive, or refused by the scope rule (R8) —
+    memory_tree.check_link for a node already in the tree (`keep`), the same
+    rule against `scope` for a new one; no scope check when `scope` is None
+    (the path names no scope)."""
+    if memories is None:
+        memories = []
+    if not isinstance(memories, list):
+        errors.append(f"{where}: memories is not a list")
+        return []
+    ids = []
+    for mid in memories:
+        if isinstance(mid, bool) or not isinstance(mid, int):
+            errors.append(f"{where}: {mid!r} is not a memory id")
+            continue
+        entry = entries.get(mid)
+        if entry is None:
+            errors.append(f"{where}: memory #{mid} does not exist")
+            continue
+        if not entry["is_active"]:
+            errors.append(f"{where}: memory #{mid} is inactive (retired or superseded)")
+            continue
+        entry_scope = entry["scope"] or "global"
+        if keep:
+            error = memory_tree.check_link(entry_scope, path, conn=conn)
+        elif scope is not None and entry_scope not in (scope, "global"):
+            error = (f"refused: the memory's scope is {entry_scope}, {path} is in scope {scope}; "
+                     f"a memory links under its own scope's nodes, or anywhere when global")
+        else:
+            error = None
+        if error:
+            errors.append(f"{where}: memory #{mid}: {error}")
+        elif mid not in ids:
+            ids.append(mid)
+    return ids
+
+
+def _check(data: dict, conn) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Phase 1: every problem in the file (nothing is written). Returns the
+    usable nodes [{path, name, description, memories, keep}] and the errors."""
+    errors: List[str] = []
+    db_nodes = {r["path"]: r for r in conn.execute("SELECT path, scope, parent_path, name, is_active "
+                                                   "FROM memory_nodes")}
+    entries = {r["id"]: r for r in conn.execute("SELECT id, scope, is_active FROM memory_entries")}
+    # The sibling rule runs on an in-memory copy of the active nodes, the file's
+    # nodes added one by one, so file-vs-DB and file-vs-file pairs both go
+    # through memory_tree's own check.
+    siblings = sqlite3.connect(":memory:")
+    siblings.row_factory = sqlite3.Row
+    siblings.execute("CREATE TABLE memory_nodes (path TEXT, parent_path TEXT, name TEXT, is_active INTEGER)")
+    siblings.executemany("INSERT INTO memory_nodes VALUES (?, ?, ?, 1)",
+                         [(r["path"], r["parent_path"], r["name"]) for r in db_nodes.values() if r["is_active"]])
+    seen: Dict[str, int] = {}
+    empty: List[str] = []
+    nodes = []
+    for n, raw in enumerate(data.get("nodes") or [], 1):
+        where = f"node {n}"
+        if not isinstance(raw, dict):
+            errors.append(f"{where} is not a mapping")
+            continue
+        missing = [k for k in ("path", "name", "description", "memories") if k not in raw]
+        path = str(raw.get("path") or "").strip().strip("/")
+        segments, broken = None, None
+        if missing:
+            where = f"{where} ({raw.get('path', 'no path')})"
+            broken = f"{where} lacks {', '.join(missing)}"
+        else:
+            where = f"node {n} ({path})"
+            segments, error = memory_tree.parse_path(path)
+            if error:
+                broken = f"{where}: {error}"
+            elif len(segments) == 1:
+                broken = f"{where}: a scope root is created implicitly; list only nodes below it"
+            elif path in seen:
+                broken = f"{where}: path listed twice (also node {seen[path]})"
+        if broken:
+            # The node is refused, but its ids are still checked in this pass:
+            # against the path's scope when its first segment names one.
+            errors.append(broken)
+            head = path.split("/", 1)[0]
+            _check_ids(where, raw.get("memories"), path, head if head in memory_tree.known_scopes() else None,
+                       False, entries, conn, errors)
+            continue
+        seen[path] = n
+        name = str(raw["name"] or "").strip() or memory_tree._default_name(path)
+        description = str(raw["description"] or "").strip()
+        if not description:
+            empty.append(path)
+        in_db = db_nodes.get(path)
+        keep = bool(in_db and in_db["is_active"])
+        if in_db is not None and not keep:
+            errors.append(f"{where}: exists deactivated (merged) in the tree; choose another path")
+        parent = "/".join(segments[:-1])
+        if len(segments) > 2 and parent not in seen:
+            parent_row = db_nodes.get(parent)
+            if parent_row is None or not parent_row["is_active"]:
+                later = any(str((x or {}).get("path", "")).strip().strip("/") == parent
+                            for x in data["nodes"][n:] if isinstance(x, dict))
+                errors.append(f"{where}: parent {parent} " + ("is listed after it" if later else
+                              "is neither in the file nor an active node in the tree"))
+        if not keep:
+            similar = memory_tree._similar_sibling(siblings, parent, path, name)
+            if similar:
+                sib, ratio = similar
+                errors.append(f"{where}: \"{name}\" is too similar to sibling {sib['path']} "
+                              f"(\"{sib['name']}\", similarity {ratio:.2f})")
+            siblings.execute("INSERT INTO memory_nodes VALUES (?, ?, ?, 1)", (path, parent, name))
+        ids = _check_ids(where, raw["memories"], path, segments[0], keep, entries, conn, errors)
+        nodes.append({"path": path, "name": name, "description": description, "memories": ids, "keep": keep})
+    siblings.close()
+    if empty:
+        errors.append(f"{len(empty)} node(s) have no description: {', '.join(empty)}")
+    return nodes, errors
+
+
+def _unplaced(conn, placed: set, data: dict) -> Tuple[List[int], List[Dict[str, Any]]]:
+    """(active ids, [{id, reason}] for every active memory not in `placed`)."""
+    active = [r[0] for r in conn.execute("SELECT id FROM memory_entries WHERE is_active = 1 ORDER BY id")]
+    given = {}
+    for item in data.get("unplaced") or []:
+        if isinstance(item, dict) and isinstance(item.get("id"), int) and item.get("reason"):
+            given[item["id"]] = str(item["reason"])
+    max_id = data.get("max_entry_id")
+    out = []
+    for mid in active:
+        if mid in placed:
+            continue
+        if mid in given:
+            reason = given[mid]
+        elif isinstance(max_id, int) and mid > max_id:
+            reason = "not in the draft file (written after the draft)"
+        else:
+            reason = "not listed under any node"
+        out.append({"id": mid, "reason": reason})
+    return active, out
+
+
+def _linked(conn) -> set:
+    """Active memories already linked under an active node."""
+    return {r[0] for r in conn.execute(
+        "SELECT DISTINCT l.entry_id FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+        "JOIN memory_entries e ON e.id = l.entry_id WHERE n.is_active = 1 AND e.is_active = 1")}
+
+
+def apply(path, dry_run: bool = False) -> Dict[str, Any]:
+    """Check the draft file whole (phase 1, nothing written; every problem is
+    listed), then — unless dry_run — back up every database (under
+    memory_db.use_db only the copy), add the nodes in file order (an active
+    node already at a path is kept) and link the memories in bulk with source
+    'backfill'. memory_entries is never written."""
+    path = Path(path)
+    data, errors = _load(path)
+    if data is None or errors:
+        return {"success": False, "path": str(path), "errors": errors,
+                "error": f"{len(errors)} problem(s) in {path}"}
+    if dry_run:
+        # A dry run writes nothing: read-only, so no migration and no WAL switch.
+        db_path = Path(memory_db.DB_PATH)
+        if not db_path.is_file():
+            return {"success": False, "path": str(path), "error": f"no memory database at {db_path}"}
+        conn = _ro_connect(db_path)
+        absent = [t for t in TREE_TABLES if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone() is None]
+        if absent:
+            conn.close()
+            return {"success": False, "path": str(path),
+                    "error": (f"{db_path} has no memory tree tables ({', '.join(absent)}): the database must be "
+                              f"at migration v6 — run any simplex memory command once, then the dry run")}
+    else:
+        conn = memory_db.get_connection()
+    try:
+        nodes, errors = _check(data, conn)
+        if errors:
+            return {"success": False, "path": str(path), "errors": errors,
+                    "error": f"{len(errors)} problem(s) in {path}"}
+        placed = {m for n in nodes for m in n["memories"]} | _linked(conn)
+        active, unplaced = _unplaced(conn, placed, data)
+    finally:
+        conn.close()
+    plan = [{"path": n["path"], "name": n["name"], "status": "keep" if n["keep"] else "add",
+             "memories": len(n["memories"])} for n in nodes]
+    result = {"success": True, "path": str(path), "dry_run": dry_run, "nodes": plan,
+              "placed": len(active) - len(unplaced), "active": len(active), "unplaced": unplaced}
+    if dry_run:
+        return result
+
+    try:
+        copy = memory_db.copy_in_use()
+        if copy is None:
+            backup = backup_db.backup_all()
+        else:
+            # On a copy (--db) only that file is backed up, to a sibling; the
+            # live databases are not this run's to copy (SIMP-D1-098).
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+            backup = copy.with_name(f"{copy.stem}.pre-apply-{stamp}.db")
+            backup_db.backup_one(copy, backup)
+    except Exception as e:
+        return {"success": False, "path": str(path), "error": f"backup failed, nothing written: {e}"}
+    result["backup"] = str(backup)
+    done = []
+    for node, step in zip(nodes, plan):
+        if node["keep"]:
+            step["status"] = "kept"
+        else:
+            added = memory_tree.add_node(node["path"], description=node["description"], name=node["name"])
+            if not added["success"]:
+                return {"success": False, "path": str(path), "backup": str(backup), "nodes": done,
+                        "error": (f"node {node['path']}: {added['error']} — stopped after {len(done)} node(s) "
+                                  f"(backup {backup}); re-run apply to complete")}
+            step["status"] = "added"
+            step["embedding"] = added["embedding"]
+        done.append(step)
+    pairs = [(mid, n["path"]) for n in nodes for mid in n["memories"]]
+    links = memory_tree.link_many(pairs, source="backfill")
+    if not links["success"]:
+        return {"success": False, "path": str(path), "backup": str(backup), "nodes": done,
+                "error": f"{links['error']} (backup {backup})"}
+    result["links"] = links
+    for step in done:
+        step["keywords"] = len(memory_tree.keywords(step["path"]).get("keywords", []))
+    conn = memory_db.get_connection()
+    try:
+        active, unplaced = _unplaced(conn, _linked(conn), data)
+    finally:
+        conn.close()
+    refused = {r["entry_id"]: r["error"] for r in links["refusals"]}
+    for item in unplaced:
+        if item["id"] in refused:
+            item["reason"] = f"link refused: {refused[item['id']]}"
+    result.update(placed=len(active) - len(unplaced), active=len(active), unplaced=unplaced)
+    return result

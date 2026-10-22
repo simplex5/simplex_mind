@@ -484,3 +484,774 @@ def test_digest_block_from_a_real_ticket_db(monkeypatch, fake_projects):
     assert "Open: 3" in lines                                   # the merged ticket is not open
     assert "Open bugs by subject: mob-combat 1 · ungrouped 1" in lines
     assert f"Open findings: 2 on 1 ticket(s) — {a} (2)" in lines
+    assert not any(line.startswith("Considerations") for line in lines)   # none: no line
+
+
+# ── SIMP-D2-157: considerations are counted apart from the open queue ───────
+
+def _typed(rows):
+    """A list_tickets stand-in that honours status and ticket_type."""
+    def fake(**kw):
+        if kw.get("status") != "open":
+            return {"success": True, "tickets": [], "total": 0}
+        hit = [r for r in rows if kw.get("ticket_type") in (None, r["ticket_type"])]
+        return {"success": True, "tickets": hit, "total": len(hit)}
+    return fake
+
+
+def test_considerations_line_counts_per_subject_largest_first(monkeypatch):
+    rows = ([{"id": f"C-{i}", "title": f"c{i}", "priority": "low", "ticket_type": "consideration",
+              "subject": s}
+             for i, s in enumerate(["placeholder-scene"] * 2 + ["placeholder-mobs"] * 4
+                                   + ["placeholder-audio"] * 2)]
+            + [{"id": f"B-{i}", "title": f"b{i}", "priority": "low", "ticket_type": "bug",
+                "subject": None} for i in range(3)])
+    monkeypatch.setattr(session_digest, "_ticket_list", _typed(rows))
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 3" in lines                          # 11 open rows, 8 of them considerations
+    # largest first, slug breaks the tie
+    assert ("Considerations: 8 (placeholder-mobs 4 · placeholder-audio 2 · placeholder-scene 2)"
+            in lines)
+    assert lines.index("Open: 3") < lines.index("Open bugs by subject: ungrouped 3") < lines.index(
+        "Considerations: 8 (placeholder-mobs 4 · placeholder-audio 2 · placeholder-scene 2)")
+
+
+def test_consideration_query_is_uncapped_open_considerations(monkeypatch):
+    seen = []
+
+    def fake(**kw):
+        seen.append(kw)
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    out = session_digest.generate_digest()
+    assert {"status": "open", "ticket_type": "consideration", "limit": 0, "target": None} in seen
+    assert "Open: 0" in out.splitlines() and "Considerations" not in out   # nothing to say
+
+
+def test_considerations_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """End to end: left out of Open and of the HIGH rows, counted on their own line."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    bug = ticket_db.create_ticket("bug", "Real bug", target="alpha", origin="agent_found",
+                                  priority="high")["id"]
+    ticket_db.create_ticket("task", "A task", target="alpha")
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 2" in lines and not any(line.startswith("Considerations") for line in lines)
+
+    for i in range(4):
+        ticket_db.create_ticket("consideration", f"Mob thing {i}", target="alpha",
+                                subject="placeholder-mobs", priority="high" if i == 0 else "medium")
+    for i in range(2):
+        ticket_db.create_ticket("consideration", f"Scene thing {i}", target="alpha",
+                                subject="placeholder-scene")
+    closed = ticket_db.create_ticket("consideration", "Went away with the real model",
+                                     target="alpha", subject="placeholder-mobs")["id"]
+    assert ticket_db.update_ticket(closed, status="wont_fix")["success"] is True
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 2" in lines                                   # 8 open rows, 6 considerations
+    assert "Considerations: 6 (placeholder-mobs 4 · placeholder-scene 2)" in lines
+    assert [line for line in lines if line.startswith("  HIGH:")] == [f"  HIGH: {bug} — Real bug"]
+    # a consideration re-typed to bug joins the queue again
+    back = ticket_db.list_tickets(target="alpha", ticket_type="consideration",
+                                  subject="placeholder-scene")["tickets"][0]["id"]
+    assert ticket_db.update_ticket(back, ticket_type="bug")["success"] is True
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 3" in lines
+    assert "Considerations: 5 (placeholder-mobs 4 · placeholder-scene 1)" in lines
+
+
+# ── SIMP-D1-079: the RESUME line — where a cleared session picks the work up ─
+
+def _stamp(days_ago=0.0):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _noted(by_status):
+    """A _ticket_list stub: {status: [(id, title, notes)]}; any filtered query is empty."""
+    def fake(**kw):
+        rows = [] if kw.get("ticket_type") else by_status.get(kw.get("status"), [])
+        return {"success": True, "total": len(rows),
+                "tickets": [{"id": i, "title": t, "priority": "low", "notes": n} for i, t, n in rows]}
+    return fake
+
+
+def test_resume_line_shows_the_newest_hand_over_under_the_branch_line(monkeypatch):
+    newest = _stamp(0.5)
+    notes = (f"[{_stamp(2)}] HAND-OVER: piece 1 done. Next: piece 2.\n\n"
+             f"[{_stamp(1)}] Review dispatched to code-reviewer.\n\n"
+             f"[{newest}] HAND-OVER: piece 2 done and committed.\n"
+             f"Next: piece 3,   the guard.\n\n"
+             f"[{_stamp(0.1)}] Memory entry (decision): a ruling.")
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _noted({"in_progress": [("X-7", "The protocol", notes)]}))
+    lines = session_digest.generate_digest().splitlines()
+    assert lines[1].startswith("Branch: ")
+    # the whole note up to the next one, on one line; the later plain notes are not part of it
+    # the time it was written is on the line: an old hand-over must not read as today's
+    assert lines[2] == (f"RESUME: X-7 (The protocol), noted {newest[:16]} UTC: "
+                        "piece 2 done and committed. Next: piece 3, the guard.")
+    assert lines[3] == ""
+
+
+def test_resume_line_takes_the_newest_note_across_open_and_in_progress_tickets(monkeypatch):
+    fresh = _stamp(1)
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Older work", f"[{_stamp(3)}] HAND-OVER: stale")],
+        "open": [("X-2", "No hand-over", f"[{_stamp(0)}] a plain note"),
+                 ("X-3", "Newer work", f"[{fresh}] HAND-OVER: fresh")]}))
+    out = session_digest.generate_digest()
+    assert f"RESUME: X-3 (Newer work), noted {fresh[:16]} UTC: fresh" in out.splitlines()
+    assert out.count("RESUME:") == 1
+
+
+def test_resume_line_reads_a_parked_ticket_too(monkeypatch):
+    """The gate's clear-due demand also follows a ticket being parked; the note written on
+    that ticket must be the one shown, not an older one from a ticket still in progress."""
+    parked = _stamp(0.2)
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Other work", f"[{_stamp(2)}] HAND-OVER: older, elsewhere")],
+        "pending_user_verification": [("X-2", "The piece", f"[{parked}] HAND-OVER: parked. Next: X-3.")]}))
+    lines = session_digest.generate_digest().splitlines()
+    assert f"RESUME: X-2 (The piece), noted {parked[:16]} UTC: parked. Next: X-3." in lines
+    assert sum(x.startswith("RESUME:") for x in lines) == 1
+
+
+def test_resume_line_reads_a_blocked_ticket_too(monkeypatch):
+    """A blocked ticket still carries work; its hand-over is not hidden behind an older one."""
+    blocked = _stamp(0.2)
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Other work", f"[{_stamp(2)}] HAND-OVER: older, elsewhere")],
+        "blocked": [("X-2", "The piece", f"[{blocked}] HAND-OVER: waits on a decision.")]}))
+    lines = session_digest.generate_digest().splitlines()
+    assert f"RESUME: X-2 (The piece), noted {blocked[:16]} UTC: waits on a decision." in lines
+    assert sum(x.startswith("RESUME:") for x in lines) == 1
+
+
+def test_resume_line_cuts_a_long_note_at_300_characters(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "T", f"[{_stamp(0)}] HAND-OVER: " + "word " * 200)]}))
+    line = next(x for x in session_digest.generate_digest().splitlines() if x.startswith("RESUME:"))
+    note = line.split(" UTC: ", 1)[1]
+    assert note.endswith("…") and len(note) <= 301 and note.startswith("word word")
+
+
+def test_no_resume_line_without_a_recent_hand_over(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _noted({
+        "in_progress": [("X-1", "Old", f"[{_stamp(8)}] HAND-OVER: a week and a day ago"),
+                        ("X-2", "Plain", f"[{_stamp(0)}] the words HAND-OVER: inside a note do not count"),
+                        ("X-3", "None", None)],
+        # a closed ticket's hand-over is finished work
+        "done": [("X-4", "Closed", f"[{_stamp(0)}] HAND-OVER: all done")]}))
+    out = session_digest.generate_digest()
+    assert "RESUME" not in out
+    assert out.splitlines()[1].startswith("Branch: ") and out.splitlines()[2] == ""
+
+
+def test_resume_line_failure_never_breaks_the_digest(monkeypatch):
+    def fake(**kw):
+        if kw.get("limit") == 0 and not kw.get("ticket_type"):
+            raise RuntimeError("db exploded")
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    out = session_digest.generate_digest()
+    assert "RESUME" not in out and "Open: 0" in out.splitlines()
+
+
+def test_resume_line_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """The note as append_note writes it is the note the digest reads back."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    a = ticket_db.create_ticket("task", "Rebuild the gate", target="alpha")["id"]
+    ticket_db.create_ticket("task", "Untouched", target="alpha")
+    assert "RESUME" not in session_digest.generate_digest()          # false before the note exists
+    ticket_db.append_note(a, "HAND-OVER: piece 1 done. Next: piece 2.")
+    ticket_db.append_note(a, "Review dispatched: agent abc123.")
+    ticket_db.update_ticket(a, status="in_progress")
+    lines = session_digest.generate_digest().splitlines()
+    resume = [x for x in lines if x.startswith("RESUME:")]
+    assert len(resume) == 1 and resume[0].startswith(f"RESUME: {a} (Rebuild the gate), noted 20")
+    assert resume[0].endswith(" UTC: piece 1 done. Next: piece 2.")
+    ticket_db.update_ticket(a, status="done")
+    assert "RESUME" not in session_digest.generate_digest()          # closed: nothing to resume
+
+
+# ── SIMP-D1-121: the active_project setting at session start ─────────────────
+
+import io as _io  # noqa: E402
+import json as _json  # noqa: E402
+import sys as _sys  # noqa: E402
+from types import SimpleNamespace as _NS  # noqa: E402
+
+PROJECT_LINE = "Project: `{}` (active_project setting; this session's tickets and memory go to it)"
+
+
+@pytest.fixture
+def setting_env(monkeypatch, fake_projects, on_branch, isolated_digest, tmp_path, capsys):
+    """alpha (branch alpha-branch, the checkout) and beta registered; the
+    digest resolves through the real resolver; a brain systems.md with one
+    system; an env file path for the SessionStart export."""
+    import project_resolver
+    beta = tmp_path / "proj_beta"
+    beta.mkdir()
+    with open(fake_projects["yaml"], "a", encoding="utf-8") as f:
+        f.write(f"  beta:\n    path: {beta}\n    ref_file: CLAUDE.md.ref\n    ticket_prefix: BETA\n"
+                f"    branch: beta-branch\n")
+    for proj in (fake_projects["proj_dir"], beta):
+        (proj / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    on_branch("alpha-branch")
+    monkeypatch.setattr(session_digest, "_get_active", project_resolver.get_active_project)
+    monkeypatch.setattr(session_digest, "_resolver", project_resolver)
+    monkeypatch.setattr(session_digest, "_get_current_branch", lambda: "alpha-branch")
+    systems = isolated_digest / "database" / "memory" / "systems.md"
+    systems.write_text("# Systems\n\n## Active Systems\n\n### Brain Tool\nDoes brain things.\n",
+                       encoding="utf-8")
+    monkeypatch.setattr(session_digest, "SYSTEMS_FILE", systems)
+    env_file = tmp_path / "session-env" / "sessionstart-hook-1.sh"
+    env_file.parent.mkdir()
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(env_file))
+
+    def hook(sid):
+        raw = _json.dumps({"session_id": sid, "hook_event_name": "SessionStart"}).encode()
+        monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+        capsys.readouterr()
+        session_digest.main(["--hook"])
+        return _json.loads(capsys.readouterr().out)
+
+    return _NS(resolver=project_resolver, beta=beta, alpha=fake_projects["proj_dir"],
+               env_file=env_file, hook=hook, yaml=fake_projects["yaml"])
+
+
+def _stamp_state(sid):
+    from memory import hook_state
+    return hook_state.get_state(hook_state.SESSION_HOOK, sid)
+
+
+def _resolver_rows():
+    from memory import hook_state
+    conn = hook_state.get_connection()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM hook_events WHERE hook = 'project_resolver'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_hook_in_setting_mode_stamps_exports_and_names_the_project(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    out = setting_env.hook("sd-1")
+    assert _stamp_state("sd-1")["project"] == "beta"
+    assert setting_env.env_file.read_bytes() == b"export SIMPLEX_PROJECT=beta\n"
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "Branch: `alpha-branch`\n" + PROJECT_LINE.format("beta") + "\n" in ctx
+    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() in out["systemMessage"]   # the stamped project's ref
+    assert ("## Active Systems\n- **Brain Tool**: Does brain things.\n\n### beta (simplex-systems.md)\n"
+            "- (no simplex-systems.md in beta)\n") in ctx
+    assert setting_env.resolver.active_source() == "session"
+
+
+def test_resumed_session_exports_and_shows_its_stamped_project(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    setting_env.hook("sd-2")
+    setting_env.env_file.unlink()
+    setting_env.resolver.set_active_setting("alpha")      # changed after the session started
+    out = setting_env.hook("sd-2")                        # resume / compact: same session id
+    assert _stamp_state("sd-2")["project"] == "beta"
+    assert setting_env.env_file.read_bytes() == b"export SIMPLEX_PROJECT=beta\n"
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"A=1", b"A=1\nexport SIMPLEX_PROJECT=beta\n"),
+    (b"A=1\n", b"A=1\nexport SIMPLEX_PROJECT=beta\n"),
+    (b"", b"export SIMPLEX_PROJECT=beta\n"),
+])
+def test_export_appends_one_line_to_an_existing_env_file(setting_env, before, after):
+    setting_env.env_file.write_bytes(before)
+    setting_env.resolver.set_active_setting("beta")
+    setting_env.hook("sd-3")
+    assert setting_env.env_file.read_bytes() == after
+
+
+def test_export_failure_is_logged_and_never_reaches_the_digest(setting_env, monkeypatch):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(setting_env.env_file.parent))   # a folder: open fails
+    out = setting_env.hook("sd-4")
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+    conn = hook_state.get_connection()
+    rows = conn.execute("SELECT outcome, reason FROM hook_events WHERE hook = 'session_digest' "
+                        "AND check_name = 'env_export' AND session_id = 'sd-4'").fetchall()
+    conn.close()
+    assert len(rows) == 1 and rows[0]["outcome"] == "degraded" and rows[0]["reason"]
+
+
+def test_an_unregistered_setting_stamps_and_exports_nothing(setting_env, capsys):
+    setting_env.resolver.set_active_setting("nope")
+    out = setting_env.hook("sd-5")
+    assert "project" not in _stamp_state("sd-5")
+    assert not setting_env.env_file.exists()
+    assert "Project: `" not in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_branch_mode_is_inert(setting_env, monkeypatch):
+    """No setting: the --hook output equals the output with this piece's code
+    paths switched off (_resolver None), and nothing new is written."""
+    out = setting_env.hook("sd-6")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "Project: `" not in ctx and "simplex-systems.md" not in ctx and "\n### " not in ctx
+    assert not setting_env.env_file.exists()
+    assert _stamp_state("sd-6") == {"session_start": _stamp_state("sd-6")["session_start"]}
+    assert _resolver_rows() == 0
+    monkeypatch.setattr(session_digest, "_resolver", None)
+    setting_env.resolver.use_session(None)
+    off = setting_env.hook("sd-7")
+    assert off["systemMessage"] == out["systemMessage"]
+    body = lambda o: o["hookSpecificOutput"]["additionalContext"].split("\n", 1)[1]  # noqa: E731 (minus the clock)
+    assert body(off) == body(out)
+
+
+def test_plain_digest_shows_the_project_from_the_setting_and_from_the_env(setting_env, monkeypatch):
+    setting_env.resolver.set_active_setting("beta")
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "### beta (simplex-systems.md)" in digest
+    setting_env.resolver.set_active_setting(None)
+    monkeypatch.setenv("SIMPLEX_PROJECT", "beta")          # a shell inside a setting-mode session (R9)
+    assert setting_env.resolver.active_source() == "env"
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "### beta (simplex-systems.md)" in digest
+    monkeypatch.delenv("SIMPLEX_PROJECT")
+    digest = session_digest.generate_digest()              # branch mode
+    assert "Project: `" not in digest and "simplex-systems.md" not in digest
+
+
+def test_project_systems_file_is_parsed_whole_and_lists_bare_headings(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    (setting_env.beta / "simplex-systems.md").write_text(
+        "# Beta systems\n\n## Gameplay\n\n### Combat\n**Owner:** x\nSwords and shields.\n\n"
+        "### Inventory\n\n## Tools\n\n#### Level Editor\nBuilds levels.\n### Trailing\n", encoding="utf-8")
+    lines = session_digest._project_systems_block(setting_env.resolver.get_active_project())
+    assert lines == ["### beta (simplex-systems.md)", "- **Combat**: Swords and shields.",
+                     "- **Inventory**", "- **Level Editor**: Builds levels.", "- **Trailing**"]
+
+
+def test_project_systems_file_with_an_active_section_reads_only_it(setting_env):
+    setting_env.resolver.set_active_setting("beta")
+    (setting_env.beta / "simplex-systems.md").write_text(
+        "### Before\nnot read\n## Active Systems\n### Live\nRuns.\n### Bare\n## Retired\n### Old\nGone.\n",
+        encoding="utf-8")
+    lines = session_digest._project_systems_block(setting_env.resolver.get_active_project())
+    assert lines == ["### beta (simplex-systems.md)", "- **Live**: Runs.", "- **Bare**"]
+
+
+def _with_manifest(setting_env, manifest):
+    with open(setting_env.yaml, "a", encoding="utf-8") as f:
+        f.write(f"    manifest: {manifest}\n")      # appended to beta, the last entry
+    setting_env.resolver._projects_cache = None
+    setting_env.resolver.set_active_setting("beta")
+    return setting_env.resolver.get_active_project()
+
+
+def test_project_systems_file_sits_beside_the_manifest(setting_env):
+    (setting_env.beta / "simplex").mkdir()
+    (setting_env.beta / "simplex" / "project.yaml").write_text("version: 1\n", encoding="utf-8")
+    (setting_env.beta / "simplex" / "simplex-systems.md").write_text("### Beside\nThe manifest.\n",
+                                                                     encoding="utf-8")
+    (setting_env.beta / "simplex-systems.md").write_text("### Root\nNot this one.\n", encoding="utf-8")
+    project = _with_manifest(setting_env, "simplex/project.yaml")
+    assert session_digest._project_systems_block(project) == [
+        "### beta (simplex-systems.md)", "- **Beside**: The manifest."]
+
+
+def test_project_systems_file_follows_the_systems_key(setting_env):
+    """Spec 3.10: `systems:` is relative to the manifest's folder; the heading
+    names the file it read."""
+    (setting_env.beta / "simplex").mkdir()
+    (setting_env.beta / "simplex" / "project.yaml").write_text("version: 1\nsystems: ../docs/our-systems.md\n",
+                                                               encoding="utf-8")
+    (setting_env.beta / "docs").mkdir()
+    (setting_env.beta / "docs" / "our-systems.md").write_text("### Keyed\nFrom the key.\n", encoding="utf-8")
+    (setting_env.beta / "simplex" / "simplex-systems.md").write_text("### Default\nNot this one.\n",
+                                                                     encoding="utf-8")
+    project = _with_manifest(setting_env, "simplex/project.yaml")
+    assert session_digest._project_systems_block(project) == [
+        "### beta (our-systems.md)", "- **Keyed**: From the key."]
+    (setting_env.beta / "docs" / "our-systems.md").unlink()
+    assert session_digest._project_systems_block(project) == [
+        "### beta (our-systems.md)", "- (no our-systems.md in beta)"]
+
+
+def test_project_systems_manifest_error_is_one_line(setting_env):
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nsystems: ../../leak.md\n", encoding="utf-8")
+    setting_env.resolver.set_active_setting("beta")
+    lines = session_digest._project_systems_block(setting_env.resolver.get_active_project())
+    assert lines == ["### beta (simplex-systems.md)",
+                     "- (manifest error: systems: ../../leak.md is outside the project folder)"]
+
+
+def test_project_systems_file_outside_the_project_is_refused(setting_env):
+    outside = setting_env.beta.parent / "elsewhere"
+    outside.mkdir()
+    (outside / "project.yaml").write_text("version: 1\n", encoding="utf-8")
+    (outside / "simplex-systems.md").write_text("### Leak\nShould not show.\n", encoding="utf-8")
+    project = _with_manifest(setting_env, "../elsewhere/project.yaml")
+    assert session_digest._project_systems_block(project) == [
+        "### beta (simplex-systems.md)",
+        "- (manifest error: manifest ../elsewhere/project.yaml is outside the project folder)"]
+
+
+# ── SIMP-D2-179: the generation record check under the Project line ──────────
+
+def _generate_beta(setting_env):
+    """beta gets a manifest with one role and is generated through the real generator."""
+    from project_relay import generator
+    (setting_env.beta / "roles").mkdir()
+    (setting_env.beta / "roles" / "helper.md").write_text("---\nname: helper\ndescription: Helps.\n---\nHelp.\n",
+                                                          encoding="utf-8")
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nroles: [roles/helper.md]\n", encoding="utf-8")
+    setting_env.resolver._projects_cache = None
+    generator.use(setting_env.resolver.get_project("beta"), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents" / "beta--helper.md"
+
+
+def test_generated_files_differ_line_sits_under_the_project_line(setting_env):
+    agent = _generate_beta(setting_env)
+    setting_env.resolver.set_active_setting("beta")
+    assert "GENERATED FILES DIFFER" not in session_digest.generate_digest()     # the record matches
+    agent.write_text("edited by hand\n", encoding="utf-8")
+    ctx = setting_env.hook("sd-gen-1")["hookSpecificOutput"]["additionalContext"]
+    assert (PROJECT_LINE.format("beta") + "\nGENERATED FILES DIFFER: .claude/agents/beta--helper.md was changed "
+            "since it was generated; run simplex project use beta again — run simplex project use beta, then "
+            "start a new session\n") in ctx
+    agent.unlink()
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nroles: []\n", encoding="utf-8")
+    digest = session_digest.generate_digest()
+    assert ("GENERATED FILES DIFFER: manifest or its files changed since simplex project use beta; run it "
+            "again (+1 more) — run simplex project use beta") in digest
+
+
+def test_generated_files_differ_line_never_in_branch_mode(setting_env):
+    agent = _generate_beta(setting_env)
+    agent.write_text("edited by hand\n", encoding="utf-8")
+    ctx = setting_env.hook("sd-gen-2")["hookSpecificOutput"]["additionalContext"]
+    assert "GENERATED FILES DIFFER" not in ctx and "Project: `" not in ctx
+
+
+def test_no_record_is_no_line_only_for_a_project_with_no_manifest(setting_env):
+    """F9: a setting from before plan step C8 on a project with no manifest has
+    nothing to generate, so a missing record is no difference; with a manifest it is."""
+    setting_env.resolver.set_active_setting("beta")
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "GENERATED FILES DIFFER" not in digest
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")
+    assert ("GENERATED FILES DIFFER: the generation record names no project, not beta; run simplex project "
+            "use beta") in session_digest.generate_digest()
+
+
+def test_no_line_for_a_project_with_no_manifest_beside_a_generated_one(setting_env):
+    """C12a review I1: beta generated beside alpha, which has no manifest: alpha's
+    sessions open with no GENERATED FILES DIFFER line; with a manifest they do."""
+    _generate_beta(setting_env)
+    setting_env.resolver.set_active_setting("alpha")
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("alpha") in digest and "GENERATED FILES DIFFER" not in digest
+    (setting_env.alpha / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")
+    assert ("GENERATED FILES DIFFER: the generation record names beta, not alpha; run simplex project "
+            "use alpha") in session_digest.generate_digest()
+
+
+def _generate_alpha(setting_env):
+    """alpha gets a manifest with one role and is generated beside beta."""
+    from project_relay import generator
+    (setting_env.alpha / "roles").mkdir()
+    (setting_env.alpha / "roles" / "builder.md").write_text(
+        "---\nname: builder\ndescription: Builds.\n---\nBuild.\n", encoding="utf-8")
+    (setting_env.alpha / "simplex.yaml").write_text("version: 1\nroles: [roles/builder.md]\n", encoding="utf-8")
+    setting_env.resolver._projects_cache = None
+    generator.use(setting_env.resolver.get_project("alpha"), lambda: None)
+    return generator.BRAIN_ROOT / ".claude" / "agents" / "alpha--builder.md"
+
+
+def test_another_generated_projects_difference_is_no_line_in_this_session(setting_env):
+    """C12a design item 1: alpha and beta side by side, beta's file edited by hand:
+    an alpha session opens with no GENERATED FILES DIFFER line; a beta session does."""
+    _generate_alpha(setting_env)
+    _generate_beta(setting_env).write_text("edited by hand\n", encoding="utf-8")
+    setting_env.resolver.set_active_setting("alpha")
+    ctx = setting_env.hook("sd-gen-3")["hookSpecificOutput"]["additionalContext"]
+    assert PROJECT_LINE.format("alpha") in ctx and "GENERATED FILES DIFFER" not in ctx
+    setting_env.resolver.set_active_setting("beta")
+    ctx = setting_env.hook("sd-gen-4")["hookSpecificOutput"]["additionalContext"]
+    assert ("GENERATED FILES DIFFER: .claude/agents/beta--helper.md was changed since it was generated; "
+            "run simplex project use beta again — run simplex project use beta") in ctx
+
+
+def test_a_project_not_generated_gets_its_own_line_only(setting_env):
+    """alpha has a manifest and is not generated, beta differs twice: alpha's line
+    says alpha is not generated and counts none of beta's differences."""
+    agent = _generate_beta(setting_env)
+    agent.unlink()
+    (setting_env.beta / "simplex.yaml").write_text("version: 1\nroles: []\n", encoding="utf-8")
+    from project_relay import generator
+    assert len(generator.check("alpha")) == 3                  # the names line, then beta's two
+    (setting_env.alpha / "simplex.yaml").write_text("version: 1\n", encoding="utf-8")
+    setting_env.resolver.set_active_setting("alpha")
+    digest = session_digest.generate_digest()
+    assert ("GENERATED FILES DIFFER: the generation record names beta, not alpha; run simplex project use "
+            "alpha — run simplex project use alpha, then start a new session\n") in digest
+
+
+def test_a_failing_generation_check_is_no_line(setting_env, monkeypatch):
+    from project_relay import generator
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setattr(generator, "check", _raise)
+    digest = session_digest.generate_digest()
+    assert PROJECT_LINE.format("beta") in digest and "GENERATED FILES DIFFER" not in digest
+
+
+def _old_brain_parser(content):
+    """The brain's systems.md parser as it was before SIMP-D1-121, verbatim."""
+    lines = content.split('\n')
+    summaries = []
+    in_active = False
+    current_name = None
+    for line in lines:
+        if line.strip() == '## Active Systems':
+            in_active = True
+            continue
+        if line.startswith('## ') and in_active:
+            break
+        if not in_active:
+            continue
+        if line.startswith('### ') or line.startswith('#### '):
+            current_name = line.lstrip('#').strip()
+        elif current_name and line.strip() and not line.strip().startswith('*'):
+            first_line = line.strip()
+            if first_line.startswith('- **Purpose:**'):
+                first_line = first_line.replace('- **Purpose:** ', '')
+            if len(first_line) > 120:
+                first_line = first_line[:117] + '...'
+            summaries.append(f"- **{current_name}**: {first_line}")
+            current_name = None
+    return summaries
+
+
+def test_brain_systems_output_is_unchanged():
+    sample = ("# Systems\n### Outside\nnot read\n## Active Systems\n\n### One\n*italic skipped*\nFirst line.\n"
+              "### Bare\n### Purpose\n- **Purpose:** Legacy bullet.\n#### Long\n" + "x" * 150 + "\n"
+              "##### Deep\nline under five hashes\n# Top\n### After\n\n## Retired\n### Gone\nno.\n")
+    assert session_digest._systems_summaries(sample) == _old_brain_parser(sample)
+    assert _old_brain_parser(sample)    # the sample exercises the parser
+
+
+# ── SIMP-D2-176: the hook text fits Claude Code's 10,000-character limit ─────
+
+REF_SENTINEL = "ANIMAL-SIZED-RULE"
+
+
+def _big_ref(proj_dir, lines=434):
+    """A ref file of about 36,000 characters, every line marked so a leak shows."""
+    ref = proj_dir / "CLAUDE.md.ref"
+    ref.write_text("\n".join(f"{REF_SENTINEL} {i:03d} " + "r" * 60 for i in range(lines)) + "\n",
+                   encoding="utf-8")
+    assert len(ref.read_text(encoding="utf-8")) > 34_000
+    return ref
+
+
+def _awaiting_rows(n_rows, total, chars=200):
+    rows = [{"id": f"X-{i}", "title": f"t{i} " + "w" * (chars - 20), "priority": "low"}
+            for i in range(n_rows)]
+    return lambda **kw: {"success": True,
+                         "tickets": rows if kw.get("status") == "pending_user_verification" else [],
+                         "total": total if kw.get("status") == "pending_user_verification" else 0}
+
+
+def _decisions(n=5, chars=780):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    return lambda **kw: {"success": True, "entries": [
+        {"content": f"decision {i} " + "d" * chars,
+         "created_at": (now - timedelta(days=i)).strftime("%Y-%m-%d %H:%M:%S")} for i in range(n)]}
+
+
+@pytest.fixture
+def animal_sized(monkeypatch, fake_projects, on_branch, isolated_digest):
+    """An animal-town-sized session: a 36,000-character ref file, 50 awaiting
+    rows of ~200 characters (116 in the DB), 5 long decisions, 40 systems,
+    5 commits, a pending memory sweep and a stale ingest."""
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = _big_ref(fake_projects["proj_dir"])
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 116))
+    monkeypatch.setattr(session_digest, "get_recent", _decisions())
+    systems = isolated_digest / "database" / "memory" / "systems.md"
+    systems.write_text("## Active Systems\n" + "".join(
+        f"### System {i}\nDoes thing {i} " + "s" * 100 + ".\n" for i in range(40)), encoding="utf-8")
+    monkeypatch.setattr(session_digest, "SYSTEMS_FILE", systems)
+    monkeypatch.setattr(session_digest, "_get_recent_git",
+                        lambda count=5: ([f"abc{i:04d} commit {i} " + "c" * 180 for i in range(5)], None))
+    (isolated_digest / "database" / "memory" / "memory_sweep_state.json").write_text(_json.dumps(
+        {"last_run": "2026-10-18T04:30:00+00:00", "last_run_summary": "scanned 9: 2 queued",
+         "pending": [{"id": 1}, {"id": 2}]}), encoding="utf-8")
+    _ingest_reports(monkeypatch, stale=[{"dir": isolated_digest, "file": "s.jsonl", "behind_seconds": 7200}])
+    return ref
+
+
+def _hook_run(monkeypatch, capsys, sid="d176", source="startup"):
+    raw = _json.dumps({"session_id": sid, "hook_event_name": "SessionStart", "source": source}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    return _json.loads(capsys.readouterr().out)
+
+
+def _awaiting_kept(lines):
+    return sum(1 for ln in lines if ln.startswith("  X-"))
+
+
+def test_hook_text_is_measured_in_utf16_units():
+    assert session_digest.hook_text_len("abc") == 3
+    assert session_digest.hook_text_len("é—") == 2     # BMP: one unit each
+    assert session_digest.hook_text_len("a\U0001F600b") == 4     # an emoji is a surrogate pair
+
+
+def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_sized, monkeypatch, capsys):
+    from memory import hook_state
+    out = _hook_run(monkeypatch, capsys)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    shown = animal_sized.as_posix()
+    assert session_digest.hook_text_len(ctx) <= session_digest.HOOK_TEXT_BUDGET
+    directive = (f"[ref-file: {shown} — 434 lines, not injected: too large for Claude Code's "
+                 f"10,000-character hook limit] Read the whole file now with the Read tool, before "
+                 f"anything else, and follow it for the rest of the session; these are the active "
+                 f"project's standing instructions. The protocol gate repeats this demand on every "
+                 f"prompt until the read is recorded.")
+    assert directive in ctx and ctx.index(directive) + len(directive) < 2000
+    assert ctx.index(directive) < ctx.index("## Tickets")
+    assert REF_SENTINEL not in ctx and "<project-ref-file" not in ctx and "## Project Ref File" not in ctx
+    assert out["systemMessage"] == f"[ref-file: {shown} — 434 lines, too large to inject: the agent must Read it]"
+    # what must survive the shrinking
+    assert "## Memory Sweep" in ctx and "PENDING RETIRE CANDIDATES: 2" in ctx
+    assert "## Environment" in ctx and "INGEST STALE" in ctx
+    assert "AWAITING YOUR CONFIRMATION" in ctx
+    lines = ctx.rstrip("\n").splitlines()
+    assert lines[-1] == session_digest.SHORTENED_LINE
+    kept = _awaiting_kept(lines)
+    assert kept < 50
+    assert (f"  …and {116 - kept} more — run `simplex ticket list --status pending_user_verification "
+            f"--limit 0`") in lines
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176") == {
+        "mode": "read", "path": shown, "lines": 434, "read_at": None}
+
+
+def test_plain_mode_on_the_animal_sized_fixture_is_the_whole_digest(animal_sized, capsys):
+    session_digest.main([])
+    plain = capsys.readouterr().out
+    assert f"{REF_SENTINEL} 433 " in plain and "<project-ref-file" in plain
+    assert _awaiting_kept(plain.splitlines()) == 50
+    assert "not injected" not in plain and session_digest.SHORTENED_LINE not in plain
+
+
+def test_a_ref_file_that_fits_leaves_the_hook_output_as_it_was(monkeypatch, fake_projects, on_branch, capsys):
+    from memory import hook_state
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("# Alpha rules\nline two\n", encoding="utf-8")
+    text, marker = session_digest.render()
+    out = _hook_run(monkeypatch, capsys, sid="d176-small")
+    body = lambda s: s.split("\n", 1)[1]  # noqa: E731 (minus the clock)
+    assert body(out["hookSpecificOutput"]["additionalContext"]) == body(text)
+    assert out["systemMessage"] == marker and marker.endswith("injected — 2 lines]")
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-small") == {"mode": "inline"}
+
+
+def test_a_large_ref_with_a_small_digest_is_read_mode_without_shortening(monkeypatch, fake_projects,
+                                                                         on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = _big_ref(fake_projects["proj_dir"])
+    text, marker, state = session_digest.render_hook()
+    assert state == {"mode": "read", "path": ref.as_posix(), "lines": 434, "read_at": None}
+    assert REF_SENTINEL not in text and "## Project Ref File" not in text
+    assert session_digest.SHORTENED_LINE not in text
+    assert "## Tickets\nOpen: 0" in text
+
+
+def test_the_awaiting_rows_give_way_first(monkeypatch, fake_projects, on_branch):
+    """When cutting awaiting rows is enough, the decisions are untouched and the
+    more-line counts against the DB total, not against the rows fetched."""
+    _activate(monkeypatch, fake_projects, on_branch)
+    _big_ref(fake_projects["proj_dir"])
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 116))
+    monkeypatch.setattr(session_digest, "get_recent", _decisions(chars=300))
+    text, _, _ = session_digest.render_hook()
+    lines = text.rstrip("\n").splitlines()
+    kept = _awaiting_kept(lines)
+    assert 0 < kept < 50
+    assert f"  …and {116 - kept} more — run `simplex ticket list --status pending_user_verification --limit 0`" in lines
+    assert all(f"decision {i} " in text for i in range(5))
+    assert lines[-1] == session_digest.SHORTENED_LINE
+    # as many rows as fit: one more (~200 characters) would have broken the budget
+    assert session_digest.HOOK_TEXT_BUDGET - 200 < session_digest.hook_text_len(text) \
+        <= session_digest.HOOK_TEXT_BUDGET
+
+
+def test_decisions_give_way_from_the_oldest_end(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch)
+    _big_ref(fake_projects["proj_dir"])
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 50))
+    monkeypatch.setattr(session_digest, "get_recent", _decisions(n=5, chars=2000))   # cut to 800 each
+    many = [f"abc{i:04d} " + "c" * 1000 for i in range(5)]
+    monkeypatch.setattr(session_digest, "_get_recent_git", lambda count=5: (many, None))
+    text, _, _ = session_digest.render_hook()
+    assert _awaiting_kept(text.splitlines()) == 0 and "  …and 50 more" in text   # every row gone first
+    assert "decision 0 " in text and "decision 4 " not in text                  # newest kept
+    assert "abc0000" in text                                                    # commits not reached
+    assert session_digest.hook_text_len(text) <= session_digest.HOOK_TEXT_BUDGET
+
+
+def test_last_resort_cuts_whole_lines_and_keeps_the_directive(monkeypatch, fake_projects, on_branch):
+    """In-progress rows are not shrunk by steps 1-4; whole lines go from the end."""
+    _activate(monkeypatch, fake_projects, on_branch)
+    _big_ref(fake_projects["proj_dir"])
+    rows = [{"id": f"P-{i}", "title": "busy " + "\U0001F600" * 100, "priority": "low"} for i in range(60)]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        lambda **kw: {"success": True, "total": len(rows),
+                                      "tickets": rows if kw.get("status") == "in_progress" else []})
+    text, _, state = session_digest.render_hook()
+    assert session_digest.hook_text_len(text) <= session_digest.HOOK_TEXT_BUDGET
+    assert len(text) < session_digest.HOOK_TEXT_BUDGET - 4000     # each emoji counted as 2 units
+    assert "not injected: too large" in text and state["mode"] == "read"
+    assert text.rstrip("\n").splitlines()[-1] == session_digest.SHORTENED_LINE
+    assert "  P-0 — busy" in text and "  P-59 — busy" not in text
+
+
+def test_an_oversized_digest_without_a_project_keeps_its_ref_line(monkeypatch, fake_projects, on_branch):
+    _activate(monkeypatch, fake_projects, on_branch, branch="develop")
+    monkeypatch.setattr(session_digest, "_ticket_list", _awaiting_rows(50, 50, chars=400))
+    text, marker, state = session_digest.render_hook()
+    assert state == {"mode": "inline"} and marker == "[ref-file: none — branch develop, no active project]"
+    assert "No active project on branch `develop`" in text
+    assert session_digest.hook_text_len(text) <= session_digest.HOOK_TEXT_BUDGET
+    assert text.rstrip("\n").splitlines()[-1] == session_digest.SHORTENED_LINE
+
+
+def test_every_session_start_rewrites_the_ref_state(animal_sized, monkeypatch, capsys):
+    """A compaction drops the earlier read from context, so the read is owed again."""
+    from memory import hook_state
+    _hook_run(monkeypatch, capsys, sid="d176-c")
+    state = hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-c")
+    state["read_at"] = "2026-10-20 10:00:00"
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "d176-c", state)
+    _hook_run(monkeypatch, capsys, sid="d176-c", source="compact")
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-c")["read_at"] is None
+
+
+def test_a_failed_ref_state_write_is_logged_and_the_digest_unchanged(animal_sized, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "set_state", lambda *a, **kw: False)
+    out = _hook_run(monkeypatch, capsys, sid="d176-f")
+    assert "not injected: too large" in out["hookSpecificOutput"]["additionalContext"]
+    conn = hook_state.get_connection()
+    rows = conn.execute("SELECT outcome FROM hook_events WHERE hook = 'session_digest' "
+                        "AND check_name = 'ref_state' AND session_id = 'd176-f'").fetchall()
+    conn.close()
+    assert [r["outcome"] for r in rows] == ["degraded"]

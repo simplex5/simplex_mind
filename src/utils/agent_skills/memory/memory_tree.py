@@ -1,0 +1,1520 @@
+"""
+Tool: Memory Tree (SIMP-L3-028, store: SIMP-L3-031)
+Purpose: A tree of context nodes in memory.db that memories hang under. Each
+         node has a path ('<scope>/<context>/<sub-context>'), a display name, a
+         description, an embedding and abstraction keywords; memories are
+         linked to nodes (a memory can sit under several).
+
+Library only — the CLI is memory_tree_cli.py (`simplex memory tree`), the
+memory_write --path filing goes through link(). Every function returns a dict
+{"success": ..., ...} like memory_db's, except the term helpers,
+nearest_nodes(), and the situation and walk functions recall uses
+(SIMP-L3-033: situation(), walk()). Nothing is deleted: a merged node is
+deactivated, its links and keywords moved (R11).
+
+Rules (memory #215, R6-R11):
+- Paths: segments match SEGMENT, joined by '/'. The first segment is the
+  scope, 'global' or a project registered in projects.yaml, spelled as
+  registered (SCOPE_SEGMENT, so 'My_Project' works); the scope root's
+  path is the scope itself, created on first use. At most MAX_DEPTH levels
+  below the root.
+- Scope (R8): a memory links under a node of its own scope, or anywhere when
+  it is global; nodes move and merge within one scope only.
+- Keywords (R6): one row per (node, term, source); rebuild_keywords()
+  replaces the 'name'/'description'/'member' rows and keeps 'miss'/'manual'.
+  Readers take MAX(weight) per (node, term).
+"""
+
+import difflib
+import json
+import math
+import re
+import sqlite3
+import sys
+from collections import Counter
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from . import hook_state, memory_db
+    from . import memory_recall as _recall
+    from .memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import hook_state
+    import memory_db
+    import memory_recall as _recall
+    from memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
+
+SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")              # every segment below the scope
+SCOPE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")     # the scope: 'global' or a project name as registered
+MAX_DEPTH = 3              # levels below the scope root: '<scope>/a/b/c' is the deepest path
+SIBLING_SIMILARITY = 0.8   # difflib ratio of slug or name at which a new sibling is refused
+KW_NAME = 1.0              # weight of a term of the node's name
+KW_DESC = 0.7              # ...of its description
+KW_MEMBER_MAX = 0.6        # ...of the most distinctive term of its linked memories
+MEMBER_TERMS = 12          # member terms kept per node
+MIN_TERM_CHARS = 3         # shorter terms are dropped by terms_of()
+SUGGEST_MIN_SCORE = 0.6    # nearest_nodes() drops nodes scoring below this
+LINK_SOURCES = ('write', 'backfill', 'miss', 'manual')
+DERIVED_SOURCES = ('name', 'description', 'member')   # rebuilt; 'miss'/'manual' survive
+
+
+# --- terms ------------------------------------------------------------------
+
+def normalize_term(word: str) -> str:
+    """One shared normal form for keyword terms (R9): lowercase, a possessive
+    's stripped, then light stemming — 'ies' -> 'y', 'sses' -> 'ss', a trailing
+    'es' after s/x/z/ch/sh dropped, else a trailing 's' dropped (not 'ss'),
+    then 'ing'/'ed' dropped when 4+ letters remain. baffles -> baffle,
+    fabricated -> fabricat, fabrication -> fabrication."""
+    w = (word or "").strip().lower()
+    for possessive in ("'s", "’s"):
+        if w.endswith(possessive):
+            w = w[:-2]
+            break
+    if w.endswith("ies") and len(w) > 3:
+        w = w[:-3] + "y"
+    elif w.endswith("sses"):
+        w = w[:-2]
+    elif w.endswith("es") and w[:-2].endswith(("s", "x", "z", "ch", "sh")):
+        w = w[:-2]
+    elif w.endswith("s") and not w.endswith("ss") and len(w) > 1:
+        w = w[:-1]
+    for suffix in ("ing", "ed"):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 4:
+            w = w[:-len(suffix)]
+            break
+    return w
+
+
+def terms_of(text: str) -> List[str]:
+    """The tokens of `text` through memory_recall's tokenizer path
+    (content_tokens: tokenize minus STOPWORDS), minus BRAIN_NOISE and pure
+    digits, each normalize_term-ed; terms under MIN_TERM_CHARS, and terms the
+    stemming turned into a stopword or noise word ('needs' -> 'need'), dropped.
+    Repeats are kept (term frequency counts them)."""
+    out = []
+    for token in content_tokens(text or ""):
+        if token.isdigit() or token in BRAIN_NOISE:
+            continue
+        term = normalize_term(token)
+        if len(term) >= MIN_TERM_CHARS and term not in BRAIN_NOISE and term not in STOPWORDS:
+            out.append(term)
+    return out
+
+
+# --- paths ------------------------------------------------------------------
+
+def known_scopes() -> List[str]:
+    """'global' plus every project registered in projects.yaml."""
+    try:
+        from .. import project_resolver
+    except ImportError:
+        import project_resolver
+    return ['global'] + sorted(project_resolver.load_projects())
+
+
+def parse_path(path: str) -> Tuple[Optional[List[str]], Optional[str]]:
+    """(segments, None) for a valid node path, (None, error) otherwise."""
+    text = (path or "").strip().strip("/")
+    if not text:
+        return None, "empty node path"
+    segments = text.split("/")
+    if not SCOPE_SEGMENT.match(segments[0]):
+        return None, (f"invalid scope segment '{segments[0]}' in '{text}': 'global' or a project name "
+                      f"as registered in projects.yaml")
+    for seg in segments[1:]:
+        if not SEGMENT.match(seg):
+            return None, (f"invalid path segment '{seg}' in '{text}': segments are lowercase letters "
+                          f"and digits, words joined by single hyphens")
+    scopes = known_scopes()
+    if segments[0] not in scopes:
+        return None, f"unknown scope '{segments[0]}' in '{text}': known scopes are {', '.join(scopes)}"
+    if len(segments) - 1 > MAX_DEPTH:
+        return None, (f"'{text}' is {len(segments) - 1} levels below its root '{segments[0]}': "
+                      f"at most {MAX_DEPTH} are allowed")
+    return segments, None
+
+
+def _depth(path: str) -> int:
+    return path.count("/")
+
+
+def _parent_of(path: str) -> Optional[str]:
+    return path.rsplit("/", 1)[0] if "/" in path else None
+
+
+def _default_name(path: str) -> str:
+    return path.rsplit("/", 1)[-1].replace("-", " ")
+
+
+# --- rows -------------------------------------------------------------------
+
+def _node_dict(row) -> Optional[Dict[str, Any]]:
+    """A memory_nodes row without its embedding blob (memory_db.row_to_dict)."""
+    return memory_db.row_to_dict(row)
+
+
+def _get_node(conn, path: str, active_only: bool = True):
+    sql = "SELECT * FROM memory_nodes WHERE path = ?" + (" AND is_active = 1" if active_only else "")
+    return conn.execute(sql, (path,)).fetchone()
+
+
+def _keyword_count(conn, node_id: int) -> int:
+    return conn.execute("SELECT COUNT(DISTINCT term) FROM node_keywords WHERE node_id = ?",
+                        (node_id,)).fetchone()[0]
+
+
+def _node_keywords(conn, node_id: int) -> List[Dict[str, Any]]:
+    """One row per term: MAX(weight) over its sources, highest weight first."""
+    rows = conn.execute(
+        "SELECT term, MAX(weight) AS weight, GROUP_CONCAT(source) AS sources FROM node_keywords "
+        "WHERE node_id = ? GROUP BY term ORDER BY weight DESC, term", (node_id,)).fetchall()
+    return [{"term": r["term"], "weight": round(r["weight"], 4),
+             "sources": sorted(set((r["sources"] or "").split(",")))} for r in rows]
+
+
+def _ensure_root(conn, scope: str):
+    """The scope root row, created on first use (name = the scope, no description)."""
+    row = _get_node(conn, scope, active_only=False)
+    if row is None:
+        conn.execute("INSERT INTO memory_nodes (path, scope, parent_path, name) VALUES (?, ?, NULL, ?)",
+                     (scope, scope, scope))
+        row = _get_node(conn, scope, active_only=False)
+        rebuild_keywords(row["id"], conn=conn)
+    return row
+
+
+# --- embedding --------------------------------------------------------------
+
+def _embedding_module():
+    try:
+        from . import embed_memory
+    except ImportError:
+        import embed_memory
+    return embed_memory
+
+
+def _embed(text: str) -> Tuple[Optional[List[float]], Optional[str]]:
+    """(vector, model) through embed_memory.generate_embedding, or (None, None)
+    when the backend fails or is unavailable. Never raises."""
+    try:
+        res = _embedding_module().generate_embedding(text)
+        if res.get("success") and res.get("embedding"):
+            return list(res["embedding"]), res.get("model")
+    except Exception:
+        pass
+    return None, None
+
+
+def _node_text(name: str, description: Optional[str]) -> str:
+    return f"{name}. {description}" if description else name
+
+
+def _refresh_embedding(conn, node_id: int) -> str:
+    """Embed '<name>. <description>' and store it; returns the model name or
+    'unavailable' (the columns are left NULL)."""
+    row = conn.execute("SELECT name, description FROM memory_nodes WHERE id = ?", (node_id,)).fetchone()
+    vector, model = _embed(_node_text(row["name"], row["description"]))
+    if vector is None:
+        conn.execute("UPDATE memory_nodes SET embedding = NULL, embedding_model = NULL WHERE id = ?", (node_id,))
+        return "unavailable"
+    blob = _embedding_module().embedding_to_bytes(vector)
+    conn.execute("UPDATE memory_nodes SET embedding = ?, embedding_model = ? WHERE id = ?",
+                 (blob, model, node_id))
+    return model or "unavailable"
+
+
+# --- keywords ---------------------------------------------------------------
+
+def _member_terms(conn, node_id: int, scope: str) -> List[Tuple[str, float]]:
+    """The MEMBER_TERMS most distinctive terms of the node's active linked
+    memories: tf (over all their contents) x smoothed idf (over every active
+    memory of the node's scope plus global), as (term, weight), the best at
+    KW_MEMBER_MAX."""
+    members = [r[0] or "" for r in conn.execute(
+        "SELECT e.content FROM memory_node_links l JOIN memory_entries e ON e.id = l.entry_id "
+        "WHERE l.node_id = ? AND e.is_active = 1", (node_id,))]
+    if not members:
+        return []
+    tf = Counter()
+    for content in members:
+        tf.update(terms_of(content))
+    if not tf:
+        return []
+    pred_sql, pred_params = memory_db.scope_predicate(scope)
+    pool = [r[0] or "" for r in conn.execute(f"SELECT content FROM memory_entries WHERE {pred_sql}", pred_params)]
+    df = Counter()
+    for content in pool:
+        df.update(set(terms_of(content)))
+    n = len(pool)
+    scored = [(term, count * (math.log((1 + n) / (1 + df[term])) + 1)) for term, count in tf.items()]
+    scored.sort(key=lambda s: (-s[1], s[0]))
+    scored = scored[:MEMBER_TERMS]
+    best = scored[0][1]
+    return [(term, round(KW_MEMBER_MAX * score / best, 4)) for term, score in scored]
+
+
+def rebuild_keywords(node_id: int, conn=None) -> Dict[str, Any]:
+    """Replace the node's 'name', 'description' and 'member' keyword rows
+    ('miss'/'manual' rows are kept): name terms at KW_NAME, description terms
+    at KW_DESC, member terms from _member_terms(). A term in several sources
+    keeps one row per source. With `conn` the caller commits."""
+    own = conn is None
+    if own:
+        conn = memory_db.get_connection()
+    try:
+        node = conn.execute("SELECT * FROM memory_nodes WHERE id = ?", (node_id,)).fetchone()
+        if node is None:
+            return {"success": False, "error": f"node id {node_id} not found"}
+        marks = ",".join("?" * len(DERIVED_SOURCES))
+        conn.execute(f"DELETE FROM node_keywords WHERE node_id = ? AND source IN ({marks})",
+                     (node_id, *DERIVED_SOURCES))
+        rows = [(term, KW_NAME, 'name') for term in sorted(set(terms_of(node["name"])))]
+        rows += [(term, KW_DESC, 'description') for term in sorted(set(terms_of(node["description"] or "")))]
+        rows += [(term, weight, 'member') for term, weight in _member_terms(conn, node_id, node["scope"])]
+        conn.executemany("INSERT INTO node_keywords (node_id, term, weight, source) VALUES (?, ?, ?, ?)",
+                         [(node_id, term, weight, source) for term, weight, source in rows])
+        if own:
+            conn.commit()
+        return {"success": True, "node_id": node_id, "keywords": _keyword_count(conn, node_id)}
+    finally:
+        if own:
+            conn.close()
+
+
+def rebuild_for_entry(entry_id: int) -> Dict[str, Any]:
+    """Rebuild the keywords of every node memory `entry_id` is linked under
+    (memory_db calls it after a retire, restore, supersede or content edit,
+    SIMP-L3-031 F1). A no-op without links or without the tree tables."""
+    conn = memory_db.get_connection()
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'").fetchone() \
+                is None:
+            return {"success": True, "nodes": []}
+        nodes = [r[0] for r in conn.execute(
+            "SELECT node_id FROM memory_node_links WHERE entry_id = ? ORDER BY node_id", (entry_id,))]
+    finally:
+        conn.close()
+    return rebuild_nodes(nodes)
+
+
+def rebuild_nodes(node_ids: List[int]) -> Dict[str, Any]:
+    """Rebuild the keywords of each node in `node_ids` in one transaction
+    (memory_db's hard delete calls it once the entry's links are gone)."""
+    nodes = sorted(set(node_ids))
+    if not nodes:
+        return {"success": True, "nodes": []}
+    conn = memory_db.get_connection()
+    try:
+        for node_id in nodes:
+            rebuild_keywords(node_id, conn=conn)
+        conn.commit()
+        return {"success": True, "nodes": nodes}
+    finally:
+        conn.close()
+
+
+def keywords(path: str) -> Dict[str, Any]:
+    """The node's terms, one per term with MAX(weight) and its sources."""
+    _, error = parse_path(path)
+    if error:
+        return {"success": False, "error": error}
+    path = path.strip().strip("/")
+    conn = memory_db.get_connection()
+    try:
+        node = _get_node(conn, path)
+        if node is None:
+            return {"success": False, "error": f"no active node '{path}'"}
+        return {"success": True, "path": path, "keywords": _node_keywords(conn, node["id"])}
+    finally:
+        conn.close()
+
+
+# --- nodes ------------------------------------------------------------------
+
+def _similar_sibling(conn, parent: str, path: str, name: str) -> Optional[Tuple[Any, float]]:
+    """The active sibling under `parent` most similar to the new node by slug
+    or name, when its ratio reaches SIBLING_SIMILARITY."""
+    slug = path.rsplit("/", 1)[-1]
+    best = None
+    for sib in conn.execute("SELECT * FROM memory_nodes WHERE parent_path = ? AND is_active = 1", (parent,)):
+        ratio = max(difflib.SequenceMatcher(None, slug, sib["path"].rsplit("/", 1)[-1]).ratio(),
+                    difflib.SequenceMatcher(None, name.lower(), (sib["name"] or "").lower()).ratio())
+        if ratio >= SIBLING_SIMILARITY and (best is None or ratio > best[1]):
+            best = (sib, ratio)
+    return best
+
+
+def add_node(path: str, description: Optional[str] = None, name: Optional[str] = None,
+             allow_similar: bool = False) -> Dict[str, Any]:
+    """Add a context node. The parent must exist (the scope root is created
+    implicitly). name defaults to the last segment with '-' -> ' '. Refused:
+    an existing path, and an active sibling whose slug or name reaches
+    SIBLING_SIMILARITY unless allow_similar. Builds keywords and embedding."""
+    segments, error = parse_path(path)
+    if error:
+        return {"success": False, "error": error}
+    path = "/".join(segments)
+    name = (name or "").strip() or _default_name(path)
+    description = (description or "").strip() or None
+    parent = _parent_of(path)
+    conn = memory_db.get_connection()
+    try:
+        existing = _get_node(conn, path, active_only=False)
+        if existing is not None:
+            if existing["is_active"]:
+                return {"success": False, "error": f"node {path} already exists"}
+            return {"success": False, "error": f"node {path} already exists, deactivated (merged); "
+                                               f"choose another path"}
+        if parent is not None:
+            _ensure_root(conn, segments[0])
+            if _get_node(conn, parent) is None:
+                conn.rollback()
+                return {"success": False, "error": f"parent node {parent} does not exist: add it first"}
+            similar = _similar_sibling(conn, parent, path, name)
+            if similar and not allow_similar:
+                sib, ratio = similar
+                conn.rollback()
+                return {"success": False,
+                        "error": (f"cannot add {path} (\"{name}\"): too similar to existing sibling "
+                                  f"{sib['path']} (\"{sib['name']}\", similarity {ratio:.2f}); "
+                                  f"pass --allow-similar to add it anyway"),
+                        "similar": sib["path"]}
+        conn.execute("INSERT INTO memory_nodes (path, scope, parent_path, name, description) VALUES (?, ?, ?, ?, ?)",
+                     (path, segments[0], parent, name, description))
+        node_id = _get_node(conn, path)["id"]
+        rebuild_keywords(node_id, conn=conn)
+        conn.commit()
+        model = _refresh_embedding(conn, node_id)
+        conn.commit()
+        node = _node_dict(_get_node(conn, path))
+        count = _keyword_count(conn, node_id)
+        return {"success": True, "node": node, "keywords": count, "embedding": model,
+                "message": f"node {path} added (\"{name}\", {count} keywords, embedding {model})"}
+    finally:
+        conn.close()
+
+
+def _subtree(conn, path: str, active_only: bool = False) -> list:
+    """The node at `path` and every node below it."""
+    sql = "SELECT * FROM memory_nodes WHERE (path = ? OR substr(path, 1, ?) = ?)"
+    if active_only:
+        sql += " AND is_active = 1"
+    return conn.execute(sql + " ORDER BY path", (path, len(path) + 1, path + "/")).fetchall()
+
+
+def _inside(path: str, ancestor: str) -> bool:
+    return path == ancestor or path.startswith(ancestor + "/")
+
+
+def _repath(conn, old: str, new: str, new_parent: str) -> int:
+    """Rewrite the paths of `old`'s whole subtree to start with `new`, the
+    node's parent_path to new_parent. Returns the number of nodes re-pathed."""
+    rows = _subtree(conn, old)
+    for r in rows:
+        moved = new + r["path"][len(old):]
+        parent = new_parent if r["path"] == old else new + r["parent_path"][len(old):]
+        conn.execute("UPDATE memory_nodes SET path = ?, parent_path = ?, updated_at = CURRENT_TIMESTAMP "
+                     "WHERE id = ?", (moved, parent, r["id"]))
+    return len(rows)
+
+
+def _check_room(conn, src: str, new_parent: str) -> Optional[str]:
+    """Error when `src`'s subtree cannot sit under new_parent: the new path is
+    taken, or its deepest descendant would pass MAX_DEPTH."""
+    new = f"{new_parent}/{src.rsplit('/', 1)[-1]}"
+    if _subtree(conn, new):
+        return f"{new} already exists"
+    rows = _subtree(conn, src)
+    deepest = max(rows, key=lambda r: _depth(r["path"]))
+    depth = _depth(new_parent) + 1 + _depth(deepest["path"]) - _depth(src)
+    if depth > MAX_DEPTH:
+        return (f"{deepest['path']} would be {depth} levels below its root (at most {MAX_DEPTH})")
+    return None
+
+
+def move_node(path: str, new_parent_path: str) -> Dict[str, Any]:
+    """Re-parent a node and rewrite the paths of its whole subtree. Refused
+    across scopes (R8), into its own subtree, or beyond MAX_DEPTH for its
+    deepest descendant. Links follow by node id."""
+    for p in (path, new_parent_path):
+        _, error = parse_path(p)
+        if error:
+            return {"success": False, "error": error}
+    path, new_parent_path = path.strip().strip("/"), new_parent_path.strip().strip("/")
+    conn = memory_db.get_connection()
+    try:
+        node = _get_node(conn, path)
+        if node is None:
+            return {"success": False, "error": f"no active node '{path}'"}
+        if node["parent_path"] is None:
+            return {"success": False, "error": f"{path} is a scope root and cannot be moved"}
+        parent = _get_node(conn, new_parent_path)
+        if parent is None:
+            return {"success": False, "error": f"no active node '{new_parent_path}'"}
+        if parent["scope"] != node["scope"]:
+            return {"success": False, "error": (f"refused: {path} is in scope {node['scope']}, {new_parent_path} "
+                                                f"in scope {parent['scope']}; nodes move within one scope")}
+        if _inside(new_parent_path, path):
+            return {"success": False, "error": f"refused: {new_parent_path} is inside {path}'s own subtree"}
+        if node["parent_path"] == new_parent_path:
+            return {"success": False, "error": f"{path} is already under {new_parent_path}"}
+        error = _check_room(conn, path, new_parent_path)
+        if error:
+            return {"success": False, "error": f"refused: {error}"}
+        new = f"{new_parent_path}/{path.rsplit('/', 1)[-1]}"
+        count = _repath(conn, path, new, new_parent_path)
+        conn.commit()
+        return {"success": True, "old": path, "new": new, "repathed": count,
+                "message": f"node {path} moved to {new} ({count} node(s) re-pathed)"}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def merge_node(src_path: str, dst_path: str) -> Dict[str, Any]:
+    """Fold src into dst, same scope only (R8): src's links move to dst
+    (those dst already has stay on src), its 'miss'/'manual' keywords too,
+    its active children are re-parented under dst (depth-checked), src is
+    deactivated (R11: nothing is deleted) and dst's keywords rebuilt.
+    Refused when dst is inside src's subtree."""
+    for p in (src_path, dst_path):
+        _, error = parse_path(p)
+        if error:
+            return {"success": False, "error": error}
+    src_path, dst_path = src_path.strip().strip("/"), dst_path.strip().strip("/")
+    conn = memory_db.get_connection()
+    try:
+        src, dst = _get_node(conn, src_path), _get_node(conn, dst_path)
+        for p, row in ((src_path, src), (dst_path, dst)):
+            if row is None:
+                return {"success": False, "error": f"no active node '{p}'"}
+        if src["scope"] != dst["scope"]:
+            return {"success": False, "error": (f"refused: {src_path} is in scope {src['scope']}, {dst_path} "
+                                                f"in scope {dst['scope']}; nodes merge within one scope")}
+        if _inside(dst_path, src_path):
+            return {"success": False, "error": f"refused: {dst_path} is inside {src_path}'s own subtree"}
+        children = conn.execute("SELECT * FROM memory_nodes WHERE parent_path = ? AND is_active = 1 ORDER BY path",
+                                (src_path,)).fetchall()
+        for child in children:
+            error = _check_room(conn, child["path"], dst_path)
+            if error:
+                return {"success": False, "error": f"refused: child {child['path']}: {error}"}
+
+        have = {r[0] for r in conn.execute("SELECT entry_id FROM memory_node_links WHERE node_id = ?", (dst["id"],))}
+        moving = [r[0] for r in conn.execute("SELECT entry_id FROM memory_node_links WHERE node_id = ?", (src["id"],))
+                  if r[0] not in have]
+        for entry_id in moving:
+            conn.execute("UPDATE memory_node_links SET node_id = ? WHERE node_id = ? AND entry_id = ?",
+                         (dst["id"], src["id"], entry_id))
+        for kw in conn.execute("SELECT * FROM node_keywords WHERE node_id = ? AND source IN ('miss', 'manual')",
+                               (src["id"],)).fetchall():
+            twin = conn.execute("SELECT weight FROM node_keywords WHERE node_id = ? AND term = ? AND source = ?",
+                                (dst["id"], kw["term"], kw["source"])).fetchone()
+            if twin is None:
+                conn.execute("UPDATE node_keywords SET node_id = ? WHERE node_id = ? AND term = ? AND source = ?",
+                             (dst["id"], src["id"], kw["term"], kw["source"]))
+            elif kw["weight"] > twin["weight"]:
+                conn.execute("UPDATE node_keywords SET weight = ? WHERE node_id = ? AND term = ? AND source = ?",
+                             (kw["weight"], dst["id"], kw["term"], kw["source"]))
+        for child in children:
+            _repath(conn, child["path"], f"{dst_path}/{child['path'].rsplit('/', 1)[-1]}", dst_path)
+        conn.execute("UPDATE memory_nodes SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                     (src["id"],))
+        rebuild_keywords(dst["id"], conn=conn)
+        rebuild_keywords(src["id"], conn=conn)
+        conn.commit()
+        return {"success": True, "src": src_path, "dst": dst_path, "links": len(moving),
+                "children": len(children),
+                "message": (f"node {src_path} merged into {dst_path} ({len(moving)} link(s), {len(children)} "
+                            f"child node(s) moved; {src_path} deactivated)")}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+# --- links ------------------------------------------------------------------
+
+def check_link(entry_scope: str, path: str, conn=None) -> Optional[str]:
+    """Error when a memory of `entry_scope` cannot link under `path`: the path
+    is invalid, no active node has it, or the scope rule (R8) refuses. None
+    when it can. memory_write checks every --path with it before the write."""
+    _, error = parse_path(path)
+    if error:
+        return error
+    path = path.strip().strip("/")
+    own = conn is None
+    if own:
+        conn = memory_db.get_connection()
+    try:
+        node = _get_node(conn, path)
+        if node is None:
+            return f"no active node '{path}'"
+        entry_scope = entry_scope or 'global'
+        if entry_scope != node["scope"] and entry_scope != 'global':
+            return (f"refused: the memory's scope is {entry_scope}, {path} is in scope {node['scope']}; "
+                    f"a memory links under its own scope's nodes, or anywhere when global")
+        return None
+    finally:
+        if own:
+            conn.close()
+
+
+def link(entry_id: int, path: str, source: str = "manual") -> Dict[str, Any]:
+    """Hang memory `entry_id` under the node at `path`. The entry must exist
+    and be active; scope rule (R8): the entry's scope equals the node's, or
+    the entry is global. A duplicate link is a no-op success with
+    existing=True. Rebuilds the node's member keywords."""
+    if source not in LINK_SOURCES:
+        return {"success": False, "error": f"invalid link source '{source}': one of {', '.join(LINK_SOURCES)}"}
+    conn = memory_db.get_connection()
+    try:
+        entry = conn.execute("SELECT id, scope, is_active FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+        if entry is None:
+            return {"success": False, "error": f"memory entry {entry_id} not found"}
+        if not entry["is_active"]:
+            return {"success": False, "error": f"memory entry {entry_id} is inactive (retired or superseded)"}
+        error = check_link(entry["scope"], path, conn=conn)
+        if error:
+            return {"success": False, "error": error}
+        path = path.strip().strip("/")
+        node = _get_node(conn, path)
+        cur = conn.execute("INSERT OR IGNORE INTO memory_node_links (entry_id, node_id, source) VALUES (?, ?, ?)",
+                           (entry_id, node["id"], source))
+        if cur.rowcount == 0:
+            return {"success": True, "existing": True, "entry_id": entry_id, "path": path,
+                    "message": f"memory #{entry_id} already under {path}"}
+        rebuild_keywords(node["id"], conn=conn)
+        conn.commit()
+        return {"success": True, "existing": False, "entry_id": entry_id, "path": path, "source": source,
+                "message": f"memory #{entry_id} linked under {path}"}
+    finally:
+        conn.close()
+
+
+def link_many(pairs: List[Tuple[int, str]], source: str = "backfill") -> Dict[str, Any]:
+    """Hang many (entry_id, path) pairs in one transaction (the backfill,
+    SIMP-L3-032). Each pair is checked as link() checks it; a refused pair is
+    reported and does not block the others; a duplicate is counted as
+    existing. Each node that gained a link has its keywords rebuilt once, after
+    every insert (link() rebuilds per link, which re-reads the whole scope)."""
+    if source not in LINK_SOURCES:
+        return {"success": False, "error": f"invalid link source '{source}': one of {', '.join(LINK_SOURCES)}"}
+    conn = memory_db.get_connection()
+    try:
+        added, existing, refusals = 0, 0, []
+        nodes: Dict[int, str] = {}
+        touched = set()
+        for entry_id, path in pairs:
+            entry = conn.execute("SELECT id, scope, is_active FROM memory_entries WHERE id = ?",
+                                 (entry_id,)).fetchone()
+            if entry is None:
+                error = f"memory entry {entry_id} not found"
+            elif not entry["is_active"]:
+                error = f"memory entry {entry_id} is inactive (retired or superseded)"
+            else:
+                error = check_link(entry["scope"], path, conn=conn)
+            if error:
+                refusals.append({"entry_id": entry_id, "path": path, "error": error})
+                continue
+            node = _get_node(conn, path.strip().strip("/"))
+            nodes[node["id"]] = node["path"]
+            cur = conn.execute("INSERT OR IGNORE INTO memory_node_links (entry_id, node_id, source) VALUES (?, ?, ?)",
+                               (entry_id, node["id"], source))
+            if cur.rowcount == 0:
+                existing += 1
+            else:
+                added += 1
+                touched.add(node["id"])
+        for node_id in sorted(touched):
+            rebuild_keywords(node_id, conn=conn)
+        conn.commit()
+        return {"success": True, "added": added, "existing": existing, "refused": len(refusals),
+                "refusals": refusals, "nodes": sorted(nodes.values()),
+                "rebuilt": sorted(nodes[n] for n in touched)}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def unlink(entry_id: int, path: str) -> Dict[str, Any]:
+    """Take memory `entry_id` out from under the node at `path`. Unlinking the
+    last link is allowed: an unfiled memory still reaches recall through the
+    flat channel. Rebuilds the node's member keywords."""
+    _, error = parse_path(path)
+    if error:
+        return {"success": False, "error": error}
+    path = path.strip().strip("/")
+    conn = memory_db.get_connection()
+    try:
+        node = _get_node(conn, path)
+        if node is None:
+            return {"success": False, "error": f"no active node '{path}'"}
+        cur = conn.execute("DELETE FROM memory_node_links WHERE entry_id = ? AND node_id = ?", (entry_id, node["id"]))
+        if cur.rowcount == 0:
+            conn.rollback()
+            return {"success": False, "error": f"memory #{entry_id} is not linked under {path}"}
+        rebuild_keywords(node["id"], conn=conn)
+        conn.commit()
+        return {"success": True, "entry_id": entry_id, "path": path,
+                "message": f"memory #{entry_id} unlinked from {path}"}
+    finally:
+        conn.close()
+
+
+def links_of(entry_id: int) -> List[str]:
+    """Paths of the active nodes memory `entry_id` hangs under."""
+    conn = memory_db.get_connection()
+    try:
+        return [r[0] for r in conn.execute(
+            "SELECT n.path FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+            "WHERE l.entry_id = ? AND n.is_active = 1 ORDER BY n.path", (entry_id,))]
+    finally:
+        conn.close()
+
+
+# --- reading ----------------------------------------------------------------
+
+def _members(conn, node_id: int) -> list:
+    return [dict(r) for r in conn.execute(
+        "SELECT e.id, e.type, e.importance, e.content FROM memory_node_links l "
+        "JOIN memory_entries e ON e.id = l.entry_id WHERE l.node_id = ? AND e.is_active = 1 ORDER BY e.id",
+        (node_id,))]
+
+
+def _build(conn, row, members: bool) -> Dict[str, Any]:
+    node = _node_dict(row)
+    linked = _members(conn, row["id"])
+    node["depth"] = _depth(row["path"])
+    node["memories"] = len(linked)
+    node["keywords"] = _node_keywords(conn, row["id"])
+    if members:
+        node["members"] = linked
+    node["children"] = [_build(conn, child, members) for child in conn.execute(
+        "SELECT * FROM memory_nodes WHERE parent_path = ? AND is_active = 1 ORDER BY path", (row["path"],))]
+    return node
+
+
+def _count(nodes: list) -> Tuple[int, int]:
+    n, m = 0, 0
+    for node in nodes:
+        cn, cm = _count(node["children"])
+        n, m = n + 1 + cn, m + node["memories"] + cm
+    return n, m
+
+
+def get_tree(path: Optional[str] = None, members: bool = False) -> Dict[str, Any]:
+    """Active nodes with their children, active-memory link counts and
+    keywords (members=True adds the linked memories). path=None shows the
+    current scope's root and global's; a scope with no root yet shows
+    nothing."""
+    if path is None:
+        current = memory_db.resolve_scope(None) or 'global'
+        tops = [current] + ([] if current == 'global' else ['global'])
+    else:
+        segments, error = parse_path(path)
+        if error:
+            return {"success": False, "error": error}
+        tops = ["/".join(segments)]
+    conn = memory_db.get_connection()
+    try:
+        roots = []
+        for top in tops:
+            row = _get_node(conn, top)
+            if row is None:
+                if "/" in top:
+                    return {"success": False, "error": f"no active node '{top}'"}
+                continue
+            roots.append(_build(conn, row, members))
+        nodes, links = _count(roots)
+        return {"success": True, "roots": roots, "nodes": nodes, "links": links}
+    finally:
+        conn.close()
+
+
+def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Whether this machine's tree is built (SIMP-L3-044 item 1), read-only:
+    memory.db is opened with mode=ro, never created, migrated or given tables.
+    db_path defaults to memory_db.DB_PATH. Keys:
+      exists  memory.db is there
+      tables  the v6 tree tables are there
+      active  active memories
+      nodes   active nodes other than the scope roots
+      placed  active memories linked to at least one active node, the scope
+              roots and each scope's `unsorted` node included: placed is
+              not "sorted"; nodes, unlike placed, leaves the roots out
+      built   False only when the tree needs building: at least one active
+              memory and no node other than the scope roots (missing tree
+              tables count as no node). Zero active memories, or no
+              memory.db at all, is built=True: a fresh clone grows its tree
+              through memory_write --path.
+    {"success": False, "error": ...} when the file cannot be read."""
+    db = Path(db_path or memory_db.DB_PATH)
+    status = {"success": True, "exists": db.exists(), "tables": False,
+              "active": 0, "nodes": 0, "placed": 0, "built": True}
+    if not status["exists"]:
+        return status
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if "memory_entries" in names:
+                status["active"] = con.execute(
+                    "SELECT COUNT(*) FROM memory_entries WHERE is_active = 1").fetchone()[0]
+            status["tables"] = {"memory_nodes", "memory_node_links"} <= names
+            if status["tables"]:
+                status["nodes"] = con.execute(
+                    "SELECT COUNT(*) FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL"
+                ).fetchone()[0]
+                if "memory_entries" in names:
+                    status["placed"] = con.execute(
+                        "SELECT COUNT(DISTINCT l.entry_id) FROM memory_node_links l "
+                        "JOIN memory_nodes n ON n.id = l.node_id JOIN memory_entries e ON e.id = l.entry_id "
+                        "WHERE n.is_active = 1 AND e.is_active = 1").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return {"success": False, "error": str(e)}
+    status["built"] = status["active"] == 0 or status["nodes"] > 0
+    return status
+
+
+def _linkable_scopes(scope: str) -> List[str]:
+    """The node scopes a memory of `scope` may link under (R8): its own
+    project's; for a global memory, global's plus the active project's (none
+    on the brain branches)."""
+    scope = scope or 'global'
+    if scope != 'global':
+        return [scope]
+    active = memory_db.resolve_scope(None) or 'global'
+    return ['global'] + ([] if active == 'global' else [active])
+
+
+def nearest_nodes(text: str, scope: str, limit: int = 3) -> List[Tuple[str, float]]:
+    """Active nodes a memory of `scope` may link under (_linkable_scopes)
+    ranked against `text`: the cosine of the text's embedding and the node's
+    when both exist, else the share of the text's terms_of found in the
+    node's keywords. [(path, score)], best first, scores below
+    SUGGEST_MIN_SCORE and every unsorted node left out; [] when those scopes
+    have no nodes (the text is then never embedded)."""
+    scopes = _linkable_scopes(scope)
+    conn = memory_db.get_connection()
+    try:
+        rows = conn.execute("SELECT id, path, embedding FROM memory_nodes WHERE is_active = 1 "
+                            f"AND scope IN ({','.join('?' * len(scopes))})", scopes).fetchall()
+        if not rows:
+            return []
+        node_terms: Dict[int, set] = {}
+        for r in conn.execute("SELECT node_id, term FROM node_keywords"):
+            node_terms.setdefault(r["node_id"], set()).add(r["term"])
+    finally:
+        conn.close()
+    terms = set(terms_of(text))
+    vector = None
+    if any(r["embedding"] for r in rows):
+        vector, _ = _embed(text)
+    scored = []
+    for r in rows:
+        if is_unsorted(r["path"]):
+            continue   # the backfill's holding node is never a filing suggestion (SIMP-L3-033)
+        score = 0.0
+        if vector is not None and r["embedding"]:
+            node_vector = _embedding_module().bytes_to_embedding(r["embedding"])
+            if len(node_vector) == len(vector):
+                score = _cosine(vector, node_vector)
+            elif terms:
+                score = len(terms & node_terms.get(r["id"], set())) / len(terms)
+        elif terms:
+            score = len(terms & node_terms.get(r["id"], set())) / len(terms)
+        if score >= SUGGEST_MIN_SCORE:
+            scored.append((r["path"], round(score, 3)))
+    scored.sort(key=lambda s: (-s[1], s[0]))
+    return scored[:limit]
+
+
+# --- the situation (SIMP-L3-033) --------------------------------------------
+#
+# Recall walks the tree with the keywords of the situation, not the prompt
+# alone: on 2026-10-15 memory #163 (the baffles are fabricated) was not shown
+# for a prompt that shared no word with it while the turns around it were
+# about the baffles.
+
+TICKET_ID = re.compile(r"^[A-Z][A-Z0-9]*-[A-Z0-9]+-\d+$")
+_WORD_TOKEN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+W_PROMPT = 1.0                 # situation weight of the prompt's terms
+W_TURNS = (0.6, 0.4, 0.25)     # ...of the 1st, 2nd, 3rd most recent turn before it
+W_TICKET = 0.5                 # ...of the title and subject of each ticket in play
+SESSION_TICKETS = 5            # tickets touched this session taken as in play (live only)
+TERMS_PER_SOURCE = 8           # a turn or a ticket gives only its most specific terms (R22); the prompt gives all
+PROMPT_MATCH_CHARS = 200       # a turn this alike to the prompt is the prompt itself
+
+
+def ticket_ids_in(text: str) -> List[str]:
+    """The ticket ids among the word tokens of `text`, in order, each once."""
+    out = []
+    for token in _WORD_TOKEN.findall(text or ""):
+        if TICKET_ID.match(token) and token not in out:
+            out.append(token)
+    return out
+
+
+def _conversation_modules():
+    """(conversation_ingest, conversation_db) by the import route recall_miss
+    uses: the bare modules from the conversation folder."""
+    conv_dir = str(Path(__file__).resolve().parents[1] / "conversation")
+    if conv_dir not in sys.path:
+        sys.path.insert(0, conv_dir)
+    import conversation_db
+    import conversation_ingest
+    return conversation_ingest, conversation_db
+
+
+def _turn(role: str, text: str, timestamp) -> Optional[Dict[str, str]]:
+    """A turn, or None: empty text, a harness row (conversation_db.is_harness_row)
+    and a task notification (hook_state.is_task_notification) are not turns."""
+    if not text or not text.strip():
+        return None
+    if role == "user":
+        _, cdb = _conversation_modules()
+        if cdb.is_harness_row(text) or hook_state.is_task_notification(text):
+            return None
+    return {"role": role, "text": text, "timestamp": str(timestamp or "")}
+
+
+def record_turn(rec) -> Optional[Dict[str, str]]:
+    """The turn a transcript record is, or None. A turn is one user prompt
+    text or the joined text blocks of one assistant record, the same rows
+    conversation_ingest stores as kind 'text' (queued prompts included): tool
+    calls and tool results carry no text block, subagent records are skipped."""
+    if not isinstance(rec, dict) or rec.get("isSidechain"):
+        return None
+    ingest, _ = _conversation_modules()
+    kind = rec.get("type")
+    if kind == "attachment":
+        return _turn("user", ingest._queued_human_prompt(rec), rec.get("timestamp"))
+    if kind not in ("user", "assistant"):
+        return None
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return _turn(kind, ingest.extract_text(content), rec.get("timestamp"))
+
+
+def _utc(value):
+    """A transcript/history ISO time ('...Z') or a hooks.db time
+    ('YYYY-MM-DD HH:MM:SS', UTC) as an aware datetime; None when unreadable."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T", 1))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _same_text(a: str, b: str) -> bool:
+    a, b = " ".join((a or "").split()), " ".join((b or "").split())
+    n = min(PROMPT_MATCH_CHARS, len(a), len(b))
+    return n > 0 and a[:n] == b[:n]
+
+
+def _last_turns(turns: List[Dict[str, str]], prompt: str, limit: int) -> List[str]:
+    """The texts of the newest `limit` turns (`turns` newest first), the
+    prompt's own record left out when it is already among them."""
+    if turns and turns[0]["role"] == "user" and _same_text(turns[0]["text"], prompt):
+        turns = turns[1:]
+    return [t["text"] for t in turns[:limit]]
+
+
+def _turn_limit(limit: Optional[int], cfg) -> int:
+    """`limit`, or one turn per weight of the config's w_turns when None."""
+    return len(resolve_config(cfg).w_turns) if limit is None else limit
+
+
+def live_turns(transcript_path, prompt: str = "", limit: Optional[int] = None, cfg=None) -> List[str]:
+    """The texts of the last `limit` turns before the prompt, newest first,
+    read from the tail of the session transcript (hook_state.transcript_tail_records);
+    limit None = len(cfg.w_turns)."""
+    limit = _turn_limit(limit, cfg)
+    turns = []
+    for rec in hook_state.transcript_tail_records(transcript_path):
+        turn = record_turn(rec)
+        if turn is not None:
+            turns.append(turn)
+            if len(turns) > limit:
+                break
+    return _last_turns(turns, prompt, limit)
+
+
+TRANSCRIPT_CACHE_FILES = 4    # transcripts the replay keeps parsed at once
+_TRANSCRIPT_CACHE: Dict[Tuple[str, int, float], List[Dict[str, str]]] = {}
+
+
+def _transcript_turns(path: Path) -> List[Dict[str, str]]:
+    """Every turn of a transcript file in file order; cached per file state
+    (the replay reads one session's transcript for many rows)."""
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime)
+    if key not in _TRANSCRIPT_CACHE:
+        turns = []
+        with open(path, "rb") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                turn = record_turn(rec)
+                if turn is not None:
+                    turns.append(turn)
+        if len(_TRANSCRIPT_CACHE) >= TRANSCRIPT_CACHE_FILES:
+            _TRANSCRIPT_CACHE.pop(next(iter(_TRANSCRIPT_CACHE)))
+        _TRANSCRIPT_CACHE[key] = turns
+    return _TRANSCRIPT_CACHE[key]
+
+
+def _before(turns, before, prompt: str, limit: int) -> List[str]:
+    """_last_turns over the turns stamped before `before`, newest first."""
+    at = _utc(before)
+    if at is None:
+        return []
+    kept = [t for t in turns if (_utc(t["timestamp"]) or at) < at][::-1]
+    kept.sort(key=lambda t: _utc(t["timestamp"]), reverse=True)   # stable: equal times stay newest first
+    return _last_turns(kept, prompt, limit)
+
+
+def transcript_turns_before(transcript_path, before, prompt: str = "", limit: Optional[int] = None,
+                            cfg=None) -> List[str]:
+    """The texts of the last `limit` turns stamped before `before` in a
+    transcript file, newest first; [] when the file is gone or unreadable;
+    limit None = len(cfg.w_turns)."""
+    limit = _turn_limit(limit, cfg)
+    if not transcript_path:
+        return []
+    path = Path(str(transcript_path)).expanduser()
+    try:
+        turns = _transcript_turns(path)
+    except OSError:
+        return []
+    return _before(turns, before, prompt, limit)
+
+
+def history_turns_before(session_id: str, before, prompt: str = "", limit: Optional[int] = None,
+                         cfg=None) -> List[str]:
+    """The same turns from conversation_history.db: the session's stored text
+    rows before `before`, opened read-only; [] when the DB or the session is
+    missing; limit None = len(cfg.w_turns)."""
+    limit = _turn_limit(limit, cfg)
+    if not session_id:
+        return []
+    _, cdb = _conversation_modules()
+    db = Path(cdb.DB_PATH)
+    if not db.exists():
+        return []
+    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        con.row_factory = sqlite3.Row
+        rows = cdb.get_session_messages(con, session_id)
+    finally:
+        con.close()
+    turns = []
+    for r in rows:
+        if (r.get("kind") or "text") != "text" or r.get("role") not in ("user", "assistant"):
+            continue
+        turn = _turn(r["role"], r.get("content"), r.get("timestamp"))
+        if turn is not None:
+            turns.append(turn)
+    return _before(turns, before, prompt, limit)
+
+
+def ticket_facts(ids: List[str]) -> List[Dict[str, Any]]:
+    """{id, title, subject} of each ticket id, read-only from its own
+    tickets.db (prefix -> project, else the routed DB); a missing DB or ticket
+    is skipped and no DB is ever created."""
+    try:
+        from .. import project_resolver
+    except ImportError:
+        import project_resolver
+    out, conns = [], {}
+    try:
+        for ticket_id in ids:
+            try:
+                project = project_resolver.infer_project_from_prefix(ticket_id)
+                path = Path(project_resolver.get_ticket_db_path(project))
+            except Exception:
+                continue
+            key = str(path)
+            if key not in conns:
+                conns[key] = None
+                if path.is_file():
+                    try:
+                        conns[key] = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+                    except sqlite3.Error:
+                        pass
+            con = conns[key]
+            if con is None:
+                continue
+            try:
+                have = {r[1] for r in con.execute("PRAGMA table_info(tickets)")}
+                subject = "subject" if "subject" in have else "NULL"
+                row = con.execute(f"SELECT id, title, {subject} FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+            except sqlite3.Error:
+                continue
+            if row is not None:
+                out.append({"id": row[0], "title": row[1] or "", "subject": row[2] or ""})
+    finally:
+        for con in conns.values():
+            if con is not None:
+                con.close()
+    return out
+
+
+def situation(prompt: str, turns=(), tickets=(), specificity: Optional[Dict[str, float]] = None,
+              cfg=None) -> List[List[Any]]:
+    """The weighted terms of a situation, [[term, weight, source], ...],
+    heaviest first: the prompt's at W_PROMPT ('prompt'), the turns' at
+    W_TURNS ('turn1' newest), each ticket's title and subject at W_TICKET
+    ('ticket:<id>'). Terms come from terms_of (the one normaliser, R9); a term
+    in several sources keeps its highest weight, never a sum.
+    R22: the prompt gives all its terms, each turn and each ticket only its
+    TERMS_PER_SOURCE most specific ones, ranked by occurrences in the source x
+    `specificity` (term -> idf over node keywords, term_specificity()), so a
+    word the turn keeps returning to beats a rare word it mentions once; a
+    term no node carries ranks last, ties go to the more frequent, then the
+    earlier term. One long reply can no longer outweigh the prompt. The
+    weights and the cap come from `cfg` (None = LIVE; terms_per_source None:
+    no cap)."""
+    cfg = resolve_config(cfg)
+    best: Dict[str, Tuple[float, str]] = {}
+    spec = specificity or {}
+
+    def add(text, weight, source, cap=None):
+        found = terms_of(text)
+        counts = Counter(found)
+        order = {t: i for i, t in reversed(list(enumerate(found)))}
+        chosen = sorted(counts, key=lambda t: (-counts[t] * spec.get(t, 0.0), -counts[t], order[t]))
+        for term in (chosen if cap is None else chosen[:cap]):
+            if term not in best or weight > best[term][0]:
+                best[term] = (weight, source)
+
+    add(prompt, cfg.w_prompt, "prompt")
+    for i, text in enumerate(list(turns)[:len(cfg.w_turns)]):
+        add(text, cfg.w_turns[i], f"turn{i + 1}", cfg.terms_per_source)
+    for t in tickets:
+        add(f"{t.get('title') or ''} {(t.get('subject') or '').replace('-', ' ')}", cfg.w_ticket,
+            f"ticket:{t['id']}", cfg.terms_per_source)
+    return sorted(([term, weight, source] for term, (weight, source) in best.items()),
+                  key=lambda r: (-r[1], r[0]))
+
+
+def term_specificity(scope: Optional[str] = None, roots: Optional[List[Tuple[str, float]]] = None
+                     ) -> Dict[str, float]:
+    """{term: ln(1 + N / df)} over the active nodes of the walked scopes (the
+    walk's idf, R6: every source counts); {} without a tree. Read-only."""
+    roots = roots if roots is not None else walk_roots(scope)
+    nodes, keywords, _ = _tree_rows(roots, links=False)
+    df = Counter()
+    for node_terms in keywords.values():
+        df.update(node_terms)
+    return {t: math.log(1 + len(nodes) / c) for t, c in df.items()}
+
+
+def situation_from_terms(stored) -> Optional[List[List[Any]]]:
+    """Weighted terms stored in a recall_log row, or None when the row holds
+    the old plain-string list (or nothing usable)."""
+    if not isinstance(stored, list) or not stored:
+        return None
+    out = []
+    for item in stored:
+        if not (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+                and isinstance(item[1], (int, float))):
+            return None
+        out.append([item[0], float(item[1]), str(item[2])])
+    return out
+
+
+# --- the activation walk (SIMP-L3-033) ---------------------------------------
+#
+# Strength flows from the scope roots down the tree: a child keeps INHERIT of
+# its parent's strength for free and earns the rest by its own match against
+# the situation, relative to max(its best sibling's match, OWN_FULL) (R17), so
+# a situation that matches nothing lights level 1 at INHERIT and no deeper.
+# A node's own match saturates in [0, 1] (R23); a memory under a lit node is
+# scored mainly by the strength of the path that reaches it, its own words
+# against the situation only adjusting it (memory #226, replacing R24).
+# Constants are tuned only through `simplex memory explain --eval` (rework 2,
+# path-led, memory #226, 25 logged prompts): with three turns some node lights
+# at full strength on nearly every prompt, so a memory there scores
+# TEXT_BASE x imp before its words; SHOW_FLOOR 0.9 is the lowest floor at which
+# short task prompts admit nothing (0.85: 13 new admits, 0.75: 22).
+
+ROOT_PROJECT = 1.0     # strength of the current scope's root
+ROOT_GLOBAL = 0.7      # ...of the global root on a project branch
+INHERIT = 0.3          # share of the parent's strength a child keeps without matching
+TRICKLE = 0.05         # children below this strength are not followed
+OWN_FULL = 0.8         # an own match (0-1, R23) at or above this earns the full share
+TERM_MAX = 0.5         # one matched term gives at most this much own match (R27): full light needs 2+ terms or meaning
+W_MEANING = 0.5        # weight of the situation embedding's meaning match
+COS_BASE = 0.60        # cosine at which meaning starts counting
+TEXT_BASE = 0.7        # share of a memory's score its path gives; its own words adjust the rest (memory #226)
+IMP_STEP = 0.05        # memory score per importance point above or below 6: a near-tie breaker
+SHOW_FLOOR = 0.9       # a sorted memory is admitted at this score (> ROOT_PROJECT x INHERIT x 1.0 x imp(10) = 0.36)
+UNSORTED_GATE = 0.9    # the unsorted tier opens when the best sorted score is below this: no sorted memory admitted
+ARCHIVE_GATE = 0.5     # the archive tier opens below this (piece 4b; unused until then)
+UNSORTED = "unsorted"  # last segment of each scope's level-1 holding node (memory #221)
+
+OWN_MATCHES = ("capped", "sum")
+TEXT_MODES = ("situation", "prompt")
+UNSORTED_POOLS = ("whole", "subpool")
+
+
+@dataclass(frozen=True)
+class RecallConfig:
+    """Every recall scoring choice in one value (SIMP-D1-098), so the same
+    recall can run under several settings side by side in one process. Each
+    default is today's module constant here or in memory_recall, and each
+    switch defaults to today's formula; LIVE = RecallConfig().
+
+    Switches:
+    - own_match: 'capped' (a node's own match is _saturate of per-term parts,
+      each at most term_max, with w_meaning x meaning) or 'sum' (round 1: the
+      plain sum of weight x specificity x keyword weight plus w_meaning x
+      meaning, uncapped);
+    - text_mode: 'situation' (text_match over every situation term) or
+      'prompt' (only the terms whose source is the prompt);
+    - unsorted_pool: 'whole' (analyse() over the whole pool, the unsorted
+      tier's rows taken, R25) or 'subpool' (round 1: analyse() over the
+      unsorted and unfiled memories only);
+    - admit_needs_prompt: when True a sorted memory is admitted only when its
+      words include a prompt term or the prompt embedding's cosine against its
+      own reaches min_cosine.
+    terms_per_source None gives every term of a turn or ticket; max_per_node
+    None lifts the per-node cap."""
+    # the situation
+    w_prompt: float = W_PROMPT
+    w_turns: Tuple[float, ...] = W_TURNS
+    w_ticket: float = W_TICKET
+    terms_per_source: Optional[int] = TERMS_PER_SOURCE
+    # the walk
+    root_project: float = ROOT_PROJECT
+    root_global: float = ROOT_GLOBAL
+    inherit: float = INHERIT
+    trickle: float = TRICKLE
+    own_full: float = OWN_FULL
+    term_max: float = TERM_MAX
+    w_meaning: float = W_MEANING
+    cos_base: float = COS_BASE
+    text_base: float = TEXT_BASE
+    imp_step: float = IMP_STEP
+    show_floor: float = SHOW_FLOOR
+    unsorted_gate: float = UNSORTED_GATE
+    # the selection and the flat match (memory_recall)
+    max_entries: int = _recall.MAX_ENTRIES
+    max_chars: int = _recall.MAX_CHARS
+    max_per_node: Optional[int] = _recall.MAX_PER_NODE
+    min_bm25: float = _recall.MIN_BM25
+    strong_bm25: float = _recall.STRONG_BM25
+    min_hits: int = _recall.MIN_HITS
+    min_coverage: float = _recall.MIN_COVERAGE
+    strong_coverage: float = _recall.STRONG_COVERAGE
+    min_embed_tokens: int = _recall.MIN_EMBED_TOKENS
+    noise_df_share: float = _recall.NOISE_DF_SHARE
+    noise_df_min_pool: int = _recall.NOISE_DF_MIN_POOL
+    min_cosine: float = _recall.MIN_COSINE
+    min_combined: float = _recall.MIN_COMBINED
+    # formula switches
+    own_match: str = "capped"
+    text_mode: str = "situation"
+    unsorted_pool: str = "whole"
+    admit_needs_prompt: bool = False
+
+    def __post_init__(self):
+        for name, allowed in (("own_match", OWN_MATCHES), ("text_mode", TEXT_MODES),
+                              ("unsorted_pool", UNSORTED_POOLS)):
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"RecallConfig.{name} {getattr(self, name)!r}: one of {', '.join(allowed)}")
+
+
+LIVE = RecallConfig()
+
+# The numeric fields read back by resolve_config(): field name = constant name, lowercased.
+_TREE_FIELDS = ("w_prompt", "w_turns", "w_ticket", "terms_per_source", "root_project", "root_global",
+                "inherit", "trickle", "own_full", "term_max", "w_meaning", "cos_base", "text_base",
+                "imp_step", "show_floor", "unsorted_gate")
+_RECALL_FIELDS = ("max_entries", "max_chars", "max_per_node", "min_bm25", "strong_bm25", "min_hits",
+                  "min_coverage", "strong_coverage", "min_embed_tokens", "noise_df_share",
+                  "noise_df_min_pool", "min_cosine", "min_combined")
+
+
+def resolve_config(cfg: Optional[RecallConfig] = None) -> RecallConfig:
+    """`cfg`, or LIVE when None. The default path reads the module constants
+    again, so a constant patched since import (a test's monkeypatch of
+    SHOW_FLOOR, or of memory_recall's MAX_ENTRIES) still takes effect."""
+    if cfg is not None:
+        return cfg
+    changed = {}
+    for module, names in ((sys.modules[__name__], _TREE_FIELDS), (_recall, _RECALL_FIELDS)):
+        for name in names:
+            value = getattr(module, name.upper())
+            if value != getattr(LIVE, name):
+                changed[name] = value
+    return replace(LIVE, **changed) if changed else LIVE
+
+
+def prompt_terms(terms) -> set:
+    """The situation terms whose source is the prompt; a plain string term
+    counts as the prompt's (walk weighs it at w_prompt)."""
+    return {item if isinstance(item, str) else item[0] for item in terms or []
+            if isinstance(item, str) or (len(item) > 2 and item[2] == "prompt")}
+
+
+def is_unsorted(path: str) -> bool:
+    """True for a scope's level-1 unsorted node ('<scope>/unsorted')."""
+    return _depth(path) == 1 and path.rsplit("/", 1)[-1] == UNSORTED
+
+
+def walk_roots(scope: Optional[str], cfg=None) -> List[Tuple[str, float]]:
+    """(root path, strength): the current scope's root at ROOT_PROJECT and, on
+    a project branch, global's at ROOT_GLOBAL. Piece 4b adds linked projects."""
+    cfg = resolve_config(cfg)
+    scope = scope if scope and scope not in ('*', 'auto') else 'global'
+    return [(scope, cfg.root_project)] + ([] if scope == 'global' else [('global', cfg.root_global)])
+
+
+def importance_factor(importance, cfg=None) -> float:
+    return 1 + resolve_config(cfg).imp_step * ((importance or 0) - 6)
+
+
+def meaning(vector, blob, cfg=None) -> float:
+    """max(0, (cos - COS_BASE) / (1 - COS_BASE)) of the situation embedding
+    against a node's stored one; 0 when either is missing or the sizes differ."""
+    cos_base = resolve_config(cfg).cos_base
+    if vector is None or not blob:
+        return 0.0
+    try:
+        node_vector = _embedding_module().bytes_to_embedding(blob)
+    except Exception:
+        return 0.0
+    if len(node_vector) != len(vector):
+        return 0.0
+    return max(0.0, (_cosine(vector, node_vector) - cos_base) / (1 - cos_base))
+
+
+def path_label(path: Optional[str], names: Dict[str, str]) -> str:
+    """'cad > internal baffles': the node names from the scope root down;
+    'unfiled' for no path."""
+    if not path:
+        return "unfiled"
+    segments = path.split("/")
+    out = []
+    for i in range(1, len(segments) + 1):
+        prefix = "/".join(segments[:i])
+        out.append(names.get(prefix) or (segments[0] if i == 1 else _default_name(prefix)))
+    return " > ".join(out)
+
+
+def _read_only():
+    return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+
+
+def _tree_rows(roots: List[Tuple[str, float]], links: bool = True):
+    """(nodes, keywords, links) of the walked scopes' active nodes, read-only:
+    nodes {path: row}, keywords {node_id: {term: MAX(weight)}} over every
+    source (R6), links [(entry_id, path)] ([] when links=False). Empty when
+    memory.db or the tree tables do not exist."""
+    scopes = sorted({root.split("/")[0] for root, _ in roots})
+    marks = ",".join("?" * len(scopes))
+    if not Path(memory_db.DB_PATH).exists():
+        return {}, {}, []
+    con = _read_only()
+    try:
+        con.row_factory = sqlite3.Row
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'"
+                       ).fetchone() is None:
+            return {}, {}, []
+        nodes = {r["path"]: dict(r) for r in con.execute(
+            "SELECT id, path, parent_path, scope, name, embedding FROM memory_nodes "
+            f"WHERE is_active = 1 AND scope IN ({marks})", scopes)}
+        keywords: Dict[int, Dict[str, float]] = {}
+        for r in con.execute(
+                "SELECT k.node_id, k.term, MAX(k.weight) AS weight FROM node_keywords k "
+                "JOIN memory_nodes n ON n.id = k.node_id "
+                f"WHERE n.is_active = 1 AND n.scope IN ({marks}) GROUP BY k.node_id, k.term", scopes):
+            keywords.setdefault(r["node_id"], {})[r["term"]] = r["weight"]
+        rows = [] if not links else [(r["entry_id"], r["path"]) for r in con.execute(
+            "SELECT l.entry_id, n.path FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+            f"WHERE n.is_active = 1 AND n.scope IN ({marks}) ORDER BY n.path", scopes)]
+    finally:
+        con.close()
+    return nodes, keywords, rows
+
+
+def _saturate(parts) -> float:
+    """1 - prod(1 - min(1, p)): bounded in [0, 1], many weak parts never add up
+    to a strong one the way a sum does (R23)."""
+    rest = 1.0
+    for part in parts:
+        rest *= 1.0 - min(1.0, max(0.0, part))
+    return 1.0 - rest
+
+
+def text_match(situation_weight: Dict[str, float], entries, cfg=None) -> Dict[int, Tuple[float, List[str]]]:
+    """{entry_id: (text, matched terms)} (R24): the specificity-weighted share
+    of the situation's terms found in each memory's content (terms_of), each
+    term weighted by its situation weight x ln(1 + N / df) over `entries` (the
+    candidate pool). Left out of the share: terms no memory of the pool
+    carries (they cannot tell one memory from another, and a prompt's filler
+    words would otherwise sink every memory reached through the turns), and,
+    in a pool of NOISE_DF_MIN_POOL or more, terms in NOISE_DF_SHARE of it or
+    more (memory_recall's pool noise: 'fix' and 'first' in a pool full of them
+    say nothing). The noise thresholds come from `cfg` (None = LIVE)."""
+    cfg = resolve_config(cfg)
+    contents = {e["id"]: set(terms_of(e.get("content") or "")) for e in entries}
+    df = Counter()
+    for found in contents.values():
+        df.update(t for t in found if t in situation_weight)
+    n = len(contents)
+    noisy = n >= cfg.noise_df_min_pool
+    weight = {t: situation_weight[t] * math.log(1 + n / c) for t, c in df.items()
+              if not (noisy and c / n >= cfg.noise_df_share)}
+    total = sum(weight.values())
+    out = {}
+    for entry_id, found in contents.items():
+        hits = sorted((t for t in found if t in weight), key=lambda t: (-weight[t], t))
+        out[entry_id] = (sum(weight[t] for t in hits) / total if total else 0.0, hits)
+    return out
+
+
+def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
+         roots: Optional[List[Tuple[str, float]]] = None, cfg=None) -> Dict[str, Any]:
+    """The activation walk: a plain function of the situation terms
+    ([[term, weight, source], ...]), an optional situation embedding and the
+    scope (walk_roots; `roots` overrides). Read-only on memory.db.
+
+    Returns {lit, memories, placed, names, matched}:
+    - lit: [{path, name, own, strength}] for every node the flow reached at
+      TRICKLE or more, brightest first (scope roots and unsorted nodes are
+      never lit). own = _saturate(min(TERM_MAX, weight x specificity x
+      keyword weight) per matched term (R27), then with W_MEANING x meaning)
+      lies in [0, 1] (R23);
+    - memories: {entry_id: {score, node, strength, text, words}} for each
+      memory of `entries` (a pool of memory dicts with id, importance,
+      content; None = every active memory linked in the walked scopes) linked
+      under a lit node: best strength among its lit nodes x (TEXT_BASE +
+      (1 - TEXT_BASE) x text) x importance_factor, text and words from
+      text_match over the pool; the path gives TEXT_BASE of the score
+      (memory #226);
+    - placed: {entry_id: {tier, nodes}} for every memory linked in the walked
+      scopes: tier 'sorted' when one link is under a node that is neither a
+      root nor an unsorted node, else 'unsorted';
+    - names: {path: name} of the walked nodes, for path_label;
+    - matched: {term: specificity} of the situation terms some node carries.
+    Every constant above is read from `cfg` (None = LIVE), and its switches
+    own_match and text_mode pick the formula (RecallConfig)."""
+    cfg = resolve_config(cfg)
+    roots = roots if roots is not None else walk_roots(scope, cfg)
+    nodes, keywords, links = _tree_rows(roots)
+    situation_weight: Dict[str, float] = {}
+    for item in terms or []:
+        term, weight = (item, cfg.w_prompt) if isinstance(item, str) else (item[0], float(item[1]))
+        if weight > situation_weight.get(term, 0.0):
+            situation_weight[term] = weight
+
+    # Specificity: idf over the walked scopes' active nodes, scaled by the
+    # largest among the matched terms so it lies in (0, 1].
+    df = Counter()
+    for node_terms in keywords.values():
+        df.update(t for t in node_terms if t in situation_weight)
+    n_nodes = len(nodes)
+    idf = {t: math.log(1 + n_nodes / df[t]) for t in df}
+    top = max(idf.values()) if idf else 0.0
+    matched = {t: (v / top if top else 0.0) for t, v in idf.items()}
+
+    own: Dict[str, float] = {}
+    for path, node in nodes.items():
+        node_terms = keywords.get(node["id"], {})
+        parts = [situation_weight[t] * matched[t] * w for t, w in node_terms.items() if t in matched]
+        by_meaning = cfg.w_meaning * meaning(embedding, node["embedding"], cfg)
+        if cfg.own_match == "sum":   # round 1: uncapped, unsaturated
+            own[path] = sum(parts) + by_meaning
+        else:
+            own[path] = _saturate([_saturate(min(cfg.term_max, p) for p in parts), by_meaning])
+
+    children: Dict[str, List[str]] = {}
+    for path, node in nodes.items():
+        if node["parent_path"] is not None and not is_unsorted(path):
+            children.setdefault(node["parent_path"], []).append(path)
+
+    strength: Dict[str, float] = {}
+
+    def flow(parent: str, parent_strength: float) -> None:
+        kids = children.get(parent, [])
+        if not kids:
+            return
+        share_of = max(max(own[k] for k in kids), cfg.own_full)
+        for kid in kids:
+            s = parent_strength * (cfg.inherit + (1 - cfg.inherit) * own[kid] / share_of)
+            if s < cfg.trickle or s <= strength.get(kid, 0.0):
+                continue
+            strength[kid] = s
+            if _depth(kid) < MAX_DEPTH:
+                flow(kid, s)
+
+    for root, root_strength in roots:
+        flow(root, root_strength)
+
+    lit = sorted(({"path": p, "name": nodes[p]["name"], "own": round(own[p], 4), "strength": round(s, 4)}
+                  for p, s in strength.items()), key=lambda n: (-n["strength"], n["path"]))
+
+    by_entry: Dict[int, List[str]] = {}
+    for entry_id, path in links:
+        by_entry.setdefault(entry_id, []).append(path)
+    placed = {}
+    for entry_id, paths in by_entry.items():
+        sorted_paths = [p for p in paths if nodes[p]["parent_path"] is not None and not is_unsorted(p)]
+        placed[entry_id] = {"tier": "sorted" if sorted_paths else "unsorted",
+                            "nodes": sorted_paths or paths}
+
+    if entries is None:
+        entries = _linked_entries(sorted(by_entry))
+    if cfg.text_mode == "prompt":
+        from_prompt = prompt_terms(terms)
+        text_weight = {t: w for t, w in situation_weight.items() if t in from_prompt}
+    else:
+        text_weight = situation_weight
+    texts = text_match(text_weight, entries, cfg)
+    memories = {}
+    for e in entries:
+        reached = [(strength[p], p) for p in by_entry.get(e["id"], []) if p in strength]
+        if not reached:
+            continue
+        best, node = max(reached, key=lambda r: (r[0], r[1]))
+        text, words = texts.get(e["id"], (0.0, []))
+        memories[e["id"]] = {"score": best * (cfg.text_base + (1 - cfg.text_base) * text)
+                             * importance_factor(e.get("importance"), cfg),
+                             "node": node, "strength": best, "text": text, "words": words}
+    return {"lit": lit, "memories": memories, "placed": placed,
+            "names": {p: n["name"] for p, n in nodes.items()}, "matched": matched}
+
+
+def _linked_entries(ids: List[int]) -> List[Dict[str, Any]]:
+    """Active memories among `ids` (id, importance, content), read-only."""
+    if not ids:
+        return []
+    con = _read_only()
+    try:
+        con.row_factory = sqlite3.Row
+        return [dict(r) for r in con.execute(
+            f"SELECT id, importance, content FROM memory_entries WHERE is_active = 1 "
+            f"AND id IN ({','.join('?' * len(ids))})", ids)]
+    finally:
+        con.close()

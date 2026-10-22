@@ -1,7 +1,7 @@
 ---
 name: researcher
 description: Looks things up - engine API documentation, asset/library evaluations, third-party tooling questions. Returns a sourced summary with citations. Use for factual lookups so the main session doesn't burn context searching.
-tools: Read, Grep, Glob, WebSearch, WebFetch, ToolSearch
+tools: Read, Grep, Glob, WebSearch, WebFetch, ToolSearch, Write
 model: opus
 effort: medium
 ---
@@ -25,3 +25,7 @@ Your delegation prompt states the **question** and optionally the engine/version
 - **Details** with a citation (URL or doc page) per claim
 - **Version caveats** — what was verified for the stated version vs assumed
 - **Unresolved** — what you couldn't confirm, so the orchestrator knows the edges
+
+## Where the report goes (SIMP-D1-079)
+
+When the delegation prompt names a report file, write the full report there with the Write tool and reply in at most 15 lines: the answer, the counts, what matters most, the file's path. The orchestrator opens the file only when it needs the detail. Your Write tool exists for that file alone: a hook refuses any Write-tool call of yours outside the scratch folders (`<repo>/.work/`, which git ignores), so saving the report is expected of you and changes nothing git tracks. When the prompt names no report file, the reply is the report.

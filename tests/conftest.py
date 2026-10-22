@@ -16,15 +16,51 @@ import project_resolver  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _isolate_live_dbs(tmp_path, monkeypatch):
-    """Every test runs against temp memory.db / hooks.db paths (SIMP-D2-113).
+    """Every test runs against temp memory.db / hooks.db / conversation_history.db
+    paths (SIMP-D2-113).
     A test that reaches the live DBs through an unstubbed code path creates them
     on a bare checkout, and doctor then classifies the CI checkout as lost-config
     instead of fresh-clone. Both module spellings are redirected: `memory.hook_state`
     (package import) and `hook_state` (the top-level fallback ticket_db uses)."""
     from memory import memory_db, hook_state
+    # Claude Code sets this in its Bash tool; memory_write's recall-miss detection
+    # keys on it, so a run inside a session must not differ from CI (SIMP-L3-030).
+    # Tests that need it set it themselves.
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    # The active-project setting, its shell export and the session pin (SIMP-D1-121):
+    # a machine with active_project set in its live database/config.json, or a shell
+    # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does.
+    monkeypatch.delenv("SIMPLEX_PROJECT", raising=False)
+    monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+    monkeypatch.setattr(project_resolver, "_CONFIG_JSON", tmp_path / "isolated-config" / "config.json")
+    monkeypatch.setattr(project_resolver, "_session_id", None)
+    monkeypatch.setattr(project_resolver, "_stamp_cache", ...)
+    monkeypatch.setattr(project_resolver, "_warned", set())
+    monkeypatch.setattr(project_resolver, "_no_stamp_logged", False)
+    # conversation_history.db too (SIMP-D1-079): conversation_ingest and conversation_read
+    # import the bare `conversation_db`, a second module object with its own DB_PATH, and a
+    # test that redirects only one of the two writes to the live database.
+    from conversation import conversation_db, conversation_ingest  # noqa: F401 (loads the bare twin)
+    for mod in (conversation_db, sys.modules.get("conversation_db")):
+        if mod is not None:
+            monkeypatch.setattr(mod, "DB_PATH", tmp_path / "isolated-conversation_history.db")
     monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "isolated-memory.db")
     monkeypatch.setattr(memory_db, "_schema_ready", False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "isolated-hooks.db")
+    # The project relay's live paths (SIMP-D2-177): the fast stamp read (the same temp
+    # hooks.db), the generation record, the relay's own config.json read (the same temp
+    # config.json) and the state folders it creates under database/relay-state/.
+    from project_relay import claude_code, core, fastcheck, generated
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(tmp_path / "isolated-hooks.db"))
+    monkeypatch.setattr(generated, "GENERATED_JSON", tmp_path / "isolated-generated.json")
+    monkeypatch.setattr(claude_code, "CONFIG_JSON", str(tmp_path / "isolated-config" / "config.json"))
+    monkeypatch.setattr(core, "STATE_ROOT", tmp_path / "isolated-relay-state")
+    # The generator's outputs (SIMP-D2-179): .claude/agents|skills, .mcp.json and
+    # settings.local.json under a temp brain folder, ~/.claude.json and ~/.claude/skills
+    # under a temp home; its record is generated.GENERATED_JSON above.
+    from project_relay import generator
+    monkeypatch.setattr(generator, "BRAIN_ROOT", tmp_path / "isolated-brain")
+    monkeypatch.setattr(generator, "HOME", tmp_path / "isolated-home")
     for name in ("memory_db", "hook_state"):
         mod = sys.modules.get(name)
         if mod is not None and mod is not memory_db and mod is not hook_state:
@@ -127,3 +163,76 @@ def mem_db(tmp_path, monkeypatch):
     monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "memory.db")
     monkeypatch.setattr(memory_db, "_schema_ready", False)
     return memory_db
+
+
+# ── SIMP-D2-177: the hooks' fast exit, run the way the hook runs ─────────────
+
+_FAST_PROBE = """
+import io, json, runpy, sys
+from pathlib import Path
+agent_skills, hooks_db, generated_json, hook_file, tool = sys.argv[1:6]
+HEAVY = ("memory", "hook_state", "project_resolver", "yaml", "_common", "fastembed")
+tried = []
+
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in HEAVY:
+            tried.append(name)
+            raise ImportError("blocked by the probe: " + name)
+        return None
+
+sys.path.insert(0, agent_skills)
+from project_relay import fastcheck, generated
+fastcheck.HOOKS_DB = hooks_db
+generated.GENERATED_JSON = Path(generated_json)
+loaded = [m for m in HEAVY if m in sys.modules]
+sys.meta_path.insert(0, Block())
+sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps({
+    "session_id": "probe", "hook_event_name": "PreToolUse", "tool_name": tool,
+    "tool_input": {"path": "Assets/A.cs"}, "tool_response": {}}).encode()))
+rc = None
+try:
+    runpy.run_path(hook_file, run_name="__main__")
+except SystemExit as e:
+    rc = e.code
+except ImportError:
+    rc = "blocked"
+loaded += [m for m in HEAVY if m in sys.modules]
+sys.stdout.write(json.dumps({"rc": rc, "loaded": loaded, "tried": tried}))
+"""
+
+
+def _run_fast_probe(tmp_path, hook_file, tool, stamp, record_data=None):
+    """Run the hook file as the hook runs (a fresh interpreter, __main__) with
+    hooks.db and the generation record in tmp_path; every import of a heavy
+    module is recorded and refused, so the probe never reaches the live DBs.
+    stamp: a project name, "" (a stamp without a project) or None (no hooks.db).
+    record_data: the generation record's content (default: alpha's one edit tool,
+    alpha not generated)."""
+    import json
+    import subprocess
+    from memory import hook_state
+    hooks_db = tmp_path / "probe-hooks.db"
+    if stamp is not None:                       # the stamp written the way SessionStart writes it
+        saved = hook_state.DB_PATH
+        hook_state.DB_PATH = hooks_db
+        try:
+            hook_state.stamp_session_start("probe", "2026-10-20 10:00:00", project=stamp or None)
+        finally:
+            hook_state.DB_PATH = saved
+    record = tmp_path / "probe-generated.json"
+    if record_data is None:
+        record_data = {"version": 1, "projects": {"alpha": {"edit_tools": ["mcp__Foo__write_thing"]}}}
+    record.write_text(json.dumps(record_data), encoding="utf-8")
+    out = subprocess.run([sys.executable, "-c", _FAST_PROBE, str(REPO_ROOT / "src" / "utils" / "agent_skills"),
+                          str(hooks_db), str(record), str(hook_file), tool],
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.startswith("{"), out.stdout + out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.fixture
+def fast_probe(tmp_path):
+    """fast_probe(hook_file, tool, stamp) -> {"rc", "loaded", "tried"}: the hook
+    file run as __main__ in a fresh interpreter (see _run_fast_probe)."""
+    return lambda hook_file, tool, stamp, record=None: _run_fast_probe(tmp_path, hook_file, tool, stamp, record)
