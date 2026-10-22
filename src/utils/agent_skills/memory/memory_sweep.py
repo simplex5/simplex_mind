@@ -33,12 +33,12 @@ already pending, and (id, rule) pairs the user rejected before.
 Memory tree upkeep (SIMP-D1-147, R2): after its own work every run, a dry run
 included, calls memory_tree_backfill.maintain (build the tree once ready, file
 unplaced memories, grow nodes out of unsorted) and prints its summary as one
-`TREE <summary>` line. Fail-open: it never changes the sweep's exit code or
-its candidates.
+`TREE <summary>` line (journalled on a real run). maintain records each real
+run itself, in database/memory/memory_tree_state.json, so the sweep keeps no
+copy. Fail-open: it never changes the sweep's exit code or its candidates.
 
 State: database/memory/memory_sweep_state.json (machine-local, gitignored)
     {last_run, last_run_summary, last_run_error,
-     tree_maintain: {at, summary, error},
      pending:  [{id, rule, reason, snippet, type, importance, authored, scope, queued_at}],
      applied:  [... + approved_at, retire_result],
      rejected: [{id, rule, rejected_at, ...}]}
@@ -324,8 +324,9 @@ def refresh_pending(state: dict) -> int:
 # ------------------------------------------------------------------ commands
 
 def tree_upkeep(dry_run: bool = False) -> tuple:
-    """(summary, error) of memory_tree_backfill.maintain; error is None when
-    every step succeeded. Never raises: an import or a crash is the error."""
+    """(summary, error) of memory_tree_backfill.maintain (which records a real
+    run itself); error is None when every step succeeded. Never raises: an
+    import or a crash is the error."""
     try:
         try:
             from . import memory_tree_backfill
@@ -361,13 +362,11 @@ def run(dry_run: bool = False) -> int:
     state["last_run_summary"] = summary
     state["last_run_error"] = None
     save_state(state)
-    # The tree upkeep runs after the sweep's own state is saved: nothing it
-    # does can cost the queue (R2, fail-open).
-    tree_summary, tree_error = tree_upkeep()
+    # The tree upkeep runs after the sweep's own state is saved and writes
+    # nothing to it: nothing it does can cost the queue (R2, fail-open).
+    tree_summary, _ = tree_upkeep()
     print(f"TREE {tree_summary}")
     journal(f"TREE {tree_summary}")
-    state["tree_maintain"] = {"at": _now(), "summary": tree_summary, "error": tree_error}
-    save_state(state)
     return 0
 
 

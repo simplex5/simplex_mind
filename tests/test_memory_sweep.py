@@ -3,6 +3,7 @@ nothing retires without --approve, rejections are remembered per (id, rule),
 the cron half records its own failure. Hermetic: temp memory.db (mem_db),
 temp state/journal, a dict-backed ticket lookup."""
 import json
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -16,7 +17,19 @@ def world(mem_db, tmp_path, monkeypatch):
     monkeypatch.setattr(sweep, "JOURNAL_PATH", tmp_path / "logs" / "memory_sweep.log")
     tickets = {}
     monkeypatch.setattr(sweep, "ticket_lookup", lambda tid: tickets.get(tid))
-    return type("W", (), {"db": mem_db, "tickets": tickets, "tmp": tmp_path})
+    # Every run() calls the real memory tree upkeep (SIMP-D1-147): sealed off
+    # whatever TREE_BUILD_READY says. The build switch is pinned off, a backup
+    # is recorded instead of copying the live databases, no embedding model
+    # loads; the upkeep's draft and state file sit beside the temp memory.db.
+    import backup_db
+    from memory import embed_memory, memory_tree
+    monkeypatch.setattr(memory_tree, "TREE_BUILD_READY", False)
+    backups = []
+    monkeypatch.setattr(backup_db, "backup_all", lambda dest=None, echo=False: backups.append("backup")
+                        or tmp_path / "backups" / "stamp")
+    monkeypatch.setattr(embed_memory, "generate_embedding",
+                        lambda text, client=None: {"success": False, "error": "stubbed"})
+    return type("W", (), {"db": mem_db, "tickets": tickets, "tmp": tmp_path, "backups": backups})
 
 
 def _add(db, content, entry_type="event", **kw):
@@ -300,7 +313,13 @@ def _fake_maintain(monkeypatch, result=None, raises=None):
     return calls
 
 
-def test_run_calls_the_tree_upkeep_and_records_it(world, monkeypatch, capsys):
+def _tree_state():
+    from memory import memory_tree_backfill
+    path = memory_tree_backfill.tree_state_path()
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def test_run_calls_the_tree_upkeep_and_journals_it(world, monkeypatch, capsys):
     calls = _fake_maintain(monkeypatch)
     stale = _add(world.db, "old event", authored_at="2020-01-01")
     assert sweep.run() == 0
@@ -309,10 +328,23 @@ def test_run_calls_the_tree_upkeep_and_records_it(world, monkeypatch, capsys):
     assert "TREE filed 2; grew 0 node(s), moved 0 from unsorted" in out.splitlines()
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert [c["id"] for c in state["pending"]] == [stale]
-    upkeep = state["tree_maintain"]
-    assert (upkeep["summary"], upkeep["error"]) == ("filed 2; grew 0 node(s), moved 0 from unsorted", None)
-    assert datetime.fromisoformat(upkeep["at"]).tzinfo is not None
+    assert "tree_maintain" not in state            # maintain records itself (fix round 1)
     assert "TREE filed 2" in sweep.JOURNAL_PATH.read_text(encoding="utf-8")
+
+
+def test_an_approval_during_the_upkeep_is_not_overwritten(world, monkeypatch, capsys):
+    """Review minor 4: the sweep no longer saves its state after the upkeep, so
+    a --approve/--reject made while the upkeep runs survives."""
+    from memory import memory_tree_backfill
+    stale = _add(world.db, "old event", authored_at="2020-01-01")
+
+    def reject_meanwhile(dry_run=False):
+        assert sweep.resolve_many([], [str(stale)]) == 0
+        return {"success": True, "errors": [], "summary": "filed 0"}
+    monkeypatch.setattr(memory_tree_backfill, "maintain", reject_meanwhile)
+    assert sweep.run() == 0
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert state["pending"] == [] and [c["id"] for c in state["rejected"]] == [stale]
 
 
 def test_dry_run_passes_through_and_records_nothing(world, monkeypatch, capsys):
@@ -328,23 +360,39 @@ def test_dry_run_passes_through_and_records_nothing(world, monkeypatch, capsys):
 def test_a_failed_upkeep_keeps_the_sweeps_exit_code_and_candidates(world, monkeypatch, capsys, how):
     if how == "raises":
         _fake_maintain(monkeypatch, raises=RuntimeError("tree exploded"))
-        expected = "RuntimeError: tree exploded"
+        expected = "TREE upkeep failed: RuntimeError: tree exploded"
     else:
         _fake_maintain(monkeypatch, {"success": False, "errors": ["grow: disk full", "file: locked"],
                                      "summary": "filed 0; 2 error(s): grow: disk full ..."})
-        expected = "grow: disk full; file: locked"
+        expected = "TREE filed 0; 2 error(s): grow: disk full ..."
     stale = _add(world.db, "old event", authored_at="2020-01-01")
     assert sweep.main([]) == 0
-    assert "TREE " in capsys.readouterr().out
+    assert expected in capsys.readouterr().out.splitlines()
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert [c["id"] for c in state["pending"]] == [stale]
     assert state["last_run_error"] is None
-    assert state["tree_maintain"]["error"] == expected
 
 
-def test_the_real_upkeep_waits_on_an_unbuilt_tree(world, capsys):
+def test_the_real_upkeep_waits_on_an_unbuilt_tree_and_records_itself(world, capsys):
     _add(world.db, "a fact", entry_type="fact")
     assert sweep.run() == 0
     assert "TREE not built: 1 active memories; the first build waits for the recall settings" in capsys.readouterr().out
-    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
-    assert state["tree_maintain"]["error"] is None
+    upkeep = _tree_state()["tree_maintain"]
+    assert upkeep["error"] is None and upkeep["summary"].startswith("not built: 1 active memories")
+    assert datetime.fromisoformat(upkeep["at"].replace("Z", "+00:00")).tzinfo is not None
+
+
+def test_a_build_through_the_sweep_stays_in_the_temp_folder(world, monkeypatch, capsys):
+    """Review I3: with the build switch on, a sweep run builds beside the temp
+    memory.db and backs up through the stub; nothing reaches database/."""
+    from conftest import REPO_ROOT
+    from memory import memory_tree
+    monkeypatch.setattr(memory_tree, "TREE_BUILD_READY", True)
+    live = sorted((REPO_ROOT / "database" / "memory").glob("memory_tree_draft-*.yaml"))
+    _add(world.db, "a fact about bench clamps", entry_type="fact")
+    assert sweep.run() == 0
+    assert "TREE built " in capsys.readouterr().out
+    assert world.backups == ["backup"]
+    build = _tree_state()["build"]
+    assert build["status"] == "complete" and Path(build["draft"]).parent == world.tmp
+    assert sorted((REPO_ROOT / "database" / "memory").glob("memory_tree_draft-*.yaml")) == live

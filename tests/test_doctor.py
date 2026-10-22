@@ -1496,12 +1496,13 @@ def test_tree_status_defaults_to_memory_dbs_path(mem_db):
     assert memory_tree.tree_status()["active"] == 1
 
 
-def _upkeep(root, at="2026-10-18T04:30:00+00:00", error=None):
-    """The tree upkeep record the weekly memory sweep keeps in its state file."""
+def _upkeep(root, at="2026-10-18T04:30:00Z", error=None, build=None):
+    """The record every real memory tree upkeep run writes beside memory.db."""
     import json
-    (root / "database" / "memory" / "memory_sweep_state.json").write_text(json.dumps(
-        {"last_run": at, "pending": [], "tree_maintain": {"at": at, "summary": "filed 0", "error": error}}),
-        encoding="utf-8")
+    state = {"tree_maintain": {"at": at, "summary": "filed 0", "error": error}}
+    if build:
+        state["build"] = build
+    (root / "database" / "memory" / "memory_tree_state.json").write_text(json.dumps(state), encoding="utf-8")
 
 
 def test_memory_tree_check_unbuilt_is_ok_while_the_build_waits(fake_repo, monkeypatch):
@@ -1586,10 +1587,26 @@ def test_memory_tree_check_names_unregistered_scopes_without_warning(fake_repo):
     assert res["remedy"].startswith("1 unplaced: ")
 
 
-def test_memory_tree_check_reads_an_unreadable_sweep_state_as_no_upkeep(fake_repo):
+def test_memory_tree_check_warns_while_the_first_build_is_incomplete(fake_repo):
+    """Fix round 1: a first build cut short leaves nodes; doctor warns until an
+    upkeep finishes it from the recorded draft, not 'built' with an OK."""
+    root = fake_repo()
+    _memory_db(root, 6, memories=2, nodes=("global", "global/tools"), links=((1, "global/tools"), (2, "global/tools")))
+    _upkeep(root, error="build: OperationalError: database is locked",
+            build={"draft": "/x/memory_tree_draft-1.yaml", "status": "in_progress"})
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN, "first build incomplete (1 node(s) so far, draft /x/memory_tree_draft-1.yaml): "
+                     "build: OperationalError: database is locked",
+        "the weekly memory sweep finishes it from that draft; to finish now: simplex memory tree maintain")
+    _upkeep(root, build={"draft": "/x/memory_tree_draft-1.yaml", "status": "complete"})
+    assert doctor.check_memory_tree(root)["level"] == doctor.OK
+
+
+def test_memory_tree_check_reads_an_unreadable_tree_state_as_no_upkeep(fake_repo):
     root = fake_repo()
     _memory_db(root, 6, memories=1, nodes=("global", "global/tools"), links=((1, "global/tools"),))
-    (root / "database" / "memory" / "memory_sweep_state.json").write_text("{not json", encoding="utf-8")
+    (root / "database" / "memory" / "memory_tree_state.json").write_text("{not json", encoding="utf-8")
     res = doctor.check_memory_tree(root)
     assert (res["level"], res["detail"]) == (
         doctor.OK, "1 node(s), 1 of 1 active memories placed, 0 in unsorted, last upkeep never")

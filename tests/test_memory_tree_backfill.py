@@ -703,7 +703,8 @@ def test_an_interrupted_apply_completes_on_rerun(bf, monkeypatch, capsys):
 
 @pytest.fixture
 def up(bf, monkeypatch):
-    """bf with the draft's default folder in tmp and the build switch off."""
+    """bf with the build switch off (the upkeep's draft and state file sit
+    beside the temp memory.db; draft()'s own default folder moved to tmp too)."""
     monkeypatch.setattr(bf, "MEMORY_DIR", bf.tmp / "memdir")
     monkeypatch.setattr(bf.tree, "TREE_BUILD_READY", False)
     return bf
@@ -719,8 +720,13 @@ def _links_of(bf, entry_id):
 
 
 def _drafts(bf):
-    folder = bf.tmp / "memdir"
-    return sorted(folder.glob("memory_tree_draft-*.yaml")) if folder.is_dir() else []
+    """Draft files the upkeep left, beside memory.db or in draft()'s default folder."""
+    return sorted(bf.tmp.glob("memory_tree_draft-*.yaml")) + sorted((bf.tmp / "memdir").glob("memory_tree_draft-*.yaml"))
+
+
+def _state(bf):
+    path = bf.tree_state_path()
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def _seed_memories(bf):
@@ -1007,3 +1013,116 @@ def test_grow_adds_a_similar_name_rather_than_leave_a_group_in_unsorted(up, monk
     assert calls == [(f"{taken}-2", True)]
     assert all(_links_of(up, m) == [{"path": f"{taken}-2", "source": "write"}] for m in ids)
     assert up.maintain(dry_run=True)["grown"] == []          # nothing left in unsorted to grow
+
+
+# --- fix round 1: an interrupted first build, the run record, the CLI route ---
+
+def _seeded_build(up, monkeypatch):
+    monkeypatch.setattr(up.tree, "TREE_BUILD_READY", True)
+    return _seed_memories(up)
+
+
+@pytest.mark.parametrize("where", ["add_node-raises", "link_many-fails"])
+def test_an_interrupted_first_build_is_resumed_not_treated_as_built(up, monkeypatch, where):
+    ids = _seeded_build(up, monkeypatch)
+    calls = []
+    real_file_auto = up.tree.file_auto
+    monkeypatch.setattr(up.tree, "file_auto", lambda *a: calls.append(a) or real_file_auto(*a))
+    real_add, real_many = up.tree.add_node, up.tree.link_many
+    added = []
+    if where == "add_node-raises":
+        def add_node(path, **kw):
+            if added:
+                raise sqlite3.OperationalError("database is locked")
+            added.append(path)
+            return real_add(path, **kw)
+        monkeypatch.setattr(up.tree, "add_node", add_node)
+    else:
+        monkeypatch.setattr(up.tree, "link_many", lambda pairs, source="backfill": {"success": False,
+                                                                                    "error": "disk full"})
+    first = up.maintain()
+    assert (first["success"], first["build"]) == (False, "error")
+    assert _tree_state_nodes(up) >= 1                                 # a partial tree is left behind
+    build = _state(up)["build"]
+    assert build["status"] == "in_progress" and Path(build["draft"]).is_file()
+    assert first["summary"].startswith(f"first build incomplete (draft {build['draft']}): the next upkeep finishes it")
+    assert calls == [] and _rows(up.db, "SELECT * FROM memory_node_links") == []   # no file, no grow
+    assert _state(up)["tree_maintain"]["error"]
+    # a second upkeep while it still fails stays unbuilt, files nothing
+    if where == "link_many-fails":
+        again = up.maintain()
+        assert again["build"] == "error" and again["resumed"] and calls == []
+    monkeypatch.setattr(up.tree, "add_node", real_add)
+    monkeypatch.setattr(up.tree, "link_many", real_many)
+    done = up.maintain()
+    assert (done["success"], done["build"], done["resumed"]) == (True, "built", True), done
+    assert done["summary"].startswith("finished the interrupted build: ")
+    status = up.tree.tree_status()
+    assert status["placed"] == status["active"] == len(ids)
+    assert {link["source"] for i in ids for link in _links_of(up, i)} == {"backfill"}   # the draft's placement
+    assert _state(up)["build"]["status"] == "complete" and _drafts(up) == [Path(build["draft"])]
+    assert up.maintain()["build"] == "exists"
+
+
+def _tree_state_nodes(bf):
+    return _rows(bf.db, "SELECT COUNT(*) AS n FROM memory_nodes WHERE parent_path IS NOT NULL")[0]["n"]
+
+
+def test_a_refused_first_build_leaves_no_draft_and_drafts_afresh(up, monkeypatch):
+    """Review minor 5: apply refused before writing anything: the draft is
+    removed and no build is left to resume, so drafts do not pile up."""
+    _seeded_build(up, monkeypatch)
+    real_check = up._check
+    monkeypatch.setattr(up, "_check", lambda data, conn: (real_check(data, conn)[0], ["a sibling is too similar"]))
+    for _ in range(2):
+        result = up.maintain()
+        assert (result["success"], result["build"]) == (False, "error")
+        assert "a sibling is too similar" in result["errors"][0]
+        assert result["summary"].startswith("not built; 1 error(s): build: ")
+        assert _drafts(up) == [] and "build" not in _state(up)
+        assert _counts(up) == {t: 0 for t in up.TREE_TABLES}
+    monkeypatch.setattr(up, "_check", real_check)
+    assert up.maintain()["build"] == "built"
+
+
+def test_a_raise_mid_build_counts_as_unbuilt(up, monkeypatch):
+    """The except branch: a build that raised after its first node is not a
+    built tree, so file and grow do not run on it."""
+    _seeded_build(up, monkeypatch)
+    real_add = up.tree.add_node
+    state = {"n": 0}
+
+    def add_node(path, **kw):
+        state["n"] += 1
+        if state["n"] == 2:
+            raise RuntimeError("embedding backend crashed")
+        return real_add(path, **kw)
+    monkeypatch.setattr(up.tree, "add_node", add_node)
+    ran = []
+    monkeypatch.setattr(up, "_file_step", lambda dry_run, result: ran.append("file"))
+    result = up.maintain()
+    assert result["errors"] == ["build: RuntimeError: embedding backend crashed"]
+    assert ran == [] and _tree_state_nodes(up) == 1
+    assert result["summary"].startswith("first build incomplete (draft ")
+
+
+def test_every_real_run_records_itself_and_a_dry_run_does_not(up, monkeypatch):
+    from memory import memory_tree_cli
+    _unsorted_world(up)
+    assert up.maintain(dry_run=True)["success"] and _state(up) is None
+    assert memory_tree_cli.main(["maintain"]) == 0
+    upkeep = _state(up)["tree_maintain"]
+    assert upkeep["error"] is None and upkeep["summary"].startswith("filed 0; grew 1 node(s)")
+    monkeypatch.setattr(up, "_grow_step", lambda dry_run, result: (_ for _ in ()).throw(RuntimeError("disk gone")))
+    assert memory_tree_cli.main(["maintain"]) == 1
+    assert _state(up)["tree_maintain"]["error"] == "grow: RuntimeError: disk gone"
+
+
+def test_simplex_memory_tree_maintain_reaches_the_upkeep(up, capsys):
+    """Review: the `simplex memory tree maintain` route through the dispatcher
+    (cli.py COMMANDS[("memory", "tree")]) to memory_tree_cli and maintain."""
+    from simplex_cli import cli
+    _unsorted_world(up)
+    assert cli.main(["memory", "tree", "maintain", "--dry-run", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert (data["success"], data["dry_run"], data["build"], data["moved"]) == (True, True, "exists", 3)

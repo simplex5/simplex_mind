@@ -964,14 +964,13 @@ def check_statusline(root: Path) -> dict:
 
 
 def _tree_upkeep_state(root: Path) -> dict:
-    """The last tree upkeep the weekly memory sweep recorded (SIMP-D1-147):
-    {at, summary, error}, or {} when none (or the state file is unreadable,
-    which check_memory_sweep reports)."""
+    """The memory tree upkeep's own record (SIMP-D1-147), written by every
+    real memory_tree_backfill.maintain run: {"tree_maintain": {at, summary,
+    error}, "build": {draft, status, ...}}; {} when missing or unreadable."""
     try:
-        state = json.loads((root / "database" / "memory" / "memory_sweep_state.json").read_text(encoding="utf-8"))
-        upkeep = state.get("tree_maintain")
-        return upkeep if isinstance(upkeep, dict) else {}
-    except (OSError, ValueError, AttributeError):
+        state = json.loads((root / "database" / "memory" / "memory_tree_state.json").read_text(encoding="utf-8"))
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
         return {}
 
 
@@ -997,7 +996,14 @@ def check_memory_tree(root: Path) -> dict:
                                      "the weekly memory sweep builds it after")
         return _result(name, WARN, "not built yet",
                        "the weekly memory sweep builds it; to build now: simplex memory tree maintain")
-    upkeep = _tree_upkeep_state(root)
+    tree_state = _tree_upkeep_state(root)
+    build = tree_state.get("build") if isinstance(tree_state.get("build"), dict) else {}
+    upkeep = tree_state.get("tree_maintain") if isinstance(tree_state.get("tree_maintain"), dict) else {}
+    if build.get("status") == "in_progress":
+        return _result(name, WARN, f"first build incomplete ({status['nodes']} node(s) so far, draft "
+                                   f"{build.get('draft')})" + (f": {upkeep['error']}" if upkeep.get("error") else ""),
+                       "the weekly memory sweep finishes it from that draft; to finish now: "
+                       "simplex memory tree maintain")
     last = str(upkeep.get("at") or "")[:10] or "never"
     detail = (f"{status['nodes']} node(s), {status['placed']} of {status['active']} active memories placed, "
               f"{status['unsorted']} in unsorted, last upkeep {last}")
