@@ -257,6 +257,7 @@ simplex office up --open           # agent office: a page showing what the runni
 simplex memory explain --eval      # replay every logged recall miss: would recall show it now (HIT/MISS), plus a noise sample
 simplex memory miss 163            # log that memory #163 should have been shown (--prompt-id N / --at "<UTC>"; --list)
 simplex memory tree show cad --members   # the memory tree: context nodes, their keywords, the memories under them (add/move/merge/link/unlink/keywords)
+simplex memory tree maintain       # the weekly tree upkeep now: files unplaced memories, grows groups out of unsorted, builds the first tree once TREE_BUILD_READY (the memory sweep runs it every week)
 simplex memory battery run --file <yaml> --db <snapshot> --sweep   # recall scoring battery: labelled cases under scoring variants V0-V5 on a memory.db copy (snapshot | check | run); read-only on the live databases, no spend
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
@@ -483,12 +484,18 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 
 **Memory tree (SIMP-L3-028):** memories also hang under context nodes
 (`project/context/sub-context`, at most three levels below the project root), each node with
-abstraction keywords. `memory_write.py --path <node>` files a new entry (repeatable, checked
-before the write); without it the write prints the nearest nodes as `SUGGEST` lines. A memory
-links only under its own scope's nodes, or anywhere when global. `simplex memory tree` manages
-nodes; nothing is deleted (a merged node is deactivated). A machine's existing memories are filed
-once with `simplex memory tree draft` (a reviewable draft file, every active memory placed), then
-`simplex memory tree apply <file>` (backs up first, ends with `placed N of N active memories`).
+abstraction keywords. **Filing is automatic (SIMP-D1-147, user decision 2026-10-21): no person
+and no agent sorts memories.** On a built tree every write is filed as it is made: under the best
+node below a scope root that scores at least 0.60, else under `<scope>/unsorted`, printing
+`FILED under <path> (auto, …)`; `memory_write.py --path <node>` overrides it (repeatable, checked
+before the write). A memory links only under its own scope's nodes, or anywhere when global. The
+weekly memory sweep runs the upkeep (`simplex memory tree maintain` runs it now): it files any
+memory still unplaced, turns groups of 3 or more alike memories in `unsorted` into new nodes, and
+builds a machine's first tree on its own once `memory_tree.TREE_BUILD_READY` is true (set by the
+commit that makes the recall battery's chosen settings the default, SIMP-D1-092); until then an
+unbuilt tree stays unbuilt and recall works as before. `simplex memory tree` manages nodes;
+nothing is deleted (a merged node is deactivated). `simplex memory tree draft` / `apply <file>` are
+the build's two halves, kept for a copy of memory.db.
 `show`, `keywords`, `draft` and `apply` take `--db <copy>` to work on a copy of memory.db and refuse
 the live one; `simplex memory battery` replays frozen labelled cases under named scoring settings
 (`RecallConfig`) on such a copy, so a setting is chosen from a controlled comparison (SIMP-D1-098).
