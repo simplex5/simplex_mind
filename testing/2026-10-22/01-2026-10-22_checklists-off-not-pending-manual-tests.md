@@ -9,7 +9,7 @@ counted its files as pending (simplex_mind group plan C15, piece 7, item B5). No
 file stays listed, shows a neutral `Checklists off` badge, and is left out of every pending count.
 Section B switches checklists off for `deals` (it has 1 pending checklist), looks, and switches them on again.
 
-**Verified against:** acd1a86a398b92cd6fa5d855919fe0edab68a308
+**Verified against:** 1fa6bf355a68ea8bea3eb0ca6f318880db030146
 **Covers:** server/routes/checklists.py, web/src/checklist/ChecklistList.tsx, web/src/issues/IssuesScreen.tsx, web/src/issues/checklistProgress.ts
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -71,22 +71,22 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B3. The Checklists page leaves deals out of Pending and shows the badge.** In the dashboard, open Checklists
       (`http://127.0.0.1:4317/checklists`) and choose the project `deals`.
-      Pass: the `Pending` tab counts 0 and lists no checklist; under `All`, deals' one checklist shows the grey
-      `Checklists off` badge (not `Pending`). <!-- src: web/src/checklist/ChecklistList.tsx countsAsPending, the badge -->
-      **Expected, do not report:** the empty Pending list says `No checklists match these filters`, not `No pending
-      checklists`: that wording looks at every project's rows, and other projects still have pending checklists.
+      Pass: the tab reads `PENDING 0` and lists no checklist; under `ALL 1`, deals' one checklist shows the grey
+      `CHECKLISTS OFF` badge (not `PENDING`). The page draws these labels in capitals. <!-- src: web/src/checklist/ChecklistList.tsx countsAsPending, the badge -->
+      **Expected, do not report:** the empty Pending list may say `NO CHECKLISTS MATCH THESE FILTERS` rather than `NO
+      PENDING CHECKLISTS`: that wording looks at every project's rows, and other projects still have pending checklists.
       Fail: deals' checklist is under `Pending`, or shows the `Pending` badge.
 
 - [ ] **B4. The Issues screen leaves deals out too.** Open Issues (`http://127.0.0.1:4317/review/issues`) and choose
       only the project `deals`.
-      Pass: the `Checklist` tab counts 0 and the `Checklist` readout at the top shows `-`.
+      Pass: the tab reads `CHECKLIST 0` and the `CHECKLIST` readout at the top right shows `-`.
       Fail: the tab counts 1, or the readout names deals' checklist.
 
 - [ ] **B5. Switch deals' checklists on again** (run it even if this box already shows a mark).
       ```
       cp /tmp/dash073-projects.yaml.bak ~/projects/simplex_mind/projects.yaml && rm /tmp/dash073-projects.yaml.bak && grep -c "checklists: false" ~/projects/simplex_mind/projects.yaml
       ```
-      Pass: `0`. Reload the Checklists page: deals' checklist shows `Pending` again (the server reads `projects.yaml`
+      Pass: `0`. Reload the Checklists page: deals' checklist shows `PENDING` again (the server reads `projects.yaml`
       on every request, so no restart is needed).
       Fail: a number above `0`, or `No such file` (B1's backup is missing: remove the `checklists: false` line under
       `deals:` by hand).
