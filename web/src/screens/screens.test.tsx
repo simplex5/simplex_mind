@@ -457,8 +457,8 @@ describe("Router", () => {
 
   it("an Overview card's Checklists link opens the list filtered to that project", async () => {
     stubFetch((path) => (path === "/api/checklists" ? [
-      { project: "alpha", name: "01-2026-10-16_a-manual-tests.md", date: "2026-10-16", path_rel: "testing/2026-10-16/01-2026-10-16_a-manual-tests.md", pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false },
-      { project: "simplex_mind", name: "02-2026-10-16_b-manual-tests.md", date: "2026-10-16", path_rel: "testing/2026-10-16/02-2026-10-16_b-manual-tests.md", pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false },
+      { project: "alpha", name: "01-2026-10-16_a-manual-tests.md", date: "2026-10-16", path_rel: "testing/2026-10-16/01-2026-10-16_a-manual-tests.md", pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true },
+      { project: "simplex_mind", name: "02-2026-10-16_b-manual-tests.md", date: "2026-10-16", path_rel: "testing/2026-10-16/02-2026-10-16_b-manual-tests.md", pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true },
     ] : undefined));
     window.history.replaceState(null, "", "/overview");
     render(<App />);

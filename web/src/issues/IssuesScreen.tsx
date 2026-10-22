@@ -3,6 +3,7 @@ import { ListFilter, PanelLeftClose, PanelLeftOpen, Plus, Send } from "lucide-re
 import { ApiError, apiGet, apiPatch, usePoll } from "../api";
 import type { ChecklistSummary, Doc, Issue, IssueList, IssueProject } from "../api/types";
 import { useCaptures } from "../captures/CapturesProvider";
+import { countsAsPending } from "../checklist/ChecklistList";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { IconButton } from "../components/core/IconButton";
@@ -215,7 +216,7 @@ export function IssuesScreen() {
   const list = sortItems(applyFilters(all, filters, query), query, ISSUE_SORTS);
   const set = chosenCount(query, filters);
   const inProjects = all.filter((i) => chosen.length === 0 || chosen.includes(i.project));
-  const pendingChecklists = (checklists ?? []).filter((c) => c.pending && (chosen.length === 0 || chosen.includes(c.project)));
+  const pendingChecklists = (checklists ?? []).filter((c) => countsAsPending(c) && (chosen.length === 0 || chosen.includes(c.project)));
   const progress = useChecklistProgress(Array.isArray(checklists) ? checklists : null, chosen);
   const inbox = (captures.captures ?? []).filter((c) => heldBy(c, all) === null).length;
   const id = query.get("id");

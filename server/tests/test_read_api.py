@@ -324,7 +324,7 @@ def test_checklists_pending_and_completed(world, live):
         "path_rel": "testing/2026-10-15/01-2026-10-15_foo-manual-tests.md", "pending": True,
         "ticket_ids": ["ALPH-T9-002", "ALPH-T9-001"], "round_ticket_ids": [],
         "verified_against": world.sha1, "commits_since": 1,
-        "cites_closed": True, "reviewed_exists": True}
+        "cites_closed": True, "reviewed_exists": True, "checklists_enabled": True}
     bar = rows["alpha", "02-2026-10-15_bar-manual-tests.md"]
     assert (bar["pending"], bar["verified_against"], bar["commits_since"], bar["cites_closed"],
             bar["reviewed_exists"]) == (True, None, None, False, False)
@@ -333,8 +333,25 @@ def test_checklists_pending_and_completed(world, live):
         "project": "alpha", "name": "01-2026-10-14_old-manual-tests.md", "date": "2026-10-14",
         "path_rel": "testing/2026-10-14/completed/01-2026-10-14_old-manual-tests.md", "pending": False,
         "ticket_ids": ["ALPH-T9-004"], "round_ticket_ids": [], "verified_against": world.sha1, "commits_since": None,
-        "cites_closed": None, "reviewed_exists": True}
+        "cites_closed": None, "reviewed_exists": True, "checklists_enabled": True}
     assert SECRET not in json.dumps(body)
+
+
+def test_a_project_with_checklists_off_lists_its_pending_checklist_flagged_and_counts_none(world, live):
+    # DASH-D1-073: beta has `checklists: false`, alpha has no key; both have a pending checklist
+    _, body = get(live, "/api/checklists")
+    flags = [(r["project"], r["name"], r["pending"], r["checklists_enabled"]) for r in body]   # every row, none merged
+    assert flags == [
+        ("alpha", "02-2026-10-15_bar-manual-tests.md", True, True),
+        ("alpha", "01-2026-10-15_foo-manual-tests.md", True, True),
+        ("alpha", "01-2026-10-14_old-manual-tests.md", False, True),
+        ("beta", "01-2026-10-15_beta-manual-tests.md", True, False),
+    ]
+    _, one = get(live, "/api/checklists?project=beta")
+    assert [(r["pending"], r["checklists_enabled"]) for r in one] == [(True, False)]   # still listed, still pending
+    _, overview = get(live, "/api/overview")
+    counts = {p["name"]: p["pending_checklists"] for p in overview["per_project"]}
+    assert (counts["alpha"], counts["beta"]) == (2, 0)
 
 
 def test_checklists_of_one_project(world, live):

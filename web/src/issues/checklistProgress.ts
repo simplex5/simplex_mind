@@ -1,15 +1,15 @@
 import * as React from "react";
 import { apiGet } from "../api";
 import type { ChecklistFile, ChecklistMarks, ChecklistSummary } from "../api/types";
-import { CHECKLIST_SORTS } from "../checklist/ChecklistList";
+import { CHECKLIST_SORTS, countsAsPending } from "../checklist/ChecklistList";
 import { applySavedMarks, stepFingerprints } from "../checklist/marks";
 import { parseChecklist } from "../checklist/parse";
 import { checklistApiPath } from "../checklist/route";
 import { sortItems } from "../screens/sort";
 
-/** The newest pending checklist (by day, then round, as the Checklists list sorts) of `projects`, or of every project when none is named. */
+/** The newest pending checklist (countsAsPending; by day, then round, as the Checklists list sorts) of `projects`, or of every project when none is named. */
 export function newestPending(rows: readonly ChecklistSummary[], projects: readonly string[]): ChecklistSummary | null {
-  const mine = rows.filter((r) => r.pending && r.date !== null && (projects.length === 0 || projects.includes(r.project)));
+  const mine = rows.filter((r) => countsAsPending(r) && r.date !== null && (projects.length === 0 || projects.includes(r.project)));
   return sortItems(mine, new URLSearchParams(), CHECKLIST_SORTS)[0] ?? null;
 }
 

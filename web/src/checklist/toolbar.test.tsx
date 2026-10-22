@@ -445,10 +445,10 @@ describe("Open .md (DASH-D1-036)", () => {
     const OTHER = `/api/checklists/beta/2026-10-17/${NAME}`;
     const GAMMA = `/api/checklists/gamma/2026-10-15/${NAME}`;
     const rows = [
-      { project: "alpha", name: NAME, date: "2026-10-17", path_rel: `testing/2026-10-17/${NAME}`, pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false },
-      { project: "beta", name: NAME, date: "2026-10-17", path_rel: `testing/2026-10-17/${NAME}`, pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false },
-      { project: "gamma", name: NAME, date: "2026-10-15", path_rel: `testing/2026-10-15/completed/${NAME}`, pending: false, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: true },
-      { project: "alpha", name: "other.md", date: "2026-10-17", path_rel: "testing/2026-10-17/other.md", pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false },
+      { project: "alpha", name: NAME, date: "2026-10-17", path_rel: `testing/2026-10-17/${NAME}`, pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true },
+      { project: "beta", name: NAME, date: "2026-10-17", path_rel: `testing/2026-10-17/${NAME}`, pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true },
+      { project: "gamma", name: NAME, date: "2026-10-15", path_rel: `testing/2026-10-15/completed/${NAME}`, pending: false, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: true, checklists_enabled: true },
+      { project: "alpha", name: "other.md", date: "2026-10-17", path_rel: "testing/2026-10-17/other.md", pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true },
     ];
     const calls = stubRunner((_m, path) => {
       if (path === "/api/checklists") return rows;
@@ -477,7 +477,7 @@ describe("Open .md (DASH-D1-036)", () => {
 
   it("offers no link when the name matches but the text does not", async () => {
     stubRunner((_m, path) => (path === "/api/checklists"
-      ? [{ project: "alpha", name: NAME, date: "2026-10-17", path_rel: `testing/2026-10-17/${NAME}`, pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false }]
+      ? [{ project: "alpha", name: NAME, date: "2026-10-17", path_rel: `testing/2026-10-17/${NAME}`, pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true }]
       : json({ error: "not found" }, 404)));
     await openRunner();
     await pick(NAME, TEXT.replace("\n", "\r\n"));

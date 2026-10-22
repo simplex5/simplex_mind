@@ -407,7 +407,7 @@ describe("the links to the Rounds page", () => {
   it("opens the rounds of each ticket a checklist's header names from its Checklists row", async () => {
     const row: ChecklistSummary = {
       project: "alpha", name: "01-2026-10-13_rounds-page-manual-tests.md", date: "2026-10-13", path_rel: "testing/2026-10-13/01-2026-10-13_rounds-page-manual-tests.md",
-      pending: true, ticket_ids: ["ALPH-T9-001", "ALPH-T9-002"], round_ticket_ids: ["ALPH-T9-001"], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false,
+      pending: true, ticket_ids: ["ALPH-T9-001", "ALPH-T9-002"], round_ticket_ids: ["ALPH-T9-001"], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true,
     };
     stubFetch(ROUNDS, { "/api/checklists": [row] });
     window.history.replaceState(null, "", "/checklists");

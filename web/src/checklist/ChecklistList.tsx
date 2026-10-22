@@ -58,7 +58,17 @@ export function matchTicket(rows: readonly ChecklistSummary[], needle: string): 
   return n ? rows.filter((r) => r.ticket_ids.some((id) => id.toLowerCase().includes(n))) : [...rows];
 }
 
-/** Rows grouped by project in the order they come in (sorted), pending before done within each group. */
+/**
+ * Whether a row counts as a pending checklist (DASH-D1-073): not yet completed, in a project whose
+ * checklists are on. A project with `checklists: false` closes its work on the user's word, so its
+ * files are never counted or filtered as pending, as the overview counts them; the one rule for the
+ * Pending tab, the grouping, the Issues screen's pending checklists and the checklist progress.
+ */
+export function countsAsPending(row: ChecklistSummary): boolean {
+  return row.pending && row.checklists_enabled;
+}
+
+/** Rows grouped by project in the order they come in (sorted), pending (countsAsPending) before the rest within each group. */
 export function groupChecklists(rows: readonly ChecklistSummary[]): { project: string; rows: ChecklistSummary[] }[] {
   const groups = new Map<string, ChecklistSummary[]>();
   for (const r of rows) {
@@ -66,7 +76,7 @@ export function groupChecklists(rows: readonly ChecklistSummary[]): { project: s
     if (g) g.push(r);
     else groups.set(r.project, [r]);
   }
-  return [...groups].map(([project, g]) => ({ project, rows: [...g.filter((r) => r.pending), ...g.filter((r) => !r.pending)] }));
+  return [...groups].map(([project, g]) => ({ project, rows: [...g.filter(countsAsPending), ...g.filter((r) => !countsAsPending(r))] }));
 }
 
 /**
@@ -95,7 +105,7 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
         {row.commits_since !== null && row.commits_since > 0 && <Badge tone="warn">{"Stale · " + row.commits_since + " commits"}</Badge>}
         {row.cites_closed && <Badge tone="warn">Cites closed</Badge>}
         {row.reviewed_exists && <Badge tone="info">Reviewed</Badge>}
-        {row.pending ? <Badge tone="accent">Pending</Badge> : <Badge tone="neutral">Done</Badge>}
+        {!row.pending ? <Badge tone="neutral">Done</Badge> : row.checklists_enabled ? <Badge tone="accent">Pending</Badge> : <Badge tone="neutral">Checklists off</Badge>}
       </span>
     </button>
     {/* the Rounds page of each ticket its header names (DASH-D1-031); on a narrow row they wrap under the button */}
@@ -128,7 +138,7 @@ export function ChecklistList() {
   const rows = data ?? [];
   const projects = [...new Set(rows.map((r) => r.project))];
   const inProject = applyFilters(matchTicket(rows.filter((r) => project === ALL || r.project === project), ticket), CHECKLIST_FILTERS, query);
-  const shown = show === "pending" ? inProject.filter((r) => r.pending) : inProject;
+  const shown = show === "pending" ? inProject.filter(countsAsPending) : inProject;
   // the groups keep the server's project order; the sort orders the rows within each
   const groups = groupChecklists(sortItems(shown, query, CHECKLIST_SORTS)).sort((a, b) => projects.indexOf(a.project) - projects.indexOf(b.project));
   const list = useScrollMemory<HTMLElement>("checklists", data !== null);
@@ -141,7 +151,7 @@ export function ChecklistList() {
             options={[{ value: ALL, label: "All projects" }, ...(projects.includes(project) || project === ALL ? projects : [...projects, project]).map((p) => ({ value: p, label: p }))]} style={{ minWidth: 220 }} />
           <Tabs value={show} onChange={(v) => setQuery({ show: v === "pending" ? "pending" : null })} tabs={[
             { value: "all", label: "All", count: inProject.length },
-            { value: "pending", label: "Pending", count: inProject.filter((r) => r.pending).length },
+            { value: "pending", label: "Pending", count: inProject.filter(countsAsPending).length },
           ]} />
           <div style={{ width: 200 }}><Input label="Ticket" aria-label="Ticket" placeholder="ticket id" value={ticket} onChange={(e) => setQuery({ ticket: e.target.value })} /></div>
           <SortControls options={CHECKLIST_SORTS} query={query} />
@@ -151,7 +161,7 @@ export function ChecklistList() {
         {data === null && !error && <div style={kitMono}>Loading checklists…</div>}
         {data !== null && groups.length === 0 && (
           <div data-testid="checklists-empty" style={{ border: "2px dashed var(--border-default)", padding: 32, textAlign: "center", ...kitMono, color: "var(--text-faint)" }}>
-            {(show === "pending" ? rows.some((r) => r.pending) : rows.length > 0) ? NONE_MATCH : show === "pending" ? "No pending checklists" : "No checklists"}
+            {(show === "pending" ? rows.some(countsAsPending) : rows.length > 0) ? NONE_MATCH : show === "pending" ? "No pending checklists" : "No checklists"}
           </div>
         )}
         {groups.map((g) => (

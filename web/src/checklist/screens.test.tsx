@@ -5,7 +5,7 @@ import type { ChecklistSummary } from "../api/types";
 import { CHANGED_TEXT, REPLACE_QUESTION, SAVE_DELAY_MS } from "./ChecklistRunner";
 import { ADD_FINDING, CHOOSE_TICKET, findingFromStep, NO_TICKET_LINE } from "./finding";
 import { issueHref, NO_SHOT } from "./StepCard";
-import { CHECKLIST_SORTS } from "./ChecklistList";
+import { CHECKLIST_SORTS, countsAsPending, groupChecklists } from "./ChecklistList";
 import { sortItems } from "../screens/sort";
 import { EVIDENCE_LINE, exportReviewed, SEEN_LINE } from "./export";
 import { stepFingerprints } from "./marks";
@@ -588,7 +588,7 @@ describe("checklist runner", () => {
 describe("checklist list", () => {
   const row = (over: Partial<ChecklistSummary>): ChecklistSummary => ({
     project: "alpha", name: NAME, date: "2026-10-16", path_rel: `testing/2026-10-16/${NAME}`, pending: true,
-    ticket_ids: ["ALPH-T9-001"], round_ticket_ids: [], verified_against: "abc", commits_since: 0, cites_closed: false, reviewed_exists: false, ...over,
+    ticket_ids: ["ALPH-T9-001"], round_ticket_ids: [], verified_against: "abc", commits_since: 0, cites_closed: false, reviewed_exists: false, checklists_enabled: true, ...over,
   });
   const rows = [
     row({ project: "simplex_mind", name: "01-2026-10-15_old-manual-tests.md", date: "2026-10-15", path_rel: "a", pending: false, commits_since: null, cites_closed: null }),
@@ -683,12 +683,51 @@ describe("checklist list", () => {
     expect(badges.style.flexWrap).toBe("wrap");
     expect(within(badges).getAllByText(/Stale · 20 commits|Cites closed|Pending/)).toHaveLength(3);
   });
+
+  // DASH-D1-073: a project with `checklists: false` has no pending checklists, as the overview counts them
+  it("leaves a pending row of a project with checklists off out of Pending and its count, lists it on All after the pending ones, with a Checklists off badge", async () => {
+    const off = row({ project: "beta", name: "03-2026-10-17_off-manual-tests.md", date: "2026-10-17", path_rel: "off", checklists_enabled: false });
+    const offDone = row({ project: "beta", name: "01-2026-10-14_offdone-manual-tests.md", date: "2026-10-14", path_rel: "offdone", pending: false, checklists_enabled: false });
+    stubFetch((_method, path) => (path === "/api/checklists" ? [...rows, off, offDone] : {}));
+    window.history.replaceState(null, "", "/checklists");
+    render(<App />);
+    const beta = await screen.findByTestId("group-beta");
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["All5", "Pending2"]);
+    const [offRow, doneRow] = within(beta).getAllByTestId("checklist-row");
+    expect(within(offRow as HTMLElement).getByText("Checklists off")).toBeTruthy();
+    expect(within(offRow as HTMLElement).queryByText("Pending")).toBeNull();
+    expect(within(doneRow as HTMLElement).getByText("Done")).toBeTruthy();       // a completed one is Done, as before
+    expect(within(doneRow as HTMLElement).queryByText("Checklists off")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /Pending/ }));
+    expect(screen.queryByTestId("group-beta")).toBeNull();
+    expect(screen.getByTestId("group-simplex_mind")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Project"), { target: { value: "beta" } });
+    expect(screen.getByTestId("checklists-empty").textContent).toBe("No checklists match these filters");
+  });
+
+  it("groups a checklists-off pending row after a pending one of its project", () => {
+    const on = row({ path_rel: "on", date: "2026-10-10" });
+    const off = row({ path_rel: "off", checklists_enabled: false });
+    const done = row({ path_rel: "done", pending: false });
+    expect(groupChecklists([off, done, on])).toEqual([{ project: "alpha", rows: [on, off, done] }]);
+  });
+});
+
+describe("countsAsPending (DASH-D1-073)", () => {
+  const base: ChecklistSummary = { project: "alpha", name: NAME, date: "2026-10-16", path_rel: "p", pending: true, ticket_ids: [], round_ticket_ids: [],
+    verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true };
+  it("is pending in a project with checklists on, and nothing else", () => {
+    expect(countsAsPending(base)).toBe(true);
+    expect(countsAsPending({ ...base, checklists_enabled: false })).toBe(false);
+    expect(countsAsPending({ ...base, pending: false })).toBe(false);
+    expect(countsAsPending({ ...base, pending: false, checklists_enabled: false })).toBe(false);
+  });
 });
 
 describe("checklist list: the view in the URL (DASH-D1-005 F13) and the sorts (DASH-D1-017)", () => {
   const row = (name: string, date: string | null, over: Partial<ChecklistSummary> = {}): ChecklistSummary => ({
     project: "alpha", name, date, path_rel: "testing/" + (date ?? "x") + "/" + name, pending: true,
-    ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, ...over,
+    ticket_ids: [], round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true, ...over,
   });
   const ROWS = [
     row("01-2026-10-15_a-manual-tests.md", "2026-10-15"),

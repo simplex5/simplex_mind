@@ -2,7 +2,7 @@
 
     /api/checklists?project=
         [{project, name, date, path_rel, pending, ticket_ids, round_ticket_ids, verified_against,
-          commits_since, cites_closed, reviewed_exists}]
+          commits_since, cites_closed, reviewed_exists, checklists_enabled}]
     /api/checklists/:project/:date/:name
         {project, path_rel, pending, sha256, text, reviewed_text, finding_tickets}
 
@@ -34,6 +34,9 @@
   ticket that records this file as its checklist (recorded_checklists), less every done, won't-fix or
   merged ticket (R-D52: the brain refuses a finding on one). Unlike round_ticket_ids, the "closes only
   on your marks" sentence is not read.
+- checklists_enabled is project_resolver.checklists_enabled(project), read once per project: false for a
+  project with `checklists: false` (DASH-D1-073). Its rows stay listed and pending keeps its meaning (not
+  under completed/); the web leaves them out wherever it counts pending checklists, as the overview does.
 """
 
 import hashlib
@@ -92,7 +95,7 @@ def _date_of(root: Path, path: Path, pending: bool) -> str | None:
 
 
 def _row(project: dict, root: Path, path: Path, pending: bool, ticket_ids: list, round_ids: list, sha, commits,
-         closed) -> dict:
+         closed, enabled: bool) -> dict:
     return {
         "project": project["name"],
         "name": path.name,
@@ -105,6 +108,7 @@ def _row(project: dict, root: Path, path: Path, pending: bool, ticket_ids: list,
         "commits_since": commits,
         "cites_closed": closed,
         "reviewed_exists": reviewed_twin(path).exists(),
+        "checklists_enabled": enabled,
     }
 
 
@@ -238,7 +242,7 @@ def pending_count(project: dict) -> int:
     return len(pending_files(project))
 
 
-def checklist_rows(project: dict, recorded: dict[Path, list[str]]) -> list[dict]:
+def checklist_rows(project: dict, recorded: dict[Path, list[str]], enabled: bool) -> list[dict]:
     ca = checklist_audit()
     root = paths.testing_root(project["name"])
     real_root = root.resolve()
@@ -252,12 +256,12 @@ def checklist_rows(project: dict, recorded: dict[Path, list[str]]) -> list[dict]
                          round_ids(path, text, recorded),
                          entry["verified_against"],
                          None if entry["error"] else len(entry["commits_since"]),
-                         bool(entry["closed_refs"])))
+                         bool(entry["closed_refs"]), enabled))
     for path in completed_files(project):
         text = path.read_text(encoding="utf-8", errors="replace")
         sha, _ = ca.parse_header(text)
         rows.append(_row(project, root, path, False, [tid for tid, _, _ in ca.ticket_refs(text)],
-                         round_ids(path, text, recorded), sha, None, None))
+                         round_ids(path, text, recorded), sha, None, None, enabled))
     rows.sort(key=lambda r: (r["date"] or "", r["name"]), reverse=True)
     return rows
 
@@ -271,7 +275,7 @@ def list_checklists(req: Request) -> tuple[int, list]:
     rows = []
     for project in projects:
         if Path(project["path"]).is_dir():  # a project whose folder is gone is skipped
-            rows.extend(checklist_rows(project, recorded))
+            rows.extend(checklist_rows(project, recorded, pr.checklists_enabled(project["name"])))
     return 200, rows
 
 

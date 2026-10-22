@@ -3,12 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { TOKEN_KEY } from "../api";
-import type { Capture, Doc, Issue, IssueList, IssuePin, IssueProject, IssueSpend, PromptTemplate } from "../api/types";
+import type { ChecklistSummary, Capture, Doc, Issue, IssueList, IssuePin, IssueProject, IssueSpend, PromptTemplate } from "../api/types";
 import { parentOf } from "../shell/back";
 import { DICTATION_UNAVAILABLE } from "./ReproSteps";
 import {
   AREA_HINT, AREA_PLACEHOLDER, NO_SCREENSHOT, PROJECT_REQUIRED, REPLACE_SHOT_TITLE, REQUIRED_LINE, SCREENSHOT_MISSING, statusOptions, TITLE_BLANK, TITLE_REQUIRED, WONT_FIX_LINE,
 } from "./IssueEditor";
+import { newestPending } from "./checklistProgress";
 import { countLine, headerLabel, LIST_BESIDE_MIN_WIDTH, pruneSaved, SPEND_RETRY_MS, withSaved } from "./IssuesScreen";
 import { HISTORY_KEY, HISTORY_RESULTS, investigateTemplate, NO_HISTORY, NO_HISTORY_MATCH, orderHistory, SPEND_REFUSED } from "./IssueSpend";
 import { localTime } from "../shell/time";
@@ -66,6 +67,8 @@ interface Server {
   issueSpendDown?: string;
   /** The docs index GET /api/docs answers (DASH-D1-032); `?project=` keeps that project's. */
   docs?: Doc[];
+  /** The checklist rows GET /api/checklists answers (none when unset). */
+  checklists?: ChecklistSummary[];
 }
 
 /** An issue less its spend fields: what GET /api/issues without spend=1 answers. */
@@ -136,6 +139,7 @@ function stub(srv: Server): void {
       return json(srv.spends?.[id] ?? spendOf());
     }
     if (path === "/api/templates") return json(TEMPLATES);
+    if (path === "/api/checklists") return json(srv.checklists ?? []);
     if (method === "GET" && (path === "/api/docs" || path.startsWith("/api/docs?"))) {
       const project = new URLSearchParams(path.split("?")[1] ?? "").get("project");
       return json((srv.docs ?? []).filter((d) => !project || d.project === project));
@@ -282,6 +286,47 @@ describe("Issues route and shell", () => {
     await screen.findByTestId("issue-row-ALPH-T9-001");
     fireEvent.click(screen.getAllByRole("tab")[1] as HTMLElement);
     expect(window.location.pathname + window.location.search).toBe("/checklists?show=pending");
+  });
+
+  // DASH-D1-073: a project with `checklists: false` has no pending checklists, as the overview counts them
+  const checklistRow = (project: string, date: string, enabled: boolean): ChecklistSummary => ({ project, name: "01-" + date + "_x-manual-tests.md", date,
+    path_rel: "testing/" + date + "/01-" + date + "_x-manual-tests.md", pending: true, ticket_ids: [], round_ticket_ids: [], verified_against: null,
+    commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: enabled });
+
+  it("leaves the pending checklists of a project with checklists off out of the Checklist tab and the progress readout", async () => {
+    const srv = server(LIST);
+    srv.checklists = [checklistRow("alpha", "2026-10-15", true), checklistRow("beta", "2026-10-18", false)];
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    await waitFor(() => expect(screen.getAllByRole("tab")[1]?.textContent).toBe("Checklist1"));
+    // the readout reads the newest pending checklist: alpha's, though beta's is newer
+    await waitFor(() => expect(srv.calls.some((c) => c.path.startsWith("/api/checklists/alpha/2026-10-15/"))).toBe(true));
+    expect(srv.calls.some((c) => c.path.startsWith("/api/checklists/beta/"))).toBe(false);
+  });
+
+  it("counts no pending checklist and reads none when only a project with checklists off has one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const srv = server(LIST);
+    srv.checklists = [checklistRow("alpha", "2026-10-15", true)];
+    open("/review/issues");
+    await screen.findByTestId("issue-row-ALPH-T9-001");
+    // the rows have landed: the count left its pre-load 0 (the anchor that the 0 below is an answer, not the wait for one)
+    await waitFor(() => expect(screen.getAllByRole("tab")[1]?.textContent).toBe("Checklist1"));
+    srv.checklists = [checklistRow("beta", "2026-10-18", false)];
+    const asked = srv.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });   // the next poll answers beta's row only
+    await waitFor(() => expect(screen.getAllByRole("tab")[1]?.textContent).toBe("Checklist0"));
+    expect(srv.calls.slice(asked).some((c) => c.path === "/api/checklists")).toBe(true);
+    await waitFor(() => expect(screen.getByTestId("issues-stats").textContent).toContain("Checklist-"));
+    expect(srv.calls.some((c) => c.path.startsWith("/api/checklists/beta/"))).toBe(false);
+  });
+
+  it("newestPending passes over a row of a project with checklists off", () => {
+    const base: ChecklistSummary = { project: "alpha", name: "01-2026-10-15_a-manual-tests.md", date: "2026-10-15", path_rel: "a", pending: true, ticket_ids: [],
+      round_ticket_ids: [], verified_against: null, commits_since: null, cites_closed: null, reviewed_exists: false, checklists_enabled: true };
+    const newerOff = { ...base, project: "beta", name: "01-2026-10-18_b-manual-tests.md", date: "2026-10-18", path_rel: "b", checklists_enabled: false };
+    expect(newestPending([base, newerOff], [])).toBe(base);
+    expect(newestPending([newerOff], ["beta"])).toBeNull();
   });
 
   it("the Docs tab opens Docs & notes with the projects chosen and the open issue as the current issue", async () => {

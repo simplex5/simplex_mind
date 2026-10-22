@@ -138,6 +138,8 @@ export interface ChecklistSummary {
   /** A cited ticket is done or wont_fix; null when not audited (completed). */
   cites_closed: boolean | null;
   reviewed_exists: boolean;
+  /** False for a project with `checklists: false` (DASH-D1-073): its pending rows are not counted as pending (countsAsPending). */
+  checklists_enabled: boolean;
 }
 
 /** GET /api/checklists/:project/:date/:name */
