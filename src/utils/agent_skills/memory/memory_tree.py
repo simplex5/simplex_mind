@@ -750,7 +750,9 @@ def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
       tables  the v6 tree tables are there
       active  active memories
       nodes   active nodes other than the scope roots
-      placed  active memories linked to at least one active node
+      placed  active memories linked to at least one active node, the scope
+              roots and each scope's `unsorted` node included: placed is
+              not "sorted"; nodes, unlike placed, leaves the roots out
       built   False only when the tree needs building: at least one active
               memory and no node other than the scope roots (missing tree
               tables count as no node). Zero active memories, or no

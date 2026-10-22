@@ -342,9 +342,9 @@ _HOOK_INTERPRETER = 'P="${CLAUDE_PROJECT_DIR}/venv/bin/python"; [ -x "$P" ] || P
 _HOOK_INTERPRETER_WINDOWS = 'P="${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe"; [ -f "$P" ] || P=py; ' + _HOOK_PROBE
 
 
-def _bash() -> str:
+def _bash() -> Optional[str]:
     """The bash that runs the brain's scripts. On Windows Git Bash, found as agent_bench
-    finds it: a bare `bash` there can start WSL's bash from System32 instead."""
+    finds it, or None: a bare `bash` there can start WSL's bash from System32 instead."""
     if platform.system() != "Windows":
         return "bash"
     try:
@@ -354,7 +354,12 @@ def _bash() -> str:
     found = agent_bench.git_bash_path()
     if found:
         return found
-    return str(agent_bench.DEFAULT_GIT_BASH) if agent_bench.DEFAULT_GIT_BASH.is_file() else "bash"
+    return str(agent_bench.DEFAULT_GIT_BASH) if agent_bench.DEFAULT_GIT_BASH.is_file() else None
+
+
+NO_GIT_BASH = ("no Git Bash was found (not at C:\\Program Files\\Git\\bin\\bash.exe, not beside git on PATH, "
+               "CLAUDE_CODE_GIT_BASH_PATH unset); a bare bash may be WSL's. Set CLAUDE_CODE_GIT_BASH_PATH "
+               "to your bash.exe and run again.")
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -368,9 +373,11 @@ def step_bootstrap(ctx: dict) -> StepResult:
     if not ctx.get("bootstrap"):
         return StepResult(True, "not asked (--bootstrap)", skipped=True)
     windows = platform.system() == "Windows"
+    bash = _bash()
+    if bash is None:   # refused before anything is cloned or run (as agent_bench refuses)
+        return StepResult(False, "no Git Bash: set CLAUDE_CODE_GIT_BASH_PATH", NO_GIT_BASH)
     clone = clone_at(ctx["repo_root"], ctx["sha"], ctx["tmp"] / "bootstrap")
     env = {k: v for k, v in os.environ.items() if k not in _RUNNER_UNSET}
-    bash = _bash()
     python = clone / "venv" / ("Scripts/python.exe" if windows else "bin/python")
     log = []
     stages = [("bootstrap (first run)", [bash, "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",

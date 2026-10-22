@@ -355,11 +355,24 @@ def test_bash_on_windows_is_git_bash_never_a_bare_name_first(monkeypatch, tmp_pa
     assert local_ci._bash() == r"D:\Git\bin\bash.exe"
     monkeypatch.setattr(agent_bench, "git_bash_path", lambda: None)
     monkeypatch.setattr(agent_bench, "DEFAULT_GIT_BASH", tmp_path / "absent" / "bash.exe")
-    assert local_ci._bash() == "bash"
+    assert local_ci._bash() is None                          # never a bare bash: it may be WSL's
     fake = tmp_path / "bash.exe"
     fake.write_text("", encoding="utf-8")
     monkeypatch.setattr(agent_bench, "DEFAULT_GIT_BASH", fake)
     assert local_ci._bash() == str(fake)
+
+
+def test_bootstrap_step_on_windows_refuses_without_git_bash(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(local_ci, "_bash", lambda: None)
+    cloned, calls = [], []
+    monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: cloned.append(dest) or dest)
+    monkeypatch.setattr(local_ci, "_run", _fake_run([], calls))
+    res = local_ci.step_bootstrap({"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": tmp_path})
+    assert (res.ok, res.skipped) == (False, False)
+    assert res.detail == "no Git Bash: set CLAUDE_CODE_GIT_BASH_PATH"
+    assert "CLAUDE_CODE_GIT_BASH_PATH" in res.output and "WSL" in res.output
+    assert cloned == [] and calls == []                      # refused before anything is cloned or run
 
 
 # ── reporting ────────────────────────────────────────────────────────────────

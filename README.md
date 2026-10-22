@@ -197,7 +197,7 @@ Install packages into the venv only (`venv/bin/python -m pip …`): Homebrew Pyt
 ```
 src/simplex_cli/             # installable `simplex` CLI (pip install -e .)
 ├── cli.py                   # thin dispatcher over the agent-skills tools
-└── __main__.py              # `venv/bin/python -m simplex_cli` fallback (Windows: `py -m simplex_cli`)
+└── __main__.py              # `venv/bin/python -m simplex_cli` fallback (Windows: `venv/Scripts/python.exe -m simplex_cli`)
 
 src/utils/agent_skills/
 ├── __init__.py
