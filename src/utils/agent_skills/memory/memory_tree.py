@@ -742,6 +742,51 @@ def get_tree(path: Optional[str] = None, members: bool = False) -> Dict[str, Any
         conn.close()
 
 
+def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Whether this machine's tree is built (SIMP-L3-044 item 1), read-only:
+    memory.db is opened with mode=ro, never created, migrated or given tables.
+    db_path defaults to memory_db.DB_PATH. Keys:
+      exists  memory.db is there
+      tables  the v6 tree tables are there
+      active  active memories
+      nodes   active nodes other than the scope roots
+      placed  active memories linked to at least one active node
+      built   False only when the tree needs building: at least one active
+              memory and no node other than the scope roots (missing tree
+              tables count as no node). Zero active memories, or no
+              memory.db at all, is built=True: a fresh clone grows its tree
+              through memory_write --path.
+    {"success": False, "error": ...} when the file cannot be read."""
+    db = Path(db_path or memory_db.DB_PATH)
+    status = {"success": True, "exists": db.exists(), "tables": False,
+              "active": 0, "nodes": 0, "placed": 0, "built": True}
+    if not status["exists"]:
+        return status
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if "memory_entries" in names:
+                status["active"] = con.execute(
+                    "SELECT COUNT(*) FROM memory_entries WHERE is_active = 1").fetchone()[0]
+            status["tables"] = {"memory_nodes", "memory_node_links"} <= names
+            if status["tables"]:
+                status["nodes"] = con.execute(
+                    "SELECT COUNT(*) FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL"
+                ).fetchone()[0]
+                if "memory_entries" in names:
+                    status["placed"] = con.execute(
+                        "SELECT COUNT(DISTINCT l.entry_id) FROM memory_node_links l "
+                        "JOIN memory_nodes n ON n.id = l.node_id JOIN memory_entries e ON e.id = l.entry_id "
+                        "WHERE n.is_active = 1 AND e.is_active = 1").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return {"success": False, "error": str(e)}
+    status["built"] = status["active"] == 0 or status["nodes"] > 0
+    return status
+
+
 def _linkable_scopes(scope: str) -> List[str]:
     """The node scopes a memory of `scope` may link under (R8): its own
     project's; for a global memory, global's plus the active project's (none

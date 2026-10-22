@@ -937,6 +937,49 @@ def check_machine_content(root: Path) -> dict:
                    "move each into a project's manifest (procedures, roles, mcp_servers) or name it under requires:")
 
 
+def check_statusline(root: Path) -> dict:
+    """The live statusline ~/.claude/statusline.sh against the repo's reference
+    copy scripts/statusline.sh (SIMP-D2-143: an edit to either is copied to the
+    other), compared with CRLF read as LF. Optional, so never FAIL (SIMP-L3-050)."""
+    name = "statusline"
+    repo, live = root / "scripts" / "statusline.sh", Path.home() / ".claude" / "statusline.sh"
+    if not live.is_file():
+        return _result(name, OK, 'not installed (optional; SETUP.md "Statusline")')
+    if not repo.is_file():
+        return _result(name, OK, "scripts/statusline.sh not on this branch: nothing to compare")
+    try:
+        same = live.read_bytes().replace(b"\r\n", b"\n") == repo.read_bytes().replace(b"\r\n", b"\n")
+    except OSError as e:
+        return _result(name, WARN, f"cannot read the statusline copies ({type(e).__name__}: {e})",
+                       "check the permissions of ~/.claude/statusline.sh and scripts/statusline.sh")
+    if same:
+        return _result(name, OK, "~/.claude/statusline.sh matches scripts/statusline.sh")
+    return _result(name, WARN, "~/.claude/statusline.sh differs from scripts/statusline.sh",
+                   "copy the one you want over the other: cp scripts/statusline.sh ~/.claude/statusline.sh "
+                   "(an edit made in the live copy goes the other way and is committed)")
+
+
+def check_memory_tree(root: Path) -> dict:
+    """The memory tree is built on this machine (SIMP-L3-044 item 3): WARN when
+    memory.db holds active memories and no node beyond the scope roots.
+    Read-only; a missing memory.db is check_memory_db's to report."""
+    name = "memory tree"
+    from memory import memory_tree
+    status = memory_tree.tree_status(root / "database" / "memory" / "memory.db")
+    if not status["success"]:
+        return _result(name, WARN, f"unreadable ({status['error']})", "restore from simplex backup")
+    if not status["exists"]:
+        return _result(name, OK, "no memory.db yet")
+    if not status["active"]:
+        return _result(name, OK, "no memories yet (the tree grows through memory_write --path)")
+    if not status["built"]:
+        return _result(name, WARN, f"{status['active']} active memories have no place in the memory tree",
+                       "build it: simplex memory tree draft, review the draft file, then "
+                       "simplex memory tree apply <file> (CLAUDE.md, Memory tree)")
+    return _result(name, OK, f"{status['nodes']} node(s), {status['placed']} of {status['active']} "
+                             "active memories placed")
+
+
 def check_branch_mapping(root: Path) -> dict:
     branch = _current_branch(root)
     if not branch:
@@ -1157,6 +1200,8 @@ CHECKS = [
     check_generated_ignored,
     check_changeover,
     check_machine_content,
+    check_statusline,
+    check_memory_tree,
     check_project_repos,
     check_master_develop_only,
 ]

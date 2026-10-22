@@ -726,8 +726,9 @@ def test_readiness_checks_run_after_the_generation_record():
     names = [c.__name__ for c in doctor.CHECKS]
     i = names.index("check_generation_record")
     assert names[i + 1:i + 7] == READINESS
-    assert names[i + 7] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 30
+    assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
+    assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
+    assert len(doctor.CHECKS) == 32
 
 
 @pytest.fixture
@@ -1295,6 +1296,222 @@ def test_machine_content_counts_only_folders_holding_skill_md(fake_repo, home):
     (skills / "real" / "SKILL.md").write_text("x\n", encoding="utf-8")
     res = doctor.check_machine_content(fake_repo())
     assert (res["level"], res["detail"]) == (doctor.OK, "1 item(s) to decide at migration (plan step C13): skills real")
+
+
+# ── SIMP-L3-050: statusline and memory tree readiness (plan step C14) ─────────
+
+# check_statusline
+
+STATUSLINE = "#!/bin/bash\necho line one\necho line two\n"
+
+
+def _statusline(root, home, repo=None, live=None):
+    """Write the repo copy and the live copy as bytes (None leaves one out)."""
+    if repo is not None:
+        (root / "scripts").mkdir(exist_ok=True)
+        (root / "scripts" / "statusline.sh").write_bytes(repo.encode("utf-8"))
+    if live is not None:
+        (home / ".claude").mkdir(exist_ok=True)
+        (home / ".claude" / "statusline.sh").write_bytes(live.encode("utf-8"))
+
+
+def test_statusline_not_installed_is_ok(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "statusline", doctor.OK, 'not installed (optional; SETUP.md "Statusline")')
+
+
+def test_statusline_equal_copies_are_ok(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE, live=STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "~/.claude/statusline.sh matches scripts/statusline.sh")
+
+
+@pytest.mark.parametrize("crlf_side", ["repo", "live"])
+def test_statusline_equal_after_crlf_is_ok(fake_repo, home, crlf_side):
+    """A Windows checkout may give the repo copy CRLF line endings."""
+    root = fake_repo()
+    crlf = STATUSLINE.replace("\n", "\r\n")
+    _statusline(root, home, repo=crlf if crlf_side == "repo" else STATUSLINE,
+                live=crlf if crlf_side == "live" else STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "~/.claude/statusline.sh matches scripts/statusline.sh")
+
+
+def test_statusline_different_copies_warn_with_both_directions(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE, live=STATUSLINE.replace("two", "2"))
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.WARN, "~/.claude/statusline.sh differs from scripts/statusline.sh")
+    assert res["remedy"] == ("copy the one you want over the other: cp scripts/statusline.sh "
+                             "~/.claude/statusline.sh (an edit made in the live copy goes the other way "
+                             "and is committed)")
+
+
+def test_statusline_without_the_repo_copy_is_ok(fake_repo, home):
+    root = fake_repo()
+    _statusline(root, home, live=STATUSLINE)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "scripts/statusline.sh not on this branch: nothing to compare")
+
+
+def test_statusline_unreadable_copy_warns_and_never_fails(fake_repo, home, monkeypatch):
+    root = fake_repo()
+    _statusline(root, home, repo=STATUSLINE, live=STATUSLINE)
+
+    def refuse(self):
+        raise PermissionError("denied")
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    res = doctor.check_statusline(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "cannot read the statusline copies (PermissionError: denied)")
+
+
+# check_memory_tree (tree_status: memory_tree.py)
+
+def _memory_db(root, version, memories=0, nodes=(), links=()):
+    """A memory.db under root at schema `version` (5: no tree tables, 6: with
+    them), `memories` active entries plus one inactive, `nodes` paths
+    (a path without '/' is a scope root) and `links` (entry id, path)."""
+    import sqlite3
+    from memory import memory_db
+    db = root / "database" / "memory" / "memory.db"
+    con = sqlite3.connect(db)
+    try:
+        con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT, "
+                    "is_active INTEGER DEFAULT 1)")
+        for i in range(memories):
+            con.execute("INSERT INTO memory_entries (content) VALUES (?)", (f"memory {i}",))
+        con.execute("INSERT INTO memory_entries (content, is_active) VALUES ('retired', 0)")
+        if version >= 6:
+            memory_db._migration_6_memory_tree(con)
+            for path in nodes:
+                parent = path.rsplit("/", 1)[0] if "/" in path else None
+                con.execute("INSERT INTO memory_nodes (path, scope, parent_path, name) VALUES (?, ?, ?, ?)",
+                            (path, path.split("/")[0], parent, path))
+            for entry_id, path in links:
+                con.execute("INSERT INTO memory_node_links (entry_id, node_id, source) "
+                            "SELECT ?, id, 'manual' FROM memory_nodes WHERE path = ?", (entry_id, path))
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def _tables(db):
+    import sqlite3
+    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        return sorted(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'"))
+    finally:
+        con.close()
+
+
+def test_tree_status_without_the_tree_tables_is_not_built_and_adds_none(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 5, memories=3)
+    before = _tables(db)
+    assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": False,
+                                           "active": 3, "nodes": 0, "placed": 0, "built": False}
+    assert _tables(db) == before == ["memory_entries"]
+
+
+def test_tree_status_with_roots_only_is_not_built(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 6, memories=2, nodes=("global", "alpha"), links=((1, "global"),))
+    status = memory_tree.tree_status(db)
+    assert (status["tables"], status["active"], status["nodes"], status["built"]) == (True, 2, 0, False)
+
+
+def test_tree_status_of_a_loaded_tree_counts_nodes_and_placed(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 6, memories=4, nodes=("global", "global/tools", "global/tools/clamps"),
+                    links=((1, "global/tools"), (1, "global/tools/clamps"), (2, "global/tools/clamps"),
+                           (5, "global/tools")))                       # entry 5 is the inactive one
+    assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": True,
+                                           "active": 4, "nodes": 2, "placed": 2, "built": True}
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_tree_status_with_no_memories_is_built(fake_repo, version):
+    from memory import memory_tree
+    status = memory_tree.tree_status(_memory_db(fake_repo(), version))
+    assert (status["active"], status["built"]) == (0, True)
+
+
+def test_tree_status_on_a_file_with_no_tables_is_built(fake_repo):
+    from memory import memory_tree
+    root = fake_repo(dbs=["database/memory/memory.db"])        # a hook-created empty file
+    status = memory_tree.tree_status(root / "database" / "memory" / "memory.db")
+    assert (status["exists"], status["tables"], status["active"], status["built"]) == (True, False, 0, True)
+
+
+def test_tree_status_never_creates_a_missing_db(fake_repo):
+    from memory import memory_tree
+    db = fake_repo() / "database" / "memory" / "memory.db"
+    assert memory_tree.tree_status(db) == {"success": True, "exists": False, "tables": False,
+                                           "active": 0, "nodes": 0, "placed": 0, "built": True}
+    assert not db.exists()
+
+
+def test_tree_status_defaults_to_memory_dbs_path(mem_db):
+    from memory import memory_tree
+    assert not mem_db.DB_PATH.exists()
+    assert memory_tree.tree_status()["exists"] is False
+    mem_db.add_entry("a fact about clamps")
+    assert memory_tree.tree_status()["active"] == 1
+
+
+def test_memory_tree_check_warns_until_built(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 5, memories=3)
+    res = doctor.check_memory_tree(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "memory tree", doctor.WARN, "3 active memories have no place in the memory tree")
+    assert res["remedy"] == ("build it: simplex memory tree draft, review the draft file, then "
+                             "simplex memory tree apply <file> (CLAUDE.md, Memory tree)")
+
+
+def test_memory_tree_check_ok_once_built(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=3, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "1 node(s), 1 of 3 active memories placed")
+
+
+def test_memory_tree_check_ok_with_no_memories_or_no_db(fake_repo):
+    root = fake_repo()
+    db = root / "database" / "memory" / "memory.db"
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "no memory.db yet")
+    assert not db.exists()
+    _memory_db(root, 6)
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "no memories yet (the tree grows through memory_write --path)")
+
+
+def test_memory_tree_check_warns_on_an_unreadable_db(fake_repo):
+    root = fake_repo()
+    (root / "database" / "memory" / "memory.db").write_bytes(b"not a database at all, just text" * 4)
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN and res["detail"].startswith("unreadable (")
+
+
+def test_fresh_clone_gets_no_new_warning(fake_repo, home):
+    """SIMP-L3-050: no live statusline and no memories - both checks OK, so a
+    new machine's doctor warning list is unchanged (piece 2 and 3 rely on it)."""
+    import shutil
+    from conftest import REPO_ROOT
+    root = fake_repo(dbs=["database/memory/memory.db"])
+    (root / "scripts").mkdir()
+    shutil.copy(REPO_ROOT / "scripts" / "statusline.sh", root / "scripts" / "statusline.sh")
+    results = {r["name"]: r for r in doctor.run_checks(root)}
+    assert [(n, results[n]["level"]) for n in ("statusline", "memory tree")] == [
+        ("statusline", doctor.OK), ("memory tree", doctor.OK)]
 
 
 # ── SIMP-D2-191: project repos with unpushed commits (plan step C13b Part C) ──
