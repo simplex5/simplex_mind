@@ -962,6 +962,17 @@ BOOT_RESAMPLES = 2000
 METRICS = (("shown_mean", "shown per message", 0), ("precision", "precision", 1), ("recall", "recall", 1),
            ("needed_recall", "needed recall", 1), ("noise", "noise per message", -1),
            ("quiet", "quiet rate", 1), ("needed_hit", "needed-hit rate", 1), ("f1", "F1", 1))
+# One plain sentence per metric, shown under its chart and below the markdown table.
+METRIC_MEANING = {
+    "shown_mean": "How many memories the system put in front of the agent per message, on average.",
+    "precision": "Of the memories it showed, the share the judge rated relevant.",
+    "recall": "Of all the relevant memories found for a message, the share this system showed.",
+    "needed_recall": "Like recall, but counting only the memories the judge rated needed.",
+    "noise": "How many unrelated memories it showed per message, on average.",
+    "quiet": "When no relevant memory existed, how often it correctly showed nothing.",
+    "needed_hit": "When a needed memory existed, how often it showed at least one.",
+    "f1": "One score combining precision and recall; high only when both are high.",
+}
 HEADLINE = ("precision", "recall", "needed_hit", "noise", "quiet")
 SWEEP_COLUMNS = ("shown_mean", "precision", "recall", "needed_recall", "noise", "f1")
 # The ratios: each shows the number of messages it is taken over (rate_counts).
@@ -1198,7 +1209,8 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     tree_points = [p for fam in sweep if fam["family"].startswith("tree:") for p in fam["points"]]
     pick = max((p for p in tree_points if p["f1"] is not None), key=lambda p: p["f1"], default=None) \
         if any("@" in p["name"] for p in tree_points) else None
-    return {"systems": own, "metric_defs": [{"key": k, "label": lb, "direction": d} for k, lb, d in METRICS],
+    return {"systems": own, "metric_defs": [{"key": k, "label": lb, "direction": d, "meaning": METRIC_MEANING[k]}
+                                            for k, lb, d in METRICS],
             "headline_keys": list(HEADLINE), "rates": list(RATES), "min_messages": MIN_MESSAGES, "too_few": TOO_FEW,
             "point": {n: point[n] for n in own}, "ci": {n: ci[n] for n in own}, "n": {n: counts[n] for n in own},
             "diff": {n: diff[n] for n in own if n in diff},
@@ -1618,7 +1630,8 @@ def md_metrics(ctx: dict) -> list:
     return (["## Every system at its own floor", "", f"{a['counts']['ok']} judged messages. Intervals: 95%, "
              f"bootstrap over messages ({BOOT_RESAMPLES:,} resamples, seed {BOOT_SEED}). n: the messages a rate is "
              f"taken over; under {MIN_MESSAGES}, \"{TOO_FEW}\" instead of an interval.", ""]
-            + _table(["system", "shown"] + [lb for _, lb, _ in METRICS], rows))
+            + _table(["system", "shown"] + [lb for _, lb, _ in METRICS], rows)
+            + ["", "What each column means:", ""] + [f"- **{lb}**: {METRIC_MEANING[k]}" for k, lb, _ in METRICS])
 
 
 def md_sweep(ctx: dict) -> list:
@@ -1887,6 +1900,7 @@ td small{color:var(--muted);display:block;font-size:12px}
 .d.same{color:var(--same);background:var(--same-bg)}
 .bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
 .bars .panel{margin:0}
+.meaning{color:var(--muted);font-size:13px;margin:-4px 0 8px;line-height:1.4}
 .bars h3{margin:0 0 6px;font-size:14.5px}
 svg{display:block;width:100%;height:auto}
 svg text{fill:var(--ink);font:11px system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -2055,7 +2069,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
       s += '<text class="muted" x="' + (W - 2) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(f2(v) +
         (NRATE.has(m.key) || few ? ' n=' + cn : '') + (few ? ' too few' : '')) + '</text>';
     });
-    out.push('<div class="panel"><h3>' + esc(m.label) + '</h3>' + s + '</svg></div>');
+    out.push('<div class="panel"><h3>' + esc(m.label) + '</h3><p class="meaning">' + esc(m.meaning || '') +
+      '</p>' + s + '</svg></div>');
   }
   document.getElementById('bars').innerHTML = out.join('');
 })();
