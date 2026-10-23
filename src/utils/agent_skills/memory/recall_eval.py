@@ -49,8 +49,11 @@ judged-<model>-<effort>-<UTC>.json beside the pool.
 report is read-only on its inputs: the metrics per system with bootstrap
 intervals, the paired difference of each tree system against today, the floor
 sweep, the metrics per scope, and with --check the agreement of two judges;
-written as recall-eval.md and the self-contained page recall-comparison.html
-(no network) into --out-dir, default the pool's folder.
+and a second signal with no model: the memories the agent fetched itself right
+after a message (conversation_history.db and hooks.db, read-only), and the share
+of them each system showed. Written as recall-eval.md and the self-contained
+page recall-comparison.html (no network) into --out-dir, default the pool's
+folder.
 
 Exit codes: 0 done, 1 refused or stopped, 2 usage.
 """
@@ -90,9 +93,10 @@ except ImportError:
     import semantic_search  # noqa: F401
 
 try:
-    from .. import project_resolver
+    from .. import _common, project_resolver
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import _common
     import project_resolver
 
 DEFAULT_N = 150
@@ -127,16 +131,24 @@ def _ro(path: Path) -> sqlite3.Connection:
 
 # --- sample: which messages ---------------------------------------------------
 
+def harness_written(text: str) -> bool:
+    """True for a compaction summary: a user-role row the harness writes after a
+    compaction (_common.COMPACTION_SUMMARY_PREFIX), not the user's words (ruling
+    R11)."""
+    return (text or "").lstrip().startswith(_common.COMPACTION_SUMMARY_PREFIX)
+
+
 def hook_skips(text: str) -> bool:
     """True for a user text row the recall hooks never see as the user's words:
     empty, a slash command (memory_recall.main's own test), a task notification
     or harness prompt (hook_state), a harness row (conversation_db.is_harness_row:
-    local-command caveats, command names, reminders) or a bare leading tag.
+    local-command caveats, command names, reminders), a compaction summary
+    (harness_written) or a bare leading tag.
     Short messages are kept: a 'continue' is a case where nothing should show."""
     _, cdb = memory_tree._conversation_modules()
     prompt = (text or "").strip()
     return (not prompt or prompt.startswith("/") or hook_state.is_task_notification(prompt)
-            or hook_state.is_harness_prompt(prompt) or cdb.is_harness_row(prompt)
+            or hook_state.is_harness_prompt(prompt) or cdb.is_harness_row(prompt) or harness_written(prompt)
             or LEADING_TAG.match(prompt) is not None)
 
 
@@ -442,7 +454,10 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
         print(f"ERROR the local embedding model ({embed_memory.LOCAL_EMBEDDING_MODEL}, fastembed) is not "
               f"installed; nothing written")
         return 1
-    messages = list(sample.get("messages") or [])
+    # Ruling R11: a compaction summary sampled before sample skipped them is left
+    # out here, without re-sampling.
+    left_out = [m["id"] for m in sample.get("messages") or [] if harness_written(m.get("prompt"))]
+    messages = [m for m in sample.get("messages") or [] if m["id"] not in left_out]
     cases = [case_of(m) for m in messages]
     embed = recall_battery._embedder()
     shown = [{} for _ in cases]
@@ -467,12 +482,18 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
             "sample": _file(sample_path), "db": _file(db), "tree_db": _file(tree_db), "sweep": sweep,
             "systems": [{"name": name, "db": label, "variant": variant, "floor": floor}
                         for variant, name, label, floor in order],
-            "messages": rows, "memories": memories(ids, db, tree_db)}
+            "harness_written": left_out, "messages": rows, "memories": memories(ids, db, tree_db)}
     _write_json(out, data)
     mean = sum(len(r["pool"]) for r in rows) / len(rows) if rows else 0.0
+    note = f"; {_harness_note(left_out)}" if left_out else ""
     print(f"OK pool written to {out}: {len(rows)} messages, {len(order)} systems, {len(ids)} pooled memories "
-          f"(mean {mean:.1f} per message), {time.time() - t0:.1f}s")
+          f"(mean {mean:.1f} per message), {time.time() - t0:.1f}s{note}")
     return 0
+
+
+def _harness_note(ids: list) -> str:
+    return f"{len(ids)} harness-written message{'' if len(ids) == 1 else 's'} left out" + (
+        f" ({', '.join(ids)})" if ids else "")
 
 
 # --- judge: a blind model rates every pooled memory ---------------------------
@@ -1066,6 +1087,308 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
                        "hook_skipped": sum(1 for r in rows if r.get("hook_skipped"))}}
 
 
+# The second signal (piece 3): right after a message, the agent fetched a
+# memory itself, so the memory was needed and recall had not put it in front of
+# the agent. A system that would have shown it is credited. No model, no rating.
+
+MIN_LOOKUPS = 10               # under this many looked-up ids: no interval
+TOO_FEW = "too few to compare"
+# Ruling R12: each system's coverage over every message, and over the messages
+# the live hook sees (a hook-skipped message shows nothing under any system).
+SUBSETS = ("all messages", "messages the hook sees")
+READ_CMD = re.compile(r"memory_read\.py|\bsimplex(?:\.exe)?\s+memory\s+read\b")
+SEARCH_CMD = re.compile(r"hybrid_search\.py|\bsimplex(?:\.exe)?\s+memory\s+search\b")
+ID_ARG = re.compile(r"--id(?:=|\s+)[\"']?(\d+|\$\{?\w+\}?)")
+SHELL_LOOP = re.compile(r"\bfor\s+(\w+)\s+in\s+([^;\n]*?)\s*[;\n]\s*do\b")
+SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")    # $(seq 1 3) in a for list is not a literal
+SEGMENT_END = re.compile(r"\|\||&&|[;|\n]")
+RESULT_ID = re.compile(r'"id":\s*(\d+)')
+CITED = re.compile(r"(?<![\w#&/])#(\d+)\b")
+DB_FOOTER = "**DB:**"          # the reply footer naming memories written that turn
+DESCRIPTION = " | description: "
+
+
+def command_of(content: str):
+    """The shell command of a stored tool_use row ('[tool_use: Bash] command:
+    ... | description: ...'), or None for a row without one (a Read of the
+    script's file is not a fetch)."""
+    head, sep, rest = (content or "").partition("] command: ")
+    if not sep or not head.startswith("[tool_use:"):
+        return None
+    return rest.split(DESCRIPTION)[0]
+
+
+def read_ids(command: str, clipped: bool = False) -> list:
+    """The memory ids a command fetches with memory_read.py --id N (or simplex
+    memory read --id N): a literal number, or a shell-loop variable whose for
+    list holds literal numbers. Anything else is skipped, and so is an id cut
+    off at the end of a row ingest clipped."""
+    text = command[:-3] if clipped and command.endswith("...") else command
+    out = []
+    for m in READ_CMD.finditer(text):
+        end = SEGMENT_END.search(text, m.end())
+        arg = ID_ARG.search(text, m.end(), end.start() if end else len(text))
+        if arg is None:
+            continue
+        value = arg.group(1)
+        if value.isdigit():
+            if not (clipped and arg.end() == len(text)):
+                out.append(int(value))
+            continue
+        var = value.strip("${}")
+        loops = [lp for lp in SHELL_LOOP.finditer(text, 0, m.start()) if lp.group(1) == var]
+        if loops:
+            words = SUBSTITUTION.sub(" ", loops[-1].group(2)).split()
+            out += [int(w.strip("\"'")) for w in words if w.strip("\"'").isdigit()]
+    return out
+
+
+def ends_turn(text: str) -> bool:
+    """A user text row ends a turn unless it is a task notification or a
+    harness auto-continue prompt (ruling R10): a slash command such as /clear or
+    /plan ends it, and so does a compaction summary."""
+    t = (text or "").strip()
+    return not (hook_state.is_task_notification(t) or hook_state.is_harness_prompt(t))
+
+
+def turn_after(con, uuid):
+    """[(uuid, role, kind, content)] of the message's session after it, in
+    sequence_num order, up to the next user text row that ends_turn (a
+    tool_result row never ends it); None when the message's row is not found."""
+    row = con.execute("SELECT session_id, sequence_num FROM messages WHERE uuid = ?", (uuid or "",)).fetchone()
+    if row is None or row[1] is None:
+        return None
+    turn = []
+    for r in con.execute("SELECT uuid, role, COALESCE(kind, 'text'), content FROM messages "
+                         "WHERE session_id = ? AND sequence_num > ? ORDER BY sequence_num", row):
+        if r[1] == "user" and r[2] == "text" and ends_turn(r[3]):
+            break
+        turn.append(r)
+    return turn
+
+
+def _result_of(turn: list, i: int):
+    """The tool_result row of the tool_use at turn[i]: ingest stores both as
+    <message uuid>#<tool-call id>, so it is the row with the same suffix
+    (parallel calls interleave). A call ingest had no id for is stored as
+    #tool_use-N and matches no result."""
+    call = turn[i][0].partition("#")[2]
+    for uuid, _, kind, content in turn[i + 1:]:
+        if kind == "tool_result" and uuid.partition("#")[2] == call:
+            return content
+    return None
+
+
+def fetched_in_turn(turn: list) -> list:
+    """The memory ids the agent fetched in a turn, sorted: memory_read --id N,
+    and an id a memory search listed ("id": N) that an assistant text row of
+    the same turn cites as #N, not on a **DB:** footer line."""
+    reads, found, cited = set(), set(), set()
+    for i, (_, role, kind, content) in enumerate(turn):
+        if kind == "tool_use":
+            command = command_of(content)
+            if command is None:
+                continue
+            reads.update(read_ids(command, clipped=content.endswith("...") and DESCRIPTION not in content))
+            if SEARCH_CMD.search(command):
+                found.update(int(x) for x in RESULT_ID.findall(_result_of(turn, i) or ""))
+        elif role == "assistant" and kind == "text":
+            for line in (content or "").splitlines():
+                if not line.lstrip().startswith(DB_FOOTER):
+                    cited.update(int(x) for x in CITED.findall(line))
+    return sorted(reads | (found & cited))
+
+
+def _same_prompt(excerpt: str, prompt: str) -> bool:
+    """recall_log's prompt_excerpt is the start of the prompt: the whole prompt,
+    or its first RECALL_PROMPT_CHARS characters (whitespace normalised)."""
+    ex, p = " ".join((excerpt or "").split()), " ".join((prompt or "").split())
+    return bool(ex) and (p == ex or (len(excerpt) >= hook_state.RECALL_PROMPT_CHARS and p.startswith(ex)))
+
+
+def injected_for(hooks, session_id: str, prompt: str):
+    """(matched, ids): whether hooks.db recall_log holds a row for this prompt
+    (same session, prompt_excerpt the start of the prompt), and the ids the live
+    hook injected in such rows."""
+    try:
+        rows = hooks.execute("SELECT prompt_excerpt, injected FROM recall_log WHERE session_id = ?",
+                             (memory_recall.sanitize_session_id(session_id),)).fetchall()
+    except sqlite3.Error:
+        return False, set()
+    matched, ids = False, set()
+    for excerpt, injected in rows:
+        if _same_prompt(excerpt, prompt):
+            matched = True
+            try:
+                ids.update(int(i) for i in json.loads(injected or "[]"))
+            except (ValueError, TypeError):
+                pass
+    return matched, ids
+
+
+def _copy_memories(path: Path, ids: list) -> dict:
+    """{str(id): type, created_at, content} from a memory.db copy, read-only;
+    {} when the file is not there."""
+    if not ids or not Path(path).is_file():
+        return {}
+    con = _ro(Path(path))
+    try:
+        rows = con.execute(f"SELECT id, type, created_at, content FROM memory_entries "
+                           f"WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+    return {str(i): {"type": t, "created_at": c, "content": text} for i, t, c, text in rows}
+
+
+def _coverage_intervals(covered: dict, totals: list, resamples: int = BOOT_RESAMPLES, seed: int = BOOT_SEED) -> dict:
+    """{system: [lo, hi]}: percentile 95% intervals of covered / looked up,
+    resampling the messages with a lookup, the same resamples for every system."""
+    rng = random.Random(seed)
+    n = len(totals)
+    draws = {name: [] for name in covered}
+    for _ in range(resamples if n else 0):
+        idx = rng.choices(range(n), k=n)
+        total = sum(totals[j] for j in idx)
+        for name, cov in covered.items():
+            draws[name].append(sum(cov[j] for j in idx) / total)
+    return {name: _interval(v) for name, v in draws.items()}
+
+
+def _coverage(subset: str, per: list, own: list) -> dict:
+    """One subset's counts and, per system, covered / looked up with its
+    interval (none under MIN_LOOKUPS ids)."""
+    total = sum(len(keep) for _, keep in per)
+    covered = {n: [len(set(keep) & set(r["shown"].get(n) or [])) for r, keep in per] for n in own}
+    ci = {} if total < MIN_LOOKUPS else _coverage_intervals(covered, [len(keep) for _, keep in per])
+    return {"name": subset, "with_lookups": len(per), "ids": total, "too_few": total < MIN_LOOKUPS,
+            "systems": [{"name": n, "covered": sum(covered[n]), "total": total,
+                         "share": round(sum(covered[n]) / total, 4) if total else None, "ci": ci.get(n)}
+                        for n in own]}
+
+
+def lookups(pool: dict, sample: dict) -> dict:
+    """The second signal over every pool message, judged or not: the memories
+    the agent fetched right after the message (fetched_in_turn), written before
+    it (pool memories block, else the --db copy the pool names) and not
+    injected by the live hook for that prompt; per own-floor system, the share
+    of them it showed. Reads conversation_history.db and hooks.db read-only."""
+    _, cdb = memory_tree._conversation_modules()
+    history, hooks_path = Path(cdb.DB_PATH), Path(hook_state.DB_PATH)
+    rows = list(pool.get("messages") or [])
+    own = [s["name"] for s in pool.get("systems") or [] if "@" not in s["name"]]
+    db_copy = Path((pool.get("db") or {}).get("path") or "")
+    out = {"available": history.is_file(), "history": history.as_posix(), "messages": len(rows),
+           "db_copy": db_copy.as_posix(), "db_copy_found": db_copy.is_file(), "hooks": hooks_path.is_file(),
+           "turn_not_found": [], "recall_log_matched": 0, "recall_log_since": None,
+           "left_out": {"injected": 0, "not_before": 0}, "per_message": [], "with_lookups": 0, "ids": 0,
+           "too_few": True, "min_lookups": MIN_LOOKUPS, "subsets": [], "memories": {}}
+    if not out["available"]:
+        return out
+    by_id = {m["id"]: m for m in sample.get("messages") or []}
+    fetched = {}
+    con = _ro(history)
+    hooks = _ro(hooks_path) if out["hooks"] else None
+    try:
+        if hooks is not None:
+            try:
+                out["recall_log_since"] = hooks.execute("SELECT MIN(created_at) FROM recall_log").fetchone()[0]
+            except sqlite3.Error:
+                pass
+        for r in rows:
+            m = by_id.get(r["id"]) or {}
+            turn = turn_after(con, m.get("uuid"))
+            if turn is None:
+                out["turn_not_found"].append(r["id"])
+                continue
+            matched, injected = injected_for(hooks, m.get("session_id"), m.get("prompt") or "") \
+                if hooks is not None else (False, set())
+            out["recall_log_matched"] += int(matched)
+            ids = fetched_in_turn(turn)
+            out["left_out"]["injected"] += sum(1 for i in ids if i in injected)
+            fetched[r["id"]] = [i for i in ids if i not in injected]
+    finally:
+        con.close()
+        if hooks is not None:
+            hooks.close()
+    pooled = pool.get("memories") or {}
+    wanted = sorted({i for ids in fetched.values() for i in ids if str(i) not in pooled})
+    known = {**_copy_memories(db_copy, wanted), **pooled}
+    per = []
+    for r in rows:
+        if r["id"] not in fetched:
+            continue
+        when = memory_tree._utc((by_id.get(r["id"]) or {}).get("timestamp"))
+        keep = []
+        for i in fetched[r["id"]]:
+            made = memory_tree._utc((known.get(str(i)) or {}).get("created_at"))
+            if when is not None and made is not None and made < when:
+                keep.append(i)
+            else:
+                out["left_out"]["not_before"] += 1
+        if keep:
+            per.append((r, keep))
+    out["per_message"] = [{"id": r["id"], "looked_up": keep, "hook_skipped": bool(r.get("hook_skipped"))}
+                          for r, keep in per]
+    out["with_lookups"] = len(per)
+    out["ids"] = sum(len(keep) for _, keep in per)
+    out["too_few"] = out["ids"] < MIN_LOOKUPS
+    out["subsets"] = [_coverage(SUBSETS[0], per, own),
+                      _coverage(SUBSETS[1], [(r, keep) for r, keep in per if not r.get("hook_skipped")], own)]
+    out["memories"] = {str(i): {"type": known[str(i)].get("type"),
+                                "created_at": known[str(i)].get("created_at"),
+                                "content": known[str(i)].get("content")}
+                       for _, keep in per for i in keep}
+    return out
+
+
+def lookup_caution(lk: dict) -> str:
+    """The section's explanation, shared by the markdown and the page."""
+    return ("A free cross-check of the judge, with no model and no rating: when the agent, right after a message, "
+            "fetched a memory itself (memory_read --id N, or a memory search whose result it then cited as #N in "
+            "the same turn), that memory was needed for the message, and recall had not put it in front of the "
+            "agent. A system that would have shown it is credited. Only memories written before the message "
+            "count; a memory the live hook injected for that same prompt (hooks.db recall_log) is left out, and "
+            "so is a citation on the reply footer's DB: line. Expect few: the agent rarely looks a memory up, so few "
+            f"messages have one, and each id moves the share a lot. Each system has two rows: all messages, and "
+            f"the messages the live hook sees (a message it skips shows nothing under any system, so its lookups "
+            f"only lower every share alike). Under {lk['min_lookups']} looked-up ids in a row there is no "
+            f"interval, only \"{TOO_FEW}\".")
+
+
+def lookup_summary(lk: dict) -> str:
+    """One line of counts under the explanation, shared by the markdown and the page."""
+    if not lk["available"]:
+        return f"No conversation history at {lk['history']}: the second signal was not computed."
+    since = f" (its rows start {lk['recall_log_since']}, so an earlier message has none)" \
+        if lk["recall_log_since"] else ""
+    hooks = "" if lk["hooks"] else " No hooks.db was found, so no injected memory was left out."
+    copy = "" if lk["db_copy_found"] else (f" The --db copy {lk['db_copy']} was not found, so only pooled memories "
+                                           f"could be dated.")
+    return (f"Over all {lk['messages']} pool messages, judged or not: {lk['with_lookups']} with a looked-up memory, "
+            f"{lk['ids']} looked-up ids. Turn not found: {len(lk['turn_not_found'])}. A matching recall_log row: "
+            f"{lk['recall_log_matched']} messages{since}. Left out: {lk['left_out']['injected']} injected for that "
+            f"prompt, {lk['left_out']['not_before']} written after the message or not in the copy."
+            + hooks + copy)
+
+
+def _covered_text(s: dict) -> str:
+    return f"{_f(s['share'])} ({s['covered']} / {s['total']})"
+
+
+def lookup_rows(lk: dict) -> list:
+    """[(system, subset, messages with a lookup, covered text, interval text)],
+    two rows per system: all messages, then the messages the hook sees."""
+    out = []
+    for i, name in enumerate(s["name"] for s in (lk["subsets"][0]["systems"] if lk["subsets"] else [])):
+        for sub in lk["subsets"]:
+            s = sub["systems"][i]
+            out.append((name, sub["name"], sub["with_lookups"], _covered_text(s),
+                        TOO_FEW if s["ci"] is None else _ci(s["ci"]).strip()))
+    return out
+
+
 # The markdown, one function per section, so a section can be added.
 
 def _f(v) -> str:
@@ -1160,7 +1483,24 @@ def md_agreement(ctx: dict) -> list:
         [[str(ag["items"]), _f(ag["exact"]), _f(ag["relevant"]), _f(ag["kappa"])]])
 
 
-MD_SECTIONS = (md_provenance, md_headline, md_metrics, md_sweep, md_scopes, md_agreement)
+def md_lookups(ctx: dict) -> list:
+    lk = ctx["lookups"]
+    out = ["## Second signal: memories the agent looked up", "", lookup_caution(lk), "", lookup_summary(lk)]
+    if not lk["available"]:
+        return out
+    rows = [[f"`{name}`", sub, str(n), cov, ci] for name, sub, n, cov, ci in lookup_rows(lk)]
+    if any(not sub["too_few"] for sub in lk["subsets"]):
+        out += ["", f"Intervals: 95%, bootstrap over the row's messages with a lookup ({BOOT_RESAMPLES:,} "
+                f"resamples, seed {BOOT_SEED})."]
+    out += [""] + _table(["system", "messages", "with a lookup", "lookups covered", "95% interval"], rows)
+    out += ["", "### Looked up per message", ""]
+    if not lk["per_message"]:
+        return out + ["No message has a looked-up memory."]
+    return out + _table(["message", "looked-up ids"],
+                        [[e["id"], ", ".join(f"#{i}" for i in e["looked_up"])] for e in lk["per_message"]])
+
+
+MD_SECTIONS = (md_provenance, md_headline, md_metrics, md_sweep, md_scopes, md_agreement, md_lookups)
 
 
 def render_md(ctx: dict) -> str:
@@ -1170,7 +1510,7 @@ def render_md(ctx: dict) -> str:
     return "\n".join(lines)
 
 
-def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tree_note) -> list:
+def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tree_note, left_out=()) -> list:
     c = analysis["counts"]
     rows = [{"what": "sample", "value": f"{pool['sample']['path']} (sha256 {pool['sample']['sha256']})"},
             {"what": "pool", "value": f"{paths['pool']['path']} (sha256 {paths['pool']['sha256']})"},
@@ -1186,7 +1526,9 @@ def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tre
              {"what": "failed", "value": f"{c['failed']} (judge reply unusable twice; left out of the metrics)"},
              {"what": "hook skips", "value": f"{c['hook_skipped']} of the {c['ok']} counted messages: the live hook "
                                              f"skips them, so every system shows nothing; their memories are "
-                                             f"still judged"}]
+                                             f"still judged"},
+             {"what": "harness-written", "value": f"{_harness_note(list(left_out))}: compaction summaries, not "
+                                                  f"the user's words, left out of every count (ruling R11)"}]
     if tree_note:
         rows.append({"what": "tree copy", "value": tree_note})
     return rows
@@ -1198,28 +1540,33 @@ def _first_words(text: str, n: int = 8) -> str:
 
 
 def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
-    """The page's embedded JSON: the analysis, the provenance and one entry per
-    pool message for the explorer, with the memories they name."""
-    a = ctx["analysis"]
+    """The page's embedded JSON: the analysis, the provenance, the second
+    signal and one entry per pool message for the explorer (with what the agent
+    looked up), with the memories they name."""
+    a, lk = ctx["analysis"], ctx["lookups"]
     by_id = {m["id"]: m for m in sample.get("messages") or []}
     status = {m["id"]: m for m in judged.get("messages") or []}
+    looked = {e["id"]: list(e["looked_up"]) for e in lk["per_message"]}
     msgs, used = [], set()
     for r in pool.get("messages") or []:
         s, j = by_id.get(r["id"]) or {}, status.get(r["id"])
         shown = {n: list(r["shown"].get(n) or []) for n in a["systems"]}
-        used.update(r["pool"])
+        used.update(r["pool"], looked.get(r["id"], []))
         msgs.append({"id": r["id"], "scope": s.get("scope") or "global", "created_at": s.get("created_at"),
                      "prompt": s.get("prompt") or "", "turns": list(s.get("turns") or []),
                      "hook_skipped": bool(r.get("hook_skipped")),
                      "status": j["status"] if j else "not judged", "reason": (j or {}).get("reason") or "",
-                     "ratings": dict((j or {}).get("ratings") or {}), "pool": list(r["pool"]), "shown": shown})
-    memories = pool.get("memories") or {}
+                     "ratings": dict((j or {}).get("ratings") or {}), "pool": list(r["pool"]), "shown": shown,
+                     "looked_up": looked.get(r["id"], [])})
+    memories = {**lk["memories"], **(pool.get("memories") or {})}
     mems = {str(i): {"type": memories.get(str(i), {}).get("type"),
                      "created_at": str(memories.get(str(i), {}).get("created_at") or "")[:10],
                      "content": memories.get(str(i), {}).get("content") or "",
                      "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used)}
     return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE),
             "cross_checked": a["agreement"] is not None, "check_label": ctx.get("check_label"),
+            "lookups": {**{k: v for k, v in lk.items() if k != "memories"}, "caution": lookup_caution(lk),
+                        "summary": lookup_summary(lk), "rows": [list(r) for r in lookup_rows(lk)]},
             "messages": msgs, "memories": mems}
 
 
@@ -1265,9 +1612,18 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
             return 1
         files[flag], paths[flag] = data, _file(path)
     judged, check = files["judged"], files.get("check")
+    # Ruling R11: compaction summaries sampled before sample skipped them are left
+    # out of every count, without re-sampling, so the judged files stay valid.
+    left_out = [m["id"] for m in sample.get("messages") or [] if harness_written(m.get("prompt"))]
+    pool = {**pool, "messages": [r for r in pool.get("messages") or [] if r["id"] not in left_out]}
+    judged = {**judged, "messages": [m for m in judged.get("messages") or [] if m["id"] not in left_out]}
+    if check is not None:
+        check = {**check, "messages": [m for m in check.get("messages") or [] if m["id"] not in left_out]}
     analysis = analyse(pool, sample, judged, check)
-    ctx = {"analysis": analysis, "provenance": provenance(paths, pool, judged, check, analysis, tree_note),
-           "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None}
+    ctx = {"analysis": analysis,
+           "provenance": provenance(paths, pool, judged, check, analysis, tree_note, left_out),
+           "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None,
+           "lookups": lookups(pool, sample)}
     out_dir = Path(out_dir) if out_dir is not None else Path(pool_path).parent
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, text in ((MD_NAME, render_md(ctx)), (PAGE_NAME, render_page(page_data(ctx, pool, sample, judged)))):
@@ -1362,6 +1718,8 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 .chip.r1{background:var(--r1-bg);color:var(--r1)}
 .chip.r0{background:var(--r0-bg);color:var(--r0)}
 .chip.rn{background:var(--rn-bg);color:var(--rn)}
+.chip.lk{box-shadow:inset 0 0 0 2px var(--c4)}
+.chip .lkm{opacity:1;color:var(--c4);font-weight:600}
 .none{color:var(--muted);font-size:12.5px;font-style:italic;padding-top:2px}
 .full{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;background:var(--bg);white-space:pre-wrap;word-break:break-word;font-size:14px}
 .hidden{display:none}
@@ -1392,6 +1750,9 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
   <div class="panel" id="agree"></div>
   <div class="panel" id="meaning"></div>
 </div>
+
+<h2>Second signal: memories the agent looked up</h2>
+<div class="panel" id="lookups"></div>
 
 <h2>Per message</h2>
 <div class="bar">
@@ -1563,18 +1924,32 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     'method found.</p>';
 })();
 
+// Second signal: the same table and caution as the markdown
+(function () {
+  const L = D.lookups;
+  let h = '<h3>Memories the agent looked up</h3><p>' + esc(L.caution) + '</p><p>' + esc(L.summary) + '</p>';
+  if (L.available) {
+    h += '<div class="scroll"><table><tr><th>system</th><th>messages</th><th>with a lookup</th><th>lookups covered</th>' +
+      '<th>95% interval</th></tr>' + L.rows.map(r => '<tr><td><code>' + esc(r[0]) + '</code></td>' +
+        r.slice(1).map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') + '</table></div>';
+    h += '<p>Messages with a looked-up memory: ' + (L.per_message.length ? L.per_message.map(e => esc(e.id) + ' (' +
+      e.looked_up.map(i => '#' + i).join(', ') + ')').join('; ') : 'none') + '.</p>';
+  }
+  document.getElementById('lookups').innerHTML = h;
+})();
+
 // Explorer
 (function () {
   const scopeSel = document.getElementById('scope');
   const scopes = [...new Set(D.messages.map(m => m.scope))];
   scopeSel.innerHTML = '<option value="">every scope</option>' + scopes.map(s => '<option>' + esc(s) + '</option>').join('');
   document.getElementById('chiplegend').innerHTML = [['r2', '2 needed'], ['r1', '1 somewhat relevant'],
-    ['r0', '0 not relevant'], ['rn', 'not rated']].map(([c, t]) => '<span><i class="chip ' + c + '" style="padding:0;width:12px;height:12px"></i>' + t + '</span>').join('');
+    ['r0', '0 not relevant'], ['rn', 'not rated'], ['rn lk', 'looked up by the agent']].map(([c, t]) => '<span><i class="chip ' + c + '" style="padding:0;width:12px;height:12px"></i>' + t + '</span>').join('');
   const chip = (m, id) => {
     const r = m.ratings[String(id)], mem = D.memories[String(id)] || {};
-    const cls = r === 2 ? 'r2' : r === 1 ? 'r1' : r === 0 ? 'r0' : 'rn';
+    const cls = (r === 2 ? 'r2' : r === 1 ? 'r1' : r === 0 ? 'r0' : 'rn') + (m.looked_up.includes(id) ? ' lk' : '');
     return '<button class="chip ' + cls + '" data-id="' + id + '" title="' + esc(mem.content) + '">' + esc(mem.words || '(no text)') +
-      '<small>#' + id + '</small></button>';
+      '<small>#' + id + '</small>' + (m.looked_up.includes(id) ? '<small class="lkm">looked up by the agent</small>' : '') + '</button>';
   };
   const cards = D.messages.map(m => {
     const shownAll = new Set();
@@ -1588,6 +1963,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     const missed = m.pool.filter(i => !shownAll.has(i) && m.ratings[String(i)] >= 1);
     rows += '<div class="sys"><span class="sname">shown by none</span>' + (missed.length ?
       '<span class="chips">' + missed.map(i => chip(m, i)).join('') + '</span>' : '<span class="none">no relevant memory missed</span>') + '</div>';
+    if (m.looked_up.length) rows += '<div class="sys"><span class="sname">looked up</span><span class="chips">' +
+      m.looked_up.map(i => chip(m, i)).join('') + '</span></div>';
     const needed = m.pool.some(i => m.ratings[String(i)] === 2);
     const badges = (m.hook_skipped ? '<span class="badge warn">hook skips this message</span>' : '') +
       (m.status !== 'ok' ? '<span class="badge fail" title="' + esc(m.reason) + '">' + esc(m.status === 'failed' ? 'judge failed' : m.status) + '</span>' : '');

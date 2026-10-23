@@ -63,10 +63,10 @@ from subconscious_recall import normalize, matched_keywords, INDEX_PATH, MIN_PRO
 import subconscious_index  # noqa: E402
 
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT
+    from .._common import REPO_ROOT as _REPO_ROOT, COMPACTION_SUMMARY_PREFIX
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, COMPACTION_SUMMARY_PREFIX
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
 import hook_state  # noqa: E402
@@ -97,7 +97,7 @@ PENDING_TTL_DAYS = 28
 # summaries, and machine-generated review requests.
 ARTIFACT_PREFIXES = (
     "<", "Caveat:", "Base directory for this skill", "[Request interrupted",
-    "This session is being continued", "Stop hook feedback:",
+    COMPACTION_SUMMARY_PREFIX, "Stop hook feedback:",
     "Review this change for security",
 )
 

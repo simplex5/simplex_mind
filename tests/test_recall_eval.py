@@ -18,6 +18,8 @@ from memory import embed_memory, hook_state, memory_recall, memory_tree, recall_
 from simplex_cli import cli
 
 SINCE = "2026-10-01"
+COMPACTION = ("This session is being continued from a previous conversation that ran out of context. "
+              "The summary below covers the earlier portion of the conversation.")
 NAV_PROMPT = "why do agents re-snap after enable when the navmesh bake changes the walkable layer"
 NAVS = ("The navmesh bake uses the walkable layer only; agents re-snap after enable.",
         "Agents re-snap to the navmesh after enable when the walkable layer changes.",
@@ -83,6 +85,7 @@ def test_sample_skips_what_the_hooks_skip_and_keeps_short_messages(conv, capsys)
                "<system-reminder>\nsomething the harness added\n</system-reminder>",
                "<ide_opened_file>The user opened a file</ide_opened_file>",
                "   ",
+               COMPACTION,
                ]
     for i, text in enumerate(skipped):
         conv.msg("s1", text, f"2026-10-02T10:00:{i:02d}.000Z")
@@ -438,14 +441,15 @@ FIXTURE = [
 ]
 
 
-def _eval_files(tmp_path, fixture=FIXTURE, contents=None):
-    """A sample and a pool for `fixture` in tmp_path/eval, as piece 1 writes them."""
+def _eval_files(tmp_path, fixture=FIXTURE, contents=None, prompts=None):
+    """A sample and a pool for `fixture` in tmp_path/eval, as piece 1 writes them;
+    `prompts` maps a message id to its prompt."""
     folder = tmp_path / "eval"
     folder.mkdir(exist_ok=True)
     sample = folder / "sample.json"
     msgs = [{"id": mid, "session_id": "s1", "uuid": f"u{mid}", "timestamp": "2026-10-02T10:00:00.000Z",
              "created_at": "2026-10-02 10:00:00", "scope": scope,
-             "prompt": f"message {mid} about the navmesh bake and the walkable layer",
+             "prompt": (prompts or {}).get(mid, f"message {mid} about the navmesh bake and the walkable layer"),
              "turns": [f"newest turn before {mid}", f"older turn before {mid}"], "tickets": []}
             for mid, scope, *_ in fixture]
     sample.write_text(json.dumps({"version": 1, "kind": "recall-eval-sample", "created_at": "x", "since": SINCE,
@@ -983,3 +987,270 @@ def test_the_page_embeds_its_data_and_loads_nothing_from_the_network(tmp_path, m
     capsys.readouterr()
     assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--open"]) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == "WARN could not open the page: no opener found"
+
+
+# --- the second signal (piece 3): memories the agent looked up ---------------
+
+READ = "[tool_use: Bash] command: venv/bin/python src/utils/agent_skills/memory/memory_read.py --id {} 2>&1 | head -5"
+T1, T2 = "2026-10-05T10:00:00.000Z", "2026-10-05T11:00:00.000Z"
+LOOKUP_PROMPT = "what did we decide about the navmesh bake and the walkable layer"
+WRITTEN_LATE = "2026-10-06 00:00:00"   # memory 9: after E001 and E002
+
+
+def test_read_ids_parses_literal_ids_and_shell_loops():
+    cmd = recall_eval.command_of
+    assert recall_eval.read_ids(cmd(READ.format(42) + " | description: Read memory 42")) == [42]
+    loop = ('[tool_use: Bash] command: for i in 13 16 "33"; do echo "=== $i"; python3 '
+            'src/utils/agent_skills/memory/memory_read.py --id $i 2>&1 | head -12; done | description: Read three')
+    assert recall_eval.read_ids(cmd(loop)) == [13, 16, 33]
+    assert recall_eval.read_ids(cmd("[tool_use: Bash] command: for n in $(seq 1 3) 7; do "
+                                    "venv/bin/simplex memory read --id ${n}; done")) == [7]   # literal ids only
+    assert recall_eval.read_ids(cmd("[tool_use: Bash] command: simplex memory read --id=5; memory_read.py "
+                                    "--format markdown | grep -n x; memory_read.py --id 6")) == [5, 6]
+    assert recall_eval.read_ids(cmd("[tool_use: Bash] command: memory_read.py --id $j")) == []   # unresolvable
+    # A row ingest clipped at its cap: the id at the very end may be cut, so it is skipped.
+    assert recall_eval.read_ids("memory_read.py --id 7; memory_read.py --id 15...", clipped=True) == [7]
+    assert cmd("[tool_use: Read] file_path: src/utils/agent_skills/memory/memory_read.py") is None
+
+
+@pytest.fixture
+def lk(conv, tmp_path):
+    """One session: E001's turn fetches memories by every route, a task
+    notification inside it, then the next real prompt (E002) and its own
+    lookup; E003's row is not in the history. A --db copy dates memories 1-12
+    (9 written after E001), the live hook injected 8 for E001's prompt."""
+    conv.session("s1")
+    conv.session("s2")
+    e1 = conv.msg("s1", LOOKUP_PROMPT, T1)
+    conv.msg("s1", READ.format(1) + " | description: Read memory 1", T1, role="assistant", kind="tool_use",
+             uuid="a1#toolu_r1")
+    conv.msg("s1", "[tool_result: Bash] memory 1 text", T1, kind="tool_result", uuid="a2#toolu_r1")
+    conv.msg("s1", "[tool_use: Bash] command: for i in 2 3; do venv/bin/python src/utils/agent_skills/memory/"
+                   "memory_read.py --id $i; done | description: Read two", T1, role="assistant", kind="tool_use",
+             uuid="a3#toolu_r2")
+    conv.msg("s1", '[tool_use: Bash] command: venv/bin/python src/utils/agent_skills/memory/hybrid_search.py '
+                   '--query "navmesh" | description: Search', T1, role="assistant", kind="tool_use",
+             uuid="a4#toolu_s1")
+    conv.msg("s1", "[tool_use: Bash] command: ls | description: List", T1, role="assistant", kind="tool_use",
+             uuid="a5#toolu_x1")
+    conv.msg("s1", '[tool_result: Bash] {"id": 11}', T1, kind="tool_result", uuid="a6#toolu_x1")   # not the search's
+    conv.msg("s1", '[tool_result: Bash] {"results": [{"id": 4, "content": "a"}, {"id": 5}, {"id": 6}]}', T1,
+             kind="tool_result", uuid="a7#toolu_s1")
+    conv.msg("s1", "Memory #4 says the bake uses the walkable layer; #11 is unrelated.\n\n---\n"
+                   "**DB:** wrote memory #5", T1, role="assistant")
+    conv.msg("s1", "<task-notification>\n<task-id>a1</task-id>\n<summary>done</summary>\n</task-notification>",
+             T1)
+    for i in (7, 8, 9):
+        conv.msg("s1", READ.format(i), T1, role="assistant", kind="tool_use", uuid=f"b{i}#toolu_b{i}")
+    e2 = conv.msg("s1", "now look at the release checklist cadence instead", T2)
+    conv.msg("s1", READ.format(10), T2, role="assistant", kind="tool_use", uuid="c1#toolu_c1")
+    conv.msg("s1", "Memory #6 from the earlier search is the cadence.", T2, role="assistant")   # next turn: no
+    hook_state.log_recall("s1", LOOKUP_PROMPT, injected=[8], scope="alpha")
+    hook_state.log_recall("s2", LOOKUP_PROMPT, injected=[1], scope="alpha")      # another session: not E001's
+    copy = tmp_path / "copies" / "notree.db"
+    copy.parent.mkdir(exist_ok=True)
+    con = sqlite3.connect(copy)
+    con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, type TEXT, importance INTEGER, scope TEXT, "
+                "created_at TEXT, content TEXT)")
+    for i in range(1, 13):
+        con.execute("INSERT INTO memory_entries VALUES (?, 'fact', 7, 'alpha', ?, ?)",
+                    (i, WRITTEN_LATE if i == 9 else OLD, f"Copy memory {i}."))
+    con.commit()
+    con.close()
+
+    def files(shown, uuids=(e1, e2, "u-gone"), skipped=()):
+        folder = tmp_path / "eval"
+        folder.mkdir(exist_ok=True)
+        stamps = (T1, T2, T2)
+        msgs = [{"id": f"E{k:03d}", "session_id": "s1", "uuid": u, "timestamp": stamps[k - 1],
+                 "created_at": stamps[k - 1][:19].replace("T", " "), "scope": "alpha",
+                 "prompt": LOOKUP_PROMPT if k == 1 else f"message {k} about the release checklist cadence",
+                 "turns": [], "tickets": []} for k, u in enumerate(uuids, 1)]
+        sample = folder / "sample.json"
+        sample.write_text(json.dumps({"version": 1, "kind": "recall-eval-sample", "created_at": "x", "since": SINCE,
+                                      "seed": 1, "n": len(msgs), "candidates": {}, "messages": msgs}),
+                          encoding="utf-8")
+        rows = []
+        for m, per in zip(msgs, shown):
+            sh = {s["name"]: list(per.get(s["name"], [])) for s in SYSTEMS}
+            rows.append({"id": m["id"], "hook_skipped": m["id"] in skipped, "shown": sh, "search": [],
+                         "pool": sorted(set().union(*sh.values()))})
+        ids = sorted({i for r in rows for i in r["pool"]})
+        pool = folder / "pool.json"
+        pool.write_text(json.dumps({
+            "version": 1, "kind": "recall-eval-pool", "created_at": "x",
+            "sample": {"path": sample.resolve().as_posix(), "sha256": recall_battery._sha256(sample)},
+            "db": {"path": copy.resolve().as_posix(), "sha256": "a"}, "tree_db": {"path": "tree.db", "sha256": "b"},
+            "sweep": True, "systems": SYSTEMS, "messages": rows,
+            "memories": {str(i): {"type": "fact", "importance": 7, "scope": "alpha",
+                                  "created_at": WRITTEN_LATE if i == 9 else OLD,
+                                  "content": f"Pooled memory {i}."} for i in ids}}), encoding="utf-8")
+        judged = folder / "judged.json"
+        judged.write_text(json.dumps({
+            "version": 1, "kind": "recall-eval-judged",
+            "pool": {"path": pool.resolve().as_posix(), "sha256": recall_battery._sha256(pool)},
+            "model": "claude-opus-5-5", "effort": "low", "spent_usd": 0.0, "calls": 3,
+            "messages": [{"id": r["id"], "status": "ok", "labels": {}, "ratings": {str(i): 1 for i in r["pool"]},
+                          "reason": "", "cost_usd": 0.0} for r in rows]}), encoding="utf-8")
+        pdata, sdata, err = recall_eval.load_pool(pool)
+        assert err is None
+        return pool, judged, pdata, sdata
+
+    return types.SimpleNamespace(files=files, conv=conv)
+
+
+def test_lookups_count_each_route_and_leave_out_what_is_not_a_lookup(lk):
+    shown = [{"old": [1, 4], "today": [1, 2, 3, 4], "tree:V1": [8, 9], "tree:V1@0.50": [5, 6, 11]},
+             {"today": [10], "tree:V1": [10]}, {"old": [10]}]
+    _, _, pool, sample = lk.files(shown, skipped=("E002",))
+    out = recall_eval.lookups(pool, sample)
+    # E001: 1 (--id), 2 and 3 (a shell loop), 4 (searched and cited), 7 (after a task notification).
+    # Not 5 (cited only on the **DB:** line), 6 (searched, cited only in the next turn), 11 (cited, but another
+    # call's result), 8 (the hook injected it for this prompt), 9 (written after the message). E002's turn holds 10.
+    assert out["per_message"] == [{"id": "E001", "looked_up": [1, 2, 3, 4, 7], "hook_skipped": False},
+                                  {"id": "E002", "looked_up": [10], "hook_skipped": True}]
+    assert out["turn_not_found"] == ["E003"]
+    assert out["recall_log_matched"] == 1 and out["left_out"] == {"injected": 1, "not_before": 1}
+    assert out["with_lookups"] == 2 and out["ids"] == 6 and out["too_few"] is True
+    # The arithmetic: covered over looked up, summed over the messages; no interval under 10 ids.
+    # Two rows per system (ruling R12): every message, and the messages the hook sees (E002 is skipped).
+    every, seen = out["subsets"]
+    assert (every["name"], every["with_lookups"], every["ids"]) == ("all messages", 2, 6)
+    assert (seen["name"], seen["with_lookups"], seen["ids"]) == ("messages the hook sees", 1, 5)
+    assert every["systems"] == [
+        {"name": "old", "covered": 2, "total": 6, "share": round(2 / 6, 4), "ci": None},
+        {"name": "today", "covered": 5, "total": 6, "share": round(5 / 6, 4), "ci": None},
+        {"name": "tree:V1", "covered": 1, "total": 6, "share": round(1 / 6, 4), "ci": None}]
+    assert [(x["covered"], x["total"], x["share"]) for x in seen["systems"]] == [(2, 5, 0.4), (4, 5, 0.8), (0, 5, 0.0)]
+    assert [r[:3] for r in recall_eval.lookup_rows(out)] == [
+        ("old", "all messages", 2), ("old", "messages the hook sees", 1), ("today", "all messages", 2),
+        ("today", "messages the hook sees", 1), ("tree:V1", "all messages", 2), ("tree:V1", "messages the hook sees", 1)]
+    # 7 is in no system's list, so it is dated (and shown on the page) from the --db copy.
+    assert out["memories"]["7"]["content"] == "Copy memory 7." and out["memories"]["1"]["content"] == "Pooled memory 1."
+
+
+def test_a_turn_ends_at_slash_commands_and_compaction_not_at_harness_prompts(conv):
+    conv.session("s9")
+    first = conv.msg("s9", "read the navmesh memories and tell me what they say", T1)
+    conv.msg("s9", READ.format(1), T1, role="assistant", kind="tool_use", uuid="e1#toolu_e1")
+    conv.msg("s9", hook_state.HARNESS_PROMPT_PREFIXES[0] + "limit has reset, continue", T1)     # does not end it
+    conv.msg("s9", "<task-notification>\n<summary>done</summary>\n</task-notification>", T1)   # does not end it
+    conv.msg("s9", READ.format(2), T1, role="assistant", kind="tool_use", uuid="e2#toolu_e2")
+    conv.msg("s9", "\n\n/clear ", T1)                                                        # ends it
+    second = conv.msg("s9", READ.format(3), T1, role="assistant", kind="tool_use", uuid="e3#toolu_e3")
+    conv.msg("s9", "<command-name>/plan</command-name>\n<command-message>plan</command-message>", T1)
+    conv.msg("s9", READ.format(4), T1, role="assistant", kind="tool_use", uuid="e4#toolu_e4")
+    conv.msg("s9", COMPACTION, T1)                                                              # ends it too
+    conv.msg("s9", READ.format(5), T1, role="assistant", kind="tool_use", uuid="e5#toolu_e5")
+    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, first)) == [1, 2]
+    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, second)) == []      # starts on a tool row
+    assert recall_eval.turn_after(conv.con, "no-such-uuid") is None
+
+
+def test_same_prompt_matches_a_cut_excerpt_only_at_the_hook_cap():
+    cap = hook_state.RECALL_PROMPT_CHARS
+    long = "word " * 600                                     # 3,000 characters: the hook keeps the first 2,000
+    assert recall_eval._same_prompt(long[:cap], long)
+    assert recall_eval._same_prompt("  the  same\nprompt ", "the same prompt")
+    assert not recall_eval._same_prompt(long[:cap - 1], long)   # a shorter excerpt is a different prompt
+    assert not recall_eval._same_prompt("continue", "continue with the tree")
+    assert not recall_eval._same_prompt(("x" + long)[:cap], long) and not recall_eval._same_prompt("", "")
+
+
+def test_lookups_interval_from_ten_ids_and_the_report_section(lk, tmp_path, capsys):
+    loop = ("[tool_use: Bash] command: for i in 1 2 3 4 5 6; do venv/bin/python src/utils/agent_skills/memory/"
+            "memory_read.py --id $i; done")
+    lk.conv.session("s3")
+    first = lk.conv.msg("s3", "show me the six navmesh memories again please", T1)
+    lk.conv.msg("s3", loop, T1, role="assistant", kind="tool_use", uuid="d1#toolu_d1")
+    second = lk.conv.msg("s3", "and the other six release memories now please", T1)
+    lk.conv.msg("s3", loop.replace("1 2 3 4 5 6", "7 8 10 11 12 2"), T1, role="assistant", kind="tool_use",
+                uuid="d2#toolu_d2")
+    shown = [{"today": [1, 2, 3, 4, 5, 6], "old": [1]}, {"old": [7, 8]}]
+    pool_path, judged, pool, sample = lk.files(shown, uuids=(first, second))
+    out = recall_eval.lookups(pool, sample)
+    assert out["ids"] == 12 and out["too_few"] is False
+    by = {s["name"]: s for s in out["subsets"][0]["systems"]}
+    assert by["today"]["share"] == 0.5 and by["old"]["share"] == 0.25 and by["tree:V1"]["share"] == 0.0
+    # Resampling the two messages: both first gives 1.0, both second 0.0, one of each 0.5.
+    assert by["today"]["ci"] == [0.0, 1.0] and by["tree:V1"]["ci"] == [0.0, 0.0]
+    assert recall_eval.lookups(pool, sample) == out                                   # deterministic
+    out_dir = tmp_path / "report"
+    assert recall_eval.main(["report", "--pool", str(pool_path), "--judged", str(judged), "--out-dir",
+                             str(out_dir)]) == 0
+    md = (out_dir / "recall-eval.md").read_text(encoding="utf-8")
+    section = md[md.index("## Second signal: memories the agent looked up"):]
+    assert md.index("## Agreement") < md.index("## Second signal") and "bootstrap over the row's messages" in md
+    assert "Over all 2 pool messages, judged or not: 2 with a looked-up memory, 12 looked-up ids." in section
+    assert "| `today` | all messages | 2 | 0.50 (6 / 12) | [0.00, 1.00] |" in section
+    assert "| `today` | messages the hook sees | 2 | 0.50 (6 / 12) | [0.00, 1.00] |" in section
+    assert "| too few to compare |" not in section
+    assert "| E001 | #1, #2, #3, #4, #5, #6 |" in section and "| E002 | #2, #7, #8, #10, #11, #12 |" in section
+    page = (out_dir / "recall-comparison.html").read_text(encoding="utf-8")
+    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+    assert data["messages"][1]["looked_up"] == [2, 7, 8, 10, 11, 12]
+    assert data["memories"]["12"]["content"] == "Copy memory 12."      # looked up, not pooled: still shown
+    assert data["lookups"]["caution"] == recall_eval.lookup_caution(out) and "memories" not in data["lookups"]
+    assert "looked up by the agent" in page and 'id="lookups"' in page
+
+
+def test_lookups_under_ten_ids_print_too_few_to_compare(lk, tmp_path):
+    shown = [{"today": [1]}, {}, {}]
+    pool_path, judged, _, _ = lk.files(shown)
+    out_dir = tmp_path / "report"
+    assert recall_eval.main(["report", "--pool", str(pool_path), "--judged", str(judged), "--out-dir",
+                             str(out_dir)]) == 0
+    md = (out_dir / "recall-eval.md").read_text(encoding="utf-8")
+    assert "| `today` | all messages | 2 | 0.17 (1 / 6) | too few to compare |" in md
+    assert "| `old` | messages the hook sees | 2 | 0.00 (0 / 6) | too few to compare |" in md
+    assert "bootstrap over the row's messages with a lookup" not in md
+    assert "Turn not found: 1. A matching recall_log row: 1 messages" in md
+
+
+def test_lookups_without_conversation_history_still_write_the_report(tmp_path, capsys):
+    _, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged)]) == 0
+    md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
+    assert "the second signal was not computed" in md
+
+
+# --- harness-written messages (ruling R11) ----------------------------------
+
+def test_compaction_summaries_share_one_prefix_with_the_audit():
+    from subconscious import subconscious_audit
+    assert COMPACTION.startswith(recall_eval._common.COMPACTION_SUMMARY_PREFIX)
+    assert recall_eval._common.COMPACTION_SUMMARY_PREFIX in subconscious_audit.ARTIFACT_PREFIXES
+    assert not subconscious_audit.eligible(COMPACTION) and recall_eval.harness_written("  " + COMPACTION)
+    assert recall_eval.hook_skips(COMPACTION) and not recall_eval.harness_written(NAV_PROMPT)
+
+
+def test_pool_leaves_out_an_already_sampled_compaction_summary(ev, capsys):
+    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": COMPACTION}, {"prompt": "continue"}])
+    code, data = _pool(ev, sample)
+    assert code == 0
+    assert [r["id"] for r in data["messages"]] == ["E001", "E003"] and data["harness_written"] == ["E002"]
+    assert capsys.readouterr().out.strip().endswith("s; 1 harness-written message left out (E002)")
+
+
+def test_report_leaves_out_an_already_sampled_compaction_summary(tmp_path, capsys):
+    _, pool = _eval_files(tmp_path, prompts={"E002": COMPACTION})
+    judged = _judged_file(tmp_path, pool)
+    check = _judged_file(tmp_path, pool, name="check.json", model="claude-sonnet-5", effort="high")
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--check", str(check)]) == 0
+    md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
+    assert ("| harness-written | 1 harness-written message left out (E002): compaction summaries, not the user's "
+            "words, left out of every count (ruling R11) |") in md
+    assert "| messages | 4 in the pool; 3 judged and counted, 0 not judged |" in md
+    assert "| 7 | 1.00 | 1.00 |" in md                      # the agreement leaves E002's two memories out too
+    page = (pool.parent / "recall-comparison.html").read_text(encoding="utf-8")
+    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+    assert [m["id"] for m in data["messages"]] == ["E001", "E003", "E004", "E005"]
+    assert any(r["what"] == "harness-written" and r["value"].startswith("1 harness-written") for r in data["provenance"])
+    # Without one, the row says none were left out.
+    (tmp_path / "plain").mkdir()
+    _, pool2 = _eval_files(tmp_path / "plain")
+    judged2 = _judged_file(tmp_path / "plain", pool2)
+    assert recall_eval.main(["report", "--pool", str(pool2), "--judged", str(judged2)]) == 0
+    assert "| harness-written | 0 harness-written messages left out: " in (pool2.parent / "recall-eval.md").read_text(
+        encoding="utf-8")

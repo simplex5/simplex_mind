@@ -81,6 +81,9 @@ HARNESS_PROMPT_PREFIXES = (
     "Your claude.ai usage ",
     "You can continue now.",
 )
+# The summary the harness writes as a user-role row after a compaction: not the
+# user's words (subconscious_audit.ARTIFACT_PREFIXES, recall_eval's sample).
+COMPACTION_SUMMARY_PREFIX = "This session is being continued"
 
 CLAUDE_FOLDER_MAX_CHARS = 200
 
