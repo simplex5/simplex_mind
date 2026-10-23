@@ -19,7 +19,8 @@ Usage:
 sample reads conversation_history.db and hooks.db read-only and keeps the user
 messages the recall hooks would see (task notifications, harness prompts, slash
 commands and harness rows dropped; short messages kept), each exact text once.
-Each message's scope is the one recall used, or would have used: the session's
+Each message's scope is the one recall used, or would have used: the scope the
+memory-recall hook logged for it in hooks.db recall_log, else the session's
 SessionStart stamp, else the registered project whose transcript folder holds
 the session, else the project whose branch: is the message's git branch, else
 global. Default output: database/memory/eval/sample-<UTC>.json (gitignored).
@@ -42,13 +43,16 @@ judge sees one message, its last turns (a turn over 1,400 characters cut to
 its head and tail, ruling R7) and its pooled memories shuffled under local
 labels M1..Mk, never a memory id or a system name (ruling R3), and rates each
 0, 1 or 2. The output is written after every message; a rerun with the
-same --out, pool, model and effort skips what is judged. --dry-run calls
+same --out, pool, model and effort skips what is judged, except a message
+that failed over the per-call cap, judged again when this --per-call-usd is
+higher than the cap it failed under (ruling R17). --dry-run calls
 nothing and prints the size and a cost estimate. Default output:
 judged-<model>-<effort>-<UTC>.json beside the pool.
 
 report is read-only on its inputs: the metrics per system with bootstrap
 intervals, the paired difference of each tree system against today, the floor
-sweep, the metrics per scope, and with --check the agreement of two judges;
+sweep (every point with the same intervals and difference, ruling R13; a rate
+over fewer than 10 messages shows its count, ruling R15), the metrics per scope, and with --check the agreement of two judges;
 and a second signal with no model: the memories the agent fetched itself right
 after a message (conversation_history.db and hooks.db, read-only), and the share
 of them each system showed. Written as recall-eval.md and the self-contained
@@ -131,18 +135,31 @@ def _ro(path: Path) -> sqlite3.Connection:
 
 # --- sample: which messages ---------------------------------------------------
 
+# User-role rows the harness writes that conversation_db.is_harness_row does not
+# know: a compaction summary (ruling R11), the nudge after a reply with no
+# visible output and an attached image's source note (ruling R18), and, read in
+# the stored history on 2026-10-23, a skill's instructions loaded behind a slash
+# command and a background process's watch-pattern notice. The nudge never
+# reaches the UserPromptSubmit hooks: E130's row of 2026-10-21 has no
+# protocol_gate or memory_recall event in hooks.db.
+HARNESS_TEXT_PREFIXES = (_common.COMPACTION_SUMMARY_PREFIX,
+                         "[Your previous response had no visible output.", "[Image: source: ",
+                         "[IMPORTANT: The user has invoked ", "[IMPORTANT: Background process ")
+
+
 def harness_written(text: str) -> bool:
-    """True for a compaction summary: a user-role row the harness writes after a
-    compaction (_common.COMPACTION_SUMMARY_PREFIX), not the user's words (ruling
-    R11)."""
-    return (text or "").lstrip().startswith(_common.COMPACTION_SUMMARY_PREFIX)
+    """True for a harness-written row that is not the user's words: a compaction
+    summary, a no-visible-output nudge, an image source note, a loaded skill's
+    instructions or a watch-pattern notice (HARNESS_TEXT_PREFIXES; rulings R11,
+    R18)."""
+    return (text or "").lstrip().startswith(HARNESS_TEXT_PREFIXES)
 
 
 def hook_skips(text: str) -> bool:
     """True for a user text row the recall hooks never see as the user's words:
     empty, a slash command (memory_recall.main's own test), a task notification
     or harness prompt (hook_state), a harness row (conversation_db.is_harness_row:
-    local-command caveats, command names, reminders), a compaction summary
+    local-command caveats, command names, reminders), a harness-written row
     (harness_written) or a bare leading tag.
     Short messages are kept: a 'continue' is a case where nothing should show."""
     _, cdb = memory_tree._conversation_modules()
@@ -207,6 +224,35 @@ def _folder_projects(con) -> dict:
     return {f: next(iter(p)) for f, p in found.items() if len(p) == 1}
 
 
+def _logged_scopes() -> dict:
+    """{session id: [(prompt_excerpt, scope)]} from hooks.db recall_log rows that
+    carry the scope the hook resolved, read-only, oldest first."""
+    db = Path(hook_state.DB_PATH)
+    if not db.is_file():
+        return {}
+    con = _ro(db)
+    try:
+        rows = con.execute("SELECT session_id, prompt_excerpt, scope FROM recall_log "
+                           "WHERE scope IS NOT NULL AND scope != '' ORDER BY id").fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+    out = {}
+    for sid, excerpt, scope in rows:
+        out.setdefault(sid, []).append((excerpt, scope))
+    return out
+
+
+def _logged_scope(logged: dict, session_id: str, prompt: str):
+    """The scope the live hook logged for this prompt (same session, the
+    excerpt the start of the prompt: _same_prompt), or None."""
+    for excerpt, scope in logged.get(memory_recall.sanitize_session_id(session_id), []):
+        if _same_prompt(excerpt, prompt):
+            return scope
+    return None
+
+
 def _branch_projects() -> dict:
     """{git branch: project} from projects.yaml's branch: keys."""
     projects = project_resolver.load_projects()
@@ -216,12 +262,13 @@ def _branch_projects() -> dict:
 def candidates(since: str) -> list:
     """The user messages since `since` that recall would see, oldest first
     (timestamp, then uuid), each exact text once (the earliest kept), each
-    with its scope."""
+    with its scope: the one the live hook logged for it in recall_log when
+    there is one (F1), else rebuilt from stamp, folder and branch."""
     _, cdb = memory_tree._conversation_modules()
     db = Path(cdb.DB_PATH)
     if not db.is_file():
         raise FileNotFoundError(f"no conversation history at {db}")
-    stamps, branches = _stamped_projects(), _branch_projects()
+    stamps, branches, logged = _stamped_projects(), _branch_projects(), _logged_scopes()
     con = _ro(db)
     try:
         folders = _folder_projects(con)
@@ -241,7 +288,7 @@ def candidates(since: str) -> list:
         if prompt in seen:
             continue
         seen.add(prompt)
-        scope = (stamps.get(sid) or folders.get(source_file or "")
+        scope = (_logged_scope(logged, sid, prompt) or stamps.get(sid) or folders.get(source_file or "")
                  or branches.get(branch or session_branch or "") or "global")
         out.append({"session_id": sid, "uuid": uuid, "timestamp": ts, "scope": scope, "prompt": prompt})
     return out
@@ -454,8 +501,8 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
         print(f"ERROR the local embedding model ({embed_memory.LOCAL_EMBEDDING_MODEL}, fastembed) is not "
               f"installed; nothing written")
         return 1
-    # Ruling R11: a compaction summary sampled before sample skipped them is left
-    # out here, without re-sampling.
+    # Rulings R11, R18: a harness-written message sampled before sample skipped
+    # it is left out here, without re-sampling.
     left_out = [m["id"] for m in sample.get("messages") or [] if harness_written(m.get("prompt"))]
     messages = [m for m in sample.get("messages") or [] if m["id"] not in left_out]
     cases = [case_of(m) for m in messages]
@@ -708,6 +755,15 @@ def call_error_failure(entry: dict) -> bool:
     return entry.get("status") == "failed" and CALL_ERROR.search(entry.get("reason") or "") is not None
 
 
+def over_cap_failure(entry: dict, per_call: float) -> bool:
+    """True for a message recorded failed over the per-call cap (ruling R9) at a
+    cap lower than this run's `per_call`: resume judges it again (ruling R17).
+    An entry written before R17 records no cap and stays failed."""
+    cap = entry.get("per_call_usd")
+    return (entry.get("status") == "failed" and entry.get("reason") == OVER_CAP_REASON
+            and isinstance(cap, (int, float)) and not isinstance(cap, bool) and per_call > cap + 1e-9)
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-") or "model"
 
@@ -751,7 +807,9 @@ def _print_estimate(est: dict, model: str, effort: str, budget: float, per_call:
               f"{THINKING_TOKENS.get(effort, 0):,} thinking tokens per call")
         left = budget - spent
         head = f"budget: ${budget:.2f}" + (f", ${spent:.2f} already spent, ${left:.2f} left" if spent else "")
-        if est["messages"] and spent + 2 * per_call > budget + 1e-9:
+        if not est["messages"]:
+            print(f"{head}; nothing left to judge")
+        elif spent + 2 * per_call > budget + 1e-9:
             # The live run's rule: a message starts only with room for two calls.
             print(f"{head}; the run would stop before its first call (a message needs room for two calls of "
                   f"up to ${per_call:.2f})")
@@ -797,10 +855,12 @@ def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call:
     if limit is not None:
         rows = rows[:limit]
     # A message in this run's range that an older run recorded failed by a call
-    # error is judged again (its spend stays counted); an unusable reply stays failed.
+    # error, or over a per-call cap lower than this run's (ruling R17), is judged
+    # again (its spend stays counted); an unusable reply stays failed.
     in_range = {r["id"] for r in rows}
     again = [m["id"] for m in data["messages"] if m["id"] in in_range and call_error_failure(m)]
-    data["messages"] = [m for m in data["messages"] if m["id"] not in again]
+    raised = [m["id"] for m in data["messages"] if m["id"] in in_range and over_cap_failure(m, per_call)]
+    data["messages"] = [m for m in data["messages"] if m["id"] not in again and m["id"] not in raised]
     judged = {m["id"] for m in data["messages"]}
     by_id = {m["id"]: m for m in sample.get("messages") or []}
     missing = [r["id"] for r in rows if r["id"] not in by_id]
@@ -812,15 +872,20 @@ def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call:
     spent_before = float(data.get("spent_usd") or 0)
     if dry_run:
         prompts = [judge_prompt(by_id[r["id"]], r["pool"], memories) for r in todo]
-        if judged or again:
+        if judged or again or raised:
             print(f"{len(rows) - len(todo)} of {len(rows)} messages already judged in {out}, "
                   f"${spent_before:.2f} spent"
-                  + (f"; {len(again)} failed by a call error will be judged again" if again else ""))
+                  + (f"; {len(again)} failed by a call error will be judged again" if again else "")
+                  + (f"; {len(raised)} failed over a lower per-call cap will be judged again at "
+                     f"${per_call:.2f}" if raised else ""))
         _print_estimate(estimate(prompts, effort, model), model, effort, budget, per_call, spent_before)
         return 0
     if again:
         print(f"{len(again)} message(s) recorded failed by a call error will be judged again: {', '.join(again)}",
               file=sys.stderr)
+    if raised:
+        print(f"{len(raised)} message(s) recorded failed over a lower per-call cap will be judged again at "
+              f"${per_call:.2f}: {', '.join(raised)}", file=sys.stderr)
 
     def save() -> None:
         data["messages"].sort(key=lambda m: position.get(m["id"], len(position)))
@@ -859,7 +924,8 @@ def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call:
                 # is recorded failed, not retried, and the run goes on (ruling R9).
                 over_cap = True
                 print(f"WARN {row['id']}: the call passed --per-call-usd ${per_call:.2f}; recorded failed "
-                      f"({OVER_CAP_REASON}), the run goes on; a higher --per-call-usd would judge it")
+                      f"({OVER_CAP_REASON}), the run goes on; rerun with the same --out and a higher "
+                      f"--per-call-usd to judge it")
                 break
             if res.get("error"):
                 # Login, a usage limit, a timeout: every later call would fail the same
@@ -874,6 +940,7 @@ def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call:
             entry["status"] = "failed"
             entry["reason"] = OVER_CAP_REASON if over_cap else "; ".join(
                 f"reply {i}: {r}" for i, r in enumerate(reasons, 1))
+            entry["per_call_usd"] = per_call       # the cap this message failed under (ruling R17)
         data["messages"].append(entry)
         save()
         if len(data["messages"]) % PROGRESS_EVERY == 0:
@@ -897,6 +964,12 @@ METRICS = (("shown_mean", "shown per message", 0), ("precision", "precision", 1)
            ("quiet", "quiet rate", 1), ("needed_hit", "needed-hit rate", 1), ("f1", "F1", 1))
 HEADLINE = ("precision", "recall", "needed_hit", "noise", "quiet")
 SWEEP_COLUMNS = ("shown_mean", "precision", "recall", "needed_recall", "noise", "f1")
+# The ratios: each shows the number of messages it is taken over (rate_counts).
+RATES = ("precision", "recall", "needed_recall", "quiet", "needed_hit", "f1")
+# Ruling R15: a metric over fewer messages shows its count and TOO_FEW instead of
+# an interval and a difference (the second signal's MIN_LOOKUPS rule, for messages).
+MIN_MESSAGES = 10
+TOO_FEW = "too few to compare"
 MD_NAME = "recall-eval.md"
 PAGE_NAME = "recall-comparison.html"
 SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss something the user expects "
@@ -940,6 +1013,20 @@ def metrics_of(col: dict, idx: list) -> dict:
             "needed_recall": _ratio(s["need"], s["pool_need"]), "noise": _ratio(s["zero"], n),
             "quiet": _ratio(s["quiet_num"], s["quiet_den"]), "needed_hit": _ratio(s["hit_num"], s["hit_den"]),
             "f1": f1}
+
+
+def rate_counts(col: dict, idx: list) -> dict:
+    """{metric: how many of the messages at `idx` it is taken over}: every
+    message for the per-message means; for precision those where the system
+    showed a rated memory, for recall those whose pool held a relevant one,
+    for needed recall and the needed-hit rate those whose pool held a needed
+    one, for the quiet rate those whose pool held nothing relevant; for F1 the
+    smaller of precision's and recall's."""
+    def count(key):
+        return sum(1 for j in idx if col[key][j] > 0)
+    n, p, r, need = len(idx), count("rated"), count("pool_rel"), count("pool_need")
+    return {"shown_mean": n, "precision": p, "recall": r, "needed_recall": need, "noise": n,
+            "quiet": count("quiet_den"), "needed_hit": need, "f1": min(p, r)}
 
 
 def _percentile(values: list, q: float) -> float:
@@ -1049,8 +1136,29 @@ def _families(systems: list) -> list:
     return out
 
 
+def _settled(boot: dict, counts: dict, names: list, reference: str = REFERENCE):
+    """(ci, diff) of a bootstrap with ruling R15 applied: a metric a system takes
+    over fewer than MIN_MESSAGES messages (rate_counts) has no interval, and a
+    difference where either side does is TOO_FEW."""
+    ci = {n: {k: (None if counts[n][k] < MIN_MESSAGES else v) for k, v in boot["ci"][n].items()} for n in names}
+    diff = {n: {k: ({"ci": None, "verdict": TOO_FEW} if min(counts[n][k], counts[reference][k]) < MIN_MESSAGES
+                    else d) for k, d in per.items()}
+            for n, per in boot["diff"].items()}
+    return ci, diff
+
+
+def failure_cause(entry: dict) -> str:
+    """Why the judge recorded a message failed, for the provenance (F12)."""
+    if entry.get("reason") == OVER_CAP_REASON:
+        return OVER_CAP_REASON
+    return "call error" if call_error_failure(entry) else "judge reply unusable twice"
+
+
 def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
-    """Everything the markdown and the page show, from the pool and judged files."""
+    """Everything the markdown and the page show, from the pool and judged files.
+    Every system, sweep points included, gets its 95% intervals and its paired
+    difference from today over the same resamples (ruling R13); a metric over
+    fewer than MIN_MESSAGES messages gets neither (ruling R15)."""
     systems = list(pool.get("systems") or [])
     names = [s["name"] for s in systems]
     own = [n for n in names if "@" not in n]
@@ -1061,28 +1169,44 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     cols = {n: columns(rows, ratings, n) for n in names}
     full = list(range(len(rows)))
     point = {n: _rounded(metrics_of(cols[n], full)) for n in names}
-    boot = bootstrap({n: cols[n] for n in own}, full)
-    diffs = _point_diffs(point, own)
+    counts = {n: rate_counts(cols[n], full) for n in names}
+    ci, boot_diff = _settled(bootstrap(cols, full), counts, names)
+    diffs = _point_diffs(point, names)
+    diff = {n: {k: {"point": diffs[n][k], **boot_diff[n][k]} for k, _, _ in METRICS} for n in diffs}
     by_scope = {}
     for i, r in enumerate(rows):
         by_scope.setdefault(scope_of.get(r["id"], "global"), []).append(i)
     scopes = []
     for scope in sorted(by_scope, key=lambda s: (-len(by_scope[s]), s)):
         pos = by_scope[scope]
-        sb = bootstrap({n: cols[n] for n in own}, pos)
+        sn = {n: rate_counts(cols[n], pos) for n in own}
+        sci, _ = _settled(bootstrap({n: cols[n] for n in own}, pos), sn, own)
         scopes.append({"scope": scope, "messages": len(pos),
-                       "systems": {n: {"point": _rounded(metrics_of(cols[n], pos)), "ci": sb["ci"][n]} for n in own}})
-    sweep = [{"family": fam, "points": [{"floor": f, "name": n, **point[n]} for f, n in pts]}
+                       "systems": {n: {"point": _rounded(metrics_of(cols[n], pos)), "ci": sci[n], "n": sn[n]}
+                                   for n in own}})
+    sweep = [{"family": fam, "points": [{"floor": f, "name": n, **point[n], "ci": ci[n], "n": counts[n],
+                                         "diff": diff.get(n)} for f, n in pts]}
              for fam, pts in _families(systems)]
     failed = [m for m in status.values() if m["status"] == "failed"]
+    causes = {}
+    for m in failed:
+        causes[failure_cause(m)] = causes.get(failure_cause(m), 0) + 1
     tree = [n for n in own if n.startswith("tree:")]
     best = max((n for n in tree if point[n]["f1"] is not None), key=lambda n: point[n]["f1"], default=None)
+    # The best sweep point: the tree point with the highest F1, own floors included,
+    # picked after the fact from every point (only when the pool was swept).
+    tree_points = [p for fam in sweep if fam["family"].startswith("tree:") for p in fam["points"]]
+    pick = max((p for p in tree_points if p["f1"] is not None), key=lambda p: p["f1"], default=None) \
+        if any("@" in p["name"] for p in tree_points) else None
     return {"systems": own, "metric_defs": [{"key": k, "label": lb, "direction": d} for k, lb, d in METRICS],
-            "headline_keys": list(HEADLINE), "point": {n: point[n] for n in own}, "ci": boot["ci"],
-            "diff": {n: {k: {"point": diffs[n][k], **boot["diff"][n][k]} for k, _, _ in METRICS} for n in diffs},
+            "headline_keys": list(HEADLINE), "rates": list(RATES), "min_messages": MIN_MESSAGES, "too_few": TOO_FEW,
+            "point": {n: point[n] for n in own}, "ci": {n: ci[n] for n in own}, "n": {n: counts[n] for n in own},
+            "diff": {n: diff[n] for n in own if n in diff},
             "sweep": sweep, "scopes": scopes, "best_tree": best,
+            "best_sweep": {"name": pick["name"], "points": len(tree_points)} if pick else None,
             "agreement": agreement(judged, check) if check is not None else None,
             "counts": {"pool": len(pool.get("messages") or []), "ok": len(rows), "failed": len(failed),
+                       "failed_by": {c: causes[c] for c in sorted(causes)},
                        "not_judged": len(pool.get("messages") or []) - len(status),
                        "hook_skipped": sum(1 for r in rows if r.get("hook_skipped"))}}
 
@@ -1092,7 +1216,6 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
 # the agent. A system that would have shown it is credited. No model, no rating.
 
 MIN_LOOKUPS = 10               # under this many looked-up ids: no interval
-TOO_FEW = "too few to compare"
 # Ruling R12: each system's coverage over every message, and over the messages
 # the live hook sees (a hook-skipped message shows nothing under any system).
 SUBSETS = ("all messages", "messages the hook sees")
@@ -1143,12 +1266,24 @@ def read_ids(command: str, clipped: bool = False) -> list:
     return out
 
 
+# Ruling R14: what the user typed, as stored. A slash command raw (/clear) or as
+# the harness echoes it, and a `!` shell command (its output is the harness's).
+TYPED_PREFIXES = ("/", "<command-name>", "<command-message>", "<command-args>", "<bash-input>")
+
+
 def ends_turn(text: str) -> bool:
-    """A user text row ends a turn unless it is a task notification or a
-    harness auto-continue prompt (ruling R10): a slash command such as /clear or
-    /plan ends it, and so does a compaction summary."""
+    """A user text row ends a turn only when the user typed it, a prompt or a
+    slash command, or when it is a compaction summary (ruling R14, refining
+    R10). A harness-written row does not: a task notification, an
+    auto-continue prompt, a skill body, an image note, a usage-limit note, an
+    interrupt marker, `!` command output, a local command's caveat or output,
+    a reminder or another bare leading tag."""
     t = (text or "").strip()
-    return not (hook_state.is_task_notification(t) or hook_state.is_harness_prompt(t))
+    if t.startswith(_common.COMPACTION_SUMMARY_PREFIX) or t.startswith(TYPED_PREFIXES):
+        return True
+    _, cdb = memory_tree._conversation_modules()
+    return bool(t) and not (hook_state.is_task_notification(t) or hook_state.is_harness_prompt(t)
+                            or cdb.is_harness_row(t) or harness_written(t) or LEADING_TAG.match(t) is not None)
 
 
 def turn_after(con, uuid):
@@ -1345,16 +1480,19 @@ def lookups(pool: dict, sample: dict) -> dict:
 
 def lookup_caution(lk: dict) -> str:
     """The section's explanation, shared by the markdown and the page."""
-    return ("A free cross-check of the judge, with no model and no rating: when the agent, right after a message, "
-            "fetched a memory itself (memory_read --id N, or a memory search whose result it then cited as #N in "
-            "the same turn), that memory was needed for the message, and recall had not put it in front of the "
-            "agent. A system that would have shown it is credited. Only memories written before the message "
-            "count; a memory the live hook injected for that same prompt (hooks.db recall_log) is left out, and "
-            "so is a citation on the reply footer's DB: line. Expect few: the agent rarely looks a memory up, so few "
-            f"messages have one, and each id moves the share a lot. Each system has two rows: all messages, and "
-            f"the messages the live hook sees (a message it skips shows nothing under any system, so its lookups "
-            f"only lower every share alike). Under {lk['min_lookups']} looked-up ids in a row there is no "
-            f"interval, only \"{TOO_FEW}\".")
+    clip = memory_tree._conversation_modules()[0].TOOL_RESULT_CHARS
+    return (f"A second signal with no model and no rating: when the agent, right after a message, fetched a memory "
+            f"itself (memory_read --id N, or a memory search whose result it then cited as #N in the same turn), "
+            f"it counts as a memory the agent fetched because today's recall did not show it. A system that would "
+            f"have shown it is credited. So it can only credit systems that differ from today: a memory today's "
+            f"recall showed is never looked up, and no system is marked down for missing it. It is not a check of "
+            f"the judge. Ingest keeps only the first {clip} characters of a tool result, so a search result's ids "
+            f"beyond that clip are not seen. Only memories written before the message count; a memory the live "
+            f"hook injected for that same prompt (hooks.db recall_log) is left out, and so is a citation on the "
+            f"reply footer's DB: line. Expect few: the agent rarely looks a memory up, so few messages have one, "
+            f"and each id moves the share a lot. Each system has two rows: all messages, and the messages the live "
+            f"hook sees (a message it skips shows nothing under any system, so its lookups only lower every share "
+            f"alike). Under {lk['min_lookups']} looked-up ids in a row there is no interval, only \"{TOO_FEW}\".")
 
 
 def lookup_summary(lk: dict) -> str:
@@ -1404,8 +1542,47 @@ def _signed(v) -> str:
 
 
 def _diff_text(d: dict) -> str:
+    if d["verdict"] == TOO_FEW:
+        return TOO_FEW
     ci = "" if d["ci"] is None else f" [{d['ci'][0]:+.2f}, {d['ci'][1]:+.2f}]"
     return f"{_signed(d['point'])}{ci} {d['verdict']}"
+
+
+def _cell(value, ci, n: int, key: str, diff=None) -> str:
+    """One metric's cell: the value, its interval and, for a rate, the messages
+    it is taken over; then the difference from today when given. Under
+    MIN_MESSAGES messages: the value, the count and TOO_FEW only (ruling R15)."""
+    count = f" (n={n})" if key in RATES or n < MIN_MESSAGES else ""
+    if n < MIN_MESSAGES:
+        return f"{_f(value)}{count} {TOO_FEW}"
+    return _f(value) + _ci(ci) + count + ("; " + _diff_text(diff) if diff else "")
+
+
+def _system_cell(a: dict, name: str, key: str, with_diff: bool = True) -> str:
+    """_cell for an own-floor system of the analysis."""
+    d = (a["diff"].get(name) or {}).get(key) if with_diff else None
+    return _cell(a["point"][name][key], a["ci"][name][key], a["n"][name][key], key, d)
+
+
+def _point_cell(p: dict, key: str) -> str:
+    """_cell for a sweep point (it carries its own ci, n and diff)."""
+    return _cell(p[key], p["ci"][key], p["n"][key], key, (p.get("diff") or {}).get(key))
+
+
+def best_sweep_text(a: dict):
+    """The best-sweep-point line (ruling R13), shared by the markdown, the page and
+    the command's output; None when the pool has no sweep."""
+    b = a.get("best_sweep")
+    if not b:
+        return None
+    p = next(q for fam in a["sweep"] for q in fam["points"] if q["name"] == b["name"])
+    against = ""
+    if p.get("diff"):
+        against = f"; against {REFERENCE}: " + ", ".join(
+            f"{_label(k)} {_diff_text(p['diff'][k])}" for k in HEADLINE + ("f1",))
+    return (f"Best sweep point: {b['name']}, the tree point with the highest F1: F1 {_cell(p['f1'], p['ci']['f1'], p['n']['f1'], 'f1')}"
+            f"{against}. Caution: picked from {b['points']} points on this one sample; a fresh sample is needed to "
+            f"confirm it.")
 
 
 def _table(headers: list, rows: list) -> list:
@@ -1425,19 +1602,11 @@ def md_provenance(ctx: dict) -> list:
 def md_headline(ctx: dict) -> list:
     a = ctx["analysis"]
     out = ["## Headline", "", f"`{REFERENCE}` against each tree system at its own floor: the value with its 95% "
-           f"interval, then the paired difference from `{REFERENCE}` with its interval. A difference whose interval "
-           f"crosses 0 is not distinguishable.", ""]
-    rows = []
-    for n in a["systems"]:
-        if n != REFERENCE and not n.startswith("tree:"):
-            continue
-        cells = [f"`{n}`"]
-        for k in HEADLINE:
-            cell = _f(a["point"][n][k]) + _ci(a["ci"][n][k])
-            if n in a["diff"]:
-                cell += "; " + _diff_text(a["diff"][n][k])
-            cells.append(cell)
-        rows.append(cells)
+           f"interval and, for a rate, the number of messages it is taken over (n); then the paired difference from "
+           f"`{REFERENCE}` with its interval. A difference whose interval crosses 0 is not distinguishable. A value "
+           f"over fewer than {MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
+    rows = [[f"`{n}`"] + [_system_cell(a, n, k) for k in HEADLINE]
+            for n in a["systems"] if n == REFERENCE or n.startswith("tree:")]
     return out + _table(["system"] + [_label(k) for k in HEADLINE], rows)
 
 
@@ -1445,32 +1614,40 @@ def md_metrics(ctx: dict) -> list:
     a = ctx["analysis"]
     rows = []
     for n in a["systems"]:
-        p, ci = a["point"][n], a["ci"][n]
-        rows.append([f"`{n}`", str(p["shown"])] + [_f(p[k]) + _ci(ci[k]) for k, _, _ in METRICS])
+        rows.append([f"`{n}`", str(a["point"][n]["shown"])] + [_system_cell(a, n, k, False) for k, _, _ in METRICS])
     return (["## Every system at its own floor", "", f"{a['counts']['ok']} judged messages. Intervals: 95%, "
-             f"bootstrap over messages ({BOOT_RESAMPLES:,} resamples, seed {BOOT_SEED}).", ""]
+             f"bootstrap over messages ({BOOT_RESAMPLES:,} resamples, seed {BOOT_SEED}). n: the messages a rate is "
+             f"taken over; under {MIN_MESSAGES}, \"{TOO_FEW}\" instead of an interval.", ""]
             + _table(["system", "shown"] + [lb for _, lb, _ in METRICS], rows))
 
 
 def md_sweep(ctx: dict) -> list:
-    out = ["## Floor sweep", "", "Point values at every floor of each family (no intervals).", ""]
-    for fam in ctx["analysis"]["sweep"]:
+    a = ctx["analysis"]
+    out = ["## Floor sweep", "", f"Every floor of each family, with the same 95% intervals and paired difference "
+           f"from `{REFERENCE}` as the systems at their own floors, over the same resamples. A value over fewer than "
+           f"{MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
+    best = best_sweep_text(a)
+    if best:
+        out += [best, ""]
+    for fam in a["sweep"]:
         out += [f"### `{fam['family']}`", ""]
         out += _table(["floor", "system"] + [_label(k) for k in SWEEP_COLUMNS],
-                      [[_f(p["floor"]), f"`{p['name']}`"] + [_f(p[k]) for k in SWEEP_COLUMNS] for p in fam["points"]])
+                      [[_f(p["floor"]), f"`{p['name']}`"] + [_point_cell(p, k) for k in SWEEP_COLUMNS]
+                       for p in fam["points"]])
         out.append("")
     return out[:-1]
 
 
 def md_scopes(ctx: dict) -> list:
-    out = ["## Per scope", "", "The same metrics within each scope, with 95% bootstrap intervals over that "
-           "scope's messages. A scope with few messages has wide intervals.", ""]
+    out = ["## Per scope", "", f"The same metrics within each scope, with 95% bootstrap intervals over that "
+           f"scope's messages. A scope with few messages has wide intervals; a value over fewer than "
+           f"{MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
     keys = ("shown_mean", "precision", "recall", "needed_hit", "noise", "quiet", "f1")
     rows = []
     for sc in ctx["analysis"]["scopes"]:
         for n, v in sc["systems"].items():
             rows.append([sc["scope"], str(sc["messages"]), f"`{n}`"]
-                        + [_f(v["point"][k]) + _ci(v["ci"][k]) for k in keys])
+                        + [_cell(v["point"][k], v["ci"][k], v["n"][k], k) for k in keys])
     return out + _table(["scope", "messages", "system"] + [_label(k) for k in keys], rows)
 
 
@@ -1523,12 +1700,15 @@ def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tre
                                                    f"${float(check.get('spent_usd') or 0):.2f}"}]
     rows += [{"what": "messages", "value": f"{c['pool']} in the pool; {c['ok']} judged and counted, "
                                            f"{c['not_judged']} not judged"},
-             {"what": "failed", "value": f"{c['failed']} (judge reply unusable twice; left out of the metrics)"},
+             {"what": "failed", "value": f"{c['failed']}" + (" (" + ", ".join(
+                 f"{k} {cause}" for cause, k in c["failed_by"].items()) + ")" if c["failed"] else "")
+                 + "; left out of the metrics"},
              {"what": "hook skips", "value": f"{c['hook_skipped']} of the {c['ok']} counted messages: the live hook "
                                              f"skips them, so every system shows nothing; their memories are "
                                              f"still judged"},
-             {"what": "harness-written", "value": f"{_harness_note(list(left_out))}: compaction summaries, not "
-                                                  f"the user's words, left out of every count (ruling R11)"}]
+             {"what": "harness-written", "value": f"{_harness_note(list(left_out))}: compaction summaries and "
+                                                  f"other harness text, not the user's words, left out of every "
+                                                  f"count (rulings R11, R18)"}]
     if tree_note:
         rows.append({"what": "tree copy", "value": tree_note})
     return rows
@@ -1539,10 +1719,29 @@ def _first_words(text: str, n: int = 8) -> str:
     return " ".join(words[:n]) + (" …" if len(words) > n else "")
 
 
+def _sweep_only(row: dict, ratings: dict, own: list) -> dict:
+    """{str(memory id): text} for each relevant memory of a pool row that no
+    system showed at its own floor: the sweep points that showed it, by family
+    ("tree:V3 at 0.50, 0.55"), or "" when none did (F24)."""
+    seen = set().union(*(row["shown"].get(n) or [] for n in own)) if own else set()
+    out = {}
+    for i in row["pool"]:
+        if i in seen or ratings.get(str(i), -1) < 1:
+            continue
+        floors = {}
+        for name, ids in row["shown"].items():
+            if "@" in name and i in ids:
+                fam, _, floor = name.partition("@")
+                floors.setdefault(fam, []).append(floor)
+        out[str(i)] = "; ".join(f"{fam} at {', '.join(fl)}" for fam, fl in floors.items())
+    return out
+
+
 def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
     """The page's embedded JSON: the analysis, the provenance, the second
     signal and one entry per pool message for the explorer (with what the agent
-    looked up), with the memories they name."""
+    looked up, and the sweep points that showed a relevant memory no system
+    showed at its own floor), with the memories they name."""
     a, lk = ctx["analysis"], ctx["lookups"]
     by_id = {m["id"]: m for m in sample.get("messages") or []}
     status = {m["id"]: m for m in judged.get("messages") or []}
@@ -1557,13 +1756,14 @@ def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
                      "hook_skipped": bool(r.get("hook_skipped")),
                      "status": j["status"] if j else "not judged", "reason": (j or {}).get("reason") or "",
                      "ratings": dict((j or {}).get("ratings") or {}), "pool": list(r["pool"]), "shown": shown,
+                     "sweep_only": _sweep_only(r, dict((j or {}).get("ratings") or {}), a["systems"]),
                      "looked_up": looked.get(r["id"], [])})
     memories = {**lk["memories"], **(pool.get("memories") or {})}
     mems = {str(i): {"type": memories.get(str(i), {}).get("type"),
                      "created_at": str(memories.get(str(i), {}).get("created_at") or "")[:10],
                      "content": memories.get(str(i), {}).get("content") or "",
                      "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used)}
-    return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE),
+    return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE), "best_sweep": best_sweep_text(a),
             "cross_checked": a["agreement"] is not None, "check_label": ctx.get("check_label"),
             "lookups": {**{k: v for k, v in lk.items() if k != "memories"}, "caution": lookup_caution(lk),
                         "summary": lookup_summary(lk), "rows": [list(r) for r in lookup_rows(lk)]},
@@ -1577,9 +1777,8 @@ def render_page(data: dict) -> str:
 
 
 def _headline_line(name: str, a: dict) -> str:
-    p, ci = a["point"][name], a["ci"][name]
-    parts = [f"{_label(k)} {_f(p[k])}{_ci(ci[k])}" for k in HEADLINE]
-    return f"{name}: " + ", ".join(parts) + f", F1 {_f(p['f1'])}"
+    parts = [f"{_label(k)} {_system_cell(a, name, k, False)}" for k in HEADLINE + ("f1",)]
+    return f"{name}: " + ", ".join(parts)
 
 
 def open_page(path: Path) -> None:
@@ -1612,8 +1811,10 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
             return 1
         files[flag], paths[flag] = data, _file(path)
     judged, check = files["judged"], files.get("check")
-    # Ruling R11: compaction summaries sampled before sample skipped them are left
-    # out of every count, without re-sampling, so the judged files stay valid.
+    if not tree_note:
+        print("WARN no --tree-note given: say how the tree copy differs from the automatic build, if it does")
+    # Rulings R11, R18: harness-written messages sampled before sample skipped them
+    # are left out of every count, without re-sampling, so the judged files stay valid.
     left_out = [m["id"] for m in sample.get("messages") or [] if harness_written(m.get("prompt"))]
     pool = {**pool, "messages": [r for r in pool.get("messages") or [] if r["id"] not in left_out]}
     judged = {**judged, "messages": [m for m in judged.get("messages") or [] if m["id"] not in left_out]}
@@ -1634,6 +1835,8 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
         print(_headline_line(REFERENCE, analysis))
     if analysis["best_tree"]:
         print("best tree system by F1: " + _headline_line(analysis["best_tree"], analysis))
+    if best_sweep_text(analysis):
+        print(best_sweep_text(analysis))
     if open_it:
         try:
             open_page(out_dir / PAGE_NAME)
@@ -1740,8 +1943,10 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 <div class="bars" id="bars"></div>
 
 <h2>Precision against recall across the floor sweep</h2>
-<p class="sub">One line per system across its floors. The large dot is the system at its own floor; hover over a point for its floor and values (no tooltip on a phone).</p>
+<p class="sub">One line per system across its floors. The large dot is the system at its own floor; hover over a point for its floor, its values with their intervals and its difference from today (no tooltip on a phone).</p>
+<p class="sub" id="bestsweep"></p>
 <div class="panel"><div class="legend" id="prlegend"></div><div id="pr"></div></div>
+<div class="panel scroll" id="sweeptables"></div>
 
 <h2>Per scope</h2>
 <div class="panel scroll"><table id="scopes"></table></div>
@@ -1761,7 +1966,7 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
   <select id="kind">
     <option value="all">all messages</option>
     <option value="needed">a needed memory in the pool</option>
-    <option value="missed">a relevant memory no system showed</option>
+    <option value="missed">a relevant memory no system showed at its own floor</option>
     <option value="skipped">hook skips this message</option>
     <option value="failed">judge failed or not judged</option>
   </select>
@@ -1783,11 +1988,26 @@ const label = k => A.metric_defs.find(m => m.key === k).label;
 const RATE = new Set(['precision','recall','needed_recall','quiet','needed_hit','f1']);
 const COLORS = ['--c1','--c3','--c4','--c5','--c6'];   // --c2 is today's, --c7 old's, as in the bars
 const C = A.counts;
+// Ruling R15: a value over fewer than A.min_messages messages shows its count and A.too_few only.
+const MINM = A.min_messages, TOO = A.too_few, NRATE = new Set(A.rates);
+const cnt = (k, n) => (NRATE.has(k) || n < MINM) ? ' (n=' + n + ')' : '';
+const dcls = d => d.verdict === 'better' ? 'better' : d.verdict === 'worse' ? 'worse' : 'same';
+const cellH = (v, c, n, k, d) => {
+  if (n < MINM) return '<span class="v">' + f2(v) + '</span><small>' + esc(cnt(k, n) + ' ' + TOO) + '</small>';
+  let h = '<span class="v">' + f2(v) + '</span><small>' + iv(c) + esc(cnt(k, n)) + '</small>';
+  if (d) h += '<span class="d ' + dcls(d) + '">' + (d.verdict === TOO ? esc(TOO) : sg(d.point) + ' ' + iv(d.ci) + ' ' + esc(d.verdict)) + '</span>';
+  return h;
+};
+const cellT = (p, k) => p.n[k] < MINM ? f2(p[k]) + cnt(k, p.n[k]) + ' ' + TOO : f2(p[k]) + ' ' + iv(p.ci[k]) + cnt(k, p.n[k]);
+const SWEPT = A.sweep.some(f => f.points.length > 1);
+const diffT = d => !d ? '' : d.verdict === TOO ? TOO : sg(d.point) + ' ' + iv(d.ci) + ' ' + d.verdict;
 
 document.getElementById('lede').textContent =
   'A model read ' + C.ok + ' real messages and rated every memory any system could have shown, 0 (not relevant), ' +
   '1 (somewhat) or 2 (needed), without knowing which system showed what. Precision is the share of shown memories ' +
-  'that were relevant; recall is the share of relevant memories that were shown. Every number carries a 95% interval.';
+  'that were relevant; recall is the share of relevant memories that were shown. Every metric carries a 95% interval, ' +
+  'sweep points included, and each rate the number of messages it is taken over (n); a value over fewer than ' + MINM +
+  ' messages shows only its count and "' + TOO + '".';
 document.getElementById('prov').innerHTML = D.provenance.map(r =>
   '<tr><td>' + esc(r.what) + '</td><td>' + esc(r.value) + '</td></tr>').join('') +
   (D.cross_checked ? '' : '<tr><td>agreement</td><td>judge not cross-checked</td></tr>');
@@ -1800,15 +2020,7 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
   let h = '<tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
   for (const n of names) {
     h += '<tr><td><code>' + esc(n) + '</code></td>';
-    for (const k of keys) {
-      let cell = '<span class="v">' + f2(A.point[n][k]) + '</span><small>' + iv(A.ci[n][k]) + '</small>';
-      const d = (A.diff[n] || {})[k];
-      if (d) {
-        const cls = d.verdict === 'better' ? 'better' : d.verdict === 'worse' ? 'worse' : 'same';
-        cell += '<span class="d ' + cls + '">' + sg(d.point) + ' ' + iv(d.ci) + ' ' + esc(d.verdict) + '</span>';
-      }
-      h += '<td>' + cell + '</td>';
-    }
+    for (const k of keys) h += '<td>' + cellH(A.point[n][k], A.ci[n][k], A.n[n][k], k, (A.diff[n] || {})[k]) + '</td>';
     h += '</tr>';
   }
   document.getElementById('headline').innerHTML = h;
@@ -1818,7 +2030,7 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
 (function () {
   const out = [];
   for (const m of A.metric_defs) {
-    const names = A.systems, rowH = 22, left = 74, right = 46, W = 320, H = names.length * rowH + 8;
+    const names = A.systems, rowH = 22, left = 74, right = 108, W = 360, H = names.length * rowH + 8;
     let max = 1;
     if (!RATE.has(m.key)) {
       max = 0;
@@ -1829,18 +2041,19 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(m.label) + '">';
     s += '<line class="axis" x1="' + left + '" y1="2" x2="' + left + '" y2="' + (H - 4) + '"/>';
     names.forEach((n, i) => {
-      const y = 4 + i * rowH, v = A.point[n][m.key], c = (A.ci[n] || {})[m.key];
+      const y = 4 + i * rowH, v = A.point[n][m.key], c = (A.ci[n] || {})[m.key], cn = A.n[n][m.key], few = cn < MINM;
       const col = n === 'today' ? 'var(--c2)' : n === 'old' ? 'var(--c7)' : 'var(--c1)';
       s += '<text x="' + (left - 6) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(n) + '</text>';
       if (v != null) s += '<rect x="' + left + '" y="' + (y + 4) + '" width="' + Math.max(0, x(v) - left) +
         '" height="12" rx="2" style="fill:' + col + ';opacity:.8"/>';
-      if (c) {
+      if (c && !few) {
         const cy = y + 10;
         s += '<line x1="' + x(c[0]) + '" y1="' + cy + '" x2="' + x(c[1]) + '" y2="' + cy + '" style="stroke:var(--ink)"/>' +
              '<line x1="' + x(c[0]) + '" y1="' + (cy - 4) + '" x2="' + x(c[0]) + '" y2="' + (cy + 4) + '" style="stroke:var(--ink)"/>' +
              '<line x1="' + x(c[1]) + '" y1="' + (cy - 4) + '" x2="' + x(c[1]) + '" y2="' + (cy + 4) + '" style="stroke:var(--ink)"/>';
       }
-      s += '<text class="muted" x="' + (W - 2) + '" y="' + (y + 14) + '" text-anchor="end">' + f2(v) + '</text>';
+      s += '<text class="muted" x="' + (W - 2) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(f2(v) +
+        (NRATE.has(m.key) || few ? ' n=' + cn : '') + (few ? ' too few' : '')) + '</text>';
     });
     out.push('<div class="panel"><h3>' + esc(m.label) + '</h3>' + s + '</svg></div>');
   }
@@ -1857,7 +2070,7 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
       const own = p.name === f.family;
       if (last && last.precision.toFixed(4) === p.precision.toFixed(4) && last.recall.toFixed(4) === p.recall.toFixed(4)) {
         last.to = p.floor; last.own = last.own || own;
-      } else pts.push({precision: p.precision, recall: p.recall, from: p.floor, to: p.floor, own});
+      } else pts.push({precision: p.precision, recall: p.recall, from: p.floor, to: p.floor, own, src: p});
     }
     return {name: f.family, pts, color: f.family === 'today' ? 'var(--c2)' : 'var(' + COLORS[i % COLORS.length] + ')',
             dash: i % 2 ? '5 3' : ''};
@@ -1883,7 +2096,9 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     for (const p of f.pts) {
       const lab = p.from === p.to ? f2(p.from) : f2(p.from) + '–' + f2(p.to);
       s += '<circle cx="' + x(p.recall) + '" cy="' + y(p.precision) + '" r="' + (p.own ? 5 : 3.5) + '" style="fill:' + f.color +
-        '"><title>' + esc(f.name + ' at floor ' + lab + ': precision ' + f2(p.precision) + ', recall ' + f2(p.recall)) +
+        '"><title>' + esc(f.name + ' at floor ' + lab + ': precision ' + cellT(p.src, 'precision') + ', recall ' +
+          cellT(p.src, 'recall') + ', F1 ' + cellT(p.src, 'f1') + (p.src.diff ? '; against today: precision ' +
+          diffT(p.src.diff.precision) + ', recall ' + diffT(p.src.diff.recall) + ', F1 ' + diffT(p.src.diff.f1) : '')) +
         '</title></circle>';
     }
   }
@@ -1892,6 +2107,14 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     '<line x1="1" y1="5" x2="25" y2="5" style="stroke:' + f.color + ';stroke-width:2.5' + (f.dash ? ';stroke-dasharray:' + f.dash : '') +
     '"/></svg>' + esc(f.name) + ' (own floor ' + f2((A.sweep.find(w => w.family === f.name).points.find(p => p.name === f.name) || {}).floor) +
     (f.pts.length === 1 ? '; one point: every floor gives the same result' : '') + ')</span>').join('');
+  document.getElementById('bestsweep').textContent = D.best_sweep || '';
+  const keys = ['shown_mean', 'precision', 'recall', 'needed_recall', 'noise', 'f1'];
+  document.getElementById('sweeptables').innerHTML = '<h3>Every floor, with intervals and the difference from today</h3>' +
+    A.sweep.map(f => '<details><summary><code>' + esc(f.family) + '</code>: ' + f.points.length + ' floor' +
+      (f.points.length === 1 ? '' : 's') + '</summary><table><tr><th>floor</th><th>system</th>' +
+      keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' + f.points.map(p => '<tr><td>' + f2(p.floor) +
+        '</td><td><code>' + esc(p.name) + '</code></td>' + keys.map(k => '<td>' + cellH(p[k], p.ci[k], p.n[k], k,
+        (p.diff || {})[k]) + '</td>').join('') + '</tr>').join('') + '</table></details>').join('');
 })();
 
 // Per scope
@@ -1901,7 +2124,7 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
   for (const sc of A.scopes) for (const n of A.systems) {
     const v = sc.systems[n];
     h += '<tr><td>' + esc(sc.scope) + '</td><td>' + sc.messages + '</td><td><code>' + esc(n) + '</code></td>' +
-      keys.map(k => '<td>' + f2(v.point[k]) + '<small>' + iv(v.ci[k]) + '</small></td>').join('') + '</tr>';
+      keys.map(k => '<td>' + cellH(v.point[k], v.ci[k], v.n[k], k) + '</td>').join('') + '</tr>';
   }
   document.getElementById('scopes').innerHTML = h;
 })();
@@ -1921,7 +2144,10 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     'per message. <b>Quiet rate</b>: where the pool held nothing relevant, the share of messages where the system showed ' +
     'nothing. <b>Needed-hit rate</b>: where a needed memory existed, the share where at least one was shown. ' +
     'The pool is what any system showed plus the top of a plain search, so recall counts only memories some ' +
-    'method found.</p>';
+    'method found. <b>n</b>: the messages a rate is taken over; under ' + MINM + ', no interval and no difference. ' +
+    'Known limit: the plain search scores against every memory in the copy, those written after the message too, ' +
+    'and drops the later ones only afterwards, so its ranking of the earlier ones can differ a little from a search ' +
+    'run at the time; this changes only which memories reach the pool, never what a system showed.</p>';
 })();
 
 // Second signal: the same table and caution as the markdown
@@ -1961,8 +2187,11 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
         '<span class="chips">' + ids.map(i => chip(m, i)).join('') + '</span>' : '<span class="none">nothing shown</span>') + '</div>';
     }
     const missed = m.pool.filter(i => !shownAll.has(i) && m.ratings[String(i)] >= 1);
-    rows += '<div class="sys"><span class="sname">shown by none</span>' + (missed.length ?
-      '<span class="chips">' + missed.map(i => chip(m, i)).join('') + '</span>' : '<span class="none">no relevant memory missed</span>') + '</div>';
+    const at = i => !SWEPT ? '' : m.sweep_only[String(i)] ? '<small class="none">shown by sweep points: ' + esc(m.sweep_only[String(i)]) +
+      '</small>' : '<small class="none">no sweep point showed it</small>';
+    rows += '<div class="sys"><span class="sname">shown by no system at its own floor</span>' + (missed.length ?
+      '<span class="chips">' + missed.map(i => chip(m, i) + at(i)).join('') + '</span>' :
+      '<span class="none">no relevant memory missed</span>') + '</div>';
     if (m.looked_up.length) rows += '<div class="sys"><span class="sname">looked up</span><span class="chips">' +
       m.looked_up.map(i => chip(m, i)).join('') + '</span></div>';
     const needed = m.pool.some(i => m.ratings[String(i)] === 2);

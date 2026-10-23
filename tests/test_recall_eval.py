@@ -20,6 +20,7 @@ from simplex_cli import cli
 SINCE = "2026-10-01"
 COMPACTION = ("This session is being continued from a previous conversation that ran out of context. "
               "The summary below covers the earlier portion of the conversation.")
+NUDGE = "[Your previous response had no visible output. Please continue and produce a user-visible response.]"
 NAV_PROMPT = "why do agents re-snap after enable when the navmesh bake changes the walkable layer"
 NAVS = ("The navmesh bake uses the walkable layer only; agents re-snap after enable.",
         "Agents re-snap to the navmesh after enable when the walkable layer changes.",
@@ -86,6 +87,9 @@ def test_sample_skips_what_the_hooks_skip_and_keeps_short_messages(conv, capsys)
                "<ide_opened_file>The user opened a file</ide_opened_file>",
                "   ",
                COMPACTION,
+               NUDGE,                                                    # ruling R18
+               "[Image: source: /home/someone/Downloads/screen.png]",    # ruling R18
+               '[IMPORTANT: The user has invoked the "plan" skill, indicating they want you to follow it.]',
                ]
     for i, text in enumerate(skipped):
         conv.msg("s1", text, f"2026-10-02T10:00:{i:02d}.000Z")
@@ -95,13 +99,14 @@ def test_sample_skips_what_the_hooks_skip_and_keeps_short_messages(conv, capsys)
     kept = [conv.msg("s1", "continue", "2026-10-02T10:02:00.000Z"),
             conv.msg("s1", '<pasted_content id="a1">\nthe error text I copied</pasted_content>',
                      "2026-10-02T10:02:01.000Z"),
-            conv.msg("s1", "fix the navmesh bake please", "2026-10-02T10:02:02.000Z")]
+            conv.msg("s1", "fix the navmesh bake please", "2026-10-02T10:02:02.000Z"),
+            conv.msg("s1", "[Image #1] the screen is blank after the bake", "2026-10-02T10:02:03.000Z")]
     out, data = _sample(conv)
     assert [m["uuid"] for m in data["messages"]] == kept
     assert [m["prompt"] for m in data["messages"]][0] == "continue"
-    assert data["candidates"] == {"global": 3}
+    assert data["candidates"] == {"global": 4}
     assert data["kind"] == "recall-eval-sample" and data["version"] == 1 and data["since"] == SINCE
-    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 3 messages (global 3)"
+    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 4 messages (global 4)"
 
 
 def test_sample_keeps_the_earliest_of_an_exact_duplicate(conv):
@@ -690,9 +695,9 @@ def test_judge_records_a_per_call_overrun_failed_and_goes_on(tmp_path, monkeypat
     printed = capsys.readouterr().out.strip().splitlines()
     assert printed[:2] == [
         "WARN E002: the call passed --per-call-usd $0.30; recorded failed (per-call budget exceeded), the run goes "
-        "on; a higher --per-call-usd would judge it",
+        "on; rerun with the same --out and a higher --per-call-usd to judge it",
         "WARN E004: the call passed --per-call-usd $0.30; recorded failed (per-call budget exceeded), the run goes "
-        "on; a higher --per-call-usd would judge it"]
+        "on; rerun with the same --out and a higher --per-call-usd to judge it"]
     data = json.loads(out.read_text(encoding="utf-8"))
     status = {m["id"]: (m["status"], m["reason"], m["cost_usd"]) for m in data["messages"]}
     assert status["E002"] == ("failed", "per-call budget exceeded", pytest.approx(0.30))
@@ -701,10 +706,30 @@ def test_judge_records_a_per_call_overrun_failed_and_goes_on(tmp_path, monkeypat
     assert len(calls) == 5 and data["calls"] == 5                       # no retry for an overrun
     assert data["spent_usd"] == pytest.approx(0.05 * 3 + 0.30 + 0.31)
     assert not recall_eval.call_error_failure(data["messages"][1])      # a rerun does not pay it again
+    assert data["messages"][1]["per_call_usd"] == 0.30 and "per_call_usd" not in data["messages"][0]
     assert _judge(pool, out) == 0 and len(calls) == 5
+    assert _judge(pool, out, "--per-call-usd", "0.30") == 0 and len(calls) == 5   # the same cap: not again
+    capsys.readouterr()
+    # Ruling R17: a higher --per-call-usd on the same --out judges the over-cap messages again, and only those.
+    assert _judge(pool, out, "--dry-run", "--per-call-usd", "0.60") == 0
+    assert ("3 of 5 messages already judged in " + str(out) + ", $0.76 spent; 2 failed over a lower per-call cap "
+            "will be judged again at $0.60") in capsys.readouterr().out
+    monkeypatch.setattr(recall_eval, "call_judge", ok)
+    assert _judge(pool, out, "--per-call-usd", "0.60") == 0
+    assert capsys.readouterr().err.strip() == ("2 message(s) recorded failed over a lower per-call cap will be judged "
+                                               "again at $0.60: E002, E004")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert [(m["id"], m["status"]) for m in data["messages"]] == [(f"E00{i}", "ok") for i in range(1, 6)]
+    assert len(calls) == 7 and data["spent_usd"] == pytest.approx(0.05 * 5 + 0.30 + 0.31)   # the old spend stays
+    # An entry from before R17 records no cap: it stays failed whatever the cap.
+    old = {"status": "failed", "reason": "per-call budget exceeded"}
+    assert not recall_eval.over_cap_failure(old, 5.0)
+    assert recall_eval.over_cap_failure({**old, "per_call_usd": 0.3}, 0.31)
+    assert not recall_eval.over_cap_failure({**old, "per_call_usd": 0.3, "reason": "reply 1: x"}, 0.6)
     # The same envelope without the overrun flag is a call error: the run stops.
     monkeypatch.setattr(recall_eval, "call_judge", lambda *a, **k: {
         "reply": None, "cost_usd": 0.0, "error": "claude exited 1 (error): Not logged in", "budget_exceeded": False})
+    capsys.readouterr()
     assert _judge(pool, tmp_path / "eval" / "other.json") == 1
     assert "STOPPED call error: claude exited 1 (error): Not logged in" in capsys.readouterr().out
 
@@ -824,6 +849,12 @@ def test_judge_dry_run_estimates_and_calls_nothing(tmp_path, monkeypatch, capsys
     assert capsys.readouterr().out.strip().splitlines()[4] == (
         "budget: $11.00, $9.80 already spent, $1.20 left; the estimate fits the remaining budget, which holds $0.30 "
         "back for a retry")
+    # F13: everything in range judged and less than one cap left: no call, so nothing to fit.
+    assert _judge(pool, out, "--dry-run", "--limit", "1") == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == f"1 of 1 messages already judged in {out}, $9.80 spent"
+    assert lines[1].startswith("DRY RUN judge: 0 messages, 0 pooled memories,")
+    assert lines[4] == "budget: $10.00, $9.80 already spent, $0.20 left; nothing left to judge"
 
 
 def test_call_judge_runs_headless_claude_without_the_api_key(monkeypatch, tmp_path):
@@ -866,7 +897,8 @@ def test_metrics_on_a_hand_computed_fixture(tmp_path):
     judged = _judged_file(tmp_path, pool)
     pdata, sdata, _ = recall_eval.load_pool(pool)
     a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
-    assert a["counts"] == {"pool": 5, "ok": 4, "failed": 1, "not_judged": 0, "hook_skipped": 1}
+    assert a["counts"] == {"pool": 5, "ok": 4, "failed": 1, "failed_by": {"judge reply unusable twice": 1},
+                           "not_judged": 0, "hook_skipped": 1}
     assert a["systems"] == ["old", "today", "tree:V1"]
     today, tree, old = a["point"]["today"], a["point"]["tree:V1"], a["point"]["old"]
     # today shows 1,3 | 5 | - | -: relevant 1 of 3 shown; the pools hold 4 relevant (1,2 | - | 7 | 9), 2 needed (1, 7)
@@ -881,6 +913,12 @@ def test_metrics_on_a_hand_computed_fixture(tmp_path):
                     "f1": pytest.approx(6 / 7, abs=1e-4)}
     assert old["precision"] == pytest.approx(2 / 3, abs=1e-4) and old["recall"] == 0.5 and old["noise"] == 0.25
     assert a["diff"]["tree:V1"]["precision"]["point"] == pytest.approx(2 / 3, abs=1e-4)
+    # Ruling R15: the messages each metric is taken over. today rated memories in E001, E002; the pools of
+    # E001, E003, E004 held a relevant memory, of E001, E003 a needed one, of E002 nothing relevant.
+    assert a["n"]["today"] == {"shown_mean": 4, "precision": 2, "recall": 3, "needed_recall": 2, "noise": 4,
+                               "quiet": 1, "needed_hit": 2, "f1": 2}
+    assert all(v is None for v in a["ci"]["today"].values())                  # every one under 10 messages
+    assert {d["verdict"] for d in a["diff"]["tree:V1"].values()} == {"too few to compare"}
     assert "today" not in a["diff"] and a["best_tree"] == "tree:V1"
     fam = {f["family"]: [p["name"] for p in f["points"]] for f in a["sweep"]}
     assert fam == {"today": ["today@0.50", "today"], "tree:V1": ["tree:V1@0.50", "tree:V1"]}
@@ -934,9 +972,11 @@ def test_report_writes_both_files(tmp_path, capsys):
     assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
                              "--tree-note", "The tree copy renamed three nodes (SIMP-T9-001)."]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert lines[0] == f"OK report written to {out}: recall-eval.md, recall-comparison.html"
-    assert lines[1].startswith("today: precision 0.33 [") and ", F1 0.29" in lines[1]
-    assert lines[2].startswith("best tree system by F1: tree:V1: precision 1.00 [") and lines[2].endswith("F1 0.86")
+    assert lines[0] == f"OK report written to {out}: recall-eval.md, recall-comparison.html"   # a tree note: no WARN
+    assert lines[1].startswith("today: precision 0.33 (n=2) too few to compare, recall 0.25 (n=3) too few")
+    assert lines[1].endswith(", F1 0.29 (n=2) too few to compare")
+    assert lines[2].startswith("best tree system by F1: tree:V1: precision 1.00 (n=2) too few to compare")
+    assert lines[3].startswith("Best sweep point: tree:V1, the tree point with the highest F1: F1 0.86 (n=2)")
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
     for heading in ("## Provenance", "## Headline", "## Every system at its own floor", "## Floor sweep",
                     "### `today`", "## Per scope", "## Agreement"):
@@ -944,9 +984,10 @@ def test_report_writes_both_files(tmp_path, capsys):
     assert md.index("## Provenance") < md.index("## Headline") < md.index("## Every system") < md.index(
         "## Floor sweep") < md.index("## Per scope") < md.index("## Agreement")
     assert "Judge not cross-checked" in md and "| tree copy | The tree copy renamed three nodes (SIMP-T9-001). |" in md
-    assert "| failed | 1 (judge reply unusable twice" in md and recall_battery._sha256(judged) in md
-    assert "| `tree:V1` | 3 | 0.75 [" in md and "| `today` | 3 | 0.75 [" in md     # shown, then shown per message
-    assert "| `tree:V1` | 1.00 [" in md and "; +0.67 [" in md                  # headline: precision, its difference
+    assert "| failed | 1 (1 judge reply unusable twice); left out of the metrics |" in md
+    assert recall_battery._sha256(judged) in md
+    assert "| `tree:V1` | 3 | 0.75 (n=4) too few to compare |" in md        # shown, then shown per message
+    assert "| `tree:V1` | 1.00 (n=2) too few to compare |" in md            # headline: 4 messages, no interval
     assert (out / "recall-comparison.html").is_file()
     # A second judge on the same pool gives the agreement; one on another pool is refused.
     check = _judged_file(tmp_path, pool, name="check.json", model="claude-sonnet-5", effort="high",
@@ -955,7 +996,9 @@ def test_report_writes_both_files(tmp_path, capsys):
                              "--out-dir", str(out)]) == 0
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
     assert "Second judge: claude-sonnet-5, effort high" in md and "| 9 | 0.89 | 0.89 |" in md
-    capsys.readouterr()
+    # Ruling R19: without --tree-note the report says what is missing.
+    assert capsys.readouterr().out.splitlines()[0] == ("WARN no --tree-note given: say how the tree copy differs from "
+                                                       "the automatic build, if it does")
     other = tmp_path / "other"
     other.mkdir()
     _, pool2 = _eval_files(other, fixture=FIXTURE[:2])
@@ -1133,6 +1176,21 @@ def test_a_turn_ends_at_slash_commands_and_compaction_not_at_harness_prompts(con
     conv.session("s9")
     first = conv.msg("s9", "read the navmesh memories and tell me what they say", T1)
     conv.msg("s9", READ.format(1), T1, role="assistant", kind="tool_use", uuid="e1#toolu_e1")
+    # Ruling R14: none of these harness-written rows ends the turn (their shapes as stored, 2026-10-23).
+    for k, row in enumerate(("Base directory for this skill: /home/someone/.claude/skills/debugging\n\n# Debugging",
+                             "[Image: source: /home/someone/Downloads/shot.png]",
+                             "[Image: original 1440x3120, displayed at 923x2000. Multiply coordinates by 1.56.]",
+                             "[Usage limit reached; a short grace allowance remains, then this turn is cut off.]",
+                             "[Earlier usage-limit notes no longer apply. Continue working normally.]",
+                             "[Request interrupted by user for tool use]", "[Request interrupted by user]",
+                             "<bash-stdout>To github.com:someone/repo.git</bash-stdout><bash-stderr></bash-stderr>",
+                             "<local-command-caveat>Caveat: the messages below were generated</local-command-caveat>",
+                             "<local-command-stdout>Enabled plan mode</local-command-stdout>",
+                             "<system-reminder>a reminder</system-reminder>", NUDGE,
+                             '[IMPORTANT: The user has invoked the "plan" skill, indicating they want you to follow it.]',
+                             "Stop hook feedback: the tests have not run", "")):
+        conv.msg("s9", row, T1)
+        conv.msg("s9", READ.format(100 + k), T1, role="assistant", kind="tool_use", uuid=f"h{k}#toolu_h{k}")
     conv.msg("s9", hook_state.HARNESS_PROMPT_PREFIXES[0] + "limit has reset, continue", T1)     # does not end it
     conv.msg("s9", "<task-notification>\n<summary>done</summary>\n</task-notification>", T1)   # does not end it
     conv.msg("s9", READ.format(2), T1, role="assistant", kind="tool_use", uuid="e2#toolu_e2")
@@ -1142,9 +1200,14 @@ def test_a_turn_ends_at_slash_commands_and_compaction_not_at_harness_prompts(con
     conv.msg("s9", READ.format(4), T1, role="assistant", kind="tool_use", uuid="e4#toolu_e4")
     conv.msg("s9", COMPACTION, T1)                                                              # ends it too
     conv.msg("s9", READ.format(5), T1, role="assistant", kind="tool_use", uuid="e5#toolu_e5")
-    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, first)) == [1, 2]
+    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, first)) == [1, 2] + list(range(100, 115))
     assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, second)) == []      # starts on a tool row
     assert recall_eval.turn_after(conv.con, "no-such-uuid") is None
+    # What the user typed ends a turn: a prompt (a paste of their own too), a slash command, a `!` command.
+    for typed in ("why is the bake slow", "[Image #1] the screen is blank", '<pasted_content id="a1">the log',
+                  "/clear", "<command-message>cad:cad</command-message>", "<bash-input>git status</bash-input>",
+                  COMPACTION):
+        assert recall_eval.ends_turn(typed), typed
 
 
 def test_same_prompt_matches_a_cut_excerpt_only_at_the_hook_cap():
@@ -1226,27 +1289,32 @@ def test_compaction_summaries_share_one_prefix_with_the_audit():
 
 
 def test_pool_leaves_out_an_already_sampled_compaction_summary(ev, capsys):
-    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": COMPACTION}, {"prompt": "continue"}])
+    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": COMPACTION}, {"prompt": "continue"}, {"prompt": NUDGE},
+                        {"prompt": "[Image: source: /home/someone/shot.png]"}])
     code, data = _pool(ev, sample)
     assert code == 0
-    assert [r["id"] for r in data["messages"]] == ["E001", "E003"] and data["harness_written"] == ["E002"]
-    assert capsys.readouterr().out.strip().endswith("s; 1 harness-written message left out (E002)")
+    assert [r["id"] for r in data["messages"]] == ["E001", "E003"]
+    assert data["harness_written"] == ["E002", "E004", "E005"]
+    assert capsys.readouterr().out.strip().endswith("s; 3 harness-written messages left out (E002, E004, E005)")
 
 
 def test_report_leaves_out_an_already_sampled_compaction_summary(tmp_path, capsys):
-    _, pool = _eval_files(tmp_path, prompts={"E002": COMPACTION})
+    """Rulings R11, R18: a compaction summary and a no-visible-output nudge, sampled
+    before sample skipped them, are left out together."""
+    _, pool = _eval_files(tmp_path, prompts={"E002": COMPACTION, "E005": NUDGE})
     judged = _judged_file(tmp_path, pool)
     check = _judged_file(tmp_path, pool, name="check.json", model="claude-sonnet-5", effort="high")
     assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--check", str(check)]) == 0
     md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
-    assert ("| harness-written | 1 harness-written message left out (E002): compaction summaries, not the user's "
-            "words, left out of every count (ruling R11) |") in md
-    assert "| messages | 4 in the pool; 3 judged and counted, 0 not judged |" in md
+    assert ("| harness-written | 2 harness-written messages left out (E002, E005): compaction summaries and other "
+            "harness text, not the user's words, left out of every count (rulings R11, R18) |") in md
+    assert "| messages | 3 in the pool; 3 judged and counted, 0 not judged |" in md
+    assert "| failed | 0; left out of the metrics |" in md                  # E005, the failed one, is left out
     assert "| 7 | 1.00 | 1.00 |" in md                      # the agreement leaves E002's two memories out too
     page = (pool.parent / "recall-comparison.html").read_text(encoding="utf-8")
     data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
-    assert [m["id"] for m in data["messages"]] == ["E001", "E003", "E004", "E005"]
-    assert any(r["what"] == "harness-written" and r["value"].startswith("1 harness-written") for r in data["provenance"])
+    assert [m["id"] for m in data["messages"]] == ["E001", "E003", "E004"]
+    assert any(r["what"] == "harness-written" and r["value"].startswith("2 harness-written") for r in data["provenance"])
     # Without one, the row says none were left out.
     (tmp_path / "plain").mkdir()
     _, pool2 = _eval_files(tmp_path / "plain")
@@ -1254,3 +1322,163 @@ def test_report_leaves_out_an_already_sampled_compaction_summary(tmp_path, capsy
     assert recall_eval.main(["report", "--pool", str(pool2), "--judged", str(judged2)]) == 0
     assert "| harness-written | 0 harness-written messages left out: " in (pool2.parent / "recall-eval.md").read_text(
         encoding="utf-8")
+
+
+# --- the whole-branch review's fixes (final fix of SIMP-D1-155) --------------
+
+def _scaled(k):
+    """FIXTURE's five messages k times over, with fresh ids (E001 ... E0nn)."""
+    return [(f"E{i * len(FIXTURE) + j + 1:03d}", *row[1:]) for i in range(k) for j, row in enumerate(FIXTURE)]
+
+
+def _page_data(page_dir):
+    page = (page_dir / "recall-comparison.html").read_text(encoding="utf-8")
+    blob = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1)
+    return page, json.loads(blob)
+
+
+def test_every_sweep_point_has_intervals_and_the_paired_difference(tmp_path, capsys):
+    """Ruling R13: the sweep points get the same 95% intervals and paired
+    difference from today as the own-floor systems, over the same resamples,
+    and a best-sweep-point line with its caution."""
+    fixture = _scaled(5)                     # 20 judged messages, 5 failed
+    _, pool = _eval_files(tmp_path, fixture=fixture)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    points = {p["name"]: p for fam in a["sweep"] for p in fam["points"]}
+    swept = points["tree:V1@0.50"]           # shows memories in 3 of the 4 base messages: precision over 15
+    assert swept["n"]["precision"] == 15 and swept["ci"]["precision"] is not None
+    assert swept["diff"]["precision"]["ci"] is not None and swept["diff"]["precision"]["verdict"] != "n/a"
+    assert points["today@0.50"]["diff"]["recall"]["point"] == 0.0              # the same as today at 0.90
+    assert points["tree:V1"]["ci"] == a["ci"]["tree:V1"] and points["today"]["diff"] is None
+    # The same resamples: the own-floor intervals equal a bootstrap over the own-floor systems alone.
+    status = {m["id"]: m for m in json.loads(judged.read_text(encoding="utf-8"))["messages"]}
+    rows = [r for r in pdata["messages"] if status[r["id"]]["status"] == "ok"]
+    ratings = {m: v["ratings"] for m, v in status.items() if v["status"] == "ok"}
+    own = {n: recall_eval.columns(rows, ratings, n) for n in a["systems"]}
+    alone = recall_eval.bootstrap(own, list(range(len(rows))))
+    assert a["ci"]["tree:V1"]["recall"] == alone["ci"]["tree:V1"]["recall"]
+    assert a["diff"]["tree:V1"]["recall"]["ci"] == alone["diff"]["tree:V1"]["recall"]["ci"]
+    assert a["best_sweep"] == {"name": "tree:V1", "points": 2}     # F1 0.86 at its own floor, 0.50 at 0.50
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
+    assert "(no intervals)" not in md and "over the same resamples" in sweep
+    best = next(line for line in sweep.splitlines() if line.startswith("Best sweep point:"))
+    assert best == printed[-1]
+    assert best.startswith("Best sweep point: tree:V1, the tree point with the highest F1: F1 0.86 [")
+    assert "; against today: precision +" in best and best.endswith(
+        "Caution: picked from 2 points on this one sample; a fresh sample is needed to confirm it.")
+    row = next(line for line in sweep.splitlines() if "`tree:V1@0.50`" in line)
+    assert re.search(r"\| 0\.38 \[\d\.\d\d, \d\.\d\d\] \(n=15\); [+-]\d\.\d\d \[[+-]\d\.\d\d, [+-]\d\.\d\d\] ", row), row
+    page, data = _page_data(out)
+    assert "Every number carries a 95% interval" not in page and "sweep points included" in page
+    assert data["best_sweep"] == best and 'id="sweeptables"' in page
+    assert data["analysis"]["sweep"][0]["points"][0]["ci"]["precision"] is not None
+
+
+def test_a_rate_over_fewer_than_ten_messages_shows_its_count_not_an_interval(tmp_path, capsys):
+    """Ruling R15: every rate shows its n; under 10 messages, the count and
+    'too few to compare' instead of an interval and a difference, everywhere."""
+    fixture = _scaled(5)
+    _, pool = _eval_files(tmp_path, fixture=fixture)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    # today rated memories in E001 and E002 of each copy (10), the quiet rate is over E002 alone (5)
+    assert a["n"]["today"]["precision"] == 10 and a["n"]["today"]["quiet"] == 5
+    assert a["ci"]["today"]["precision"] is not None and a["ci"]["today"]["quiet"] is None
+    assert a["diff"]["tree:V1"]["quiet"] == {"point": 1.0, "ci": None, "verdict": "too few to compare"}
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"]) == 0
+    today = capsys.readouterr().out.splitlines()[1]
+    assert re.match(r"today: precision 0\.33 \[\d\.\d\d, \d\.\d\d\] \(n=10\), recall 0\.25 \[", today), today
+    assert "quiet rate 0.00 (n=5) too few to compare" in today
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    head = md[md.index("## Headline"):md.index("## Every system")]
+    tree = next(line for line in head.splitlines() if line.startswith("| `tree:V1` |"))
+    assert tree.endswith("| 1.00 (n=5) too few to compare |")              # quiet: no interval, no difference
+    assert re.search(r"\| 1\.00 \[1\.00, 1\.00\] \(n=10\); \+0\.67 \[", tree), tree   # precision: both
+    every = md[md.index("## Every system"):md.index("## Floor sweep")]
+    assert "(n=15)" in every and "| 0.00 (n=5) too few to compare |" in every
+    scopes = md[md.index("## Per scope"):md.index("## Agreement")]
+    glob = next(line for line in scopes.splitlines() if line.startswith("| global | 10 | `today` |"))
+    assert "| n/a (n=0) too few to compare |" in glob                       # today shows nothing in global
+    _, data = _page_data(out)
+    assert data["analysis"]["n"]["today"]["quiet"] == 5 and data["analysis"]["min_messages"] == 10
+    assert data["analysis"]["scopes"][0]["systems"]["today"]["n"]["precision"] == 10
+
+
+def test_report_labels_failures_by_cause(tmp_path):
+    """F12: the provenance counts failed messages per cause."""
+    _, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    data = json.loads(judged.read_text(encoding="utf-8"))
+    for m in data["messages"]:
+        if m["id"] == "E003":
+            m.update(status="failed", ratings={}, reason="per-call budget exceeded", per_call_usd=0.3)
+        if m["id"] == "E004":
+            m.update(status="failed", ratings={}, reason="reply 1: claude exited 1 (error): limit")
+    judged.write_text(json.dumps(data), encoding="utf-8")
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
+    md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
+    assert ("| failed | 3 (1 call error, 1 judge reply unusable twice, 1 per-call budget exceeded); left out of "
+            "the metrics |") in md
+
+
+def test_the_explorer_names_the_sweep_points_that_showed_a_missed_memory(tmp_path):
+    """F24: a relevant memory no system showed at its own floor is listed so, with
+    the sweep points that showed it."""
+    fixture = [("E001", "alpha", False, [1, 2, 3], {"today": [1], "today@0.50": [2], "tree:V1@0.50": [2]},
+                {1: 1, 2: 2, 3: 1})]
+    _, pool = _eval_files(tmp_path, fixture=fixture)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
+    page, data = _page_data(pool.parent)
+    assert data["messages"][0]["sweep_only"] == {"2": "today at 0.50; tree:V1 at 0.50", "3": ""}
+    assert "shown by no system at its own floor" in page and "shown by none" not in page
+    assert "shown by sweep points: " in page
+
+
+def test_sample_takes_the_scope_the_hook_logged(conv):
+    """F1: a message the memory-recall hook logged in recall_log takes the scope
+    it logged; one without a row (or a row without a scope) keeps the rebuilt one."""
+    conv.session("brain", branch="develop")
+    conv.session("stamped", branch="develop", stamp="alpha")
+    logged = conv.msg("brain", "a prompt the hook resolved to the alpha project", "2026-10-02T10:00:00.000Z")
+    plain = conv.msg("brain", "a prompt the hook never logged", "2026-10-02T10:00:01.000Z")
+    unscoped = conv.msg("brain", "a prompt logged before the scope column", "2026-10-02T10:00:02.000Z")
+    stamped = conv.msg("stamped", "a stamped prompt the hook resolved to global", "2026-10-02T10:00:03.000Z")
+    hook_state.log_recall("brain", "a prompt the hook resolved to the alpha project", scope="alpha")
+    hook_state.log_recall("brain", "a prompt logged before the scope column", scope=None)
+    hook_state.log_recall("stamped", "a stamped prompt the hook resolved to global", scope="global")
+    hook_state.log_recall("other", "a prompt the hook never logged", scope="alpha")      # another session
+    _, data = _sample(conv)
+    scope = {m["uuid"]: m["scope"] for m in data["messages"]}
+    assert scope == {logged: "alpha", plain: "global", unscoped: "global", stamped: "global"}
+
+
+def test_the_second_signal_says_what_it_cannot_show(lk):
+    """Ruling R16: the caution says the signal counts today's misses, can only
+    credit systems unlike today, is no check of the judge, and loses search ids
+    past ingest's tool-result clip."""
+    _, _, pool, sample = lk.files([{}, {}, {}])
+    text = recall_eval.lookup_caution(recall_eval.lookups(pool, sample))
+    ingest, _ = memory_tree._conversation_modules()
+    assert "cross-check" not in text and "It is not a check of the judge." in text
+    assert "because today's recall did not show it" in text and "can only credit systems that differ from today" in text
+    assert f"Ingest keeps only the first {ingest.TOOL_RESULT_CHARS} characters of a tool result" in text
+
+
+def test_the_page_names_the_plain_search_limit(tmp_path):
+    """F2, accepted as a limit: the page's metrics box names it."""
+    _, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
+    page, _ = _page_data(pool.parent)
+    assert "Known limit: the plain search scores against every memory in the copy" in page
