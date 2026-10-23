@@ -1395,6 +1395,86 @@ def ranking(cols: dict, names: list, routed: list, total: list, by_scope: dict, 
                                for s in scope_order if len(by_scope[s]) < MIN_MESSAGES]}
 
 
+# Two judges side by side (SIMP-D1-168): each judge's metrics and its own
+# ranking (the ranking above, over every message) on the messages both rated.
+JUDGE_KEYS = ("precision", "f1", "needed_hit", "noise")
+JUDGES_NOTE = ("The ranking is recomputed per judge on these messages; where the judges disagree on the winner, "
+               "read the metric columns, not the score.")
+
+
+def judge_label(judged: dict) -> str:
+    """A judge by its model and effort, as the judged file records them."""
+    return f"{judged.get('model')} {judged.get('effort')}"
+
+
+def _ok_ids(judged: dict) -> set:
+    return {m["id"] for m in judged.get("messages") or [] if m["status"] == "ok"}
+
+
+def _judge_ranking(pool: dict, judged: dict, ids: set, names: list, routed: list) -> dict:
+    """ranking()'s table over every message for one judge, on the pool
+    messages in `ids` only."""
+    ratings = {m["id"]: m["ratings"] for m in judged.get("messages") or []
+               if m["status"] == "ok" and m["id"] in ids}
+    rows = [r for r in pool.get("messages") or [] if r["id"] in ratings]
+    cols = {n: columns(rows, ratings, n) for n in ranked_systems(names)}
+    return ranking(cols, names, routed, list(range(len(rows))), {}, [])["all"]
+
+
+def _best_overall(label: str, table: dict) -> str:
+    rows = table["rows"]
+    if not rows or rows[0]["overall"] is None:
+        return f"best overall ({label}): no overall score"
+    return f"best overall ({label}): {rows[0]['name']} {rows[0]['overall']:.1f}"
+
+
+def judges(pool: dict, judged: dict, check: dict, names: list, routed: list) -> dict:
+    """The two judges compared like for like: on the pool messages both rated
+    with status ok, per ranked system (K1) the JUDGE_KEYS metrics and the
+    overall score of each judge's own ranking, and the difference check minus
+    main (None where either side is missing or under MIN_MESSAGES messages).
+    Rows in the main judge's overall order; none when the overlap is under
+    MIN_MESSAGES. Columns are named by model and effort, `main` and `check`
+    when both judges have the same."""
+    pooled = {r["id"] for r in pool.get("messages") or []}
+    main_ok, check_ok = _ok_ids(judged) & pooled, _ok_ids(check) & pooled
+    both = main_ok & check_ok
+    lm, lc = judge_label(judged), judge_label(check)
+    labels = [lm, lc] if lm != lc else ["main", "check"]
+    out = {"labels": labels, "messages": len(both), "main_messages": len(main_ok), "check_messages": len(check_ok),
+           "keys": list(JUDGE_KEYS), "too_few": len(both) < MIN_MESSAGES, "note": JUDGES_NOTE, "rows": [],
+           "notes": [], "best_lines": [], "check_best": None}
+    lead = f"On the {len(both)} messages both judges rated"
+    if out["too_few"]:
+        out["intro"] = f"{lead}: {TOO_FEW} (under {MIN_MESSAGES})."
+        return out
+    intro = (f"{lead}: main judge {judged.get('model')}, effort {judged.get('effort')} (columns {labels[0]}), check "
+             f"judge {check.get('model')}, effort {check.get('effort')} (columns {labels[1]}); a difference is "
+             f"{labels[1]} minus {labels[0]}.")
+    if len(both) < max(len(main_ok), len(check_ok)):
+        intro += (f" The main judge rated {len(main_ok)} messages and the check judge {len(check_ok)}: every value "
+                  f"here, the main judge's too, is computed on the {len(both)} both rated only.")
+    out["intro"] = intro
+    m, c = (_judge_ranking(pool, j, both, names, routed) for j in (judged, check))
+    other = {r["name"]: r for r in c["rows"]}
+    for r in m["rows"]:
+        o = other[r["name"]]
+        cells = {}
+        for k in JUDGE_KEYS:
+            a, b, n = r["values"][k], o["values"][k], [r["n"][k], o["n"][k]]
+            few = min(n) < MIN_MESSAGES
+            cells[k] = {"main": a, "check": b, "n": n, "too_few": few,
+                        "diff": None if few or a is None or b is None else round(b - a, 4)}
+        a, b = r["overall"], o["overall"]
+        cells["overall"] = {"main": a, "check": b, "diff": None if a is None or b is None else round(b - a, 1)}
+        out["rows"].append({"name": r["name"], "headline_point": r["headline_point"], "cells": cells})
+    out["notes"] = [f"{label}: {note}" for label, t in zip(labels, (m, c)) for note in t["notes"]]
+    out["best_lines"] = [_best_overall(label, t) for label, t in zip(labels, (m, c))]
+    if c["rows"] and c["rows"][0]["overall"] is not None:
+        out["check_best"] = f"best overall (check {lc}): {c['rows'][0]['name']} {c['rows'][0]['overall']:.1f}"
+    return out
+
+
 def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     """Everything the markdown and the page show, from the pool and judged files.
     Every system, sweep points included, gets its 95% intervals and its paired
@@ -1460,6 +1540,7 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
             "best_sweep": bare.get("sweep"), "best_by_family": by_family,
             "ranking": ranking(cols, names, routed, full, by_scope, scope_order),
             "agreement": agreement(judged, check) if check is not None else None,
+            "judges": judges(pool, judged, check, names, routed) if check is not None else None,
             "counts": {"pool": len(pool.get("messages") or []), "ok": len(rows), "failed": len(failed),
                        "failed_by": {c: causes[c] for c in sorted(causes)},
                        "not_judged": len(pool.get("messages") or []) - len(status),
@@ -2034,6 +2115,40 @@ def rank_line(a: dict):
     return f"best overall: {rows[0]['name']} {rows[0]['overall']:.1f} ({groups})"
 
 
+def _judge_cells(cell: dict, key: str) -> list:
+    """One metric's (or the overall score's) three cells: main, check, difference."""
+    if key == "overall":
+        return [ABSENT if v is None else f"{v:.1f}" for v in (cell["main"], cell["check"])] + [
+            ABSENT if cell["diff"] is None else f"{cell['diff']:+.1f}"]
+    vals = [_f(v) + (f" (n={n})" if n < MIN_MESSAGES else "") for v, n in zip((cell["main"], cell["check"]), cell["n"])]
+    return vals + [TOO_FEW if cell["too_few"] else _signed(cell["diff"])]
+
+
+def md_judges(ctx: dict) -> list:
+    """Two judges side by side (SIMP-D1-168); nothing without a --check file."""
+    j = ctx["analysis"].get("judges")
+    if j is None:
+        return []
+    out = ["## Judges side by side", "", j["intro"]]
+    if j["too_few"]:
+        return out
+    if not j["rows"]:
+        return out + ["", "No system to rank."]
+    lm, lc = j["labels"]
+    keys = j["keys"] + ["overall"]
+    headers, dirs = ["system"], [None]
+    for k in keys:
+        name = "overall" if k == "overall" else _header(k)
+        diff = "overall" if k == "overall" else _label(k)
+        headers += [f"{name} ({lm})", f"{name} ({lc})", f"{diff} difference ({lc} minus {lm})"]
+        dirs += [SCORE, SCORE, None] if k == "overall" else [k, k, None]
+    rows = [[_rank_name(r["name"])] + [c for k in keys for c in _judge_cells(r["cells"][k], k)] for r in j["rows"]]
+    out += [""] + _table(headers, [_dir_row(dirs)] + rows) + [""]
+    if j["notes"]:
+        out += [f"- {note}" for note in j["notes"]] + [""]
+    return out + [f"- {line}" for line in j["best_lines"]] + ["", j["note"]]
+
+
 def md_agreement(ctx: dict) -> list:
     ag = ctx["analysis"]["agreement"]
     if ag is None:
@@ -2060,13 +2175,16 @@ def md_lookups(ctx: dict) -> list:
                         [[e["id"], ", ".join(f"#{i}" for i in e["looked_up"])] for e in lk["per_message"]])
 
 
-MD_SECTIONS = (md_provenance, md_headline, md_ranking, md_metrics, md_sweep, md_scopes, md_agreement, md_lookups)
+MD_SECTIONS = (md_provenance, md_headline, md_ranking, md_judges, md_metrics, md_sweep, md_scopes, md_agreement,
+               md_lookups)
 
 
 def render_md(ctx: dict) -> str:
     lines = ["# Recall evaluation: today's recall against the memory tree", ""]
     for section in MD_SECTIONS:
-        lines += section(ctx) + [""]
+        body = section(ctx)
+        if body:                    # a section with nothing to say (md_judges without --check) is left out
+            lines += body + [""]
     return "\n".join(lines)
 
 
@@ -2273,6 +2391,8 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
         print(line)
     if rank_line(analysis):
         print(rank_line(analysis))
+    if (analysis.get("judges") or {}).get("check_best"):
+        print(analysis["judges"]["check_best"])
     if open_it:
         try:
             open_page(out_dir / PAGE_NAME)
@@ -2382,6 +2502,12 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 <h2>Overall ranking</h2>
 <p class="sub" id="rankintro"></p>
 <div id="ranking"></div>
+
+<div id="judgesec" hidden>
+<h2>Judges side by side</h2>
+<p class="sub" id="judgesintro"></p>
+<div id="judges"></div>
+</div>
 
 <h2>Every system at its own floor</h2>
 <div class="bars" id="bars"></div>
@@ -2520,6 +2646,35 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
   if (R.too_few_scopes.length) out += '<p class="sub">Too few messages to rank (under ' + MINM + '): ' +
     R.too_few_scopes.map(sc => esc(sc.scope) + ' (' + sc.messages + ')').join(', ') + '.</p>';
   document.getElementById('ranking').innerHTML = out;
+})();
+
+// Judges side by side (SIMP-D1-168): the same table as the markdown, from A.judges; only with a second judge
+(function () {
+  const J = A.judges;
+  if (!J) return;
+  document.getElementById('judgesec').hidden = false;
+  document.getElementById('judgesintro').textContent = J.intro;
+  if (J.too_few) return;
+  if (!J.rows.length) { document.getElementById('judges').innerHTML = '<p>No system to rank.</p>'; return; }
+  const [lm, lc] = J.labels, keys = J.keys.concat(['overall']);
+  const one = v => v == null ? esc(D.absent) : v.toFixed(1);
+  const cells = (c, k) => k === 'overall' ? [one(c.main), one(c.check), c.diff == null ? esc(D.absent) :
+      (c.diff >= 0 ? '+' : '−') + Math.abs(c.diff).toFixed(1)] :
+    [0, 1].map(i => f2([c.main, c.check][i]) + (c.n[i] < MINM ? ' (n=' + c.n[i] + ')' : ''))
+      .concat([c.too_few ? esc(TOO) : sg(c.diff)]);
+  let h = '<div class="panel"><div class="scroll"><table><thead><tr><th>system</th>' + keys.map(k => {
+    const name = k === 'overall' ? 'overall' : label(k), diff = k === 'overall' ? 'overall' :
+      A.metric_defs.find(m => m.key === k).label;
+    return '<th>' + esc(name + ' (' + lm + ')') + '</th><th>' + esc(name + ' (' + lc + ')') + '</th><th>' +
+      esc(diff + ' difference (' + lc + ' minus ' + lm + ')') + '</th>';
+  }).join('') + '</tr>' + dirRow([null].concat(keys.flatMap(k => k === 'overall' ? ['score', 'score', null] :
+    [k, k, null]))) + '</thead><tbody>';
+  for (const row of J.rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
+    '<small>headline point, fixed in advance</small>' : '') + '</td>' +
+    keys.flatMap(k => cells(row.cells[k], k)).map(c => '<td>' + c + '</td>').join('') + '</tr>';
+  h += '</tbody></table></div>' + J.notes.concat(J.best_lines, [J.note]).map(n =>
+    '<p class="meaning">' + esc(n) + '</p>').join('') + '</div>';
+  document.getElementById('judges').innerHTML = h;
 })();
 
 // Bars: one chart per metric, every own-floor system, interval whiskers

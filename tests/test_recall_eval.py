@@ -2069,3 +2069,144 @@ def test_an_older_pool_is_ranked_with_the_systems_it_has(tmp_path, capsys):
     assert not any(line.startswith("best overall:") for line in printed)
     md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
     assert "## Overall ranking" in md and "| `tree:V1` |" in md
+
+
+# --- two judges side by side (SIMP-D1-168) ----------------------------------
+
+def _judges_files(tmp_path, check_rows=None, flip=None, model="claude-opus-5-5", effort="high"):
+    """RANK_ROWS five times over (15 messages), a main judge and a check judge;
+    the check judge rates the first `check_rows` messages only, with `flip`."""
+    fixture = [(f"R{i:03d}", scope, False, pooled, shown, ratings)
+               for i, (scope, pooled, shown, ratings) in enumerate(RANK_ROWS * 5)]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=RANK_SYSTEMS)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    check = _judged_file(tmp_path, pool, fixture=fixture[:check_rows] if check_rows else fixture, name="check.json",
+                         model=model, effort=effort, flip=flip)
+    return fixture, pool, judged, check
+
+
+def _report(pool, judged, out, check=None):
+    return recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"] + (["--check", str(check)] if check else []))
+
+
+def _judges_md(out):
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    return md, md[md.index("## Judges side by side"):md.index("## Every system")]
+
+
+def test_judges_side_by_side_show_both_values_and_the_difference(tmp_path, capsys):
+    """Memory 3 rated 0 by the main judge, 1 by the check judge: today's
+    precision and noise change, its needed-hit rate does not (difference 0)."""
+    fixture, pool, judged, check = _judges_files(tmp_path, flip={(f"R{i:03d}", 3): 1 for i in range(15)})
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    md, sec = _judges_md(out)
+    assert md.index("## Overall ranking") < md.index("## Judges side by side") < md.index("## Every system")
+    assert md.index("## Agreement") > md.index("## Per scope")                  # the agreement stays where it was
+    lines = sec.splitlines()
+    assert lines[2].startswith("On the 15 messages both judges rated: main judge claude-opus-5-5, effort low")
+    assert "The main judge rated" not in sec                                    # a full overlap says no more
+    header = next(line for line in lines if line.startswith("| system |"))
+    assert header.startswith("| system | precision ↑ (claude-opus-5-5 low) | precision ↑ (claude-opus-5-5 high) | "
+                             "precision difference (claude-opus-5-5 high minus claude-opus-5-5 low) | F1 ↑ (")
+    assert header.endswith("| overall (claude-opus-5-5 low) | overall (claude-opus-5-5 high) | "
+                           "overall difference (claude-opus-5-5 high minus claude-opus-5-5 low) |")
+    sub = lines[lines.index(header) + 2]
+    hb, lb = "*higher is better*", "*lower is better*"
+    assert sub == "|  | " + " | ".join([hb, hb, ""] * 3 + [lb, lb, ""] + [hb, hb, ""]) + " |"
+    # today shows 1, 3 | 4 | -: precision 1 of 3 relevant, then 2 of 3; noise 2 per 3 messages, then 1.
+    today = next(line for line in lines if line.startswith("| `today` |")).split(" | ")
+    assert today[1:4] == ["0.33", "0.67", "+0.33"]                               # precision
+    assert today[7:10] == ["0.50", "0.50", "+0.00"]                              # needed-hit rate: unchanged
+    assert today[10:13] == ["0.67", "0.33", "-0.33"]                             # noise per message
+    # The overall scores are each judge's own ranking (the one above for the main judge).
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    own = {name: recall_eval.analyse(pdata, sdata, json.loads(path.read_text(encoding="utf-8")))["ranking"]["all"]
+           for name, path in (("main", judged), ("check", check))}
+    _, data = _page_data(out)
+    j = data["analysis"]["judges"]
+    assert [r["name"] for r in j["rows"]] == [r["name"] for r in own["main"]["rows"]]
+    for row in j["rows"]:
+        for side in ("main", "check"):
+            mine = next(r for r in own[side]["rows"] if r["name"] == row["name"])
+            assert row["cells"]["overall"][side] == mine["overall"]
+            assert row["cells"]["precision"][side] == mine["values"]["precision"]
+    top_m, top_c = own["main"]["rows"][0], own["check"]["rows"][0]
+    assert f"- best overall (claude-opus-5-5 low): {top_m['name']} {top_m['overall']:.1f}" in sec
+    assert f"- best overall (claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}" in sec
+    assert recall_eval.JUDGES_NOTE in sec
+    # The command keeps its best-overall line and adds the check judge's.
+    assert printed[-2].startswith(f"best overall: {top_m['name']} {top_m['overall']:.1f} (")
+    assert printed[-1] == f"best overall (check claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}"
+    page = (out / "recall-comparison.html").read_text(encoding="utf-8")
+    assert page.index('id="ranking"') < page.index("<h2>Judges side by side") < page.index("<h2>Every system")
+
+
+def test_judges_side_by_side_on_a_partial_check_use_the_overlap_for_both(tmp_path, capsys):
+    """A check file of 13 of the 15 messages: the section's counts and the main
+    judge's values are those of the 13, not of all 15."""
+    _, pool, judged, check = _judges_files(tmp_path, check_rows=13)
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    _, sec = _judges_md(out)
+    assert sec.splitlines()[2].startswith("On the 13 messages both judges rated:")
+    assert ("The main judge rated 15 messages and the check judge 13: every value here, the main judge's too, is "
+            "computed on the 13 both rated only.") in sec
+    _, data = _page_data(out)
+    today = next(r for r in data["analysis"]["judges"]["rows"] if r["name"] == "today")["cells"]
+    # today's noise: 9 memories rated 0 over 13 messages, against 10 over 15 on every message.
+    assert today["noise"]["main"] == round(9 / 13, 4) and data["analysis"]["point"]["today"]["noise"] == round(10 / 15, 4)
+    assert today["noise"]["diff"] == 0.0
+    # precision over the 9 of the 13 where today showed a rated memory (5 relevant of 14 shown, 0.33 on all
+    # 15): its count, and no difference.
+    assert today["precision"]["n"] == [9, 9] and today["precision"]["too_few"]
+    row = next(line for line in sec.splitlines() if line.startswith("| `today` |")).split(" | ")
+    assert row[1:4] == ["0.36 (n=9)", "0.36 (n=9)", "too few to compare"]
+
+
+def test_judges_side_by_side_under_ten_shared_messages_say_too_few(tmp_path, capsys):
+    _, pool, judged, check = _judges_files(tmp_path, check_rows=9)
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    printed = capsys.readouterr().out
+    _, sec = _judges_md(out)
+    assert sec.strip().splitlines() == ["## Judges side by side", "",
+                                        "On the 9 messages both judges rated: too few to compare (under 10)."]
+    assert "best overall (check" not in printed
+    _, data = _page_data(out)
+    assert data["analysis"]["judges"]["too_few"] and data["analysis"]["judges"]["rows"] == []
+
+
+def test_judges_with_the_same_model_and_effort_are_named_main_and_check(tmp_path, capsys):
+    _, pool, judged, check = _judges_files(tmp_path, effort="low")
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    _, sec = _judges_md(out)
+    header = next(line for line in sec.splitlines() if line.startswith("| system |"))
+    assert header.startswith("| system | precision ↑ (main) | precision ↑ (check) | precision difference (check "
+                             "minus main) |")
+    assert "- best overall (main): " in sec and "- best overall (check): " in sec
+    assert printed[-1].startswith("best overall (check claude-opus-5-5 low): ")
+    today = next(line for line in sec.splitlines() if line.startswith("| `today` |")).split(" | ")
+    assert today[3] == "+0.00" and today[-1] == "+0.0 |"                       # the same ratings: no difference
+
+
+def test_without_check_the_report_has_no_judges_section(tmp_path, capsys, monkeypatch):
+    _, pool, judged, _ = _judges_files(tmp_path)
+    out = tmp_path / "out"
+    assert _report(pool, judged, out) == 0
+    printed = capsys.readouterr().out
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert "## Judges side by side" not in md and "best overall (check" not in printed
+    page, data = _page_data(out)
+    assert data["analysis"]["judges"] is None and '<div id="judgesec" hidden>' in page
+    # The markdown is the one before the section existed: the same report with md_judges taken out is identical,
+    # no blank line left behind.
+    monkeypatch.setattr(recall_eval, "MD_SECTIONS", tuple(s for s in recall_eval.MD_SECTIONS
+                                                         if s is not recall_eval.md_judges))
+    again = tmp_path / "again"
+    assert _report(pool, judged, again) == 0
+    assert (again / "recall-eval.md").read_text(encoding="utf-8") == md
