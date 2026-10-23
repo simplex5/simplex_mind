@@ -26,6 +26,11 @@ sandbox venv first on PATH, unsets `ANTHROPIC_API_KEY` and `SIMPLEX_PROJECT`, an
 
 Translate commands: `cd <BRAIN>` -> `cd $BR`; `venv/bin/...`, `simplex ...`,
 `python ...` then run the copy. `git pull` -> skip it and say so (the copy is at `<SHA>`).
+Each step's block opens with a line that goes to the repo, activates the venv and sets its variables (checklist
+rule 14). Run every step alone in an empty shell, that line translated:
+`env -i HOME="$HOME" SB="$SB" PATH=/usr/bin:/bin bash --noprofile --norc -c 'source "$SB/env.sh" && D=… && <rest of the block>'`.
+Never set a variable outside the block or carry one from an earlier step: a step that only works that way, or only
+with a tool found through your own shell profile, failed as written (report it `FAIL (CHECKLIST STALE)`).
 
 Hard rules (a slip here changes the user's real data or GitHub):
 - Never run anything under the live `<BRAIN>` that writes, and never its venv's

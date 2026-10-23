@@ -406,8 +406,9 @@ intent, and names the exact command for every step. Every claim needs a source.
     write `rm -rf "${D:?}"` so an empty variable fails instead of running. Use tools the
     checkout guarantees (the venv's Python for a database copy, not a `sqlite3` binary). The
     agent pass runs every block in an empty shell started outside the repo
-    (`env -i HOME=$HOME PATH=/usr/bin:/bin bash --noprofile --norc -c '<block>'`), which also
-    catches a tool found only through the author's shell profile. Round 01 of 2026-10-23
+    (`env -i HOME=$HOME PATH=/usr/bin:/bin bash --noprofile --norc -c '<block>'`; in a
+    sandbox the first line's `cd` and venv point at the copy, see the checklist-pass skill),
+    which also catches a tool found only through the author's shell profile. Round 01 of 2026-10-23
     (SIMP-D1-161 F11): `D` and `S`, set once above the steps, were empty in the user's
     terminal, so A1 died with `mkdir: missing operand` and A5 read `/addr.db`.
 
