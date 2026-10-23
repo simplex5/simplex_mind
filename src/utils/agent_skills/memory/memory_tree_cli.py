@@ -14,6 +14,7 @@ Usage:
     simplex memory tree draft [--out PATH] [--join 0.75] [--db COPY]
     simplex memory tree apply <file> [--dry-run] [--db COPY]
     simplex memory tree maintain [--dry-run]
+    simplex memory tree address --db COPY
 
 Every subcommand takes --json (the result dict). Errors print ERROR <message>
 and exit 1; nothing is deleted (a merged node is deactivated). draft and apply
@@ -21,7 +22,10 @@ file a machine's existing memories once (memory_tree_backfill.py, SIMP-L3-032);
 maintain is the weekly upkeep the memory sweep runs (build once ready, file the
 unplaced, grow nodes out of unsorted; SIMP-D1-147), exit 1 when a step failed.
 --db runs show, keywords, draft and apply on a copy of memory.db instead of the
-live one (memory_db.use_db, SIMP-D1-098); a refused --db exits 2.
+live one (memory_db.use_db, SIMP-D1-098); a refused --db exits 2. address
+builds the addressed tree (nodes = scope/subject/ticket) on a copy with no
+tree, for the recall benchmark (SIMP-D1-161); its --db is required and a
+refused copy exits 1.
 
 Exit codes: 0 done, 1 refused, 2 usage.
 """
@@ -151,6 +155,27 @@ def _maintain(args) -> int:
     return 0 if result["success"] else 1
 
 
+def _address(args) -> int:
+    result = memory_tree_backfill.build_addressed(args.copy)
+    if not result["success"]:
+        return _fail(result["error"], args.json)
+    if args.json:
+        print(json.dumps(result, default=str))
+        return 0
+    print(f"OK addressed tree built on {result['path']}: {result['nodes']} nodes, "
+          f"{result['ticketed']} memories under a ticket node, {result['unsorted']} under unsorted")
+    for scope, counts in result["scopes"].items():
+        print(f"  {scope}: {counts['nodes']} nodes, {counts['memories']} memories ({counts['unsorted']} unsorted)")
+    if result["not_found"]:
+        print(f"WARN {len(result['not_found'])} ticket ids not found: {', '.join(result['not_found'][:10])}")
+    if result["refusals"]:
+        refused = ["#{} {}: {}".format(r["entry_id"], r["path"], r["error"]) for r in result["refusals"][:10]]
+        print(f"WARN {len(result['refusals'])} link(s) refused: {'; '.join(refused)}")
+    for item in result["unplaced"]:
+        print(f"unplaced #{item['id']}: {item['reason']}")
+    return 0
+
+
 def _finish(result: dict, as_json: bool) -> int:
     if not result["success"]:
         return _fail(result["error"], as_json)
@@ -165,6 +190,8 @@ def _run(args) -> int:
         return _apply(args)
     if args.command == "maintain":
         return _maintain(args)
+    if args.command == "address":
+        return _address(args)
     if args.command == "show":
         return _show(args)
     if args.command == "keywords":
@@ -223,11 +250,16 @@ def main(argv=None) -> int:
     p = sub.add_parser("maintain", parents=[common], help="the weekly upkeep: build once ready, file the unplaced "
                                                           "memories, grow nodes out of unsorted")
     p.add_argument("--dry-run", action="store_true", help="compute and print what it would do; write nothing")
+    p = sub.add_parser("address", parents=[common], help="build the addressed tree (scope/subject/ticket) on a "
+                                                         "copy of memory.db with no tree (SIMP-D1-161)")
+    # Its own --db (not on_copy): build_addressed enters use_db itself.
+    p.add_argument("--db", dest="copy", type=Path, required=True, metavar="COPY",
+                   help="the copy of memory.db to build on (the live one is refused)")
     args = ap.parse_args(argv)
 
     if args.command is None:
         ap.print_usage(sys.stderr)
-        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords, draft, apply, maintain)",
+        print("error: a subcommand is required (show, add, move, merge, link, unlink, keywords, draft, apply, maintain, address)",
               file=sys.stderr)
         return 2
     with contextlib.ExitStack() as stack:
