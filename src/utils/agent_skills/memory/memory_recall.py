@@ -953,6 +953,12 @@ def _log_decision(session_id: str, prompt: str, transcript_path, result: dict, i
         pass
 
 
+def short_or_command(prompt: str) -> bool:
+    """True for a prompt the hook skips before any decision: empty, a slash
+    command, or under MIN_PROMPT_WORDS words (logged short-or-command-prompt)."""
+    return not prompt or prompt.startswith("/") or len(prompt.split()) < MIN_PROMPT_WORDS
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if "--help" in argv or "-h" in argv:
@@ -980,7 +986,7 @@ def main() -> int:
                              reason=reason, duration_ms=int((time.time() - t0) * 1000))
         return 0
 
-    if not prompt or prompt.startswith("/") or len(prompt.split()) < MIN_PROMPT_WORDS:
+    if short_or_command(prompt):
         return _done("skipped", "short-or-command-prompt")
     if hook_state.is_task_notification(prompt):
         # A finished subagent's report, not the user's words (SIMP-D2-020).
