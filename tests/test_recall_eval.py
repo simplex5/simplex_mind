@@ -1616,7 +1616,7 @@ def test_every_sweep_point_has_intervals_and_the_paired_difference(tmp_path, cap
     sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
     assert "(no intervals)" not in md and "over the same resamples" in sweep
     best = next(line for line in sweep.splitlines() if line.startswith("Best sweep point:"))
-    assert best == printed[-1]
+    assert best == printed[-2] and printed[-1].startswith("best overall: ")
     assert best.startswith("Best sweep point: tree:V1, the tree point with the highest F1: F1 0.86 [")
     assert "; against today: precision +" in best and best.endswith(
         "Caution: picked from 2 points on this one sample; a fresh sample is needed to confirm it.")
@@ -1647,7 +1647,7 @@ def test_a_rate_over_fewer_than_ten_messages_shows_its_count_not_an_interval(tmp
     assert re.match(r"today: precision 0\.33 \[\d\.\d\d, \d\.\d\d\] \(n=10\), recall 0\.25 \[", today), today
     assert "quiet rate 0.00 (n=5) too few to compare" in today
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
-    head = md[md.index("## Headline"):md.index("## Every system")]
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
     tree = next(line for line in head.splitlines() if line.startswith("| `tree:V1` |"))
     assert tree.endswith("| 1.00 (n=5) too few to compare |")              # quiet: no interval, no difference
     assert re.search(r"\| 1\.00 \[1\.00, 1\.00\] \(n=10\); \+0\.67 \[", tree), tree   # precision: both
@@ -1787,7 +1787,7 @@ def test_route_recall_splits_a_routing_miss_from_a_delivery_miss(tmp_path, capsy
     assert re.search(r"\| needed recall.*\| route recall ↑ \|", sweep)
     assert re.search(r"\| 0\.67 \[\d\.\d\d, \d\.\d\d\] \(n=10\) \|", swept), swept      # no difference from today
     assert next(line for line in sweep.splitlines() if "`today@0.50`" in line).count("| – |") == 1
-    head = md[md.index("## Headline"):md.index("## Every system")]
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
     assert "route recall" not in head
     page, data = _page_data(out)
     assert data["analysis"]["routed"] == ["tree:V1", "tree:V1@0.50"] and data["absent"] == "–"
@@ -1853,7 +1853,7 @@ def test_the_best_pick_is_made_per_tree_family(tmp_path, capsys):
     for line in printed[2:6]:
         assert line in sweep
     assert "### `tree.addr:V1`" in sweep
-    head = md[md.index("## Headline"):md.index("## Every system")]
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
     assert "| `tree.addr:V1` |" in head and "| `tree.addr:V2` |" in head and "| `old` |" not in head
     page, data = _page_data(out)
     assert data["best_lines"] == printed[2:6] and data["best_sweep"] == printed[3]
@@ -1900,3 +1900,172 @@ def test_the_provenance_names_every_tree_copy_and_its_family(tmp_path, capsys):
     md = (old.parent / "recall-eval.md").read_text(encoding="utf-8")
     assert "| tree copy, systems tree: | tree.db (sha256 b); addr=x |" in md and "tree.addr" not in md
 
+
+
+# --- the overall ranking (SIMP-D1-165, rulings K1-K6) -------------------------
+
+KEYS = ("shown_mean", "precision", "recall", "needed_recall", "route_recall", "noise", "quiet", "needed_hit", "f1")
+
+
+def _points(**values):
+    """{system: {metric: value}} from metric=(value per system a, b, c); every other metric 0.5 for all."""
+    names = ("a", "b", "c")
+    return {n: {k: (values[k][i] if k in values else 0.5) for k in KEYS} for i, n in enumerate(names)}
+
+
+def _counts(few=None):
+    """{system: {metric: messages}}: 20 everywhere, `few` {(system, metric): n} under it."""
+    return {n: {k: (few or {}).get((n, k), 20) for k in KEYS} for n in ("a", "b", "c")}
+
+
+def test_rank_scores_by_min_max_flipped_for_noise_and_equal_values_give_fifty():
+    """K2: 100 the best, 0 the worst, linear between; noise flipped; equal values 50.
+    K3: route recall is carried for display, never counted."""
+    point = _points(precision=(0.2, 0.4, 0.6), f1=(0.5, 0.5, 0.5), recall=(0.1, 0.3, 0.2),
+                    needed_recall=(0.0, 1.0, 0.5), needed_hit=(0.4, 0.4, 0.4), noise=(1.0, 0.5, 0.0),
+                    quiet=(0.9, 0.3, 0.6), route_recall=(1.0, None, None))
+    t = recall_eval.rank_table(point, _counts(), ["a", "b", "c"], routed=("a",))
+    rows = {r["name"]: r for r in t["rows"]}
+    assert [rows[n]["scores"]["precision"] for n in "abc"] == [0.0, 50.0, 100.0]
+    assert [rows[n]["scores"]["f1"] for n in "abc"] == [50.0, 50.0, 50.0]
+    assert [rows[n]["scores"]["noise"] for n in "abc"] == [0.0, 50.0, 100.0]      # lower is better: flipped
+    assert [rows[n]["scores"]["quiet"] for n in "abc"] == [100.0, 0.0, 50.0]
+    # finds: mean(precision, f1); catches: mean(recall, needed recall, needed-hit); quiet: mean(noise, quiet).
+    assert rows["a"]["groups"] == {"finds": 25.0, "catches": pytest.approx((0 + 0 + 50) / 3, abs=0.05), "quiet": 50.0}
+    assert rows["b"]["groups"] == {"finds": 50.0, "catches": pytest.approx((100 + 100 + 50) / 3, abs=0.05),
+                                   "quiet": 25.0}
+    assert rows["c"]["groups"] == {"finds": 75.0, "catches": 50.0, "quiet": 75.0}
+    assert rows["c"]["overall"] == pytest.approx(200 / 3, abs=0.05)
+    assert [r["name"] for r in t["rows"]] == ["c", "b", "a"]                       # by overall, highest first
+    assert t["best"] == {"finds": ["c"], "catches": ["b"], "quiet": ["c"], "overall": ["c"]}
+    # Route recall: a has the best by far, and it moves nothing.
+    assert "route_recall" not in t["counted"] and "route_recall" not in rows["a"]["scores"]
+    assert rows["a"]["values"]["route_recall"] == 1.0 and rows["a"]["routed"] and not rows["b"]["routed"]
+    assert t["notes"] == []
+    # Every value equal: 50 for all, everywhere.
+    flat = recall_eval.rank_table(_points(), _counts(), ["a", "b", "c"])
+    assert {r["overall"] for r in flat["rows"]} == {50.0} and flat["best"]["overall"] == ["a", "b", "c"]
+
+
+def test_rank_leaves_out_a_too_few_metric_for_every_system_and_names_it():
+    """K5: a metric under MIN_MESSAGES messages for any system is left out of every
+    system's score and named; a group with none counted shows '–' and the overall
+    is the mean of the other groups."""
+    point = _points(precision=(0.2, 0.4, 0.6), f1=(0.6, 0.4, 0.2))
+    few = {("b", "precision"): 5, ("a", "noise"): 3, ("c", "quiet"): 9}
+    t = recall_eval.rank_table(point, _counts(few), ["a", "b", "c"])
+    rows = {r["name"]: r for r in t["rows"]}
+    assert "precision" not in t["counted"] and "precision" not in rows["c"]["scores"]
+    assert rows["a"]["groups"]["finds"] == 100.0                                  # F1 alone counts
+    assert all(r["groups"]["quiet"] is None for r in t["rows"])
+    assert rows["a"]["overall"] == pytest.approx((100 + 50) / 2)                  # finds and catches only
+    assert t["notes"] == ["precision left out of every score (too few to compare: under 10 messages for b).",
+                          "noise per message left out of every score (too few to compare: under 10 messages for a).",
+                          "quiet rate left out of every score (too few to compare: under 10 messages for c).",
+                          "stays quiet: no counted metric (–); overall is the mean of the other groups."]
+    md = recall_eval.rank_md({"groups": [{"key": g, "label": lb, "short": sh, "counted": list(k), "shown_only": list(e)}
+                                         for g, lb, sh, k, e in recall_eval.RANK_GROUPS],
+                              "note": recall_eval.RANK_NOTE}, t)
+    top = next(line for line in md if line.startswith("| `a`"))
+    assert top.endswith("| **100.0** * | " + " | ".join(["0.50 (50)"] * 3) + " | – | **50.0** * | 0.50 (n=3) | "
+                        "0.50 | – | **75.0** * |")
+    assert "| 0.20 | 0.60 (100) | **100.0** * |" in top                           # precision shown, not scored
+    assert "- precision left out of every score (too few to compare: under 10 messages for b)." in md
+    assert md[-1] == recall_eval.RANK_NOTE
+
+
+def test_the_ranked_systems_are_old_today_each_family_v1_to_v5_and_its_headline_point():
+    """K1: sweep points other than each family's V3@0.55 are left out."""
+    names = ["old", "today", "today@0.50", "tree:V1", "tree:V1@0.55", "tree:V3", "tree:V3@0.50", "tree:V3@0.55",
+             "tree.addr:V3", "tree.addr:V3@0.55", "tree.addr:V3@0.60", "tree.addr:V5"]
+    assert recall_eval.ranked_systems(names) == ["old", "today", "tree:V1", "tree:V3", "tree:V3@0.55",
+                                                 "tree.addr:V3", "tree.addr:V5", "tree.addr:V3@0.55"]
+    assert recall_eval.ranked_systems(["old", "today", "tree:V3"]) == ["old", "today", "tree:V3"]
+
+
+RANK_SYSTEMS = SYSTEMS + [{"name": "tree:V3", "db": "tree", "variant": "V3", "floor": 0.9},
+                          {"name": "tree:V3@0.55", "db": "tree", "variant": "V3", "floor": 0.55},
+                          {"name": "tree:V3@0.60", "db": "tree", "variant": "V3", "floor": 0.6}]
+RANK_ROWS = [
+    ("alpha", [1, 2, 3], {"old": [3], "today": [1, 3], "today@0.50": [1], "tree:V1": [1], "tree:V3": [1, 2],
+                          "tree:V3@0.55": [1, 2, 3], "tree:V3@0.60": [1]}, {1: 2, 2: 1, 3: 0}),
+    ("alpha", [4], {"old": [4], "today": [4], "tree:V1": [4], "tree:V3": [4], "tree:V3@0.55": [4]}, {4: 0}),
+    ("global", [5, 6], {"old": [5], "tree:V1": [6], "tree:V3": [5]}, {5: 2, 6: 0}),
+]
+
+
+def test_the_report_ranks_overall_and_per_scope_with_direction_subheaders(tmp_path, capsys):
+    """The ranking after the headline, over every message and per scope of at least
+    ten messages (K6); the direction row under every metric table; the printed
+    best-overall line; the page's data and its subheader rows."""
+    fixture = [(f"R{i:03d}", scope, False, pooled, shown, ratings)
+               for i, (scope, pooled, shown, ratings) in enumerate(RANK_ROWS * 5)]   # alpha: 10, global: 5
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=RANK_SYSTEMS)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    r = a["ranking"]
+    assert r["systems"] == ["old", "today", "tree:V1", "tree:V3", "tree:V3@0.55"]
+    assert {row["name"] for row in r["all"]["rows"]} == set(r["systems"])        # no today@0.50, tree:V3@0.60
+    assert [sc["scope"] for sc in r["scopes"]] == ["alpha"] and r["scopes"][0]["messages"] == 10
+    assert r["too_few_scopes"] == [{"scope": "global", "messages": 5}]
+    assert r["all"]["messages"] == 15
+    # The quiet rate is taken over the 5 messages whose pool holds nothing relevant: left out and named.
+    assert "quiet" not in r["all"]["counted"]
+    assert any(n.startswith("quiet rate left out of every score (too few to compare") for n in r["all"]["notes"])
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    top, best = r["all"]["rows"][0], r["all"]["best"]
+    assert printed[-1] == (f"best overall: {top['name']} {top['overall']:.1f} (finds the right: {best['finds'][0]}, "
+                           f"catches what is needed: {best['catches'][0]}, stays quiet: {best['quiet'][0]})")
+    assert printed[-1].startswith("best overall: tree:V3 ")
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert md.index("## Headline") < md.index("## Overall ranking") < md.index("## Every system")
+    rank = md[md.index("## Overall ranking"):md.index("## Every system")]
+    assert "### All messages (15)" in rank and "### Scope `alpha` (10 messages)" in rank
+    assert "### Scope `global`" not in rank and "Too few messages to rank (under 10): `global` (5)." in rank
+    assert "`tree:V3@0.55` (headline point, fixed in advance)" in rank and "tree:V3@0.60" not in rank
+    assert "| route recall ↑ (not counted) |" in rank and rank.count(recall_eval.RANK_NOTE) == 2
+    header = next(line for line in rank.splitlines() if line.startswith("| system |"))
+    assert header.endswith("| noise per message ↓ | quiet rate ↑ | stays quiet | overall |")
+    sub = rank.splitlines()[rank.splitlines().index(header) + 2]
+    assert sub == "|  | " + " | ".join(["*higher is better*"] * 8 + ["*lower is better*"] + ["*higher is better*"] * 3) + " |"
+    top_line = next(line for line in rank.splitlines() if line.startswith(f"| `{top['name']}`"))
+    assert top_line.endswith(f"| **{top['overall']:.1f}** * |")                  # the best overall is marked
+    # The direction row under every metric table, blank under the other columns.
+    for start, end, cells in (("## Headline", "## Overall ranking", [""] + ["*higher is better*"] * 3
+                               + ["*lower is better*", "*higher is better*"]),
+                              ("## Every system", "## Floor sweep", ["", "", "*neither better nor worse*"]
+                               + ["*higher is better*"] * 4 + ["*lower is better*"] + ["*higher is better*"] * 3),
+                              ("### `tree:V3`", "## Per scope", ["", "", "*neither better nor worse*"]
+                               + ["*higher is better*"] * 4 + ["*lower is better*", "*higher is better*"]),
+                              ("## Per scope", "## Agreement", ["", "", "", "*neither better nor worse*"]
+                               + ["*higher is better*"] * 3 + ["*lower is better*"] + ["*higher is better*"] * 2)):
+        lines = md[md.index(start):md.index(end)].splitlines()
+        head = next(i for i, line in enumerate(lines) if line.startswith("| "))
+        assert lines[head + 2] == "| " + " | ".join(cells) + " |", (start, lines[head + 2])
+    page, data = _page_data(out)
+    assert data["analysis"]["ranking"]["all"]["rows"][0]["name"] == top["name"]
+    assert 'id="ranking"' in page and "dirRow(" in page and "<thead>" in page
+    assert page.index("<h2>Headline") < page.index("<h2>Overall ranking") < page.index("<h2>Every system")
+
+
+def test_an_older_pool_is_ranked_with_the_systems_it_has(tmp_path, capsys):
+    """A pool with one tree copy, no tree.addr family, no routed and no V3: the
+    ranking holds old, today and tree:V1, and the command prints its line."""
+    _, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    _, page = _page_data(pool.parent)
+    r = page["analysis"]["ranking"]
+    assert r["systems"] == ["old", "today", "tree:V1"] and r["scopes"] == []
+    assert r["too_few_scopes"] == [{"scope": "alpha", "messages": 2}, {"scope": "global", "messages": 2}]
+    # Four messages: every counted metric is under ten, so no group has a score and there is no overall.
+    assert r["all"]["counted"] == [] and all(row["overall"] is None for row in r["all"]["rows"])
+    assert r["all"]["notes"][-1] == "No group has a counted metric (–): there is no overall score."
+    assert not any(line.startswith("best overall:") for line in printed)
+    md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
+    assert "## Overall ranking" in md and "| `tree:V1` |" in md

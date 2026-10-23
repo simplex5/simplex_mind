@@ -1104,6 +1104,23 @@ ABSENT = "–"
 # an interval and a difference (the second signal's MIN_LOOKUPS rule, for messages).
 MIN_MESSAGES = 10
 TOO_FEW = "too few to compare"
+# The overall ranking (SIMP-D1-165, rulings K1-K6, memory #524): (key, label,
+# short label, counted metrics, metrics shown but not counted). Route recall is
+# shown, never counted: only tree systems have it (K3).
+RANK_GROUPS = (("finds", "finds the right memories", "finds the right", ("precision", "f1"), ()),
+               ("catches", "catches what is needed", "catches what is needed",
+                ("recall", "needed_recall", "needed_hit"), (ROUTE,)),
+               ("quiet", "stays quiet", "stays quiet", ("noise", "quiet"), ()))
+HEADLINE_POINT = "V3@0.55"     # each tree family's sweep point fixed in advance (K1)
+RANK_INTRO = ("Systems ranked: old, today, each tree family's V1-V5 at its own floor and its V3@0.55, the headline "
+              "point fixed in advance; the other sweep points are exploratory and left out. Each metric scores 0-100 "
+              "over the ranked systems of the table: 100 the best value, 0 the worst (flipped where lower is "
+              "better), 50 for all when every value is equal. A group score is the mean of its counted metrics; "
+              "overall is the mean of the group scores. Route recall is shown under \"catches what is needed\" but "
+              "not counted: only tree systems have it. A metric cell shows the value, then its 0-100 score in "
+              "brackets; the best score in each score column is marked (* in the markdown).")
+RANK_NOTE = ("The scores rank systems on their point values only; whether a gap is real is read from the intervals "
+             "and paired differences in the tables below.")
 MD_NAME = "recall-eval.md"
 PAGE_NAME = "recall-comparison.html"
 SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss something the user expects "
@@ -1295,6 +1312,89 @@ def failure_cause(entry: dict) -> str:
     return "call error" if call_error_failure(entry) else "judge reply unusable twice"
 
 
+def ranked_systems(names: list) -> list:
+    """Ruling K1: old and today, then per tree family its own-floor systems and
+    its HEADLINE_POINT sweep point; only the names present."""
+    own = [n for n in names if "@" not in n]
+    out = [n for n in own if not tree_family(n)]
+    for family in dict.fromkeys(tree_family(n) for n in own if tree_family(n)):
+        out += [n for n in own if tree_family(n) == family]
+        if family + HEADLINE_POINT in names:
+            out.append(family + HEADLINE_POINT)
+    return out
+
+
+def _mean(values: list):
+    return sum(values) / len(values) if values else None
+
+
+def _tenth(v):
+    return None if v is None else round(v, 1)
+
+
+def rank_table(point: dict, counts: dict, names: list, routed=()) -> dict:
+    """The ranking of `names` from their point values (rulings K2, K3, K5):
+    each counted metric scores 0-100 by min-max over `names`, flipped when
+    lower is better, 50 for all when every value is equal; a metric under
+    MIN_MESSAGES messages (rate_counts) or without a value for any system is
+    left out for every system, and named. A group is the mean of its counted
+    metrics' scores (None with none), overall the mean of the groups that have
+    one. Rows by overall score, highest first; scores rounded to 0.1, the best
+    of each score column by that rounding."""
+    direction = {k: d for k, _, d in METRICS}
+    scores, notes = {}, []
+    for _, _, _, keys, _ in RANK_GROUPS:
+        for k in keys:
+            few = [n for n in names if counts[n][k] < MIN_MESSAGES]
+            missing = [n for n in names if point[n][k] is None]
+            if few or missing:
+                why = (f"{TOO_FEW}: under {MIN_MESSAGES} messages for {', '.join(few)}" if few
+                       else f"no value for {', '.join(missing)}")
+                notes.append(f"{_label(k)} left out of every score ({why}).")
+                continue
+            lo, hi = min(point[n][k] for n in names), max(point[n][k] for n in names)
+            scores[k] = {n: 50.0 if hi == lo else ((hi - point[n][k]) if direction[k] < 0 else (point[n][k] - lo))
+                         / (hi - lo) * 100 for n in names}
+    groups = {n: {g: _mean([scores[k][n] for k in keys if k in scores]) for g, _, _, keys, _ in RANK_GROUPS}
+              for n in names}
+    overall = {n: _mean([s for s in groups[n].values() if s is not None]) for n in names}
+    empty = [label for g, label, _, keys, _ in RANK_GROUPS if not any(k in scores for k in keys)]
+    if empty and len(empty) < len(RANK_GROUPS):
+        notes.append(f"{' and '.join(empty)}: no counted metric ({ABSENT}); overall is the mean of the other groups.")
+    elif empty:
+        notes.append(f"No group has a counted metric ({ABSENT}): there is no overall score.")
+    shown = [k for _, _, _, keys, extra in RANK_GROUPS for k in keys + extra]
+    order = sorted(names, key=lambda n: -overall[n] if overall[n] is not None else math.inf)
+    rows = [{"name": n, "headline_point": "@" in n, "routed": n in routed,
+             "values": {k: point[n][k] for k in shown}, "n": {k: counts[n][k] for k in shown},
+             "scores": {k: _tenth(scores[k][n]) for k in scores},
+             "groups": {g: _tenth(s) for g, s in groups[n].items()}, "overall": _tenth(overall[n])} for n in order]
+    best = {}
+    for g in [g for g, *_ in RANK_GROUPS] + ["overall"]:
+        got = [(r["name"], r["overall"] if g == "overall" else r["groups"][g]) for r in rows]
+        top = max((s for _, s in got if s is not None), default=None)
+        best[g] = [n for n, s in got if top is not None and s == top]
+    return {"rows": rows, "counted": list(scores), "notes": notes, "best": best}
+
+
+def ranking(cols: dict, names: list, routed: list, total: list, by_scope: dict, scope_order: list) -> dict:
+    """The overall ranking (ruling K6): one rank_table over every message, and
+    one per scope of at least MIN_MESSAGES messages; the smaller scopes named."""
+    ranked = ranked_systems(names)
+
+    def table(pos):
+        return rank_table({n: _rounded(metrics_of(cols[n], pos)) for n in ranked},
+                          {n: rate_counts(cols[n], pos) for n in ranked}, ranked, routed)
+    return {"systems": ranked, "headline_point": HEADLINE_POINT, "intro": RANK_INTRO, "note": RANK_NOTE,
+            "groups": [{"key": g, "label": lb, "short": sh, "counted": list(keys), "shown_only": list(extra)}
+                       for g, lb, sh, keys, extra in RANK_GROUPS],
+            "all": {"messages": len(total), **table(total)},
+            "scopes": [{"scope": s, "messages": len(by_scope[s]), **table(by_scope[s])}
+                       for s in scope_order if len(by_scope[s]) >= MIN_MESSAGES],
+            "too_few_scopes": [{"scope": s, "messages": len(by_scope[s])}
+                               for s in scope_order if len(by_scope[s]) < MIN_MESSAGES]}
+
+
 def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     """Everything the markdown and the page show, from the pool and judged files.
     Every system, sweep points included, gets its 95% intervals and its paired
@@ -1322,7 +1422,8 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     for i, r in enumerate(rows):
         by_scope.setdefault(scope_of.get(r["id"], "global"), []).append(i)
     scopes = []
-    for scope in sorted(by_scope, key=lambda s: (-len(by_scope[s]), s)):
+    scope_order = sorted(by_scope, key=lambda s: (-len(by_scope[s]), s))
+    for scope in scope_order:
         pos = by_scope[scope]
         sn = {n: rate_counts(cols[n], pos) for n in own}
         sci, _ = _settled(bootstrap({n: cols[n] for n in own}, pos), sn, own)
@@ -1357,6 +1458,7 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
             "diff": {n: diff[n] for n in own if n in diff},
             "routed": routed, "sweep": sweep, "scopes": scopes, "best_tree": bare.get("best"),
             "best_sweep": bare.get("sweep"), "best_by_family": by_family,
+            "ranking": ranking(cols, names, routed, full, by_scope, scope_order),
             "agreement": agreement(judged, check) if check is not None else None,
             "counts": {"pool": len(pool.get("messages") or []), "ok": len(rows), "failed": len(failed),
                        "failed_by": {c: causes[c] for c in sorted(causes)},
@@ -1787,6 +1889,17 @@ def _header(key: str) -> str:
     return _label(key) + (" ↑" if d > 0 else " ↓" if d < 0 else "")
 
 
+SCORE = "score"   # a _dir_row cell for a 0-100 score column of the ranking
+
+
+def _dir_row(cells: list) -> list:
+    """The subheader row under a table's headers, in italics: under a metric
+    column (its key) the direction that is better, under a SCORE column higher
+    is better; blank under any other column (None)."""
+    direction = {k: d for k, _, d in METRICS}
+    return ["" if c is None else f"*{_direction_text(1 if c == SCORE else direction[c])}*" for c in cells]
+
+
 def md_provenance(ctx: dict) -> list:
     rows = [(r["what"], r["value"]) for r in ctx["provenance"]]
     return ["## Provenance", ""] + _table(["", ""], rows)
@@ -1800,7 +1913,7 @@ def md_headline(ctx: dict) -> list:
            f"over fewer than {MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
     rows = [[f"`{n}`"] + [_system_cell(a, n, k) for k in HEADLINE]
             for n in a["systems"] if n == REFERENCE or tree_family(n)]
-    return out + _table(["system"] + [_header(k) for k in HEADLINE], rows)
+    return out + _table(["system"] + [_header(k) for k in HEADLINE], [_dir_row([None, *HEADLINE])] + rows)
 
 
 def md_metrics(ctx: dict) -> list:
@@ -1811,7 +1924,8 @@ def md_metrics(ctx: dict) -> list:
     return (["## Every system at its own floor", "", f"{a['counts']['ok']} judged messages. Intervals: 95%, "
              f"bootstrap over messages ({BOOT_RESAMPLES:,} resamples, seed {BOOT_SEED}). n: the messages a rate is "
              f"taken over; under {MIN_MESSAGES}, \"{TOO_FEW}\" instead of an interval.", ""]
-            + _table(["system", "shown"] + [_header(k) for k, _, _ in METRICS], rows)
+            + _table(["system", "shown"] + [_header(k) for k, _, _ in METRICS],
+                     [_dir_row([None, None] + [k for k, _, _ in METRICS])] + rows)
             + ["", "What each column means (↑ higher is better, ↓ lower is better):", ""]
             + [f"- **{lb}** ({_direction_text(d)}): {METRIC_MEANING[k]}" for k, lb, d in METRICS])
 
@@ -1826,8 +1940,9 @@ def md_sweep(ctx: dict) -> list:
     for fam in a["sweep"]:
         out += [f"### `{fam['family']}`", ""]
         out += _table(["floor", "system"] + [_header(k) for k in SWEEP_COLUMNS],
-                      [[_f(p["floor"]), f"`{p['name']}`"] + [_point_cell(p, k) for k in SWEEP_COLUMNS]
-                       for p in fam["points"]])
+                      [_dir_row([None, None, *SWEEP_COLUMNS])]
+                      + [[_f(p["floor"]), f"`{p['name']}`"] + [_point_cell(p, k) for k in SWEEP_COLUMNS]
+                         for p in fam["points"]])
         out.append("")
     return out[:-1]
 
@@ -1842,7 +1957,81 @@ def md_scopes(ctx: dict) -> list:
         for n, v in sc["systems"].items():
             rows.append([sc["scope"], str(sc["messages"]), f"`{n}`"]
                         + [_cell(v["point"][k], v["ci"][k], v["n"][k], k) for k in keys])
-    return out + _table(["scope", "messages", "system"] + [_header(k) for k in keys], rows)
+    return out + _table(["scope", "messages", "system"] + [_header(k) for k in keys],
+                        [_dir_row([None, None, None, *keys])] + rows)
+
+
+def _rank_columns(r: dict) -> list:
+    """The ranking table's columns in order: (metric key, None) per metric of
+    a group, then (None, group key); last (None, "overall")."""
+    out = []
+    for g in r["groups"]:
+        out += [(k, None) for k in g["counted"] + g["shown_only"]] + [(None, g["key"])]
+    return out + [(None, "overall")]
+
+
+def _rank_header(r: dict, key, score) -> str:
+    if score == "overall":
+        return "overall"
+    if score:
+        return next(g["label"] for g in r["groups"] if g["key"] == score)
+    return _header(key) + (" (not counted)" if any(key in g["shown_only"] for g in r["groups"]) else "")
+
+
+def _rank_cell(row: dict, key, score, table: dict) -> str:
+    """A ranking cell: a metric's value with its score in brackets when it is
+    counted (n under MIN_MESSAGES shown); a group's or the overall score, the
+    best of its column bold and starred."""
+    if score:
+        value = row["overall"] if score == "overall" else row["groups"][score]
+        if value is None:
+            return ABSENT
+        return f"**{value:.1f}** *" if row["name"] in table["best"][score] else f"{value:.1f}"
+    if key == ROUTE and not row["routed"]:
+        return ABSENT
+    n = row["n"][key]
+    text = _f(row["values"][key]) + (f" (n={n})" if n < MIN_MESSAGES else "")
+    return text + (f" ({row['scores'][key]:.0f})" if key in row["scores"] else "")
+
+
+def _rank_name(name: str) -> str:
+    return f"`{name}`" + (" (headline point, fixed in advance)" if "@" in name else "")
+
+
+def rank_md(r: dict, table: dict) -> list:
+    """One ranking table in markdown, with its direction row, its notes and the
+    sentence on what the scores are not."""
+    cols = _rank_columns(r)
+    rows = [[_rank_name(row["name"])] + [_rank_cell(row, k, sc, table) for k, sc in cols] for row in table["rows"]]
+    out = _table(["system"] + [_rank_header(r, k, sc) for k, sc in cols],
+                 [_dir_row([None] + [SCORE if sc else k for k, sc in cols])] + rows)
+    return out + [""] + [f"- {note}" for note in table["notes"]] + ([""] if table["notes"] else []) + [r["note"]]
+
+
+def md_ranking(ctx: dict) -> list:
+    r = ctx["analysis"].get("ranking")
+    if not r or not r["systems"]:
+        return ["## Overall ranking", "", "No system to rank."]
+    out = ["## Overall ranking", "", r["intro"], "", f"### All messages ({r['all']['messages']})", ""]
+    out += rank_md(r, r["all"])
+    for sc in r["scopes"]:
+        out += ["", f"### Scope `{sc['scope']}` ({sc['messages']} messages)", ""] + rank_md(r, sc)
+    if r["too_few_scopes"]:
+        out += ["", f"Too few messages to rank (under {MIN_MESSAGES}): " + ", ".join(
+            f"`{sc['scope']}` ({sc['messages']})" for sc in r["too_few_scopes"]) + "."]
+    return out
+
+
+def rank_line(a: dict):
+    """The command's one-line summary of the ranking over every message; None
+    when no system has an overall score."""
+    r = a.get("ranking")
+    rows = (r or {}).get("all", {}).get("rows") or []
+    if not rows or rows[0]["overall"] is None:
+        return None
+    best = r["all"]["best"]
+    groups = ", ".join(f"{g['short']}: {(best[g['key']] or [ABSENT])[0]}" for g in r["groups"])
+    return f"best overall: {rows[0]['name']} {rows[0]['overall']:.1f} ({groups})"
 
 
 def md_agreement(ctx: dict) -> list:
@@ -1871,7 +2060,7 @@ def md_lookups(ctx: dict) -> list:
                         [[e["id"], ", ".join(f"#{i}" for i in e["looked_up"])] for e in lk["per_message"]])
 
 
-MD_SECTIONS = (md_provenance, md_headline, md_metrics, md_sweep, md_scopes, md_agreement, md_lookups)
+MD_SECTIONS = (md_provenance, md_headline, md_ranking, md_metrics, md_sweep, md_scopes, md_agreement, md_lookups)
 
 
 def render_md(ctx: dict) -> str:
@@ -2082,6 +2271,8 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
         print(_headline_line(REFERENCE, analysis))
     for line in best_lines(analysis):
         print(line)
+    if rank_line(analysis):
+        print(rank_line(analysis))
     if open_it:
         try:
             open_page(out_dir / PAGE_NAME)
@@ -2133,6 +2324,8 @@ td small{color:var(--muted);display:block;font-size:12px}
 .bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
 .bars .panel{margin:0}
 .meaning{color:var(--muted);font-size:13px;margin:-4px 0 8px;line-height:1.4}
+.dirrow th{padding-top:0}
+.best{font-weight:700}
 .dir{font-size:12px;font-weight:500;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 6px;margin-left:4px;white-space:nowrap}
 .bars h3{margin:0 0 6px;font-size:14.5px}
 svg{display:block;width:100%;height:auto}
@@ -2186,6 +2379,10 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 <p class="sub" id="headnote"></p>
 <div class="panel scroll"><table id="headline"></table></div>
 
+<h2>Overall ranking</h2>
+<p class="sub" id="rankintro"></p>
+<div id="ranking"></div>
+
 <h2>Every system at its own floor</h2>
 <div class="bars" id="bars"></div>
 
@@ -2234,6 +2431,11 @@ const iv = c => c ? '[' + f2(c[0]) + ', ' + f2(c[1]) + ']' : '';
 const arrow = d => d > 0 ? ' ↑' : d < 0 ? ' ↓' : '';
 const dirText = d => d > 0 ? 'higher is better' : d < 0 ? 'lower is better' : 'neither better nor worse';
 const label = k => { const m = A.metric_defs.find(m => m.key === k); return m.label + arrow(m.direction); };
+// The subheader row under a table's headers: which direction is better under each metric column
+// (its key), higher is better under a 0-100 score column ('score'), blank elsewhere (null).
+const dirOf = c => c === 'score' ? dirText(1) : dirText(A.metric_defs.find(m => m.key === c).direction);
+const dirRow = cells => '<tr class="dirrow">' + cells.map(c => '<th>' + (c == null ? '' :
+  '<span class="dir">' + esc(dirOf(c)) + '</span>') + '</th>').join('') + '</tr>';
 const RATE = new Set(['precision','recall','needed_recall','route_recall','quiet','needed_hit','f1']);
 // Route recall exists only for a tree system of a pool that records what the walk routed.
 const ROUTED = new Set(A.routed || []), absent = (n, k) => k === 'route_recall' && !ROUTED.has(n);
@@ -2269,13 +2471,55 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
   '↑ higher is better, ↓ lower is better.';
 (function () {
   const keys = A.headline_keys, names = A.systems.filter(n => n === 'today' || /^tree(\.[a-z0-9]+)?:/.test(n));
-  let h = '<tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
+  let h = '<thead><tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' +
+    dirRow([null].concat(keys)) + '</thead>';
   for (const n of names) {
     h += '<tr><td><code>' + esc(n) + '</code></td>';
     for (const k of keys) h += '<td>' + cellH(A.point[n][k], A.ci[n][k], A.n[n][k], k, (A.diff[n] || {})[k]) + '</td>';
     h += '</tr>';
   }
   document.getElementById('headline').innerHTML = h;
+})();
+
+// Overall ranking (rulings K1-K6): the same tables as the markdown, from A.ranking
+(function () {
+  const R = A.ranking;
+  if (!R || !R.systems.length) { document.getElementById('ranking').innerHTML = '<p>No system to rank.</p>'; return; }
+  document.getElementById('rankintro').textContent = R.intro;
+  const cols = [];
+  for (const g of R.groups) {
+    for (const k of g.counted.concat(g.shown_only)) cols.push({key: k});
+    cols.push({score: g.key, label: g.label});
+  }
+  cols.push({score: 'overall', label: 'overall'});
+  const shownOnly = new Set(R.groups.flatMap(g => g.shown_only));
+  const cell = (row, c, t) => {
+    if (c.score) {
+      const v = c.score === 'overall' ? row.overall : row.groups[c.score];
+      if (v == null) return esc(D.absent);
+      return t.best[c.score].includes(row.name) ? '<span class="v best">' + v.toFixed(1) +
+        '</span><span class="d better">best</span>' : v.toFixed(1);
+    }
+    if (absent(row.name, c.key)) return esc(D.absent);
+    const n = row.n[c.key];
+    return f2(row.values[c.key]) + (n < MINM ? ' (n=' + n + ')' : '') +
+      (c.key in row.scores ? ' <small>(' + row.scores[c.key].toFixed(0) + ')</small>' : '');
+  };
+  const table = (title, t) => {
+    let h = '<h3>' + esc(title) + '</h3><div class="scroll"><table><thead><tr><th>system</th>' + cols.map(c =>
+      '<th>' + esc(c.score ? c.label : label(c.key) + (shownOnly.has(c.key) ? ' (not counted)' : '')) + '</th>').join('') +
+      '</tr>' + dirRow([null].concat(cols.map(c => c.score ? 'score' : c.key))) + '</thead><tbody>';
+    for (const row of t.rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
+      '<small>headline point, fixed in advance</small>' : '') + '</td>' + cols.map(c => '<td>' + cell(row, c, t) + '</td>').join('') + '</tr>';
+    h += '</tbody></table></div>' + t.notes.map(n => '<p class="meaning">' + esc(n) + '</p>').join('') +
+      '<p class="meaning">' + esc(R.note) + '</p>';
+    return '<div class="panel">' + h + '</div>';
+  };
+  let out = table('All messages (' + R.all.messages + ')', R.all);
+  for (const sc of R.scopes) out += table('Scope ' + sc.scope + ' (' + sc.messages + ' messages)', sc);
+  if (R.too_few_scopes.length) out += '<p class="sub">Too few messages to rank (under ' + MINM + '): ' +
+    R.too_few_scopes.map(sc => esc(sc.scope) + ' (' + sc.messages + ')').join(', ') + '.</p>';
+  document.getElementById('ranking').innerHTML = out;
 })();
 
 // Bars: one chart per metric, every own-floor system, interval whiskers
@@ -2370,8 +2614,9 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
   const keys = ['shown_mean', 'precision', 'recall', 'needed_recall', 'route_recall', 'noise', 'f1'];
   document.getElementById('sweeptables').innerHTML = '<h3>Every floor, with intervals and the difference from today</h3>' +
     A.sweep.map(f => '<details><summary><code>' + esc(f.family) + '</code>: ' + f.points.length + ' floor' +
-      (f.points.length === 1 ? '' : 's') + '</summary><table><tr><th>floor</th><th>system</th>' +
-      keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' + f.points.map(p => '<tr><td>' + f2(p.floor) +
+      (f.points.length === 1 ? '' : 's') + '</summary><table><thead><tr><th>floor</th><th>system</th>' +
+      keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' + dirRow([null, null].concat(keys)) +
+      '</thead>' + f.points.map(p => '<tr><td>' + f2(p.floor) +
         '</td><td><code>' + esc(p.name) + '</code></td>' + keys.map(k => '<td>' + (absent(p.name, k) ? esc(D.absent) :
         cellH(p[k], p.ci[k], p.n[k], k, (p.diff || {})[k])) + '</td>').join('') + '</tr>').join('') + '</table></details>').join('');
 })();
@@ -2379,7 +2624,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
 // Per scope
 (function () {
   const keys = ['shown_mean', 'precision', 'recall', 'needed_hit', 'noise', 'quiet', 'f1'];
-  let h = '<tr><th>scope</th><th>messages</th><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
+  let h = '<thead><tr><th>scope</th><th>messages</th><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') +
+    '</tr>' + dirRow([null, null, null].concat(keys)) + '</thead>';
   for (const sc of A.scopes) for (const n of A.systems) {
     const v = sc.systems[n];
     h += '<tr><td>' + esc(sc.scope) + '</td><td>' + sc.messages + '</td><td><code>' + esc(n) + '</code></td>' +
