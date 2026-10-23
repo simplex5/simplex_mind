@@ -307,14 +307,18 @@ def decision(case: dict, cfg, pool: list, specificity: dict, embed=None):
 
 
 def _decision_lit(case: dict, cfg, pool: list, specificity: dict, embed=None):
-    """decision() and the nodes the walk lit as (path, own match) (decide()'s
-    'lit', brightest first; [] under V0, which walks no tree)."""
+    """decision() and what the walk routed, from decide(): {"lit": [(path, own
+    match)] brightest first, "unsorted_open": whether the unsorted tier opened,
+    "unsorted": the pool ids in the unsorted tier (under an unsorted node, a
+    root only, or unfiled)}. V0 walks no tree: nothing lit, the tier closed."""
     if cfg is None:
         result = memory_recall.analyse(case["prompt"], pool, embed=embed)
-        return [r["entry"]["id"] for r in result["rows"] if r["path"] != "none"][:V0_TAKE], result["embed"], []
+        return ([r["entry"]["id"] for r in result["rows"] if r["path"] != "none"][:V0_TAKE], result["embed"],
+                {"lit": [], "unsorted_open": False, "unsorted": []})
     result = decide(case, cfg, pool, specificity, embed)
     return ([r["entry"]["id"] for r in result["rows"] if r["admitted"]], result["embed"],
-            [(n["path"], n["own"]) for n in result["lit"]])
+            {"lit": [(n["path"], n["own"]) for n in result["lit"]], "unsorted_open": result["unsorted_open"],
+             "unsorted": [r["entry"]["id"] for r in result["rows"] if r["tier"] == "unsorted"]})
 
 
 def admitted(case: dict, cfg, pool: list, specificity: dict, embed=None) -> list:
@@ -348,8 +352,8 @@ def run_tree(cases: list, variants: list, sweep: bool, embed, with_lit: bool = F
     """{variant: [(floor, [admitted ids per case])]} on the database memory_db
     points at, the variant's own floor first. With `with_lit` (opt-in, the
     recall eval's route recall, SIMP-D1-161) each point is (floor, [admitted
-    ids per case], [[(lit node path, own match)] per case]); the admitted ids
-    are the same."""
+    ids per case], [what the walk routed per case, _decision_lit's dict]); the
+    admitted ids are the same."""
     prepared = [(case, case_pool(case), case_specificity(case)) for case in cases]
     out = {}
     for name in variants:

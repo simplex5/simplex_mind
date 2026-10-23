@@ -195,6 +195,85 @@ def test_parents_aggregate_their_subtree_member_terms(addr):
     assert "narwhal" not in _member_terms(copy, "alpha/mob-combat/alph-t9-001")
 
 
+def test_a_subject_slugged_unsorted_gets_its_own_node(addr):
+    """F2: a ticket subject 'Unsorted' never merges into <scope>/unsorted, the
+    node the walk never lights."""
+    _ticket(addr, "alpha", "ALPH-T9-005", "Odd subject", subject="Unsorted")
+    m = _mem(addr, "a memory of a ticket whose subject is unsorted", tags=["ALPH-T9-005"])
+    loose = _mem(addr, "a memory with no ticket")
+    copy, result = _build(addr)
+    assert _links(copy, m) == ["alpha/unsorted-subject/alph-t9-005"]
+    assert _links(copy, loose) == ["alpha/unsorted"]
+    assert _nodes(copy)["alpha/unsorted-subject"]["name"] == "unsorted-subject"
+    assert (result["ticketed"], result["unsorted"]) == (1, 1)
+
+
+def test_an_epic_with_its_own_subject_gives_two_nodes_as_built(addr):
+    """F3: the epic's own memory sits under the epic's subject; a child with the
+    epic and no subject of its own hangs under <scope>/<epic>, a second node
+    for the same epic (as built: the child's address reads the epic field, not
+    the epic's subject)."""
+    _ticket(addr, "alpha", "ALPH-T9-009", "Fabrication epic", subject="Fabrication")
+    _ticket(addr, "alpha", "ALPH-T9-002", "Baffle bends", epic="ALPH-T9-009")
+    epic = _mem(addr, "the fabrication plan in full", tags=["ALPH-T9-009"])
+    child = _mem(addr, "baffle bends in the press brake", tags=["ALPH-T9-002"])
+    copy, result = _build(addr)
+    nodes = _nodes(copy)
+    assert _links(copy, epic) == ["alpha/fabrication/alph-t9-009"]
+    assert _links(copy, child) == ["alpha/alph-t9-009/alph-t9-002"]
+    assert (nodes["alpha/fabrication/alph-t9-009"]["name"], nodes["alpha/alph-t9-009"]["name"]) == (
+        "ALPH-T9-009", "ALPH-T9-009")
+    assert nodes["alpha/alph-t9-009"]["description"] == nodes["alpha/fabrication/alph-t9-009"]["description"] == (
+        "Fabrication epic")
+    assert result["nodes"] == 4      # alpha/fabrication, its epic leaf, alpha/alph-t9-009, the child leaf
+
+
+@pytest.mark.parametrize("epic_first", [True, False])
+def test_the_first_memory_to_name_a_node_sets_its_name_and_description(addr, epic_first):
+    """F3: when two tickets would set one node (the epic leaf and a child naming
+    its epic in another case), the memory with the lower id, its tags in order,
+    sets the name and description; the other's are dropped."""
+    _ticket(addr, "alpha", "ALPH-T9-009", "Fabrication epic")
+    _ticket(addr, "alpha", "ALPH-T9-002", "Baffle bends", epic="alph-t9-009")   # same slug, other case
+    first, second = (("ALPH-T9-009", "the fabrication plan"), ("ALPH-T9-002", "baffle bends"))[::1 if epic_first else -1]
+    _mem(addr, first[1], tags=[first[0]])
+    _mem(addr, second[1], tags=[second[0]])
+    copy, _ = _build(addr)
+    node = _nodes(copy)["alpha/alph-t9-009"]
+    if epic_first:
+        assert (node["name"], node["description"]) == ("ALPH-T9-009", "Fabrication epic")
+    else:
+        # the child's epic field as written there; that lower-case id finds no ticket, so no description
+        assert (node["name"], node["description"]) == ("alph-t9-009", None)
+    assert "alpha/alph-t9-009/alph-t9-002" in _nodes(copy)
+
+
+def test_a_failed_node_add_says_the_copy_is_half_built(addr, monkeypatch):
+    """F1: a node add that fails partway leaves a half-built copy; the error says
+    so and to start again from a fresh copy, and a re-run on it is refused with
+    the same advice."""
+    from memory import memory_tree
+    _ticket(addr, "alpha", "ALPH-T9-001", "Chase stalls", subject="mob-combat")
+    _mem(addr, "the chase stalls", tags=["ALPH-T9-001"])
+    real = memory_tree.add_node
+    calls = []
+
+    def flaky(path, **kwargs):
+        calls.append(path)
+        if len(calls) == 2:
+            return {"success": False, "error": "disk said no"}
+        return real(path, **kwargs)
+    monkeypatch.setattr(memory_tree, "add_node", flaky)
+    copy = _copy(addr)
+    result = addr["bf"].build_addressed(copy)
+    assert not result["success"]
+    assert result["error"] == (f"node alpha/mob-combat/alph-t9-001: disk said no (stopped after 1 node(s)); {copy} "
+                               f"is now half-built and will be refused: start again from a fresh copy of memory.db")
+    monkeypatch.setattr(memory_tree, "add_node", real)
+    again = addr["bf"].build_addressed(copy)
+    assert not again["success"] and again["error"].endswith("start again from a fresh copy of memory.db)")
+
+
 # --- refusals ---------------------------------------------------------------
 
 def test_refuses_the_live_database(addr):

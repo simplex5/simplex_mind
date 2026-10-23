@@ -15,7 +15,7 @@ Usage:
     simplex memory eval judge --pool FILE --model MODEL --effort EFFORT [--budget-usd 10]
                               [--per-call-usd 0.30] [--limit N] [--out PATH] [--dry-run]
     simplex memory eval report --pool FILE --judged FILE [--check FILE] [--out-dir DIR]
-                               [--tree-note TEXT] [--open]
+                               [--tree-note [NAME=]TEXT ...] [--open]
 
 sample reads conversation_history.db and hooks.db read-only and keeps the user
 messages the recall hooks would see (task notifications, harness prompts, slash
@@ -33,9 +33,11 @@ bare PATH (at most one) gives tree:V1 ... tree:V5, a NAME=PATH (NAME
 measured in one pool and one judge run. Systems: old (V0) and today (V4, the
 live config) on --db; the tree systems on each --tree-db; with --sweep every
 other floor too, named <system>@<floor>. For every tree system and message
-the pool records `routed` (rulings R5, R7): the pooled memories linked under a
-node the walk lit with an own match above 0, read from that tree copy (a node
-lit by inherited strength alone routes nothing). A message the memory-recall hook skips (empty, a
+the pool records `routed` (rulings R5, R7, R8): the pooled memories linked
+under a node the walk lit with an own match above 0, read from that tree copy
+(a node lit by inherited strength alone routes nothing), and, when that system
+opened the unsorted tier for the message, every pooled memory in it (under
+<scope>/unsorted, or unfiled: the tree's default route). A message the memory-recall hook skips (empty, a
 slash command, under MIN_PROMPT_WORDS words) shows nothing under any system,
 as live (ruling R5), and is marked hook_skipped; its plain search still
 fills the pool. No model call beyond the local prompt embedding recall
@@ -58,7 +60,7 @@ judged-<model>-<effort>-<UTC>.json beside the pool.
 
 report is read-only on its inputs: the metrics per system with bootstrap
 intervals, the paired difference of each tree system against today, route
-recall for the tree systems (the needed memories under a matched lit node,
+recall for the tree systems (the needed memories the tree routed,
 from `routed`; "–" for a pool without it), the floor
 sweep (every point with the same intervals and difference, ruling R13; the
 best own-floor system and sweep point per tree family; a rate
@@ -67,7 +69,9 @@ and a second signal with no model: the memories the agent fetched itself right
 after a message (conversation_history.db and hooks.db, read-only), and the share
 of them each system showed. Written as recall-eval.md and the self-contained
 page recall-comparison.html (no network) into --out-dir, default the pool's
-folder.
+folder. The provenance names every tree copy with its system family (tree:,
+tree.NAME:), path and sha256; --tree-note repeats, NAME=TEXT for the copy
+given as NAME=PATH, TEXT for the bare one (or a pool's only copy).
 
 Exit codes: 0 done, 1 refused or stopped, 2 usage.
 """
@@ -499,10 +503,11 @@ def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list,
     """Every case under the variants of the `db` systems ('notree', 'tree' or
     'tree.NAME') on the database memory_db points at, its admitted ids added
     to `shown` per system name; with `search`, the plain search's ids appended
-    too; with `reach` (a tree copy), the ids this copy links under a node the
-    walk lit with an own match above 0, a set per system name (route recall,
-    rulings R5, R7: the battery refile's test; a node lit by inheritance alone
-    does not route). A message the memory-recall hook skips
+    too; with `reach` (a tree copy), the ids the system routed, a set per
+    system name (route recall): those this copy links under a node the walk lit
+    with an own match above 0 (rulings R5, R7: the battery refile's test; a
+    node lit by inheritance alone does not route), and those in the unsorted
+    tier when the system opened it (ruling R8: the default route). A message the memory-recall hook skips
     (memory_recall.short_or_command) shows nothing under any system, as live
     (ruling R5), and lights nothing; its plain search still runs."""
     variants = _variants_of(db)
@@ -529,9 +534,12 @@ def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list,
                     floor, per_case = point[0], point[1]
                     name = names[variant] if k == 0 else f"{names[variant]}@{floor:.2f}"
                     shown[i - 1][name] = per_case[0]
-                    if reach is not None:      # point[2]: the lit (path, own match) per case
-                        reach[i - 1][name] = set().union(*(links.get(path, set()) for path, own in point[2][0]
+                    if reach is not None:      # point[2]: what the walk routed per case
+                        walked = point[2][0]
+                        reach[i - 1][name] = set().union(*(links.get(path, set()) for path, own in walked["lit"]
                                                            if own > 0))
+                        if walked["unsorted_open"]:
+                            reach[i - 1][name] |= set(walked["unsorted"])
         if search is not None:
             search.append(plain_search(case, limit))
         _progress(label, i, len(cases))
@@ -1076,9 +1084,9 @@ METRIC_MEANING = {
     "precision": "Of the memories it showed, the share the judge rated relevant.",
     "recall": "Of all the relevant memories found for a message, the share this system showed.",
     "needed_recall": "Like recall, but counting only the memories the judge rated needed.",
-    "route_recall": ("Of the memories the judge rated needed, the share that sat under a node the tree matched; beside "
-                     "needed recall it shows whether a miss happened in routing (never lit) or in delivery (lit but "
-                     "not shown)."),
+    "route_recall": ("Of the memories the judge rated needed, the share that sat under a node the tree matched, or "
+                     "in the unsorted group when the system opened that group; beside needed recall it shows whether "
+                     "a miss happened in routing (never lit) or in delivery (lit but not shown)."),
     "noise": "How many unrelated memories it showed per message, on average.",
     "quiet": "When no relevant memory existed, how often it correctly showed nothing.",
     "needed_hit": "When a needed memory existed, how often it showed at least one.",
@@ -1107,7 +1115,7 @@ SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss
 def message_counts(shown: list, ratings: dict, routed=None) -> dict:
     """One message under one system: what it showed, by rating, and what the
     pool held. `ratings` is {str(memory id): 0|1|2} over the message's pool;
-    `routed` the pooled ids under a node the walk matched (None: not recorded)."""
+    `routed` the pooled ids the tree routed (None: not recorded)."""
     rated = [ratings[str(i)] for i in shown if str(i) in ratings]
     pool_rel = sum(1 for r in ratings.values() if r >= 1)
     pool_need = sum(1 for r in ratings.values() if r == 2)
@@ -1862,7 +1870,44 @@ def render_md(ctx: dict) -> str:
     return "\n".join(lines)
 
 
+def tree_copies_of(pool: dict) -> dict:
+    """{copy name: {path, sha256} or None} of a pool, '' the bare copy: its
+    tree_dbs, or for an older pool its one tree_db as the bare copy; a tree
+    family in the systems with no record maps to None."""
+    copies = dict(pool.get("tree_dbs") or ({"": pool["tree_db"]} if pool.get("tree_db") else {}))
+    for s in pool.get("systems") or []:
+        family = tree_family(s["name"])
+        if family:
+            copies.setdefault(family[len("tree"):-1].lstrip("."), None)
+    return copies
+
+
+def _family_of(name: str) -> str:
+    return f"{tree_label(name)}:"
+
+
+def tree_notes(values, pool: dict):
+    """({copy name: note}, None) or (None, error line) for the --tree-note
+    values: NAME=TEXT when NAME is a named tree copy of the pool, else TEXT
+    for the bare copy (or the pool's only copy). One note per copy."""
+    copies = tree_copies_of(pool)
+    notes = {}
+    for value in values or []:
+        name, sep, text = str(value).partition("=")
+        if not (sep and name and name in copies):
+            name, text = ("" if "" in copies or len(copies) != 1 else next(iter(copies))), str(value)
+            if name not in copies:
+                return None, (f"--tree-note {value}: say which tree copy it describes, NAME=TEXT with NAME one of "
+                              f"{', '.join(sorted(copies))}")
+        if name in notes:
+            return None, f"--tree-note: two notes for {_family_of(name)}"
+        notes[name] = text
+    return notes, None
+
+
 def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tree_note, left_out=()) -> list:
+    """The provenance rows; `tree_note` is {copy name: note} (tree_notes), and
+    every tree copy gets a row naming its system family, path and sha256."""
     c = analysis["counts"]
     rows = [{"what": "sample", "value": f"{pool['sample']['path']} (sha256 {pool['sample']['sha256']})"},
             {"what": "pool", "value": f"{paths['pool']['path']} (sha256 {paths['pool']['sha256']})"},
@@ -1884,8 +1929,12 @@ def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tre
              {"what": "harness-written", "value": f"{_harness_note(list(left_out))}: compaction summaries and "
                                                   f"other harness text, not the user's words, left out of every "
                                                   f"count (rulings R11, R18)"}]
-    if tree_note:
-        rows.append({"what": "tree copy", "value": tree_note})
+    notes = tree_note if isinstance(tree_note, dict) else ({"": tree_note} if tree_note else {})
+    for name, ref in tree_copies_of(pool).items():
+        value = f"{ref['path']} (sha256 {ref['sha256']})" if ref else "not recorded in the pool"
+        if notes.get(name):
+            value += f"; {notes[name]}"
+        rows.append({"what": f"tree copy, systems {_family_of(name)}", "value": value})
     return rows
 
 
@@ -1987,8 +2036,19 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
             return 1
         files[flag], paths[flag] = data, _file(path)
     judged, check = files["judged"], files.get("check")
-    if not tree_note:
+    notes, err = tree_notes(tree_note, pool)
+    if err:
+        print(f"ERROR {err}")
+        return 1
+    copies = tree_copies_of(pool)
+    if not notes and len(copies) <= 1:
         print("WARN no --tree-note given: say how the tree copy differs from the automatic build, if it does")
+    else:
+        for name in copies:
+            if name not in notes:
+                print(f"WARN no --tree-note for the copy of systems {_family_of(name)} "
+                      f"(--tree-note {name + '=TEXT' if name else 'TEXT'}): say how that tree copy differs from the "
+                      f"automatic build, if it does")
     # Rulings R11, R18: harness-written messages sampled before sample skipped them
     # are left out of every count, without re-sampling, so the judged files stay valid.
     left_out = [m["id"] for m in sample.get("messages") or [] if harness_written(m.get("prompt"))]
@@ -1998,7 +2058,7 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
         check = {**check, "messages": [m for m in check.get("messages") or [] if m["id"] not in left_out]}
     analysis = analyse(pool, sample, judged, check)
     ctx = {"analysis": analysis,
-           "provenance": provenance(paths, pool, judged, check, analysis, tree_note, left_out),
+           "provenance": provenance(paths, pool, judged, check, analysis, notes, left_out),
            "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None,
            "lookups": lookups(pool, sample)}
     out_dir = Path(out_dir) if out_dir is not None else Path(pool_path).parent
@@ -2326,7 +2386,7 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     '<b>Recall</b>: shown and relevant over relevant in the pool. <b>Noise per message</b>: memories rated 0 that were shown, ' +
     'per message. <b>Quiet rate</b>: where the pool held nothing relevant, the share of messages where the system showed ' +
     'nothing. <b>Needed-hit rate</b>: where a needed memory existed, the share where at least one was shown. ' +
-    '<b>Route recall</b> (tree systems only): needed memories under a node the walk lit and matched (own match above 0; a node lit by inheritance alone does not count) over needed memories in the ' +
+    '<b>Route recall</b> (tree systems only): needed memories the tree routed (under a node the walk lit and matched, own match above 0, a node lit by inheritance alone not counting; or in the unsorted group when the system opened it) over needed memories in the ' +
     'pool; beside needed recall it tells a routing miss (never lit) from a delivery miss (lit but not shown). ' +
     'The pool is what any system showed plus the top of a plain search, so recall counts only memories some ' +
     'method found. <b>n</b>: the messages a rate is taken over; under ' + MINM + ', no interval and no difference. ' +
@@ -2489,7 +2549,9 @@ def main(argv=None) -> int:
     p.add_argument("--judged", type=Path, required=True, help="the judged file")
     p.add_argument("--check", type=Path, help="a second judged file on the same pool, for the agreement")
     p.add_argument("--out-dir", type=Path, help="where the two files go (default: the pool's folder)")
-    p.add_argument("--tree-note", help="one line on how the tree copy was built, shown in the provenance")
+    p.add_argument("--tree-note", action="append", metavar="[NAME=]TEXT",
+                   help="one line on how a tree copy was built, shown in the provenance beside that copy; repeatable: "
+                        "NAME=TEXT for the copy given as --tree-db NAME=PATH, TEXT for the bare one")
     p.add_argument("--open", action="store_true", help="open the page with the OS opener")
     args = ap.parse_args(argv)
 

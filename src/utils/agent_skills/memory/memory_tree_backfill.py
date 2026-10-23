@@ -805,6 +805,11 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
 # terms aggregate its subtree (R1); a ticket is looked up where its prefix
 # routes, a ticket not found still gets a node (R2); the path sits under the
 # memory's own scope (R3); a copy that already holds a tree is refused (R4).
+# A ticket subject that slugs to the unsorted node's own slug gets SUBJECT_UNSORTED
+# instead, so its tickets never merge into the node the walk never lights.
+
+SUBJECT_UNSORTED = f"{UNSORTED}-subject"
+HALF_BUILT = "start again from a fresh copy of memory.db"
 
 def _ticket_address(scope: str, ticket_id: str, tickets: _Subjects
                     ) -> List[Tuple[str, str, Optional[str]]]:
@@ -812,11 +817,14 @@ def _ticket_address(scope: str, ticket_id: str, tickets: _Subjects
     (path, name, description): <scope>/<subject>/<ticket> when the ticket has
     a subject, <scope>/<epic>/<ticket> when it has an epic only, else
     <scope>/<ticket>. A ticket that is itself an epic sits at <scope>/<ticket>,
-    the same node its children hang under."""
+    the same node its children hang under. A subject slugged 'unsorted' becomes
+    SUBJECT_UNSORTED."""
     facts = tickets.ticket(ticket_id)
     leaf = slugify(ticket_id)
     title = (facts or {}).get("title") or None
     subject = slugify((facts or {}).get("subject") or "")
+    if subject == UNSORTED:
+        subject = SUBJECT_UNSORTED
     epic = (facts or {}).get("epic") or ""
     if subject:
         return [(f"{scope}/{subject}", subject, None), (f"{scope}/{subject}/{leaf}", ticket_id, title)]
@@ -855,7 +863,8 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
     if existing:
         return {"success": False,
                 "error": (f"{db_path} already holds a tree ({existing} node(s) below a scope root); "
-                          f"start from a copy with no tree")}
+                          f"start from a copy with no tree (a copy a failed build left half-built is refused "
+                          f"too: {HALF_BUILT})")}
     conn = memory_db.get_connection()      # migrates the copy to the tree tables
     try:
         rows = conn.execute("SELECT id, scope, tags FROM memory_entries WHERE is_active = 1 ORDER BY id").fetchall()
@@ -894,11 +903,14 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
         name, description = nodes[path]
         added = memory_tree.add_node(path, description=description, name=name, allow_similar=True)
         if not added["success"]:
-            return {"success": False, "error": f"node {path}: {added['error']} (stopped after {len(created)} node(s))"}
+            return {"success": False,
+                    "error": (f"node {path}: {added['error']} (stopped after {len(created)} node(s)); {db_path} "
+                              f"is now half-built and will be refused: {HALF_BUILT}")}
         created.append(added["node"]["id"])
     links = memory_tree.link_many(pairs, source="backfill")
     if not links["success"]:
-        return {"success": False, "error": links["error"]}
+        return {"success": False, "error": (f"{links['error']}; {db_path} is now half-built and will be refused: "
+                                            f"{HALF_BUILT}")}
     conn = memory_db.get_connection()
     try:
         depth = {r["id"]: r["path"].count("/") for r in conn.execute("SELECT id, path FROM memory_nodes")}
