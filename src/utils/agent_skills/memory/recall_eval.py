@@ -11,6 +11,10 @@ Purpose: Measure whether recall with the memory tree shows memories more
 Usage:
     simplex memory eval sample [--n 150] [--since 2026-10-01] [--seed 1] [--out PATH]
     simplex memory eval pool --sample FILE --db NOTREE_COPY --tree-db TREE_COPY [--sweep] [--out PATH]
+    simplex memory eval judge --pool FILE --model MODEL --effort EFFORT [--budget-usd 10]
+                              [--per-call-usd 0.30] [--limit N] [--out PATH] [--dry-run]
+    simplex memory eval report --pool FILE --judged FILE [--check FILE] [--out-dir DIR]
+                               [--tree-note TEXT] [--open]
 
 sample reads conversation_history.db and hooks.db read-only and keeps the user
 messages the recall hooks would see (task notifications, harness prompts, slash
@@ -30,15 +34,38 @@ fills the pool. No model call beyond the local prompt embedding recall
 already uses; byte-identical output for the same inputs apart from created_at.
 Default output: pool-<UTC>.json beside the sample.
 
-Exit codes: 0 done, 1 refused, 2 usage.
+judge SPENDS MONEY: one headless `claude -p` call per message (call_judge), the
+model and effort always named (never xhigh or max, Haiku never below high), the
+API key removed so the user's login pays, each call capped by --per-call-usd and
+the run by --budget-usd (an unknown cost counts as the full per-call cap). The
+judge sees one message, its last turns (a turn over 1,400 characters cut to
+its head and tail, ruling R7) and its pooled memories shuffled under local
+labels M1..Mk, never a memory id or a system name (ruling R3), and rates each
+0, 1 or 2. The output is written after every message; a rerun with the
+same --out, pool, model and effort skips what is judged. --dry-run calls
+nothing and prints the size and a cost estimate. Default output:
+judged-<model>-<effort>-<UTC>.json beside the pool.
+
+report is read-only on its inputs: the metrics per system with bootstrap
+intervals, the paired difference of each tree system against today, the floor
+sweep, the metrics per scope, and with --check the agreement of two judges;
+written as recall-eval.md and the self-contained page recall-comparison.html
+(no network) into --out-dir, default the pool's folder.
+
+Exit codes: 0 done, 1 refused or stopped, 2 usage.
 """
 
 import argparse
 import json
+import math
+import os
 import random
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,8 +76,10 @@ from pathlib import Path
 try:
     from . import embed_memory, memory_db, memory_recall, memory_tree  # noqa: F401 (embed_memory: loaded first)
     from . import hook_state, hybrid_search, recall_battery, semantic_search  # noqa: F401
+    from . import distiller
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import distiller
     import embed_memory  # noqa: F401
     import memory_db
     import memory_recall  # noqa: F401
@@ -446,12 +475,1178 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
     return 0
 
 
+# --- judge: a blind model rates every pooled memory ---------------------------
+
+JUDGE_SEED = 1                 # the per-message shuffle: random.Random(f"{JUDGE_SEED}:{message id}")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+RULED_OUT_EFFORTS = ("xhigh", "max")          # the user's standing limits (SIMP-D1-134)
+HAIKU_BELOW_HIGH = ("low", "medium")
+# Ruling R7: an earlier turn longer than TURN_HEAD + TURN_TAIL characters is cut
+# to its head and tail with a marker line between; the user's message and every
+# memory stay whole.
+TURN_HEAD = 1000
+TURN_TAIL = 400
+DEFAULT_BUDGET_USD = 10.0
+DEFAULT_PER_CALL_USD = 0.30
+JUDGE_TIMEOUT = 600
+BUDGET_EXCEEDED = "error_max_budget_usd"     # the result subtype when a call passes --max-budget-usd
+OVER_CAP_REASON = "per-call budget exceeded"
+# The child run must use the user's login, not a key this machine's shell exports;
+# an inherited CLAUDE_EFFORT could override the named effort (agent_bench's note).
+JUDGE_ENV_DROP = {"ANTHROPIC_API_KEY", "CLAUDE_EFFORT"}
+# Approximate list prices, USD per million tokens (input, output), matched by
+# substring of the model name. For the dry-run estimate only.
+LIST_PRICES = (("opus", 5.0, 25.0), ("sonnet", 3.0, 15.0), ("haiku", 1.0, 5.0))
+CHARS_PER_TOKEN = 4
+REPLY_TOKENS_PER_MEMORY = 12   # {"m": "M12", "r": 1}, about 12 tokens
+# The estimate's high end: Claude Code's own context per headless call and the
+# thinking an effort may spend before the reply. Both are rough allowances.
+CALL_OVERHEAD_TOKENS = 20000
+THINKING_TOKENS = {"low": 500, "medium": 2000, "high": 6000}
+
+JUDGE_PROMPT = """You are rating which saved memories are relevant to a message a user just sent to their coding assistant.
+The assistant has a store of memories (facts, decisions, preferences, events) from earlier work. Before
+it answers, some memories may be shown to it. Your job: for each memory below, judge how much the
+assistant needs it to answer THIS message well.
+
+Rate each memory:
+2 = needed: without it the assistant would likely answer wrongly, miss something the user expects it to
+    know, or make the user repeat themselves.
+1 = somewhat relevant: same topic and useful background, but the answer would be fine without it.
+0 = not relevant: a different topic, or so general it adds nothing for this message.
+
+Judge only relevance to this message in its conversation. Do not judge whether the memory is well
+written. A short message like "continue" usually needs nothing unless a memory is about exactly what
+is being continued.
+
+The project this conversation is in: {scope}
+
+Earlier turns, newest first (for context only):
+{turns}
+
+The user's message:
+<<<
+{prompt}
+>>>
+
+Memories:
+{memories}
+
+Reply with only this JSON object and nothing else:
+{{"ratings": [{{"m": "M1", "r": 0}}, {{"m": "M2", "r": 2}}]}}
+"""
+
+
+class JudgeUnavailable(RuntimeError):
+    """The headless claude command cannot run at all (nothing was spent)."""
+
+
+def effort_refusal(model: str, effort: str):
+    """The one-line reason a model and effort are ruled out, or None."""
+    if effort in RULED_OUT_EFFORTS:
+        return f"effort {effort} is ruled out (never xhigh or max)"
+    if "haiku" in model.lower() and effort in HAIKU_BELOW_HIGH:
+        return f"Haiku never runs below high effort (got {effort})"
+    return None
+
+
+def trim_turn(text: str) -> str:
+    """An earlier turn for the judge: whole up to TURN_HEAD + TURN_TAIL
+    characters, else its first TURN_HEAD and last TURN_TAIL with a line
+    naming how many characters were cut (ruling R7)."""
+    text = str(text)
+    if len(text) <= TURN_HEAD + TURN_TAIL:
+        return text
+    cut = len(text) - TURN_HEAD - TURN_TAIL
+    return f"{text[:TURN_HEAD]}\n[…{cut} characters cut…]\n{text[-TURN_TAIL:]}"
+
+
+def judge_prompt(m: dict, pool_ids: list, memories: dict):
+    """(prompt text, {label: memory id}) for one sample message: its pooled
+    memories in a per-message shuffled order under local labels M1..Mk; its
+    earlier turns trimmed (trim_turn), the message and the memories whole."""
+    order = list(pool_ids)
+    random.Random(f"{JUDGE_SEED}:{m['id']}").shuffle(order)
+    labels = {f"M{i}": mid for i, mid in enumerate(order, 1)}
+    lines = []
+    for label, mid in labels.items():
+        mem = memories.get(str(mid)) or {}
+        lines.append(f"[{label}] ({mem.get('type') or '?'}, written {str(mem.get('created_at') or '?')[:10]}) "
+                     f"{mem.get('content') or ''}")
+    turns = "\n".join(f"[turn {i}] {trim_turn(t)}" for i, t in enumerate(m.get("turns") or [], 1)) or "(none)"
+    text = JUDGE_PROMPT.format(scope=m.get("scope") or "global", turns=turns, prompt=m["prompt"],
+                               memories="\n".join(lines))
+    return text, labels
+
+
+def _child_env() -> dict:
+    return {k: v for k, v in os.environ.items() if k.upper() not in JUDGE_ENV_DROP}
+
+
+def call_judge(prompt: str, model: str, effort: str, per_call_usd: float, timeout: int = JUDGE_TIMEOUT) -> dict:
+    """One headless claude call: {"reply": text or None, "cost_usd": float or None,
+    "error": text or None}. The tests replace this function; nothing else spends.
+
+    distiller.call_claude's pattern: prompt on stdin, cwd an empty temp
+    directory so no project hooks fire, no --bare (it skips the login state,
+    SIMP-D2-082). Tools are disabled (--tools ""), the call is capped by
+    --max-budget-usd, and the API key is removed from the child's environment."""
+    exe = shutil.which("claude")
+    if not exe:
+        raise JudgeUnavailable("claude CLI not found on PATH")
+    cmd = [exe, "-p", "--no-session-persistence", "--output-format", "json", "--model", model,
+           "--effort", effort, "--max-budget-usd", f"{per_call_usd:.2f}", "--tools", ""]
+    with tempfile.TemporaryDirectory(prefix="simplex-judge-") as workdir:
+        try:
+            res = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
+                                 encoding="utf-8", errors="replace", cwd=workdir, env=_child_env())
+        except subprocess.TimeoutExpired:
+            return {"reply": None, "cost_usd": None, "error": f"timed out after {timeout}s"}
+    outer = (res.stdout or "").strip()
+    try:
+        envelope = json.loads(outer)
+    except ValueError:
+        envelope = None
+    if not isinstance(envelope, dict):
+        envelope = {}
+    cost = envelope.get("total_cost_usd")
+    cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+    if res.returncode != 0 or envelope.get("is_error"):
+        # budget_exceeded: the call ran past --max-budget-usd (subtype error_max_budget_usd),
+        # a limit of this message, not of the run (ruling R9).
+        return {"reply": None, "cost_usd": cost, "error": distiller._envelope_error(outer, res.stderr, res.returncode),
+                "budget_exceeded": envelope.get("subtype") == BUDGET_EXCEEDED}
+    reply = envelope.get("result") if envelope else outer
+    return {"reply": reply if isinstance(reply, str) else json.dumps(reply), "cost_usd": cost, "error": None}
+
+
+def parse_ratings(reply, labels: dict):
+    """({label: 0|1|2} with every label rated once, None) or (None, reason)."""
+    if not isinstance(reply, str) or not reply.strip():
+        return None, "empty reply"
+    try:
+        parsed = distiller._extract_json(reply)
+    except ValueError as e:
+        return None, f"reply is not JSON: {e}"
+    items = parsed.get("ratings") if isinstance(parsed, dict) else None
+    if not isinstance(items, list):
+        return None, "reply has no ratings list"
+    out = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return None, "a rating is not an object"
+        label, r = item.get("m"), item.get("r")
+        if label not in labels:
+            return None, f"unknown label {label!r}"
+        if label in out:
+            return None, f"{label} rated twice"
+        if isinstance(r, bool) or r not in (0, 1, 2):
+            return None, f"{label} rated {r!r}, not 0, 1 or 2"
+        out[label] = r
+    missing = [lb for lb in labels if lb not in out]
+    if missing:
+        return None, f"not rated: {', '.join(missing)}"
+    return out, None
+
+
+def _read_json(path: Path, kind: str, what: str):
+    """(data, None) or (None, error line) for a file of the given kind."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, f"ERROR cannot read the {what} {path}: {e}"
+    if not isinstance(data, dict) or data.get("kind") != kind:
+        return None, f"ERROR {path} is not a recall-eval {what} (kind {kind})"
+    return data, None
+
+
+def load_pool(pool_path: Path):
+    """(pool, sample, None) or (None, None, error line): the pool and the sample
+    it names, the sample's sha256 checked against the pool's record of it."""
+    pool, err = _read_json(pool_path, "recall-eval-pool", "pool")
+    if err:
+        return None, None, err
+    ref = pool.get("sample") or {}
+    sample_path = Path(ref.get("path") or "")
+    sample, err = _read_json(sample_path, "recall-eval-sample", "sample")
+    if err:
+        return None, None, err
+    if recall_battery._sha256(sample_path) != ref.get("sha256"):
+        return None, None, f"ERROR the sample {sample_path} changed since the pool was built (sha256 differs)"
+    return pool, sample, None
+
+
+# The starts of the error lines call_judge returns (distiller._envelope_error,
+# a timeout, a missing CLI), as an older run recorded them in a failed reason.
+CALL_ERROR = re.compile(r"reply \d+: (claude exited |timed out after |claude CLI not found)")
+
+
+def call_error_failure(entry: dict) -> bool:
+    """True for a message an older run recorded failed because a call errored,
+    not because a reply was unusable: resume judges it again."""
+    return entry.get("status") == "failed" and CALL_ERROR.search(entry.get("reason") or "") is not None
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-") or "model"
+
+
+def price_of(model: str):
+    """(name, input, output) USD per million tokens, or None."""
+    low = model.lower()
+    return next((p for p in LIST_PRICES if p[0] in low), None)
+
+
+def estimate(prompts: list, effort: str, model: str) -> dict:
+    """The dry run's numbers for [(prompt text, labels)]."""
+    chars = sum(len(t) for t, _ in prompts)
+    memories = sum(len(lb) for _, lb in prompts)
+    tokens_in = chars / CHARS_PER_TOKEN
+    tokens_out = memories * REPLY_TOKENS_PER_MEMORY + 10 * len(prompts)
+    out = {"messages": len(prompts), "memories": memories, "chars": chars, "tokens_in": tokens_in,
+           "tokens_out": tokens_out, "price": price_of(model), "low": None, "high": None}
+    if out["price"]:
+        _, pin, pout = out["price"]
+        out["low"] = (tokens_in * pin + tokens_out * pout) / 1e6
+        extra_in = CALL_OVERHEAD_TOKENS * len(prompts)
+        extra_out = THINKING_TOKENS.get(effort, 0) * len(prompts)
+        out["high"] = ((tokens_in + extra_in) * pin + (tokens_out + extra_out) * pout) / 1e6
+    return out
+
+
+def _print_estimate(est: dict, model: str, effort: str, budget: float, per_call: float, spent: float = 0.0) -> None:
+    print(f"DRY RUN judge: {est['messages']} messages, {est['memories']} pooled memories, "
+          f"{est['chars']:,} prompt characters; no call made")
+    print(f"estimate: about {est['tokens_in']:,.0f} input tokens (characters / {CHARS_PER_TOKEN}) and "
+          f"{est['tokens_out']:,} output tokens for the replies")
+    if not est["price"]:
+        print(f"estimate: no list price for {model} (known: {', '.join(p[0] for p in LIST_PRICES)}); "
+              f"no cost range")
+    else:
+        name, pin, pout = est["price"]
+        print(f"estimate: ${est['low']:.2f} to ${est['high']:.2f} at {name}'s approximate list price "
+              f"(${pin:.2f} in, ${pout:.2f} out per million tokens); the high end adds about "
+              f"{CALL_OVERHEAD_TOKENS:,} tokens of Claude Code's own context and "
+              f"{THINKING_TOKENS.get(effort, 0):,} thinking tokens per call")
+        left = budget - spent
+        head = f"budget: ${budget:.2f}" + (f", ${spent:.2f} already spent, ${left:.2f} left" if spent else "")
+        if est["messages"] and spent + 2 * per_call > budget + 1e-9:
+            # The live run's rule: a message starts only with room for two calls.
+            print(f"{head}; the run would stop before its first call (a message needs room for two calls of "
+                  f"up to ${per_call:.2f})")
+        else:
+            # The run stops once less than two caps are left, so one cap is held back.
+            usable = left - per_call
+            verdict = ("fits" if est["high"] <= usable else "may not fit" if est["low"] <= usable else "does not fit")
+            print(f"{head}; the estimate {verdict} the {'remaining ' if spent else ''}budget, which holds "
+                  f"${per_call:.2f} back for a retry")
+    print(f"cap: at most ${per_call:.2f} per call ({est['messages']} calls without retries, "
+          f"${per_call * est['messages']:.2f}); the run stops before the budget ${budget:.2f} could be passed")
+
+
+def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call: float, limit, out,
+              dry_run: bool) -> int:
+    refusal = effort_refusal(model, effort)
+    if refusal:
+        print(f"ERROR {refusal}", file=sys.stderr)
+        return 2
+    pool, sample, err = load_pool(pool_path)
+    if err:
+        print(err)
+        return 1
+    pool_ref = _file(pool_path)
+    if out is None:
+        stamp = datetime.now(timezone.utc).strftime(STAMP_FORMAT)
+        out = Path(pool_path).parent / f"judged-{_slug(model)}-{_slug(effort)}-{stamp}.json"
+    out = Path(out)
+    data = {"version": 1, "kind": "recall-eval-judged", "pool": pool_ref, "model": model, "effort": effort,
+            "spent_usd": 0.0, "calls": 0, "messages": []}
+    if out.exists():
+        done, err = _read_json(out, "recall-eval-judged", "judged file")
+        if err:
+            print(err)
+            return 1
+        if ((done.get("pool") or {}).get("sha256"), done.get("model"), done.get("effort")) != (
+                pool_ref["sha256"], model, effort):
+            print(f"ERROR {out} was judged on another pool, model or effort; give another --out")
+            return 1
+        data = done
+    rows = list(pool.get("messages") or [])
+    position = {r["id"]: i for i, r in enumerate(rows)}
+    if limit is not None:
+        rows = rows[:limit]
+    # A message in this run's range that an older run recorded failed by a call
+    # error is judged again (its spend stays counted); an unusable reply stays failed.
+    in_range = {r["id"] for r in rows}
+    again = [m["id"] for m in data["messages"] if m["id"] in in_range and call_error_failure(m)]
+    data["messages"] = [m for m in data["messages"] if m["id"] not in again]
+    judged = {m["id"] for m in data["messages"]}
+    by_id = {m["id"]: m for m in sample.get("messages") or []}
+    missing = [r["id"] for r in rows if r["id"] not in by_id]
+    if missing:
+        print(f"ERROR the sample has no message {missing[0]} the pool names")
+        return 1
+    todo = [r for r in rows if r["id"] not in judged]
+    memories = pool.get("memories") or {}
+    spent_before = float(data.get("spent_usd") or 0)
+    if dry_run:
+        prompts = [judge_prompt(by_id[r["id"]], r["pool"], memories) for r in todo]
+        if judged or again:
+            print(f"{len(rows) - len(todo)} of {len(rows)} messages already judged in {out}, "
+                  f"${spent_before:.2f} spent"
+                  + (f"; {len(again)} failed by a call error will be judged again" if again else ""))
+        _print_estimate(estimate(prompts, effort, model), model, effort, budget, per_call, spent_before)
+        return 0
+    if again:
+        print(f"{len(again)} message(s) recorded failed by a call error will be judged again: {', '.join(again)}",
+              file=sys.stderr)
+
+    def save() -> None:
+        data["messages"].sort(key=lambda m: position.get(m["id"], len(position)))
+        _write_json(out, data)
+
+    def stop(line: str) -> int:
+        save()
+        print(line)
+        return 1
+
+    def where() -> str:
+        return f"{len(data['messages'])} of {len(rows)} messages judged, written to {out}; rerun with --out {out}"
+
+    for row in todo:
+        text, labels = judge_prompt(by_id[row["id"]], row["pool"], memories)
+        entry = {"id": row["id"], "status": "ok", "labels": labels, "ratings": {}, "reason": "", "cost_usd": 0.0}
+        # Room for the retry is checked before the first call, so a budget stop
+        # never falls between a bad reply and its retry (one call never paid twice).
+        if labels and data["spent_usd"] + 2 * per_call > budget + 1e-9:
+            return stop(f"STOPPED budget: ${data['spent_usd']:.2f} spent of ${budget:.2f}, and a message may take "
+                        f"two calls of up to ${per_call:.2f}; {where()} and a higher --budget-usd to continue")
+        reasons, over_cap = [], False
+        for _ in range(2 if labels else 0):        # an unusable reply is retried once with the same prompt
+            try:
+                res = call_judge(text, model, effort, per_call)
+            except JudgeUnavailable as e:
+                res = {"reply": None, "cost_usd": 0.0, "error": str(e)}
+            # An unknown cost counts as the full per-call cap (agent_bench's rule).
+            cost = res.get("cost_usd")
+            cost = per_call if cost is None else float(cost)
+            data["spent_usd"] = round(data["spent_usd"] + cost, 6)
+            data["calls"] += 1
+            entry["cost_usd"] = round(entry["cost_usd"] + cost, 6)
+            if res.get("error") and res.get("budget_exceeded"):
+                # This message's call passed --per-call-usd: a limit of the message, so it
+                # is recorded failed, not retried, and the run goes on (ruling R9).
+                over_cap = True
+                print(f"WARN {row['id']}: the call passed --per-call-usd ${per_call:.2f}; recorded failed "
+                      f"({OVER_CAP_REASON}), the run goes on; a higher --per-call-usd would judge it")
+                break
+            if res.get("error"):
+                # Login, a usage limit, a timeout: every later call would fail the same
+                # way, so the run stops and this message stays unjudged (ruling R8).
+                return stop(f"STOPPED call error: {res['error']}; {where()} once that is resolved")
+            rated, reason = parse_ratings(res.get("reply"), labels)
+            if rated is not None:
+                entry["ratings"] = {str(labels[lb]): rated[lb] for lb in labels}
+                break
+            reasons.append(reason)
+        if labels and not entry["ratings"]:
+            entry["status"] = "failed"
+            entry["reason"] = OVER_CAP_REASON if over_cap else "; ".join(
+                f"reply {i}: {r}" for i, r in enumerate(reasons, 1))
+        data["messages"].append(entry)
+        save()
+        if len(data["messages"]) % PROGRESS_EVERY == 0:
+            print(f"judge: {len(data['messages'])}/{len(rows)} messages, ${data['spent_usd']:.2f} spent",
+                  file=sys.stderr, flush=True)
+    save()
+    failed = sum(1 for m in data["messages"] if m["status"] == "failed")
+    print(f"OK judged written to {out}: {len(data['messages']) - failed} ok, {failed} failed "
+          f"({len(rows) - len(todo)} judged before this run), ${data['spent_usd']:.2f} spent in {data['calls']} calls")
+    return 0
+
+
+# --- report: the metrics, the markdown and the page ---------------------------
+
+REFERENCE = "today"
+BOOT_SEED = 1
+BOOT_RESAMPLES = 2000
+# (key, label, direction): 1 higher is better, -1 lower is better, 0 neither.
+METRICS = (("shown_mean", "shown per message", 0), ("precision", "precision", 1), ("recall", "recall", 1),
+           ("needed_recall", "needed recall", 1), ("noise", "noise per message", -1),
+           ("quiet", "quiet rate", 1), ("needed_hit", "needed-hit rate", 1), ("f1", "F1", 1))
+HEADLINE = ("precision", "recall", "needed_hit", "noise", "quiet")
+SWEEP_COLUMNS = ("shown_mean", "precision", "recall", "needed_recall", "noise", "f1")
+MD_NAME = "recall-eval.md"
+PAGE_NAME = "recall-comparison.html"
+SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss something the user expects "
+         "it to know, or make the user repeat themselves.",
+         "1 = somewhat relevant: same topic and useful background, but the answer would be fine without it.",
+         "0 = not relevant: a different topic, or so general it adds nothing for this message.")
+
+
+def message_counts(shown: list, ratings: dict) -> dict:
+    """One message under one system: what it showed, by rating, and what the
+    pool held. `ratings` is {str(memory id): 0|1|2} over the message's pool."""
+    rated = [ratings[str(i)] for i in shown if str(i) in ratings]
+    pool_rel = sum(1 for r in ratings.values() if r >= 1)
+    pool_need = sum(1 for r in ratings.values() if r == 2)
+    need = sum(1 for r in rated if r == 2)
+    return {"shown": len(shown), "rated": len(rated), "rel": sum(1 for r in rated if r >= 1), "need": need,
+            "zero": sum(1 for r in rated if r == 0), "pool_rel": pool_rel, "pool_need": pool_need,
+            "quiet_den": int(pool_rel == 0), "quiet_num": int(pool_rel == 0 and not shown),
+            "hit_den": int(pool_need > 0), "hit_num": int(pool_need > 0 and need > 0)}
+
+
+def columns(rows: list, ratings: dict, system: str) -> dict:
+    """{count: [value per message]} of `system` over the pool rows, in row order."""
+    per = [message_counts(r["shown"].get(system) or [], ratings[r["id"]]) for r in rows]
+    keys = per[0].keys() if per else message_counts([], {}).keys()
+    return {k: [p[k] for p in per] for k in keys}
+
+
+def _ratio(a, b):
+    return a / b if b else None
+
+
+def metrics_of(col: dict, idx: list) -> dict:
+    """The metrics over the messages at positions `idx` (repeats count again):
+    precision and recall micro over the messages; None where undefined."""
+    s = {k: sum(map(v.__getitem__, idx)) for k, v in col.items()}
+    n = len(idx)
+    p, r = _ratio(s["rel"], s["rated"]), _ratio(s["rel"], s["pool_rel"])
+    f1 = None if p is None or r is None else (2 * p * r / (p + r) if p + r else 0.0)
+    return {"messages": n, "shown": s["shown"], "shown_mean": _ratio(s["shown"], n), "precision": p, "recall": r,
+            "needed_recall": _ratio(s["need"], s["pool_need"]), "noise": _ratio(s["zero"], n),
+            "quiet": _ratio(s["quiet_num"], s["quiet_den"]), "needed_hit": _ratio(s["hit_num"], s["hit_den"]),
+            "f1": f1}
+
+
+def _percentile(values: list, q: float) -> float:
+    pos = (len(values) - 1) * q
+    lo = math.floor(pos)
+    hi = min(lo + 1, len(values) - 1)
+    return values[lo] + (values[hi] - values[lo]) * (pos - lo)
+
+
+def _interval(values: list):
+    if not values:
+        return None
+    values = sorted(values)
+    return [round(_percentile(values, 0.025), 4), round(_percentile(values, 0.975), 4)]
+
+
+def verdict(ci, direction: int) -> str:
+    """A difference's label from its 95% interval: one that crosses 0 is not
+    distinguishable."""
+    if ci is None:
+        return "n/a"
+    if ci[0] > 0:
+        return "better" if direction > 0 else "worse" if direction < 0 else "higher"
+    if ci[1] < 0:
+        return "worse" if direction > 0 else "better" if direction < 0 else "lower"
+    return "not distinguishable"
+
+
+def bootstrap(cols: dict, positions: list, reference: str = REFERENCE, resamples: int = BOOT_RESAMPLES,
+              seed: int = BOOT_SEED) -> dict:
+    """Percentile 95% intervals by resampling the messages at `positions` with
+    replacement, random.Random(seed), the same resamples for every system; and
+    each other system's paired difference against `reference`.
+    {"ci": {system: {metric: [lo, hi] or None}}, "diff": {system: {metric:
+    {"ci", "verdict"}}}} (the point differences are the caller's)."""
+    rng = random.Random(seed)
+    n = len(positions)
+    keys = [k for k, _, _ in METRICS]
+    draws = {name: {k: [] for k in keys} for name in cols}
+    deltas = {name: {k: [] for k in keys} for name in cols if name != reference}
+    for _ in range(resamples if n else 0):
+        idx = [positions[j] for j in rng.choices(range(n), k=n)]
+        got = {name: metrics_of(col, idx) for name, col in cols.items()}
+        ref = got.get(reference)
+        for name, m in got.items():
+            for k in keys:
+                if m[k] is not None:
+                    draws[name][k].append(m[k])
+                if ref is not None and name != reference and m[k] is not None and ref[k] is not None:
+                    deltas[name][k].append(m[k] - ref[k])
+    direction = {k: d for k, _, d in METRICS}
+    ci = {name: {k: _interval(v) for k, v in d.items()} for name, d in draws.items()}
+    diff = {name: {k: {"ci": _interval(v), "verdict": verdict(_interval(v), direction[k])} for k, v in d.items()}
+            for name, d in deltas.items()} if reference in cols else {}
+    return {"ci": ci, "diff": diff}
+
+
+def _rounded(m: dict) -> dict:
+    return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in m.items()}
+
+
+def _point_diffs(point: dict, names: list, reference: str = REFERENCE) -> dict:
+    ref = point.get(reference)
+    out = {}
+    for name in names:
+        if name == reference or ref is None:
+            continue
+        out[name] = {k: (None if point[name][k] is None or ref[k] is None else round(point[name][k] - ref[k], 4))
+                     for k, _, _ in METRICS}
+    return out
+
+
+def agreement(judged: dict, check: dict) -> dict:
+    """Two judges over the memories both rated (ok messages only): exact
+    agreement on 0/1/2, agreement on relevant (1 or 2) against not, Cohen's
+    kappa on that split, and the item count."""
+    first = {m["id"]: m["ratings"] for m in judged["messages"] if m["status"] == "ok"}
+    pairs = []
+    for m in check["messages"]:
+        if m["status"] != "ok" or m["id"] not in first:
+            continue
+        for mid, r in m["ratings"].items():
+            if mid in first[m["id"]]:
+                pairs.append((first[m["id"]][mid], r))
+    n = len(pairs)
+    if not n:
+        return {"items": 0, "exact": None, "relevant": None, "kappa": None}
+    a = [int(x >= 1) for x, _ in pairs]
+    b = [int(y >= 1) for _, y in pairs]
+    po = sum(1 for x, y in zip(a, b) if x == y) / n
+    pa, pb = sum(a) / n, sum(b) / n
+    pe = pa * pb + (1 - pa) * (1 - pb)
+    return {"items": n, "exact": round(sum(1 for x, y in pairs if x == y) / n, 4), "relevant": round(po, 4),
+            "kappa": round((po - pe) / (1 - pe), 4) if pe < 1 else None}
+
+
+def _families(systems: list) -> list:
+    """[(family, [(floor, system name)] by floor)]: every own-floor system with
+    a floor, with its sweep points (<family>@<floor>)."""
+    out = []
+    for s in systems:
+        if "@" in s["name"] or s["floor"] is None:
+            continue
+        points = [(p["floor"], p["name"]) for p in systems
+                  if p["name"] == s["name"] or p["name"].startswith(s["name"] + "@")]
+        out.append((s["name"], sorted(points)))
+    return out
+
+
+def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
+    """Everything the markdown and the page show, from the pool and judged files."""
+    systems = list(pool.get("systems") or [])
+    names = [s["name"] for s in systems]
+    own = [n for n in names if "@" not in n]
+    status = {m["id"]: m for m in judged.get("messages") or []}
+    ratings = {mid: m["ratings"] for mid, m in status.items() if m["status"] == "ok"}
+    rows = [r for r in pool.get("messages") or [] if r["id"] in ratings]
+    scope_of = {m["id"]: m.get("scope") or "global" for m in sample.get("messages") or []}
+    cols = {n: columns(rows, ratings, n) for n in names}
+    full = list(range(len(rows)))
+    point = {n: _rounded(metrics_of(cols[n], full)) for n in names}
+    boot = bootstrap({n: cols[n] for n in own}, full)
+    diffs = _point_diffs(point, own)
+    by_scope = {}
+    for i, r in enumerate(rows):
+        by_scope.setdefault(scope_of.get(r["id"], "global"), []).append(i)
+    scopes = []
+    for scope in sorted(by_scope, key=lambda s: (-len(by_scope[s]), s)):
+        pos = by_scope[scope]
+        sb = bootstrap({n: cols[n] for n in own}, pos)
+        scopes.append({"scope": scope, "messages": len(pos),
+                       "systems": {n: {"point": _rounded(metrics_of(cols[n], pos)), "ci": sb["ci"][n]} for n in own}})
+    sweep = [{"family": fam, "points": [{"floor": f, "name": n, **point[n]} for f, n in pts]}
+             for fam, pts in _families(systems)]
+    failed = [m for m in status.values() if m["status"] == "failed"]
+    tree = [n for n in own if n.startswith("tree:")]
+    best = max((n for n in tree if point[n]["f1"] is not None), key=lambda n: point[n]["f1"], default=None)
+    return {"systems": own, "metric_defs": [{"key": k, "label": lb, "direction": d} for k, lb, d in METRICS],
+            "headline_keys": list(HEADLINE), "point": {n: point[n] for n in own}, "ci": boot["ci"],
+            "diff": {n: {k: {"point": diffs[n][k], **boot["diff"][n][k]} for k, _, _ in METRICS} for n in diffs},
+            "sweep": sweep, "scopes": scopes, "best_tree": best,
+            "agreement": agreement(judged, check) if check is not None else None,
+            "counts": {"pool": len(pool.get("messages") or []), "ok": len(rows), "failed": len(failed),
+                       "not_judged": len(pool.get("messages") or []) - len(status),
+                       "hook_skipped": sum(1 for r in rows if r.get("hook_skipped"))}}
+
+
+# The markdown, one function per section, so a section can be added.
+
+def _f(v) -> str:
+    return "n/a" if v is None else f"{v:.2f}"
+
+
+def _ci(ci) -> str:
+    return "" if ci is None else f" [{ci[0]:.2f}, {ci[1]:.2f}]"
+
+
+def _signed(v) -> str:
+    return "n/a" if v is None else f"{v:+.2f}"
+
+
+def _diff_text(d: dict) -> str:
+    ci = "" if d["ci"] is None else f" [{d['ci'][0]:+.2f}, {d['ci'][1]:+.2f}]"
+    return f"{_signed(d['point'])}{ci} {d['verdict']}"
+
+
+def _table(headers: list, rows: list) -> list:
+    out = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    return out + ["| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |" for row in rows]
+
+
+def _label(key: str) -> str:
+    return next(lb for k, lb, _ in METRICS if k == key)
+
+
+def md_provenance(ctx: dict) -> list:
+    rows = [(r["what"], r["value"]) for r in ctx["provenance"]]
+    return ["## Provenance", ""] + _table(["", ""], rows)
+
+
+def md_headline(ctx: dict) -> list:
+    a = ctx["analysis"]
+    out = ["## Headline", "", f"`{REFERENCE}` against each tree system at its own floor: the value with its 95% "
+           f"interval, then the paired difference from `{REFERENCE}` with its interval. A difference whose interval "
+           f"crosses 0 is not distinguishable.", ""]
+    rows = []
+    for n in a["systems"]:
+        if n != REFERENCE and not n.startswith("tree:"):
+            continue
+        cells = [f"`{n}`"]
+        for k in HEADLINE:
+            cell = _f(a["point"][n][k]) + _ci(a["ci"][n][k])
+            if n in a["diff"]:
+                cell += "; " + _diff_text(a["diff"][n][k])
+            cells.append(cell)
+        rows.append(cells)
+    return out + _table(["system"] + [_label(k) for k in HEADLINE], rows)
+
+
+def md_metrics(ctx: dict) -> list:
+    a = ctx["analysis"]
+    rows = []
+    for n in a["systems"]:
+        p, ci = a["point"][n], a["ci"][n]
+        rows.append([f"`{n}`", str(p["shown"])] + [_f(p[k]) + _ci(ci[k]) for k, _, _ in METRICS])
+    return (["## Every system at its own floor", "", f"{a['counts']['ok']} judged messages. Intervals: 95%, "
+             f"bootstrap over messages ({BOOT_RESAMPLES:,} resamples, seed {BOOT_SEED}).", ""]
+            + _table(["system", "shown"] + [lb for _, lb, _ in METRICS], rows))
+
+
+def md_sweep(ctx: dict) -> list:
+    out = ["## Floor sweep", "", "Point values at every floor of each family (no intervals).", ""]
+    for fam in ctx["analysis"]["sweep"]:
+        out += [f"### `{fam['family']}`", ""]
+        out += _table(["floor", "system"] + [_label(k) for k in SWEEP_COLUMNS],
+                      [[_f(p["floor"]), f"`{p['name']}`"] + [_f(p[k]) for k in SWEEP_COLUMNS] for p in fam["points"]])
+        out.append("")
+    return out[:-1]
+
+
+def md_scopes(ctx: dict) -> list:
+    out = ["## Per scope", "", "The same metrics within each scope, with 95% bootstrap intervals over that "
+           "scope's messages. A scope with few messages has wide intervals.", ""]
+    keys = ("shown_mean", "precision", "recall", "needed_hit", "noise", "quiet", "f1")
+    rows = []
+    for sc in ctx["analysis"]["scopes"]:
+        for n, v in sc["systems"].items():
+            rows.append([sc["scope"], str(sc["messages"]), f"`{n}`"]
+                        + [_f(v["point"][k]) + _ci(v["ci"][k]) for k in keys])
+    return out + _table(["scope", "messages", "system"] + [_label(k) for k in keys], rows)
+
+
+def md_agreement(ctx: dict) -> list:
+    ag = ctx["analysis"]["agreement"]
+    if ag is None:
+        return ["## Agreement", "", "Judge not cross-checked: no --check file was given."]
+    return ["## Agreement", "", f"Second judge: {ctx['check_label']}. Over the memories both judges rated.", ""] + _table(
+        ["items", "exact (0/1/2)", "relevant vs not", "Cohen's kappa (relevant vs not)"],
+        [[str(ag["items"]), _f(ag["exact"]), _f(ag["relevant"]), _f(ag["kappa"])]])
+
+
+MD_SECTIONS = (md_provenance, md_headline, md_metrics, md_sweep, md_scopes, md_agreement)
+
+
+def render_md(ctx: dict) -> str:
+    lines = ["# Recall evaluation: today's recall against the memory tree", ""]
+    for section in MD_SECTIONS:
+        lines += section(ctx) + [""]
+    return "\n".join(lines)
+
+
+def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tree_note) -> list:
+    c = analysis["counts"]
+    rows = [{"what": "sample", "value": f"{pool['sample']['path']} (sha256 {pool['sample']['sha256']})"},
+            {"what": "pool", "value": f"{paths['pool']['path']} (sha256 {paths['pool']['sha256']})"},
+            {"what": "judged", "value": f"{paths['judged']['path']} (sha256 {paths['judged']['sha256']})"},
+            {"what": "judge", "value": f"{judged['model']}, effort {judged['effort']}, "
+                                       f"${float(judged.get('spent_usd') or 0):.2f} in {judged.get('calls', 0)} calls"}]
+    if check is not None:
+        rows += [{"what": "check", "value": f"{paths['check']['path']} (sha256 {paths['check']['sha256']})"},
+                 {"what": "second judge", "value": f"{check['model']}, effort {check['effort']}, "
+                                                   f"${float(check.get('spent_usd') or 0):.2f}"}]
+    rows += [{"what": "messages", "value": f"{c['pool']} in the pool; {c['ok']} judged and counted, "
+                                           f"{c['not_judged']} not judged"},
+             {"what": "failed", "value": f"{c['failed']} (judge reply unusable twice; left out of the metrics)"},
+             {"what": "hook skips", "value": f"{c['hook_skipped']} of the {c['ok']} counted messages: the live hook "
+                                             f"skips them, so every system shows nothing; their memories are "
+                                             f"still judged"}]
+    if tree_note:
+        rows.append({"what": "tree copy", "value": tree_note})
+    return rows
+
+
+def _first_words(text: str, n: int = 8) -> str:
+    words = str(text or "").split()
+    return " ".join(words[:n]) + (" …" if len(words) > n else "")
+
+
+def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
+    """The page's embedded JSON: the analysis, the provenance and one entry per
+    pool message for the explorer, with the memories they name."""
+    a = ctx["analysis"]
+    by_id = {m["id"]: m for m in sample.get("messages") or []}
+    status = {m["id"]: m for m in judged.get("messages") or []}
+    msgs, used = [], set()
+    for r in pool.get("messages") or []:
+        s, j = by_id.get(r["id"]) or {}, status.get(r["id"])
+        shown = {n: list(r["shown"].get(n) or []) for n in a["systems"]}
+        used.update(r["pool"])
+        msgs.append({"id": r["id"], "scope": s.get("scope") or "global", "created_at": s.get("created_at"),
+                     "prompt": s.get("prompt") or "", "turns": list(s.get("turns") or []),
+                     "hook_skipped": bool(r.get("hook_skipped")),
+                     "status": j["status"] if j else "not judged", "reason": (j or {}).get("reason") or "",
+                     "ratings": dict((j or {}).get("ratings") or {}), "pool": list(r["pool"]), "shown": shown})
+    memories = pool.get("memories") or {}
+    mems = {str(i): {"type": memories.get(str(i), {}).get("type"),
+                     "created_at": str(memories.get(str(i), {}).get("created_at") or "")[:10],
+                     "content": memories.get(str(i), {}).get("content") or "",
+                     "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used)}
+    return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE),
+            "cross_checked": a["agreement"] is not None, "check_label": ctx.get("check_label"),
+            "messages": msgs, "memories": mems}
+
+
+def render_page(data: dict) -> str:
+    # Every "<" inside the JSON is escaped, so no memory text can close the script block.
+    blob = json.dumps(data, ensure_ascii=False, sort_keys=False).replace("<", "\\u003c")
+    return PAGE_TEMPLATE.replace("/*DATA*/", blob)
+
+
+def _headline_line(name: str, a: dict) -> str:
+    p, ci = a["point"][name], a["ci"][name]
+    parts = [f"{_label(k)} {_f(p[k])}{_ci(ci[k])}" for k in HEADLINE]
+    return f"{name}: " + ", ".join(parts) + f", F1 {_f(p['f1'])}"
+
+
+def open_page(path: Path) -> None:
+    """Open the page with the OS opener; raises OSError when it cannot."""
+    if sys.platform.startswith("win"):
+        os.startfile(str(path))  # noqa: S606 (Windows only)
+        return
+    opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
+    if not opener:
+        raise OSError("no opener found (xdg-open or open)")
+    subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_note, open_it: bool) -> int:
+    pool, sample, err = load_pool(pool_path)
+    if err:
+        print(err)
+        return 1
+    paths = {"pool": _file(pool_path)}
+    files = {}
+    for flag, path in (("judged", judged_path), ("check", check_path)):
+        if path is None:
+            continue
+        data, err = _read_json(path, "recall-eval-judged", "judged file")
+        if err:
+            print(err)
+            return 1
+        if (data.get("pool") or {}).get("sha256") != paths["pool"]["sha256"]:
+            print(f"ERROR --{flag} {path} was judged on another pool (its pool sha256 differs)")
+            return 1
+        files[flag], paths[flag] = data, _file(path)
+    judged, check = files["judged"], files.get("check")
+    analysis = analyse(pool, sample, judged, check)
+    ctx = {"analysis": analysis, "provenance": provenance(paths, pool, judged, check, analysis, tree_note),
+           "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None}
+    out_dir = Path(out_dir) if out_dir is not None else Path(pool_path).parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, text in ((MD_NAME, render_md(ctx)), (PAGE_NAME, render_page(page_data(ctx, pool, sample, judged)))):
+        with open(out_dir / name, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    print(f"OK report written to {out_dir}: {MD_NAME}, {PAGE_NAME}")
+    if REFERENCE in analysis["point"]:
+        print(_headline_line(REFERENCE, analysis))
+    if analysis["best_tree"]:
+        print("best tree system by F1: " + _headline_line(analysis["best_tree"], analysis))
+    if open_it:
+        try:
+            open_page(out_dir / PAGE_NAME)
+        except OSError as e:
+            print(f"WARN could not open the page: {e}")
+    return 0
+
+
+PAGE_TEMPLATE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recall comparison</title>
+<style>
+:root{
+  --bg:#f6f5f1;--panel:#ffffff;--ink:#1d1d1b;--muted:#6b6a65;--line:#d9d6cc;--mark:#fff1a8;
+  --good:#2f6f4f;--good-bg:#e3f0e8;--bad:#a23b2a;--bad-bg:#f7e2dc;--same:#6b6a65;--same-bg:#ecebe6;
+  --r2:#2f6f4f;--r2-bg:#dcefe3;--r1:#3d5a99;--r1-bg:#e5ebf7;--r0:#8a5a14;--r0-bg:#f5ead6;--rn:#6b6a65;--rn-bg:#ecebe6;
+  --c1:#3d5a99;--c2:#c2410c;--c3:#2f6f4f;--c4:#7e3fa0;--c5:#a16207;--c6:#0e7490;--c7:#6b6a65;
+}
+@media (prefers-color-scheme: dark){
+  :root{--bg:#161614;--panel:#20201d;--ink:#ecebe6;--muted:#9c9a92;--line:#38372f;--mark:#5a4e10;
+  --good:#7fcfa2;--good-bg:#1d3329;--bad:#f0907c;--bad-bg:#3d1f19;--same:#9c9a92;--same-bg:#2a2a26;
+  --r2:#7fcfa2;--r2-bg:#1d3329;--r1:#9db4ee;--r1-bg:#1f2841;--r0:#e2b46a;--r0-bg:#382a14;--rn:#9c9a92;--rn-bg:#2a2a26;
+  --c1:#9db4ee;--c2:#fb923c;--c3:#7fcfa2;--c4:#d8a4f0;--c5:#facc15;--c6:#67e8f9;--c7:#9c9a92;}
+}
+*{box-sizing:border-box}
+html,body{background:var(--bg)}
+body{margin:0;color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:28px 16px 80px}
+h1{font-size:26px;margin:0 0 4px}
+h2{font-size:19px;margin:30px 0 10px}
+.sub{color:var(--muted);margin:0 0 18px}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;white-space:nowrap}
+td small{color:var(--muted);display:block;font-size:12px}
+.prov td:first-child{color:var(--muted);white-space:nowrap}
+.prov td{overflow-wrap:anywhere}
+.v{font-weight:650}
+.d{display:block;font-size:12px;border-radius:6px;padding:0 6px;margin-top:2px;width:max-content;max-width:100%}
+.d.better{color:var(--good);background:var(--good-bg)}
+.d.worse{color:var(--bad);background:var(--bad-bg)}
+.d.same{color:var(--same);background:var(--same-bg)}
+.bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.bars .panel{margin:0}
+.bars h3{margin:0 0 6px;font-size:14.5px}
+svg{display:block;width:100%;height:auto}
+svg text{fill:var(--ink);font:11px system-ui,-apple-system,"Segoe UI",sans-serif}
+svg .axis{stroke:var(--line)}
+svg .muted{fill:var(--muted)}
+.legend{display:flex;flex-wrap:wrap;gap:10px;font-size:13px;margin-top:6px}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px}
+.boxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.boxes .panel p{margin:4px 0}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+input[type=search],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit}
+input[type=search]{flex:1;min-width:200px}
+.count{color:var(--muted);font-size:13px}
+.msg{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:12px}
+.msg header{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;margin-bottom:4px}
+.msg header small{color:var(--muted)}
+.badge{font-size:11.5px;padding:1px 8px;border-radius:99px;font-weight:600;background:var(--same-bg);color:var(--same)}
+.badge.warn{background:var(--r0-bg);color:var(--r0)}
+.badge.fail{background:var(--bad-bg);color:var(--bad)}
+.ptxt{white-space:pre-wrap;word-break:break-word;margin:4px 0}
+details{margin:4px 0;font-size:13.5px}
+details summary{cursor:pointer;color:var(--muted)}
+details ol{margin:4px 0;padding-left:22px}
+details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--muted)}
+.sys{display:flex;gap:8px;align-items:flex-start;padding:4px 0;border-top:1px dashed var(--line)}
+.sname{flex:none;width:96px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;color:var(--muted);padding-top:3px}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip{font:inherit;font-size:12.5px;border:0;border-radius:7px;padding:2px 8px;cursor:pointer;text-align:left}
+.chip small{opacity:.75;margin-left:4px}
+.chip.r2{background:var(--r2-bg);color:var(--r2)}
+.chip.r1{background:var(--r1-bg);color:var(--r1)}
+.chip.r0{background:var(--r0-bg);color:var(--r0)}
+.chip.rn{background:var(--rn-bg);color:var(--rn)}
+.none{color:var(--muted);font-size:12.5px;font-style:italic;padding-top:2px}
+.full{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;background:var(--bg);white-space:pre-wrap;word-break:break-word;font-size:14px}
+.hidden{display:none}
+@media (max-width:560px){.sys{flex-direction:column;gap:2px}.sname{width:auto}main{padding:18px 10px 60px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Recall comparison</h1>
+<p class="sub" id="lede"></p>
+<div class="panel scroll"><table class="prov" id="prov"></table></div>
+
+<h2>Headline: today against each tree system</h2>
+<p class="sub" id="headnote"></p>
+<div class="panel scroll"><table id="headline"></table></div>
+
+<h2>Every system at its own floor</h2>
+<div class="bars" id="bars"></div>
+
+<h2>Precision against recall across the floor sweep</h2>
+<p class="sub">One line per system across its floors. The large dot is the system at its own floor; hover over a point for its floor and values (no tooltip on a phone).</p>
+<div class="panel"><div class="legend" id="prlegend"></div><div id="pr"></div></div>
+
+<h2>Per scope</h2>
+<div class="panel scroll"><table id="scopes"></table></div>
+
+<div class="boxes">
+  <div class="panel" id="agree"></div>
+  <div class="panel" id="meaning"></div>
+</div>
+
+<h2>Per message</h2>
+<div class="bar">
+  <input type="search" id="q" placeholder="Filter by any word in a message">
+  <select id="scope"></select>
+  <select id="kind">
+    <option value="all">all messages</option>
+    <option value="needed">a needed memory in the pool</option>
+    <option value="missed">a relevant memory no system showed</option>
+    <option value="skipped">hook skips this message</option>
+    <option value="failed">judge failed or not judged</option>
+  </select>
+  <span class="count" id="count"></span>
+</div>
+<div class="legend" id="chiplegend"></div>
+<div id="msgs"></div>
+</main>
+
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+const D = JSON.parse(document.getElementById('data').textContent);
+const A = D.analysis;
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f2 = v => v == null ? 'n/a' : Number(v).toFixed(2);
+const sg = v => v == null ? 'n/a' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
+const iv = c => c ? '[' + f2(c[0]) + ', ' + f2(c[1]) + ']' : '';
+const label = k => A.metric_defs.find(m => m.key === k).label;
+const RATE = new Set(['precision','recall','needed_recall','quiet','needed_hit','f1']);
+const COLORS = ['--c1','--c3','--c4','--c5','--c6'];   // --c2 is today's, --c7 old's, as in the bars
+const C = A.counts;
+
+document.getElementById('lede').textContent =
+  'A model read ' + C.ok + ' real messages and rated every memory any system could have shown, 0 (not relevant), ' +
+  '1 (somewhat) or 2 (needed), without knowing which system showed what. Precision is the share of shown memories ' +
+  'that were relevant; recall is the share of relevant memories that were shown. Every number carries a 95% interval.';
+document.getElementById('prov').innerHTML = D.provenance.map(r =>
+  '<tr><td>' + esc(r.what) + '</td><td>' + esc(r.value) + '</td></tr>').join('') +
+  (D.cross_checked ? '' : '<tr><td>agreement</td><td>judge not cross-checked</td></tr>');
+
+// Headline
+document.getElementById('headnote').textContent = 'Each cell: the value and its interval; under it, for a tree ' +
+  'system, the difference from today. Green or red only when the difference’s interval excludes 0.';
+(function () {
+  const keys = A.headline_keys, names = A.systems.filter(n => n === 'today' || n.startsWith('tree:'));
+  let h = '<tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
+  for (const n of names) {
+    h += '<tr><td><code>' + esc(n) + '</code></td>';
+    for (const k of keys) {
+      let cell = '<span class="v">' + f2(A.point[n][k]) + '</span><small>' + iv(A.ci[n][k]) + '</small>';
+      const d = (A.diff[n] || {})[k];
+      if (d) {
+        const cls = d.verdict === 'better' ? 'better' : d.verdict === 'worse' ? 'worse' : 'same';
+        cell += '<span class="d ' + cls + '">' + sg(d.point) + ' ' + iv(d.ci) + ' ' + esc(d.verdict) + '</span>';
+      }
+      h += '<td>' + cell + '</td>';
+    }
+    h += '</tr>';
+  }
+  document.getElementById('headline').innerHTML = h;
+})();
+
+// Bars: one chart per metric, every own-floor system, interval whiskers
+(function () {
+  const out = [];
+  for (const m of A.metric_defs) {
+    const names = A.systems, rowH = 22, left = 74, right = 46, W = 320, H = names.length * rowH + 8;
+    let max = 1;
+    if (!RATE.has(m.key)) {
+      max = 0;
+      for (const n of names) max = Math.max(max, A.point[n][m.key] || 0, ((A.ci[n] || {})[m.key] || [0, 0])[1]);
+      max = max > 0 ? max * 1.1 : 1;
+    }
+    const x = v => left + (W - left - right) * Math.min(v, max) / max;
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(m.label) + '">';
+    s += '<line class="axis" x1="' + left + '" y1="2" x2="' + left + '" y2="' + (H - 4) + '"/>';
+    names.forEach((n, i) => {
+      const y = 4 + i * rowH, v = A.point[n][m.key], c = (A.ci[n] || {})[m.key];
+      const col = n === 'today' ? 'var(--c2)' : n === 'old' ? 'var(--c7)' : 'var(--c1)';
+      s += '<text x="' + (left - 6) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(n) + '</text>';
+      if (v != null) s += '<rect x="' + left + '" y="' + (y + 4) + '" width="' + Math.max(0, x(v) - left) +
+        '" height="12" rx="2" style="fill:' + col + ';opacity:.8"/>';
+      if (c) {
+        const cy = y + 10;
+        s += '<line x1="' + x(c[0]) + '" y1="' + cy + '" x2="' + x(c[1]) + '" y2="' + cy + '" style="stroke:var(--ink)"/>' +
+             '<line x1="' + x(c[0]) + '" y1="' + (cy - 4) + '" x2="' + x(c[0]) + '" y2="' + (cy + 4) + '" style="stroke:var(--ink)"/>' +
+             '<line x1="' + x(c[1]) + '" y1="' + (cy - 4) + '" x2="' + x(c[1]) + '" y2="' + (cy + 4) + '" style="stroke:var(--ink)"/>';
+      }
+      s += '<text class="muted" x="' + (W - 2) + '" y="' + (y + 14) + '" text-anchor="end">' + f2(v) + '</text>';
+    });
+    out.push('<div class="panel"><h3>' + esc(m.label) + '</h3>' + s + '</svg></div>');
+  }
+  document.getElementById('bars').innerHTML = out.join('');
+})();
+
+// Precision against recall: one line per family; identical neighbouring points drawn once
+(function () {
+  const fams = A.sweep.map((f, i) => {
+    const pts = [];
+    for (const p of f.points) {
+      if (p.precision == null || p.recall == null) continue;
+      const last = pts[pts.length - 1];
+      const own = p.name === f.family;
+      if (last && last.precision.toFixed(4) === p.precision.toFixed(4) && last.recall.toFixed(4) === p.recall.toFixed(4)) {
+        last.to = p.floor; last.own = last.own || own;
+      } else pts.push({precision: p.precision, recall: p.recall, from: p.floor, to: p.floor, own});
+    }
+    return {name: f.family, pts, color: f.family === 'today' ? 'var(--c2)' : 'var(' + COLORS[i % COLORS.length] + ')',
+            dash: i % 2 ? '5 3' : ''};
+  });
+  let xmax = 0, ymax = 0;
+  fams.forEach(f => f.pts.forEach(p => { xmax = Math.max(xmax, p.recall); ymax = Math.max(ymax, p.precision); }));
+  xmax = Math.min(1, xmax > 0 ? xmax * 1.15 : 1); ymax = Math.min(1, ymax > 0 ? ymax * 1.15 : 1);
+  const W = 640, H = 400, L = 46, R = 16, T = 12, B = 40;
+  const x = v => L + (W - L - R) * v / xmax, y = v => H - B - (H - T - B) * v / ymax;
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="precision against recall">';
+  for (let i = 0; i <= 5; i++) {
+    const vx = xmax * i / 5, vy = ymax * i / 5;
+    s += '<line class="axis" x1="' + x(vx) + '" y1="' + T + '" x2="' + x(vx) + '" y2="' + (H - B) + '"/>';
+    s += '<text class="muted" x="' + x(vx) + '" y="' + (H - B + 14) + '" text-anchor="middle">' + vx.toFixed(2) + '</text>';
+    s += '<line class="axis" x1="' + L + '" y1="' + y(vy) + '" x2="' + (W - R) + '" y2="' + y(vy) + '"/>';
+    s += '<text class="muted" x="' + (L - 6) + '" y="' + (y(vy) + 4) + '" text-anchor="end">' + vy.toFixed(2) + '</text>';
+  }
+  s += '<text x="' + ((L + W - R) / 2) + '" y="' + (H - 6) + '" text-anchor="middle">recall</text>';
+  s += '<text x="12" y="' + ((T + H - B) / 2) + '" text-anchor="middle" transform="rotate(-90 12 ' + ((T + H - B) / 2) + ')">precision</text>';
+  for (const f of fams) {
+    if (f.pts.length > 1) s += '<polyline points="' + f.pts.map(p => x(p.recall) + ',' + y(p.precision)).join(' ') +
+      '" style="fill:none;stroke:' + f.color + ';stroke-width:1.8' + (f.dash ? ';stroke-dasharray:' + f.dash : '') + '"/>';
+    for (const p of f.pts) {
+      const lab = p.from === p.to ? f2(p.from) : f2(p.from) + '–' + f2(p.to);
+      s += '<circle cx="' + x(p.recall) + '" cy="' + y(p.precision) + '" r="' + (p.own ? 5 : 3.5) + '" style="fill:' + f.color +
+        '"><title>' + esc(f.name + ' at floor ' + lab + ': precision ' + f2(p.precision) + ', recall ' + f2(p.recall)) +
+        '</title></circle>';
+    }
+  }
+  document.getElementById('pr').innerHTML = s + '</svg>';
+  document.getElementById('prlegend').innerHTML = fams.map(f => '<span><svg viewBox="0 0 26 10" style="width:26px;height:10px">' +
+    '<line x1="1" y1="5" x2="25" y2="5" style="stroke:' + f.color + ';stroke-width:2.5' + (f.dash ? ';stroke-dasharray:' + f.dash : '') +
+    '"/></svg>' + esc(f.name) + ' (own floor ' + f2((A.sweep.find(w => w.family === f.name).points.find(p => p.name === f.name) || {}).floor) +
+    (f.pts.length === 1 ? '; one point: every floor gives the same result' : '') + ')</span>').join('');
+})();
+
+// Per scope
+(function () {
+  const keys = ['shown_mean', 'precision', 'recall', 'needed_hit', 'noise', 'quiet', 'f1'];
+  let h = '<tr><th>scope</th><th>messages</th><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
+  for (const sc of A.scopes) for (const n of A.systems) {
+    const v = sc.systems[n];
+    h += '<tr><td>' + esc(sc.scope) + '</td><td>' + sc.messages + '</td><td><code>' + esc(n) + '</code></td>' +
+      keys.map(k => '<td>' + f2(v.point[k]) + '<small>' + iv(v.ci[k]) + '</small></td>').join('') + '</tr>';
+  }
+  document.getElementById('scopes').innerHTML = h;
+})();
+
+// Agreement and meaning
+(function () {
+  const g = A.agreement;
+  document.getElementById('agree').innerHTML = '<h3>Agreement</h3>' + (g == null ?
+    '<p>Judge not cross-checked: no second judge was run on this pool.</p>' :
+    '<p>Second judge: ' + esc(D.check_label) + ', over ' + g.items + ' memories both rated.</p>' +
+    '<p>Exact agreement on 0/1/2: <b>' + f2(g.exact) + '</b></p><p>Agreement on relevant against not: <b>' +
+    f2(g.relevant) + '</b></p><p>Cohen’s kappa on relevant against not: <b>' + f2(g.kappa) + '</b></p>');
+  document.getElementById('meaning').innerHTML = '<h3>What the metrics mean</h3>' +
+    D.scale.map(s => '<p>' + esc(s) + '</p>').join('') +
+    '<p><b>Relevant</b> is 1 or 2, <b>needed</b> is 2. <b>Precision</b>: shown and relevant over shown. ' +
+    '<b>Recall</b>: shown and relevant over relevant in the pool. <b>Noise per message</b>: memories rated 0 that were shown, ' +
+    'per message. <b>Quiet rate</b>: where the pool held nothing relevant, the share of messages where the system showed ' +
+    'nothing. <b>Needed-hit rate</b>: where a needed memory existed, the share where at least one was shown. ' +
+    'The pool is what any system showed plus the top of a plain search, so recall counts only memories some ' +
+    'method found.</p>';
+})();
+
+// Explorer
+(function () {
+  const scopeSel = document.getElementById('scope');
+  const scopes = [...new Set(D.messages.map(m => m.scope))];
+  scopeSel.innerHTML = '<option value="">every scope</option>' + scopes.map(s => '<option>' + esc(s) + '</option>').join('');
+  document.getElementById('chiplegend').innerHTML = [['r2', '2 needed'], ['r1', '1 somewhat relevant'],
+    ['r0', '0 not relevant'], ['rn', 'not rated']].map(([c, t]) => '<span><i class="chip ' + c + '" style="padding:0;width:12px;height:12px"></i>' + t + '</span>').join('');
+  const chip = (m, id) => {
+    const r = m.ratings[String(id)], mem = D.memories[String(id)] || {};
+    const cls = r === 2 ? 'r2' : r === 1 ? 'r1' : r === 0 ? 'r0' : 'rn';
+    return '<button class="chip ' + cls + '" data-id="' + id + '" title="' + esc(mem.content) + '">' + esc(mem.words || '(no text)') +
+      '<small>#' + id + '</small></button>';
+  };
+  const cards = D.messages.map(m => {
+    const shownAll = new Set();
+    let rows = '';
+    for (const n of A.systems) {
+      const ids = m.shown[n] || [];
+      ids.forEach(i => shownAll.add(i));
+      rows += '<div class="sys"><span class="sname">' + esc(n) + '</span>' + (ids.length ?
+        '<span class="chips">' + ids.map(i => chip(m, i)).join('') + '</span>' : '<span class="none">nothing shown</span>') + '</div>';
+    }
+    const missed = m.pool.filter(i => !shownAll.has(i) && m.ratings[String(i)] >= 1);
+    rows += '<div class="sys"><span class="sname">shown by none</span>' + (missed.length ?
+      '<span class="chips">' + missed.map(i => chip(m, i)).join('') + '</span>' : '<span class="none">no relevant memory missed</span>') + '</div>';
+    const needed = m.pool.some(i => m.ratings[String(i)] === 2);
+    const badges = (m.hook_skipped ? '<span class="badge warn">hook skips this message</span>' : '') +
+      (m.status !== 'ok' ? '<span class="badge fail" title="' + esc(m.reason) + '">' + esc(m.status === 'failed' ? 'judge failed' : m.status) + '</span>' : '');
+    const turns = m.turns.length ? '<details><summary>Earlier turns (' + m.turns.length + ')</summary><ol>' +
+      m.turns.map(t => '<li>' + esc(t) + '</li>').join('') + '</ol></details>' : '';
+    const el = document.createElement('div');
+    el.className = 'msg';
+    el.innerHTML = '<header><b>' + esc(m.id) + '</b><span class="badge">' + esc(m.scope) + '</span><small>' +
+      esc(m.created_at || '') + '</small>' + badges + '</header><div class="ptxt">' + esc(m.prompt) + '</div>' + turns +
+      rows + '<div class="full hidden"></div>';
+    el.addEventListener('click', ev => {
+      const b = ev.target.closest('.chip');
+      if (!b) return;
+      const id = b.dataset.id, mem = D.memories[id] || {}, r = m.ratings[id], box = el.querySelector('.full');
+      const same = box.dataset.id === id && !box.classList.contains('hidden');
+      box.dataset.id = id;
+      box.classList.toggle('hidden', same);
+      box.textContent = '#' + id + ' (' + (mem.type || '?') + ', written ' + (mem.created_at || '?') + ', rated ' +
+        (r == null ? 'not rated' : r) + ')\n' + (mem.content || '');
+    });
+    return {m, el, text: (m.prompt + ' ' + m.turns.join(' ')).toLowerCase(), needed, missed: missed.length > 0};
+  });
+  const box = document.getElementById('msgs');
+  cards.forEach(c => box.appendChild(c.el));
+  const apply = () => {
+    const q = document.getElementById('q').value.trim().toLowerCase(), sc = scopeSel.value,
+      kind = document.getElementById('kind').value;
+    let shown = 0;
+    for (const c of cards) {
+      const ok = (!q || c.text.includes(q)) && (!sc || c.m.scope === sc) && (kind === 'all' ||
+        (kind === 'needed' && c.needed) || (kind === 'missed' && c.missed) ||
+        (kind === 'skipped' && c.m.hook_skipped) || (kind === 'failed' && c.m.status !== 'ok'));
+      c.el.classList.toggle('hidden', !ok);
+      shown += ok ? 1 : 0;
+    }
+    document.getElementById('count').textContent = shown + ' of ' + cards.length + ' messages';
+  };
+  ['q', 'scope', 'kind'].forEach(id => document.getElementById(id).addEventListener('input', apply));
+  apply();
+})();
+</script>
+</body>
+</html>
+"""
+
+
 # --- the command --------------------------------------------------------------
 
 def _positive(text: str) -> int:
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+def _usd(text: str) -> float:
+    value = float(text)
+    if not value > 0:
+        raise argparse.ArgumentTypeError("must be more than 0")
     return value
 
 
@@ -482,14 +1677,40 @@ def main(argv=None) -> int:
                    help="also run every system but old at floors 0.50 to 0.95 step 0.05")
     p.add_argument("--out", type=Path, help="the pool file (default: pool-<UTC>.json beside the sample); "
                                             "never an existing file")
+    p = sub.add_parser("judge", help="rate every pooled memory with a blind headless model (SPENDS MONEY; "
+                                     "--dry-run is free)")
+    p.add_argument("--pool", type=Path, required=True, help="the pool file")
+    p.add_argument("--model", required=True, help="the judge model (required: no default)")
+    p.add_argument("--effort", required=True, choices=EFFORTS,
+                   help="the judge effort (required; never xhigh or max, Haiku never below high)")
+    p.add_argument("--budget-usd", type=_usd, default=DEFAULT_BUDGET_USD,
+                   help=f"stop before the total could pass this (default {DEFAULT_BUDGET_USD:.2f})")
+    p.add_argument("--per-call-usd", type=_usd, default=DEFAULT_PER_CALL_USD,
+                   help=f"each call's cap; an unknown cost counts as all of it (default {DEFAULT_PER_CALL_USD:.2f})")
+    p.add_argument("--limit", type=_positive, help="judge only the first N messages in sample order")
+    p.add_argument("--out", type=Path, help="the judged file (default: judged-<model>-<effort>-<UTC>.json beside "
+                                            "the pool); an existing one for the same pool, model and effort resumes")
+    p.add_argument("--dry-run", action="store_true", help="call nothing; print the size and a cost estimate")
+    p = sub.add_parser("report", help="the metrics, recall-eval.md and the page recall-comparison.html")
+    p.add_argument("--pool", type=Path, required=True, help="the pool file")
+    p.add_argument("--judged", type=Path, required=True, help="the judged file")
+    p.add_argument("--check", type=Path, help="a second judged file on the same pool, for the agreement")
+    p.add_argument("--out-dir", type=Path, help="where the two files go (default: the pool's folder)")
+    p.add_argument("--tree-note", help="one line on how the tree copy was built, shown in the provenance")
+    p.add_argument("--open", action="store_true", help="open the page with the OS opener")
     args = ap.parse_args(argv)
 
     if args.command is None:
         ap.print_usage(sys.stderr)
-        print("error: a subcommand is required (sample, pool)", file=sys.stderr)
+        print("error: a subcommand is required (sample, pool, judge, report)", file=sys.stderr)
         return 2
     if args.command == "sample":
         return cmd_sample(args.n, args.since, args.seed, args.out)
+    if args.command == "judge":
+        return cmd_judge(args.pool, args.model, args.effort, args.budget_usd, args.per_call_usd, args.limit,
+                         args.out, args.dry_run)
+    if args.command == "report":
+        return cmd_report(args.pool, args.judged, args.check, args.out_dir, args.tree_note, args.open)
     return cmd_pool(args.sample, args.db, args.tree_db, args.sweep, args.out)
 
 

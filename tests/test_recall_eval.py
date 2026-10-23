@@ -5,6 +5,7 @@ scopes 'global' and 'alpha'. Embeddings are stubbed, so no model is loaded,
 and conversation_ingest's transcript-folder discovery is stubbed, so nothing
 under the home folder is read."""
 import json
+import random
 import re
 import sqlite3
 import sys
@@ -413,3 +414,572 @@ def test_the_cli_routes_memory_eval(monkeypatch):
     monkeypatch.setitem(sys.modules, "memory.recall_eval", fake)
     assert cli.main(["memory", "eval", "sample", "--n", "5"]) == 0
     assert seen["argv"] == ["sample", "--n", "5"]
+
+
+# --- judge (piece 2) --------------------------------------------------------
+# No test ever spends: recall_eval.call_judge, the one function that runs
+# headless claude, is replaced in every judge test (or subprocess.run is).
+
+LABEL = re.compile(r"^\[(M\d+)\] ", re.M)
+SYSTEMS = [{"name": "old", "db": "notree", "variant": "V0", "floor": None},
+           {"name": "today", "db": "notree", "variant": "V4", "floor": 0.9},
+           {"name": "today@0.50", "db": "notree", "variant": "V4", "floor": 0.5},
+           {"name": "tree:V1", "db": "tree", "variant": "V1", "floor": 0.92},
+           {"name": "tree:V1@0.50", "db": "tree", "variant": "V1", "floor": 0.5}]
+# The hand-computed fixture: (id, scope, hook_skipped, pool, {system: shown}, ratings by memory id).
+FIXTURE = [
+    ("E001", "alpha", False, [1, 2, 3, 4], {"old": [1, 2, 3], "today": [1, 3], "today@0.50": [1, 3],
+                                            "tree:V1": [1, 2], "tree:V1@0.50": [1, 2, 3, 4]},
+     {1: 2, 2: 1, 3: 0, 4: 0}),
+    ("E002", "alpha", False, [5, 6], {"today": [5], "today@0.50": [5], "tree:V1@0.50": [5, 6]}, {5: 0, 6: 0}),
+    ("E003", "global", False, [7, 8], {"tree:V1": [7], "tree:V1@0.50": [7, 8]}, {7: 2, 8: 0}),
+    ("E004", "global", True, [9], {}, {9: 1}),
+    ("E005", "global", False, [10], {"today": [10], "tree:V1": [10]}, None),   # the judge failed
+]
+
+
+def _eval_files(tmp_path, fixture=FIXTURE, contents=None):
+    """A sample and a pool for `fixture` in tmp_path/eval, as piece 1 writes them."""
+    folder = tmp_path / "eval"
+    folder.mkdir(exist_ok=True)
+    sample = folder / "sample.json"
+    msgs = [{"id": mid, "session_id": "s1", "uuid": f"u{mid}", "timestamp": "2026-10-02T10:00:00.000Z",
+             "created_at": "2026-10-02 10:00:00", "scope": scope,
+             "prompt": f"message {mid} about the navmesh bake and the walkable layer",
+             "turns": [f"newest turn before {mid}", f"older turn before {mid}"], "tickets": []}
+            for mid, scope, *_ in fixture]
+    sample.write_text(json.dumps({"version": 1, "kind": "recall-eval-sample", "created_at": "x", "since": SINCE,
+                                  "seed": 1, "n": len(msgs), "candidates": {}, "messages": msgs}), encoding="utf-8")
+    ids = sorted({i for row in fixture for i in row[3]})
+    contents = contents or {}
+    pool = folder / "pool.json"
+    pool.write_text(json.dumps({
+        "version": 1, "kind": "recall-eval-pool", "created_at": "x",
+        "sample": {"path": sample.resolve().as_posix(), "sha256": recall_battery._sha256(sample)},
+        "db": {"path": "notree.db", "sha256": "a"}, "tree_db": {"path": "tree.db", "sha256": "b"}, "sweep": True,
+        "systems": SYSTEMS,
+        "messages": [{"id": mid, "hook_skipped": skipped, "shown": {s["name"]: shown.get(s["name"], []) for s in SYSTEMS},
+                      "search": list(pooled), "pool": list(pooled)} for mid, _, skipped, pooled, shown, _ in fixture],
+        "memories": {str(i): {"type": "fact", "importance": 7, "scope": "alpha", "created_at": "2026-09-0%d 08:00:00" % (i % 9 + 1),
+                              "content": contents.get(i, f"Memory number {i} says the navmesh bake uses the walkable layer only.")}
+                     for i in ids}}), encoding="utf-8")
+    return sample, pool
+
+
+def _judged_file(tmp_path, pool, fixture=FIXTURE, name="judged.json", model="claude-opus-5-5", effort="low",
+                 flip=None):
+    """A judged file with the fixture's ratings (None: a failed message); `flip`
+    maps (message id, memory id) to another rating."""
+    msgs = []
+    for mid, _, _, pooled, _, ratings in fixture:
+        if ratings is None:
+            msgs.append({"id": mid, "status": "failed", "labels": {}, "ratings": {}, "reason": "reply 1: x; reply 2: y",
+                         "cost_usd": 0.02})
+            continue
+        r = {str(i): (flip or {}).get((mid, i), ratings[i]) for i in pooled}
+        msgs.append({"id": mid, "status": "ok", "labels": {f"M{k}": i for k, i in enumerate(pooled, 1)}, "ratings": r,
+                     "reason": "", "cost_usd": 0.01})
+    path = tmp_path / "eval" / name
+    path.write_text(json.dumps({"version": 1, "kind": "recall-eval-judged",
+                                "pool": {"path": pool.resolve().as_posix(), "sha256": recall_battery._sha256(pool)},
+                                "model": model, "effort": effort, "spent_usd": 0.05, "calls": 5, "messages": msgs}),
+                    encoding="utf-8")
+    return path
+
+
+def _fake_judge(calls, cost=0.10, bad=None):
+    """A call_judge stand-in: rates every label in the prompt 1 and records the
+    call; `bad(prompt, attempt)` true gives an unusable reply instead."""
+    def fake(prompt, model, effort, per_call_usd, timeout=None):
+        calls.append(prompt)
+        if bad is not None and bad(prompt, sum(1 for c in calls if c == prompt)):
+            return {"reply": "I think they are all fine.", "cost_usd": cost, "error": None}
+        ratings = [{"m": lb, "r": 1} for lb in LABEL.findall(prompt)]
+        return {"reply": "```json\n" + json.dumps({"ratings": ratings}) + "\n```", "cost_usd": cost, "error": None}
+    return fake
+
+
+def _judge(pool, out, *extra, model="claude-opus-5-5", effort="low"):
+    return recall_eval.main(["judge", "--pool", str(pool), "--model", model, "--effort", effort, "--out", str(out),
+                             *extra])
+
+
+def _no_call(*a, **k):
+    pytest.fail("the judge must not be called")
+
+
+def test_judge_prompt_labels_not_ids_shuffle_deterministic_slots_filled():
+    m = {"id": "E007", "scope": "alpha", "prompt": "why does the navmesh {bake} re-snap",
+         "turns": ["the newest turn", "an older turn"]}
+    ids = [9101, 9102, 9103, 9104, 9105, 9106, 9107, 9108]
+    mems = {str(i): {"type": "decision", "created_at": "2026-09-14 08:00:00", "content": f"content of memory {i - 9100}"}
+            for i in ids}
+    text, labels = recall_eval.judge_prompt(m, ids, mems)
+    assert list(labels) == [f"M{k}" for k in range(1, 9)] and sorted(labels.values()) == ids
+    assert not any(str(i) in text for i in ids)                     # the judge never sees a memory id
+    order = list(ids)
+    random.Random("1:E007").shuffle(order)
+    assert list(labels.values()) == order and order != ids
+    assert recall_eval.judge_prompt(m, ids, mems) == (text, labels)
+    assert list(recall_eval.judge_prompt({**m, "id": "E008"}, ids, mems)[1].values()) != order
+    first = labels["M1"]
+    assert f"[M1] (decision, written 2026-09-14) content of memory {first - 9100}\n" in text
+    assert "The project this conversation is in: alpha\n" in text
+    assert "[turn 1] the newest turn\n[turn 2] an older turn\n" in text
+    assert "<<<\nwhy does the navmesh {bake} re-snap\n>>>" in text
+    assert text.endswith('{"ratings": [{"m": "M1", "r": 0}, {"m": "M2", "r": 2}]}\n')
+    assert "{scope}" not in text and "{turns}" not in text and "{memories}" not in text
+    assert "old" not in text.split("Memories:")[1] and "tree" not in text   # no system names
+    alone, _ = recall_eval.judge_prompt({**m, "turns": []}, ids, mems)
+    assert "(for context only):\n(none)\n" in alone
+
+
+def test_judge_prompt_trims_long_turns_and_never_the_message_or_a_memory():
+    """Ruling R7: a turn over TURN_HEAD + TURN_TAIL characters keeps its head
+    and tail with a marker line; a short turn, the message and memories stay whole."""
+    head, tail = recall_eval.TURN_HEAD, recall_eval.TURN_TAIL
+    assert (head, tail) == (1000, 400)
+    long_turn = "H" * head + "x" * 2345 + "T" * tail
+    edge_turn = "e" * (head + tail)                           # exactly at the limit: untouched
+    message = "why " + "m" * 5000
+    memory = "c" * 3000
+    m = {"id": "E001", "scope": "alpha", "prompt": message, "turns": [long_turn, edge_turn, "a short turn"]}
+    text, _ = recall_eval.judge_prompt(m, [9001], {"9001": {"type": "fact", "created_at": "2026-09-01 08:00:00",
+                                                            "content": memory}})
+    assert f"[turn 1] {'H' * head}\n[…2345 characters cut…]\n{'T' * tail}\n[turn 2] " in text
+    assert "x" not in text.split("[turn 2]")[0].split("[turn 1]")[1]
+    assert f"[turn 2] {edge_turn}\n[turn 3] a short turn\n" in text
+    assert f"<<<\n{message}\n>>>" in text and f") {memory}\n" in text
+    assert recall_eval.trim_turn("a short turn") == "a short turn"
+
+
+def test_judge_refuses_ruled_out_efforts_and_haiku_below_high(tmp_path, monkeypatch, capsys):
+    _, pool = _eval_files(tmp_path)
+    monkeypatch.setattr(recall_eval, "call_judge", _no_call)
+    out = tmp_path / "judged.json"
+    for model, effort, line in (("claude-opus-5-5", "xhigh", "ERROR effort xhigh is ruled out (never xhigh or max)"),
+                                ("claude-sonnet-5", "max", "ERROR effort max is ruled out (never xhigh or max)"),
+                                ("claude-haiku-4-5", "medium", "ERROR Haiku never runs below high effort (got medium)"),
+                                ("haiku", "low", "ERROR Haiku never runs below high effort (got low)")):
+        assert _judge(pool, out, model=model, effort=effort) == 2
+        captured = capsys.readouterr()
+        assert captured.err.strip() == line and captured.out == ""
+    assert not out.exists()
+    assert _judge(pool, out, "--dry-run", model="claude-haiku-4-5", effort="high") == 0
+    with pytest.raises(SystemExit):     # model and effort are required: no defaults
+        recall_eval.main(["judge", "--pool", str(pool), "--model", "opus"])
+
+
+def test_judge_stops_at_the_budget_and_a_rerun_resumes(tmp_path, monkeypatch, capsys):
+    _, pool = _eval_files(tmp_path)
+    calls = []
+    monkeypatch.setattr(recall_eval, "call_judge", _fake_judge(calls, cost=0.10))
+    out = tmp_path / "eval" / "judged.json"
+    # 0.10 per call against 0.45, room for two calls before each message: the fourth (0.30 + 0.20 > 0.45) stops
+    assert _judge(pool, out, "--budget-usd", "0.45", "--per-call-usd", "0.10") == 1
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    assert line == ("STOPPED budget: $0.30 spent of $0.45, and a message may take two calls of up to $0.10; 3 of 5 "
+                    f"messages judged, written to {out}; rerun with --out {out} and a higher --budget-usd to continue")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert [m["id"] for m in data["messages"]] == ["E001", "E002", "E003"] and len(calls) == 3
+    assert data["spent_usd"] == pytest.approx(0.30) and data["calls"] == 3
+    assert data["pool"]["sha256"] == recall_battery._sha256(pool) and data["kind"] == "recall-eval-judged"
+    first = data["messages"][0]
+    assert first["status"] == "ok" and sorted(first["labels"].values()) == [1, 2, 3, 4]
+    assert first["ratings"] == {"1": 1, "2": 1, "3": 1, "4": 1} and first["cost_usd"] == pytest.approx(0.10)
+    # The rerun pays only for what is left.
+    assert _judge(pool, out, "--budget-usd", "1", "--per-call-usd", "0.10") == 0
+    assert len(calls) == 5
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert [m["id"] for m in data["messages"]] == ["E001", "E002", "E003", "E004", "E005"]
+    assert data["spent_usd"] == pytest.approx(0.50) and data["calls"] == 5
+    assert capsys.readouterr().out.strip() == (f"OK judged written to {out}: 5 ok, 0 failed (3 judged before this run), "
+                                               f"$0.50 spent in 5 calls")
+    # Another model on the same file is refused, not mixed in.
+    assert _judge(pool, out, model="claude-sonnet-5") == 1
+    assert "was judged on another pool, model or effort" in capsys.readouterr().out
+    assert len(calls) == 5
+
+
+def test_judge_counts_a_missing_cost_as_the_per_call_cap(tmp_path, monkeypatch, capsys):
+    _, pool = _eval_files(tmp_path)
+    calls = []
+    monkeypatch.setattr(recall_eval, "call_judge", _fake_judge(calls, cost=None))
+    out = tmp_path / "eval" / "judged.json"
+    assert _judge(pool, out, "--budget-usd", "0.95", "--per-call-usd", "0.30") == 1
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert len(calls) == 2 and data["spent_usd"] == pytest.approx(0.60)
+    assert [m["cost_usd"] for m in data["messages"]] == [pytest.approx(0.30)] * 2
+    assert "STOPPED budget: $0.60 spent of $0.95" in capsys.readouterr().out
+
+
+def test_judge_leaves_room_for_the_retry_so_no_call_is_paid_twice(tmp_path, monkeypatch, capsys):
+    """F6: the budget check before a message's first call needs room for two,
+    so a stop never falls between a bad reply and its retry."""
+    _, pool = _eval_files(tmp_path)
+    calls = []
+    first_bad = lambda prompt, attempt: attempt == 1   # noqa: E731
+    monkeypatch.setattr(recall_eval, "call_judge", _fake_judge(calls, cost=0.10, bad=first_bad))
+    out = tmp_path / "eval" / "judged.json"
+    assert _judge(pool, out, "--budget-usd", "0.15", "--per-call-usd", "0.10") == 1   # room for one call only
+    assert calls == [] and json.loads(out.read_text(encoding="utf-8"))["messages"] == []
+    assert "STOPPED budget: $0.00 spent of $0.15" in capsys.readouterr().out
+    assert _judge(pool, out, "--budget-usd", "0.20", "--per-call-usd", "0.10") == 1   # one message, bad then good
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert len(calls) == 2 and [(m["id"], m["status"]) for m in data["messages"]] == [("E001", "ok")]
+    assert data["spent_usd"] == pytest.approx(0.20) and data["messages"][0]["cost_usd"] == pytest.approx(0.20)
+
+
+def test_judge_stops_on_a_call_error_and_resumes_where_it_stopped(tmp_path, monkeypatch, capsys):
+    """F5: an error from the call itself (a usage limit, login, a timeout, no
+    CLI) stops the run at once; the message is not recorded, the rerun judges it."""
+    _, pool = _eval_files(tmp_path)
+    calls = []
+    ok = _fake_judge(calls, cost=0.05)
+
+    def limited(prompt, model, effort, per_call_usd, timeout=None):
+        if "message E002 " in prompt:
+            calls.append(prompt)
+            return {"reply": None, "cost_usd": 0.0, "error": "claude exited 1 (error): You've hit your session limit"}
+        return ok(prompt, model, effort, per_call_usd)
+    monkeypatch.setattr(recall_eval, "call_judge", limited)
+    out = tmp_path / "eval" / "judged.json"
+    assert _judge(pool, out) == 1
+    assert capsys.readouterr().out.strip().splitlines()[-1] == (
+        "STOPPED call error: claude exited 1 (error): You've hit your session limit; 1 of 5 messages judged, "
+        f"written to {out}; rerun with --out {out} once that is resolved")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert [m["id"] for m in data["messages"]] == ["E001"] and len(calls) == 2    # no retry, no E003
+    assert data["calls"] == 2 and data["spent_usd"] == pytest.approx(0.05)
+    monkeypatch.setattr(recall_eval, "call_judge", ok)
+    assert _judge(pool, out) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert [(m["id"], m["status"]) for m in data["messages"]] == [(f"E00{i}", "ok") for i in range(1, 6)]
+    assert len(calls) == 6                                                     # E001 not paid twice
+    # A missing CLI is a call error too: nothing spent, nothing recorded.
+    def missing(*a, **k):
+        raise recall_eval.JudgeUnavailable("claude CLI not found on PATH")
+    monkeypatch.setattr(recall_eval, "call_judge", missing)
+    fresh = tmp_path / "eval" / "fresh.json"
+    assert _judge(pool, fresh) == 1
+    assert "STOPPED call error: claude CLI not found on PATH; 0 of 5 messages judged" in capsys.readouterr().out
+    assert json.loads(fresh.read_text(encoding="utf-8"))["spent_usd"] == 0.0
+
+
+def test_judge_records_a_per_call_overrun_failed_and_goes_on(tmp_path, monkeypatch, capsys):
+    """Ruling R9: a call that passes --per-call-usd (subtype error_max_budget_usd)
+    is recorded failed without a retry, its cost counted, and the run goes on;
+    any other call error still stops it."""
+    _, pool = _eval_files(tmp_path)
+    calls = []
+    ok = _fake_judge(calls, cost=0.05)
+
+    def over(prompt, model, effort, per_call_usd, timeout=None):
+        if "message E002 " in prompt or "message E004 " in prompt:
+            calls.append(prompt)
+            return {"reply": None, "error": "claude exited 1 (error_max_budget_usd): ", "budget_exceeded": True,
+                    "cost_usd": 0.31 if "E004" in prompt else None}     # E002: no cost given, counted as the cap
+        return ok(prompt, model, effort, per_call_usd)
+    monkeypatch.setattr(recall_eval, "call_judge", over)
+    out = tmp_path / "eval" / "judged.json"
+    assert _judge(pool, out, "--per-call-usd", "0.30") == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    assert printed[:2] == [
+        "WARN E002: the call passed --per-call-usd $0.30; recorded failed (per-call budget exceeded), the run goes "
+        "on; a higher --per-call-usd would judge it",
+        "WARN E004: the call passed --per-call-usd $0.30; recorded failed (per-call budget exceeded), the run goes "
+        "on; a higher --per-call-usd would judge it"]
+    data = json.loads(out.read_text(encoding="utf-8"))
+    status = {m["id"]: (m["status"], m["reason"], m["cost_usd"]) for m in data["messages"]}
+    assert status["E002"] == ("failed", "per-call budget exceeded", pytest.approx(0.30))
+    assert status["E004"] == ("failed", "per-call budget exceeded", pytest.approx(0.31))
+    assert [status[i][0] for i in ("E001", "E003", "E005")] == ["ok"] * 3
+    assert len(calls) == 5 and data["calls"] == 5                       # no retry for an overrun
+    assert data["spent_usd"] == pytest.approx(0.05 * 3 + 0.30 + 0.31)
+    assert not recall_eval.call_error_failure(data["messages"][1])      # a rerun does not pay it again
+    assert _judge(pool, out) == 0 and len(calls) == 5
+    # The same envelope without the overrun flag is a call error: the run stops.
+    monkeypatch.setattr(recall_eval, "call_judge", lambda *a, **k: {
+        "reply": None, "cost_usd": 0.0, "error": "claude exited 1 (error): Not logged in", "budget_exceeded": False})
+    assert _judge(pool, tmp_path / "eval" / "other.json") == 1
+    assert "STOPPED call error: claude exited 1 (error): Not logged in" in capsys.readouterr().out
+
+
+def test_judge_resume_rejudges_an_older_call_error_failure(tmp_path, monkeypatch, capsys):
+    """F5: a file from before the call-error stop holds messages recorded failed
+    by a call error; resume judges those again, and leaves an unusable-reply failure."""
+    _, pool = _eval_files(tmp_path)
+    out = tmp_path / "eval" / "judged.json"
+    err = "claude exited 1 (error): You've hit your session limit"
+    msgs = [{"id": "E001", "status": "failed", "labels": {}, "ratings": {}, "cost_usd": 0.0,
+             "reason": f"reply 1: {err}; reply 2: {err}"},
+            {"id": "E002", "status": "failed", "labels": {}, "ratings": {}, "cost_usd": 0.02,
+             "reason": "reply 1: reply is not JSON: x; reply 2: reply is not JSON: x"},
+            {"id": "E003", "status": "failed", "labels": {}, "ratings": {}, "cost_usd": 0.3,
+             "reason": "reply 1: timed out after 600s; reply 2: timed out after 600s"}]
+    out.write_text(json.dumps({"version": 1, "kind": "recall-eval-judged", "pool": recall_eval._file(pool),
+                               "model": "claude-opus-5-5", "effort": "low", "spent_usd": 0.62, "calls": 6,
+                               "messages": msgs}), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(recall_eval, "call_judge", _fake_judge(calls, cost=0.01))
+    # F9: with --limit 1 only E001 is in range: the notice names it alone and E003's entry stays as it is.
+    assert _judge(pool, out, "--dry-run", "--limit", "1") == 0
+    assert "1 failed by a call error will be judged again" in capsys.readouterr().out
+    assert _judge(pool, out, "--limit", "1") == 0
+    assert capsys.readouterr().err.strip() == "1 message(s) recorded failed by a call error will be judged again: E001"
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert [(m["id"], m["status"]) for m in data["messages"]] == [("E001", "ok"), ("E002", "failed"), ("E003", "failed")]
+    assert _judge(pool, out, "--limit", "3") == 0
+    assert "1 message(s) recorded failed by a call error will be judged again: E003" in capsys.readouterr().err
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert len(calls) == 2 and data["spent_usd"] == pytest.approx(0.64) and data["calls"] == 8
+    assert [(m["id"], m["status"]) for m in data["messages"]] == [("E001", "ok"), ("E002", "failed"), ("E003", "ok")]
+    assert recall_eval.call_error_failure({"status": "failed", "reason": "reply 1: claude CLI not found on PATH"})
+    assert not recall_eval.call_error_failure({"status": "failed", "reason": "reply 1: not rated: M2; reply 2: x"})
+
+
+def test_judge_retries_a_bad_reply_once_then_records_it_failed(tmp_path, monkeypatch):
+    _, pool = _eval_files(tmp_path)
+    calls = []
+    # E001 is bad twice; E002 is bad once, then good.
+    bad = lambda prompt, attempt: "message E001 " in prompt or ("message E002 " in prompt and attempt == 1)  # noqa: E731
+    monkeypatch.setattr(recall_eval, "call_judge", _fake_judge(calls, cost=0.01, bad=bad))
+    out = tmp_path / "eval" / "judged.json"
+    assert _judge(pool, out, "--limit", "2") == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    one, two = data["messages"]
+    assert len(data["messages"]) == 2 and len(calls) == 4 and data["calls"] == 4
+    assert calls[0] == calls[1] and calls[2] == calls[3]           # the retry sends the same prompt
+    assert one["status"] == "failed" and one["ratings"] == {}
+    assert one["reason"] == ("reply 1: reply is not JSON: model reply carries no JSON object; "
+                             "reply 2: reply is not JSON: model reply carries no JSON object")
+    assert one["cost_usd"] == pytest.approx(0.02)
+    assert two["status"] == "ok" and two["ratings"] == {"5": 1, "6": 1} and two["reason"] == ""
+
+
+def test_parse_ratings_needs_every_label_once():
+    labels = {"M1": 4, "M2": 9}
+    ok = recall_eval.parse_ratings('{"ratings": [{"m": "M2", "r": 0}, {"m": "M1", "r": 2}]}', labels)
+    assert ok == ({"M2": 0, "M1": 2}, None)
+    for reply, reason in (('{"ratings": [{"m": "M1", "r": 2}]}', "not rated: M2"),
+                          ('{"ratings": [{"m": "M1", "r": 3}, {"m": "M2", "r": 0}]}', "M1 rated 3, not 0, 1 or 2"),
+                          ('{"ratings": [{"m": "M1", "r": true}, {"m": "M2", "r": 0}]}', "M1 rated True, not 0, 1 or 2"),
+                          ('{"ratings": [{"m": "M1", "r": 1}, {"m": "M1", "r": 1}]}', "M1 rated twice"),
+                          ('{"ratings": [{"m": "M7", "r": 1}]}', "unknown label 'M7'"),
+                          ('{"scores": []}', "reply has no ratings list"), ("", "empty reply")):
+        assert recall_eval.parse_ratings(reply, labels) == (None, reason)
+
+
+def test_judge_dry_run_estimates_and_calls_nothing(tmp_path, monkeypatch, capsys):
+    _, pool = _eval_files(tmp_path)
+    monkeypatch.setattr(recall_eval, "call_judge", _no_call)
+    out = tmp_path / "eval" / "judged.json"
+    assert _judge(pool, out, "--dry-run", "--limit", "4") == 0
+    assert not out.exists()
+    pdata = json.loads(pool.read_text(encoding="utf-8"))
+    sdata = json.loads(Path(pdata["sample"]["path"]).read_text(encoding="utf-8"))
+    prompts = [recall_eval.judge_prompt(m, r["pool"], pdata["memories"])
+               for m, r in zip(sdata["messages"][:4], pdata["messages"][:4])]
+    chars = sum(len(t) for t, _ in prompts)
+    tin, tout = chars / 4, 9 * 12 + 4 * 10                         # 9 memories pooled in the first four
+    low = (tin * 5 + tout * 25) / 1e6
+    high = ((tin + 4 * 20000) * 5 + (tout + 4 * 500) * 25) / 1e6
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == f"DRY RUN judge: 4 messages, 9 pooled memories, {chars:,} prompt characters; no call made"
+    assert lines[1] == (f"estimate: about {tin:,.0f} input tokens (characters / 4) and {tout:,} output tokens "
+                        f"for the replies")
+    assert lines[2].startswith(f"estimate: ${low:.2f} to ${high:.2f} at opus's approximate list price "
+                               f"($5.00 in, $25.00 out per million tokens)")
+    assert lines[3] == "budget: $10.00; the estimate fits the budget, which holds $0.30 back for a retry"
+    assert lines[4].startswith("cap: at most $0.30 per call (4 calls without retries, $1.20)")
+    assert _judge(pool, out, "--dry-run", "--budget-usd", "0.01", model="opus") == 0
+    assert ("budget: $0.01; the run would stop before its first call (a message needs room for two calls of up to "
+            "$0.30)") in capsys.readouterr().out
+    # The held-back cap decides: the high end fits the budget, not the budget less one cap.
+    every = [recall_eval.judge_prompt(m, r["pool"], pdata["memories"]) for m, r in zip(sdata["messages"],
+                                                                                         pdata["messages"])]
+    high_all = recall_eval.estimate(every, "low", "opus")["high"]
+    assert _judge(pool, out, "--dry-run", "--budget-usd", f"{high_all + 0.05:.4f}", "--per-call-usd", "0.10",
+                  model="opus") == 0
+    assert "the estimate may not fit the budget, which holds $0.10 back for a retry" in capsys.readouterr().out
+    assert _judge(pool, out, "--dry-run", model="some-other-model") == 0
+    assert "no list price for some-other-model" in capsys.readouterr().out
+    # F7: on a resume the estimate covers what is left, against what is left of the budget.
+    out.write_text(json.dumps({"version": 1, "kind": "recall-eval-judged", "pool": recall_eval._file(pool),
+                               "model": "claude-opus-5-5", "effort": "low", "spent_usd": 9.8, "calls": 40,
+                               "messages": [{"id": "E001", "status": "ok", "labels": {}, "ratings": {}, "reason": "",
+                                             "cost_usd": 0.1}]}), encoding="utf-8")
+    assert _judge(pool, out, "--dry-run", "--limit", "4") == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == f"1 of 4 messages already judged in {out}, $9.80 spent"
+    assert lines[1].startswith("DRY RUN judge: 3 messages, 5 pooled memories,")
+    # F9: the same two-call reserve as the live run, which would stop before its first call here
+    assert lines[4] == ("budget: $10.00, $9.80 already spent, $0.20 left; the run would stop before its first call "
+                        "(a message needs room for two calls of up to $0.30)")
+    assert _judge(pool, out, "--dry-run", "--limit", "4", "--budget-usd", "11") == 0
+    assert capsys.readouterr().out.strip().splitlines()[4] == (
+        "budget: $11.00, $9.80 already spent, $1.20 left; the estimate fits the remaining budget, which holds $0.30 "
+        "back for a retry")
+
+
+def test_call_judge_runs_headless_claude_without_the_api_key(monkeypatch, tmp_path):
+    """The command line and environment of the one spending call, with
+    subprocess.run replaced: nothing is started."""
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(cmd=cmd, **kw)
+        return types.SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
+            {"type": "result", "is_error": False, "result": '{"ratings": []}', "total_cost_usd": 0.042}))
+    monkeypatch.setattr(recall_eval.shutil, "which", lambda name: "/fake/bin/claude")
+    monkeypatch.setattr(recall_eval.subprocess, "run", fake_run)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("CLAUDE_EFFORT", "max")
+    res = recall_eval.call_judge("the prompt", "claude-opus-5-5", "low", 0.3)
+    assert res == {"reply": '{"ratings": []}', "cost_usd": 0.042, "error": None}
+    assert seen["cmd"] == ["/fake/bin/claude", "-p", "--no-session-persistence", "--output-format", "json", "--model",
+                           "claude-opus-5-5", "--effort", "low", "--max-budget-usd", "0.30", "--tools", ""]
+    assert "--bare" not in seen["cmd"] and seen["input"] == "the prompt"
+    assert "ANTHROPIC_API_KEY" not in seen["env"] and "CLAUDE_EFFORT" not in seen["env"] and "PATH" in seen["env"]
+    assert Path(seen["cwd"]).name.startswith("simplex-judge-") and not Path(seen["cwd"]).exists()
+    # No cost in the envelope: None, which the run counts as the cap; an error envelope is an error.
+    monkeypatch.setattr(recall_eval.subprocess, "run", lambda cmd, **kw: types.SimpleNamespace(
+        returncode=1, stderr="", stdout=json.dumps({"is_error": True, "result": "Not logged in"})))
+    res = recall_eval.call_judge("the prompt", "claude-opus-5-5", "low", 0.3)
+    assert res["reply"] is None and res["cost_usd"] is None and "Not logged in" in res["error"]
+    assert res["budget_exceeded"] is False
+    monkeypatch.setattr(recall_eval.subprocess, "run", lambda cmd, **kw: types.SimpleNamespace(
+        returncode=1, stderr="", stdout=json.dumps({"is_error": True, "subtype": "error_max_budget_usd",
+                                                    "total_cost_usd": 0.31})))
+    res = recall_eval.call_judge("the prompt", "claude-opus-5-5", "low", 0.3)
+    assert res["budget_exceeded"] is True and res["cost_usd"] == 0.31 and res["error"]
+
+
+# --- report (piece 2) -------------------------------------------------------
+
+def test_metrics_on_a_hand_computed_fixture(tmp_path):
+    sample, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    assert a["counts"] == {"pool": 5, "ok": 4, "failed": 1, "not_judged": 0, "hook_skipped": 1}
+    assert a["systems"] == ["old", "today", "tree:V1"]
+    today, tree, old = a["point"]["today"], a["point"]["tree:V1"], a["point"]["old"]
+    # today shows 1,3 | 5 | - | -: relevant 1 of 3 shown; the pools hold 4 relevant (1,2 | - | 7 | 9), 2 needed (1, 7)
+    assert today["shown"] == 3 and today["shown_mean"] == 0.75
+    assert today["precision"] == pytest.approx(1 / 3, abs=1e-4) and today["recall"] == 0.25
+    assert today["needed_recall"] == 0.5 and today["noise"] == 0.5
+    assert today["quiet"] == 0.0          # E002 holds nothing relevant, and today showed 5
+    assert today["needed_hit"] == 0.5     # E001 yes, E003 no
+    assert today["f1"] == pytest.approx(2 / 7, abs=1e-4)
+    assert tree == {"messages": 4, "shown": 3, "shown_mean": 0.75, "precision": 1.0, "recall": 0.75,
+                    "needed_recall": 1.0, "noise": 0.0, "quiet": 1.0, "needed_hit": 1.0,
+                    "f1": pytest.approx(6 / 7, abs=1e-4)}
+    assert old["precision"] == pytest.approx(2 / 3, abs=1e-4) and old["recall"] == 0.5 and old["noise"] == 0.25
+    assert a["diff"]["tree:V1"]["precision"]["point"] == pytest.approx(2 / 3, abs=1e-4)
+    assert "today" not in a["diff"] and a["best_tree"] == "tree:V1"
+    fam = {f["family"]: [p["name"] for p in f["points"]] for f in a["sweep"]}
+    assert fam == {"today": ["today@0.50", "today"], "tree:V1": ["tree:V1@0.50", "tree:V1"]}
+    assert [s["scope"] for s in a["scopes"]] == ["alpha", "global"] and a["scopes"][0]["messages"] == 2
+    alpha_tree = a["scopes"][0]["systems"]["tree:V1"]["point"]
+    assert alpha_tree["precision"] == 1.0 and alpha_tree["recall"] == pytest.approx(1.0)
+
+
+def test_bootstrap_is_deterministic_and_paired():
+    ratings = {"a": {"1": 2, "2": 0}, "b": {"3": 0, "4": 1}, "c": {"5": 1, "6": 0}}
+    rows = [{"id": "a", "shown": {"today": [2], "tree:V1": [1]}}, {"id": "b", "shown": {"today": [3], "tree:V1": [4]}},
+            {"id": "c", "shown": {"today": [6], "tree:V1": [5, 6]}}]
+    cols = {n: recall_eval.columns(rows, ratings, n) for n in ("today", "tree:V1")}
+    one = recall_eval.bootstrap(cols, [0, 1, 2], resamples=300)
+    assert one == recall_eval.bootstrap(cols, [0, 1, 2], resamples=300)
+    # On 30 varied messages the seed moves the intervals; the same seed repeats them.
+    many_r = {f"m{i}": {"1": i % 3, "2": (i + 1) % 3, "3": 0} for i in range(30)}
+    many = [{"id": f"m{i}", "shown": {"today": ["1", "3"][: 1 + i % 2]}} for i in range(30)]
+    wide = {"today": recall_eval.columns(many, many_r, "today")}
+    assert recall_eval.bootstrap(wide, list(range(30))) == recall_eval.bootstrap(wide, list(range(30)))
+    assert recall_eval.bootstrap(wide, list(range(30))) != recall_eval.bootstrap(wide, list(range(30)), seed=2)
+    assert one["ci"]["today"]["precision"] == [0.0, 0.0]          # today shows only memories rated 0
+    lo, hi = one["ci"]["tree:V1"]["precision"]
+    assert 0.5 <= lo < hi == 1.0                                   # c alone gives 0.5, a or b alone 1.0
+    # Paired: tree:V1 beats today on precision in every resample, so the difference's interval excludes 0.
+    d = one["diff"]["tree:V1"]["precision"]
+    assert d["ci"][0] >= 0.5 and d["verdict"] == "better"
+    assert one["diff"]["tree:V1"]["recall"] == {"ci": [1.0, 1.0], "verdict": "better"}
+    assert one["diff"]["tree:V1"]["noise"]["verdict"] == "not distinguishable"   # c alone ties: one 0 each
+    assert recall_eval.verdict([0.0, 0.2], 1) == "not distinguishable"
+    assert recall_eval.verdict([-0.1, 0.2], 1) == "not distinguishable"
+    assert recall_eval.verdict([0.1, 0.2], -1) == "worse" and recall_eval.verdict([-0.3, -0.1], -1) == "better"
+    assert recall_eval.bootstrap(cols, [])["ci"]["today"]["precision"] is None
+
+
+def test_cohen_kappa_on_a_small_case():
+    def judged(ratings):
+        return {"messages": [{"id": "E1", "status": "ok", "ratings": dict(ratings)},
+                             {"id": "E2", "status": "failed", "ratings": {}}]}
+    a = judged({"1": 2, "2": 1, "3": 0, "4": 1, "5": 0})
+    b = judged({"1": 2, "2": 0, "3": 0, "4": 2, "5": 1, "9": 2})   # 9: rated by one judge only
+    # relevant: a 1,1,0,1,0 b 1,0,0,1,1 -> agree 3/5; pe = .6x.6 + .4x.4 = .52; kappa = .08/.48
+    assert recall_eval.agreement(a, b) == {"items": 5, "exact": 0.4, "relevant": 0.6, "kappa": round(0.08 / 0.48, 4)}
+    assert recall_eval.agreement(a, judged({}))["kappa"] is None
+
+
+def test_report_writes_both_files(tmp_path, capsys):
+    _, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "The tree copy renamed three nodes (SIMP-T9-001)."]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == f"OK report written to {out}: recall-eval.md, recall-comparison.html"
+    assert lines[1].startswith("today: precision 0.33 [") and ", F1 0.29" in lines[1]
+    assert lines[2].startswith("best tree system by F1: tree:V1: precision 1.00 [") and lines[2].endswith("F1 0.86")
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    for heading in ("## Provenance", "## Headline", "## Every system at its own floor", "## Floor sweep",
+                    "### `today`", "## Per scope", "## Agreement"):
+        assert heading in md
+    assert md.index("## Provenance") < md.index("## Headline") < md.index("## Every system") < md.index(
+        "## Floor sweep") < md.index("## Per scope") < md.index("## Agreement")
+    assert "Judge not cross-checked" in md and "| tree copy | The tree copy renamed three nodes (SIMP-T9-001). |" in md
+    assert "| failed | 1 (judge reply unusable twice" in md and recall_battery._sha256(judged) in md
+    assert "| `tree:V1` | 3 | 0.75 [" in md and "| `today` | 3 | 0.75 [" in md     # shown, then shown per message
+    assert "| `tree:V1` | 1.00 [" in md and "; +0.67 [" in md                  # headline: precision, its difference
+    assert (out / "recall-comparison.html").is_file()
+    # A second judge on the same pool gives the agreement; one on another pool is refused.
+    check = _judged_file(tmp_path, pool, name="check.json", model="claude-sonnet-5", effort="high",
+                         flip={("E001", 3): 1})
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--check", str(check),
+                             "--out-dir", str(out)]) == 0
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert "Second judge: claude-sonnet-5, effort high" in md and "| 9 | 0.89 | 0.89 |" in md
+    capsys.readouterr()
+    other = tmp_path / "other"
+    other.mkdir()
+    _, pool2 = _eval_files(other, fixture=FIXTURE[:2])
+    assert recall_eval.main(["report", "--pool", str(pool2), "--judged", str(judged), "--out-dir", str(out)]) == 1
+    assert "was judged on another pool" in capsys.readouterr().out
+
+
+def test_the_page_embeds_its_data_and_loads_nothing_from_the_network(tmp_path, monkeypatch, capsys):
+    _, pool = _eval_files(tmp_path, contents={1: "A memory with </script><script>alert(1)</script> in its text."})
+    judged = _judged_file(tmp_path, pool)
+    opened = []
+    monkeypatch.setattr(recall_eval, "open_page", lambda path: opened.append(path))
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--open"]) == 0
+    page = (pool.parent / "recall-comparison.html").read_text(encoding="utf-8")
+    assert opened == [pool.parent / "recall-comparison.html"]
+    blob = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1)
+    data = json.loads(blob)
+    assert [m["id"] for m in data["messages"]] == ["E001", "E002", "E003", "E004", "E005"]
+    assert data["messages"][3]["hook_skipped"] is True and data["messages"][4]["status"] == "failed"
+    assert data["analysis"]["point"]["tree:V1"]["precision"] == 1.0 and data["cross_checked"] is False
+    assert data["memories"]["1"]["words"] == "A memory with </script><script>alert(1)</script> in its text."
+    assert "<script>alert(1)" not in page                         # memory text cannot close the data block
+    for needle in ("http:", "https:", "//cdn", " src=", "@import", "url(", "<link"):
+        assert needle not in page, needle
+    assert "prefers-color-scheme: dark" in page and "hook skips this message" in page
+    assert "judge not cross-checked" in page
+    # Failing to open the page is a warning, not an error.
+    monkeypatch.setattr(recall_eval, "open_page", lambda path: (_ for _ in ()).throw(OSError("no opener found")))
+    capsys.readouterr()
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--open"]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "WARN could not open the page: no opener found"
