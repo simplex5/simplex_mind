@@ -4,13 +4,14 @@ Purpose: Measure whether recall with the memory tree shows memories more
          relevant to the user's real messages than today's recall. `sample`
          freezes a stratified sample of the user's real messages from
          conversation_history.db; `pool` runs every recall system on each of
-         them, on two copies of memory.db (one without a tree, one with), and
-         pools what they show with the top of a plain search, so a judge can
-         later rate every pooled memory without a database.
+         them, on copies of memory.db (one without a tree, one or more with
+         one), and pools what they show with the top of a plain search, so a
+         judge can later rate every pooled memory without a database.
 
 Usage:
     simplex memory eval sample [--n 150] [--since 2026-10-01] [--seed 1] [--out PATH]
-    simplex memory eval pool --sample FILE --db NOTREE_COPY --tree-db TREE_COPY [--sweep] [--out PATH]
+    simplex memory eval pool --sample FILE --db NOTREE_COPY --tree-db [NAME=]TREE_COPY [--tree-db ...]
+                             [--sweep] [--out PATH]
     simplex memory eval judge --pool FILE --model MODEL --effort EFFORT [--budget-usd 10]
                               [--per-call-usd 0.30] [--limit N] [--out PATH] [--dry-run]
     simplex memory eval report --pool FILE --judged FILE [--check FILE] [--out-dir DIR]
@@ -26,9 +27,15 @@ the session, else the project whose branch: is the message's git branch, else
 global. Default output: database/memory/eval/sample-<UTC>.json (gitignored).
 
 pool runs on copies only (memory_db.use_db): --db must hold no memory tree,
---tree-db must hold one. Systems: old (V0) and today (V4, the live config) on
---db; tree:V1 ... tree:V5 on --tree-db; with --sweep every other floor too,
-named <system>@<floor>. A message the memory-recall hook skips (empty, a
+every --tree-db must hold one. --tree-db repeats (SIMP-D1-161, ruling R6): a
+bare PATH (at most one) gives tree:V1 ... tree:V5, a NAME=PATH (NAME
+[a-z0-9]+, unique) gives tree.NAME:V1 ... tree.NAME:V5, so several trees are
+measured in one pool and one judge run. Systems: old (V0) and today (V4, the
+live config) on --db; the tree systems on each --tree-db; with --sweep every
+other floor too, named <system>@<floor>. For every tree system and message
+the pool records `routed` (rulings R5, R7): the pooled memories linked under a
+node the walk lit with an own match above 0, read from that tree copy (a node
+lit by inherited strength alone routes nothing). A message the memory-recall hook skips (empty, a
 slash command, under MIN_PROMPT_WORDS words) shows nothing under any system,
 as live (ruling R5), and is marked hook_skipped; its plain search still
 fills the pool. No model call beyond the local prompt embedding recall
@@ -50,8 +57,11 @@ nothing and prints the size and a cost estimate. Default output:
 judged-<model>-<effort>-<UTC>.json beside the pool.
 
 report is read-only on its inputs: the metrics per system with bootstrap
-intervals, the paired difference of each tree system against today, the floor
-sweep (every point with the same intervals and difference, ruling R13; a rate
+intervals, the paired difference of each tree system against today, route
+recall for the tree systems (the needed memories under a matched lit node,
+from `routed`; "–" for a pool without it), the floor
+sweep (every point with the same intervals and difference, ruling R13; the
+best own-floor system and sweep point per tree family; a rate
 over fewer than 10 messages shows its count, ruling R15), the metrics per scope, and with --check the agreement of two judges;
 and a second signal with no model: the memories the agent fetched itself right
 after a message (conversation_history.db and hooks.db, read-only), and the share
@@ -111,7 +121,28 @@ MAX_TURNS = 3
 SEARCH_TAKE = 10               # the plain search's top, pooled only (ruling R2)
 PROGRESS_EVERY = 10
 NOTREE_VARIANTS = (("V0", "old"), ("V4", "today"))
-TREE_VARIANTS = tuple((v, f"tree:{v}") for v in ("V1", "V2", "V3", "V4", "V5"))
+TREE_NAME = re.compile(r"[a-z0-9]+")
+# A tree system's family: "tree:" for the bare --tree-db, "tree.NAME:" for NAME=PATH.
+TREE_FAMILY = re.compile(r"^tree(?:\.[a-z0-9]+)?:")
+
+
+def tree_label(name: str) -> str:
+    """The db label and system prefix of a tree copy: 'tree' for the bare one,
+    'tree.NAME' for NAME=PATH (ruling R6)."""
+    return f"tree.{name}" if name else "tree"
+
+
+def tree_variants(name: str = "") -> tuple:
+    return tuple((v, f"{tree_label(name)}:{v}") for v in ("V1", "V2", "V3", "V4", "V5"))
+
+
+def tree_family(system: str):
+    """'tree:' or 'tree.NAME:' for a tree system (sweep points included), else None."""
+    m = TREE_FAMILY.match(system or "")
+    return m.group(0) if m else None
+
+
+TREE_VARIANTS = tree_variants("")
 STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 # A message that opens with a bare harness-style tag (<system-reminder>,
 # <command-name>, ...). A tag with attributes (<pasted_content id="...">) is
@@ -387,15 +418,50 @@ def case_of(m: dict) -> dict:
             "created_at": m["created_at"], "must_show": [], "ok_to_show": []}
 
 
-def systems(sweep: bool) -> list:
-    """[(variant, system name, db label, floor)] in run order: every point of
-    recall_battery._points, a point off the variant's own floor named @floor."""
+def tree_copies(values) -> tuple:
+    """([(name, Path)] in the given order, None) or (None, error line) for the
+    --tree-db values (ruling R6): a value is NAME=PATH only when the part
+    before its first '=' matches [a-z0-9]+ and is not itself a file; any other
+    value is a bare PATH, named '' (at most one). Names are unique, a NAME=
+    needs a PATH; at least one value."""
+    out, names = [], set()
+    for value in values or []:
+        name, sep, path = str(value).partition("=")
+        if not sep or not TREE_NAME.fullmatch(name) or Path(name).is_file():
+            name, path = "", str(value)
+        elif not path:
+            return None, f"--tree-db {value}: no path after '='"
+        if name in names:
+            return None, ("--tree-db: at most one bare PATH; name the others NAME=PATH" if not name else
+                          f"--tree-db: the name {name} is given twice")
+        names.add(name)
+        out.append((name, Path(path)))
+    if not out:
+        return None, "--tree-db: at least one copy with a memory tree is required"
+    return out, None
+
+
+def _copy_systems(variants, label: str, sweep: bool) -> list:
     out = []
-    for variants, label in ((NOTREE_VARIANTS, "notree"), (TREE_VARIANTS, "tree")):
-        for variant, name in variants:
-            for i, (floor, _) in enumerate(recall_battery._points(variant, sweep)):
-                shown = round(floor, 2) if floor is not None else None
-                out.append((variant, name if i == 0 else f"{name}@{floor:.2f}", label, shown))
+    for variant, name in variants:
+        for i, (floor, _) in enumerate(recall_battery._points(variant, sweep)):
+            shown = round(floor, 2) if floor is not None else None
+            out.append((variant, name if i == 0 else f"{name}@{floor:.2f}", label, shown))
+    return out
+
+
+def _variants_of(label: str) -> tuple:
+    return NOTREE_VARIANTS if label == "notree" else tree_variants(label.partition(".")[2])
+
+
+def systems(sweep: bool, trees=("",)) -> list:
+    """[(variant, system name, db label, floor)] in run order: every point of
+    recall_battery._points, a point off the variant's own floor named @floor;
+    the no-tree systems, then those of each tree copy named in `trees`
+    ('' the bare one), in that order."""
+    out = _copy_systems(NOTREE_VARIANTS, "notree", sweep)
+    for name in trees:
+        out += _copy_systems(tree_variants(name), tree_label(name), sweep)
     return out
 
 
@@ -413,15 +479,36 @@ def _progress(label: str, i: int, total: int) -> None:
         print(f"pool: {label} {i}/{total} messages", file=sys.stderr, flush=True)
 
 
-def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list, search=None) -> None:
-    """Every case under the variants of the `db` systems ('notree' or 'tree')
-    on the database memory_db points at, its admitted ids added to `shown` per
-    system name; with `search`, the plain search's ids appended too. A message the memory-recall hook skips
+def _links() -> dict:
+    """{node path: {entry id}} over the active nodes of the database memory_db
+    points at, read-only."""
+    con = _ro(Path(memory_db.DB_PATH))
+    try:
+        rows = con.execute("SELECT n.path, l.entry_id FROM memory_node_links l JOIN memory_nodes n "
+                           "ON n.id = l.node_id WHERE n.is_active = 1").fetchall()
+    finally:
+        con.close()
+    out = {}
+    for path, entry_id in rows:
+        out.setdefault(path, set()).add(entry_id)
+    return out
+
+
+def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list, search=None,
+              reach=None) -> None:
+    """Every case under the variants of the `db` systems ('notree', 'tree' or
+    'tree.NAME') on the database memory_db points at, its admitted ids added
+    to `shown` per system name; with `search`, the plain search's ids appended
+    too; with `reach` (a tree copy), the ids this copy links under a node the
+    walk lit with an own match above 0, a set per system name (route recall,
+    rulings R5, R7: the battery refile's test; a node lit by inheritance alone
+    does not route). A message the memory-recall hook skips
     (memory_recall.short_or_command) shows nothing under any system, as live
-    (ruling R5); its plain search still runs."""
-    variants = NOTREE_VARIANTS if db == "notree" else TREE_VARIANTS
+    (ruling R5), and lights nothing; its plain search still runs."""
+    variants = _variants_of(db)
     names = {v: n for v, n in variants}
-    skipped_names = [name for _, name, on, _ in systems(sweep) if on == db]
+    skipped_names = [name for _, name, _, _ in _copy_systems(variants, db, sweep)]
+    links = _links() if reach is not None else {}
     limit = None
     if search is not None:
         con = _ro(Path(memory_db.DB_PATH))
@@ -432,22 +519,30 @@ def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list,
     for i, case in enumerate(cases, 1):
         if memory_recall.short_or_command(case["prompt"]):
             shown[i - 1].update({name: [] for name in skipped_names})
+            if reach is not None:
+                reach[i - 1].update({name: set() for name in skipped_names})
         else:
-            result = recall_battery.run_tree([case], [v for v, _ in variants], sweep, embed)
+            result = recall_battery.run_tree([case], [v for v, _ in variants], sweep, embed,
+                                             with_lit=reach is not None)
             for variant, _ in variants:
-                for k, (floor, per_case) in enumerate(result[variant]):
+                for k, point in enumerate(result[variant]):
+                    floor, per_case = point[0], point[1]
                     name = names[variant] if k == 0 else f"{names[variant]}@{floor:.2f}"
                     shown[i - 1][name] = per_case[0]
+                    if reach is not None:      # point[2]: the lit (path, own match) per case
+                        reach[i - 1][name] = set().union(*(links.get(path, set()) for path, own in point[2][0]
+                                                           if own > 0))
         if search is not None:
             search.append(plain_search(case, limit))
         _progress(label, i, len(cases))
 
 
-def memories(ids: list, db: Path, tree_db: Path) -> dict:
+def memories(ids: list, db: Path, tree_dbs: list) -> dict:
     """{str(id): type, importance, scope, created_at, content} from the --db
-    copy; an id only the --tree-db copy holds is read from it."""
+    copy; an id it does not hold is read from the first --tree-db copy that
+    does, in the given order."""
     out = {}
-    for path in (db, tree_db):
+    for path in (db, *tree_dbs):
         wanted = [i for i in ids if str(i) not in out]
         if not wanted:
             break
@@ -469,7 +564,8 @@ def _file(path: Path) -> dict:
     return {"path": Path(path).resolve().as_posix(), "sha256": recall_battery._sha256(Path(path))}
 
 
-def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> int:
+def cmd_pool(sample_path: Path, db: Path, trees: list, sweep: bool, out) -> int:
+    """`trees`: [(name, Path)] from tree_copies, '' the bare copy."""
     t0 = time.time()
     try:
         sample = json.loads(Path(sample_path).read_text(encoding="utf-8"))
@@ -485,7 +581,9 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
     if out.exists():
         print(f"ERROR {out} already exists; a pool never overwrites")
         return 1
-    for flag, path, wanted in (("--db", db, False), ("--tree-db", tree_db, True)):
+    checks = [("--db", db, False, str(db))]
+    checks += [("--tree-db", path, True, f"{name}={path}" if name else str(path)) for name, path in trees]
+    for flag, path, wanted, given in checks:
         try:
             with memory_db.use_db(path):
                 has = holds_tree()
@@ -493,8 +591,8 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
             print(f"ERROR {flag}: {e}")
             return 1
         if has != wanted:
-            print(f"ERROR {flag} {path} " + ("holds a memory tree; --db is the copy without one" if has else
-                                             "holds no memory tree; --tree-db is the copy with one"))
+            print(f"ERROR {flag} {given} " + ("holds a memory tree; --db is the copy without one" if has else
+                                              "holds no memory tree; --tree-db is the copy with one"))
             return 1
     if not embed_memory.HAS_FASTEMBED:
         # The plain search would fall back to a paid embedding API; recall would score on keywords alone.
@@ -508,28 +606,37 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
     cases = [case_of(m) for m in messages]
     embed = recall_battery._embedder()
     shown = [{} for _ in cases]
+    reach = [{} for _ in cases]
     search = []
     try:
         with memory_db.use_db(db):
             _run_copy(cases, "notree", "no-tree copy", sweep, embed, shown, search)
-        with memory_db.use_db(tree_db):
-            _run_copy(cases, "tree", "tree copy", sweep, embed, shown)
+        for name, path in trees:
+            with memory_db.use_db(path):
+                _run_copy(cases, tree_label(name), f"tree copy {name}".rstrip(), sweep, embed, shown,
+                          reach=reach)
     except recall_battery.EmbeddingUnavailable as e:
         print(f"ERROR {e}")
         return 1
-    order = systems(sweep)
+    order = systems(sweep, [name for name, _ in trees])
     rows = []
-    for m, s, found in zip(messages, shown, search):
+    for m, s, found, reached in zip(messages, shown, search, reach):
         ordered = {name: s[name] for _, name, _, _ in order}
         pooled = sorted(set(found).union(*ordered.values()))
         rows.append({"id": m["id"], "hook_skipped": memory_recall.short_or_command(m["prompt"]), "shown": ordered,
-                     "search": found, "pool": pooled})
+                     "search": found, "pool": pooled,
+                     "routed": {name: [i for i in pooled if i in reached[name]] for _, name, label, _ in order
+                                if label != "notree"}})
     ids = sorted({i for r in rows for i in r["pool"]})
+    # tree_db: the bare copy, else the first (an older reader still finds one); tree_dbs: every copy by name.
+    first = next((path for name, path in trees if not name), trees[0][1])
     data = {"version": 1, "kind": "recall-eval-pool", "created_at": _now_iso(),
-            "sample": _file(sample_path), "db": _file(db), "tree_db": _file(tree_db), "sweep": sweep,
+            "sample": _file(sample_path), "db": _file(db), "tree_db": _file(first),
+            "tree_dbs": {name: _file(path) for name, path in trees}, "sweep": sweep,
             "systems": [{"name": name, "db": label, "variant": variant, "floor": floor}
                         for variant, name, label, floor in order],
-            "harness_written": left_out, "messages": rows, "memories": memories(ids, db, tree_db)}
+            "harness_written": left_out, "messages": rows,
+            "memories": memories(ids, db, [path for _, path in trees])}
     _write_json(out, data)
     mean = sum(len(r["pool"]) for r in rows) / len(rows) if rows else 0.0
     note = f"; {_harness_note(left_out)}" if left_out else ""
@@ -960,7 +1067,8 @@ BOOT_SEED = 1
 BOOT_RESAMPLES = 2000
 # (key, label, direction): 1 higher is better, -1 lower is better, 0 neither.
 METRICS = (("shown_mean", "shown per message", 0), ("precision", "precision", 1), ("recall", "recall", 1),
-           ("needed_recall", "needed recall", 1), ("noise", "noise per message", -1),
+           ("needed_recall", "needed recall", 1), ("route_recall", "route recall", 1),
+           ("noise", "noise per message", -1),
            ("quiet", "quiet rate", 1), ("needed_hit", "needed-hit rate", 1), ("f1", "F1", 1))
 # One plain sentence per metric, shown under its chart and below the markdown table.
 METRIC_MEANING = {
@@ -968,15 +1076,22 @@ METRIC_MEANING = {
     "precision": "Of the memories it showed, the share the judge rated relevant.",
     "recall": "Of all the relevant memories found for a message, the share this system showed.",
     "needed_recall": "Like recall, but counting only the memories the judge rated needed.",
+    "route_recall": ("Of the memories the judge rated needed, the share that sat under a node the tree matched; beside "
+                     "needed recall it shows whether a miss happened in routing (never lit) or in delivery (lit but "
+                     "not shown)."),
     "noise": "How many unrelated memories it showed per message, on average.",
     "quiet": "When no relevant memory existed, how often it correctly showed nothing.",
     "needed_hit": "When a needed memory existed, how often it showed at least one.",
     "f1": "One score combining precision and recall; high only when both are high.",
 }
 HEADLINE = ("precision", "recall", "needed_hit", "noise", "quiet")
-SWEEP_COLUMNS = ("shown_mean", "precision", "recall", "needed_recall", "noise", "f1")
+SWEEP_COLUMNS = ("shown_mean", "precision", "recall", "needed_recall", "route_recall", "noise", "f1")
 # The ratios: each shows the number of messages it is taken over (rate_counts).
-RATES = ("precision", "recall", "needed_recall", "quiet", "needed_hit", "f1")
+RATES = ("precision", "recall", "needed_recall", "route_recall", "quiet", "needed_hit", "f1")
+# Route recall (ruling R5) exists only for a tree system of a pool that records
+# `routed`; elsewhere its cell is ABSENT.
+ROUTE = "route_recall"
+ABSENT = "–"
 # Ruling R15: a metric over fewer messages shows its count and TOO_FEW instead of
 # an interval and a difference (the second signal's MIN_LOOKUPS rule, for messages).
 MIN_MESSAGES = 10
@@ -989,9 +1104,10 @@ SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss
          "0 = not relevant: a different topic, or so general it adds nothing for this message.")
 
 
-def message_counts(shown: list, ratings: dict) -> dict:
+def message_counts(shown: list, ratings: dict, routed=None) -> dict:
     """One message under one system: what it showed, by rating, and what the
-    pool held. `ratings` is {str(memory id): 0|1|2} over the message's pool."""
+    pool held. `ratings` is {str(memory id): 0|1|2} over the message's pool;
+    `routed` the pooled ids under a node the walk matched (None: not recorded)."""
     rated = [ratings[str(i)] for i in shown if str(i) in ratings]
     pool_rel = sum(1 for r in ratings.values() if r >= 1)
     pool_need = sum(1 for r in ratings.values() if r == 2)
@@ -999,12 +1115,14 @@ def message_counts(shown: list, ratings: dict) -> dict:
     return {"shown": len(shown), "rated": len(rated), "rel": sum(1 for r in rated if r >= 1), "need": need,
             "zero": sum(1 for r in rated if r == 0), "pool_rel": pool_rel, "pool_need": pool_need,
             "quiet_den": int(pool_rel == 0), "quiet_num": int(pool_rel == 0 and not shown),
-            "hit_den": int(pool_need > 0), "hit_num": int(pool_need > 0 and need > 0)}
+            "hit_den": int(pool_need > 0), "hit_num": int(pool_need > 0 and need > 0),
+            "routed_need": sum(1 for i in routed or [] if ratings.get(str(i)) == 2), "routed_on": int(routed is not None)}
 
 
 def columns(rows: list, ratings: dict, system: str) -> dict:
     """{count: [value per message]} of `system` over the pool rows, in row order."""
-    per = [message_counts(r["shown"].get(system) or [], ratings[r["id"]]) for r in rows]
+    per = [message_counts(r["shown"].get(system) or [], ratings[r["id"]], (r.get("routed") or {}).get(system))
+           for r in rows]
     keys = per[0].keys() if per else message_counts([], {}).keys()
     return {k: [p[k] for p in per] for k in keys}
 
@@ -1021,7 +1139,9 @@ def metrics_of(col: dict, idx: list) -> dict:
     p, r = _ratio(s["rel"], s["rated"]), _ratio(s["rel"], s["pool_rel"])
     f1 = None if p is None or r is None else (2 * p * r / (p + r) if p + r else 0.0)
     return {"messages": n, "shown": s["shown"], "shown_mean": _ratio(s["shown"], n), "precision": p, "recall": r,
-            "needed_recall": _ratio(s["need"], s["pool_need"]), "noise": _ratio(s["zero"], n),
+            "needed_recall": _ratio(s["need"], s["pool_need"]),
+            "route_recall": _ratio(s["routed_need"], s["pool_need"]) if s["routed_on"] else None,
+            "noise": _ratio(s["zero"], n),
             "quiet": _ratio(s["quiet_num"], s["quiet_den"]), "needed_hit": _ratio(s["hit_num"], s["hit_den"]),
             "f1": f1}
 
@@ -1031,12 +1151,14 @@ def rate_counts(col: dict, idx: list) -> dict:
     message for the per-message means; for precision those where the system
     showed a rated memory, for recall those whose pool held a relevant one,
     for needed recall and the needed-hit rate those whose pool held a needed
-    one, for the quiet rate those whose pool held nothing relevant; for F1 the
+    one (route recall too, when the system records what it routed, else 0),
+    for the quiet rate those whose pool held nothing relevant; for F1 the
     smaller of precision's and recall's."""
     def count(key):
         return sum(1 for j in idx if col[key][j] > 0)
     n, p, r, need = len(idx), count("rated"), count("pool_rel"), count("pool_need")
-    return {"shown_mean": n, "precision": p, "recall": r, "needed_recall": need, "noise": n,
+    return {"shown_mean": n, "precision": p, "recall": r, "needed_recall": need,
+            "route_recall": need if count("routed_on") else 0, "noise": n,
             "quiet": count("quiet_den"), "needed_hit": need, "f1": min(p, r)}
 
 
@@ -1183,7 +1305,11 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     counts = {n: rate_counts(cols[n], full) for n in names}
     ci, boot_diff = _settled(bootstrap(cols, full), counts, names)
     diffs = _point_diffs(point, names)
-    diff = {n: {k: {"point": diffs[n][k], **boot_diff[n][k]} for k, _, _ in METRICS} for n in diffs}
+    # Route recall: the tree systems of a pool that records `routed`; today has
+    # none, so no system has a difference from it there (the key is left out).
+    routed = [n for n in names if any(n in (r.get("routed") or {}) for r in pool.get("messages") or [])]
+    diff = {n: {k: {"point": diffs[n][k], **boot_diff[n][k]} for k, _, _ in METRICS
+                if not (k == ROUTE and REFERENCE not in routed)} for n in diffs}
     by_scope = {}
     for i, r in enumerate(rows):
         by_scope.setdefault(scope_of.get(r["id"], "global"), []).append(i)
@@ -1196,26 +1322,33 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
                        "systems": {n: {"point": _rounded(metrics_of(cols[n], pos)), "ci": sci[n], "n": sn[n]}
                                    for n in own}})
     sweep = [{"family": fam, "points": [{"floor": f, "name": n, **point[n], "ci": ci[n], "n": counts[n],
-                                         "diff": diff.get(n)} for f, n in pts]}
+                                         "diff": diff.get(n), "routed": n in routed} for f, n in pts]}
              for fam, pts in _families(systems)]
     failed = [m for m in status.values() if m["status"] == "failed"]
     causes = {}
     for m in failed:
         causes[failure_cause(m)] = causes.get(failure_cause(m), 0) + 1
-    tree = [n for n in own if n.startswith("tree:")]
-    best = max((n for n in tree if point[n]["f1"] is not None), key=lambda n: point[n]["f1"], default=None)
-    # The best sweep point: the tree point with the highest F1, own floors included,
-    # picked after the fact from every point (only when the pool was swept).
-    tree_points = [p for fam in sweep if fam["family"].startswith("tree:") for p in fam["points"]]
-    pick = max((p for p in tree_points if p["f1"] is not None), key=lambda p: p["f1"], default=None) \
-        if any("@" in p["name"] for p in tree_points) else None
+    # Per tree family ('tree:', 'tree.NAME:'): the own-floor system with the
+    # highest F1, and the best sweep point, the family's point with the highest
+    # F1, own floors included, picked after the fact from every point (only when
+    # the pool was swept). best_tree / best_sweep: the bare family's.
+    by_family = {}
+    for family in dict.fromkeys(tree_family(n) for n in own if tree_family(n)):
+        tree = [n for n in own if tree_family(n) == family]
+        best = max((n for n in tree if point[n]["f1"] is not None), key=lambda n: point[n]["f1"], default=None)
+        tree_points = [p for fam in sweep if tree_family(fam["family"]) == family for p in fam["points"]]
+        pick = max((p for p in tree_points if p["f1"] is not None), key=lambda p: p["f1"], default=None) \
+            if any("@" in p["name"] for p in tree_points) else None
+        by_family[family] = {"best": best,
+                             "sweep": {"name": pick["name"], "points": len(tree_points)} if pick else None}
+    bare = by_family.get("tree:") or {}
     return {"systems": own, "metric_defs": [{"key": k, "label": lb, "direction": d, "meaning": METRIC_MEANING[k]}
                                             for k, lb, d in METRICS],
             "headline_keys": list(HEADLINE), "rates": list(RATES), "min_messages": MIN_MESSAGES, "too_few": TOO_FEW,
             "point": {n: point[n] for n in own}, "ci": {n: ci[n] for n in own}, "n": {n: counts[n] for n in own},
             "diff": {n: diff[n] for n in own if n in diff},
-            "sweep": sweep, "scopes": scopes, "best_tree": best,
-            "best_sweep": {"name": pick["name"], "points": len(tree_points)} if pick else None,
+            "routed": routed, "sweep": sweep, "scopes": scopes, "best_tree": bare.get("best"),
+            "best_sweep": bare.get("sweep"), "best_by_family": by_family,
             "agreement": agreement(judged, check) if check is not None else None,
             "counts": {"pool": len(pool.get("messages") or []), "ok": len(rows), "failed": len(failed),
                        "failed_by": {c: causes[c] for c in sorted(causes)},
@@ -1571,30 +1704,60 @@ def _cell(value, ci, n: int, key: str, diff=None) -> str:
 
 
 def _system_cell(a: dict, name: str, key: str, with_diff: bool = True) -> str:
-    """_cell for an own-floor system of the analysis."""
+    """_cell for an own-floor system of the analysis; ABSENT for route recall
+    where it does not exist."""
+    if key == ROUTE and name not in a["routed"]:
+        return ABSENT
     d = (a["diff"].get(name) or {}).get(key) if with_diff else None
     return _cell(a["point"][name][key], a["ci"][name][key], a["n"][name][key], key, d)
 
 
 def _point_cell(p: dict, key: str) -> str:
     """_cell for a sweep point (it carries its own ci, n and diff)."""
+    if key == ROUTE and not p.get("routed"):
+        return ABSENT
     return _cell(p[key], p["ci"][key], p["n"][key], key, (p.get("diff") or {}).get(key))
 
 
-def best_sweep_text(a: dict):
-    """The best-sweep-point line (ruling R13), shared by the markdown, the page and
-    the command's output; None when the pool has no sweep."""
-    b = a.get("best_sweep")
+def _kind(family: str) -> str:
+    return family.rstrip(":")
+
+
+def best_tree_text(a: dict, family: str = "tree:"):
+    """The best own-floor system of a tree family by F1, with its headline
+    metrics, shared by the markdown, the page and the command's output; None
+    when the family has none."""
+    best = ((a.get("best_by_family") or {}).get(family) or {}).get("best")
+    if not best:
+        return None
+    return f"best {_kind(family)} system by F1: " + _headline_line(best, a)
+
+
+def best_sweep_text(a: dict, family: str = "tree:"):
+    """The best-sweep-point line of a tree family (ruling R13), shared by the
+    markdown, the page and the command's output; None when the pool has no
+    sweep."""
+    b = ((a.get("best_by_family") or {}).get(family) or {}).get("sweep")
     if not b:
         return None
+    kind = _kind(family)
     p = next(q for fam in a["sweep"] for q in fam["points"] if q["name"] == b["name"])
     against = ""
     if p.get("diff"):
         against = f"; against {REFERENCE}: " + ", ".join(
             f"{_label(k)} {_diff_text(p['diff'][k])}" for k in HEADLINE + ("f1",))
-    return (f"Best sweep point: {b['name']}, the tree point with the highest F1: F1 {_cell(p['f1'], p['ci']['f1'], p['n']['f1'], 'f1')}"
+    lead = "Best sweep point" if kind == "tree" else f"Best sweep point of {kind}"
+    return (f"{lead}: {b['name']}, the {kind} point with the highest F1: F1 {_cell(p['f1'], p['ci']['f1'], p['n']['f1'], 'f1')}"
             f"{against}. Caution: picked from {b['points']} points on this one sample; a fresh sample is needed to "
             f"confirm it.")
+
+
+def best_lines(a: dict) -> list:
+    """Per tree family, its best own-floor system, then its best sweep point."""
+    out = []
+    for family in a.get("best_by_family") or {}:
+        out += [t for t in (best_tree_text(a, family), best_sweep_text(a, family)) if t]
+    return out
 
 
 def _table(headers: list, rows: list) -> list:
@@ -1618,7 +1781,7 @@ def md_headline(ctx: dict) -> list:
            f"`{REFERENCE}` with its interval. A difference whose interval crosses 0 is not distinguishable. A value "
            f"over fewer than {MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
     rows = [[f"`{n}`"] + [_system_cell(a, n, k) for k in HEADLINE]
-            for n in a["systems"] if n == REFERENCE or n.startswith("tree:")]
+            for n in a["systems"] if n == REFERENCE or tree_family(n)]
     return out + _table(["system"] + [_label(k) for k in HEADLINE], rows)
 
 
@@ -1639,9 +1802,8 @@ def md_sweep(ctx: dict) -> list:
     out = ["## Floor sweep", "", f"Every floor of each family, with the same 95% intervals and paired difference "
            f"from `{REFERENCE}` as the systems at their own floors, over the same resamples. A value over fewer than "
            f"{MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
-    best = best_sweep_text(a)
-    if best:
-        out += [best, ""]
+    for line in best_lines(a):
+        out += [line, ""]
     for fam in a["sweep"]:
         out += [f"### `{fam['family']}`", ""]
         out += _table(["floor", "system"] + [_label(k) for k in SWEEP_COLUMNS],
@@ -1777,6 +1939,7 @@ def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
                      "content": memories.get(str(i), {}).get("content") or "",
                      "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used)}
     return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE), "best_sweep": best_sweep_text(a),
+            "best_lines": best_lines(a), "absent": ABSENT,
             "cross_checked": a["agreement"] is not None, "check_label": ctx.get("check_label"),
             "lookups": {**{k: v for k, v in lk.items() if k != "memories"}, "caution": lookup_caution(lk),
                         "summary": lookup_summary(lk), "rows": [list(r) for r in lookup_rows(lk)]},
@@ -1846,10 +2009,8 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
     print(f"OK report written to {out_dir}: {MD_NAME}, {PAGE_NAME}")
     if REFERENCE in analysis["point"]:
         print(_headline_line(REFERENCE, analysis))
-    if analysis["best_tree"]:
-        print("best tree system by F1: " + _headline_line(analysis["best_tree"], analysis))
-    if best_sweep_text(analysis):
-        print(best_sweep_text(analysis))
+    for line in best_lines(analysis):
+        print(line)
     if open_it:
         try:
             open_page(out_dir / PAGE_NAME)
@@ -1999,7 +2160,9 @@ const f2 = v => v == null ? 'n/a' : Number(v).toFixed(2);
 const sg = v => v == null ? 'n/a' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
 const iv = c => c ? '[' + f2(c[0]) + ', ' + f2(c[1]) + ']' : '';
 const label = k => A.metric_defs.find(m => m.key === k).label;
-const RATE = new Set(['precision','recall','needed_recall','quiet','needed_hit','f1']);
+const RATE = new Set(['precision','recall','needed_recall','route_recall','quiet','needed_hit','f1']);
+// Route recall exists only for a tree system of a pool that records what the walk routed.
+const ROUTED = new Set(A.routed || []), absent = (n, k) => k === 'route_recall' && !ROUTED.has(n);
 const COLORS = ['--c1','--c3','--c4','--c5','--c6'];   // --c2 is today's, --c7 old's, as in the bars
 const C = A.counts;
 // Ruling R15: a value over fewer than A.min_messages messages shows its count and A.too_few only.
@@ -2030,7 +2193,7 @@ document.getElementById('prov').innerHTML = D.provenance.map(r =>
 document.getElementById('headnote').textContent = 'Each cell: the value and its interval; under it, for a tree ' +
   'system, the difference from today. Green or red only when the difference’s interval excludes 0.';
 (function () {
-  const keys = A.headline_keys, names = A.systems.filter(n => n === 'today' || n.startsWith('tree:'));
+  const keys = A.headline_keys, names = A.systems.filter(n => n === 'today' || /^tree(\.[a-z0-9]+)?:/.test(n));
   let h = '<tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
   for (const n of names) {
     h += '<tr><td><code>' + esc(n) + '</code></td>';
@@ -2056,6 +2219,11 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     s += '<line class="axis" x1="' + left + '" y1="2" x2="' + left + '" y2="' + (H - 4) + '"/>';
     names.forEach((n, i) => {
       const y = 4 + i * rowH, v = A.point[n][m.key], c = (A.ci[n] || {})[m.key], cn = A.n[n][m.key], few = cn < MINM;
+      if (absent(n, m.key)) {
+        s += '<text x="' + (left - 6) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(n) + '</text>' +
+          '<text class="muted" x="' + (W - 2) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(D.absent) + '</text>';
+        return;
+      }
       const col = n === 'today' ? 'var(--c2)' : n === 'old' ? 'var(--c7)' : 'var(--c1)';
       s += '<text x="' + (left - 6) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(n) + '</text>';
       if (v != null) s += '<rect x="' + left + '" y="' + (y + 4) + '" width="' + Math.max(0, x(v) - left) +
@@ -2122,14 +2290,14 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     '<line x1="1" y1="5" x2="25" y2="5" style="stroke:' + f.color + ';stroke-width:2.5' + (f.dash ? ';stroke-dasharray:' + f.dash : '') +
     '"/></svg>' + esc(f.name) + ' (own floor ' + f2((A.sweep.find(w => w.family === f.name).points.find(p => p.name === f.name) || {}).floor) +
     (f.pts.length === 1 ? '; one point: every floor gives the same result' : '') + ')</span>').join('');
-  document.getElementById('bestsweep').textContent = D.best_sweep || '';
-  const keys = ['shown_mean', 'precision', 'recall', 'needed_recall', 'noise', 'f1'];
+  document.getElementById('bestsweep').innerHTML = (D.best_lines || []).map(esc).join('<br>');
+  const keys = ['shown_mean', 'precision', 'recall', 'needed_recall', 'route_recall', 'noise', 'f1'];
   document.getElementById('sweeptables').innerHTML = '<h3>Every floor, with intervals and the difference from today</h3>' +
     A.sweep.map(f => '<details><summary><code>' + esc(f.family) + '</code>: ' + f.points.length + ' floor' +
       (f.points.length === 1 ? '' : 's') + '</summary><table><tr><th>floor</th><th>system</th>' +
       keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' + f.points.map(p => '<tr><td>' + f2(p.floor) +
-        '</td><td><code>' + esc(p.name) + '</code></td>' + keys.map(k => '<td>' + cellH(p[k], p.ci[k], p.n[k], k,
-        (p.diff || {})[k]) + '</td>').join('') + '</tr>').join('') + '</table></details>').join('');
+        '</td><td><code>' + esc(p.name) + '</code></td>' + keys.map(k => '<td>' + (absent(p.name, k) ? esc(D.absent) :
+        cellH(p[k], p.ci[k], p.n[k], k, (p.diff || {})[k])) + '</td>').join('') + '</tr>').join('') + '</table></details>').join('');
 })();
 
 // Per scope
@@ -2158,6 +2326,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     '<b>Recall</b>: shown and relevant over relevant in the pool. <b>Noise per message</b>: memories rated 0 that were shown, ' +
     'per message. <b>Quiet rate</b>: where the pool held nothing relevant, the share of messages where the system showed ' +
     'nothing. <b>Needed-hit rate</b>: where a needed memory existed, the share where at least one was shown. ' +
+    '<b>Route recall</b> (tree systems only): needed memories under a node the walk lit and matched (own match above 0; a node lit by inheritance alone does not count) over needed memories in the ' +
+    'pool; beside needed recall it tells a routing miss (never lit) from a delivery miss (lit but not shown). ' +
     'The pool is what any system showed plus the top of a plain search, so recall counts only memories some ' +
     'method found. <b>n</b>: the messages a rate is taken over; under ' + MINM + ', no interval and no difference. ' +
     'Known limit: the plain search scores against every memory in the copy, those written after the message too, ' +
@@ -2293,7 +2463,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("pool", help="run every recall system on a sample and pool what they show")
     p.add_argument("--sample", type=Path, required=True, help="the sample file")
     p.add_argument("--db", type=Path, required=True, help="a copy of memory.db without a memory tree")
-    p.add_argument("--tree-db", type=Path, required=True, help="a copy of memory.db with a memory tree")
+    p.add_argument("--tree-db", action="append", required=True, metavar="[NAME=]PATH",
+                   help="a copy of memory.db with a memory tree; repeatable: a bare PATH (at most one) gives "
+                        "tree:V1 ..., NAME=PATH (NAME [a-z0-9]+) gives tree.NAME:V1 ...")
     p.add_argument("--sweep", action="store_true",
                    help="also run every system but old at floors 0.50 to 0.95 step 0.05")
     p.add_argument("--out", type=Path, help="the pool file (default: pool-<UTC>.json beside the sample); "
@@ -2332,7 +2504,12 @@ def main(argv=None) -> int:
                          args.out, args.dry_run)
     if args.command == "report":
         return cmd_report(args.pool, args.judged, args.check, args.out_dir, args.tree_note, args.open)
-    return cmd_pool(args.sample, args.db, args.tree_db, args.sweep, args.out)
+    trees, err = tree_copies(args.tree_db)
+    if err:
+        ap.print_usage(sys.stderr)
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+    return cmd_pool(args.sample, args.db, trees, args.sweep, args.out)
 
 
 if __name__ == "__main__":

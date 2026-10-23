@@ -410,6 +410,198 @@ def test_pool_refuses_when_the_prompt_embedding_is_unavailable(ev, monkeypatch, 
     assert code == 1 and "the prompt embedding is unavailable" in capsys.readouterr().out and not out.exists()
 
 
+def _second_tree(ev, name="addr.db", node="alpha/bake", desc="navmesh bake walkable layer"):
+    """Another tree copy of the same snapshot: one node holding the navmesh memories."""
+    path = ev.tmp / "copies" / name
+    assert recall_battery.main(["snapshot", "--out", str(path)]) == 0
+    with memory_tree.memory_db.use_db(path):
+        assert memory_tree.add_node(node, description=desc, allow_similar=True)["success"]
+        for eid in ev.ids.navs:
+            assert memory_tree.link(eid, node)["success"]
+    return path
+
+
+def test_pool_takes_several_tree_copies_bare_and_named(ev, capsys):
+    """Ruling R6: a bare --tree-db keeps tree:V1 ...; NAME=PATH gives
+    tree.NAME:V1 ...; every copy is pooled, recorded and checked."""
+    addr = _second_tree(ev)
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    code, data = _pool(ev, sample, "--tree-db", f"addr={addr}", "--sweep")
+    assert code == 0
+    names = [s["name"] for s in data["systems"]]
+    bare = [n for n in names if n.startswith("tree:")]
+    named = [n for n in names if n.startswith("tree.addr:")]
+    assert names == ["old", "today"] + [n for n in names if n.startswith("today@")] + bare + named
+    assert bare[:1] == ["tree:V1"] and named == [n.replace("tree:", "tree.addr:") for n in bare]
+    assert "tree.addr:V3@0.55" in names and "tree:V3@0.55" in names
+    assert {s["db"] for s in data["systems"] if s["name"] in named} == {"tree.addr"}
+    assert data["tree_db"] == recall_eval._file(ev.tree)
+    assert data["tree_dbs"] == {"": recall_eval._file(ev.tree), "addr": recall_eval._file(addr)}
+    row = data["messages"][0]
+    assert list(row["shown"]) == names and list(row["routed"]) == bare + named
+    assert set(row["shown"]["tree.addr:V4"]) <= set(ev.ids.navs) and row["shown"]["tree.addr:V4"]
+    assert "pool: tree copy 1/1 messages" in capsys.readouterr().err
+    # Only a named copy: tree_db is that copy, and no bare name appears.
+    code, only = _pool_with(ev, sample, ["--tree-db", f"addr={addr}"], out=ev.tmp / "only.json")
+    assert code == 0 and only["tree_db"] == recall_eval._file(addr) and list(only["tree_dbs"]) == ["addr"]
+    assert [s["name"] for s in only["systems"]] == ["old", "today"] + [f"tree.addr:V{i}" for i in range(1, 6)]
+    assert "pool: tree copy addr 1/1 messages" in capsys.readouterr().err
+
+
+def _pool_with(ev, sample, trees, *extra, out=None):
+    out = out or ev.tmp / "pool.json"
+    code = recall_eval.main(["pool", "--sample", str(sample), "--db", str(ev.notree), *trees, "--out", str(out),
+                             *extra])
+    return code, (json.loads(out.read_text(encoding="utf-8")) if code == 0 else None)
+
+
+def test_pool_refuses_bad_tree_db_values(ev, capsys):
+    """Ruling R6: NAME is unique, a path follows NAME=, at most one bare path;
+    usage errors exit 2 and write nothing. A value whose part before '=' is no
+    NAME is a bare path, refused when no such file exists. A named copy with no
+    tree is refused as the bare one is."""
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    out = ev.tmp / "pool.json"
+    for value in (f"Addr={ev.tree}", f"tree.x={ev.tree}"):
+        assert recall_eval.tree_copies([value]) == ([("", Path(value))], None)
+        assert _pool_with(ev, sample, ["--tree-db", value], out=out)[0] == 1
+        assert "no database file at" in capsys.readouterr().out
+    cases = ((["addr="], "no path after '='"),
+             ([str(ev.tree), str(ev.tree)], "at most one bare PATH; name the others NAME=PATH"),
+             ([f"a={ev.tree}", f"a={ev.tree}"], "the name a is given twice"))
+    for values, error in cases:
+        trees = [x for v in values for x in ("--tree-db", v)]
+        assert _pool_with(ev, sample, trees, out=out)[0] == 2, values
+        assert error in capsys.readouterr().err, values
+    assert not out.exists()
+    assert _pool_with(ev, sample, ["--tree-db", str(ev.tree), "--tree-db", f"addr={ev.notree}"], out=out)[0] == 1
+    assert capsys.readouterr().out.strip() == (f"ERROR --tree-db addr={ev.notree} holds no memory tree; --tree-db "
+                                               f"is the copy with one")
+    assert not out.exists()
+
+
+def test_pool_routed_holds_the_pooled_ids_under_a_lit_node(ev, monkeypatch):
+    """Ruling R5: per tree system and message, the pooled ids the copy links
+    under a node the walk lit; a link under an unlit node, an id outside the
+    pool and a hook-skipped message route nothing."""
+    hidden = None
+    for copy in (ev.notree, ev.tree):        # the same memory, the same id, in both copies
+        with memory_tree.memory_db.use_db(copy):
+            r = memory_tree.memory_db.add_entry("The walkable layer of the navmesh bake decides where agents "
+                                                "re-snap after enable.", entry_type="fact", importance=7,
+                                                scope="alpha")
+            assert r["success"] and hidden in (None, r["entry"]["id"])
+            hidden = r["entry"]["id"]
+            con = sqlite3.connect(memory_tree.memory_db.DB_PATH)
+            con.execute("UPDATE memory_entries SET created_at = ?, authored_at = ? WHERE id = ?", (OLD, OLD, hidden))
+            con.commit()
+            con.close()
+    with memory_tree.memory_db.use_db(ev.tree):      # an unsorted node is never lit
+        assert memory_tree.add_node("alpha/unsorted", description="not yet sorted", allow_similar=True)["success"]
+        assert memory_tree.link(hidden, "alpha/unsorted")["success"]
+    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": "navmesh bake walkable layer"}])
+    code, data = _pool(ev, sample, "--sweep")
+    assert code == 0
+    full, skipped = data["messages"]
+    tree_names = [s["name"] for s in data["systems"] if s["db"] == "tree"]
+    assert list(full["routed"]) == tree_names and "today" not in full["routed"]
+    assert hidden in full["pool"]            # pooled, but linked only under a node the walk never lights
+    with memory_tree.memory_db.use_db(ev.tree):
+        links = recall_eval._links()
+        case = recall_eval.case_of(json.loads(sample.read_text(encoding="utf-8"))["messages"][0])
+        lit = recall_battery.run_tree([case], ["V1", "V3"], True, recall_battery._embedder(), with_lit=True)
+    for variant, name in (("V1", "tree:V1"), ("V3", "tree:V3"), ("V3", "tree:V3@0.55")):
+        floor_points = {("" if k == 0 else f"@{f:.2f}"): pt for k, (f, _, pt) in enumerate(lit[variant])}
+        paths = [path for path, own in floor_points[name.partition("@")[1] + name.partition("@")[2]][0] if own > 0]
+        expected = [i for i in full["pool"] if any(i in links.get(p, set()) for p in paths)]
+        assert full["routed"][name] == expected
+        assert set(ev.ids.navs) <= set(expected) and hidden not in expected
+        assert ev.ids.late not in expected and ev.ids.late in links["alpha/navigation"]   # linked, not pooled
+    assert all(ids == [] for ids in skipped["routed"].values()) and skipped["hook_skipped"] is True
+
+
+def test_a_node_lit_by_inheritance_alone_routes_nothing(ev):
+    """Ruling R7: a memory counts as routed only under a lit node whose own
+    match is above 0. alpha/office matches nothing in the prompt and is lit by
+    the root's inherited strength alone; the needed memory under it is pooled
+    and not routed."""
+    held = None
+    for copy in (ev.notree, ev.tree):        # the same memory, the same id, in both copies
+        with memory_tree.memory_db.use_db(copy):
+            r = memory_tree.memory_db.add_entry("The walkable layer of the navmesh bake decides where agents "
+                                                "re-snap after enable.", entry_type="fact", importance=7,
+                                                scope="alpha")
+            assert r["success"] and held in (None, r["entry"]["id"])
+            held = r["entry"]["id"]
+            con = sqlite3.connect(memory_tree.memory_db.DB_PATH)
+            con.execute("UPDATE memory_entries SET created_at = ?, authored_at = ? WHERE id = ?", (OLD, OLD, held))
+            con.commit()
+            con.close()
+    with memory_tree.memory_db.use_db(ev.tree):
+        assert memory_tree.add_node("alpha/office", description="printer coffee badge invoices",
+                                    allow_similar=True)["success"]
+        assert memory_tree.link(held, "alpha/office")["success"]
+        con = sqlite3.connect(memory_tree.memory_db.DB_PATH)   # its member terms would match the prompt
+        con.execute("DELETE FROM node_keywords WHERE source = 'member' AND node_id = "
+                    "(SELECT id FROM memory_nodes WHERE path = 'alpha/office')")
+        con.commit()
+        con.close()
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    case = recall_eval.case_of(json.loads(sample.read_text(encoding="utf-8"))["messages"][0])
+    with memory_tree.memory_db.use_db(ev.tree):
+        lit = recall_battery.run_tree([case], ["V1", "V4"], False, recall_battery._embedder(), with_lit=True)
+    for variant in ("V1", "V4"):
+        nodes = dict(lit[variant][0][2][0])
+        assert nodes["alpha/office"] == 0 and nodes["alpha/navigation"] > 0     # lit, but only by inheritance
+    code, data = _pool(ev, sample)
+    assert code == 0
+    row = data["messages"][0]
+    assert held in row["pool"]
+    for name in ("tree:V1", "tree:V4"):
+        assert set(ev.ids.navs) <= set(row["routed"][name]) and held not in row["routed"][name]
+
+
+def test_a_bare_tree_db_path_with_an_equals_sign_stays_a_path(ev, tmp_path, monkeypatch):
+    """A value is NAME=PATH only when the part before its first '=' is a NAME
+    and not a file; otherwise the whole value is a bare path."""
+    odd = tmp_path / "copies" / "run=2" / "tree.db"
+    odd.parent.mkdir(parents=True)
+    odd.write_bytes(ev.tree.read_bytes())
+    assert recall_eval.tree_copies([str(odd)]) == ([("", odd)], None)          # '/…/copies/run' is no NAME
+    monkeypatch.chdir(tmp_path / "copies")
+    assert recall_eval.tree_copies(["run=2/tree.db"]) == ([("run", Path("2/tree.db"))], None)
+    (tmp_path / "copies" / "run").write_text("", encoding="utf-8")            # 'run' is now a file
+    assert recall_eval.tree_copies(["run=2/tree.db"]) == ([("", Path("run=2/tree.db"))], None)
+    code, data = _pool_with(ev, ev.sample([{"prompt": NAV_PROMPT}]), ["--tree-db", "run=2/tree.db"])
+    assert code == 0 and data["tree_dbs"] == {"": recall_eval._file(odd)}
+    assert [s["name"] for s in data["systems"]][2] == "tree:V1"
+
+
+def test_run_tree_with_lit_admits_the_same_ids(ev):
+    """recall_battery.run_tree's opt-in with_lit adds the lit paths and changes
+    no admitted id."""
+    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": "the release checklist cadence on fridays please"}])
+    cases = [recall_eval.case_of(m) for m in json.loads(sample.read_text(encoding="utf-8"))["messages"]]
+    with memory_tree.memory_db.use_db(ev.tree):
+        embed = recall_battery._embedder()
+        plain = recall_battery.run_tree(cases, ["V0", "V1", "V4"], True, embed)
+        lit = recall_battery.run_tree(cases, ["V0", "V1", "V4"], True, embed, with_lit=True)
+    assert plain == {v: [(f, ids) for f, ids, _ in pts] for v, pts in lit.items()}
+    assert all(len(pt) == 2 for pts in plain.values() for pt in pts)
+    assert lit["V0"][0][2] == [[], []] and "alpha/navigation" in dict(lit["V1"][0][2][0])
+
+
+def test_memories_reads_an_id_from_any_tree_copy(ev):
+    addr = _second_tree(ev)
+    with memory_tree.memory_db.use_db(addr):
+        r = memory_tree.memory_db.add_entry("Only the addressed copy holds this memory.", entry_type="fact",
+                                            importance=7, scope="alpha")
+    only = r["entry"]["id"]
+    got = recall_eval.memories([ev.ids.navs[0], only], ev.notree, [ev.tree, addr])
+    assert list(got) == [str(ev.ids.navs[0]), str(only)]
+    assert got[str(only)]["content"] == "Only the addressed copy holds this memory."
+
+
 def test_the_cli_routes_memory_eval(monkeypatch):
     assert cli.COMMANDS[("memory", "eval")] == ("memory.recall_eval", [])
     seen = {}
@@ -446,9 +638,11 @@ FIXTURE = [
 ]
 
 
-def _eval_files(tmp_path, fixture=FIXTURE, contents=None, prompts=None):
+def _eval_files(tmp_path, fixture=FIXTURE, contents=None, prompts=None, systems=SYSTEMS, routed=None):
     """A sample and a pool for `fixture` in tmp_path/eval, as piece 1 writes them;
-    `prompts` maps a message id to its prompt."""
+    `prompts` maps a message id to its prompt. With `routed` ({message id:
+    {system: ids}}) every message records routed for the tree systems, as
+    SIMP-D1-161 writes it; without, the pool is an older one (no routed, no tree_dbs)."""
     folder = tmp_path / "eval"
     folder.mkdir(exist_ok=True)
     sample = folder / "sample.json"
@@ -466,9 +660,12 @@ def _eval_files(tmp_path, fixture=FIXTURE, contents=None, prompts=None):
         "version": 1, "kind": "recall-eval-pool", "created_at": "x",
         "sample": {"path": sample.resolve().as_posix(), "sha256": recall_battery._sha256(sample)},
         "db": {"path": "notree.db", "sha256": "a"}, "tree_db": {"path": "tree.db", "sha256": "b"}, "sweep": True,
-        "systems": SYSTEMS,
-        "messages": [{"id": mid, "hook_skipped": skipped, "shown": {s["name"]: shown.get(s["name"], []) for s in SYSTEMS},
-                      "search": list(pooled), "pool": list(pooled)} for mid, _, skipped, pooled, shown, _ in fixture],
+        "systems": systems,
+        "messages": [{"id": mid, "hook_skipped": skipped, "shown": {s["name"]: shown.get(s["name"], []) for s in systems},
+                      "search": list(pooled), "pool": list(pooled),
+                      **({"routed": {s["name"]: routed.get(mid, {}).get(s["name"], []) for s in systems
+                                     if s["db"] != "notree"}} if routed is not None else {})}
+                     for mid, _, skipped, pooled, shown, _ in fixture],
         "memories": {str(i): {"type": "fact", "importance": 7, "scope": "alpha", "created_at": "2026-09-0%d 08:00:00" % (i % 9 + 1),
                               "content": contents.get(i, f"Memory number {i} says the navmesh bake uses the walkable layer only.")}
                      for i in ids}}), encoding="utf-8")
@@ -909,14 +1106,14 @@ def test_metrics_on_a_hand_computed_fixture(tmp_path):
     assert today["needed_hit"] == 0.5     # E001 yes, E003 no
     assert today["f1"] == pytest.approx(2 / 7, abs=1e-4)
     assert tree == {"messages": 4, "shown": 3, "shown_mean": 0.75, "precision": 1.0, "recall": 0.75,
-                    "needed_recall": 1.0, "noise": 0.0, "quiet": 1.0, "needed_hit": 1.0,
-                    "f1": pytest.approx(6 / 7, abs=1e-4)}
+                    "needed_recall": 1.0, "route_recall": None, "noise": 0.0, "quiet": 1.0, "needed_hit": 1.0,
+                    "f1": pytest.approx(6 / 7, abs=1e-4)}     # a pool without routed: no route recall
     assert old["precision"] == pytest.approx(2 / 3, abs=1e-4) and old["recall"] == 0.5 and old["noise"] == 0.25
     assert a["diff"]["tree:V1"]["precision"]["point"] == pytest.approx(2 / 3, abs=1e-4)
     # Ruling R15: the messages each metric is taken over. today rated memories in E001, E002; the pools of
     # E001, E003, E004 held a relevant memory, of E001, E003 a needed one, of E002 nothing relevant.
-    assert a["n"]["today"] == {"shown_mean": 4, "precision": 2, "recall": 3, "needed_recall": 2, "noise": 4,
-                               "quiet": 1, "needed_hit": 2, "f1": 2}
+    assert a["n"]["today"] == {"shown_mean": 4, "precision": 2, "recall": 3, "needed_recall": 2, "route_recall": 0,
+                               "noise": 4, "quiet": 1, "needed_hit": 2, "f1": 2}
     assert all(v is None for v in a["ci"]["today"].values())                  # every one under 10 messages
     assert {d["verdict"] for d in a["diff"]["tree:V1"].values()} == {"too few to compare"}
     assert "today" not in a["diff"] and a["best_tree"] == "tree:V1"
@@ -1482,3 +1679,133 @@ def test_the_page_names_the_plain_search_limit(tmp_path):
     assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
     page, _ = _page_data(pool.parent)
     assert "Known limit: the plain search scores against every memory in the copy" in page
+
+
+# --- several tree copies and route recall (SIMP-D1-161 piece 2) --------------
+
+# E001: needed 1 shown and routed, needed 2 routed (lit) but not shown; E002: needed 4 never lit.
+ROUTE_FIXTURE = [
+    ("E001", "alpha", False, [1, 2, 3], {"today": [3], "today@0.50": [3], "tree:V1": [1], "tree:V1@0.50": [1, 3]},
+     {1: 2, 2: 2, 3: 0}),
+    ("E002", "alpha", False, [4, 5], {"tree:V1@0.50": [5]}, {4: 2, 5: 1}),
+]
+ROUTED = {"E001": {"tree:V1": [1, 2], "tree:V1@0.50": [1, 2]}, "E002": {}}
+
+
+def _scaled_of(fixture, k):
+    return [(f"E{i * len(fixture) + j + 1:03d}", *row[1:]) for i in range(k) for j, row in enumerate(fixture)]
+
+
+def test_route_recall_splits_a_routing_miss_from_a_delivery_miss(tmp_path, capsys):
+    """Ruling R5: route recall = needed memories in routed over needed memories,
+    with the same n, interval and rows as the other rates; '–' for a system
+    that records no routed. Memory 2 is lit but not shown, memory 4 never lit."""
+    fixture = _scaled_of(ROUTE_FIXTURE, 5)                 # 10 messages: 5 x E001, 5 x E002
+    routed = {mid: ROUTED[ROUTE_FIXTURE[(int(mid[1:]) - 1) % 2][0]] for mid, *_ in fixture}
+    _, pool = _eval_files(tmp_path, fixture=fixture, routed=routed)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    tree, today = a["point"]["tree:V1"], a["point"]["today"]
+    assert tree["needed_recall"] == pytest.approx(1 / 3, abs=1e-4)      # 1 of 1, 2, 4 shown
+    assert tree["route_recall"] == pytest.approx(2 / 3, abs=1e-4)       # 1 and 2 under a lit node, 4 not
+    assert a["n"]["tree:V1"]["route_recall"] == a["n"]["tree:V1"]["needed_recall"] == 10
+    lo, hi = a["ci"]["tree:V1"]["route_recall"]
+    assert lo < 2 / 3 < hi and lo >= 0.0                                  # bootstrap over the 10 messages
+    assert today["route_recall"] is None and a["n"]["today"]["route_recall"] == 0
+    assert a["routed"] == ["tree:V1", "tree:V1@0.50"]
+    assert "route_recall" not in a["diff"]["tree:V1"] and "needed_recall" in a["diff"]["tree:V1"]
+    assert "route_recall" not in recall_eval.HEADLINE
+    assert recall_eval.METRIC_MEANING["route_recall"] == (
+        "Of the memories the judge rated needed, the share that sat under a node the tree matched; beside needed recall "
+        "it shows whether a miss happened in routing (never lit) or in delivery (lit but not shown).")
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"]) == 0
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    every = md[md.index("## Every system"):md.index("## Floor sweep")]
+    header = next(line for line in every.splitlines() if line.startswith("| system |"))
+    col = header.split(" | ").index("route recall")
+    cells = {line.split(" | ")[0]: line.split(" | ")[col] for line in every.splitlines() if line.startswith("| `")}
+    assert cells["| `today`"] == cells["| `old`"] == "–"
+    assert re.fullmatch(r"0\.67 \[\d\.\d\d, \d\.\d\d\] \(n=10\)", cells["| `tree:V1`"]), cells
+    assert "- **route recall**: Of the memories the judge rated needed" in every
+    sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
+    assert "| route recall |" in sweep
+    swept = next(line for line in sweep.splitlines() if "`tree:V1@0.50`" in line)
+    assert re.search(r"\| needed recall.*\| route recall \|", sweep)
+    assert re.search(r"\| 0\.67 \[\d\.\d\d, \d\.\d\d\] \(n=10\) \|", swept), swept      # no difference from today
+    assert next(line for line in sweep.splitlines() if "`today@0.50`" in line).count("| – |") == 1
+    head = md[md.index("## Headline"):md.index("## Every system")]
+    assert "route recall" not in head
+    page, data = _page_data(out)
+    assert data["analysis"]["routed"] == ["tree:V1", "tree:V1@0.50"] and data["absent"] == "–"
+    assert any(m["key"] == "route_recall" and m["meaning"] == recall_eval.METRIC_MEANING["route_recall"]
+               for m in data["analysis"]["metric_defs"])
+    assert "<b>Route recall</b>" in page and "'route_recall'" in page
+
+
+def test_an_older_pool_without_routed_or_tree_dbs_still_reports(tmp_path, capsys):
+    """A pool written before SIMP-D1-161 (one tree_db, no tree_dbs, no routed)
+    loads in judge and report; route recall is '–' for every system."""
+    _, pool = _eval_files(tmp_path)
+    data = json.loads(pool.read_text(encoding="utf-8"))
+    assert "tree_dbs" not in data and all("routed" not in m for m in data["messages"])
+    judged = _judged_file(tmp_path, pool)
+    assert recall_eval.main(["judge", "--pool", str(pool), "--model", "claude-opus-5-5", "--effort", "low",
+                             "--dry-run"]) == 0
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
+    md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
+    every = md[md.index("## Every system"):md.index("## Floor sweep")]
+    rows = [line for line in every.splitlines() if line.startswith("| `")]
+    assert len(rows) == 3 and all(" | – | " in line for line in rows)
+    _, page = _page_data(pool.parent)
+    assert page["analysis"]["routed"] == [] and page["analysis"]["point"]["tree:V1"]["route_recall"] is None
+
+
+ADDR_SYSTEMS = SYSTEMS + [{"name": "tree.addr:V1", "db": "tree.addr", "variant": "V1", "floor": 0.92},
+                          {"name": "tree.addr:V1@0.50", "db": "tree.addr", "variant": "V1", "floor": 0.5},
+                          {"name": "tree.addr:V2", "db": "tree.addr", "variant": "V2", "floor": 0.65}]
+
+
+def test_the_best_pick_is_made_per_tree_family(tmp_path, capsys):
+    """Per family (tree:, tree.addr:): the best own-floor system and the best
+    sweep point; best_tree / best_sweep stay the bare family's."""
+    fixture = [(mid, scope, skipped, pooled, {**shown, "tree.addr:V1": shown.get("tree:V1@0.50", []),
+                                              "tree.addr:V1@0.50": shown.get("tree:V1", []),
+                                              "tree.addr:V2": shown.get("old", [])}, ratings)
+               for mid, scope, skipped, pooled, shown, ratings in FIXTURE]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=ADDR_SYSTEMS, routed={})
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    assert a["systems"] == ["old", "today", "tree:V1", "tree.addr:V1", "tree.addr:V2"]
+    # tree.addr:V1@0.50 shows what tree:V1 shows (F1 0.86): better than tree.addr:V1 (0.5) and V2 (0.57).
+    assert a["best_by_family"] == {"tree:": {"best": "tree:V1", "sweep": {"name": "tree:V1", "points": 2}},
+                                   "tree.addr:": {"best": "tree.addr:V2",
+                                                  "sweep": {"name": "tree.addr:V1@0.50", "points": 3}}}
+    assert a["best_tree"] == "tree:V1" and a["best_sweep"] == {"name": "tree:V1", "points": 2}
+    assert a["routed"] == [n["name"] for n in ADDR_SYSTEMS if n["db"] != "notree"]
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    assert printed[2].startswith("best tree system by F1: tree:V1: precision ")
+    assert printed[3].startswith("Best sweep point: tree:V1, the tree point with the highest F1: ")
+    assert printed[4].startswith("best tree.addr system by F1: tree.addr:V2: precision ")
+    assert printed[5].startswith("Best sweep point of tree.addr: tree.addr:V1@0.50, the tree.addr point with the "
+                                 "highest F1: F1 0.86")
+    assert printed[5].endswith("Caution: picked from 3 points on this one sample; a fresh sample is needed to "
+                               "confirm it.")
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
+    for line in printed[2:6]:
+        assert line in sweep
+    assert "### `tree.addr:V1`" in sweep
+    head = md[md.index("## Headline"):md.index("## Every system")]
+    assert "| `tree.addr:V1` |" in head and "| `tree.addr:V2` |" in head and "| `old` |" not in head
+    page, data = _page_data(out)
+    assert data["best_lines"] == printed[2:6] and data["best_sweep"] == printed[3]
+    assert data["analysis"]["best_by_family"]["tree.addr:"]["best"] == "tree.addr:V2"
+    assert "/^tree(\\.[a-z0-9]+)?:/.test(n)" in page and "D.best_lines" in page
+
