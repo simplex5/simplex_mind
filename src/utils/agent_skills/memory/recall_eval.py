@@ -1773,8 +1773,18 @@ def _table(headers: list, rows: list) -> list:
     return out + ["| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |" for row in rows]
 
 
+def _direction_text(direction: int) -> str:
+    return "higher is better" if direction > 0 else "lower is better" if direction < 0 else "neither better nor worse"
+
+
 def _label(key: str) -> str:
     return next(lb for k, lb, _ in METRICS if k == key)
+
+
+def _header(key: str) -> str:
+    """A table header: the label with its direction arrow, ↑ higher is better, ↓ lower is better."""
+    d = next(d for k, _, d in METRICS if k == key)
+    return _label(key) + (" ↑" if d > 0 else " ↓" if d < 0 else "")
 
 
 def md_provenance(ctx: dict) -> list:
@@ -1790,7 +1800,7 @@ def md_headline(ctx: dict) -> list:
            f"over fewer than {MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
     rows = [[f"`{n}`"] + [_system_cell(a, n, k) for k in HEADLINE]
             for n in a["systems"] if n == REFERENCE or tree_family(n)]
-    return out + _table(["system"] + [_label(k) for k in HEADLINE], rows)
+    return out + _table(["system"] + [_header(k) for k in HEADLINE], rows)
 
 
 def md_metrics(ctx: dict) -> list:
@@ -1801,8 +1811,9 @@ def md_metrics(ctx: dict) -> list:
     return (["## Every system at its own floor", "", f"{a['counts']['ok']} judged messages. Intervals: 95%, "
              f"bootstrap over messages ({BOOT_RESAMPLES:,} resamples, seed {BOOT_SEED}). n: the messages a rate is "
              f"taken over; under {MIN_MESSAGES}, \"{TOO_FEW}\" instead of an interval.", ""]
-            + _table(["system", "shown"] + [lb for _, lb, _ in METRICS], rows)
-            + ["", "What each column means:", ""] + [f"- **{lb}**: {METRIC_MEANING[k]}" for k, lb, _ in METRICS])
+            + _table(["system", "shown"] + [_header(k) for k, _, _ in METRICS], rows)
+            + ["", "What each column means (↑ higher is better, ↓ lower is better):", ""]
+            + [f"- **{lb}** ({_direction_text(d)}): {METRIC_MEANING[k]}" for k, lb, d in METRICS])
 
 
 def md_sweep(ctx: dict) -> list:
@@ -1814,7 +1825,7 @@ def md_sweep(ctx: dict) -> list:
         out += [line, ""]
     for fam in a["sweep"]:
         out += [f"### `{fam['family']}`", ""]
-        out += _table(["floor", "system"] + [_label(k) for k in SWEEP_COLUMNS],
+        out += _table(["floor", "system"] + [_header(k) for k in SWEEP_COLUMNS],
                       [[_f(p["floor"]), f"`{p['name']}`"] + [_point_cell(p, k) for k in SWEEP_COLUMNS]
                        for p in fam["points"]])
         out.append("")
@@ -1831,7 +1842,7 @@ def md_scopes(ctx: dict) -> list:
         for n, v in sc["systems"].items():
             rows.append([sc["scope"], str(sc["messages"]), f"`{n}`"]
                         + [_cell(v["point"][k], v["ci"][k], v["n"][k], k) for k in keys])
-    return out + _table(["scope", "messages", "system"] + [_label(k) for k in keys], rows)
+    return out + _table(["scope", "messages", "system"] + [_header(k) for k in keys], rows)
 
 
 def md_agreement(ctx: dict) -> list:
@@ -2122,6 +2133,7 @@ td small{color:var(--muted);display:block;font-size:12px}
 .bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
 .bars .panel{margin:0}
 .meaning{color:var(--muted);font-size:13px;margin:-4px 0 8px;line-height:1.4}
+.dir{font-size:12px;font-weight:500;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 6px;margin-left:4px;white-space:nowrap}
 .bars h3{margin:0 0 6px;font-size:14.5px}
 svg{display:block;width:100%;height:auto}
 svg text{fill:var(--ink);font:11px system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -2219,7 +2231,9 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp
 const f2 = v => v == null ? 'n/a' : Number(v).toFixed(2);
 const sg = v => v == null ? 'n/a' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
 const iv = c => c ? '[' + f2(c[0]) + ', ' + f2(c[1]) + ']' : '';
-const label = k => A.metric_defs.find(m => m.key === k).label;
+const arrow = d => d > 0 ? ' ↑' : d < 0 ? ' ↓' : '';
+const dirText = d => d > 0 ? 'higher is better' : d < 0 ? 'lower is better' : 'neither better nor worse';
+const label = k => { const m = A.metric_defs.find(m => m.key === k); return m.label + arrow(m.direction); };
 const RATE = new Set(['precision','recall','needed_recall','route_recall','quiet','needed_hit','f1']);
 // Route recall exists only for a tree system of a pool that records what the walk routed.
 const ROUTED = new Set(A.routed || []), absent = (n, k) => k === 'route_recall' && !ROUTED.has(n);
@@ -2251,7 +2265,8 @@ document.getElementById('prov').innerHTML = D.provenance.map(r =>
 
 // Headline
 document.getElementById('headnote').textContent = 'Each cell: the value and its interval; under it, for a tree ' +
-  'system, the difference from today. Green or red only when the difference’s interval excludes 0.';
+  'system, the difference from today. Green or red only when the difference’s interval excludes 0. ' +
+  '↑ higher is better, ↓ lower is better.';
 (function () {
   const keys = A.headline_keys, names = A.systems.filter(n => n === 'today' || /^tree(\.[a-z0-9]+)?:/.test(n));
   let h = '<tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
@@ -2297,7 +2312,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
       s += '<text class="muted" x="' + (W - 2) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(f2(v) +
         (NRATE.has(m.key) || few ? ' n=' + cn : '') + (few ? ' too few' : '')) + '</text>';
     });
-    out.push('<div class="panel"><h3>' + esc(m.label) + '</h3><p class="meaning">' + esc(m.meaning || '') +
+    out.push('<div class="panel"><h3>' + esc(m.label + arrow(m.direction)) + ' <span class="dir">' +
+      esc(dirText(m.direction)) + '</span></h3><p class="meaning">' + esc(m.meaning || '') +
       '</p>' + s + '</svg></div>');
   }
   document.getElementById('bars').innerHTML = out.join('');

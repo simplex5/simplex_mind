@@ -55,6 +55,14 @@ script refuses any other root inside the live brain.
   and the cleanup step after it says to run it even when it already shows the agent's mark. Correct the step as in
   section 4 before sending marks. (Checklist 08 of 2026-10-21: B1's `simplex project add` ran only in the sandbox,
   so the user's C1 `simplex project use` said unknown project.)
+- **Each step in its own empty shell (CLAUDE.md checklist rule 14, user decision 2026-10-23).** Run every step's
+  block in a separate `env -i HOME="$HOME" SB="$SB" PATH=/usr/bin:/bin bash --noprofile --norc -c '…'`, with the block's first
+  line translated for the sandbox (`cd <brain> && source venv/bin/activate` becomes `source $SB/env.sh`; the
+  variables it sets stay as written). Never set a variable outside the block, never run several steps in one shell,
+  and never run a first line as written: it goes to the live brain. A step that fails only because it leaned on an
+  earlier shell, or on a tool found through your own shell profile, has stale text (section 4). (Checklist 01 of
+  2026-10-23: the pass ran every step in one shell with `D` already set, so steps passed that died in the user's
+  new terminal.)
 - **Steps that need a real Claude Code session:** run `claude -p --model opus --effort low` headless from the copy, prompt on
   stdin (env.sh already removed `ANTHROPIC_API_KEY`, so it uses the claude.ai login). Check what the session says
   against the copy's own records.

@@ -1776,15 +1776,15 @@ def test_route_recall_splits_a_routing_miss_from_a_delivery_miss(tmp_path, capsy
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
     every = md[md.index("## Every system"):md.index("## Floor sweep")]
     header = next(line for line in every.splitlines() if line.startswith("| system |"))
-    col = header.split(" | ").index("route recall")
+    col = header.split(" | ").index("route recall ↑")
     cells = {line.split(" | ")[0]: line.split(" | ")[col] for line in every.splitlines() if line.startswith("| `")}
     assert cells["| `today`"] == cells["| `old`"] == "–"
     assert re.fullmatch(r"0\.67 \[\d\.\d\d, \d\.\d\d\] \(n=10\)", cells["| `tree:V1`"]), cells
-    assert "- **route recall**: Of the memories the judge rated needed" in every
+    assert "- **route recall** (higher is better): Of the memories the judge rated needed" in every
     sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
-    assert "| route recall |" in sweep
+    assert "| route recall ↑ |" in sweep
     swept = next(line for line in sweep.splitlines() if "`tree:V1@0.50`" in line)
-    assert re.search(r"\| needed recall.*\| route recall \|", sweep)
+    assert re.search(r"\| needed recall.*\| route recall ↑ \|", sweep)
     assert re.search(r"\| 0\.67 \[\d\.\d\d, \d\.\d\d\] \(n=10\) \|", swept), swept      # no difference from today
     assert next(line for line in sweep.splitlines() if "`today@0.50`" in line).count("| – |") == 1
     head = md[md.index("## Headline"):md.index("## Every system")]

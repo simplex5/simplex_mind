@@ -309,6 +309,33 @@ def test_checklist_prereqs_follow_platform(tmp_path):
     assert "venv/bin/" not in win
 
 
+def _a1_first_line(text):
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("- [ ] **A1."))
+    return lines[start + 2].strip()
+
+
+def test_checklist_steps_set_their_own_setup(tmp_path):
+    """SIMP-D1-164 (rule 14): D and S set once above the steps were empty in the user's
+    fresh terminal, so the scaffold's step opens with cd, venv and D on its own first line."""
+    import checklist_new
+    project = {"path": str(tmp_path), "name": "brain"}
+    _, _, posix = checklist_new.build(project, "x", "SIMP-D1-164", [], platform="linux")
+    assert _a1_first_line(posix) == (f"cd {tmp_path.as_posix()} && source venv/bin/activate"
+                                     " && D=.work/SIMP-D1-164/check")
+    # Windows runs the steps in Git Bash: the drive path the prerequisites cd into
+    win_project = {"path": "C:/Users/tester/brain", "name": "brain"}
+    _, _, win = checklist_new.build(win_project, "x", "SIMP-D1-164", [], platform="win32")
+    assert "cd /c/Users/tester/brain\n" in win
+    assert _a1_first_line(win) == ("cd /c/Users/tester/brain && source venv/Scripts/activate"
+                                   " && D=.work/SIMP-D1-164/check")
+    # the comment's braces survived str.format, and the old shell-variable hand-over is gone
+    for text in (posix, win):
+        assert 'rm -rf "${D:?}"' in text
+        assert 'echo "$N" > "$D/N"' in text and 'N=$(cat "$D/N")' in text
+        assert "use $N in later commands" not in text
+
+
 def test_merge_master_note_stays_on_subject_line(tmp_path, monkeypatch, capsys):
     """A multi-line message keeps its trailer intact; the strip note joins line 1."""
     root = _repo_with_develop_and_master(tmp_path)
