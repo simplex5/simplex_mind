@@ -1616,7 +1616,7 @@ def test_every_sweep_point_has_intervals_and_the_paired_difference(tmp_path, cap
     sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
     assert "(no intervals)" not in md and "over the same resamples" in sweep
     best = next(line for line in sweep.splitlines() if line.startswith("Best sweep point:"))
-    assert best == printed[-2] and printed[-1].startswith("best overall: ")
+    assert best == printed[-2] and printed[-1].startswith("top overall score: ")
     assert best.startswith("Best sweep point: tree:V1, the tree point with the highest F1: F1 0.86 [")
     assert "; against today: precision +" in best and best.endswith(
         "Caution: picked from 2 points on this one sample; a fresh sample is needed to confirm it.")
@@ -2018,9 +2018,9 @@ def test_the_report_ranks_overall_and_per_scope_with_direction_subheaders(tmp_pa
                              "--tree-note", "x"]) == 0
     printed = capsys.readouterr().out.strip().splitlines()
     top, best = r["all"]["rows"][0], r["all"]["best"]
-    assert printed[-1] == (f"best overall: {top['name']} {top['overall']:.1f} (finds the right: {best['finds'][0]}, "
+    assert printed[-1] == (f"top overall score: {top['name']} {top['overall']:.1f} (finds the right: {best['finds'][0]}, "
                            f"catches what is needed: {best['catches'][0]}, stays quiet: {best['quiet'][0]})")
-    assert printed[-1].startswith("best overall: tree:V3 ")
+    assert printed[-1].startswith("top overall score: tree:V3 ")
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
     assert md.index("## Headline") < md.index("## Overall ranking") < md.index("## Every system")
     rank = md[md.index("## Overall ranking"):md.index("## Every system")]
@@ -2033,7 +2033,7 @@ def test_the_report_ranks_overall_and_per_scope_with_direction_subheaders(tmp_pa
     sub = rank.splitlines()[rank.splitlines().index(header) + 2]
     assert sub == "|  | " + " | ".join(["*higher is better*"] * 8 + ["*lower is better*"] + ["*higher is better*"] * 3) + " |"
     top_line = next(line for line in rank.splitlines() if line.startswith(f"| `{top['name']}`"))
-    assert top_line.endswith(f"| **{top['overall']:.1f}** * |")                  # the best overall is marked
+    assert top_line.endswith(f"| **{top['overall']:.1f}** * |")                  # the top row is marked
     # The direction row under every metric table, blank under the other columns.
     for start, end, cells in (("## Headline", "## Overall ranking", [""] + ["*higher is better*"] * 3
                                + ["*lower is better*", "*higher is better*"]),
@@ -2066,7 +2066,7 @@ def test_an_older_pool_is_ranked_with_the_systems_it_has(tmp_path, capsys):
     # Four messages: every counted metric is under ten, so no group has a score and there is no overall.
     assert r["all"]["counted"] == [] and all(row["overall"] is None for row in r["all"]["rows"])
     assert r["all"]["notes"][-1] == "No group has a counted metric (–): there is no overall score."
-    assert not any(line.startswith("best overall:") for line in printed)
+    assert not any(line.startswith("top overall score:") for line in printed)
     md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
     assert "## Overall ranking" in md and "| `tree:V1` |" in md
 
@@ -2134,12 +2134,12 @@ def test_judges_side_by_side_show_both_values_and_the_difference(tmp_path, capsy
             assert row["cells"]["overall"][side] == mine["overall"]
             assert row["cells"]["precision"][side] == mine["values"]["precision"]
     top_m, top_c = own["main"]["rows"][0], own["check"]["rows"][0]
-    assert f"- best overall (claude-opus-5-5 low): {top_m['name']} {top_m['overall']:.1f}" in sec
-    assert f"- best overall (claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}" in sec
+    assert f"- top overall score (claude-opus-5-5 low): {top_m['name']} {top_m['overall']:.1f}" in sec
+    assert f"- top overall score (claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}" in sec
     assert recall_eval.JUDGES_NOTE in sec
     # The command keeps its best-overall line and adds the check judge's.
-    assert printed[-2].startswith(f"best overall: {top_m['name']} {top_m['overall']:.1f} (")
-    assert printed[-1] == f"best overall (check claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}"
+    assert printed[-2].startswith(f"top overall score: {top_m['name']} {top_m['overall']:.1f} (")
+    assert printed[-1] == f"top overall score (check claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}"
     page = (out / "recall-comparison.html").read_text(encoding="utf-8")
     assert page.index('id="ranking"') < page.index("<h2>Judges side by side") < page.index("<h2>Every system")
 
@@ -2174,7 +2174,7 @@ def test_judges_side_by_side_under_ten_shared_messages_say_too_few(tmp_path, cap
     _, sec = _judges_md(out)
     assert sec.strip().splitlines() == ["## Judges side by side", "",
                                         "On the 9 messages both judges rated: too few to compare (under 10)."]
-    assert "best overall (check" not in printed
+    assert "top overall score (check" not in printed
     _, data = _page_data(out)
     assert data["analysis"]["judges"]["too_few"] and data["analysis"]["judges"]["rows"] == []
 
@@ -2188,8 +2188,8 @@ def test_judges_with_the_same_model_and_effort_are_named_main_and_check(tmp_path
     header = next(line for line in sec.splitlines() if line.startswith("| system |"))
     assert header.startswith("| system | precision ↑ (main) | precision ↑ (check) | precision difference (check "
                              "minus main) |")
-    assert "- best overall (main): " in sec and "- best overall (check): " in sec
-    assert printed[-1].startswith("best overall (check claude-opus-5-5 low): ")
+    assert "- top overall score (main): " in sec and "- top overall score (check): " in sec
+    assert printed[-1].startswith("top overall score (check claude-opus-5-5 low): ")
     today = next(line for line in sec.splitlines() if line.startswith("| `today` |")).split(" | ")
     assert today[3] == "+0.00" and today[-1] == "+0.0 |"                       # the same ratings: no difference
 
@@ -2200,7 +2200,7 @@ def test_without_check_the_report_has_no_judges_section(tmp_path, capsys, monkey
     assert _report(pool, judged, out) == 0
     printed = capsys.readouterr().out
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
-    assert "## Judges side by side" not in md and "best overall (check" not in printed
+    assert "## Judges side by side" not in md and "top overall score (check" not in printed
     page, data = _page_data(out)
     assert data["analysis"]["judges"] is None and '<div id="judgesec" hidden>' in page
     # The markdown is the one before the section existed: the same report with md_judges taken out is identical,
@@ -2243,10 +2243,17 @@ def _judged_of(path, ids=None):
     return judged
 
 
-def _own_analysis(pool, path, ids=None):
-    """A single-judge analyse() of the judged file (on `ids` only), as the page's JSON holds it."""
+def _own_analysis(pool, path, ids=None, data=None):
+    """A single-judge analyse() of the judged file (on `ids` only), as the page's JSON holds it: with the
+    page's `data`, its ranking carries the page's verdict mark (mark_verdict)."""
     pdata, sdata, _ = recall_eval.load_pool(pool)
-    return json.loads(json.dumps(recall_eval.analyse(pdata, sdata, _judged_of(path, ids))))
+    return _with_verdict(json.loads(json.dumps(recall_eval.analyse(pdata, sdata, _judged_of(path, ids)))), data)
+
+
+def _with_verdict(a, data):
+    if data is not None:
+        recall_eval.mark_verdict(a["ranking"], (data["verdict"]["winner"] or {}).get("name"))
+    return a
 
 
 LABELS = ["opus low", "sonnet medium", "opus high"]
@@ -2259,7 +2266,7 @@ def test_several_judges_each_get_the_whole_analysis_on_the_page(tmp_path, capsys
     printed = capsys.readouterr().out.strip().splitlines()
     page, data = _page_data(out)
     assert "analysis" not in data and [e["label"] for e in data["analyses"]] == LABELS   # the order given
-    own = [_own_analysis(pool, path) for path in files]
+    own = [_own_analysis(pool, path, data=data) for path in files]
     for entry, path, a in zip(data["analyses"], files, own):
         assert entry["analysis"] == a                     # every number a single-judge report of the file shows
         assert entry["best_lines"] == recall_eval.best_lines(a) and entry["cross_checked"] is False
@@ -2268,10 +2275,10 @@ def test_several_judges_each_get_the_whole_analysis_on_the_page(tmp_path, capsys
     assert data["analyses"][1]["judged"]["R000"]["ratings"]["3"] == 1 and data["analyses"][0]["judged"]["R000"][
         "ratings"]["3"] == 0
     assert '<div id="judgepick" hidden></div>' in page and '<div id="comparesec" hidden>' in page   # the page fills them
-    # The printed summary: the first judge's, then each other judge's best-overall line in full.
-    assert printed[-3] == recall_eval.rank_line(own[0])
+    # The printed summary: each judge's top-overall-score line in full, the first judge's labelled too.
+    assert printed[-3] == recall_eval.rank_line(own[0], "opus low")
     assert printed[-2:] == [recall_eval.rank_line(own[1], "sonnet medium"), recall_eval.rank_line(own[2], "opus high")]
-    assert printed[-1].startswith("best overall (opus high): ") and "(finds the right: " in printed[-1]
+    assert printed[-1].startswith("top overall score (opus high): ") and "(finds the right: " in printed[-1]
     # The markdown is the first judge's report, its provenance naming every judged file.
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
     for label, path in zip(LABELS, files):
@@ -2291,7 +2298,7 @@ def test_judges_compared_holds_each_headline_and_every_pair(tmp_path, capsys):
     assert x["intro"] == ("On the 15 messages every judge rated: opus low, sonnet medium, opus high; a difference is "
                           "a judge's value minus opus low's, the first judge given.")
     for j, path in zip(x["judges"], files):              # every judge rated every message: its own headline
-        a = _own_analysis(pool, path)
+        a = _own_analysis(pool, path, data=data)
         assert {k: j[k] for k in ("point", "ci", "n", "diff", "routed")} == {k: a[k] for k in ("point", "ci", "n",
                                                                                                "diff", "routed")}
         assert j["ranking"] == a["ranking"] and j["rank_line"] == recall_eval.rank_line(a, j["label"])
@@ -2369,9 +2376,306 @@ def test_one_judge_keeps_the_page_and_summary_of_one(tmp_path, capsys):
         printed = capsys.readouterr().out
         page, data = _page_data(out)
         assert "analyses" not in data and "compared" not in data
-        assert data["analysis"] == json.loads(json.dumps(recall_eval.analyse(
-            *recall_eval.load_pool(pool)[:2], _judged_of(files[0]), _judged_of(files[1]) if extra else None)))
+        assert data["analysis"] == _with_verdict(json.loads(json.dumps(recall_eval.analyse(
+            *recall_eval.load_pool(pool)[:2], _judged_of(files[0]), _judged_of(files[1]) if extra else None))), data)
         md = (out / "recall-eval.md").read_text(encoding="utf-8")
         assert "| judged | " in md and "| judged (opus low) |" not in md
-        labelled = [line for line in printed.splitlines() if line.startswith("best overall (")]
-        assert labelled == (["best overall (check sonnet medium): " + labelled[0].split(": ", 1)[1]] if extra else [])
+        labelled = [line for line in printed.splitlines() if line.startswith("top overall score (")]
+        assert labelled == (["top overall score (check sonnet medium): " + labelled[0].split(": ", 1)[1]] if extra else [])
+
+
+# --- the verdict, and the ranking that stops rewarding silence (SIMP-D1-171 F5) ---
+
+VERDICT_SYSTEMS = [{"name": "old", "db": "notree", "variant": "V0", "floor": None},
+                   {"name": "today", "db": "notree", "variant": "V4", "floor": 0.9},
+                   {"name": "tree:V1", "db": "tree", "variant": "V1", "floor": 0.92},
+                   {"name": "tree:V2", "db": "tree", "variant": "V2", "floor": 0.9},
+                   {"name": "tree:V3", "db": "tree", "variant": "V3", "floor": 0.9},
+                   {"name": "tree:V3@0.55", "db": "tree", "variant": "V3", "floor": 0.55}]
+# (times, pool, shown, ratings). Under the fixture's ratings today finds a needed memory on 20 of 30 messages,
+# tree:V1 (quiet: no noise, quiet on every empty pool) on 10, tree:V2 and tree:V3@0.55 on all 30, tree:V2 with
+# no noise and tree:V3@0.55 with a lot; tree:V3 and old as today.
+VERDICT_ROWS = [
+    (10, [1, 2], {"old": [1, 2], "today": [1], "tree:V1": [1], "tree:V2": [1], "tree:V3": [1],
+                 "tree:V3@0.55": [1, 2]}, {1: 2, 2: 0}),
+    (10, [1, 2], {"old": [1, 2], "today": [1], "tree:V2": [1], "tree:V3": [1], "tree:V3@0.55": [1, 2]}, {1: 2, 2: 0}),
+    (10, [3, 4], {"tree:V2": [3], "tree:V3@0.55": [3, 4]}, {3: 2, 4: 0}),
+    (10, [5], {"old": [5], "today": [5], "tree:V3": [5], "tree:V3@0.55": [5]}, {5: 0}),
+]
+# The third group's messages, where the other judges move the needed memory.
+VERDICT_P2 = [f"V{i:03d}" for i in range(20, 30)]
+
+
+def _verdict_files(tmp_path):
+    """The pool of VERDICT_ROWS and three judges: opus low rates as the fixture;
+    opus high moves the third group's needed memory from 3 to 4, so tree:V2
+    (it shows 3) no longer beats today and tree:V3@0.55 (it shows both) does;
+    sonnet medium rates 3 as 0, so no system beats today there."""
+    fixture = [(f"V{i:03d}", "alpha", False, pooled, shown, ratings)
+               for i, (pooled, shown, ratings) in enumerate(row[1:] for row in VERDICT_ROWS for _ in range(row[0]))]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=VERDICT_SYSTEMS)
+    files = {"opus low": _judged_file(tmp_path, pool, fixture=fixture, name="low.json", model="opus", effort="low"),
+             "opus high": _judged_file(tmp_path, pool, fixture=fixture, name="high.json", model="opus", effort="high",
+                                       flip={**{(m, 3): 0 for m in VERDICT_P2}, **{(m, 4): 2 for m in VERDICT_P2}}),
+             "sonnet medium": _judged_file(tmp_path, pool, fixture=fixture, name="sonnet.json", model="sonnet",
+                                           effort="medium", flip={(m, 3): 0 for m in VERDICT_P2})}
+    return pool, files
+
+
+def _analysis_of(pool, path):
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    return recall_eval.analyse(pdata, sdata, _judged_of(path))
+
+
+def test_a_quiet_system_that_finds_less_than_today_ranks_below_the_systems_that_beat_today(tmp_path, capsys):
+    """tree:V1 finds a needed memory on 10 of 30 messages against today's 20: its
+    overall score beats tree:V3@0.55's (it is quiet), yet it ranks below both
+    systems that beat today, marked; today is in the lower group as the
+    reference, tree:V3 and old (no difference) are no better than today. The
+    scores are those of the plain table; the overall column marks the top row; the scope
+    table and a judge's own ranking (the --check path) go through the same rule."""
+    pool, files = _verdict_files(tmp_path)
+    a = _analysis_of(pool, files["opus low"])
+    t = a["ranking"]["all"]
+    rows = {r["name"]: r for r in t["rows"]}
+    order = [r["name"] for r in t["rows"]]
+    assert a["diff"]["tree:V1"]["needed_hit"]["verdict"] == "worse"
+    assert order == ["tree:V2", "tree:V3@0.55", "tree:V1", "today", "tree:V3", "old"]
+    assert {n: (r["beats_today"], r["mark"]) for n, r in rows.items()} == {
+        "tree:V2": (True, None), "tree:V3@0.55": (True, None), "tree:V1": (False, "finds less than today"),
+        "today": (False, "the reference"), "tree:V3": (False, "no better than today"),
+        "old": (False, "no better than today")}
+    assert rows["tree:V1"]["overall"] > rows["tree:V3@0.55"]["overall"]
+    assert rows["today"]["overall"] > rows["tree:V3@0.55"]["overall"]               # today too ranks below
+    # The scores are those of the table without the rule; only the order moves.
+    ranked = a["ranking"]["systems"]
+    plain = recall_eval.rank_table(_plain_points(a), {n: _counts_of(a, n) for n in ranked}, ranked)
+    assert {r["name"]: (r["scores"], r["groups"], r["overall"]) for r in plain["rows"]} == {
+        n: (r["scores"], r["groups"], r["overall"]) for n, r in rows.items()}
+    plain_order = [r["name"] for r in plain["rows"]]
+    assert plain_order.index("tree:V1") < plain_order.index("tree:V3@0.55")
+    assert all(r["mark"] is None and not r["beats_today"] for r in plain["rows"])   # no diff: no rule
+    assert t["best"]["overall"] == ["tree:V2"] and recall_eval.rank_line(a).startswith("top overall score: tree:V2 ")
+    scope = a["ranking"]["scopes"][0]
+    assert scope["scope"] == "alpha" and [(r["name"], r["mark"]) for r in scope["rows"]] == [
+        (r["name"], r["mark"]) for r in t["rows"]]
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    names = [s["name"] for s in VERDICT_SYSTEMS]
+    own = recall_eval._judge_ranking(pdata, _judged_of(files["opus low"]), {r["id"] for r in pdata["messages"]},
+                                     names, [])
+    assert [(r["name"], r["mark"]) for r in own["rows"]] == [(r["name"], r["mark"]) for r in t["rows"]]
+    v = recall_eval.verdict_section([a], ["opus low"])
+    assert v["winner"]["name"] != "tree:V1" and "tree:V1" not in json.dumps(v)
+    out = tmp_path / "out"
+    assert _report_of(pool, [files["opus low"]], out) == 0
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    rank = md[md.index("## Overall ranking"):md.index("## Every system")]
+    for line in ("| `tree:V1` (finds less than today) |", "| `today` (the reference) |",
+                 "| `old` (no better than today) |", "| `tree:V2` (verdict) |"):
+        assert line in rank
+    assert recall_eval.RANK_INTRO in rank and "no better than today" in recall_eval.RANK_INTRO
+    page, data = _page_data(out)
+    assert data["analysis"]["ranking"]["all"]["rows"][2]["mark"] == "finds less than today"
+    assert data["reference_mark"] == "the reference" and "row.mark" in page
+
+
+def _ranked_today(**values):
+    """rank_table inputs for a, b, c and today: metric=(value per system); every other metric 0.5."""
+    names = ("a", "b", "c", "today")
+    return ({n: {k: (values[k][i] if k in values else 0.5) for k in KEYS} for i, n in enumerate(names)},
+            {n: {k: 20 for k in KEYS} for n in names}, list(names))
+
+
+def test_rank_table_puts_the_systems_that_beat_today_first_and_marks_the_others():
+    """a beats today with the lowest overall score; b crosses 0 with the highest,
+    c is worse than today; today sits in the lower group as the reference. With
+    nobody beating today the order is the plain one, with the marks. The scores
+    never move; the overall column marks the top row; TOO_FEW is marked too few."""
+    point, counts, names = _ranked_today(precision=(0.2, 0.9, 0.5, 0.6), noise=(1.0, 0.0, 0.4, 0.3))
+    better = {"needed_hit": {"ci": [0.05, 0.3], "verdict": "better"}}
+    crosses = {"needed_hit": {"ci": [-0.1, 0.2], "verdict": "not distinguishable"}}
+    worse = {"needed_hit": {"ci": [-0.3, -0.05], "verdict": "worse"}}
+    plain = recall_eval.rank_table(point, counts, names)
+    t = recall_eval.rank_table(point, counts, names, diff={"a": better, "b": crosses, "c": worse})
+    assert [r["name"] for r in plain["rows"]] == ["b", "today", "c", "a"] and plain["best"]["overall"] == ["b"]
+    assert [(r["name"], r["mark"]) for r in t["rows"]] == [("a", None), ("b", "no better than today"),
+                                                           ("today", "the reference"), ("c", "finds less than today")]
+    assert t["best"]["overall"] == ["a"] and t["best"]["finds"] == ["b"]          # the group columns keep theirs
+    assert {r["name"]: r["overall"] for r in t["rows"]} == {r["name"]: r["overall"] for r in plain["rows"]}
+    none = recall_eval.rank_table(point, counts, names, diff={"a": crosses, "b": crosses, "c": worse})
+    assert [(r["name"], r["mark"]) for r in none["rows"]] == [("b", "no better than today"), ("today", "the reference"),
+                                                              ("c", "finds less than today"), ("a", "no better than today")]
+    assert none["best"]["overall"] == ["b"]
+    too_few = {"needed_hit": {"ci": None, "verdict": recall_eval.TOO_FEW}}
+    few = recall_eval.rank_table(point, counts, names, diff={n: too_few for n in "abc"})
+    assert [(r["name"], r["beats_today"], r["mark"]) for r in few["rows"]] == [
+        ("b", False, "too few to compare"), ("today", False, "the reference"), ("c", False, "too few to compare"),
+        ("a", False, "too few to compare")]
+    assert all(not r["verdict"] for r in t["rows"])                               # mark_verdict sets it
+    md = recall_eval.rank_md({"groups": [{"key": g, "label": lb, "short": sh, "counted": list(k), "shown_only": list(e)}
+                                         for g, lb, sh, k, e in recall_eval.RANK_GROUPS],
+                              "note": recall_eval.RANK_NOTE}, t)
+    assert [line.split(" | ")[0] for line in md if line.startswith("| `")] == [
+        "| `a`", "| `b` (no better than today)", "| `today` (the reference)", "| `c` (finds less than today)"]
+
+
+def _plain_points(a):
+    """The ranked systems' point values over every message, own floors and sweep points alike."""
+    sweep = {p["name"]: p for fam in a["sweep"] for p in fam["points"]}
+    return {n: {k: (a["point"].get(n) or sweep[n])[k] for k in KEYS} for n in a["ranking"]["systems"]}
+
+
+def _counts_of(a, name):
+    sweep = {p["name"]: p for fam in a["sweep"] for p in fam["points"]}
+    return (a["n"].get(name) or sweep[name]["n"])
+
+
+def test_the_verdict_needs_a_gain_over_today_under_every_judge(tmp_path, capsys):
+    """tree:V2 beats today under opus low (and would win there on less noise) but
+    not under opus high; tree:V3@0.55 beats today under both, so it is the
+    verdict, with each judge's gain and noise cost, and no runner-up. The
+    markdown and the page show the same section, the page's above Judges
+    compared, drawn once for every judge."""
+    pool, files = _verdict_files(tmp_path)
+    labels = ["opus low", "opus high"]
+    analyses = [_analysis_of(pool, files[lb]) for lb in labels]
+    assert [a["diff"]["tree:V2"]["needed_hit"]["verdict"] for a in analyses] == ["better", "not distinguishable"]
+    v = recall_eval.verdict_section(analyses, labels)
+    assert v["winner"]["name"] == "tree:V3@0.55" and v["runner_up"] is None
+    assert v["intro"].startswith("The winner is the ranked system whose needed-hit rate is better than today's, the "
+                                 "95% interval of the paired difference above 0 under every judge on this page "
+                                 "(opus low, opus high);")
+    assert v["headline"] == ("Winner: tree:V3@0.55 (headline point, fixed in advance), needed-hit rate 1.00 averaged "
+                             "over the judges, noise per message 1.00.")
+    for line, label, a in zip(v["lines"], labels, analyses):
+        d = next(p["diff"] for fam in a["sweep"] for p in fam["points"] if p["name"] == "tree:V3@0.55")
+        assert line == (f"{label}: needed-hit rate {recall_eval._diff_text(d['needed_hit'])} against today; noise per "
+                        f"message {recall_eval._diff_text(d['noise'])}.")
+        assert d["needed_hit"]["verdict"] == "better" and d["noise"]["verdict"] == "worse"
+    assert v["lines"][-1] == ("No runner-up: no other system found needed memories more often than today under every "
+                              "judge.")
+    out = tmp_path / "out"
+    assert _report_of(pool, [files[lb] for lb in labels], out) == 0
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert md.index("## Verdict") < md.index("## Provenance")
+    sec = md[md.index("## Verdict"):md.index("## Provenance")].strip().splitlines()
+    assert sec == ["## Verdict", "", v["intro"], "", f"**{v['headline']}**", ""] + [f"- {line}" for line in v["lines"]]
+    page, data = _page_data(out)
+    assert data["verdict"] == json.loads(json.dumps(v)) and all("verdict" not in e for e in data["analyses"])
+    assert page.index('id="judgepick"') < page.index("<h2>Verdict</h2>") < page.index("<h2>Judges compared</h2>")
+    script = page[page.index("const JUDGES"):]
+    assert script.index("D.verdict.headline") < script.index("function show(")      # outside the judge switch
+
+
+def test_no_winner_says_so_and_names_nothing(tmp_path, capsys):
+    """Under sonnet medium no system finds a needed memory more often than today."""
+    pool, files = _verdict_files(tmp_path)
+    labels = ["opus low", "sonnet medium"]
+    out = tmp_path / "out"
+    assert _report_of(pool, [files[lb] for lb in labels], out) == 0
+    _, data = _page_data(out)
+    v = data["verdict"]
+    assert v["headline"] == recall_eval.NO_WINNER == ("No system found needed memories more often than today under "
+                                                      "every judge.")
+    assert v["winner"] is None and v["runner_up"] is None and v["lines"] == []
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    sec = md[md.index("## Verdict"):md.index("## Provenance")].strip().splitlines()
+    assert sec == ["## Verdict", "", v["intro"], "", f"**{recall_eval.NO_WINNER}**"]
+
+
+def test_one_judge_gives_the_verdict_of_that_judge_alone(tmp_path, capsys):
+    pool, files = _verdict_files(tmp_path)
+    out = tmp_path / "out"
+    assert _report_of(pool, [files["opus low"]], out) == 0
+    page, data = _page_data(out)
+    v = data["verdict"]
+    assert "analyses" not in data and v["labels"] == ["opus low"]
+    assert v["intro"].startswith("One judge on this page (opus low): the verdict uses that judge alone. The winner is "
+                                 "the ranked system whose needed-hit rate is better than today's")
+    assert "averaged" not in v["intro"] + v["headline"] + " ".join(v["lines"])
+    assert v["winner"]["name"] == "tree:V2" and [j["label"] for j in v["winner"]["judges"]] == ["opus low"]
+    assert v == json.loads(json.dumps(recall_eval.verdict_section([_analysis_of(pool, files["opus low"])],
+                                                                  ["opus low"])))
+    assert v["lines"][0].startswith("opus low: needed-hit rate +") and len(v["lines"]) == 2
+    assert page.index("<h2>Verdict</h2>") < page.index('id="lede"')
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert md.index("## Verdict") < md.index("## Provenance")
+
+
+def test_a_tie_on_the_needed_hit_rate_goes_to_less_noise(tmp_path):
+    """Under opus low tree:V2 and tree:V3@0.55 both find a needed memory on every
+    message that has one; tree:V2 shows no noise, so it wins and tree:V3@0.55 is
+    the runner-up, whichever order the systems come in."""
+    pool, files = _verdict_files(tmp_path)
+    a = _analysis_of(pool, files["opus low"])
+    v = recall_eval.verdict_section([a], ["opus low"])
+    assert v["winner"]["needed_hit"] == v["runner_up"]["needed_hit"] == 1.0
+    assert (v["winner"]["name"], v["winner"]["noise"]) == ("tree:V2", 0.0)
+    assert (v["runner_up"]["name"], v["runner_up"]["noise"]) == ("tree:V3@0.55", 1.0)
+    assert v["lines"][-1] == ("Runner-up: tree:V3@0.55 (headline point, fixed in advance), needed-hit rate 1.00, "
+                              "noise per message 1.00.")
+    flipped = {**a, "ranking": {**a["ranking"], "systems": list(reversed(a["ranking"]["systems"]))}}
+    assert recall_eval.verdict_section([flipped], ["opus low"])["winner"]["name"] == "tree:V2"
+
+
+def test_a_table_too_small_to_compare_needed_hits_marks_every_row_and_beats_nothing(tmp_path, capsys):
+    """Scope global holds 12 messages, 2 of them with a needed memory: no needed-hit
+    interval for anyone, so no system beats today there and every other row is
+    marked too few to compare (memory #542); the all-messages table still compares."""
+    fixture = [(f"V{i:03d}", "global" if i in (0, 1) or i >= 30 else "alpha", False, pooled, shown, ratings)
+               for i, (pooled, shown, ratings) in enumerate(row[1:] for row in VERDICT_ROWS for _ in range(row[0]))]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=VERDICT_SYSTEMS)
+    judged = _judged_file(tmp_path, pool, fixture=fixture, name="low.json", model="opus", effort="low")
+    a = _analysis_of(pool, judged)
+    scope = next(sc for sc in a["ranking"]["scopes"] if sc["scope"] == "global")
+    assert scope["messages"] == 12 and all(r["n"]["needed_hit"] == 2 for r in scope["rows"])
+    assert not any(r["beats_today"] for r in scope["rows"])
+    assert {r["name"]: r["mark"] for r in scope["rows"]} == {
+        **{n: "too few to compare" for n in ("old", "tree:V1", "tree:V2", "tree:V3", "tree:V3@0.55")},
+        "today": "the reference"}
+    assert any(r["beats_today"] for r in a["ranking"]["all"]["rows"])
+    assert "\\\"too few to compare\\\" when fewer than 10 of the messages need a memory" in json.dumps(
+        recall_eval.RANK_INTRO)
+    out = tmp_path / "out"
+    assert _report_of(pool, [judged], out) == 0
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    sec = md[md.index("### Scope `global`"):md.index("## Every system")]
+    assert "| `old` (too few to compare) |" in sec and "| `today` (the reference) |" in sec
+    assert "| `tree:V2` (verdict) (too few to compare) |" in sec                 # the verdict's system, too few here
+
+
+def test_the_verdict_system_is_marked_in_every_judge_ranking_and_no_line_says_best_overall(tmp_path, capsys):
+    """The Verdict is the page's only winner (memory #542): its system carries the
+    "verdict" mark in every table of every judge's ranking, Judges compared's
+    too, in the order the ranking gives; each judge's ranking line is "top
+    overall score (<judge>)"; nothing says "best overall". No winner: no mark."""
+    pool, files = _verdict_files(tmp_path)
+    out = tmp_path / "out"
+    assert _report_of(pool, [files["opus low"], files["opus high"]], out) == 0
+    printed = capsys.readouterr().out
+    page, data = _page_data(out)
+    assert data["verdict"]["winner"]["name"] == "tree:V3@0.55"
+    tables = [t for e in data["analyses"] for t in [e["analysis"]["ranking"]["all"]] + e["analysis"]["ranking"]["scopes"]]
+    tables += [j["ranking"]["all"] for j in data["compared"]["judges"]]
+    assert len(tables) == 6
+    for t in tables:
+        assert [r["name"] for r in t["rows"] if r["verdict"]] == ["tree:V3@0.55"]
+    # opus low: tree:V2 beats today with a higher overall score, so the verdict row is second: the order stays.
+    low = data["analyses"][0]["analysis"]["ranking"]["all"]["rows"]
+    assert [r["name"] for r in low[:2]] == ["tree:V2", "tree:V3@0.55"] and low[1]["verdict"]
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert "| `tree:V3@0.55` (headline point, fixed in advance) (verdict) |" in md
+    lines = [line for line in printed.splitlines() if "overall" in line]
+    assert [line.split(":")[0] for line in lines] == ["top overall score (opus low)", "top overall score (opus high)"]
+    assert lines[0].startswith("top overall score (opus low): tree:V2 ")
+    assert [j["rank_line"].split(":")[0] for j in data["compared"]["judges"]] == ["top overall score (opus low)",
+                                                                                 "top overall score (opus high)"]
+    for text in (page, md, printed):
+        assert "best overall" not in text.lower()
+    assert "row.verdict" in page and data["verdict_mark"] == "verdict"
+    none = tmp_path / "none"
+    assert _report_of(pool, [files["opus low"], files["sonnet medium"]], none) == 0
+    _, data = _page_data(none)
+    assert data["verdict"]["winner"] is None
+    assert not any(r["verdict"] for e in data["analyses"] for r in e["analysis"]["ranking"]["all"]["rows"])
+    assert "(verdict)" not in (none / "recall-eval.md").read_text(encoding="utf-8")
