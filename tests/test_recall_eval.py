@@ -2286,7 +2286,7 @@ def test_several_judges_each_get_the_whole_analysis_on_the_page(tmp_path, capsys
     # The markdown is the first judge's report, its provenance naming every judged file.
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
     for label, path in zip(LABELS, files):
-        assert f"| judged ({label}) | {path} (sha256 {recall_battery._sha256(path)}) |" in md
+        assert f"| judged ({label}) | {path.resolve().as_posix()} (sha256 {recall_battery._sha256(path)}) |" in md
         assert f"| messages ({label}) | 15 in the pool; 15 judged and counted, 0 not judged |" in md
     assert md.index("| judged (opus low) |") < md.index("| judge (opus low) |") < md.index("| judged (sonnet medium) |")
     assert "| sample |" in md and md.count("| harness-written |") == 1
