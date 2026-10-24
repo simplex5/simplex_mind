@@ -64,7 +64,7 @@ def test_matching_entry_is_injected_with_marker_and_access_tracking(recall_env):
     recall_env.add("Blender MCP PyPI name collision installs the wrong project.")
     rc, out = recall_env.run(PROMPT)
     assert rc == 0 and out is not None
-    assert out["systemMessage"] == f"[memory-recall: #{eid}]"
+    assert out["systemMessage"] == f"[memory-recall: #{eid} unfiled]"
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "<memory-recall>" in ctx and f"#{eid} [fact, importance 7, scope alpha" in ctx
     assert "Blender" not in ctx
@@ -105,7 +105,7 @@ def test_low_importance_and_other_project_entries_are_excluded(recall_env):
     assert out is None
     gid = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (global).", scope="global")
     rc, out = recall_env.run(PROMPT, "g")
-    assert out["systemMessage"] == f"[memory-recall: #{gid}]"
+    assert out["systemMessage"] == f"[memory-recall: #{gid} unfiled]"
 
 
 def test_long_entries_are_capped_and_stop_at_max_chars(recall_env):
@@ -120,7 +120,7 @@ def test_long_entries_are_capped_and_stop_at_max_chars(recall_env):
     shown = sorted((i for i in ids if f"#{i} [" in ctx), key=lambda i: ctx.index(f"#{i} ["))
     assert len(shown) == 2          # each entry is ~1,550 characters: a third would pass 4,000
     assert "..." in ctx and len(ctx) - len(memory_recall.PREAMBLE) < memory_recall.MAX_CHARS + 50
-    assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"#{i}" for i in shown) + "]"
+    assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"#{i} unfiled" for i in shown) + "]"
 
 
 def test_at_most_max_entries_short_entries(recall_env):

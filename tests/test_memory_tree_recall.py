@@ -92,8 +92,8 @@ def env(tmp_path, monkeypatch, mem_db, fake_projects, on_branch):
                            mem_db=mem_db, tmp=tmp_path)
 
 
-def _baffle_tree(env, importance=9, tags=None):
-    env.node("alpha/internal-baffles", name="internal baffles",
+def _baffle_tree(env, importance=9, tags=None, name="internal baffles"):
+    env.node("alpha/internal-baffles", name=name,
              description="baffle plates already fabricated by the vendor: hole positions, corner angle "
                          "mounts and fasteners fixed")
     env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
@@ -115,6 +115,11 @@ def _transcript(path, *records):
 
 def _ctx(out):
     return out["hookSpecificOutput"]["additionalContext"]
+
+
+def _shown(out):
+    """The ids on the marker line '[memory-recall: #12 topic, #9 topic]', in order."""
+    return [int(part.split()[0].lstrip("#")) for part in out["systemMessage"][len("[memory-recall: "):-1].split(", ")]
 
 
 # --- the walk -----------------------------------------------------------------
@@ -185,7 +190,7 @@ def test_a_memory_reached_only_through_the_turns_is_shown(env):
                        _record("user", "what about the baffles", "2026-10-15T18:00:00Z", "u1"),
                        _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
     out = env.run(PROMPT, "with-transcript", transcript_path=str(path))
-    assert out["systemMessage"] == f"[memory-recall: #{eid}]"           # marker line unchanged (R21)
+    assert out["systemMessage"] == f"[memory-recall: #{eid} internal baffles]"   # id + topic (SIMP-D1-175)
     ctx = _ctx(out)
     assert ctx.startswith(memory_recall.PREAMBLE) and "where it sits in the memory tree" in ctx
     assert (f"#{eid} [fact, importance 9, scope alpha, recorded " in ctx
@@ -216,7 +221,7 @@ def test_a_ticket_touched_this_session_is_in_play(env):
     assert env.run(PROMPT, "touched") is None                 # no ticket gate stamp: nothing in play
     hook_state.set_state("ticket_gate", "touched2", {"session_start": "2026-10-15 11:00:00"})
     out = env.run(PROMPT, "touched2")
-    assert out["systemMessage"] == f"[memory-recall: #{eid}]"
+    assert out["systemMessage"] == f"[memory-recall: #{eid} internal baffles]"
     terms = json.loads(env.recall_log()[-1]["situation_terms"])
     assert ["baffle", 0.5, "ticket:ALPH-T9-001"] in terms
 
@@ -225,7 +230,7 @@ def test_a_ticket_named_in_the_prompt_is_in_play(env):
     eid = _baffle_tree(env)
     env.ticket("ALPH-T9-002", BAFFLE_TURN, subject="internal-baffles")
     out = env.run(PROMPT + " under ALPH-T9-002", "named")
-    assert out["systemMessage"] == f"[memory-recall: #{eid}]"
+    assert out["systemMessage"] == f"[memory-recall: #{eid} internal baffles]"
     assert memory_tree.ticket_ids_in("see **ALPH-T9-002:** and SIMP-L3-033/piece, not UTF-8") == [
         "ALPH-T9-002", "SIMP-L3-033"]
     assert memory_tree.ticket_facts(["ALPH-T9-002", "ALPH-T9-404", "NOPE-X1-001"]) == [
@@ -240,7 +245,7 @@ def test_the_unsorted_tier_opens_only_when_no_sorted_memory_matches_strongly(env
     env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
     nav = env.add(NAV, path="alpha/unsorted" if filed else None)
     out = env.run(NAV_PROMPT, "open")
-    assert out["systemMessage"] == f"[memory-recall: #{nav}]"
+    assert out["systemMessage"] == f"[memory-recall: #{nav} {'unsorted' if filed else 'unfiled'}]"
     label = "alpha > unsorted" if filed else "unfiled"
     assert f"\npath: {label}\n{NAV}" in _ctx(out)
 
@@ -248,7 +253,7 @@ def test_the_unsorted_tier_opens_only_when_no_sorted_memory_matches_strongly(env
     strong = env.add("Navigation: agents snap to the navmesh after the bake.", importance=8,
                      path="alpha/navigation")
     out = env.run(NAV_PROMPT, "closed")
-    assert out["systemMessage"] == f"[memory-recall: #{strong}]"
+    assert out["systemMessage"] == f"[memory-recall: #{strong} navigation]"
     result = memory_recall.replay(NAV_PROMPT, scope="alpha")
     assert result["best_sorted"] >= memory_tree.UNSORTED_GATE and not result["unsorted_open"]
     row = next(r for r in result["rows"] if r["entry"]["id"] == nav)
@@ -287,7 +292,7 @@ def test_sorted_entries_are_capped_per_node_then_at_max_entries(env):
     path = _transcript(env.tmp / "t.jsonl",
                        _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
     out = env.run(PROMPT, "cap", transcript_path=str(path))
-    shown = [int(i.strip(" #]")) for i in out["systemMessage"][len("[memory-recall:"):].split(",")]
+    shown = _shown(out)
     assert memory_recall.MAX_PER_NODE == 2 and len(shown) == memory_recall.MAX_ENTRIES
     for ids in by_node.values():
         assert len(set(shown) & set(ids)) <= memory_recall.MAX_PER_NODE
@@ -302,8 +307,46 @@ def test_one_node_alone_gives_at_most_max_per_node(env):
     path = _transcript(env.tmp / "t.jsonl",
                        _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
     out = env.run(PROMPT, "node", transcript_path=str(path))
-    shown = [int(i.strip(" #]")) for i in out["systemMessage"][len("[memory-recall:"):].split(",")]
+    shown = _shown(out)
     assert len(shown) == memory_recall.MAX_PER_NODE and set(shown) <= set(ids)
+
+
+# --- the marker line (SIMP-D1-175) ----------------------------------------------
+
+def test_the_marker_names_two_sorted_memories_by_their_node_in_the_order_injected(env):
+    _baffle_tree(env)
+    ids = [env.add(f"Baffle note {i}: {BAFFLE_TURN}", importance=10, path="alpha/internal-baffles")
+           for i in range(2)]
+    path = _transcript(env.tmp / "t.jsonl",
+                       _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
+    out = env.run(PROMPT, "two", transcript_path=str(path))
+    ctx = _ctx(out)
+    shown = sorted((i for i in ids if f"#{i} [" in ctx), key=lambda i: ctx.index(f"#{i} ["))
+    assert len(shown) == 2
+    assert out["systemMessage"] == f"[memory-recall: #{shown[0]} internal baffles, #{shown[1]} internal baffles]"
+    assert ctx.count("\npath: alpha > internal baffles\n") == 2   # the line and the injection agree
+
+
+def test_the_marker_cuts_a_topic_over_40_characters(env):
+    long_name = "internal baffles of the starboard hull, bulkhead row four"   # added words: none in the turn
+    assert len(long_name) > memory_recall.MARKER_TOPIC_CHARS == 40
+    eid = _baffle_tree(env, name=long_name)
+    path = _transcript(env.tmp / "t.jsonl",
+                       _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
+    out = env.run(PROMPT, "long", transcript_path=str(path))
+    assert out["systemMessage"] == f"[memory-recall: #{eid} {long_name[:39]}…]"
+    assert f"\npath: alpha > {long_name}\n" in _ctx(out)          # the injection keeps the whole name
+
+
+def test_marker_takes_the_last_segment_of_the_label_and_keeps_unfiled():
+    def row(eid, label):
+        return {"entry": {"id": eid}, "label": label}
+    forty, forty_one = "a" * 40, "b" * 41
+    assert memory_recall._marker([row(530, "global > memory tree"), row(88, "unfiled"),
+                                  row(7, "alpha > unsorted"), row(3, "alpha > cad > internal baffles")]) == (
+        "[memory-recall: #530 memory tree, #88 unfiled, #7 unsorted, #3 internal baffles]")
+    assert memory_recall._marker([row(1, f"global > {forty}"), row(2, f"global > {forty_one}")]) == (
+        f"[memory-recall: #1 {forty}, #2 {'b' * 39}…]")
 
 
 def test_the_path_leads_a_strongly_lit_node_with_weak_words_beats_a_weak_node_with_strong_words(env):

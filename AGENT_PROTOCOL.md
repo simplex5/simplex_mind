@@ -336,7 +336,7 @@ python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry wi
 
 > Claude Code additionally recalls memory automatically: the `memory/memory_recall.py`
 > `UserPromptSubmit` hook (SIMP-D2-072) injects up to two matching entries per prompt with a
-> `[memory-recall: #id]` marker. Agents without hooks must search explicitly.
+> `[memory-recall: #id topic]` marker (for example `[memory-recall: #530 memory tree]`). Agents without hooks must search explicitly.
 
 When a project is active, `memory_write.py` auto-appends a `project:<name>` tag to the
 database row (not the daily log). The `protocol_gate.py` UserPromptSubmit hook uses these

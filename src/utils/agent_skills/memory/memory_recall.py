@@ -31,8 +31,10 @@ Guarantees:
 - At most MAX_ENTRIES per prompt and about MAX_CHARS in all, each capped at
   ENTRY_CHARS and shown with its tree path and ticket ids, each injected at
   most once per session; trivial prompts and slash commands skipped.
-- Visible `[memory-recall: #id, #id]` marker line (systemMessage) when it
-  fires; `[memory-recall degraded: ...]` once per session when a step breaks.
+- Visible `[memory-recall: #id topic, #id topic]` marker line (systemMessage)
+  when it fires, the topic the last segment of the entry's tree path
+  (SIMP-D1-175); `[memory-recall degraded: ...]` once per session when a step
+  breaks.
 """
 
 import json
@@ -64,6 +66,7 @@ MAX_ENTRIES = 4            # injected per prompt
 MAX_CHARS = 4000           # ...and about this many characters of entries in all (SIMP-L3-033)
 MAX_PER_NODE = 2           # ...and at most this many sorted memories per tree node (memory #226)
 ENTRY_CHARS = 1500         # per-entry cap in the injection
+MARKER_TOPIC_CHARS = 40    # a longer topic on the marker line is cut to 39 characters + '…' (SIMP-D1-175)
 MIN_IMPORTANCE = 6         # below this an entry is not worth unprompted context
 EVENT_MAX_AGE_DAYS = 14    # older session-progress events are history: 29% of injections, mostly noise (SIMP-D2-133)
 MIN_PROMPT_WORDS = 5       # "ok", "yes do that" never trigger
@@ -907,6 +910,19 @@ def _render(entry: dict, label: str = "unfiled") -> str:
     return f"{head}\n{path}\n{content}"
 
 
+def _marker(chosen: list) -> str:
+    """'[memory-recall: #530 memory tree, #88 unfiled]': each id with the last
+    segment of the label its injected path line shows, a topic over
+    MARKER_TOPIC_CHARS cut with '…' (SIMP-D1-175)."""
+    parts = []
+    for r in chosen:
+        topic = r["label"].rsplit(" > ", 1)[-1]
+        if len(topic) > MARKER_TOPIC_CHARS:
+            topic = topic[:MARKER_TOPIC_CHARS - 1] + "…"
+        parts.append(f"#{r['entry']['id']} {topic}")
+    return "[memory-recall: " + ", ".join(parts) + "]"
+
+
 def _touch(ids: list, session_id: str = None) -> None:
     """Access bookkeeping — the only memory.db write this hook makes. Fail-open.
     access_type is CHECK-constrained to read/search/update/reference; an
@@ -1023,7 +1039,7 @@ def main() -> int:
 
     context = PREAMBLE + ENTRY_SEPARATOR.join(_render(r["entry"], r["label"]) for r in chosen) + "\n</memory-recall>"
     print(json.dumps({
-        "systemMessage": "[memory-recall: " + ", ".join(f"#{i}" for i in ids) + "]",
+        "systemMessage": _marker(chosen),
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": context,
