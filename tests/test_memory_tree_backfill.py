@@ -192,14 +192,36 @@ def test_auto_slug_takes_the_next_terms_on_a_collision(bf):
     # taken: the next pair of terms that clears memory_tree's sibling rule, not 'paint-primer-2'
     assert bf._auto_slug(terms, siblings, "alpha") == "paint-coat"
     assert bf._auto_slug(terms, siblings, "alpha") == "paint-booth"
-    # no pair clears: the suffix, still checked; refused by the rule too, so the first free one
-    assert bf._auto_slug(["paint", "primer"], siblings, "alpha") == "paint-primer-2"
+    # no pair clears: the first pair grown by its terms until it clears both ways — never
+    # 'paint-primer-2', which apply refuses beside 'paint-primer' (SIMP-D1-172)
+    assert bf._auto_slug(["paint", "primer"], siblings, "alpha") == "paint-primer-paint-primer"
+    assert bf._auto_slug(["paint", "primer", "booth"], siblings, "alpha") == "primer-booth"
     # another parent's names are not siblings
     assert bf._auto_slug(["paint", "primer"], siblings, "alpha/shop") == "paint-primer"
     assert bf._auto_slug(["Größe", "x_y"], siblings, "alpha") == "gr-e-x-y"
     assert bf._auto_slug([], siblings, "alpha") == "cluster"
     slugs = [r[0].rsplit("/", 1)[-1] for r in siblings.conn.execute("SELECT path FROM memory_nodes")]
     assert all(bf.tree.SEGMENT.match(slug) for slug in slugs)
+    siblings.close()
+
+
+def test_grow_slugs_try_the_pairs_then_longer_then_the_suffix(bf):
+    """maintain's growth names exactly as before SIMP-D1-172 (its candidates come
+    from the draft's _slug_candidates; only its own last try keeps a '-2' suffix,
+    added with allow_similar)."""
+    siblings = bf._Siblings()
+    terms = ["paint", "primer", "coat", "booth"]
+    assert bf._grow_slugs(terms, siblings, "alpha") == [
+        ("paint-primer", False), ("paint-coat", False), ("paint-booth", False), ("primer-coat", False),
+        ("primer-booth", False), ("coat-booth", False), ("paint-primer-coat", False),
+        ("paint-primer-coat-booth", False), ("paint-primer-2", True)]
+    siblings.add("alpha", "paint-primer")
+    siblings.add("alpha", "paint-coat")
+    assert bf._grow_slugs(terms, siblings, "alpha") == [
+        ("paint-booth", False), ("primer-coat", False), ("primer-booth", False), ("coat-booth", False),
+        ("paint-primer-coat-booth", False), ("paint-primer-2", True)]
+    assert bf._grow_slugs(["paint"], siblings, "alpha") == [("paint", False), ("paint-2", True)]
+    assert bf._grow_slugs([], siblings, "alpha") == [("cluster", False), ("cluster-2", True)]
     siblings.close()
 
 
@@ -222,6 +244,172 @@ def test_clusters_sharing_their_top_terms_get_siblings_apply_accepts(bf):
     r = bf.apply(path, dry_run=True)
     assert r["success"], r
     assert memory_tree_cli.main(["apply", str(path), "--dry-run"]) == 0
+
+
+def _sibling_clashes(bf, data):
+    """Every pair of siblings (same parent, any level) apply's sibling rule
+    refuses, either way round."""
+    clashes = []
+    for a in data["nodes"]:
+        for b in data["nodes"]:
+            parent = b["path"].rsplit("/", 1)[0]
+            if a is b or a["path"].rsplit("/", 1)[0] != parent:
+                continue
+            conn = sqlite3.connect(":memory:")
+            conn.row_factory = sqlite3.Row
+            conn.execute("CREATE TABLE memory_nodes (path TEXT, parent_path TEXT, name TEXT, is_active INTEGER)")
+            conn.execute("INSERT INTO memory_nodes VALUES (?, ?, ?, 1)", (b["path"], parent, b["name"]))
+            if bf.tree._similar_sibling(conn, parent, a["path"], a["name"]):
+                clashes.append((a["path"], b["path"]))
+            conn.close()
+    return clashes
+
+
+def _dashboard_subjects(bf):
+    """Three subjects whose slugs apply finds too similar (dashboard-v1/v2/v3),
+    each with members of their own content."""
+    for n in (1, 2, 3):
+        _ticket(bf, "alpha", f"ALPH-T9-00{n}", subject=f"dashboard-v{n}")
+    v1 = [_mem(bf, "server routes serve the read api", tags=["ALPH-T9-001"]),
+          _mem(bf, "server read api pages", tags=["ALPH-T9-001"])]
+    v2 = [_mem(bf, "issues capture a screenshot per step", tags=["ALPH-T9-002"]),
+          _mem(bf, "issues capture filter controls", tags=["ALPH-T9-002"])]
+    v3 = [_mem(bf, "rounds review profile board", tags=["ALPH-T9-003"]),
+          _mem(bf, "rounds profile save", tags=["ALPH-T9-003"])]
+    return v1, v2, v3
+
+
+def test_colliding_subjects_are_renamed_from_their_terms_and_apply_refuses_none(bf, capsys):
+    """SIMP-D1-172: dashboard-v1/v2/v3 reduce to near-identical names; each is
+    renamed from its own members' terms, keeps its subject as the seed, and
+    apply (dry run and real) refuses nothing."""
+    from memory import memory_tree_cli
+    groups = _dashboard_subjects(bf)
+    _, data = _draft(bf)
+    by_seed = {n["seed"]: n for n in data["nodes"]}
+    slugs = []
+    for n, ids in enumerate(groups, 1):
+        node = by_seed[f"subject dashboard-v{n}"]
+        assert node["memories"] == ids
+        slugs.append(node["path"].split("/", 1)[1])
+    assert slugs == ["api-read", "capture-issue", "profile-round"]
+    assert _sibling_clashes(bf, data) == []
+    path, _ = _described(bf)
+    r = bf.apply(path, dry_run=True)
+    assert r["success"], r
+    assert memory_tree_cli.main(["apply", str(path), "--dry-run"]) == 0
+    r = bf.apply(path)
+    assert r["success"], r
+    assert {s["status"] for s in r["nodes"]} == {"added"}
+    nodes = {row["path"] for row in _rows(bf.db, "SELECT path FROM memory_nodes WHERE is_active = 1")}
+    assert {f"alpha/{slug}" for slug in slugs} <= nodes
+    assert r["unplaced"] == [] and r["placed"] == r["active"] == 6
+
+
+def test_subjects_that_do_not_collide_keep_their_slugs(bf):
+    """No subject is renamed when no pair reaches the sibling rule: the slugs
+    are the subjects', as before SIMP-D1-172."""
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="dashboard")
+    _ticket(bf, "alpha", "ALPH-T9-002", subject="dashboard-integration")
+    _ticket(bf, "alpha", "ALPH-T9-003", subject="paint")
+    a = _mem(bf, "server routes serve the read api", tags=["ALPH-T9-001"])
+    b = _mem(bf, "push to the origin of the brain", tags=["ALPH-T9-002"])
+    c = _mem(bf, "primer coat before paint", tags=["ALPH-T9-003"])
+    _, data = _draft(bf)
+    members = _members(data)
+    assert (members["alpha/dashboard"], members["alpha/dashboard-integration"], members["alpha/paint"]) == ([a], [b], [c])
+    assert _sibling_clashes(bf, data) == []
+
+
+def test_colliding_subjects_with_the_same_terms_still_get_names_apply_accepts(bf):
+    """Four colliding subjects whose members say the same thing (one term pair
+    for all), and one that clashes with 'unsorted': the pair, then the subject
+    with a term, then the subject grown by its terms — never a set of siblings
+    apply refuses."""
+    words = ["ivory", "jade", "khaki", "lilac"]
+    same = []
+    for n in range(1, 5):
+        _ticket(bf, "alpha", f"ALPH-T9-00{n}", subject=f"dashboard-v{n}")
+        same.append(_mem(bf, f"note {words[n - 1]}", tags=[f"ALPH-T9-00{n}"]))
+    conn = bf.db.get_connection()        # the same content four times, past the duplicate guard
+    conn.executemany("UPDATE memory_entries SET content = 'paint primer' WHERE id = ?", [(m,) for m in same])
+    conn.commit()
+    conn.close()
+    _ticket(bf, "alpha", "ALPH-T9-009", subject="unsorted-1")
+    _mem(bf, "harness connector", tags=["ALPH-T9-009"])
+    _mem(bf, "a memory that lands in unsorted")
+    _, data = _draft(bf)
+    seeds = {n["seed"]: n["path"].split("/", 1)[1] for n in data["nodes"]}
+    assert seeds["subject dashboard-v1"] == "paint-primer"
+    assert seeds["subject dashboard-v2"] == "dashboard-v2-paint"
+    assert seeds["subject dashboard-v3"] == "dashboard-v3-primer"
+    assert seeds["subject dashboard-v4"] == "dashboard-v4-paint-primer-paint"
+    assert seeds["subject unsorted-1"] == "connector-harness"
+    assert "unsorted" in seeds
+    assert len(set(seeds.values())) == len(seeds) == 6
+    assert all(bf.tree.SEGMENT.match(slug) for slug in seeds.values())
+    assert _sibling_clashes(bf, data) == []
+    path, _ = _described(bf)
+    r = bf.apply(path, dry_run=True)
+    assert r["success"], r
+
+
+def _same_content(bf, ids, content):
+    """Give the memories `ids` the same content, past the duplicate guard."""
+    conn = bf.db.get_connection()
+    conn.executemany("UPDATE memory_entries SET content = ? WHERE id = ?", [(content, m) for m in ids])
+    conn.commit()
+    conn.close()
+
+
+def test_clusters_with_one_term_pair_get_names_apply_accepts(bf, monkeypatch):
+    """Three level-1 clusters, and three children of a split subject, whose
+    members say the same thing: before SIMP-D1-172 the second and third took
+    '<pair>-2' / '<pair>-3', which apply refuses beside '<pair>'; now each is
+    the pair grown by its terms until it clears, and the draft applies cleanly."""
+    monkeypatch.setattr(bf, "DRAFT_SPLIT", 5)
+    monkeypatch.setattr(bf, "DRAFT_MIN_CHILD", 2)
+    axes = ([1, 0, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0])
+    level1 = []
+    for n, axis in enumerate(axes):
+        near = [x + (0.1 if i == 6 else 0) for i, x in enumerate(axis)]
+        level1.append([_mem(bf, f"level one cluster {w} {n}", vec=v) for w, v in (("first", axis), ("second", near))])
+    _same_content(bf, [m for g in level1 for m in g], "paint primer")
+    _ticket(bf, "alpha", "ALPH-T9-001", subject="shop")
+    child_axes = ([0, 0, 0, 1, 0, 0, 0], [0, 0, 0, 0, 1, 0, 0], [0, 0, 0, 0, 0, 1, 0])
+    children = []
+    for n, axis in enumerate(child_axes):
+        near = [x + (0.1 if i == 6 else 0) for i, x in enumerate(axis)]
+        children.append([_mem(bf, f"shop child {w} {n}", vec=v, tags=["ALPH-T9-001"])
+                         for w, v in (("first", axis), ("second", near))])
+    _same_content(bf, [m for g in children for m in g], "weld bracket")
+    _, data = _draft(bf)
+    members = _members(data)
+    by_ids = {tuple(ids): path for path, ids in members.items()}
+    names = [by_ids[tuple(g)] for g in level1]
+    assert names == ["alpha/paint-primer", "alpha/paint-primer-paint-primer",
+                     "alpha/paint-primer-paint-primer-paint-primer"]
+    kids = [by_ids[tuple(g)] for g in children]
+    assert all(k.startswith("alpha/shop/") for k in kids) and len(set(kids)) == 3
+    assert kids[0] == "alpha/shop/bracket-weld"
+    assert not any(path.endswith(("-2", "-3")) for path in members)
+    assert all(bf.tree.SEGMENT.match(seg) for path in members for seg in path.split("/")[1:])
+    assert _sibling_clashes(bf, data) == []
+    path, _ = _described(bf)
+    r = bf.apply(path, dry_run=True)
+    assert r["success"], r
+    r = bf.apply(path)
+    assert r["success"], r
+    assert r["unplaced"] == [] and r["placed"] == r["active"] == 12
+
+
+def test_a_draft_with_renamed_subjects_is_deterministic(bf):
+    _dashboard_subjects(bf)
+    _draft(bf, "one.yaml")
+    _draft(bf, "two.yaml")
+    one, two = ([line for line in (bf.tmp / name).read_text(encoding="utf-8").splitlines()
+                 if not line.startswith("drafted_at:")] for name in ("one.yaml", "two.yaml"))
+    assert one == two and any('"alpha/api-read"' in line for line in one)
 
 
 def test_unknown_scope_goes_to_unplaced_with_its_reason(bf):
@@ -743,9 +931,9 @@ def test_maintain_waits_on_an_empty_tree_until_the_build_is_ready(up):
     result = up.maintain()
     assert (result["success"], result["build"], result["filed"], result["grown"], result["moved"]) == (
         True, "waiting", 0, [], 0)
-    assert result["reason"] == "waits for the recall settings (SIMP-D1-098, SIMP-D1-092)"
-    assert result["summary"] == ("not built: 6 active memories; the first build waits for the recall settings "
-                                 "(SIMP-D1-098, SIMP-D1-092)")
+    assert result["reason"] == "is switched off (memory_tree.TREE_BUILD_READY)"
+    assert result["summary"] == ("not built: 6 active memories; the first build is switched off "
+                                 "(memory_tree.TREE_BUILD_READY)")
     assert _counts(up) == before and up.backups == [] and _drafts(up) == []
 
 

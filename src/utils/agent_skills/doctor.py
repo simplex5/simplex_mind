@@ -992,8 +992,8 @@ def check_memory_tree(root: Path) -> dict:
         return _result(name, OK, "no memories yet (each new memory is filed when it is written)")
     if not status["built"]:
         if not memory_tree.TREE_BUILD_READY:
-            return _result(name, OK, "not built yet: waits for the recall settings (SIMP-D1-098, SIMP-D1-092); "
-                                     "the weekly memory sweep builds it after")
+            return _result(name, OK, "not built yet: the first build is switched off (memory_tree."
+                                     "TREE_BUILD_READY); the weekly memory sweep builds it once it is on")
         return _result(name, WARN, "not built yet",
                        "the weekly memory sweep builds it; to build now: simplex memory tree maintain")
     tree_state = _tree_upkeep_state(root)

@@ -254,7 +254,7 @@ step "9/9  mark onboarded + health check"
 "$PY" src/utils/agent_skills/init.py --mark-onboarded >/dev/null
 ok "database/config.json: onboarding_complete = true"
 # The memory tree upkeep once (SIMP-D1-147): nothing on a fresh clone; a re-run on a
-# machine with memories files and grows them. Never fails the install.
+# machine with memories builds the tree (or files and grows a built one). Never fails the install.
 "$PY" src/utils/agent_skills/memory/memory_tree_cli.py maintain 2>&1 | nocr | sed 's/^/    /' \
     || echo "    WARN memory tree upkeep failed (see above) — setup continues"
 set +e

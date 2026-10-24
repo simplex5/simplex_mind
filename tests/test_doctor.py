@@ -1505,15 +1505,15 @@ def _upkeep(root, at="2026-10-18T04:30:00Z", error=None, build=None):
     (root / "database" / "memory" / "memory_tree_state.json").write_text(json.dumps(state), encoding="utf-8")
 
 
-def test_memory_tree_check_unbuilt_is_ok_while_the_build_waits(fake_repo, monkeypatch):
+def test_memory_tree_check_unbuilt_is_ok_while_the_build_is_switched_off(fake_repo, monkeypatch):
     from memory import memory_tree
     monkeypatch.setattr(memory_tree, "TREE_BUILD_READY", False)
     root = fake_repo()
     _memory_db(root, 5, memories=3)
     res = doctor.check_memory_tree(root)
     assert (res["name"], res["level"], res["detail"], res["remedy"]) == (
-        "memory tree", doctor.OK, "not built yet: waits for the recall settings (SIMP-D1-098, SIMP-D1-092); "
-                                  "the weekly memory sweep builds it after", "")
+        "memory tree", doctor.OK, "not built yet: the first build is switched off (memory_tree.TREE_BUILD_READY); "
+                                  "the weekly memory sweep builds it once it is on", "")
 
 
 def test_memory_tree_check_unbuilt_warns_once_the_build_is_ready(fake_repo, monkeypatch):

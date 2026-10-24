@@ -291,6 +291,23 @@ class _Siblings:
         return self.free(parent, slug) and memory_tree._similar_sibling(
             self.conn, parent, path, memory_tree._default_name(path)) is None
 
+    def clears_both(self, parent: str, slug: str) -> bool:
+        """clears() both ways: the slug against every sibling and every
+        sibling against the slug, since apply checks a pair in file order and
+        difflib's ratio is not symmetric."""
+        if not self.clears(parent, slug):
+            return False
+        alone = _Siblings()
+        try:
+            alone.add(parent, slug)
+            rows = self.conn.execute("SELECT path FROM memory_nodes WHERE parent_path = ?", (parent,)).fetchall()
+            return all(alone.clears(parent, r["path"].rsplit("/", 1)[-1]) for r in rows)
+        finally:
+            alone.close()
+
+    def remove(self, parent: str, slug: str):
+        self.conn.execute("DELETE FROM memory_nodes WHERE path = ?", (f"{parent}/{slug}",))
+
     def count(self, parent: str) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE parent_path = ?", (parent,)).fetchone()[0]
 
@@ -308,25 +325,68 @@ def _slug_parts(terms: List[str]) -> List[str]:
     return parts
 
 
-def _auto_slug(terms: List[str], siblings: _Siblings, parent: str) -> str:
-    """DRAFT_NAME_TERMS terms joined by '-' ('cluster' when no term survives),
-    added under `parent`. When that slug is taken or too similar to a sibling,
-    the next pairs of distinctive terms are tried (the first term kept as long
-    as possible); only when none clears memory_tree's sibling check does the
-    slug get '-2', '-3' — still checked, the first free one when none clears."""
-    parts = _slug_parts(terms)
+def _slug_candidates(parts: List[str]) -> List[str]:
+    """Every DRAFT_NAME_TERMS-term slug of `parts` in order, the first term
+    kept as long as possible ('cluster' when too few terms survive)."""
     if len(parts) >= DRAFT_NAME_TERMS:
-        candidates = ["-".join(c) for c in combinations(parts, DRAFT_NAME_TERMS)]
-    else:
-        candidates = ["-".join(parts) or "cluster"]
-    chosen = next((slug for slug in candidates if siblings.clears(parent, slug)), None)
+        return ["-".join(c) for c in combinations(parts, DRAFT_NAME_TERMS)]
+    return ["-".join(parts) or "cluster"]
+
+
+def _auto_slug(terms: List[str], siblings: _Siblings, parent: str, subject: Optional[str] = None) -> str:
+    """The draft's one namer (SIMP-D1-172): DRAFT_NAME_TERMS terms joined by
+    '-' ('cluster' when no term survives), added under `parent`. When that
+    slug is taken or too similar to a sibling either way round (apply checks a
+    pair in file order), the next pairs of distinctive terms are tried (the
+    first term kept as long as possible), then, for a renamed subject node,
+    the subject with one of its terms. When none clears, the first pair (the
+    subject with its first term) gets the further terms appended in turn until
+    it clears. That always ends: a slug more than 1.5 times as long as a
+    sibling stays below a SIBLING_SIMILARITY of 0.8 against it, whatever they
+    share — so apply never refuses a name the draft chose."""
+    parts = _slug_parts(terms)
+    candidates = _slug_candidates(parts)
+    if subject:
+        candidates += [f"{subject}-{part}" for part in parts if part != subject]
+    chosen = next((slug for slug in candidates if siblings.clears_both(parent, slug)), None)
     if chosen is None:
-        base = candidates[0]
-        suffixed = [f"{base}-{n}" for n in range(2, siblings.count(parent) + 3)]
-        chosen = next((slug for slug in suffixed if siblings.clears(parent, slug)),
-                      next(slug for slug in suffixed if siblings.free(parent, slug)))
+        if subject:
+            chosen, used = "-".join([subject] + parts[:1]), 1
+        else:
+            chosen, used = candidates[0], DRAFT_NAME_TERMS
+        tail = (parts[used:] + parts) or ["node"]
+        n = 0
+        while not siblings.clears_both(parent, chosen):
+            chosen = f"{chosen}-{tail[n % len(tail)]}"
+            n += 1
     siblings.add(parent, chosen)
     return chosen
+
+
+def _subject_slugs(scope: str, subjects: Dict[str, List[int]], scorer: _TermScorer) -> Tuple[Dict[str, str], _Siblings]:
+    """{subject: slug} for one scope's subject nodes, and the siblings with
+    them and '<scope>/unsorted' added. A subject whose slug is too similar to
+    another subject's or to 'unsorted' (either way round) is renamed from its
+    own members' most distinctive terms by _auto_slug, in slug order; the
+    others keep their slug. Nothing in the result fails apply's sibling check."""
+    siblings = _Siblings()
+    names = sorted(set(subjects) | {UNSORTED})
+    for slug in names:
+        siblings.add(scope, slug)
+    colliding = []
+    for slug in names:
+        if slug == UNSORTED:
+            continue
+        siblings.remove(scope, slug)
+        if not siblings.clears_both(scope, slug):
+            colliding.append(slug)
+        siblings.add(scope, slug)
+    for slug in colliding:
+        siblings.remove(scope, slug)
+    renamed = {slug: slug for slug in subjects}
+    for slug in colliding:
+        renamed[slug] = _auto_slug(scorer.terms(sorted(subjects[slug]), scope), siblings, scope, subject=slug)
+    return renamed, siblings
 
 
 # --- draft ------------------------------------------------------------------
@@ -416,10 +476,8 @@ def _draft_scope(scope: str, members: List[sqlite3.Row], subject_of: Dict[int, O
         subjects[UNSORTED] += unsorted
         unsorted = []
 
-    siblings = _Siblings()
-    for slug in sorted(set(subjects) | {UNSORTED}):
-        siblings.add(scope, slug)
-    level1 = [{"slug": slug, "seed": f"subject {slug}", "ids": sorted(ids)} for slug, ids in subjects.items()]
+    slugs, siblings = _subject_slugs(scope, subjects, scorer)
+    level1 = [{"slug": slugs[slug], "seed": f"subject {slug}", "ids": sorted(ids)} for slug, ids in subjects.items()]
     for g in sorted((sorted(g) for g in clusters), key=lambda g: g[0]):
         level1.append({"slug": _auto_slug(scorer.terms(g, scope), siblings, scope), "seed": "cluster", "ids": g})
     nodes = []
@@ -950,7 +1008,8 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
 # sources (R1). Each step is guarded: one that fails is reported in `errors`
 # and the others still run; maintain never raises.
 
-WAITING_REASON = "waits for the recall settings (SIMP-D1-098, SIMP-D1-092)"
+# Read as "the first build <reason>", the words doctor uses for an unbuilt tree.
+WAITING_REASON = "is switched off (memory_tree.TREE_BUILD_READY)"
 AUTO_DESCRIPTION = "Memories about {terms}."     # an automatic node's description, from its terms
 AUTO_DESCRIPTION_EMPTY = "Memories grouped by the weekly memory tree upkeep."
 
@@ -1249,15 +1308,13 @@ def _file_step(dry_run: bool, result: Dict[str, Any]) -> None:
 
 def _grow_slugs(terms: List[str], siblings: _Siblings, parent: str) -> List[Tuple[str, bool]]:
     """The slugs a grown node tries, in order, as (slug, allow_similar): the
-    draft's own candidates (_auto_slug's term pairs), then the first 3 and 4
-    terms, each kept only when it clears memory_tree's sibling rule; last the
-    draft's suffixed fallback, added with allow_similar so that no group stays
-    in unsorted for want of a name."""
+    draft's term pairs (_slug_candidates), then the first 3 and 4 terms, each
+    kept only when it clears memory_tree's sibling rule; last the first pair
+    with the first free '-2', '-3' suffix, added with allow_similar so that no
+    group stays in unsorted for want of a name (SIMP-D1-147 R; the draft itself
+    never uses a suffix, SIMP-D1-172)."""
     parts = _slug_parts(terms)
-    if len(parts) >= DRAFT_NAME_TERMS:
-        candidates = ["-".join(c) for c in combinations(parts, DRAFT_NAME_TERMS)]
-    else:
-        candidates = ["-".join(parts) or "cluster"]
+    candidates = _slug_candidates(parts)
     for n in (3, 4):
         longer = "-".join(parts[:n])
         if len(parts) >= n and longer not in candidates:

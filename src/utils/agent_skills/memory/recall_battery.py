@@ -66,23 +66,34 @@ TREES = ("as-built", "refiled")
 V0_TAKE = 2   # ruling R3: the old hook showed at most 2
 SWEEP_FLOORS = tuple(round(0.50 + 0.05 * i, 2) for i in range(10))   # 0.50 ... 0.95
 
-_LIVE = memory_tree.LIVE
+# The live recall as it was measured until SIMP-D1-172 (round 4, rework 3),
+# every field written out so V0-V5 keep their meaning: it never follows the
+# live constants (memories #538, #543). Live recall runs V3 at floor 0.55 since.
+_ROUND4 = memory_tree.RecallConfig(
+    w_prompt=1.0, w_turns=(0.6, 0.4, 0.25), w_ticket=0.5, terms_per_source=8,
+    root_project=1.0, root_global=0.7, inherit=0.3, trickle=0.05, own_full=0.8, term_max=0.5,
+    w_meaning=0.5, cos_base=0.6, text_base=0.7, imp_step=0.05, show_floor=0.9, unsorted_gate=0.9,
+    max_entries=4, max_chars=4000, max_per_node=2, min_bm25=0.35, strong_bm25=0.6, min_hits=2,
+    min_coverage=0.34, strong_coverage=0.4, min_embed_tokens=4, noise_df_share=0.2,
+    noise_df_min_pool=20, min_cosine=0.7, min_combined=0.45,
+    own_match="capped", text_mode="situation", unsorted_pool="whole", admit_needs_prompt=False)
+V0_CFG = _ROUND4   # V0 has no tree setting; its analyse() reads the flat-match fields from this
 VARIANTS = {
     "V0": None,   # memory_recall.analyse() over the pool on the prompt alone, the first V0_TAKE admitted
-    "V1": replace(_LIVE, own_match="sum", own_full=3.0, imp_step=0.15, show_floor=0.92, unsorted_gate=0.92,
+    "V1": replace(_ROUND4, own_match="sum", own_full=3.0, imp_step=0.15, show_floor=0.92, unsorted_gate=0.92,
                   text_mode="prompt", text_base=0.7, terms_per_source=None, max_per_node=None,
                   unsorted_pool="subpool"),
-    "V2": replace(_LIVE, term_max=1.0, text_base=0.4, show_floor=0.65, unsorted_gate=0.65, max_per_node=None),
-    "V3": replace(_LIVE, term_max=1.0),
-    "V4": _LIVE,
-    "V5": replace(_LIVE, admit_needs_prompt=True),
+    "V2": replace(_ROUND4, term_max=1.0, text_base=0.4, show_floor=0.65, unsorted_gate=0.65, max_per_node=None),
+    "V3": replace(_ROUND4, term_max=1.0),
+    "V4": _ROUND4,
+    "V5": replace(_ROUND4, admit_needs_prompt=True),
 }
 WHAT = {
     "V0": "old flat recall",
     "V1": "round 1, 4a build",
     "V2": "round 2, rework 1",
-    "V3": "round 3, rework 2",
-    "V4": "round 4, rework 3 (= LIVE)",
+    "V3": "round 3, rework 2 (live at floor 0.55 since SIMP-D1-172)",
+    "V4": "round 4, rework 3 (the old live setting, frozen)",
     "V5": "turns pick the branch, admission needs the message",
 }
 REFILE_WITH = "V4"
@@ -312,7 +323,7 @@ def _decision_lit(case: dict, cfg, pool: list, specificity: dict, embed=None):
     "unsorted": the pool ids in the unsorted tier (under an unsorted node, a
     root only, or unfiled)}. V0 walks no tree: nothing lit, the tier closed."""
     if cfg is None:
-        result = memory_recall.analyse(case["prompt"], pool, embed=embed)
+        result = memory_recall.analyse(case["prompt"], pool, embed=embed, cfg=V0_CFG)
         return ([r["entry"]["id"] for r in result["rows"] if r["path"] != "none"][:V0_TAKE], result["embed"],
                 {"lit": [], "unsorted_open": False, "unsorted": []})
     result = decide(case, cfg, pool, specificity, embed)
@@ -528,8 +539,8 @@ def report(name: str, cases: list, db: Path, file_sha: str, variants: list, tree
                     rows.append([_floor(floor), s["recall"], s["noise"], s["quiet"]])
                 lines += _table(["floor", "recall", "noise per message", "quiet kept quiet"], rows)
     lines += ["", "## Appendix: the variants", "",
-              f"V0 ({WHAT['V0']}) has no RecallConfig: memory_recall.analyse(prompt, pool) on the prompt alone, "
-              f"the first {V0_TAKE} rows whose path is not none (ruling R3), at LIVE's flat-match fields "
+              f"V0 ({WHAT['V0']}) walks no tree: memory_recall.analyse(prompt, pool) on the prompt alone, "
+              f"the first {V0_TAKE} rows whose path is not none (ruling R3), at V4's flat-match fields "
               f"(column V4). In a floor sweep a variant runs with show_floor and unsorted_gate both set to the "
               f"floor and every other field as below.", "",
               "Known limit: memory_db.scope_predicate compares expires_at with the run date, not the case's "

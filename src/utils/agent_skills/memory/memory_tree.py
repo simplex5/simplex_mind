@@ -62,10 +62,10 @@ SUGGEST_MIN_SCORE = 0.6    # nearest_nodes() drops nodes scoring below this
 LINK_SOURCES = ('write', 'backfill', 'miss', 'manual')
 DERIVED_SOURCES = ('name', 'description', 'member')   # rebuilt; 'miss'/'manual' survive
 # The first automatic build of a machine's tree (memory_tree_backfill.maintain,
-# SIMP-D1-147) waits for the recall scoring battery's chosen settings
-# (SIMP-D1-098): the commit that makes the chosen RecallConfig the default sets
-# this True (SIMP-D1-092), and every machine then builds on its next upkeep.
-TREE_BUILD_READY = False
+# SIMP-D1-147) waited for the recall scoring battery's chosen settings
+# (SIMP-D1-098): they are the default since SIMP-D1-172 (SIMP-D1-092 step 4),
+# so every machine builds its first tree on its next weekly upkeep.
+TREE_BUILD_READY = True
 
 
 # --- terms ------------------------------------------------------------------
@@ -1290,24 +1290,29 @@ def situation_from_terms(stored) -> Optional[List[List[Any]]]:
 # A node's own match saturates in [0, 1] (R23); a memory under a lit node is
 # scored mainly by the strength of the path that reaches it, its own words
 # against the situation only adjusting it (memory #226, replacing R24).
-# Constants are tuned only through `simplex memory explain --eval` (rework 2,
-# path-led, memory #226, 25 logged prompts): with three turns some node lights
-# at full strength on nearly every prompt, so a memory there scores
-# TEXT_BASE x imp before its words; SHOW_FLOOR 0.9 is the lowest floor at which
-# short task prompts admit nothing (0.85: 13 new admits, 0.75: 22).
+# TERM_MAX, SHOW_FLOOR and UNSORTED_GATE come from the recall comparison of 150
+# real messages judged by Sonnet medium, Opus low and Opus high (SIMP-D1-172,
+# memory #537): the battery's V3 at floor 0.55 was the only system that reached
+# a needed memory more often than the old recall under every judge (needed-hit
+# rate +0.27, +0.27, +0.15) at about 0.5 more off-topic memories per message.
+# The old live setting (TERM_MAX 0.5, floors 0.9) is kept frozen as the
+# battery's V4. Some node lights at full strength on nearly every prompt, so a
+# memory there scores TEXT_BASE x imp before its words: at 0.55 that alone
+# admits it (path-only admission, SIMP-D1-172 F3).
 
 ROOT_PROJECT = 1.0     # strength of the current scope's root
 ROOT_GLOBAL = 0.7      # ...of the global root on a project branch
 INHERIT = 0.3          # share of the parent's strength a child keeps without matching
 TRICKLE = 0.05         # children below this strength are not followed
 OWN_FULL = 0.8         # an own match (0-1, R23) at or above this earns the full share
-TERM_MAX = 0.5         # one matched term gives at most this much own match (R27): full light needs 2+ terms or meaning
+TERM_MAX = 1.0         # one matched term gives at most this much own match (R27); 1.0 = no cap: one strong term lights a node fully
 W_MEANING = 0.5        # weight of the situation embedding's meaning match
 COS_BASE = 0.60        # cosine at which meaning starts counting
 TEXT_BASE = 0.7        # share of a memory's score its path gives; its own words adjust the rest (memory #226)
 IMP_STEP = 0.05        # memory score per importance point above or below 6: a near-tie breaker
-SHOW_FLOOR = 0.9       # a sorted memory is admitted at this score (> ROOT_PROJECT x INHERIT x 1.0 x imp(10) = 0.36)
-UNSORTED_GATE = 0.9    # the unsorted tier opens when the best sorted score is below this: no sorted memory admitted
+SHOW_FLOOR = 0.55      # a sorted memory is admitted at this score; > ROOT_PROJECT x INHERIT x 1.0 x imp(10) = 0.36,
+                       # but < TEXT_BASE x imp(6) = 0.7: under a fully lit node its words do not gate admission
+UNSORTED_GATE = 0.55   # the unsorted tier opens when the best sorted score is below this: no sorted memory admitted
 ARCHIVE_GATE = 0.5     # the archive tier opens below this (piece 4b; unused until then)
 UNSORTED = "unsorted"  # last segment of each scope's level-1 holding node (memory #221)
 
