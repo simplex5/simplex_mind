@@ -38,7 +38,11 @@ ROUND4 = {"w_prompt": 1.0, "w_turns": (0.6, 0.4, 0.25), "w_ticket": 0.5, "terms_
           "min_bm25": 0.35, "strong_bm25": 0.6, "min_hits": 2, "min_coverage": 0.34, "strong_coverage": 0.4,
           "min_embed_tokens": 4, "noise_df_share": 0.2, "noise_df_min_pool": 20, "min_cosine": 0.7,
           "min_combined": 0.45, "own_match": "capped", "text_mode": "situation", "unsorted_pool": "whole",
-          "admit_needs_prompt": False}
+          "admit_needs_prompt": False, "node_min_terms": 1, "min_text": 0.0,
+          "restore_power": 0.0}
+# V6 (SIMP-D1-173, memory #547): V3 at floor 0.55 with the generic-word fix; live recall since.
+V6 = {**ROUND4, "term_max": 1.0, "show_floor": 0.55, "unsorted_gate": 0.55, "node_min_terms": 3, "min_text": 0.1,
+      "restore_power": 1.5}
 
 
 def _sha(path: Path) -> str:
@@ -265,14 +269,13 @@ def test_run_refuses_when_the_prompt_embedding_is_unavailable(bat, monkeypatch, 
     assert _main("run", "--file", short, "--db", bat.snap, "--out", out) == 0 and out.exists()
 
 
-def test_live_is_v3_at_floor_055_and_the_first_tree_build_is_ready():
-    """SIMP-D1-172: live recall is the battery's V3 at the sweep point 0.55, and the weekly
-    upkeep may build a machine's first tree."""
+def test_live_is_v6_and_the_first_tree_build_is_ready():
+    """SIMP-D1-173: live recall is the battery's V6, V3 at the sweep point 0.55 with the
+    generic-word fix, pinned to literals; the weekly upkeep may build a machine's first tree."""
+    assert _fields(memory_tree.LIVE) == V6
+    assert memory_tree.LIVE == recall_battery.VARIANTS["V6"]
     v3_at_055 = dict(recall_battery._points("V3", sweep=True))[0.55]
-    assert memory_tree.LIVE == replace(recall_battery.VARIANTS["V3"], show_floor=0.55, unsorted_gate=0.55)
-    assert memory_tree.LIVE == v3_at_055
-    live = memory_tree.LIVE
-    assert (live.term_max, live.show_floor, live.unsorted_gate) == (1.0, 0.55, 0.55)
+    assert _fields(v3_at_055) == {**V6, "node_min_terms": 1, "min_text": 0.0, "restore_power": 0.0}   # V6 = V3@0.55 + the fix
     assert memory_tree.TREE_BUILD_READY is True
 
 
@@ -295,6 +298,7 @@ def test_the_variants_stay_frozen_at_the_old_live_setting():
                                 "unsorted_gate": 0.65, "max_per_node": None}
     assert _fields(v["V3"]) == {**ROUND4, "term_max": 1.0}
     assert _fields(v["V5"]) == {**ROUND4, "admit_needs_prompt": True}
+    assert _fields(v["V6"]) == V6
     assert recall_battery.REFILE_WITH == "V4"
 
 

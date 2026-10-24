@@ -296,7 +296,7 @@ def test_pool_names_the_systems_and_the_sweep_points(ev):
     code, plain = _pool(ev, sample)
     assert code == 0
     assert [s["name"] for s in plain["systems"]] == ["old", "today", "tree:V1", "tree:V2", "tree:V3", "tree:V4",
-                                                     "tree:V5"]
+                                                     "tree:V5", "tree:V6"]
     assert plain["systems"][:3] == [{"name": "old", "db": "notree", "variant": "V0", "floor": None},
                                     {"name": "today", "db": "notree", "variant": "V4", "floor": 0.9},
                                     {"name": "tree:V1", "db": "tree", "variant": "V1", "floor": 0.92}]
@@ -304,12 +304,16 @@ def test_pool_names_the_systems_and_the_sweep_points(ev):
     code, swept = _pool(ev, sample, "--sweep", out=ev.tmp / "swept.json")
     assert code == 0
     names = [s["name"] for s in swept["systems"]]
-    expected = 1 + sum(len(recall_battery._points(v, True)) for v in ("V4", "V1", "V2", "V3", "V4", "V5"))
+    expected = 1 + sum(len(recall_battery._points(v, True)) for v in ("V4", "V1", "V2", "V3", "V4", "V5", "V6"))
     assert len(names) == len(set(names)) == expected
     assert names[:3] == ["old", "today", "today@0.50"] and "today@0.90" not in names
     assert "tree:V1@0.90" in names and "tree:V1@0.92" not in names and not any(n.startswith("old@") for n in names)
     point = next(s for s in swept["systems"] if s["name"] == "tree:V4@0.75")
     assert point == {"name": "tree:V4@0.75", "db": "tree", "variant": "V4", "floor": 0.75}
+    # SIMP-D1-173: V6 (live) runs at its own floor 0.55 beside V3's sweep point 0.55.
+    assert next(s for s in swept["systems"] if s["name"] == "tree:V6") == \
+        {"name": "tree:V6", "db": "tree", "variant": "V6", "floor": 0.55}
+    assert "tree:V3@0.55" in names and "tree:V6@0.55" not in names
     assert list(swept["messages"][0]["shown"]) == names
 
 
@@ -390,7 +394,7 @@ def test_pool_output_is_byte_identical_for_the_same_inputs(ev, capsys):
     captured = capsys.readouterr()
     assert "pool: no-tree copy 2/2 messages" in captured.err and "pool: tree copy 2/2 messages" in captured.err
     last = captured.out.strip().splitlines()[-1]
-    assert re.fullmatch(rf"OK pool written to {re.escape(str(two))}: 2 messages, 62 systems, \d+ pooled memories "
+    assert re.fullmatch(rf"OK pool written to {re.escape(str(two))}: 2 messages, 72 systems, \d+ pooled memories "
                         r"\(mean \d+\.\d per message\), \d+\.\ds", last), last
 
     def stable(path):
@@ -444,7 +448,7 @@ def test_pool_takes_several_tree_copies_bare_and_named(ev, capsys):
     # Only a named copy: tree_db is that copy, and no bare name appears.
     code, only = _pool_with(ev, sample, ["--tree-db", f"addr={addr}"], out=ev.tmp / "only.json")
     assert code == 0 and only["tree_db"] == recall_eval._file(addr) and list(only["tree_dbs"]) == ["addr"]
-    assert [s["name"] for s in only["systems"]] == ["old", "today"] + [f"tree.addr:V{i}" for i in range(1, 6)]
+    assert [s["name"] for s in only["systems"]] == ["old", "today"] + [f"tree.addr:V{i}" for i in range(1, 7)]
     assert "pool: tree copy addr 1/1 messages" in capsys.readouterr().err
 
 
@@ -510,7 +514,7 @@ def test_pool_routed_holds_the_pooled_ids_under_a_lit_node(ev, monkeypatch):
     with memory_tree.memory_db.use_db(ev.tree):
         links = recall_eval._links()
         case = recall_eval.case_of(json.loads(sample.read_text(encoding="utf-8"))["messages"][0])
-        walked = recall_battery.run_tree([case], ["V1", "V2", "V3", "V4", "V5"], True, recall_battery._embedder(),
+        walked = recall_battery.run_tree([case], ["V1", "V2", "V3", "V4", "V5", "V6"], True, recall_battery._embedder(),
                                          with_lit=True)
     tier = {}
     for variant, name in recall_eval.TREE_VARIANTS:

@@ -229,7 +229,7 @@ Automatic filing 2026-10-22 (SIMP-D1-147, the user's decision that no person or 
 memories): on a built tree every write is filed as it is made (best node at 0.60 or more, else
 `<scope>/unsorted`), and the weekly memory sweep runs the tree upkeep (`simplex memory tree
 maintain`): files leftovers, grows new nodes out of unsorted, and builds a machine's first tree on
-its own: `TREE_BUILD_READY` is set since SIMP-D1-172, which made the battery's V3 at floor 0.55 live recall's setting.
+its own: `TREE_BUILD_READY` is set since SIMP-D1-172, which made the battery's V3 at floor 0.55 live recall's setting; since SIMP-D1-173 live recall is the battery's V6 (V3 at 0.55, where one word alone no longer lights a node, and a memory carrying the situation's words wins back its node's full lighting in step with text^`RESTORE_POWER` 1.5, and a memory's score falls in step when its own words carry under `MIN_TEXT` 0.1 of the situation).
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review

@@ -1298,7 +1298,21 @@ def situation_from_terms(stored) -> Optional[List[List[Any]]]:
 # The old live setting (TERM_MAX 0.5, floors 0.9) is kept frozen as the
 # battery's V4. Some node lights at full strength on nearly every prompt, so a
 # memory there scores TEXT_BASE x imp before its words: at 0.55 that alone
-# admits it (path-only admission, SIMP-D1-172 F3).
+# admitted it (path-only admission, SIMP-D1-172 F3), and one ordinary word the
+# node carries ('clear', 'layer') lit it fully. Since SIMP-D1-173 (the
+# battery's V6) a node's keyword match grows with the number of situation
+# terms it carries up to NODE_MIN_TERMS, a memory carrying the situation's
+# words wins back that lighting in step with text^RESTORE_POWER (so one
+# specific word still reaches a memory that matches it; and a memory carrying
+# only the lighting word wins it all back when the pool carries no other of
+# the situation's words, since text counts only those: the known limit of
+# ruling memory #554), and a memory's score
+# falls in step with its own words below MIN_TEXT of the situation (a ramp to
+# 0, no cutoff: memory #360, ruling memory #548), whatever its path. Replayed
+# on the comparison's 150 messages against their judges' ratings: about 0.3-0.4
+# fewer off-topic memories per message at about the same needed-hit rate, an
+# in-sample point value (the values were chosen on that same sample), not yet
+# confirmed on a fresh one (SIMP-D1-173).
 
 ROOT_PROJECT = 1.0     # strength of the current scope's root
 ROOT_GLOBAL = 0.7      # ...of the global root on a project branch
@@ -1311,8 +1325,11 @@ COS_BASE = 0.60        # cosine at which meaning starts counting
 TEXT_BASE = 0.7        # share of a memory's score its path gives; its own words adjust the rest (memory #226)
 IMP_STEP = 0.05        # memory score per importance point above or below 6: a near-tie breaker
 SHOW_FLOOR = 0.55      # a sorted memory is admitted at this score; > ROOT_PROJECT x INHERIT x 1.0 x imp(10) = 0.36,
-                       # but < TEXT_BASE x imp(6) = 0.7: under a fully lit node its words do not gate admission
+                       # but < TEXT_BASE x imp(6) = 0.7: under a fully lit node, words past MIN_TEXT do not gate admission
 UNSORTED_GATE = 0.55   # the unsorted tier opens when the best sorted score is below this: no sorted memory admitted
+NODE_MIN_TERMS = 3     # a node's keyword match counts in full from this many matched situation terms; one term gives a third
+MIN_TEXT = 0.1         # a memory's score x min(1, text / MIN_TEXT): falls to 0 as its own words' share of the situation does
+RESTORE_POWER = 1.5    # a memory's strength regains text^this of the lighting NODE_MIN_TERMS took from its node
 ARCHIVE_GATE = 0.5     # the archive tier opens below this (piece 4b; unused until then)
 UNSORTED = "unsorted"  # last segment of each scope's level-1 holding node (memory #221)
 
@@ -1342,7 +1359,13 @@ class RecallConfig:
       words include a prompt term or the prompt embedding's cosine against its
       own reaches min_cosine.
     terms_per_source None gives every term of a turn or ticket; max_per_node
-    None lifts the per-node cap."""
+    None lifts the per-node cap. node_min_terms 1 and min_text 0.0 are the
+    walk before SIMP-D1-173: a node's keyword match is scaled by min(1,
+    matched terms / node_min_terms), and a memory's score by min(1, text /
+    min_text) (1 when min_text is 0); restore_power 0.0 (or node_min_terms
+    1) gives a memory no lighting back: above 0, a memory's strength is its
+    node's strength plus text^restore_power x what breadth took from it (the
+    node's strength in a flow without breadth, minus its strength)."""
     # the situation
     w_prompt: float = W_PROMPT
     w_turns: Tuple[float, ...] = W_TURNS
@@ -1361,6 +1384,9 @@ class RecallConfig:
     imp_step: float = IMP_STEP
     show_floor: float = SHOW_FLOOR
     unsorted_gate: float = UNSORTED_GATE
+    node_min_terms: int = NODE_MIN_TERMS
+    min_text: float = MIN_TEXT
+    restore_power: float = RESTORE_POWER
     # the selection and the flat match (memory_recall)
     max_entries: int = _recall.MAX_ENTRIES
     max_chars: int = _recall.MAX_CHARS
@@ -1386,6 +1412,10 @@ class RecallConfig:
                               ("unsorted_pool", UNSORTED_POOLS)):
             if getattr(self, name) not in allowed:
                 raise ValueError(f"RecallConfig.{name} {getattr(self, name)!r}: one of {', '.join(allowed)}")
+        if self.node_min_terms < 1:
+            raise ValueError(f"RecallConfig.node_min_terms {self.node_min_terms!r}: 1 or more")
+        if self.restore_power < 0:
+            raise ValueError(f"RecallConfig.restore_power {self.restore_power!r}: 0 or more")
 
 
 LIVE = RecallConfig()
@@ -1393,7 +1423,7 @@ LIVE = RecallConfig()
 # The numeric fields read back by resolve_config(): field name = constant name, lowercased.
 _TREE_FIELDS = ("w_prompt", "w_turns", "w_ticket", "terms_per_source", "root_project", "root_global",
                 "inherit", "trickle", "own_full", "term_max", "w_meaning", "cos_base", "text_base",
-                "imp_step", "show_floor", "unsorted_gate")
+                "imp_step", "show_floor", "unsorted_gate", "node_min_terms", "min_text", "restore_power")
 _RECALL_FIELDS = ("max_entries", "max_chars", "max_per_node", "min_bm25", "strong_bm25", "min_hits",
                   "min_coverage", "strong_coverage", "min_embed_tokens", "noise_df_share",
                   "noise_df_min_pool", "min_cosine", "min_combined")
@@ -1548,15 +1578,26 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
     - lit: [{path, name, own, strength}] for every node the flow reached at
       TRICKLE or more, brightest first (scope roots and unsorted nodes are
       never lit). own = _saturate(min(TERM_MAX, weight x specificity x
-      keyword weight) per matched term (R27), then with W_MEANING x meaning)
-      lies in [0, 1] (R23);
-    - memories: {entry_id: {score, node, strength, text, words}} for each
+      keyword weight) per matched term (R27) x min(1, matched terms /
+      NODE_MIN_TERMS), then with W_MEANING x meaning) lies in [0, 1] (R23);
+      strength is the flow under these own matches;
+    - memories: {entry_id: {score, node, strength, node_strength, ramp, text,
+      words}} for each
       memory of `entries` (a pool of memory dicts with id, importance,
       content; None = every active memory linked in the walked scopes) linked
-      under a lit node: best strength among its lit nodes x (TEXT_BASE +
+      under a lit node: best strength among its lit nodes, each raised by
+      text^RESTORE_POWER x (its strength in a flow without NODE_MIN_TERMS's
+      breadth - its strength), so a memory carrying the situation's words
+      wins back the node's full lighting (SIMP-D1-173 F3; text counts only the
+      situation terms some pool memory carries, so a memory carrying just the
+      one word that lit its node, when the pool carries no other of the
+      situation's words, wins it all back: the known limit of ruling memory
+      #554), x (TEXT_BASE +
       (1 - TEXT_BASE) x text) x importance_factor, text and words from
       text_match over the pool; the path gives TEXT_BASE of the score
-      (memory #226);
+      (memory #226), x min(1, text / MIN_TEXT) (a ramp, never a cutoff:
+      memory #360); node_strength is the node's own strength (as in lit),
+      ramp that factor;
     - placed: {entry_id: {tier, nodes}} for every memory linked in the walked
       scopes: tier 'sorted' when one link is under a node that is neither a
       root nor an unsorted node, else 'unsorted';
@@ -1583,38 +1624,52 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
     top = max(idf.values()) if idf else 0.0
     matched = {t: (v / top if top else 0.0) for t, v in idf.items()}
 
+    # A memory's own words can win back the lighting breadth took from its node: a second flow
+    # without breadth, needed only when breadth can bite (SIMP-D1-173 F3).
+    restoring = cfg.node_min_terms > 1 and cfg.restore_power > 0
     own: Dict[str, float] = {}
+    own_unscaled: Dict[str, float] = {}
     for path, node in nodes.items():
         node_terms = keywords.get(node["id"], {})
         parts = [situation_weight[t] * matched[t] * w for t, w in node_terms.items() if t in matched]
         by_meaning = cfg.w_meaning * meaning(embedding, node["embedding"], cfg)
+        # One matched term alone lights a node only part of the way (SIMP-D1-173).
+        breadth = min(1.0, len(parts) / cfg.node_min_terms)
         if cfg.own_match == "sum":   # round 1: uncapped, unsaturated
-            own[path] = sum(parts) + by_meaning
+            own[path] = sum(parts) * breadth + by_meaning
+            own_unscaled[path] = sum(parts) + by_meaning
         else:
-            own[path] = _saturate([_saturate(min(cfg.term_max, p) for p in parts), by_meaning])
+            keyword = _saturate(min(cfg.term_max, p) for p in parts)
+            own[path] = _saturate([keyword * breadth, by_meaning])
+            own_unscaled[path] = _saturate([keyword, by_meaning])
 
     children: Dict[str, List[str]] = {}
     for path, node in nodes.items():
         if node["parent_path"] is not None and not is_unsorted(path):
             children.setdefault(node["parent_path"], []).append(path)
 
-    strength: Dict[str, float] = {}
+    def run_flow(own_of: Dict[str, float]) -> Dict[str, float]:
+        reached: Dict[str, float] = {}
 
-    def flow(parent: str, parent_strength: float) -> None:
-        kids = children.get(parent, [])
-        if not kids:
-            return
-        share_of = max(max(own[k] for k in kids), cfg.own_full)
-        for kid in kids:
-            s = parent_strength * (cfg.inherit + (1 - cfg.inherit) * own[kid] / share_of)
-            if s < cfg.trickle or s <= strength.get(kid, 0.0):
-                continue
-            strength[kid] = s
-            if _depth(kid) < MAX_DEPTH:
-                flow(kid, s)
+        def flow(parent: str, parent_strength: float) -> None:
+            kids = children.get(parent, [])
+            if not kids:
+                return
+            share_of = max(max(own_of[k] for k in kids), cfg.own_full)
+            for kid in kids:
+                s = parent_strength * (cfg.inherit + (1 - cfg.inherit) * own_of[kid] / share_of)
+                if s < cfg.trickle or s <= reached.get(kid, 0.0):
+                    continue
+                reached[kid] = s
+                if _depth(kid) < MAX_DEPTH:
+                    flow(kid, s)
 
-    for root, root_strength in roots:
-        flow(root, root_strength)
+        for root, root_strength in roots:
+            flow(root, root_strength)
+        return reached
+
+    strength = run_flow(own)
+    unscaled = run_flow(own_unscaled) if restoring else {}
 
     lit = sorted(({"path": p, "name": nodes[p]["name"], "own": round(own[p], 4), "strength": round(s, 4)}
                   for p, s in strength.items()), key=lambda n: (-n["strength"], n["path"]))
@@ -1638,14 +1693,22 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
     texts = text_match(text_weight, entries, cfg)
     memories = {}
     for e in entries:
-        reached = [(strength[p], p) for p in by_entry.get(e["id"], []) if p in strength]
+        text, words = texts.get(e["id"], (0.0, []))
+        if restoring:   # strength + text^restore_power x the lighting breadth took (never less)
+            back = min(1.0, text) ** cfg.restore_power
+            reached = [(strength.get(p, 0.0) + back * max(0.0, unscaled.get(p, 0.0) - strength.get(p, 0.0)), p)
+                       for p in by_entry.get(e["id"], []) if p in strength or p in unscaled]
+        else:
+            reached = [(strength[p], p) for p in by_entry.get(e["id"], []) if p in strength]
         if not reached:
             continue
         best, node = max(reached, key=lambda r: (r[0], r[1]))
-        text, words = texts.get(e["id"], (0.0, []))
+        # Few own words lower the score in step, down to 0 with none (SIMP-D1-173, memory #548).
+        ramp = min(1.0, text / cfg.min_text) if cfg.min_text > 0 else 1.0
         memories[e["id"]] = {"score": best * (cfg.text_base + (1 - cfg.text_base) * text)
-                             * importance_factor(e.get("importance"), cfg),
-                             "node": node, "strength": best, "text": text, "words": words}
+                             * importance_factor(e.get("importance"), cfg) * ramp,
+                             "node": node, "strength": best, "node_strength": strength.get(node, 0.0),
+                             "ramp": ramp, "text": text, "words": words}
     return {"lit": lit, "memories": memories, "placed": placed,
             "names": {p: n["name"] for p, n in nodes.items()}, "matched": matched}
 

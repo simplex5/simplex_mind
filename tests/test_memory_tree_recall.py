@@ -32,7 +32,11 @@ OLD_LIVE = memory_tree.RecallConfig(
     max_entries=4, max_chars=4000, max_per_node=2, min_bm25=0.35, strong_bm25=0.6, min_hits=2,
     min_coverage=0.34, strong_coverage=0.4, min_embed_tokens=4, noise_df_share=0.2,
     noise_df_min_pool=20, min_cosine=0.7, min_combined=0.45,
-    own_match="capped", text_mode="situation", unsorted_pool="whole", admit_needs_prompt=False)
+    own_match="capped", text_mode="situation", unsorted_pool="whole", admit_needs_prompt=False,
+    node_min_terms=1, min_text=0.0, restore_power=0.0)
+# The live setting from SIMP-D1-172 to SIMP-D1-173 (the battery's V3 at floor 0.55): one matched term
+# lights a node fully, and a memory under a fully lit node is admitted on its path alone.
+V3_AT_055 = dataclasses.replace(OLD_LIVE, term_max=1.0, show_floor=0.55, unsorted_gate=0.55)
 
 
 @pytest.fixture
@@ -148,7 +152,8 @@ def test_inherit_flow_reaches_an_unmatched_child_but_stays_below_the_show_floor(
     assert lit["alpha/internal-baffles/storage"]["strength"] == pytest.approx(parent * memory_tree.INHERIT)
     result = memory_recall.decide(BAFFLE_TURN, memory_recall.candidates(set(), "alpha"), terms, "alpha")
     row = next(r for r in result["rows"] if r["entry"]["id"] == child)
-    assert row["match"] == "tree" and 0 < row["score"] < memory_tree.SHOW_FLOOR and not row["admitted"]
+    assert row["match"] == "tree" and row["strength"] == pytest.approx(parent * memory_tree.INHERIT)
+    assert row["score"] < memory_tree.SHOW_FLOOR and not row["admitted"]
 
 
 def test_unsorted_nodes_are_never_lit_and_roots_hold_no_sorted_memory(env):
@@ -302,9 +307,10 @@ def test_one_node_alone_gives_at_most_max_per_node(env):
 
 
 def test_the_path_leads_a_strongly_lit_node_with_weak_words_beats_a_weak_node_with_strong_words(env):
-    """Memory #226: the path's strength leads, the memory's own words only adjust it."""
+    """Memory #226: the path's strength leads, the memory's own words only adjust it (weak words:
+    above MIN_TEXT, SIMP-D1-173, far below the strong ones)."""
     _baffle_tree(env)
-    weak_words = env.add("Plates are made; reshape parts around them.", importance=7,
+    weak_words = env.add("Plates are made; reshape parts around the corner mounts.", importance=7,
                          path="alpha/internal-baffles")
     env.node("alpha/paint-shop/primer", description="primer coats and sanding grit")
     strong_words = env.add(BAFFLE_TURN, importance=7, path="alpha/paint-shop/primer")   # under a weakly lit parent
@@ -312,7 +318,7 @@ def test_the_path_leads_a_strongly_lit_node_with_weak_words_beats_a_weak_node_wi
     rows = {r["entry"]["id"]: r for r in memory_recall.decide(
         PROMPT, memory_recall.candidates(set(), "alpha"), terms, "alpha")["rows"]}
     assert rows[weak_words]["strength"] > rows[strong_words]["strength"]
-    assert rows[strong_words]["text"] > rows[weak_words]["text"]
+    assert rows[strong_words]["text"] > rows[weak_words]["text"] >= memory_tree.MIN_TEXT
     assert rows[weak_words]["score"] > rows[strong_words]["score"]
 
 
@@ -519,11 +525,13 @@ def test_a_nodes_own_match_saturates(env):
     env.node("alpha/broad", description=" ".join(f"word{i}" for i in range(20)))
     env.node("alpha/narrow", name="baffle", description="baffle plates")
     turns = [" ".join(f"word{i}" for i in range(20)), "", ""]
-    walked = memory_tree.walk(memory_tree.situation("baffle plates please", turns), None, "alpha")
+    walked = memory_tree.walk(memory_tree.situation("baffle plates please", turns), None, "alpha", cfg=V3_AT_055)
     own = {n["path"]: n["own"] for n in walked["lit"]}
     assert all(0.0 <= v <= 1.0 for v in own.values())
     assert own["alpha/broad"] < 1.0
-    assert own["alpha/narrow"] == pytest.approx(1 - (1 - memory_tree.TERM_MAX) ** 2)
+    assert own["alpha/narrow"] == pytest.approx(1 - (1 - 1.0) ** 2)
+    live = memory_tree.walk(memory_tree.situation("baffle plates please", turns), None, "alpha")
+    assert {n["path"]: n["own"] for n in live["lit"]}["alpha/narrow"] == pytest.approx(2 / 3, abs=1e-4)  # 2 of 3 terms
     capped = memory_tree.walk(memory_tree.situation("baffle plates please", turns), None, "alpha", cfg=OLD_LIVE)
     assert {n["path"]: n["own"] for n in capped["lit"]}["alpha/narrow"] == pytest.approx(1 - (1 - 0.5) ** 2)
 
@@ -548,8 +556,9 @@ def test_within_one_lit_node_a_memorys_own_words_decide(env):
 def test_the_flat_match_is_calibrated_on_the_whole_pool(env):
     """R25, the live case of 2026-10-15: an unfiled memory sharing only 'fix' and 'first'
     looked strong scored alone; over the whole pool those words are pool noise. The unsorted
-    tier opens here under the old floors (OLD_LIVE); at the live floor 0.55 the paint notes'
-    node is reached and the tier stays shut, so the unfiled memory is not shown either way."""
+    tier opens here under the old floors (OLD_LIVE) and again under the live V6, where no
+    paint note clears MIN_TEXT; under V3 at 0.55 the paint notes' node is reached and the
+    tier stays shut. The unfiled memory is not shown under any of them."""
     env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
     paint = [env.add(f"Paint note {i}: fix the primer first, then the coat {i}.", path="alpha/paint-shop")
              for i in range(24)]
@@ -562,20 +571,28 @@ def test_the_flat_match_is_calibrated_on_the_whole_pool(env):
     assert result["unsorted_open"]
     row = next(r for r in result["rows"] if r["entry"]["id"] == unfiled)
     assert row["tier"] == "unsorted" and not row["admitted"]
-    live = memory_recall.replay(prompt, scope="alpha")
-    assert not live["unsorted_open"]
-    assert not next(r for r in live["rows"] if r["entry"]["id"] == unfiled)["admitted"]
-    # Pinned as measured, not as wanted (SIMP-D1-172 F3): at TERM_MAX 1.0 and floor 0.55 the pool-noise
-    # words 'fix' and 'first' light the paint node fully (own 1 - 0.4^2 = 0.84, strength 1.0), and two
-    # paint notes (MAX_PER_NODE) are injected on the path alone: text 0, score 0.7 x imp(7) = 0.735.
-    # Under OLD_LIVE nothing was injected. A fix to F3 changes this assertion on purpose.
-    shown = [r for r in live["rows"] if r["admitted"]]
+    # V3 at floor 0.55 (live from SIMP-D1-172, F3): the pool-noise words 'fix' and 'first' light the
+    # paint node fully (own 1 - 0.4^2 = 0.84, strength 1.0), and two paint notes (MAX_PER_NODE) are
+    # admitted on the path alone: text 0, score 0.7 x imp(7) = 0.735.
+    v3 = memory_recall.replay(prompt, scope="alpha", cfg=V3_AT_055)
+    assert not v3["unsorted_open"]
+    assert not next(r for r in v3["rows"] if r["entry"]["id"] == unfiled)["admitted"]
+    shown = [r for r in v3["rows"] if r["admitted"]]
     assert len(shown) == 2 and {r["entry"]["id"] for r in shown} <= set(paint)
     assert all(r["tier"] == "sorted" and r["node"] == "alpha/paint-shop" and r["text"] == 0.0
                and r["score"] == pytest.approx(0.735) for r in shown)
-    assert live["lit"][0]["path"] == "alpha/paint-shop" and live["lit"][0]["own"] == pytest.approx(0.84)
-    out = env.run(prompt, "fix")
-    assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"#{r['entry']['id']}" for r in shown) + "]"
+    assert v3["lit"][0]["path"] == "alpha/paint-shop" and v3["lit"][0]["own"] == pytest.approx(0.84)
+    # Live since SIMP-D1-173 (V6), changed on purpose: two matched terms light the node two thirds of
+    # the way (own 0.84 x 2/3 = 0.56) and a paint note's text 0 ramps its score to 0 (x min(1, text /
+    # MIN_TEXT)); no sorted memory is admitted, so the unsorted tier opens (the gate equals the floor)
+    # and finds nothing: the hook injects nothing.
+    live = memory_recall.replay(prompt, scope="alpha")
+    assert live["lit"][0]["path"] == "alpha/paint-shop" and live["lit"][0]["own"] == pytest.approx(0.56)
+    assert all(r["score"] == 0.0 and not r["admitted"] for r in live["rows"] if r["entry"]["id"] in paint)
+    assert live["unsorted_open"]
+    assert not next(r for r in live["rows"] if r["entry"]["id"] == unfiled)["admitted"]
+    assert not [r for r in live["rows"] if r["admitted"]]
+    assert env.run(prompt, "fix") is None
 
 
 def test_eval_counts_a_new_admit_once_per_session(env, monkeypatch, capsys):
@@ -592,8 +609,9 @@ def test_eval_counts_a_new_admit_once_per_session(env, monkeypatch, capsys):
 def test_one_name_word_lights_a_node_below_a_two_term_match(env):
     """R27: one matched term gives at most term_max, so under a cap of 0.5 (OLD_LIVE) 'review'
     alone does not light a node named for it fully (rework 2: it lit evil-plans-review and
-    admitted #44 on a task prompt). Live since SIMP-D1-172, TERM_MAX 1.0 lifts the cap: one
-    name word lights the node as fully as two."""
+    admitted #44 on a task prompt). V3 (live from SIMP-D1-172) lifts the cap: one name word
+    lights the node as fully as two. Live since SIMP-D1-173 (V6), a node's keyword match counts
+    in full only from three matched terms: one word lights it a third, two words two thirds."""
     env.node("alpha/review", name="review", description="quarterly checklist cadence")
     env.node("alpha/archive-gate", name="archive gate", description="retired memories threshold")
     terms = memory_tree.situation("ok the archive gate then review")
@@ -601,9 +619,165 @@ def test_one_name_word_lights_a_node_below_a_two_term_match(env):
     assert lit["alpha/review"]["own"] == pytest.approx(0.5)
     assert lit["alpha/archive-gate"]["own"] == pytest.approx(1 - (1 - 0.5) ** 2)
     assert lit["alpha/review"]["strength"] < lit["alpha/archive-gate"]["strength"]
+    v3 = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha", cfg=V3_AT_055)["lit"]}
+    assert v3["alpha/review"]["own"] == pytest.approx(1.0)
+    assert v3["alpha/review"]["strength"] == v3["alpha/archive-gate"]["strength"]
     live = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
-    assert memory_tree.TERM_MAX == 1.0 and live["alpha/review"]["own"] == pytest.approx(1.0)
-    assert live["alpha/review"]["strength"] == live["alpha/archive-gate"]["strength"]
+    assert live["alpha/review"]["own"] == pytest.approx(1 / 3, abs=1e-4)
+    assert live["alpha/archive-gate"]["own"] == pytest.approx(2 / 3, abs=1e-4)
+    assert live["alpha/review"]["strength"] < live["alpha/archive-gate"]["strength"]
+
+
+# --- SIMP-D1-173: one generic word no longer lights a node, words gate path-only admission ---------
+
+CLEAR_PROMPT = "the report still does not list a clear winner for the comparison"
+
+
+def test_a_node_lit_by_one_word_no_longer_admits_a_memory_with_few_of_the_situations_words(env):
+    """Cause (d): one matched term lit a node fully under V3 at 0.55, so a memory there carrying only
+    that word ('clear', in another sense) was admitted. Under the live V6 the word lights the node a
+    third of the way, and a memory whose own words carry little of the situation stays below the
+    floor: here 0.2 at importance 7, as prompts 1 and 2's off-topic memories carried 0.08-0.19; it
+    wins back only 0.2^1.5 of the rest. 'Little of the situation' needs the pool to carry the
+    situation's other words, here a memory of another topic under its own node, as a real pool does
+    (text counts only the terms some pool memory carries). The protection ends at a share of about
+    0.31 at importance 7 (0.36 at 6, 0.16 at 10), and when the pool carries no other of the
+    situation's words: the known limit, pinned in the next test (ruling memory #554)."""
+    env.node("alpha/context-clear", name="context clear", description="the clear demand at large contexts")
+    target = env.add("The clear demand fires at 500,000 tokens.", path="alpha/context-clear")
+    env.node("alpha/recall-report", name="recall report", description="comparison pages and their verdicts")
+    env.add("The comparison report names a winner in its list.", path="alpha/recall-report")
+    terms = memory_tree.situation(CLEAR_PROMPT)
+    pool = memory_recall.candidates(set(), "alpha")
+    lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    assert lit["alpha/context-clear"]["own"] == pytest.approx(1 / 3, abs=1e-4)    # lit by 'clear' alone
+    v3 = {r["entry"]["id"]: r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha",
+                                                            cfg=V3_AT_055)["rows"]}
+    assert v3[target]["strength"] == pytest.approx(1.0) and v3[target]["words"] == ["clear"]
+    assert v3[target]["admitted"]
+    live = {r["entry"]["id"]: r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha")["rows"]}
+    assert live[target]["text"] == v3[target]["text"] == pytest.approx(0.2)   # the same own words, a dimmer path
+    assert live[target]["strength"] < 0.7 and not live[target]["admitted"]
+
+
+@pytest.mark.parametrize("importance", [9, 10])
+def test_known_limit_a_memory_carrying_only_the_lighting_word_is_admitted_when_the_pool_has_no_other(env,
+                                                                                                    importance):
+    """The known limit of ruling memory #554 (SIMP-D1-173, accepted; the scoring stays): text counts
+    only the situation terms some pool memory carries, so when the one word that lit a node is the
+    only such term, a memory carrying just that word has text 1.0, wins back its node's full lighting
+    and is admitted under the live V6, as under V3 at 0.55. Off-topic or not, nothing in its score
+    tells the word's sense."""
+    env.node("alpha/context-clear", name="context clear", description="the clear demand at large contexts")
+    target = env.add("The clear demand fires at 500,000 tokens.", importance=importance, path="alpha/context-clear")
+    terms = memory_tree.situation(CLEAR_PROMPT)
+    pool = memory_recall.candidates(set(), "alpha")
+    lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    assert lit["alpha/context-clear"]["own"] == pytest.approx(1 / 3, abs=1e-4)
+    live = next(r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha")["rows"]
+                if r["entry"]["id"] == target)
+    assert live["words"] == ["clear"] and live["text"] == pytest.approx(1.0)
+    assert live["strength"] == pytest.approx(1.0) and live["admitted"]
+    assert next(r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha", cfg=V3_AT_055)["rows"]
+                if r["entry"]["id"] == target)["admitted"]
+
+
+def test_a_memory_whose_own_words_carry_nothing_is_not_admitted_on_its_path_alone(env):
+    """Cause (c): under V3 at 0.55 a memory under a fully lit node scored TEXT_BASE x imp on its path
+    alone, above the floor; under the live V6 its score is x min(1, text / MIN_TEXT), a ramp and not
+    a cutoff (memory #360, ruling #548), so with no own words it falls below the floor. Its neighbour
+    carrying the words is admitted under both."""
+    env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
+    silent = env.add("Order SL986355 was invoiced in USD on the third.", path="alpha/paint-shop")
+    carries = env.add("Primer drying times rise with booth humidity.", path="alpha/paint-shop")
+    prompt = "paint booth humidity and primer drying times"
+    terms = memory_tree.situation(prompt)
+    pool = memory_recall.candidates(set(), "alpha")
+    v3 = {r["entry"]["id"]: r for r in memory_recall.decide(prompt, pool, terms, "alpha", cfg=V3_AT_055)["rows"]}
+    assert v3[silent]["text"] == 0.0 and v3[silent]["score"] == pytest.approx(0.7 * 1.05) and v3[silent]["admitted"]
+    live = {r["entry"]["id"]: r for r in memory_recall.decide(prompt, pool, terms, "alpha")["rows"]}
+    assert live[silent]["strength"] == pytest.approx(1.0)              # the node is fully lit: five terms
+    assert live[silent]["score"] < memory_tree.SHOW_FLOOR and not live[silent]["admitted"]
+    assert "n=1.00 lit=1.00 t=0.00 ramp=0.00 @alpha/paint-shop" in memory_recall._verdict(live[silent])
+    assert v3[carries]["admitted"] and live[carries]["admitted"]
+    assert not memory_recall.decide(prompt, pool, terms, "alpha")["unsorted_open"]   # a sorted memory is admitted
+    # The ramp is continuous: at min_text twice the memory's own share its score is exactly halved.
+    text = live[carries]["text"]
+    assert text > 0
+    flat = memory_tree.walk(terms, None, "alpha", entries=pool,
+                            cfg=dataclasses.replace(memory_tree.LIVE, min_text=0.0))["memories"][carries]["score"]
+    ramped = memory_tree.walk(terms, None, "alpha", entries=pool,
+                              cfg=dataclasses.replace(memory_tree.LIVE, min_text=2 * text))["memories"][carries]["score"]
+    assert ramped == pytest.approx(flat / 2) and flat > 0
+
+
+def test_a_memory_carrying_a_specific_word_is_still_admitted_under_a_node_that_word_alone_lights(env):
+    """Not a stoplist: a node lit by one word reaches a third of the way, and a memory whose own words
+    carry the situation is still admitted there under the live V6, as under V3."""
+    env.node("alpha/navigation", name="navmesh", description="bake schedule and walkable layer")
+    nav = env.add(NAV, path="alpha/navigation")
+    prompt = "what did we settle about the navmesh"
+    terms = memory_tree.situation(prompt)
+    pool = memory_recall.candidates(set(), "alpha")
+    live = {r["entry"]["id"]: r for r in memory_recall.decide(prompt, pool, terms, "alpha")["rows"]}
+    lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    assert lit["alpha/navigation"]["own"] == pytest.approx(1 / 3, abs=1e-4)
+    assert live[nav]["text"] == pytest.approx(1.0) and live[nav]["admitted"]
+    v3 = {r["entry"]["id"]: r for r in memory_recall.decide(prompt, pool, terms, "alpha", cfg=V3_AT_055)["rows"]}
+    assert v3[nav]["admitted"]
+
+
+def test_on_a_project_branch_a_global_memory_matching_one_specific_word_is_still_admitted(env):
+    """F3 (SIMP-D1-173 review): under the global root (0.7) a node one word lights reaches 0.7 x
+    (0.3 + 0.7 x (1/3) / 0.8) = 0.414, so without the restore a global memory scored at most
+    0.414 x 1.0 x imp(10) = 0.497 < 0.55 however well its words matched. Its own words win back
+    the node's full lighting (text^RESTORE_POWER), so it is admitted under V6 as under V3."""
+    env.node("global/navigation", name="navmesh", description="bake schedule and walkable layer")
+    nav = env.add(NAV, importance=10, scope="global", path="global/navigation")
+    prompt = "what did we settle about the navmesh"
+    terms = memory_tree.situation(prompt)
+    pool = memory_recall.candidates(set(), "alpha")
+    assert nav in {e["id"] for e in pool}
+
+    def row(cfg=None):
+        return next(r for r in memory_recall.decide(prompt, pool, terms, "alpha", cfg=cfg)["rows"]
+                    if r["entry"]["id"] == nav)
+    v3, live = row(V3_AT_055), row()
+    no_restore = row(dataclasses.replace(memory_tree.LIVE, restore_power=0.0))
+    assert v3["strength"] == pytest.approx(0.7) and v3["admitted"]
+    assert no_restore["strength"] == pytest.approx(0.7 * (0.3 + 0.7 * (1 / 3) / 0.8), abs=1e-3)
+    assert no_restore["score"] < memory_tree.SHOW_FLOOR and not no_restore["admitted"]
+    assert live["text"] == pytest.approx(1.0)
+    assert live["strength"] == pytest.approx(0.7) and live["score"] == pytest.approx(0.84) and live["admitted"]
+    lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    assert lit["global/navigation"]["strength"] == pytest.approx(0.414, abs=1e-3)   # the node stays dim
+    # explain's verdict says what the memory got: its strength 0.70 and its node's 0.41 (F9)
+    assert "n=0.70 lit=0.41 t=1.00 ramp=1.00 @global/navigation" in memory_recall._verdict(live)
+
+
+@pytest.mark.parametrize("importance", [6, 7])
+def test_a_local_memory_matching_one_specific_word_with_half_the_words_is_still_admitted(env, importance):
+    """F3: a node one specific word lights reaches strength 0.59 under V6; a memory there carrying half
+    the situation's word weight (text 0.5) regains 0.5^1.5 of the rest and clears the floor at
+    importance 6 and 7, as under V3. Without the restore it scored 0.59 x 0.85 x imp < 0.55."""
+    env.node("alpha/navigation", name="navmesh", description="bake schedule and walkable layer")
+    nav = env.add(NAV, importance=importance, path="alpha/navigation")
+    env.add("The invoice currency is USD.")                          # carries the prompt's other word
+    prompt = "what did we settle about the navmesh invoice"
+    terms = memory_tree.situation(prompt)
+    pool = memory_recall.candidates(set(), "alpha")
+
+    def row(cfg=None):
+        return next(r for r in memory_recall.decide(prompt, pool, terms, "alpha", cfg=cfg)["rows"]
+                    if r["entry"]["id"] == nav)
+    live = row()
+    no_restore = row(dataclasses.replace(memory_tree.LIVE, restore_power=0.0))
+    assert live["text"] == pytest.approx(0.5)
+    assert no_restore["strength"] == pytest.approx(0.3 + 0.7 * (1 / 3) / 0.8, abs=1e-3)
+    assert not no_restore["admitted"]
+    assert live["strength"] == pytest.approx(no_restore["strength"] + 0.5 ** 1.5 * (1.0 - no_restore["strength"]),
+                                             abs=1e-3)
+    assert live["admitted"] and row(V3_AT_055)["admitted"]
 
 
 # --- RecallConfig: every scoring choice as one value (SIMP-D1-098) ------------------
@@ -660,6 +834,10 @@ def test_an_unknown_switch_value_is_refused():
         memory_tree.RecallConfig(own_match="summed")
     with pytest.raises(ValueError, match="unsorted_pool"):
         dataclasses.replace(memory_tree.LIVE, unsorted_pool="sub")
+    with pytest.raises(ValueError, match="node_min_terms"):   # the walk divides by it
+        dataclasses.replace(memory_tree.LIVE, node_min_terms=0)
+    with pytest.raises(ValueError, match="restore_power"):
+        dataclasses.replace(memory_tree.LIVE, restore_power=-1.0)
 
 
 def test_own_match_sum_lets_three_weak_terms_light_a_node_beyond_term_max(env):

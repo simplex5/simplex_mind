@@ -393,7 +393,8 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
 
     def row(e, tier, node, **values):
         base = {"entry": e, "tier": tier, "node": node, "label": tree.path_label(node, names),
-                "match": "none", "score": 0.0, "strength": 0.0, "text": 0.0, "words": [], "bm25": 0.0, "cov": 0.0,
+                "match": "none", "score": 0.0, "strength": 0.0, "node_strength": 0.0, "ramp": 1.0, "text": 0.0,
+                "words": [], "bm25": 0.0, "cov": 0.0,
                 "cos": 0.0, "shared": [], "admitted": False}
         base.update(values)
         return base
@@ -409,7 +410,8 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
             rows.append(row(e, "sorted", place["nodes"][0], match="unreached"))
         else:
             rows.append(row(e, "sorted", m["node"], match="tree", score=m["score"],
-                            strength=m["strength"], text=m["text"], words=m["words"]))
+                            strength=m["strength"], node_strength=m["node_strength"], ramp=m["ramp"],
+                            text=m["text"], words=m["words"]))
     best_sorted = max((r["score"] for r in rows), default=0.0)
     unsorted_open = best_sorted < c.unsorted_gate
 
@@ -472,10 +474,13 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
 
 
 def _verdict(r: dict) -> str:
-    """One candidate's verdict; it starts with '#<id>' (recall_miss.parse_injected)."""
+    """One candidate's verdict; it starts with '#<id>' (recall_miss.parse_injected). A sorted
+    row: s the score, n the memory's strength (its node's, raised by its own words, SIMP-D1-173),
+    lit its node's strength as the lit nodes line shows it, t its own-word share and ramp the
+    factor its few own words put on the score."""
     if r["tier"] == "sorted":
         return (f"#{r['entry']['id']} {r['match']} s={r['score']:.2f} n={r['strength']:.2f} "
-                f"t={r['text']:.2f} @{r['node']} tier=sorted")
+                f"lit={r['node_strength']:.2f} t={r['text']:.2f} ramp={r['ramp']:.2f} @{r['node']} tier=sorted")
     return (f"#{r['entry']['id']} {r['match']} b={r['bm25']:.2f} cov={r['cov']:.2f} c={r['cos']:.2f} "
             f"@{r['node'] or 'unfiled'} tier=unsorted")
 
