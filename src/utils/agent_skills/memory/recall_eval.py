@@ -1118,9 +1118,24 @@ RANK_INTRO = ("Systems ranked: old, today, each tree family's V1-V5 at its own f
               "better), 50 for all when every value is equal. A group score is the mean of its counted metrics; "
               "overall is the mean of the group scores. Route recall is shown under \"catches what is needed\" but "
               "not counted: only tree systems have it. A metric cell shows the value, then its 0-100 score in "
-              "brackets; the best score in each score column is marked (* in the markdown).")
+              "brackets. The order is not the score alone: the systems that find a needed memory more often than "
+              "today (the 95% interval of the paired difference in needed-hit rate above 0) come first, by overall "
+              "score; every other system comes after them, also by overall score, marked \"finds less than today\" "
+              "when that interval is below 0, \"no better than today\" when it crosses 0 and \"too few to "
+              "compare\" when fewer than 10 of the messages need a memory, with today among them as the reference. "
+              "When no system beats today, the order is the overall score alone, with the same marks. The scores "
+              "are not changed by this. In each group's score column the best score is marked (* in the markdown); "
+              "in the overall column the top row is, which need not hold the highest number. The system the "
+              "Verdict names is marked \"verdict\"; the ranking names no winner of its own.")
 RANK_NOTE = ("The scores rank systems on their point values only; whether a gap is real is read from the intervals "
              "and paired differences in the tables below.")
+# SIMP-D1-171 F5 (memory #541): the overall score rewards silence, so the
+# systems that beat today on the needed-hit rate rank above every other
+# (rank_table); the others carry one of these marks, today the reference's.
+FINDS_LESS = "finds less than today"
+NO_BETTER = "no better than today"
+REFERENCE_MARK = "the reference"
+VERDICT_MARK = "verdict"       # the Verdict's system, in every judge's ranking (mark_verdict)
 MD_NAME = "recall-eval.md"
 PAGE_NAME = "recall-comparison.html"
 SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss something the user expects "
@@ -1332,7 +1347,7 @@ def _tenth(v):
     return None if v is None else round(v, 1)
 
 
-def rank_table(point: dict, counts: dict, names: list, routed=()) -> dict:
+def rank_table(point: dict, counts: dict, names: list, routed=(), diff=None) -> dict:
     """The ranking of `names` from their point values (rulings K2, K3, K5):
     each counted metric scores 0-100 by min-max over `names`, flipped when
     lower is better, 50 for all when every value is equal; a metric under
@@ -1340,7 +1355,15 @@ def rank_table(point: dict, counts: dict, names: list, routed=()) -> dict:
     left out for every system, and named. A group is the mean of its counted
     metrics' scores (None with none), overall the mean of the groups that have
     one. Rows by overall score, highest first; scores rounded to 0.1, the best
-    of each score column by that rounding."""
+    of each score column by that rounding. `diff` holds the paired differences
+    from today ({system: {metric: {"ci", "verdict"}}}, _settled); with it the
+    systems whose needed-hit rate is better than today's (`beats_today`) rank
+    first, every other below them, each part by overall score; `mark` is
+    FINDS_LESS (interval below 0), NO_BETTER (crossing 0), TOO_FEW (no interval:
+    under MIN_MESSAGES messages that need a memory), REFERENCE_MARK for today,
+    None for a system that beats today. Without `diff`, or without today, no
+    order rule and no mark. The scores stay; the overall column's best is the
+    top row's (F5, memories #541, #542). `verdict` is False here (mark_verdict)."""
     direction = {k: d for k, _, d in METRICS}
     scores, notes = {}, []
     for _, _, _, keys, _ in RANK_GROUPS:
@@ -1364,31 +1387,44 @@ def rank_table(point: dict, counts: dict, names: list, routed=()) -> dict:
     elif empty:
         notes.append(f"No group has a counted metric ({ABSENT}): there is no overall score.")
     shown = [k for _, _, _, keys, extra in RANK_GROUPS for k in keys + extra]
-    order = sorted(names, key=lambda n: -overall[n] if overall[n] is not None else math.inf)
-    rows = [{"name": n, "headline_point": "@" in n, "routed": n in routed,
+    hit = {n: (((diff or {}).get(n) or {}).get("needed_hit") or {}).get("verdict") for n in names}
+    beats = {n for n in names if hit[n] == "better"}
+    compare = diff is not None and REFERENCE in names
+    mark = {n: (None if not compare or n in beats else REFERENCE_MARK if n == REFERENCE else
+                {"worse": FINDS_LESS, "not distinguishable": NO_BETTER}.get(hit[n], TOO_FEW)) for n in names}
+    order = sorted(names, key=lambda n: (n not in beats, -overall[n] if overall[n] is not None else math.inf))
+    rows = [{"name": n, "headline_point": "@" in n, "routed": n in routed, "beats_today": n in beats, "mark": mark[n],
+             "verdict": False,
              "values": {k: point[n][k] for k in shown}, "n": {k: counts[n][k] for k in shown},
              "scores": {k: _tenth(scores[k][n]) for k in scores},
              "groups": {g: _tenth(s) for g, s in groups[n].items()}, "overall": _tenth(overall[n])} for n in order]
     best = {}
     for g in [g for g, *_ in RANK_GROUPS] + ["overall"]:
-        got = [(r["name"], r["overall"] if g == "overall" else r["groups"][g]) for r in rows]
+        got = [(r["name"], r["overall"] if g == "overall" else r["groups"][g]) for r in rows
+               if g != "overall" or r["beats_today"] or not beats]
         top = max((s for _, s in got if s is not None), default=None)
         best[g] = [n for n, s in got if top is not None and s == top]
     return {"rows": rows, "counted": list(scores), "notes": notes, "best": best}
 
 
-def ranking(cols: dict, names: list, routed: list, total: list, by_scope: dict, scope_order: list) -> dict:
+def ranking(cols: dict, names: list, routed: list, total: list, by_scope: dict, scope_order: list,
+            diff=None) -> dict:
     """The overall ranking (ruling K6): one rank_table over every message, and
-    one per scope of at least MIN_MESSAGES messages; the smaller scopes named."""
+    one per scope of at least MIN_MESSAGES messages; the smaller scopes named.
+    `diff` is the paired differences from today over every message when the
+    caller has them (analyse); otherwise, and for every scope, the same
+    bootstrap is run on the ranked systems at the table's messages."""
     ranked = ranked_systems(names)
 
-    def table(pos):
-        return rank_table({n: _rounded(metrics_of(cols[n], pos)) for n in ranked},
-                          {n: rate_counts(cols[n], pos) for n in ranked}, ranked, routed)
+    def table(pos, d=None):
+        counts = {n: rate_counts(cols[n], pos) for n in ranked}
+        if d is None:
+            d = _settled(bootstrap({n: cols[n] for n in ranked}, pos), counts, ranked)[1]
+        return rank_table({n: _rounded(metrics_of(cols[n], pos)) for n in ranked}, counts, ranked, routed, d)
     return {"systems": ranked, "headline_point": HEADLINE_POINT, "intro": RANK_INTRO, "note": RANK_NOTE,
             "groups": [{"key": g, "label": lb, "short": sh, "counted": list(keys), "shown_only": list(extra)}
                        for g, lb, sh, keys, extra in RANK_GROUPS],
-            "all": {"messages": len(total), **table(total)},
+            "all": {"messages": len(total), **table(total, diff)},
             "scopes": [{"scope": s, "messages": len(by_scope[s]), **table(by_scope[s])}
                        for s in scope_order if len(by_scope[s]) >= MIN_MESSAGES],
             "too_few_scopes": [{"scope": s, "messages": len(by_scope[s])}
@@ -1421,11 +1457,19 @@ def _judge_ranking(pool: dict, judged: dict, ids: set, names: list, routed: list
     return ranking(cols, names, routed, list(range(len(rows))), {}, [])["all"]
 
 
-def _best_overall(label: str, table: dict) -> str:
+def mark_verdict(ranking_of: dict, name) -> None:
+    """Mark the Verdict's system (`name`, None for no winner) in every table of
+    one judge's ranking (memory #542); the order is left as it is."""
+    for t in [ranking_of["all"]] + list(ranking_of["scopes"]):
+        for r in t["rows"]:
+            r["verdict"] = r["name"] == name
+
+
+def _top_overall(label: str, table: dict) -> str:
     rows = table["rows"]
     if not rows or rows[0]["overall"] is None:
-        return f"best overall ({label}): no overall score"
-    return f"best overall ({label}): {rows[0]['name']} {rows[0]['overall']:.1f}"
+        return f"top overall score ({label}): no overall score"
+    return f"top overall score ({label}): {rows[0]['name']} {rows[0]['overall']:.1f}"
 
 
 def judges(pool: dict, judged: dict, check: dict, names: list, routed: list) -> dict:
@@ -1433,7 +1477,7 @@ def judges(pool: dict, judged: dict, check: dict, names: list, routed: list) -> 
     with status ok, per ranked system (K1) the JUDGE_KEYS metrics and the
     overall score of each judge's own ranking, and the difference check minus
     main (None where either side is missing or under MIN_MESSAGES messages).
-    Rows in the main judge's overall order; none when the overlap is under
+    Rows in the main judge's ranking order (rank_table); none when the overlap is under
     MIN_MESSAGES. Columns are named by model and effort, `main` and `check`
     when both judges have the same."""
     pooled = {r["id"] for r in pool.get("messages") or []}
@@ -1469,9 +1513,9 @@ def judges(pool: dict, judged: dict, check: dict, names: list, routed: list) -> 
         cells["overall"] = {"main": a, "check": b, "diff": None if a is None or b is None else round(b - a, 1)}
         out["rows"].append({"name": r["name"], "headline_point": r["headline_point"], "cells": cells})
     out["notes"] = [f"{label}: {note}" for label, t in zip(labels, (m, c)) for note in t["notes"]]
-    out["best_lines"] = [_best_overall(label, t) for label, t in zip(labels, (m, c))]
+    out["best_lines"] = [_top_overall(label, t) for label, t in zip(labels, (m, c))]
     if c["rows"] and c["rows"][0]["overall"] is not None:
-        out["check_best"] = f"best overall (check {lc}): {c['rows'][0]['name']} {c['rows'][0]['overall']:.1f}"
+        out["check_best"] = f"top overall score (check {lc}): {c['rows'][0]['name']} {c['rows'][0]['overall']:.1f}"
     return out
 
 
@@ -1538,7 +1582,7 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
             "diff": {n: diff[n] for n in own if n in diff},
             "routed": routed, "sweep": sweep, "scopes": scopes, "best_tree": bare.get("best"),
             "best_sweep": bare.get("sweep"), "best_by_family": by_family,
-            "ranking": ranking(cols, names, routed, full, by_scope, scope_order),
+            "ranking": ranking(cols, names, routed, full, by_scope, scope_order, diff),
             "agreement": agreement(judged, check) if check is not None else None,
             "judges": judges(pool, judged, check, names, routed) if check is not None else None,
             "counts": {"pool": len(pool.get("messages") or []), "ok": len(rows), "failed": len(failed),
@@ -1555,7 +1599,7 @@ COMPARED_KEYS = ("systems", "point", "ci", "n", "diff", "routed", "ranking")
 
 def _side_rows(tables: list) -> list:
     """Piece 1's side-by-side rows for any number of judges: per ranked system,
-    in the first judge's overall order, each JUDGE_KEYS metric and the overall
+    in the first judge's ranking order (rank_table), each JUDGE_KEYS metric and the overall
     score of every judge's own ranking, and each later judge's difference from
     the first (None where either side is missing or under MIN_MESSAGES)."""
     by_name = [{r["name"]: r for r in t["rows"]} for t in tables]
@@ -1600,11 +1644,82 @@ def compared(pool: dict, sample: dict, judged_list: list, labels: list, analyses
                            f"judge's own report below uses every message it rated.")
     narrowed = [{**j, "messages": [m for m in j.get("messages") or [] if m["id"] in shared]} for j in judged_list]
     on_shared = [a if o == shared else analyse(pool, sample, j) for a, o, j in zip(analyses, own, narrowed)]
-    out["judges"] = [{"label": lb, "rank_line": rank_line(a, lb) or f"best overall ({lb}): no overall score",
+    out["judges"] = [{"label": lb, "rank_line": rank_line(a, lb) or f"top overall score ({lb}): no overall score",
                       **{k: a[k] for k in COMPARED_KEYS}} for lb, a in zip(labels, on_shared)]
     out["side"] = _side_rows([a["ranking"]["all"] for a in on_shared])
     out["agreement"] = [{"labels": [labels[i], labels[k]], **agreement(narrowed[i], narrowed[k])}
                         for i in range(len(labels)) for k in range(i + 1, len(labels))]
+    return out
+
+
+# The verdict (SIMP-D1-171 F5): the page names the system that finds needed
+# memories more often than today under every judge, from each judge's own
+# analysis and its paired differences from today (bootstrap, _settled).
+NO_WINNER = "No system found needed memories more often than today under every judge."
+
+
+def _against_today(a: dict) -> dict:
+    """{ranked system: {"point": its metrics, "diff": its paired differences
+    from today or None}} of one analysis: own-floor systems from the analysis,
+    the headline points from its sweep."""
+    out = {n: {"point": a["point"][n], "diff": a["diff"].get(n)} for n in a["systems"]}
+    out.update({p["name"]: {"point": p, "diff": p.get("diff")} for fam in a["sweep"] for p in fam["points"]
+                if "@" in p["name"]})
+    return {n: out[n] for n in a["ranking"]["systems"] if n in out}
+
+
+def verdict_section(analyses: list, labels: list) -> dict:
+    """The verdict over every judge given: the ranked systems (K1) whose
+    needed-hit rate is better than today's (the 95% interval of the paired
+    difference above 0) under every judge, ordered by their needed-hit rate
+    averaged over the judges, highest first, a tie to the lower mean noise per
+    message; the first is the winner, the next the runner-up. Each with its
+    gain and its noise cost against today per judge. `lines` is what the
+    markdown and the page both show under `headline`."""
+    tables = [_against_today(a) for a in analyses]
+    names = [n for n in tables[0] if n != REFERENCE]
+
+    def beats(t, n):
+        d = (t.get(n) or {}).get("diff") or {}
+        return (d.get("needed_hit") or {}).get("verdict") == "better"
+
+    qualify = [n for n in names if all(beats(t, n) for t in tables)]
+    mean = {n: {k: _mean([t[n]["point"][k] for t in tables]) for k in ("needed_hit", "noise")} for n in qualify}
+    order = sorted(qualify, key=lambda n: (-mean[n]["needed_hit"],
+                                           mean[n]["noise"] if mean[n]["noise"] is not None else math.inf))
+
+    def entry(n):
+        return {"name": n, "headline_point": "@" in n, "needed_hit": round(mean[n]["needed_hit"], 4),
+                "noise": None if mean[n]["noise"] is None else round(mean[n]["noise"], 4),
+                "judges": [{"label": lb, "needed_hit": t[n]["diff"]["needed_hit"], "noise": t[n]["diff"].get("noise")}
+                           for lb, t in zip(labels, tables)]}
+    winner, runner = (entry(order[0]) if order else None), (entry(order[1]) if len(order) > 1 else None)
+
+    def named(e):           # plain text: the page shows it as it is, the markdown too
+        return e["name"] + (" (headline point, fixed in advance)" if e["headline_point"] else "")
+    rule = ("the ranked system whose needed-hit rate is better than today's, the 95% interval of the paired "
+            "difference above 0")
+    tie = ("among several, the one with the highest needed-hit rate{} wins, a tie going to the one with less "
+           "noise per message.")
+    if len(labels) == 1:
+        intro = (f"One judge on this page ({labels[0]}): the verdict uses that judge alone. The winner is {rule}; "
+                 + tie.format(""))
+    else:
+        intro = (f"The winner is {rule} under every judge on this page ({', '.join(labels)}); "
+                 + tie.format(" averaged over the judges"))
+    out = {"labels": list(labels), "intro": intro, "winner": winner, "runner_up": runner, "lines": []}
+    if winner is None:
+        out["headline"] = NO_WINNER
+        return out
+    over = "" if len(labels) == 1 else " averaged over the judges"
+    out["headline"] = (f"Winner: {named(winner)}, needed-hit rate {_f(winner['needed_hit'])}{over}, "
+                       f"noise per message {_f(winner['noise'])}.")
+    out["lines"] = [f"{j['label']}: needed-hit rate {_diff_text(j['needed_hit'])} against today; noise per message "
+                    f"{_diff_text(j['noise']) if j['noise'] else 'n/a'}." for j in winner["judges"]]
+    out["lines"].append(f"Runner-up: {named(runner)}, needed-hit rate {_f(runner['needed_hit'])}{over}, "
+                        f"noise per message {_f(runner['noise'])}." if runner else
+                        "No runner-up: no other system found needed memories more often than today under every "
+                        "judge.")
     return out
 
 
@@ -2042,6 +2157,15 @@ def _dir_row(cells: list) -> list:
     return ["" if c is None else f"*{_direction_text(1 if c == SCORE else direction[c])}*" for c in cells]
 
 
+def md_verdict(ctx: dict) -> list:
+    """The verdict (verdict_section), first; nothing when the report has none."""
+    v = ctx.get("verdict")
+    if v is None:
+        return []
+    return ["## Verdict", "", v["intro"], "", f"**{v['headline']}**"] + ([""] + [f"- {line}" for line in v["lines"]]
+                                                                           if v["lines"] else [])
+
+
 def md_provenance(ctx: dict) -> list:
     rows = [(r["what"], r["value"]) for r in ctx["provenance"]]
     return ["## Provenance", ""] + _table(["", ""], rows)
@@ -2144,7 +2268,9 @@ def rank_md(r: dict, table: dict) -> list:
     """One ranking table in markdown, with its direction row, its notes and the
     sentence on what the scores are not."""
     cols = _rank_columns(r)
-    rows = [[_rank_name(row["name"])] + [_rank_cell(row, k, sc, table) for k, sc in cols] for row in table["rows"]]
+    rows = [[_rank_name(row["name"]) + "".join(f" ({m})" for m in (VERDICT_MARK if row.get("verdict") else None,
+                                                                    row.get("mark")) if m)]
+            + [_rank_cell(row, k, sc, table) for k, sc in cols] for row in table["rows"]]
     out = _table(["system"] + [_rank_header(r, k, sc) for k, sc in cols],
                  [_dir_row([None] + [SCORE if sc else k for k, sc in cols])] + rows)
     return out + [""] + [f"- {note}" for note in table["notes"]] + ([""] if table["notes"] else []) + [r["note"]]
@@ -2166,7 +2292,7 @@ def md_ranking(ctx: dict) -> list:
 
 def rank_line(a: dict, label=None):
     """The command's one-line summary of the ranking over every message, named
-    `best overall (<label>)` when a judge's label is given; None when no system
+    `top overall score (<label>)` when a judge's label is given; None when no system
     has an overall score."""
     r = a.get("ranking")
     rows = (r or {}).get("all", {}).get("rows") or []
@@ -2174,7 +2300,7 @@ def rank_line(a: dict, label=None):
         return None
     best = r["all"]["best"]
     groups = ", ".join(f"{g['short']}: {(best[g['key']] or [ABSENT])[0]}" for g in r["groups"])
-    name = f"best overall ({label})" if label else "best overall"
+    name = f"top overall score ({label})" if label else "top overall score"
     return f"{name}: {rows[0]['name']} {rows[0]['overall']:.1f} ({groups})"
 
 
@@ -2238,7 +2364,7 @@ def md_lookups(ctx: dict) -> list:
                         [[e["id"], ", ".join(f"#{i}" for i in e["looked_up"])] for e in lk["per_message"]])
 
 
-MD_SECTIONS = (md_provenance, md_headline, md_ranking, md_judges, md_metrics, md_sweep, md_scopes, md_agreement,
+MD_SECTIONS = (md_verdict, md_provenance, md_headline, md_ranking, md_judges, md_metrics, md_sweep, md_scopes, md_agreement,
                md_lookups)
 
 
@@ -2388,7 +2514,8 @@ def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
                      "content": memories.get(str(i), {}).get("content") or "",
                      "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used)}
     return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE), "best_sweep": best_sweep_text(a),
-            "best_lines": best_lines(a), "absent": ABSENT,
+            "best_lines": best_lines(a), "absent": ABSENT, "reference_mark": REFERENCE_MARK,
+            "verdict_mark": VERDICT_MARK,
             "cross_checked": a["agreement"] is not None, "check_label": ctx.get("check_label"),
             "lookups": {**{k: v for k, v in lk.items() if k != "memories"}, "caution": lookup_caution(lk),
                         "summary": lookup_summary(lk), "rows": [list(r) for r in lookup_rows(lk)]},
@@ -2501,7 +2628,11 @@ def cmd_report(pool_path: Path, judged_paths, check_path, out_dir, tree_note, op
     lk = lookups(pool, sample)
     per_judge = [provenance({**paths, "judged": ref}, pool, j, check, a, notes, left_out)
                  for (_, _, ref), j, a in zip(judges_given, judged_list, analyses)]
-    ctxs = [{"analysis": a,
+    verdict_of = verdict_section(analyses, labels)
+    winner = (verdict_of["winner"] or {}).get("name")
+    for a in analyses:
+        mark_verdict(a["ranking"], winner)
+    ctxs = [{"analysis": a, "verdict": verdict_of,
              "provenance": per_judge[0] if len(per_judge) == 1 else provenance_of_judges(per_judge, labels),
              "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None,
              "lookups": lk} for a in analyses]
@@ -2509,8 +2640,12 @@ def cmd_report(pool_path: Path, judged_paths, check_path, out_dir, tree_note, op
     if len(judged_list) == 1:
         page = page_data(ctx, pool, sample, judged)
     else:
+        comparison = compared(pool, sample, judged_list, labels, analyses)
+        for j in comparison["judges"]:
+            mark_verdict(j["ranking"], winner)
         page = page_data_of_judges([page_data(c, pool, sample, j) for c, j in zip(ctxs, judged_list)], labels,
-                                   compared(pool, sample, judged_list, labels, analyses))
+                                   comparison)
+    page["verdict"] = verdict_of
     out_dir = Path(out_dir) if out_dir is not None else Path(pool_path).parent
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, text in ((MD_NAME, render_md(ctx)), (PAGE_NAME, render_page(page))):
@@ -2521,12 +2656,13 @@ def cmd_report(pool_path: Path, judged_paths, check_path, out_dir, tree_note, op
         print(_headline_line(REFERENCE, analysis))
     for line in best_lines(analysis):
         print(line)
-    if rank_line(analysis):
-        print(rank_line(analysis))
+    first = labels[0] if len(labels) > 1 else None
+    if rank_line(analysis, first):
+        print(rank_line(analysis, first))
     if (analysis.get("judges") or {}).get("check_best"):
         print(analysis["judges"]["check_best"])
     for lb, a in zip(labels[1:], analyses[1:]):
-        print(rank_line(a, lb) or f"best overall ({lb}): no overall score")
+        print(rank_line(a, lb) or f"top overall score ({lb}): no overall score")
     if open_it:
         try:
             open_page(out_dir / PAGE_NAME)
@@ -2578,6 +2714,10 @@ td small{color:var(--muted);display:block;font-size:12px}
 .bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
 .bars .panel{margin:0}
 .meaning{color:var(--muted);font-size:13px;margin:-4px 0 8px;line-height:1.4}
+.verdict{font-size:16px;margin:4px 0 10px}
+small.less{color:var(--bad)}
+small.ref{font-style:italic}
+small.win{color:var(--good);font-weight:650}
 .dirrow th{padding-top:0}
 .best{font-weight:700}
 .dir{font-size:12px;font-weight:500;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 6px;margin-left:4px;white-space:nowrap}
@@ -2630,6 +2770,11 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 <main>
 <h1>Recall comparison</h1>
 <div id="judgepick" hidden></div>
+<div id="verdictsec" hidden>
+<h2>Verdict</h2>
+<p class="sub" id="verdictintro"></p>
+<div class="panel" id="verdict"></div>
+</div>
 <p class="sub" id="lede"></p>
 <div class="panel scroll"><table class="prov" id="prov"></table></div>
 
@@ -2697,6 +2842,13 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp
 // Several judges (SIMP-D1-168 F5): D.analyses holds one entry per judge; show(i) puts judge i's parts into D and
 // draws the whole page from them, so every judge gets the same page. One judge: D.analysis, drawn once.
 const JUDGES = D.analyses || null;
+// The verdict (SIMP-D1-171 F5) is over every judge: drawn once, the judge switch leaves it as it is.
+if (D.verdict) {
+  document.getElementById('verdictsec').hidden = false;
+  document.getElementById('verdictintro').textContent = D.verdict.intro;
+  document.getElementById('verdict').innerHTML = '<p class="verdict"><strong>' + esc(D.verdict.headline) +
+    '</strong></p>' + D.verdict.lines.map(l => '<p class="meaning">' + esc(l) + '</p>').join('');
+}
 function show(pick) {
 if (JUDGES) {
   const P = JUDGES[pick];
@@ -2776,7 +2928,7 @@ const rankPanel = (R, title, t) => {
       const v = c.score === 'overall' ? row.overall : row.groups[c.score];
       if (v == null) return esc(D.absent);
       return t.best[c.score].includes(row.name) ? '<span class="v best">' + v.toFixed(1) +
-        '</span><span class="d better">best</span>' : v.toFixed(1);
+        '</span><span class="d better">' + (c.score === 'overall' ? 'top' : 'best') + '</span>' : v.toFixed(1);
     }
     if (absent(row.name, c.key)) return esc(D.absent);
     const n = row.n[c.key];
@@ -2787,7 +2939,8 @@ const rankPanel = (R, title, t) => {
     '<th>' + esc(c.score ? c.label : label(c.key) + (shownOnly.has(c.key) ? ' (not counted)' : '')) + '</th>').join('') +
     '</tr>' + dirRow([null].concat(cols.map(c => c.score ? 'score' : c.key))) + '</thead><tbody>';
   for (const row of t.rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
-    '<small>headline point, fixed in advance</small>' : '') + '</td>' + cols.map(c => '<td>' + cell(row, c, t) + '</td>').join('') + '</tr>';
+    '<small>headline point, fixed in advance</small>' : '') + (row.verdict ? '<small class="win">' + esc(D.verdict_mark) + '</small>' : '') + (row.mark ? '<small class="' +
+    (row.mark === D.reference_mark ? 'ref' : 'less') + '">' + esc(row.mark) + '</small>' : '') + '</td>' + cols.map(c => '<td>' + cell(row, c, t) + '</td>').join('') + '</tr>';
   h += '</tbody></table></div>' + t.notes.map(n => '<p class="meaning">' + esc(n) + '</p>').join('') +
     '<p class="meaning">' + esc(R.note) + '</p>';
   return '<div class="panel">' + h + '</div>';
