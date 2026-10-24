@@ -259,6 +259,8 @@ simplex memory miss 163            # log that memory #163 should have been shown
 simplex memory tree show cad --members   # the memory tree: context nodes, their keywords, the memories under them (add/move/merge/link/unlink/keywords)
 simplex memory tree maintain       # the weekly tree upkeep now: files unplaced memories, grows groups out of unsorted, builds the first tree when there is none (the memory sweep runs it every week)
 simplex memory battery run --file <yaml> --db <snapshot> --sweep   # recall scoring battery: labelled cases under scoring variants V0-V6 on a memory.db copy (snapshot | check | run); read-only on the live databases, no spend
+simplex memory eval sample|pool|judge|report   # recall relevance comparison on real messages (SIMP-D1-155): sample messages, pool what each recall system shows on memory.db copies, a blind headless judge rates them, report writes a local page; judge SPENDS MONEY (--budget-usd, --dry-run free), the rest no spend
+simplex memory tree address --db <copy>   # builds the addressed tree (nodes scope/subject/ticket) on a copy with no tree, for simplex memory eval (SIMP-D1-161)
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
 simplex agents --days 7            # the agent launches the guard hook saw: type, ticket, model and effort from the definition file, launched or refused (--ticket, --session, --refused)
@@ -550,6 +552,13 @@ CANDIDATES`; propose them to the user, never approve on your own. Never run it u
 run and `--total-budget-usd` per matrix. On Windows it hands its child session
 `CLAUDE_CODE_GIT_BASH_PATH` (from the environment, or `bin/bash.exe` beside `git` on PATH) and
 refuses to spend when no Git Bash is found (SIMP-D2-137).
+
+**Recall eval (manual, SIMP-D1-155):** `simplex memory eval judge` spends money: one headless
+`claude -p` call per sampled message, model and effort always named, capped by `--per-call-usd`
+per call and `--budget-usd` per run (default 10); run it only when the user asks. `--dry-run`
+prints the cost estimate and calls nothing; `sample`, `pool` and `report` make no model call.
+Everything it writes (copies of the user's messages, pools, judge runs, the report page) goes to
+`database/memory/eval/`, gitignored and never cleaned automatically (PRIVACY.md).
 
 **Retire sweep (weekly cron, SIMP-D2-102):** `memory/memory_sweep.py` compiles a proposal of
 entries to retire from deterministic rules only — pending-wording entries whose cited tickets
@@ -1192,7 +1201,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
 └── src/utils/agent_skills/
-    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py, memory_retire/restore/sweep.py)
+    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py, memory_retire/restore/sweep.py, memory_tree*.py, recall_battery.py, recall_eval.py)
     ├── tickets/                       ← ticket tools (incl. ticket_merge.py, pretooluse_gate.py ticket-gate hook; closure guard, findings and merge live in ticket_db.py)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── subconscious/                  ← context-triggered philosophy: index, recall hook, miner, miss audit

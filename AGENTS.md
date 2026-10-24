@@ -236,9 +236,28 @@ python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
 python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
 ```
 
+**Memory tree (SIMP-L3-028):** memories also hang under context nodes
+(`project/context/sub-context`, at most three levels below the project root), each node with
+abstraction keywords. **Filing is automatic (SIMP-D1-147, user decision 2026-10-21): no person
+and no agent sorts memories.** On a built tree every write is filed as it is made: under the best
+node below a scope root that scores at least 0.60, else under `<scope>/unsorted`, printing
+`FILED under <path> (auto, …)`; `memory_write.py --path <node>` overrides it (repeatable, checked
+before the write). A memory links only under its own scope's nodes, or anywhere when global. The
+weekly memory sweep runs the upkeep (`simplex memory tree maintain` runs it now): it files any
+memory still unplaced, turns groups of 3 or more alike memories in `unsorted` into new nodes, and
+builds a machine's first tree on its own (`memory_tree.TREE_BUILD_READY` is set, SIMP-D1-172).
+Claude Code's recall hook scores at the recall battery's V6 setting: the meaning tree's V3 at
+floor 0.55, where one word alone no longer lights a node (SIMP-D1-173). `simplex memory tree`
+manages nodes; nothing is deleted (a merged node is deactivated). `show`, `keywords`, `draft` and
+`apply` take `--db <copy>` to work on a copy of memory.db and refuse the live one; `simplex memory
+battery` replays frozen labelled cases under named scoring settings on such a copy, and `simplex
+memory eval` compares recall systems on the user's real messages with a model judge, so a setting
+is chosen from a controlled comparison (SIMP-D1-098, SIMP-D1-155).
+
 > **Memory recall is automatic only in Claude Code.** `memory/memory_recall.py` is a
-> `UserPromptSubmit` hook (SIMP-D2-072) that injects up to two matching memory.db entries per
-> prompt. Other agents get nothing injected — run `hybrid_search.py` yourself whenever a
+> `UserPromptSubmit` hook (SIMP-D2-072) that injects up to four matching memory.db entries (about
+> 4,000 characters) per prompt, chosen by walking the memory tree (SIMP-L3-033).
+> Other agents get nothing injected — run `hybrid_search.py` yourself whenever a
 > request may depend on a recorded decision, preference, or fact. To see what the Claude Code
 > hook would inject, run `simplex memory explain "<request>"` (read-only).
 
@@ -259,6 +278,13 @@ memory CANDIDATES to a pending queue — nothing reaches memory.db until the use
 run and `--total-budget-usd` per matrix. On Windows it hands its child session
 `CLAUDE_CODE_GIT_BASH_PATH` (from the environment, or `bin/bash.exe` beside `git` on PATH) and
 refuses to spend when no Git Bash is found (SIMP-D2-137).
+
+**Recall eval (manual, SIMP-D1-155):** `simplex memory eval judge` spends money: one headless
+`claude -p` call per sampled message, model and effort always named, capped by `--per-call-usd`
+per call and `--budget-usd` per run (default 10); run it only when the user asks. `--dry-run`
+prints the cost estimate and calls nothing; `sample`, `pool` and `report` make no model call.
+Everything it writes (copies of the user's messages, pools, judge runs, the report page) goes to
+`database/memory/eval/`, gitignored and never cleaned automatically (PRIVACY.md).
 
 **Retire sweep (weekly cron, SIMP-D2-102):** `memory/memory_sweep.py` (or `simplex memory sweep`)
 compiles a proposal of entries to retire from deterministic rules only — pending-wording
@@ -760,9 +786,9 @@ review `ticket_list.py --group-by subject` / `--epics` when the user asks how th
 
 The venv installs a `simplex` command (`pip install -e .`) fronting every brain tool —
 `simplex doctor`, `status`, `digest`, `init`, `backup`, `distill`, `bench` (spends money),
-`ticket create|list|read|update|merge`, `memory write|search|read|sync|retire|restore|sweep|explain`,
+`ticket create|list|read|update|merge`, `memory write|search|read|sync|retire|restore|sweep|explain|miss|tree|battery|eval` (`memory eval judge` spends money),
 `history ingest|search|stats|purge`, `checklist new|complete|audit|marks`,
-`subconscious audit|index`, `agents`, `cost`, `review-package` (Claude Code's review hand-over), `project add|use|clean|list` (`project add` registers a project with no brain branch; `project use <name>` writes the local `active_project` setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects; it refuses a project whose old brain branch still carries more than its systems.md section; `--clear` clears the setting only; `project clean <name>|--all` removes generated files; back to branch mode: `project use --clear`, `project clean --all`, `git checkout <branch>`);
+`subconscious audit|index`, `agents`, `cost`, `ci` (local CI posted as a GitHub commit status), `office up|down|status`, `review-package` (Claude Code's review hand-over), `project add|use|clean|list` (`project add` registers a project with no brain branch; `project use <name>` writes the local `active_project` setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects; it refuses a project whose old brain branch still carries more than its systems.md section; `--clear` clears the setting only; `project clean <name>|--all` removes generated files; back to branch mode: `project use --clear`, `project clean --all`, `git checkout <branch>`);
 `simplex --help` lists the full table. The CLI forces UTF-8 output, so piping it in Git Bash
 is safe (SIMP-D2-104). For agents without a hook system this CLI is the most convenient entry point. The
 script paths in this file remain canonical and always work without the install.
@@ -1006,7 +1032,7 @@ simplex_mind/                          <- brain repo (agent launches here)
 |   +-- ARCHITECTURE.md                <- database schema docs
 |-- src/simplex_cli/                   <- installable `simplex` CLI (pip install -e .)
 +-- src/utils/agent_skills/
-    |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook; distiller.py, memory_retire/restore/sweep.py)
+    |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook; distiller.py, memory_retire/restore/sweep.py, memory_tree*.py, recall_battery.py, recall_eval.py)
     |-- tickets/                       <- ticket tools (pretooluse_gate.py is a Claude Code hook)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
     |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, miss audit

@@ -64,6 +64,17 @@ session_digest `## Subconscious` section (pending candidates, failures, `SUBCONS
 DUE` 14 days after the first run), protocol_gate `subconscious_audit` check, doctor
 `subconscious audit` check.
 
+**Recall eval** (`memory/recall_eval.py`, `simplex memory eval`, SIMP-D1-155, 2026-10-23;
+extended SIMP-D1-161/165/168/171): measures whether a recall system shows memories relevant to the
+user's real messages. `sample` freezes a stratified sample of real messages from
+conversation_history.db; `pool` runs every recall system (old, today, each tree variant, several
+tree copies with `--tree-db NAME=PATH`, e.g. the addressed tree from `simplex memory tree address`)
+on memory.db copies and pools what they show with a plain search; `judge` (spends money, one
+headless `claude -p` per message, `--budget-usd` and `--per-call-usd` caps, resumable) rates each
+pooled memory blind; `report` writes metrics with bootstrap intervals, an overall 0-100 ranking, a
+verdict, every judge side by side, and a self-contained page. Its results chose live recall: V3 at
+floor 0.55 (SIMP-D1-172), then V6 (SIMP-D1-173). Output in `database/memory/eval/` (gitignored).
+
 **Memory retire sweep** (`memory/memory_sweep.py` + `memory/memory_restore.py`, SIMP-D2-102/103,
 2026-09-06, user decision: retirement is a conversation, never a chore and never automatic):
 weekly cron (Sun 04:30, beside the subconscious audit; `SimplexMind-MemorySweep` on Windows) compiles a retire
