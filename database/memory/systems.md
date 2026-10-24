@@ -229,7 +229,7 @@ Automatic filing 2026-10-22 (SIMP-D1-147, the user's decision that no person or 
 memories): on a built tree every write is filed as it is made (best node at 0.60 or more, else
 `<scope>/unsorted`), and the weekly memory sweep runs the tree upkeep (`simplex memory tree
 maintain`): files leftovers, grows new nodes out of unsorted, and builds a machine's first tree on
-its own once `TREE_BUILD_READY` is set by the commit that adopts the battery's chosen settings.
+its own: `TREE_BUILD_READY` is set since SIMP-D1-172, which made the battery's V3 at floor 0.55 live recall's setting.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review
@@ -349,7 +349,7 @@ setting and generates the project's files beside other projects'; `--clear` clea
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
 reporting `Binary file matches`). `doctor.py` runs 32 health checks with per-check remediation, exit 1 when degraded;
 six of them, since 2026-10-20 (SIMP-L3-062, plan step C9), are project-layer readiness checks (project manifest, brain python, relay, generated paths ignored, changeover, machine-level content), all OK on a machine in branch mode with no setting (memory #263);
-two more since 2026-10-21 (SIMP-L3-050, plan step C14): statusline (WARN when `~/.claude/statusline.sh` differs from `scripts/statusline.sh`, never FAIL) and memory tree (`memory_tree.tree_status()`; since 2026-10-22, SIMP-D1-147, it reports state and WARNs only when memories stay unfiled on a built tree or the weekly upkeep failed; an unbuilt tree is OK while `TREE_BUILD_READY` is false), both OK on a fresh clone;
+two more since 2026-10-21 (SIMP-L3-050, plan step C14): statusline (WARN when `~/.claude/statusline.sh` differs from `scripts/statusline.sh`, never FAIL) and memory tree (`memory_tree.tree_status()`; since 2026-10-22, SIMP-D1-147, it reports state and WARNs only when memories stay unfiled on a built tree or the weekly upkeep failed, and, since `TREE_BUILD_READY` is set (SIMP-D1-172), when memories exist and no tree is built yet), both OK on a fresh clone;
 `classify_onboarding` distinguishes fresh_clone from lost_config — the seam created by
 untracking `database/config.json` (the root-cause bug: a committed
 `onboarding_complete: true` made every fresh clone skip SETUP.md onboarding). Established

@@ -31,8 +31,8 @@ every --tree-db must hold one. --tree-db repeats (SIMP-D1-161, ruling R6): a
 bare PATH (at most one) gives tree:V1 ... tree:V5, a NAME=PATH (NAME
 [a-z0-9]+, unique) gives tree.NAME:V1 ... tree.NAME:V5, so several trees are
 measured in one pool and one judge run. Systems: old (V0) and today (V4, the
-live config) on --db; the tree systems on each --tree-db; with --sweep every
-other floor too, named <system>@<floor>. For every tree system and message
+old live config, frozen since SIMP-D1-172) on --db; the tree systems on each
+--tree-db; with --sweep every other floor too, named <system>@<floor>. For every tree system and message
 the pool records `routed` (rulings R5, R7, R8): the pooled memories linked
 under a node the walk lit with an own match above 0, read from that tree copy
 (a node lit by inherited strength alone routes nothing), and, when that system

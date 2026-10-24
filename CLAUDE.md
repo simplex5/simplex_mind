@@ -257,7 +257,7 @@ simplex office up --open           # agent office: a page showing what the runni
 simplex memory explain --eval      # replay every logged recall miss: would recall show it now (HIT/MISS), plus a noise sample
 simplex memory miss 163            # log that memory #163 should have been shown (--prompt-id N / --at "<UTC>"; --list)
 simplex memory tree show cad --members   # the memory tree: context nodes, their keywords, the memories under them (add/move/merge/link/unlink/keywords)
-simplex memory tree maintain       # the weekly tree upkeep now: files unplaced memories, grows groups out of unsorted, builds the first tree once TREE_BUILD_READY (the memory sweep runs it every week)
+simplex memory tree maintain       # the weekly tree upkeep now: files unplaced memories, grows groups out of unsorted, builds the first tree when there is none (the memory sweep runs it every week)
 simplex memory battery run --file <yaml> --db <snapshot> --sweep   # recall scoring battery: labelled cases under scoring variants V0-V5 on a memory.db copy (snapshot | check | run); read-only on the live databases, no spend
 simplex bench --config MODEL:EFFORT --reps N   # sandboxed subagent benchmark — SPENDS MONEY; only when the user asks (--dry-run/--self-test/--list-tasks are free)
 simplex review-package --ticket <ID> --init   # scratch folder <repo>/.work/<ID>/ and the base for the dispatch note; --base <sha> [--head <ref>] writes the diff file for a review
@@ -506,9 +506,9 @@ node below a scope root that scores at least 0.60, else under `<scope>/unsorted`
 before the write). A memory links only under its own scope's nodes, or anywhere when global. The
 weekly memory sweep runs the upkeep (`simplex memory tree maintain` runs it now): it files any
 memory still unplaced, turns groups of 3 or more alike memories in `unsorted` into new nodes, and
-builds a machine's first tree on its own once `memory_tree.TREE_BUILD_READY` is true (set by the
-commit that makes the recall battery's chosen settings the default, SIMP-D1-092); until then an
-unbuilt tree stays unbuilt and recall works as before. `simplex memory tree` manages nodes;
+builds a machine's first tree on its own: `memory_tree.TREE_BUILD_READY` is set (SIMP-D1-172), and
+live recall scores at the meaning tree's V3 setting at floor 0.55, the recall battery's chosen
+setting (SIMP-D1-092). `simplex memory tree` manages nodes;
 nothing is deleted (a merged node is deactivated). `simplex memory tree draft` / `apply <file>` are
 the build's two halves, kept for a copy of memory.db.
 `show`, `keywords`, `draft` and `apply` take `--db <copy>` to work on a copy of memory.db and refuse

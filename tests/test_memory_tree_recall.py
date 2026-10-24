@@ -23,6 +23,8 @@ BAFFLE_TURN = ("The internal baffle plates are already fabricated; the hole posi
 BAFFLE_MEMORY = "Plates are made, so their mount points can never shift; reshape printed parts around them."
 NAV_PROMPT = "why do agents re-snap after enable when the navmesh bake changes the walkable layer"
 NAV = "The navmesh bake uses the walkable layer only; agents re-snap after enable."
+# The live setting until SIMP-D1-172 (the battery's frozen V4): one term capped at 0.5, floors 0.9.
+OLD_LIVE = dataclasses.replace(memory_tree.LIVE, term_max=0.5, show_floor=0.9, unsorted_gate=0.9)
 
 
 @pytest.fixture
@@ -514,6 +516,8 @@ def test_a_nodes_own_match_saturates(env):
     assert all(0.0 <= v <= 1.0 for v in own.values())
     assert own["alpha/broad"] < 1.0
     assert own["alpha/narrow"] == pytest.approx(1 - (1 - memory_tree.TERM_MAX) ** 2)
+    capped = memory_tree.walk(memory_tree.situation("baffle plates please", turns), None, "alpha", cfg=OLD_LIVE)
+    assert {n["path"]: n["own"] for n in capped["lit"]}["alpha/narrow"] == pytest.approx(1 - (1 - 0.5) ** 2)
 
 
 def test_within_one_lit_node_a_memorys_own_words_decide(env):
@@ -535,20 +539,35 @@ def test_within_one_lit_node_a_memorys_own_words_decide(env):
 
 def test_the_flat_match_is_calibrated_on_the_whole_pool(env):
     """R25, the live case of 2026-10-15: an unfiled memory sharing only 'fix' and 'first'
-    looked strong scored alone; over the whole pool those words are pool noise."""
+    looked strong scored alone; over the whole pool those words are pool noise. The unsorted
+    tier opens here under the old floors (OLD_LIVE); at the live floor 0.55 the paint notes'
+    node is reached and the tier stays shut, so the unfiled memory is not shown either way."""
     env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
-    for i in range(24):
-        env.add(f"Paint note {i}: fix the primer first, then the coat {i}.", path="alpha/paint-shop")
+    paint = [env.add(f"Paint note {i}: fix the primer first, then the coat {i}.", path="alpha/paint-shop")
+             for i in range(24)]
     unfiled = env.add("Windows ingest: fix the path first before the scan runs.")
     prompt = "ok fix the scoring first then review"
     alone = memory_recall.analyse(prompt, [e for e in memory_recall.candidates(set(), "alpha")
                                            if e["id"] == unfiled])
     assert alone["rows"][0]["admitted"]                     # what the 4a build did
-    result = memory_recall.replay(prompt, scope="alpha")
+    result = memory_recall.replay(prompt, scope="alpha", cfg=OLD_LIVE)
     assert result["unsorted_open"]
     row = next(r for r in result["rows"] if r["entry"]["id"] == unfiled)
     assert row["tier"] == "unsorted" and not row["admitted"]
-    assert env.run(prompt, "fix") is None
+    live = memory_recall.replay(prompt, scope="alpha")
+    assert not live["unsorted_open"]
+    assert not next(r for r in live["rows"] if r["entry"]["id"] == unfiled)["admitted"]
+    # Pinned as measured, not as wanted (SIMP-D1-172 F3): at TERM_MAX 1.0 and floor 0.55 the pool-noise
+    # words 'fix' and 'first' light the paint node fully (own 1 - 0.4^2 = 0.84, strength 1.0), and two
+    # paint notes (MAX_PER_NODE) are injected on the path alone: text 0, score 0.7 x imp(7) = 0.735.
+    # Under OLD_LIVE nothing was injected. A fix to F3 changes this assertion on purpose.
+    shown = [r for r in live["rows"] if r["admitted"]]
+    assert len(shown) == 2 and {r["entry"]["id"] for r in shown} <= set(paint)
+    assert all(r["tier"] == "sorted" and r["node"] == "alpha/paint-shop" and r["text"] == 0.0
+               and r["score"] == pytest.approx(0.735) for r in shown)
+    assert live["lit"][0]["path"] == "alpha/paint-shop" and live["lit"][0]["own"] == pytest.approx(0.84)
+    out = env.run(prompt, "fix")
+    assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"#{r['entry']['id']}" for r in shown) + "]"
 
 
 def test_eval_counts_a_new_admit_once_per_session(env, monkeypatch, capsys):
@@ -563,15 +582,20 @@ def test_eval_counts_a_new_admit_once_per_session(env, monkeypatch, capsys):
 
 
 def test_one_name_word_lights_a_node_below_a_two_term_match(env):
-    """R27: one matched term gives at most TERM_MAX, so 'review' alone no longer lights a node
-    named for it fully (rework 2: it lit evil-plans-review and admitted #44 on a task prompt)."""
+    """R27: one matched term gives at most term_max, so under a cap of 0.5 (OLD_LIVE) 'review'
+    alone does not light a node named for it fully (rework 2: it lit evil-plans-review and
+    admitted #44 on a task prompt). Live since SIMP-D1-172, TERM_MAX 1.0 lifts the cap: one
+    name word lights the node as fully as two."""
     env.node("alpha/review", name="review", description="quarterly checklist cadence")
     env.node("alpha/archive-gate", name="archive gate", description="retired memories threshold")
-    walked = memory_tree.walk(memory_tree.situation("ok the archive gate then review"), None, "alpha")
-    lit = {n["path"]: n for n in walked["lit"]}
-    assert lit["alpha/review"]["own"] == pytest.approx(memory_tree.TERM_MAX)
-    assert lit["alpha/archive-gate"]["own"] == pytest.approx(1 - (1 - memory_tree.TERM_MAX) ** 2)
+    terms = memory_tree.situation("ok the archive gate then review")
+    lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha", cfg=OLD_LIVE)["lit"]}
+    assert lit["alpha/review"]["own"] == pytest.approx(0.5)
+    assert lit["alpha/archive-gate"]["own"] == pytest.approx(1 - (1 - 0.5) ** 2)
     assert lit["alpha/review"]["strength"] < lit["alpha/archive-gate"]["strength"]
+    live = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    assert memory_tree.TERM_MAX == 1.0 and live["alpha/review"]["own"] == pytest.approx(1.0)
+    assert live["alpha/review"]["strength"] == live["alpha/archive-gate"]["strength"]
 
 
 # --- RecallConfig: every scoring choice as one value (SIMP-D1-098) ------------------
@@ -618,7 +642,7 @@ def test_the_default_path_honours_a_patched_constant(env, monkeypatch):
     monkeypatch.setattr(memory_tree, "SHOW_FLOOR", 5.0)
     monkeypatch.setattr(memory_recall, "MAX_ENTRIES", 1)
     assert memory_tree.resolve_config().show_floor == 5.0 and memory_tree.resolve_config().max_entries == 1
-    assert memory_tree.LIVE.show_floor == 0.9                     # LIVE itself is never changed
+    assert memory_tree.LIVE.show_floor == 0.55                    # LIVE itself is never changed
     assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha")) == []
     assert _admitted(memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=memory_tree.LIVE)) == [eid]
 
@@ -632,18 +656,18 @@ def test_an_unknown_switch_value_is_refused():
 
 def test_own_match_sum_lets_three_weak_terms_light_a_node_beyond_term_max(env):
     """Round 1's formula: three turn-3 terms at 0.25 x 1.0 x KW_DESC each; capped and saturated
-    they stay under TERM_MAX, summed they pass it."""
+    they stay under a term_max of 0.5 (OLD_LIVE), summed they pass it."""
     env.node("alpha/narrow", description="rudder servo linkage")
     env.node("alpha/other", description="paint booth humidity")
     terms = memory_tree.situation("ok then", ["", "", "rudder servo linkage"])
     part = memory_tree.W_TURNS[2] * 1.0 * memory_tree.KW_DESC
-    capped = {n["path"]: n["own"] for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    capped = {n["path"]: n["own"] for n in memory_tree.walk(terms, None, "alpha", cfg=OLD_LIVE)["lit"]}
     summed = {n["path"]: n["own"] for n in memory_tree.walk(
-        terms, None, "alpha", cfg=memory_tree.RecallConfig(own_match="sum"))["lit"]}
+        terms, None, "alpha", cfg=dataclasses.replace(OLD_LIVE, own_match="sum"))["lit"]}
     assert capped["alpha/narrow"] == pytest.approx(1 - (1 - part) ** 3, abs=1e-4)
-    assert capped["alpha/narrow"] < memory_tree.TERM_MAX
+    assert capped["alpha/narrow"] < OLD_LIVE.term_max
     assert summed["alpha/narrow"] == pytest.approx(3 * part, abs=1e-4)
-    assert summed["alpha/narrow"] > memory_tree.TERM_MAX
+    assert summed["alpha/narrow"] > OLD_LIVE.term_max
     assert summed["alpha/other"] == capped["alpha/other"] == 0
 
 
@@ -659,7 +683,8 @@ def test_text_mode_prompt_ignores_a_turn_only_term(env):
 
 
 def test_unsorted_pool_subpool_scores_the_flat_match_over_the_sub_pool(env, monkeypatch):
-    """Round 1: analyse() over the unsorted and unfiled memories alone; R25's live case comes back."""
+    """Round 1: analyse() over the unsorted and unfiled memories alone; R25's live case comes back.
+    The unsorted tier opens on this prompt under the old floors (OLD_LIVE), not at 0.55."""
     env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
     for i in range(24):
         env.add(f"Paint note {i}: fix the primer first, then the coat {i}.", path="alpha/paint-shop")
@@ -671,8 +696,9 @@ def test_unsorted_pool_subpool_scores_the_flat_match_over_the_sub_pool(env, monk
     monkeypatch.setattr(memory_recall, "analyse",
                         lambda prompt, entries, embed=None, **kw: seen.append([e["id"] for e in entries])
                         or real(prompt, entries, embed, **kw))
-    whole = memory_recall.decide(prompt, pool, None, "alpha", cfg=memory_tree.LIVE)
-    sub = memory_recall.decide(prompt, pool, None, "alpha", cfg=memory_tree.RecallConfig(unsorted_pool="subpool"))
+    whole = memory_recall.decide(prompt, pool, None, "alpha", cfg=OLD_LIVE)
+    sub = memory_recall.decide(prompt, pool, None, "alpha",
+                               cfg=dataclasses.replace(OLD_LIVE, unsorted_pool="subpool"))
     assert len(seen[0]) == 25 and seen[1] == [unfiled]
     assert unfiled not in _admitted(whole) and _admitted(sub) == [unfiled]
 

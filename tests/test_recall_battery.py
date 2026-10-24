@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import types
+from dataclasses import fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,15 @@ NAVS = ("The navmesh bake uses the walkable layer only; agents re-snap after ena
         "A navmesh bake change moves the walkable layer; agents re-snap after enable.")
 OLD = "2026-01-01 00:00:00"      # every fixture memory's time
 CASE_AT = "2026-02-01 00:00:00"  # every fixture case's time
+# The live recall until SIMP-D1-172, every RecallConfig field: the battery's frozen base (V4, V0's flat fields).
+ROUND4 = {"w_prompt": 1.0, "w_turns": (0.6, 0.4, 0.25), "w_ticket": 0.5, "terms_per_source": 8,
+          "root_project": 1.0, "root_global": 0.7, "inherit": 0.3, "trickle": 0.05, "own_full": 0.8,
+          "term_max": 0.5, "w_meaning": 0.5, "cos_base": 0.6, "text_base": 0.7, "imp_step": 0.05,
+          "show_floor": 0.9, "unsorted_gate": 0.9, "max_entries": 4, "max_chars": 4000, "max_per_node": 2,
+          "min_bm25": 0.35, "strong_bm25": 0.6, "min_hits": 2, "min_coverage": 0.34, "strong_coverage": 0.4,
+          "min_embed_tokens": 4, "noise_df_share": 0.2, "noise_df_min_pool": 20, "min_cosine": 0.7,
+          "min_combined": 0.45, "own_match": "capped", "text_mode": "situation", "unsorted_pool": "whole",
+          "admit_needs_prompt": False}
 
 
 def _sha(path: Path) -> str:
@@ -255,13 +265,66 @@ def test_run_refuses_when_the_prompt_embedding_is_unavailable(bat, monkeypatch, 
     assert _main("run", "--file", short, "--db", bat.snap, "--out", out) == 0 and out.exists()
 
 
-def test_v4_admits_what_decide_admits_under_live(bat, capsys):
+def test_live_is_v3_at_floor_055_and_the_first_tree_build_is_ready():
+    """SIMP-D1-172: live recall is the battery's V3 at the sweep point 0.55, and the weekly
+    upkeep may build a machine's first tree."""
+    v3_at_055 = dict(recall_battery._points("V3", sweep=True))[0.55]
+    assert memory_tree.LIVE == replace(recall_battery.VARIANTS["V3"], show_floor=0.55, unsorted_gate=0.55)
+    assert memory_tree.LIVE == v3_at_055
+    live = memory_tree.LIVE
+    assert (live.term_max, live.show_floor, live.unsorted_gate) == (1.0, 0.55, 0.55)
+    assert memory_tree.TREE_BUILD_READY is True
+
+
+def _fields(cfg) -> dict:
+    return {f.name: getattr(cfg, f.name) for f in fields(memory_tree.RecallConfig)}
+
+
+def test_the_variants_stay_frozen_at_the_old_live_setting():
+    """Rulings memory #538 and #543: V0-V5 are built on the live setting measured until SIMP-D1-172,
+    every field a literal, never on the live constants, so earlier measurements keep their meaning.
+    Every field of every variant (and of V0's flat-match config) pinned as it was before."""
+    v = recall_battery.VARIANTS
+    assert v["V0"] is None
+    assert _fields(recall_battery.V0_CFG) == ROUND4
+    assert _fields(v["V4"]) == ROUND4
+    assert _fields(v["V1"]) == {**ROUND4, "own_match": "sum", "own_full": 3.0, "imp_step": 0.15,
+                                "show_floor": 0.92, "unsorted_gate": 0.92, "text_mode": "prompt",
+                                "terms_per_source": None, "max_per_node": None, "unsorted_pool": "subpool"}
+    assert _fields(v["V2"]) == {**ROUND4, "term_max": 1.0, "text_base": 0.4, "show_floor": 0.65,
+                                "unsorted_gate": 0.65, "max_per_node": None}
+    assert _fields(v["V3"]) == {**ROUND4, "term_max": 1.0}
+    assert _fields(v["V5"]) == {**ROUND4, "admit_needs_prompt": True}
+    assert recall_battery.REFILE_WITH == "V4"
+
+
+def test_the_variants_do_not_follow_a_changed_live_constant(monkeypatch):
+    """A later tuning of the live constants changes memory_tree.LIVE at import; a fresh copy of the
+    battery module built on such a LIVE has every variant and V0's config where they were."""
+    import importlib.util
+    moved = {f.name: getattr(memory_tree.LIVE, f.name) for f in fields(memory_tree.RecallConfig)
+             if isinstance(getattr(memory_tree.LIVE, f.name), float)}
+    moved_live = replace(memory_tree.LIVE, **{k: v * 0.5 + 0.01 for k, v in moved.items()})
+    monkeypatch.setattr(memory_tree, "LIVE", moved_live)
+    spec = importlib.util.spec_from_file_location("memory._battery_on_moved_live", recall_battery.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)        # its `from . import memory_tree` is the patched module
+    assert fresh.memory_tree is memory_tree and fresh.memory_tree.LIVE.text_base != 0.7
+    assert {n: _fields(c) for n, c in fresh.VARIANTS.items() if c is not None} == \
+        {n: _fields(c) for n, c in recall_battery.VARIANTS.items() if c is not None}
+    assert _fields(fresh.V0_CFG) == ROUND4
+
+
+def test_v4_admits_what_decide_admits_under_the_old_live_setting(bat, capsys):
+    """The frozen history: the battery's V4 decides as the live config did until SIMP-D1-172."""
+    old_live = memory_tree.RecallConfig(**ROUND4)
+    assert recall_battery.VARIANTS["V4"] == old_live
     cases = _loaded(bat, bat.good())
     case = cases["M1"]
     when = datetime.strptime(CASE_AT, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     pool = [e for e in memory_recall.candidates(set(), "alpha", now=when) if e["created_at"] <= CASE_AT]
     terms = memory_tree.situation(PROMPT, [BAFFLE_TURN], [], memory_tree.term_specificity("alpha"))
-    result = memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=memory_tree.LIVE)
+    result = memory_recall.decide(PROMPT, pool, terms, "alpha", cfg=old_live)
     expected = [r["entry"]["id"] for r in result["rows"] if r["admitted"]]
     assert expected == [bat.ids.baffle]   # reached through the turn alone
     with bat.db.use_db(bat.snap):
@@ -273,13 +336,19 @@ def test_v4_admits_what_decide_admits_under_live(bat, capsys):
         in capsys.readouterr().out
 
 
-def test_v0_is_analyses_first_two_admitted_rows(bat, capsys):
+def test_v0_is_analyses_first_two_admitted_rows(bat, monkeypatch, capsys):
     cases = _loaded(bat, bat.good())
     case = cases["S1"]
     with bat.db.use_db(bat.snap):
         pool = recall_battery.case_pool(case)
-        rows = memory_recall.analyse(NAV_PROMPT, pool)["rows"]
+        rows = memory_recall.analyse(NAV_PROMPT, pool, cfg=memory_tree.RecallConfig(**ROUND4))["rows"]
         got = recall_battery.admitted(case, None, pool, {})
+        # V0 runs on its frozen flat-match fields: live floors raised past every score change nothing.
+        with monkeypatch.context() as patched:
+            for name in ("MIN_BM25", "STRONG_BM25", "MIN_COSINE", "MIN_COMBINED"):
+                patched.setattr(memory_recall, name, 99.0)
+            assert [r for r in memory_recall.analyse(NAV_PROMPT, pool)["rows"] if r["path"] != "none"] == []
+            assert recall_battery.admitted(case, None, pool, {}) == got
     flat = [r["entry"]["id"] for r in rows if r["path"] != "none"]
     assert len(flat) >= 3 and set(flat) == set(bat.ids.navs)   # the cap of 2 is what cuts
     assert got == flat[:2] == [r["entry"]["id"] for r in rows if r["admitted"]][:2]
