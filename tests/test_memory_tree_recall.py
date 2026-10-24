@@ -635,21 +635,51 @@ CLEAR_PROMPT = "the report still does not list a clear winner for the comparison
 
 def test_a_node_lit_by_one_word_no_longer_admits_a_memory_with_few_of_the_situations_words(env):
     """Cause (d): one matched term lit a node fully under V3 at 0.55, so a memory there carrying only
-    that word ('clear', in another sense) was admitted; under the live V6 the word lights the node
-    a third of the way and the memory stays below the floor, whatever the word: its own words (text
-    0.2, as prompts 1 and 2's off-topic memories carried 0.08-0.19) win back only 0.2^1.5 of the rest."""
+    that word ('clear', in another sense) was admitted. Under the live V6 the word lights the node a
+    third of the way, and a memory whose own words carry little of the situation stays below the
+    floor: here 0.2 at importance 7, as prompts 1 and 2's off-topic memories carried 0.08-0.19; it
+    wins back only 0.2^1.5 of the rest. 'Little of the situation' needs the pool to carry the
+    situation's other words, here a memory of another topic under its own node, as a real pool does
+    (text counts only the terms some pool memory carries). The protection ends at a share of about
+    0.31 at importance 7 (0.36 at 6, 0.16 at 10), and when the pool carries no other of the
+    situation's words: the known limit, pinned in the next test (ruling memory #554)."""
     env.node("alpha/context-clear", name="context clear", description="the clear demand at large contexts")
     target = env.add("The clear demand fires at 500,000 tokens.", path="alpha/context-clear")
-    env.add("The comparison report names a winner in its list.")      # the prompt's other words, unfiled
+    env.node("alpha/recall-report", name="recall report", description="comparison pages and their verdicts")
+    env.add("The comparison report names a winner in its list.", path="alpha/recall-report")
     terms = memory_tree.situation(CLEAR_PROMPT)
     pool = memory_recall.candidates(set(), "alpha")
+    lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    assert lit["alpha/context-clear"]["own"] == pytest.approx(1 / 3, abs=1e-4)    # lit by 'clear' alone
     v3 = {r["entry"]["id"]: r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha",
                                                             cfg=V3_AT_055)["rows"]}
     assert v3[target]["strength"] == pytest.approx(1.0) and v3[target]["words"] == ["clear"]
-    assert memory_tree.MIN_TEXT <= v3[target]["text"] < 0.5 and v3[target]["admitted"]
+    assert v3[target]["admitted"]
     live = {r["entry"]["id"]: r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha")["rows"]}
     assert live[target]["text"] == v3[target]["text"] == pytest.approx(0.2)   # the same own words, a dimmer path
     assert live[target]["strength"] < 0.7 and not live[target]["admitted"]
+
+
+@pytest.mark.parametrize("importance", [9, 10])
+def test_known_limit_a_memory_carrying_only_the_lighting_word_is_admitted_when_the_pool_has_no_other(env,
+                                                                                                    importance):
+    """The known limit of ruling memory #554 (SIMP-D1-173, accepted; the scoring stays): text counts
+    only the situation terms some pool memory carries, so when the one word that lit a node is the
+    only such term, a memory carrying just that word has text 1.0, wins back its node's full lighting
+    and is admitted under the live V6, as under V3 at 0.55. Off-topic or not, nothing in its score
+    tells the word's sense."""
+    env.node("alpha/context-clear", name="context clear", description="the clear demand at large contexts")
+    target = env.add("The clear demand fires at 500,000 tokens.", importance=importance, path="alpha/context-clear")
+    terms = memory_tree.situation(CLEAR_PROMPT)
+    pool = memory_recall.candidates(set(), "alpha")
+    lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
+    assert lit["alpha/context-clear"]["own"] == pytest.approx(1 / 3, abs=1e-4)
+    live = next(r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha")["rows"]
+                if r["entry"]["id"] == target)
+    assert live["words"] == ["clear"] and live["text"] == pytest.approx(1.0)
+    assert live["strength"] == pytest.approx(1.0) and live["admitted"]
+    assert next(r for r in memory_recall.decide(CLEAR_PROMPT, pool, terms, "alpha", cfg=V3_AT_055)["rows"]
+                if r["entry"]["id"] == target)["admitted"]
 
 
 def test_a_memory_whose_own_words_carry_nothing_is_not_admitted_on_its_path_alone(env):
@@ -668,6 +698,7 @@ def test_a_memory_whose_own_words_carry_nothing_is_not_admitted_on_its_path_alon
     live = {r["entry"]["id"]: r for r in memory_recall.decide(prompt, pool, terms, "alpha")["rows"]}
     assert live[silent]["strength"] == pytest.approx(1.0)              # the node is fully lit: five terms
     assert live[silent]["score"] < memory_tree.SHOW_FLOOR and not live[silent]["admitted"]
+    assert "n=1.00 lit=1.00 t=0.00 ramp=0.00 @alpha/paint-shop" in memory_recall._verdict(live[silent])
     assert v3[carries]["admitted"] and live[carries]["admitted"]
     assert not memory_recall.decide(prompt, pool, terms, "alpha")["unsorted_open"]   # a sorted memory is admitted
     # The ramp is continuous: at min_text twice the memory's own share its score is exactly halved.
@@ -720,6 +751,8 @@ def test_on_a_project_branch_a_global_memory_matching_one_specific_word_is_still
     assert live["strength"] == pytest.approx(0.7) and live["score"] == pytest.approx(0.84) and live["admitted"]
     lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
     assert lit["global/navigation"]["strength"] == pytest.approx(0.414, abs=1e-3)   # the node stays dim
+    # explain's verdict says what the memory got: its strength 0.70 and its node's 0.41 (F9)
+    assert "n=0.70 lit=0.41 t=1.00 ramp=1.00 @global/navigation" in memory_recall._verdict(live)
 
 
 @pytest.mark.parametrize("importance", [6, 7])

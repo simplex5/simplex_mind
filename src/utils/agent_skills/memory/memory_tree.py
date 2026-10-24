@@ -1303,7 +1303,10 @@ def situation_from_terms(stored) -> Optional[List[List[Any]]]:
 # battery's V6) a node's keyword match grows with the number of situation
 # terms it carries up to NODE_MIN_TERMS, a memory carrying the situation's
 # words wins back that lighting in step with text^RESTORE_POWER (so one
-# specific word still reaches a memory that matches it), and a memory's score
+# specific word still reaches a memory that matches it; and a memory carrying
+# only the lighting word wins it all back when the pool carries no other of
+# the situation's words, since text counts only those: the known limit of
+# ruling memory #554), and a memory's score
 # falls in step with its own words below MIN_TEXT of the situation (a ramp to
 # 0, no cutoff: memory #360, ruling memory #548), whatever its path. Replayed
 # on the comparison's 150 messages against their judges' ratings: about 0.3-0.4
@@ -1578,17 +1581,23 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
       keyword weight) per matched term (R27) x min(1, matched terms /
       NODE_MIN_TERMS), then with W_MEANING x meaning) lies in [0, 1] (R23);
       strength is the flow under these own matches;
-    - memories: {entry_id: {score, node, strength, text, words}} for each
+    - memories: {entry_id: {score, node, strength, node_strength, ramp, text,
+      words}} for each
       memory of `entries` (a pool of memory dicts with id, importance,
       content; None = every active memory linked in the walked scopes) linked
       under a lit node: best strength among its lit nodes, each raised by
       text^RESTORE_POWER x (its strength in a flow without NODE_MIN_TERMS's
       breadth - its strength), so a memory carrying the situation's words
-      wins back the node's full lighting (SIMP-D1-173 F3), x (TEXT_BASE +
+      wins back the node's full lighting (SIMP-D1-173 F3; text counts only the
+      situation terms some pool memory carries, so a memory carrying just the
+      one word that lit its node, when the pool carries no other of the
+      situation's words, wins it all back: the known limit of ruling memory
+      #554), x (TEXT_BASE +
       (1 - TEXT_BASE) x text) x importance_factor, text and words from
       text_match over the pool; the path gives TEXT_BASE of the score
       (memory #226), x min(1, text / MIN_TEXT) (a ramp, never a cutoff:
-      memory #360);
+      memory #360); node_strength is the node's own strength (as in lit),
+      ramp that factor;
     - placed: {entry_id: {tier, nodes}} for every memory linked in the walked
       scopes: tier 'sorted' when one link is under a node that is neither a
       root nor an unsorted node, else 'unsorted';
@@ -1698,7 +1707,8 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
         ramp = min(1.0, text / cfg.min_text) if cfg.min_text > 0 else 1.0
         memories[e["id"]] = {"score": best * (cfg.text_base + (1 - cfg.text_base) * text)
                              * importance_factor(e.get("importance"), cfg) * ramp,
-                             "node": node, "strength": best, "text": text, "words": words}
+                             "node": node, "strength": best, "node_strength": strength.get(node, 0.0),
+                             "ramp": ramp, "text": text, "words": words}
     return {"lit": lit, "memories": memories, "placed": placed,
             "names": {p: n["name"] for p, n in nodes.items()}, "matched": matched}
 
