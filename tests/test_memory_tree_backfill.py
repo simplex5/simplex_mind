@@ -205,6 +205,26 @@ def test_auto_slug_takes_the_next_terms_on_a_collision(bf):
     siblings.close()
 
 
+def test_grow_slugs_try_the_pairs_then_longer_then_the_suffix(bf):
+    """maintain's growth names exactly as before SIMP-D1-172 (its candidates come
+    from the draft's _slug_candidates; only its own last try keeps a '-2' suffix,
+    added with allow_similar)."""
+    siblings = bf._Siblings()
+    terms = ["paint", "primer", "coat", "booth"]
+    assert bf._grow_slugs(terms, siblings, "alpha") == [
+        ("paint-primer", False), ("paint-coat", False), ("paint-booth", False), ("primer-coat", False),
+        ("primer-booth", False), ("coat-booth", False), ("paint-primer-coat", False),
+        ("paint-primer-coat-booth", False), ("paint-primer-2", True)]
+    siblings.add("alpha", "paint-primer")
+    siblings.add("alpha", "paint-coat")
+    assert bf._grow_slugs(terms, siblings, "alpha") == [
+        ("paint-booth", False), ("primer-coat", False), ("primer-booth", False), ("coat-booth", False),
+        ("paint-primer-coat-booth", False), ("paint-primer-2", True)]
+    assert bf._grow_slugs(["paint"], siblings, "alpha") == [("paint", False), ("paint-2", True)]
+    assert bf._grow_slugs([], siblings, "alpha") == [("cluster", False), ("cluster-2", True)]
+    siblings.close()
+
+
 def test_clusters_sharing_their_top_terms_get_siblings_apply_accepts(bf):
     """Two clusters whose two most distinctive terms are the same: the second
     is named from its next terms, and apply --dry-run (descriptions filled)
@@ -911,9 +931,9 @@ def test_maintain_waits_on_an_empty_tree_until_the_build_is_ready(up):
     result = up.maintain()
     assert (result["success"], result["build"], result["filed"], result["grown"], result["moved"]) == (
         True, "waiting", 0, [], 0)
-    assert result["reason"] == "waits for the recall settings (SIMP-D1-098, SIMP-D1-092)"
-    assert result["summary"] == ("not built: 6 active memories; the first build waits for the recall settings "
-                                 "(SIMP-D1-098, SIMP-D1-092)")
+    assert result["reason"] == "is switched off (memory_tree.TREE_BUILD_READY)"
+    assert result["summary"] == ("not built: 6 active memories; the first build is switched off "
+                                 "(memory_tree.TREE_BUILD_READY)")
     assert _counts(up) == before and up.backups == [] and _drafts(up) == []
 
 

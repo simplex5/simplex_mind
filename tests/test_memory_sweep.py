@@ -376,7 +376,7 @@ def test_a_failed_upkeep_keeps_the_sweeps_exit_code_and_candidates(world, monkey
 def test_the_real_upkeep_waits_on_an_unbuilt_tree_and_records_itself(world, capsys):
     _add(world.db, "a fact", entry_type="fact")
     assert sweep.run() == 0
-    assert "TREE not built: 1 active memories; the first build waits for the recall settings" in capsys.readouterr().out
+    assert "TREE not built: 1 active memories; the first build is switched off" in capsys.readouterr().out
     upkeep = _tree_state()["tree_maintain"]
     assert upkeep["error"] is None and upkeep["summary"].startswith("not built: 1 active memories")
     assert datetime.fromisoformat(upkeep["at"].replace("Z", "+00:00")).tzinfo is not None

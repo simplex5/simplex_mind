@@ -1008,7 +1008,8 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
 # sources (R1). Each step is guarded: one that fails is reported in `errors`
 # and the others still run; maintain never raises.
 
-WAITING_REASON = "waits for the recall settings (SIMP-D1-098, SIMP-D1-092)"
+# Read as "the first build <reason>", the words doctor uses for an unbuilt tree.
+WAITING_REASON = "is switched off (memory_tree.TREE_BUILD_READY)"
 AUTO_DESCRIPTION = "Memories about {terms}."     # an automatic node's description, from its terms
 AUTO_DESCRIPTION_EMPTY = "Memories grouped by the weekly memory tree upkeep."
 
@@ -1307,15 +1308,13 @@ def _file_step(dry_run: bool, result: Dict[str, Any]) -> None:
 
 def _grow_slugs(terms: List[str], siblings: _Siblings, parent: str) -> List[Tuple[str, bool]]:
     """The slugs a grown node tries, in order, as (slug, allow_similar): the
-    draft's own candidates (_auto_slug's term pairs), then the first 3 and 4
-    terms, each kept only when it clears memory_tree's sibling rule; last the
-    draft's suffixed fallback, added with allow_similar so that no group stays
-    in unsorted for want of a name."""
+    draft's term pairs (_slug_candidates), then the first 3 and 4 terms, each
+    kept only when it clears memory_tree's sibling rule; last the first pair
+    with the first free '-2', '-3' suffix, added with allow_similar so that no
+    group stays in unsorted for want of a name (SIMP-D1-147 R; the draft itself
+    never uses a suffix, SIMP-D1-172)."""
     parts = _slug_parts(terms)
-    if len(parts) >= DRAFT_NAME_TERMS:
-        candidates = ["-".join(c) for c in combinations(parts, DRAFT_NAME_TERMS)]
-    else:
-        candidates = ["-".join(parts) or "cluster"]
+    candidates = _slug_candidates(parts)
     for n in (3, 4):
         longer = "-".join(parts[:n])
         if len(parts) >= n and longer not in candidates:

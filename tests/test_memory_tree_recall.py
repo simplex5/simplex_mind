@@ -23,8 +23,16 @@ BAFFLE_TURN = ("The internal baffle plates are already fabricated; the hole posi
 BAFFLE_MEMORY = "Plates are made, so their mount points can never shift; reshape printed parts around them."
 NAV_PROMPT = "why do agents re-snap after enable when the navmesh bake changes the walkable layer"
 NAV = "The navmesh bake uses the walkable layer only; agents re-snap after enable."
-# The live setting until SIMP-D1-172 (the battery's frozen V4): one term capped at 0.5, floors 0.9.
-OLD_LIVE = dataclasses.replace(memory_tree.LIVE, term_max=0.5, show_floor=0.9, unsorted_gate=0.9)
+# The live setting until SIMP-D1-172 (the battery's frozen V4, recall_battery._ROUND4): one term
+# capped at 0.5, floors 0.9. Literals, so a later change of the live constants leaves it alone.
+OLD_LIVE = memory_tree.RecallConfig(
+    w_prompt=1.0, w_turns=(0.6, 0.4, 0.25), w_ticket=0.5, terms_per_source=8,
+    root_project=1.0, root_global=0.7, inherit=0.3, trickle=0.05, own_full=0.8, term_max=0.5,
+    w_meaning=0.5, cos_base=0.6, text_base=0.7, imp_step=0.05, show_floor=0.9, unsorted_gate=0.9,
+    max_entries=4, max_chars=4000, max_per_node=2, min_bm25=0.35, strong_bm25=0.6, min_hits=2,
+    min_coverage=0.34, strong_coverage=0.4, min_embed_tokens=4, noise_df_share=0.2,
+    noise_df_min_pool=20, min_cosine=0.7, min_combined=0.45,
+    own_match="capped", text_mode="situation", unsorted_pool="whole", admit_needs_prompt=False)
 
 
 @pytest.fixture
