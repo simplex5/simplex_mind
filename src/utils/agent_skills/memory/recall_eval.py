@@ -1547,6 +1547,67 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
                        "hook_skipped": sum(1 for r in rows if r.get("hook_skipped"))}}
 
 
+# Several judges in one report (SIMP-D1-168 F5): each judge gets the whole
+# analysis above on its own messages; the comparison takes the messages every
+# judge rated. COMPARED_KEYS: the parts of an analysis the page's comparison reads.
+COMPARED_KEYS = ("systems", "point", "ci", "n", "diff", "routed", "ranking")
+
+
+def _side_rows(tables: list) -> list:
+    """Piece 1's side-by-side rows for any number of judges: per ranked system,
+    in the first judge's overall order, each JUDGE_KEYS metric and the overall
+    score of every judge's own ranking, and each later judge's difference from
+    the first (None where either side is missing or under MIN_MESSAGES)."""
+    by_name = [{r["name"]: r for r in t["rows"]} for t in tables]
+    rows = []
+    for r in tables[0]["rows"]:
+        same = [b[r["name"]] for b in by_name]
+        cells = {}
+        for k in JUDGE_KEYS:
+            vals, n = [s["values"][k] for s in same], [s["n"][k] for s in same]
+            few = [min(n[0], m) < MIN_MESSAGES for m in n[1:]]
+            cells[k] = {"values": vals, "n": n, "too_few": few,
+                        "diffs": [None if f or v is None or vals[0] is None else round(v - vals[0], 4)
+                                  for f, v in zip(few, vals[1:])]}
+        vals = [s["overall"] for s in same]
+        cells["overall"] = {"values": vals, "diffs": [None if v is None or vals[0] is None else round(v - vals[0], 1)
+                                                      for v in vals[1:]]}
+        rows.append({"name": r["name"], "headline_point": r["headline_point"], "cells": cells})
+    return rows
+
+
+def compared(pool: dict, sample: dict, judged_list: list, labels: list, analyses: list) -> dict:
+    """Every judge like for like, on the pool messages every judge rated with
+    status ok: per judge its headline and ranking values (COMPARED_KEYS of
+    analyse() over those messages: the judge's own analysis when it rated no
+    others) and its best-overall line; the side-by-side rows; the agreement of
+    every pair of judges over those messages. Nothing but the intro under
+    MIN_MESSAGES shared messages."""
+    pooled = {r["id"] for r in pool.get("messages") or []}
+    own = [_ok_ids(j) & pooled for j in judged_list]
+    shared = set.intersection(*own)
+    out = {"labels": list(labels), "messages": len(shared), "own": [len(o) for o in own], "keys": list(JUDGE_KEYS),
+           "too_few": len(shared) < MIN_MESSAGES, "note": JUDGES_NOTE, "judges": [], "side": [], "agreement": []}
+    lead = f"On the {len(shared)} messages every judge rated"
+    if out["too_few"]:
+        out["intro"] = f"{lead}: {TOO_FEW} (under {MIN_MESSAGES})."
+        return out
+    out["intro"] = (f"{lead}: {', '.join(labels)}; a difference is a judge's value minus {labels[0]}'s, the first "
+                    f"judge given.")
+    if any(len(o) > len(shared) for o in own):
+        out["intro"] += (" " + ", ".join(f"{lb} rated {len(o)}" for lb, o in zip(labels, own))
+                         + f": every value here is computed on the {len(shared)} every judge rated only; each "
+                           f"judge's own report below uses every message it rated.")
+    narrowed = [{**j, "messages": [m for m in j.get("messages") or [] if m["id"] in shared]} for j in judged_list]
+    on_shared = [a if o == shared else analyse(pool, sample, j) for a, o, j in zip(analyses, own, narrowed)]
+    out["judges"] = [{"label": lb, "rank_line": rank_line(a, lb) or f"best overall ({lb}): no overall score",
+                      **{k: a[k] for k in COMPARED_KEYS}} for lb, a in zip(labels, on_shared)]
+    out["side"] = _side_rows([a["ranking"]["all"] for a in on_shared])
+    out["agreement"] = [{"labels": [labels[i], labels[k]], **agreement(narrowed[i], narrowed[k])}
+                        for i in range(len(labels)) for k in range(i + 1, len(labels))]
+    return out
+
+
 # The second signal (piece 3): right after a message, the agent fetched a
 # memory itself, so the memory was needed and recall had not put it in front of
 # the agent. A system that would have shown it is credited. No model, no rating.
@@ -2103,16 +2164,18 @@ def md_ranking(ctx: dict) -> list:
     return out
 
 
-def rank_line(a: dict):
-    """The command's one-line summary of the ranking over every message; None
-    when no system has an overall score."""
+def rank_line(a: dict, label=None):
+    """The command's one-line summary of the ranking over every message, named
+    `best overall (<label>)` when a judge's label is given; None when no system
+    has an overall score."""
     r = a.get("ranking")
     rows = (r or {}).get("all", {}).get("rows") or []
     if not rows or rows[0]["overall"] is None:
         return None
     best = r["all"]["best"]
     groups = ", ".join(f"{g['short']}: {(best[g['key']] or [ABSENT])[0]}" for g in r["groups"])
-    return f"best overall: {rows[0]['name']} {rows[0]['overall']:.1f} ({groups})"
+    name = f"best overall ({label})" if label else "best overall"
+    return f"{name}: {rows[0]['name']} {rows[0]['overall']:.1f} ({groups})"
 
 
 def _judge_cells(cell: dict, key: str) -> list:
@@ -2256,6 +2319,25 @@ def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tre
     return rows
 
 
+# The provenance rows that depend on the judge: with several judges, one each,
+# named by the judge's label; every other row once.
+JUDGE_ROWS = ("judged", "judge", "messages", "failed", "hook skips")
+
+
+def provenance_of_judges(per_judge: list, labels: list) -> list:
+    """One provenance for several judges from each judge's provenance rows:
+    the shared rows once, in place, and in the place of the judge's rows each
+    judge's, named `<what> (<label>)`."""
+    out = []
+    for row in per_judge[0]:
+        if row["what"] not in JUDGE_ROWS:
+            out.append(row)
+        elif row["what"] == JUDGE_ROWS[0]:
+            out += [{**r, "what": f"{r['what']} ({lb})"} for lb, rows in zip(labels, per_judge)
+                    for r in rows if r["what"] in JUDGE_ROWS]
+    return out
+
+
 def _first_words(text: str, n: int = 8) -> str:
     words = str(text or "").split()
     return " ".join(words[:n]) + (" …" if len(words) > n else "")
@@ -2313,6 +2395,25 @@ def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
             "messages": msgs, "memories": mems}
 
 
+# What of a page's data belongs to one judge: the page keys, and per message.
+PAGE_JUDGE_KEYS = ("analysis", "best_sweep", "best_lines", "cross_checked", "check_label")
+MESSAGE_JUDGE_KEYS = ("status", "reason", "ratings", "sweep_only")
+
+
+def page_data_of_judges(datas: list, labels: list, comparison: dict) -> dict:
+    """The page's data for several judges, from each judge's page_data: what
+    does not depend on the judge once (the first judge's), and `analyses`, one
+    entry per judge in the order given, its label, its analysis, its other
+    PAGE_JUDGE_KEYS and its MESSAGE_JUDGE_KEYS per message id; the page shows
+    one at a time. `compared` is the comparison (compared())."""
+    out = {k: v for k, v in datas[0].items() if k not in PAGE_JUDGE_KEYS}
+    out["analyses"] = [{"label": lb, **{k: d[k] for k in PAGE_JUDGE_KEYS},
+                        "judged": {m["id"]: {k: m[k] for k in MESSAGE_JUDGE_KEYS} for m in d["messages"]}}
+                       for lb, d in zip(labels, datas)]
+    out["compared"] = comparison
+    return out
+
+
 def render_page(data: dict) -> str:
     # Every "<" inside the JSON is escaped, so no memory text can close the script block.
     blob = json.dumps(data, ensure_ascii=False, sort_keys=False).replace("<", "\\u003c")
@@ -2335,16 +2436,23 @@ def open_page(path: Path) -> None:
     subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_note, open_it: bool) -> int:
+def cmd_report(pool_path: Path, judged_paths, check_path, out_dir, tree_note, open_it: bool) -> int:
+    """The report. `judged_paths` is one judged file or several (SIMP-D1-168 F5):
+    with several, each gets the whole analysis on its own messages, the page
+    shows one judge at a time with the judges compared above, and the markdown
+    is the first judge's report with every judged file in its provenance."""
+    judged_paths = [judged_paths] if isinstance(judged_paths, (str, Path)) else list(judged_paths)
     pool, sample, err = load_pool(pool_path)
     if err:
         print(err)
         return 1
+    if len(judged_paths) > 1 and check_path is not None:
+        print("ERROR --check takes one --judged: with several --judged every pair of judges is compared, so give "
+              "the check file as one more --judged")
+        return 1
     paths = {"pool": _file(pool_path)}
-    files = {}
-    for flag, path in (("judged", judged_path), ("check", check_path)):
-        if path is None:
-            continue
+    loaded = []
+    for flag, path in [("judged", p) for p in judged_paths] + ([("check", check_path)] if check_path is not None else []):
         data, err = _read_json(path, "recall-eval-judged", "judged file")
         if err:
             print(err)
@@ -2352,8 +2460,18 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
         if (data.get("pool") or {}).get("sha256") != paths["pool"]["sha256"]:
             print(f"ERROR --{flag} {path} was judged on another pool (its pool sha256 differs)")
             return 1
-        files[flag], paths[flag] = data, _file(path)
-    judged, check = files["judged"], files.get("check")
+        loaded.append((flag, path, data, _file(path)))
+    judges_given = [(path, data, ref) for flag, path, data, ref in loaded if flag == "judged"]
+    labels = [judge_label(data) for _, data, _ in judges_given]
+    for i, lb in enumerate(labels):
+        if lb in labels[:i]:
+            print(f"ERROR --judged {judges_given[labels.index(lb)][0]} and --judged {judges_given[i][0]} were judged "
+                  f"by the same model and effort ({lb}): give each judge once")
+            return 1
+    paths["judged"] = judges_given[0][2]
+    check = next((data for flag, _, data, _ in loaded if flag == "check"), None)
+    if check is not None:
+        paths["check"] = loaded[-1][3]
     notes, err = tree_notes(tree_note, pool)
     if err:
         print(f"ERROR {err}")
@@ -2371,17 +2489,31 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
     # are left out of every count, without re-sampling, so the judged files stay valid.
     left_out = [m["id"] for m in sample.get("messages") or [] if harness_written(m.get("prompt"))]
     pool = {**pool, "messages": [r for r in pool.get("messages") or [] if r["id"] not in left_out]}
-    judged = {**judged, "messages": [m for m in judged.get("messages") or [] if m["id"] not in left_out]}
+
+    def kept(j):
+        return {**j, "messages": [m for m in j.get("messages") or [] if m["id"] not in left_out]}
+    judged_list = [kept(data) for _, data, _ in judges_given]
+    judged = judged_list[0]
     if check is not None:
-        check = {**check, "messages": [m for m in check.get("messages") or [] if m["id"] not in left_out]}
-    analysis = analyse(pool, sample, judged, check)
-    ctx = {"analysis": analysis,
-           "provenance": provenance(paths, pool, judged, check, analysis, notes, left_out),
-           "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None,
-           "lookups": lookups(pool, sample)}
+        check = kept(check)
+    analyses = [analyse(pool, sample, j, check) for j in judged_list]
+    analysis = analyses[0]
+    lk = lookups(pool, sample)
+    per_judge = [provenance({**paths, "judged": ref}, pool, j, check, a, notes, left_out)
+                 for (_, _, ref), j, a in zip(judges_given, judged_list, analyses)]
+    ctxs = [{"analysis": a,
+             "provenance": per_judge[0] if len(per_judge) == 1 else provenance_of_judges(per_judge, labels),
+             "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None,
+             "lookups": lk} for a in analyses]
+    ctx = ctxs[0]
+    if len(judged_list) == 1:
+        page = page_data(ctx, pool, sample, judged)
+    else:
+        page = page_data_of_judges([page_data(c, pool, sample, j) for c, j in zip(ctxs, judged_list)], labels,
+                                   compared(pool, sample, judged_list, labels, analyses))
     out_dir = Path(out_dir) if out_dir is not None else Path(pool_path).parent
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name, text in ((MD_NAME, render_md(ctx)), (PAGE_NAME, render_page(page_data(ctx, pool, sample, judged)))):
+    for name, text in ((MD_NAME, render_md(ctx)), (PAGE_NAME, render_page(page))):
         with open(out_dir / name, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     print(f"OK report written to {out_dir}: {MD_NAME}, {PAGE_NAME}")
@@ -2393,6 +2525,8 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
         print(rank_line(analysis))
     if (analysis.get("judges") or {}).get("check_best"):
         print(analysis["judges"]["check_best"])
+    for lb, a in zip(labels[1:], analyses[1:]):
+        print(rank_line(a, lb) or f"best overall ({lb}): no overall score")
     if open_it:
         try:
             open_page(out_dir / PAGE_NAME)
@@ -2486,14 +2620,24 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 .none{color:var(--muted);font-size:12.5px;font-style:italic;padding-top:2px}
 .full{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;background:var(--bg);white-space:pre-wrap;word-break:break-word;font-size:14px}
 .hidden{display:none}
+#judgepick{margin:0 0 12px}
+#judgepick button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);padding:5px 12px;margin:0 6px 6px 0;cursor:pointer}
+#judgepick button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 @media (max-width:560px){.sys{flex-direction:column;gap:2px}.sname{width:auto}main{padding:18px 10px 60px}}
 </style>
 </head>
 <body>
 <main>
 <h1>Recall comparison</h1>
+<div id="judgepick" hidden></div>
 <p class="sub" id="lede"></p>
 <div class="panel scroll"><table class="prov" id="prov"></table></div>
+
+<div id="comparesec" hidden>
+<h2>Judges compared</h2>
+<p class="sub" id="compareintro"></p>
+<div id="compare"></div>
+</div>
 
 <h2>Headline: today against each tree system</h2>
 <p class="sub" id="headnote"></p>
@@ -2549,8 +2693,18 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 <script type="application/json" id="data">/*DATA*/</script>
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
-const A = D.analysis;
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Several judges (SIMP-D1-168 F5): D.analyses holds one entry per judge; show(i) puts judge i's parts into D and
+// draws the whole page from them, so every judge gets the same page. One judge: D.analysis, drawn once.
+const JUDGES = D.analyses || null;
+function show(pick) {
+if (JUDGES) {
+  const P = JUDGES[pick];
+  for (const k of ['analysis', 'best_sweep', 'best_lines', 'cross_checked', 'check_label']) D[k] = P[k];
+  for (const m of D.messages) Object.assign(m, P.judged[m.id]);
+  document.querySelectorAll('#judgepick button').forEach((b, i) => b.classList.toggle('on', i === pick));
+}
+const A = D.analysis;
 const f2 = v => v == null ? 'n/a' : Number(v).toFixed(2);
 const sg = v => v == null ? 'n/a' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
 const iv = c => c ? '[' + f2(c[0]) + ', ' + f2(c[1]) + ']' : '';
@@ -2589,7 +2743,7 @@ document.getElementById('lede').textContent =
   ' messages shows only its count and "' + TOO + '".';
 document.getElementById('prov').innerHTML = D.provenance.map(r =>
   '<tr><td>' + esc(r.what) + '</td><td>' + esc(r.value) + '</td></tr>').join('') +
-  (D.cross_checked ? '' : '<tr><td>agreement</td><td>judge not cross-checked</td></tr>');
+  (D.cross_checked || D.compared ? '' : '<tr><td>agreement</td><td>judge not cross-checked</td></tr>');
 
 // Headline
 document.getElementById('headnote').textContent = 'Each cell: the value and its interval; under it, for a tree ' +
@@ -2607,11 +2761,9 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
   document.getElementById('headline').innerHTML = h;
 })();
 
-// Overall ranking (rulings K1-K6): the same tables as the markdown, from A.ranking
-(function () {
-  const R = A.ranking;
-  if (!R || !R.systems.length) { document.getElementById('ranking').innerHTML = '<p>No system to rank.</p>'; return; }
-  document.getElementById('rankintro').textContent = R.intro;
+// Overall ranking (rulings K1-K6): the same tables as the markdown, from A.ranking. rankPanel draws one table of
+// a ranking R, the comparison's too.
+const rankPanel = (R, title, t) => {
   const cols = [];
   for (const g of R.groups) {
     for (const k of g.counted.concat(g.shown_only)) cols.push({key: k});
@@ -2631,24 +2783,47 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     return f2(row.values[c.key]) + (n < MINM ? ' (n=' + n + ')' : '') +
       (c.key in row.scores ? ' <small>(' + row.scores[c.key].toFixed(0) + ')</small>' : '');
   };
-  const table = (title, t) => {
-    let h = '<h3>' + esc(title) + '</h3><div class="scroll"><table><thead><tr><th>system</th>' + cols.map(c =>
-      '<th>' + esc(c.score ? c.label : label(c.key) + (shownOnly.has(c.key) ? ' (not counted)' : '')) + '</th>').join('') +
-      '</tr>' + dirRow([null].concat(cols.map(c => c.score ? 'score' : c.key))) + '</thead><tbody>';
-    for (const row of t.rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
-      '<small>headline point, fixed in advance</small>' : '') + '</td>' + cols.map(c => '<td>' + cell(row, c, t) + '</td>').join('') + '</tr>';
-    h += '</tbody></table></div>' + t.notes.map(n => '<p class="meaning">' + esc(n) + '</p>').join('') +
-      '<p class="meaning">' + esc(R.note) + '</p>';
-    return '<div class="panel">' + h + '</div>';
-  };
-  let out = table('All messages (' + R.all.messages + ')', R.all);
-  for (const sc of R.scopes) out += table('Scope ' + sc.scope + ' (' + sc.messages + ' messages)', sc);
+  let h = '<h3>' + esc(title) + '</h3><div class="scroll"><table><thead><tr><th>system</th>' + cols.map(c =>
+    '<th>' + esc(c.score ? c.label : label(c.key) + (shownOnly.has(c.key) ? ' (not counted)' : '')) + '</th>').join('') +
+    '</tr>' + dirRow([null].concat(cols.map(c => c.score ? 'score' : c.key))) + '</thead><tbody>';
+  for (const row of t.rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
+    '<small>headline point, fixed in advance</small>' : '') + '</td>' + cols.map(c => '<td>' + cell(row, c, t) + '</td>').join('') + '</tr>';
+  h += '</tbody></table></div>' + t.notes.map(n => '<p class="meaning">' + esc(n) + '</p>').join('') +
+    '<p class="meaning">' + esc(R.note) + '</p>';
+  return '<div class="panel">' + h + '</div>';
+};
+(function () {
+  const R = A.ranking;
+  if (!R || !R.systems.length) { document.getElementById('ranking').innerHTML = '<p>No system to rank.</p>'; return; }
+  document.getElementById('rankintro').textContent = R.intro;
+  let out = rankPanel(R, 'All messages (' + R.all.messages + ')', R.all);
+  for (const sc of R.scopes) out += rankPanel(R, 'Scope ' + sc.scope + ' (' + sc.messages + ' messages)', sc);
   if (R.too_few_scopes.length) out += '<p class="sub">Too few messages to rank (under ' + MINM + '): ' +
     R.too_few_scopes.map(sc => esc(sc.scope) + ' (' + sc.messages + ')').join(', ') + '.</p>';
   document.getElementById('ranking').innerHTML = out;
 })();
 
-// Judges side by side (SIMP-D1-168): the same table as the markdown, from A.judges; only with a second judge
+// Judges side by side (SIMP-D1-168), for any number of judges: each metric's value per judge, then each later
+// judge's difference from the first (piece 1's table with two)
+const sideTable = (labels, keys, rows) => {
+  const first = labels[0], later = labels.slice(1), one = v => v == null ? esc(D.absent) : v.toFixed(1);
+  const cells = (c, k) => k === 'overall' ? c.values.map(one).concat(c.diffs.map(d => d == null ? esc(D.absent) :
+      (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(1))) :
+    c.values.map((v, i) => f2(v) + (c.n[i] < MINM ? ' (n=' + c.n[i] + ')' : ''))
+      .concat(c.diffs.map((d, i) => c.too_few[i] ? esc(TOO) : sg(d)));
+  let h = '<div class="scroll"><table><thead><tr><th>system</th>' + keys.map(k => {
+    const name = k === 'overall' ? 'overall' : label(k), diff = k === 'overall' ? 'overall' :
+      A.metric_defs.find(m => m.key === k).label;
+    return labels.map(l => '<th>' + esc(name + ' (' + l + ')') + '</th>').join('') + later.map(l => '<th>' +
+      esc(diff + ' difference (' + l + ' minus ' + first + ')') + '</th>').join('');
+  }).join('') + '</tr>' + dirRow([null].concat(keys.flatMap(k => labels.map(() => k === 'overall' ? 'score' : k)
+    .concat(later.map(() => null))))) + '</thead><tbody>';
+  for (const row of rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
+    '<small>headline point, fixed in advance</small>' : '') + '</td>' +
+    keys.flatMap(k => cells(row.cells[k], k)).map(c => '<td>' + c + '</td>').join('') + '</tr>';
+  return h + '</tbody></table></div>';
+};
+// Piece 1's section: the table above for the main and the check judge, from A.judges; only with a second judge
 (function () {
   const J = A.judges;
   if (!J) return;
@@ -2656,25 +2831,37 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
   document.getElementById('judgesintro').textContent = J.intro;
   if (J.too_few) return;
   if (!J.rows.length) { document.getElementById('judges').innerHTML = '<p>No system to rank.</p>'; return; }
-  const [lm, lc] = J.labels, keys = J.keys.concat(['overall']);
-  const one = v => v == null ? esc(D.absent) : v.toFixed(1);
-  const cells = (c, k) => k === 'overall' ? [one(c.main), one(c.check), c.diff == null ? esc(D.absent) :
-      (c.diff >= 0 ? '+' : '−') + Math.abs(c.diff).toFixed(1)] :
-    [0, 1].map(i => f2([c.main, c.check][i]) + (c.n[i] < MINM ? ' (n=' + c.n[i] + ')' : ''))
-      .concat([c.too_few ? esc(TOO) : sg(c.diff)]);
-  let h = '<div class="panel"><div class="scroll"><table><thead><tr><th>system</th>' + keys.map(k => {
-    const name = k === 'overall' ? 'overall' : label(k), diff = k === 'overall' ? 'overall' :
-      A.metric_defs.find(m => m.key === k).label;
-    return '<th>' + esc(name + ' (' + lm + ')') + '</th><th>' + esc(name + ' (' + lc + ')') + '</th><th>' +
-      esc(diff + ' difference (' + lc + ' minus ' + lm + ')') + '</th>';
-  }).join('') + '</tr>' + dirRow([null].concat(keys.flatMap(k => k === 'overall' ? ['score', 'score', null] :
-    [k, k, null]))) + '</thead><tbody>';
-  for (const row of J.rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
-    '<small>headline point, fixed in advance</small>' : '') + '</td>' +
-    keys.flatMap(k => cells(row.cells[k], k)).map(c => '<td>' + c + '</td>').join('') + '</tr>';
-  h += '</tbody></table></div>' + J.notes.concat(J.best_lines, [J.note]).map(n =>
-    '<p class="meaning">' + esc(n) + '</p>').join('') + '</div>';
-  document.getElementById('judges').innerHTML = h;
+  const rows = J.rows.map(r => ({...r, cells: Object.fromEntries(Object.entries(r.cells).map(([k, c]) =>
+    [k, {values: [c.main, c.check], n: c.n, diffs: [c.diff], too_few: [c.too_few]}]))}));
+  document.getElementById('judges').innerHTML = '<div class="panel">' + sideTable(J.labels, J.keys.concat(['overall']),
+    rows) + J.notes.concat(J.best_lines, [J.note]).map(n => '<p class="meaning">' + esc(n) + '</p>').join('') + '</div>';
+})();
+
+// Judges compared (SIMP-D1-168 F5): on the messages every judge rated, each judge's headline and best-overall line,
+// its ranking over every message, the judges side by side and the agreement of every pair; only with several judges
+(function () {
+  const X = D.compared;
+  if (!X) return;
+  document.getElementById('comparesec').hidden = false;
+  document.getElementById('compareintro').textContent = X.intro;
+  if (X.too_few) { document.getElementById('compare').innerHTML = ''; return; }
+  const keys = A.headline_keys, names = X.judges[0].systems.filter(n => n === 'today' || /^tree(\.[a-z0-9]+)?:/.test(n));
+  let h = '<h3>Headline: today against each tree system</h3><div class="scroll"><table><thead><tr><th>system</th>' +
+    X.judges.map(j => keys.map(k => '<th>' + esc(label(k) + ' (' + j.label + ')') + '</th>').join('')).join('') +
+    '</tr>' + dirRow([null].concat(X.judges.flatMap(() => keys))) + '</thead><tbody>';
+  for (const n of names) h += '<tr><td><code>' + esc(n) + '</code></td>' + X.judges.map(j => keys.map(k => '<td>' +
+    cellH(j.point[n][k], j.ci[n][k], j.n[n][k], k, (j.diff[n] || {})[k]) + '</td>').join('')).join('') + '</tr>';
+  h += '</tbody></table></div>' + X.judges.map(j => '<p class="meaning">' + esc(j.rank_line) + '</p>').join('');
+  let out = '<div class="panel">' + h + '</div>' + X.judges.map(j => rankPanel(j.ranking, j.label +
+    ': overall ranking, all messages (' + j.ranking.all.messages + ')', j.ranking.all)).join('');
+  out += '<div class="panel"><h3>Judges side by side</h3>' + sideTable(X.labels, X.keys.concat(['overall']), X.side) +
+    '<p class="meaning">' + esc(X.note) + '</p></div>';
+  out += '<div class="panel"><h3>Agreement of every pair of judges</h3><div class="scroll"><table><thead><tr>' +
+    '<th>judges</th><th>items</th><th>exact (0/1/2)</th><th>relevant vs not</th><th>Cohen’s kappa (relevant vs not)</th>' +
+    '</tr></thead><tbody>' + X.agreement.map(g => '<tr><td>' + esc(g.labels.join(' and ')) + '</td><td>' + g.items +
+    '</td><td>' + f2(g.exact) + '</td><td>' + f2(g.relevant) + '</td><td>' + f2(g.kappa) + '</td></tr>').join('') +
+    '</tbody></table></div></div>';
+  document.getElementById('compare').innerHTML = out;
 })();
 
 // Bars: one chart per metric, every own-floor system, interval whiskers
@@ -2792,7 +2979,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
 // Agreement and meaning
 (function () {
   const g = A.agreement;
-  document.getElementById('agree').innerHTML = '<h3>Agreement</h3>' + (g == null ?
+  document.getElementById('agree').innerHTML = '<h3>Agreement</h3>' + (D.compared ?
+    '<p>Every pair of judges: under Judges compared, at the top.</p>' : g == null ?
     '<p>Judge not cross-checked: no second judge was run on this pool.</p>' :
     '<p>Second judge: ' + esc(D.check_label) + ', over ' + g.items + ' memories both rated.</p>' +
     '<p>Exact agreement on 0/1/2: <b>' + f2(g.exact) + '</b></p><p>Agreement on relevant against not: <b>' +
@@ -2828,9 +3016,10 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
 
 // Explorer
 (function () {
-  const scopeSel = document.getElementById('scope');
+  const scopeSel = document.getElementById('scope'), keep = scopeSel.value;
   const scopes = [...new Set(D.messages.map(m => m.scope))];
   scopeSel.innerHTML = '<option value="">every scope</option>' + scopes.map(s => '<option>' + esc(s) + '</option>').join('');
+  scopeSel.value = keep;
   document.getElementById('chiplegend').innerHTML = [['r2', '2 needed'], ['r1', '1 somewhat relevant'],
     ['r0', '0 not relevant'], ['rn', 'not rated'], ['rn lk', 'looked up by the agent']].map(([c, t]) => '<span><i class="chip ' + c + '" style="padding:0;width:12px;height:12px"></i>' + t + '</span>').join('');
   const chip = (m, id) => {
@@ -2879,6 +3068,7 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     return {m, el, text: (m.prompt + ' ' + m.turns.join(' ')).toLowerCase(), needed, missed: missed.length > 0};
   });
   const box = document.getElementById('msgs');
+  box.innerHTML = '';
   cards.forEach(c => box.appendChild(c.el));
   const apply = () => {
     const q = document.getElementById('q').value.trim().toLowerCase(), sc = scopeSel.value,
@@ -2893,9 +3083,18 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     }
     document.getElementById('count').textContent = shown + ' of ' + cards.length + ' messages';
   };
-  ['q', 'scope', 'kind'].forEach(id => document.getElementById(id).addEventListener('input', apply));
+  ['q', 'scope', 'kind'].forEach(id => { document.getElementById(id).oninput = apply; });
   apply();
 })();
+}
+if (JUDGES) {
+  const pick = document.getElementById('judgepick');
+  pick.innerHTML = '<span class="count">Judge shown below the comparison: </span>' + JUDGES.map((j, i) =>
+    '<button type="button" data-i="' + i + '">' + esc(j.label) + '</button>').join('');
+  pick.hidden = false;
+  pick.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) show(Number(b.dataset.i)); });
+}
+show(0);
 </script>
 </body>
 </html>
@@ -2963,8 +3162,11 @@ def main(argv=None) -> int:
     p.add_argument("--dry-run", action="store_true", help="call nothing; print the size and a cost estimate")
     p = sub.add_parser("report", help="the metrics, recall-eval.md and the page recall-comparison.html")
     p.add_argument("--pool", type=Path, required=True, help="the pool file")
-    p.add_argument("--judged", type=Path, required=True, help="the judged file")
-    p.add_argument("--check", type=Path, help="a second judged file on the same pool, for the agreement")
+    p.add_argument("--judged", type=Path, action="append", required=True,
+                   help="a judged file; repeatable: each judge (its model and effort, once each) gets the whole "
+                        "report on the page, one at a time, with the judges compared on the messages all rated")
+    p.add_argument("--check", type=Path, help="a second judged file on the same pool, for the agreement (with "
+                                              "one --judged only)")
     p.add_argument("--out-dir", type=Path, help="where the two files go (default: the pool's folder)")
     p.add_argument("--tree-note", action="append", metavar="[NAME=]TEXT",
                    help="one line on how a tree copy was built, shown in the provenance beside that copy; repeatable: "

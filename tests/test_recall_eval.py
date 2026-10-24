@@ -2210,3 +2210,168 @@ def test_without_check_the_report_has_no_judges_section(tmp_path, capsys, monkey
     again = tmp_path / "again"
     assert _report(pool, judged, again) == 0
     assert (again / "recall-eval.md").read_text(encoding="utf-8") == md
+
+
+# --- several judges in one report (SIMP-D1-168 F5) ------------------------------
+
+def _three_judges(tmp_path, rows_third=None):
+    """RANK_ROWS five times over (15 messages) rated by three judges: opus low
+    as the fixture, sonnet medium with memory 3 rated 1, opus high with memory
+    2 rated 0 and, with `rows_third`, on the first that many messages only."""
+    fixture = [(f"R{i:03d}", scope, False, pooled, shown, ratings)
+               for i, (scope, pooled, shown, ratings) in enumerate(RANK_ROWS * 5)]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=RANK_SYSTEMS)
+    files = [_judged_file(tmp_path, pool, fixture=fixture, name="low.json", model="opus", effort="low"),
+             _judged_file(tmp_path, pool, fixture=fixture, name="sonnet.json", model="sonnet", effort="medium",
+                          flip={(row[0], 3): 1 for row in fixture}),
+             _judged_file(tmp_path, pool, fixture=fixture[:rows_third] if rows_third else fixture, name="high.json",
+                          model="opus", effort="high", flip={(row[0], 2): 0 for row in fixture})]
+    return pool, files
+
+
+def _report_of(pool, files, out, *extra):
+    args = ["report", "--pool", str(pool), "--out-dir", str(out), "--tree-note", "x"]
+    for path in files:
+        args += ["--judged", str(path)]
+    return recall_eval.main(args + list(extra))
+
+
+def _judged_of(path, ids=None):
+    judged = json.loads(path.read_text(encoding="utf-8"))
+    if ids is not None:
+        judged["messages"] = [m for m in judged["messages"] if m["id"] in ids]
+    return judged
+
+
+def _own_analysis(pool, path, ids=None):
+    """A single-judge analyse() of the judged file (on `ids` only), as the page's JSON holds it."""
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    return json.loads(json.dumps(recall_eval.analyse(pdata, sdata, _judged_of(path, ids))))
+
+
+LABELS = ["opus low", "sonnet medium", "opus high"]
+
+
+def test_several_judges_each_get_the_whole_analysis_on_the_page(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    page, data = _page_data(out)
+    assert "analysis" not in data and [e["label"] for e in data["analyses"]] == LABELS   # the order given
+    own = [_own_analysis(pool, path) for path in files]
+    for entry, path, a in zip(data["analyses"], files, own):
+        assert entry["analysis"] == a                     # every number a single-judge report of the file shows
+        assert entry["best_lines"] == recall_eval.best_lines(a) and entry["cross_checked"] is False
+        ratings = {m["id"]: m["ratings"] for m in _judged_of(path)["messages"]}
+        assert {mid: j["ratings"] for mid, j in entry["judged"].items()} == ratings
+    assert data["analyses"][1]["judged"]["R000"]["ratings"]["3"] == 1 and data["analyses"][0]["judged"]["R000"][
+        "ratings"]["3"] == 0
+    assert '<div id="judgepick" hidden></div>' in page and '<div id="comparesec" hidden>' in page   # the page fills them
+    # The printed summary: the first judge's, then each other judge's best-overall line in full.
+    assert printed[-3] == recall_eval.rank_line(own[0])
+    assert printed[-2:] == [recall_eval.rank_line(own[1], "sonnet medium"), recall_eval.rank_line(own[2], "opus high")]
+    assert printed[-1].startswith("best overall (opus high): ") and "(finds the right: " in printed[-1]
+    # The markdown is the first judge's report, its provenance naming every judged file.
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    for label, path in zip(LABELS, files):
+        assert f"| judged ({label}) | {path} (sha256 {recall_battery._sha256(path)}) |" in md
+        assert f"| messages ({label}) | 15 in the pool; 15 judged and counted, 0 not judged |" in md
+    assert md.index("| judged (opus low) |") < md.index("| judge (opus low) |") < md.index("| judged (sonnet medium) |")
+    assert "| sample |" in md and md.count("| harness-written |") == 1
+
+
+def test_judges_compared_holds_each_headline_and_every_pair(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    _, data = _page_data(out)
+    x = data["compared"]
+    assert x["labels"] == LABELS and x["messages"] == 15 and x["own"] == [15, 15, 15] and not x["too_few"]
+    assert x["intro"] == ("On the 15 messages every judge rated: opus low, sonnet medium, opus high; a difference is "
+                          "a judge's value minus opus low's, the first judge given.")
+    for j, path in zip(x["judges"], files):              # every judge rated every message: its own headline
+        a = _own_analysis(pool, path)
+        assert {k: j[k] for k in ("point", "ci", "n", "diff", "routed")} == {k: a[k] for k in ("point", "ci", "n",
+                                                                                               "diff", "routed")}
+        assert j["ranking"] == a["ranking"] and j["rank_line"] == recall_eval.rank_line(a, j["label"])
+    # today shows 1 and 3 (and 4): 5 relevant of 15 shown, 10 when memory 3 is rated 1; opus high moved memory 2 only.
+    today = next(r for r in x["side"] if r["name"] == "today")["cells"]["precision"]
+    assert today["values"] == [round(5 / 15, 4), round(10 / 15, 4), round(5 / 15, 4)]
+    assert today["diffs"] == [round(10 / 15, 4) - round(5 / 15, 4), 0.0] and today["too_few"] == [False, False]
+    pairs = [[LABELS[0], LABELS[1]], [LABELS[0], LABELS[2]], [LABELS[1], LABELS[2]]]
+    assert [g["labels"] for g in x["agreement"]] == pairs
+    for g, (i, k) in zip(x["agreement"], ((0, 1), (0, 2), (1, 2))):
+        assert {key: g[key] for key in ("items", "exact", "relevant", "kappa")} == recall_eval.agreement(
+            _judged_of(files[i]), _judged_of(files[k]))
+    # 5 x (3 + 1 + 2) memories; sonnet medium differs on memory 3 of each of the 5 first rows.
+    assert x["agreement"][0]["items"] == 30 and x["agreement"][0]["exact"] == round(25 / 30, 4)
+
+
+def test_judges_compared_narrows_every_judge_to_the_shared_messages_only(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path, rows_third=13)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    _, data = _page_data(out)
+    x = data["compared"]
+    assert x["messages"] == 13 and x["own"] == [15, 15, 13]
+    assert x["intro"].endswith(" opus low rated 15, sonnet medium rated 15, opus high rated 13: every value here is "
+                               "computed on the 13 every judge rated only; each judge's own report below uses every "
+                               "message it rated.")
+    shared = {f"R{i:03d}" for i in range(13)}
+    for j, path in zip(x["judges"], files):
+        assert j["point"] == _own_analysis(pool, path, shared)["point"]
+    # today's noise: 9 memories rated 0 over the 13 here, 10 over 15 in the first judge's own report.
+    assert x["judges"][0]["point"]["today"]["noise"] == round(9 / 13, 4)
+    assert data["analyses"][0]["analysis"]["point"]["today"]["noise"] == round(10 / 15, 4)
+    assert data["analyses"][2]["analysis"]["counts"]["ok"] == 13 and data["analyses"][0]["analysis"]["counts"]["ok"] == 15
+    # The agreement too: 5 x 3 + 4 x 1 + 4 x 2 memories on the 13 messages, for every pair.
+    assert [g["items"] for g in x["agreement"]] == [27, 27, 27]
+    assert x["agreement"][0]["exact"] == recall_eval.agreement(_judged_of(files[0], shared),
+                                                               _judged_of(files[1], shared))["exact"]
+
+
+def test_judges_compared_under_ten_shared_messages_say_too_few(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path, rows_third=9)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    _, data = _page_data(out)
+    x = data["compared"]
+    assert x["too_few"] and x["intro"] == "On the 9 messages every judge rated: too few to compare (under 10)."
+    assert x["judges"] == [] and x["side"] == [] and x["agreement"] == []
+    assert len(data["analyses"]) == 3                     # each judge's own page is still there
+
+
+def test_several_judges_refuse_the_same_judge_twice_and_a_check_file(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    twin = _judged_file(tmp_path, pool, name="twin.json", model="sonnet", effort="medium")
+    out = tmp_path / "out"
+    assert _report_of(pool, [files[0], files[1], twin], out) == 1
+    assert capsys.readouterr().out.strip().splitlines()[-1] == (
+        f"ERROR --judged {files[1]} and --judged {twin} were judged by the same model and effort (sonnet medium): "
+        f"give each judge once")
+    assert _report_of(pool, files[:2], out, "--check", str(files[2])) == 1
+    assert capsys.readouterr().out.strip().startswith("ERROR --check takes one --judged")
+    assert not out.exists()
+    other = tmp_path / "other"
+    other.mkdir()
+    _, pool2 = _eval_files(other, fixture=FIXTURE[:2])
+    alien = _judged_file(other, pool2, fixture=FIXTURE[:2], name="alien.json", model="haiku", effort="high")
+    assert _report_of(pool, [files[0], alien], out) == 1
+    assert f"ERROR --judged {alien} was judged on another pool" in capsys.readouterr().out
+
+
+def test_one_judge_keeps_the_page_and_summary_of_one(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    for extra in ((), ("--check", str(files[1]))):
+        out = tmp_path / f"out{len(extra)}"
+        assert _report_of(pool, files[:1], out, *extra) == 0
+        printed = capsys.readouterr().out
+        page, data = _page_data(out)
+        assert "analyses" not in data and "compared" not in data
+        assert data["analysis"] == json.loads(json.dumps(recall_eval.analyse(
+            *recall_eval.load_pool(pool)[:2], _judged_of(files[0]), _judged_of(files[1]) if extra else None)))
+        md = (out / "recall-eval.md").read_text(encoding="utf-8")
+        assert "| judged | " in md and "| judged (opus low) |" not in md
+        labelled = [line for line in printed.splitlines() if line.startswith("best overall (")]
+        assert labelled == (["best overall (check sonnet medium): " + labelled[0].split(": ", 1)[1]] if extra else [])
