@@ -4,17 +4,18 @@ Purpose: Measure whether recall with the memory tree shows memories more
          relevant to the user's real messages than today's recall. `sample`
          freezes a stratified sample of the user's real messages from
          conversation_history.db; `pool` runs every recall system on each of
-         them, on two copies of memory.db (one without a tree, one with), and
-         pools what they show with the top of a plain search, so a judge can
-         later rate every pooled memory without a database.
+         them, on copies of memory.db (one without a tree, one or more with
+         one), and pools what they show with the top of a plain search, so a
+         judge can later rate every pooled memory without a database.
 
 Usage:
     simplex memory eval sample [--n 150] [--since 2026-10-01] [--seed 1] [--out PATH]
-    simplex memory eval pool --sample FILE --db NOTREE_COPY --tree-db TREE_COPY [--sweep] [--out PATH]
+    simplex memory eval pool --sample FILE --db NOTREE_COPY --tree-db [NAME=]TREE_COPY [--tree-db ...]
+                             [--sweep] [--out PATH]
     simplex memory eval judge --pool FILE --model MODEL --effort EFFORT [--budget-usd 10]
                               [--per-call-usd 0.30] [--limit N] [--out PATH] [--dry-run]
     simplex memory eval report --pool FILE --judged FILE [--check FILE] [--out-dir DIR]
-                               [--tree-note TEXT] [--open]
+                               [--tree-note [NAME=]TEXT ...] [--open]
 
 sample reads conversation_history.db and hooks.db read-only and keeps the user
 messages the recall hooks would see (task notifications, harness prompts, slash
@@ -26,9 +27,17 @@ the session, else the project whose branch: is the message's git branch, else
 global. Default output: database/memory/eval/sample-<UTC>.json (gitignored).
 
 pool runs on copies only (memory_db.use_db): --db must hold no memory tree,
---tree-db must hold one. Systems: old (V0) and today (V4, the live config) on
---db; tree:V1 ... tree:V5 on --tree-db; with --sweep every other floor too,
-named <system>@<floor>. A message the memory-recall hook skips (empty, a
+every --tree-db must hold one. --tree-db repeats (SIMP-D1-161, ruling R6): a
+bare PATH (at most one) gives tree:V1 ... tree:V5, a NAME=PATH (NAME
+[a-z0-9]+, unique) gives tree.NAME:V1 ... tree.NAME:V5, so several trees are
+measured in one pool and one judge run. Systems: old (V0) and today (V4, the
+live config) on --db; the tree systems on each --tree-db; with --sweep every
+other floor too, named <system>@<floor>. For every tree system and message
+the pool records `routed` (rulings R5, R7, R8): the pooled memories linked
+under a node the walk lit with an own match above 0, read from that tree copy
+(a node lit by inherited strength alone routes nothing), and, when that system
+opened the unsorted tier for the message, every pooled memory in it (under
+<scope>/unsorted, or unfiled: the tree's default route). A message the memory-recall hook skips (empty, a
 slash command, under MIN_PROMPT_WORDS words) shows nothing under any system,
 as live (ruling R5), and is marked hook_skipped; its plain search still
 fills the pool. No model call beyond the local prompt embedding recall
@@ -50,14 +59,19 @@ nothing and prints the size and a cost estimate. Default output:
 judged-<model>-<effort>-<UTC>.json beside the pool.
 
 report is read-only on its inputs: the metrics per system with bootstrap
-intervals, the paired difference of each tree system against today, the floor
-sweep (every point with the same intervals and difference, ruling R13; a rate
+intervals, the paired difference of each tree system against today, route
+recall for the tree systems (the needed memories the tree routed,
+from `routed`; "–" for a pool without it), the floor
+sweep (every point with the same intervals and difference, ruling R13; the
+best own-floor system and sweep point per tree family; a rate
 over fewer than 10 messages shows its count, ruling R15), the metrics per scope, and with --check the agreement of two judges;
 and a second signal with no model: the memories the agent fetched itself right
 after a message (conversation_history.db and hooks.db, read-only), and the share
 of them each system showed. Written as recall-eval.md and the self-contained
 page recall-comparison.html (no network) into --out-dir, default the pool's
-folder.
+folder. The provenance names every tree copy with its system family (tree:,
+tree.NAME:), path and sha256; --tree-note repeats, NAME=TEXT for the copy
+given as NAME=PATH, TEXT for the bare one (or a pool's only copy).
 
 Exit codes: 0 done, 1 refused or stopped, 2 usage.
 """
@@ -111,7 +125,28 @@ MAX_TURNS = 3
 SEARCH_TAKE = 10               # the plain search's top, pooled only (ruling R2)
 PROGRESS_EVERY = 10
 NOTREE_VARIANTS = (("V0", "old"), ("V4", "today"))
-TREE_VARIANTS = tuple((v, f"tree:{v}") for v in ("V1", "V2", "V3", "V4", "V5"))
+TREE_NAME = re.compile(r"[a-z0-9]+")
+# A tree system's family: "tree:" for the bare --tree-db, "tree.NAME:" for NAME=PATH.
+TREE_FAMILY = re.compile(r"^tree(?:\.[a-z0-9]+)?:")
+
+
+def tree_label(name: str) -> str:
+    """The db label and system prefix of a tree copy: 'tree' for the bare one,
+    'tree.NAME' for NAME=PATH (ruling R6)."""
+    return f"tree.{name}" if name else "tree"
+
+
+def tree_variants(name: str = "") -> tuple:
+    return tuple((v, f"{tree_label(name)}:{v}") for v in ("V1", "V2", "V3", "V4", "V5"))
+
+
+def tree_family(system: str):
+    """'tree:' or 'tree.NAME:' for a tree system (sweep points included), else None."""
+    m = TREE_FAMILY.match(system or "")
+    return m.group(0) if m else None
+
+
+TREE_VARIANTS = tree_variants("")
 STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 # A message that opens with a bare harness-style tag (<system-reminder>,
 # <command-name>, ...). A tag with attributes (<pasted_content id="...">) is
@@ -387,15 +422,50 @@ def case_of(m: dict) -> dict:
             "created_at": m["created_at"], "must_show": [], "ok_to_show": []}
 
 
-def systems(sweep: bool) -> list:
-    """[(variant, system name, db label, floor)] in run order: every point of
-    recall_battery._points, a point off the variant's own floor named @floor."""
+def tree_copies(values) -> tuple:
+    """([(name, Path)] in the given order, None) or (None, error line) for the
+    --tree-db values (ruling R6): a value is NAME=PATH only when the part
+    before its first '=' matches [a-z0-9]+ and is not itself a file; any other
+    value is a bare PATH, named '' (at most one). Names are unique, a NAME=
+    needs a PATH; at least one value."""
+    out, names = [], set()
+    for value in values or []:
+        name, sep, path = str(value).partition("=")
+        if not sep or not TREE_NAME.fullmatch(name) or Path(name).is_file():
+            name, path = "", str(value)
+        elif not path:
+            return None, f"--tree-db {value}: no path after '='"
+        if name in names:
+            return None, ("--tree-db: at most one bare PATH; name the others NAME=PATH" if not name else
+                          f"--tree-db: the name {name} is given twice")
+        names.add(name)
+        out.append((name, Path(path)))
+    if not out:
+        return None, "--tree-db: at least one copy with a memory tree is required"
+    return out, None
+
+
+def _copy_systems(variants, label: str, sweep: bool) -> list:
     out = []
-    for variants, label in ((NOTREE_VARIANTS, "notree"), (TREE_VARIANTS, "tree")):
-        for variant, name in variants:
-            for i, (floor, _) in enumerate(recall_battery._points(variant, sweep)):
-                shown = round(floor, 2) if floor is not None else None
-                out.append((variant, name if i == 0 else f"{name}@{floor:.2f}", label, shown))
+    for variant, name in variants:
+        for i, (floor, _) in enumerate(recall_battery._points(variant, sweep)):
+            shown = round(floor, 2) if floor is not None else None
+            out.append((variant, name if i == 0 else f"{name}@{floor:.2f}", label, shown))
+    return out
+
+
+def _variants_of(label: str) -> tuple:
+    return NOTREE_VARIANTS if label == "notree" else tree_variants(label.partition(".")[2])
+
+
+def systems(sweep: bool, trees=("",)) -> list:
+    """[(variant, system name, db label, floor)] in run order: every point of
+    recall_battery._points, a point off the variant's own floor named @floor;
+    the no-tree systems, then those of each tree copy named in `trees`
+    ('' the bare one), in that order."""
+    out = _copy_systems(NOTREE_VARIANTS, "notree", sweep)
+    for name in trees:
+        out += _copy_systems(tree_variants(name), tree_label(name), sweep)
     return out
 
 
@@ -413,15 +483,37 @@ def _progress(label: str, i: int, total: int) -> None:
         print(f"pool: {label} {i}/{total} messages", file=sys.stderr, flush=True)
 
 
-def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list, search=None) -> None:
-    """Every case under the variants of the `db` systems ('notree' or 'tree')
-    on the database memory_db points at, its admitted ids added to `shown` per
-    system name; with `search`, the plain search's ids appended too. A message the memory-recall hook skips
+def _links() -> dict:
+    """{node path: {entry id}} over the active nodes of the database memory_db
+    points at, read-only."""
+    con = _ro(Path(memory_db.DB_PATH))
+    try:
+        rows = con.execute("SELECT n.path, l.entry_id FROM memory_node_links l JOIN memory_nodes n "
+                           "ON n.id = l.node_id WHERE n.is_active = 1").fetchall()
+    finally:
+        con.close()
+    out = {}
+    for path, entry_id in rows:
+        out.setdefault(path, set()).add(entry_id)
+    return out
+
+
+def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list, search=None,
+              reach=None) -> None:
+    """Every case under the variants of the `db` systems ('notree', 'tree' or
+    'tree.NAME') on the database memory_db points at, its admitted ids added
+    to `shown` per system name; with `search`, the plain search's ids appended
+    too; with `reach` (a tree copy), the ids the system routed, a set per
+    system name (route recall): those this copy links under a node the walk lit
+    with an own match above 0 (rulings R5, R7: the battery refile's test; a
+    node lit by inheritance alone does not route), and those in the unsorted
+    tier when the system opened it (ruling R8: the default route). A message the memory-recall hook skips
     (memory_recall.short_or_command) shows nothing under any system, as live
-    (ruling R5); its plain search still runs."""
-    variants = NOTREE_VARIANTS if db == "notree" else TREE_VARIANTS
+    (ruling R5), and lights nothing; its plain search still runs."""
+    variants = _variants_of(db)
     names = {v: n for v, n in variants}
-    skipped_names = [name for _, name, on, _ in systems(sweep) if on == db]
+    skipped_names = [name for _, name, _, _ in _copy_systems(variants, db, sweep)]
+    links = _links() if reach is not None else {}
     limit = None
     if search is not None:
         con = _ro(Path(memory_db.DB_PATH))
@@ -432,22 +524,33 @@ def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list,
     for i, case in enumerate(cases, 1):
         if memory_recall.short_or_command(case["prompt"]):
             shown[i - 1].update({name: [] for name in skipped_names})
+            if reach is not None:
+                reach[i - 1].update({name: set() for name in skipped_names})
         else:
-            result = recall_battery.run_tree([case], [v for v, _ in variants], sweep, embed)
+            result = recall_battery.run_tree([case], [v for v, _ in variants], sweep, embed,
+                                             with_lit=reach is not None)
             for variant, _ in variants:
-                for k, (floor, per_case) in enumerate(result[variant]):
+                for k, point in enumerate(result[variant]):
+                    floor, per_case = point[0], point[1]
                     name = names[variant] if k == 0 else f"{names[variant]}@{floor:.2f}"
                     shown[i - 1][name] = per_case[0]
+                    if reach is not None:      # point[2]: what the walk routed per case
+                        walked = point[2][0]
+                        reach[i - 1][name] = set().union(*(links.get(path, set()) for path, own in walked["lit"]
+                                                           if own > 0))
+                        if walked["unsorted_open"]:
+                            reach[i - 1][name] |= set(walked["unsorted"])
         if search is not None:
             search.append(plain_search(case, limit))
         _progress(label, i, len(cases))
 
 
-def memories(ids: list, db: Path, tree_db: Path) -> dict:
+def memories(ids: list, db: Path, tree_dbs: list) -> dict:
     """{str(id): type, importance, scope, created_at, content} from the --db
-    copy; an id only the --tree-db copy holds is read from it."""
+    copy; an id it does not hold is read from the first --tree-db copy that
+    does, in the given order."""
     out = {}
-    for path in (db, tree_db):
+    for path in (db, *tree_dbs):
         wanted = [i for i in ids if str(i) not in out]
         if not wanted:
             break
@@ -469,7 +572,8 @@ def _file(path: Path) -> dict:
     return {"path": Path(path).resolve().as_posix(), "sha256": recall_battery._sha256(Path(path))}
 
 
-def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> int:
+def cmd_pool(sample_path: Path, db: Path, trees: list, sweep: bool, out) -> int:
+    """`trees`: [(name, Path)] from tree_copies, '' the bare copy."""
     t0 = time.time()
     try:
         sample = json.loads(Path(sample_path).read_text(encoding="utf-8"))
@@ -485,7 +589,9 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
     if out.exists():
         print(f"ERROR {out} already exists; a pool never overwrites")
         return 1
-    for flag, path, wanted in (("--db", db, False), ("--tree-db", tree_db, True)):
+    checks = [("--db", db, False, str(db))]
+    checks += [("--tree-db", path, True, f"{name}={path}" if name else str(path)) for name, path in trees]
+    for flag, path, wanted, given in checks:
         try:
             with memory_db.use_db(path):
                 has = holds_tree()
@@ -493,8 +599,8 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
             print(f"ERROR {flag}: {e}")
             return 1
         if has != wanted:
-            print(f"ERROR {flag} {path} " + ("holds a memory tree; --db is the copy without one" if has else
-                                             "holds no memory tree; --tree-db is the copy with one"))
+            print(f"ERROR {flag} {given} " + ("holds a memory tree; --db is the copy without one" if has else
+                                              "holds no memory tree; --tree-db is the copy with one"))
             return 1
     if not embed_memory.HAS_FASTEMBED:
         # The plain search would fall back to a paid embedding API; recall would score on keywords alone.
@@ -508,28 +614,37 @@ def cmd_pool(sample_path: Path, db: Path, tree_db: Path, sweep: bool, out) -> in
     cases = [case_of(m) for m in messages]
     embed = recall_battery._embedder()
     shown = [{} for _ in cases]
+    reach = [{} for _ in cases]
     search = []
     try:
         with memory_db.use_db(db):
             _run_copy(cases, "notree", "no-tree copy", sweep, embed, shown, search)
-        with memory_db.use_db(tree_db):
-            _run_copy(cases, "tree", "tree copy", sweep, embed, shown)
+        for name, path in trees:
+            with memory_db.use_db(path):
+                _run_copy(cases, tree_label(name), f"tree copy {name}".rstrip(), sweep, embed, shown,
+                          reach=reach)
     except recall_battery.EmbeddingUnavailable as e:
         print(f"ERROR {e}")
         return 1
-    order = systems(sweep)
+    order = systems(sweep, [name for name, _ in trees])
     rows = []
-    for m, s, found in zip(messages, shown, search):
+    for m, s, found, reached in zip(messages, shown, search, reach):
         ordered = {name: s[name] for _, name, _, _ in order}
         pooled = sorted(set(found).union(*ordered.values()))
         rows.append({"id": m["id"], "hook_skipped": memory_recall.short_or_command(m["prompt"]), "shown": ordered,
-                     "search": found, "pool": pooled})
+                     "search": found, "pool": pooled,
+                     "routed": {name: [i for i in pooled if i in reached[name]] for _, name, label, _ in order
+                                if label != "notree"}})
     ids = sorted({i for r in rows for i in r["pool"]})
+    # tree_db: the bare copy, else the first (an older reader still finds one); tree_dbs: every copy by name.
+    first = next((path for name, path in trees if not name), trees[0][1])
     data = {"version": 1, "kind": "recall-eval-pool", "created_at": _now_iso(),
-            "sample": _file(sample_path), "db": _file(db), "tree_db": _file(tree_db), "sweep": sweep,
+            "sample": _file(sample_path), "db": _file(db), "tree_db": _file(first),
+            "tree_dbs": {name: _file(path) for name, path in trees}, "sweep": sweep,
             "systems": [{"name": name, "db": label, "variant": variant, "floor": floor}
                         for variant, name, label, floor in order],
-            "harness_written": left_out, "messages": rows, "memories": memories(ids, db, tree_db)}
+            "harness_written": left_out, "messages": rows,
+            "memories": memories(ids, db, [path for _, path in trees])}
     _write_json(out, data)
     mean = sum(len(r["pool"]) for r in rows) / len(rows) if rows else 0.0
     note = f"; {_harness_note(left_out)}" if left_out else ""
@@ -960,7 +1075,8 @@ BOOT_SEED = 1
 BOOT_RESAMPLES = 2000
 # (key, label, direction): 1 higher is better, -1 lower is better, 0 neither.
 METRICS = (("shown_mean", "shown per message", 0), ("precision", "precision", 1), ("recall", "recall", 1),
-           ("needed_recall", "needed recall", 1), ("noise", "noise per message", -1),
+           ("needed_recall", "needed recall", 1), ("route_recall", "route recall", 1),
+           ("noise", "noise per message", -1),
            ("quiet", "quiet rate", 1), ("needed_hit", "needed-hit rate", 1), ("f1", "F1", 1))
 # One plain sentence per metric, shown under its chart and below the markdown table.
 METRIC_MEANING = {
@@ -968,19 +1084,43 @@ METRIC_MEANING = {
     "precision": "Of the memories it showed, the share the judge rated relevant.",
     "recall": "Of all the relevant memories found for a message, the share this system showed.",
     "needed_recall": "Like recall, but counting only the memories the judge rated needed.",
+    "route_recall": ("Of the memories the judge rated needed, the share that sat under a node the tree matched, or "
+                     "in the unsorted group when the system opened that group; beside needed recall it shows whether "
+                     "a miss happened in routing (never lit) or in delivery (lit but not shown)."),
     "noise": "How many unrelated memories it showed per message, on average.",
     "quiet": "When no relevant memory existed, how often it correctly showed nothing.",
     "needed_hit": "When a needed memory existed, how often it showed at least one.",
     "f1": "One score combining precision and recall; high only when both are high.",
 }
 HEADLINE = ("precision", "recall", "needed_hit", "noise", "quiet")
-SWEEP_COLUMNS = ("shown_mean", "precision", "recall", "needed_recall", "noise", "f1")
+SWEEP_COLUMNS = ("shown_mean", "precision", "recall", "needed_recall", "route_recall", "noise", "f1")
 # The ratios: each shows the number of messages it is taken over (rate_counts).
-RATES = ("precision", "recall", "needed_recall", "quiet", "needed_hit", "f1")
+RATES = ("precision", "recall", "needed_recall", "route_recall", "quiet", "needed_hit", "f1")
+# Route recall (ruling R5) exists only for a tree system of a pool that records
+# `routed`; elsewhere its cell is ABSENT.
+ROUTE = "route_recall"
+ABSENT = "–"
 # Ruling R15: a metric over fewer messages shows its count and TOO_FEW instead of
 # an interval and a difference (the second signal's MIN_LOOKUPS rule, for messages).
 MIN_MESSAGES = 10
 TOO_FEW = "too few to compare"
+# The overall ranking (SIMP-D1-165, rulings K1-K6, memory #524): (key, label,
+# short label, counted metrics, metrics shown but not counted). Route recall is
+# shown, never counted: only tree systems have it (K3).
+RANK_GROUPS = (("finds", "finds the right memories", "finds the right", ("precision", "f1"), ()),
+               ("catches", "catches what is needed", "catches what is needed",
+                ("recall", "needed_recall", "needed_hit"), (ROUTE,)),
+               ("quiet", "stays quiet", "stays quiet", ("noise", "quiet"), ()))
+HEADLINE_POINT = "V3@0.55"     # each tree family's sweep point fixed in advance (K1)
+RANK_INTRO = ("Systems ranked: old, today, each tree family's V1-V5 at its own floor and its V3@0.55, the headline "
+              "point fixed in advance; the other sweep points are exploratory and left out. Each metric scores 0-100 "
+              "over the ranked systems of the table: 100 the best value, 0 the worst (flipped where lower is "
+              "better), 50 for all when every value is equal. A group score is the mean of its counted metrics; "
+              "overall is the mean of the group scores. Route recall is shown under \"catches what is needed\" but "
+              "not counted: only tree systems have it. A metric cell shows the value, then its 0-100 score in "
+              "brackets; the best score in each score column is marked (* in the markdown).")
+RANK_NOTE = ("The scores rank systems on their point values only; whether a gap is real is read from the intervals "
+             "and paired differences in the tables below.")
 MD_NAME = "recall-eval.md"
 PAGE_NAME = "recall-comparison.html"
 SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss something the user expects "
@@ -989,9 +1129,10 @@ SCALE = ("2 = needed: without it the assistant would likely answer wrongly, miss
          "0 = not relevant: a different topic, or so general it adds nothing for this message.")
 
 
-def message_counts(shown: list, ratings: dict) -> dict:
+def message_counts(shown: list, ratings: dict, routed=None) -> dict:
     """One message under one system: what it showed, by rating, and what the
-    pool held. `ratings` is {str(memory id): 0|1|2} over the message's pool."""
+    pool held. `ratings` is {str(memory id): 0|1|2} over the message's pool;
+    `routed` the pooled ids the tree routed (None: not recorded)."""
     rated = [ratings[str(i)] for i in shown if str(i) in ratings]
     pool_rel = sum(1 for r in ratings.values() if r >= 1)
     pool_need = sum(1 for r in ratings.values() if r == 2)
@@ -999,12 +1140,14 @@ def message_counts(shown: list, ratings: dict) -> dict:
     return {"shown": len(shown), "rated": len(rated), "rel": sum(1 for r in rated if r >= 1), "need": need,
             "zero": sum(1 for r in rated if r == 0), "pool_rel": pool_rel, "pool_need": pool_need,
             "quiet_den": int(pool_rel == 0), "quiet_num": int(pool_rel == 0 and not shown),
-            "hit_den": int(pool_need > 0), "hit_num": int(pool_need > 0 and need > 0)}
+            "hit_den": int(pool_need > 0), "hit_num": int(pool_need > 0 and need > 0),
+            "routed_need": sum(1 for i in routed or [] if ratings.get(str(i)) == 2), "routed_on": int(routed is not None)}
 
 
 def columns(rows: list, ratings: dict, system: str) -> dict:
     """{count: [value per message]} of `system` over the pool rows, in row order."""
-    per = [message_counts(r["shown"].get(system) or [], ratings[r["id"]]) for r in rows]
+    per = [message_counts(r["shown"].get(system) or [], ratings[r["id"]], (r.get("routed") or {}).get(system))
+           for r in rows]
     keys = per[0].keys() if per else message_counts([], {}).keys()
     return {k: [p[k] for p in per] for k in keys}
 
@@ -1021,7 +1164,9 @@ def metrics_of(col: dict, idx: list) -> dict:
     p, r = _ratio(s["rel"], s["rated"]), _ratio(s["rel"], s["pool_rel"])
     f1 = None if p is None or r is None else (2 * p * r / (p + r) if p + r else 0.0)
     return {"messages": n, "shown": s["shown"], "shown_mean": _ratio(s["shown"], n), "precision": p, "recall": r,
-            "needed_recall": _ratio(s["need"], s["pool_need"]), "noise": _ratio(s["zero"], n),
+            "needed_recall": _ratio(s["need"], s["pool_need"]),
+            "route_recall": _ratio(s["routed_need"], s["pool_need"]) if s["routed_on"] else None,
+            "noise": _ratio(s["zero"], n),
             "quiet": _ratio(s["quiet_num"], s["quiet_den"]), "needed_hit": _ratio(s["hit_num"], s["hit_den"]),
             "f1": f1}
 
@@ -1031,12 +1176,14 @@ def rate_counts(col: dict, idx: list) -> dict:
     message for the per-message means; for precision those where the system
     showed a rated memory, for recall those whose pool held a relevant one,
     for needed recall and the needed-hit rate those whose pool held a needed
-    one, for the quiet rate those whose pool held nothing relevant; for F1 the
+    one (route recall too, when the system records what it routed, else 0),
+    for the quiet rate those whose pool held nothing relevant; for F1 the
     smaller of precision's and recall's."""
     def count(key):
         return sum(1 for j in idx if col[key][j] > 0)
     n, p, r, need = len(idx), count("rated"), count("pool_rel"), count("pool_need")
-    return {"shown_mean": n, "precision": p, "recall": r, "needed_recall": need, "noise": n,
+    return {"shown_mean": n, "precision": p, "recall": r, "needed_recall": need,
+            "route_recall": need if count("routed_on") else 0, "noise": n,
             "quiet": count("quiet_den"), "needed_hit": need, "f1": min(p, r)}
 
 
@@ -1165,6 +1312,169 @@ def failure_cause(entry: dict) -> str:
     return "call error" if call_error_failure(entry) else "judge reply unusable twice"
 
 
+def ranked_systems(names: list) -> list:
+    """Ruling K1: old and today, then per tree family its own-floor systems and
+    its HEADLINE_POINT sweep point; only the names present."""
+    own = [n for n in names if "@" not in n]
+    out = [n for n in own if not tree_family(n)]
+    for family in dict.fromkeys(tree_family(n) for n in own if tree_family(n)):
+        out += [n for n in own if tree_family(n) == family]
+        if family + HEADLINE_POINT in names:
+            out.append(family + HEADLINE_POINT)
+    return out
+
+
+def _mean(values: list):
+    return sum(values) / len(values) if values else None
+
+
+def _tenth(v):
+    return None if v is None else round(v, 1)
+
+
+def rank_table(point: dict, counts: dict, names: list, routed=()) -> dict:
+    """The ranking of `names` from their point values (rulings K2, K3, K5):
+    each counted metric scores 0-100 by min-max over `names`, flipped when
+    lower is better, 50 for all when every value is equal; a metric under
+    MIN_MESSAGES messages (rate_counts) or without a value for any system is
+    left out for every system, and named. A group is the mean of its counted
+    metrics' scores (None with none), overall the mean of the groups that have
+    one. Rows by overall score, highest first; scores rounded to 0.1, the best
+    of each score column by that rounding."""
+    direction = {k: d for k, _, d in METRICS}
+    scores, notes = {}, []
+    for _, _, _, keys, _ in RANK_GROUPS:
+        for k in keys:
+            few = [n for n in names if counts[n][k] < MIN_MESSAGES]
+            missing = [n for n in names if point[n][k] is None]
+            if few or missing:
+                why = (f"{TOO_FEW}: under {MIN_MESSAGES} messages for {', '.join(few)}" if few
+                       else f"no value for {', '.join(missing)}")
+                notes.append(f"{_label(k)} left out of every score ({why}).")
+                continue
+            lo, hi = min(point[n][k] for n in names), max(point[n][k] for n in names)
+            scores[k] = {n: 50.0 if hi == lo else ((hi - point[n][k]) if direction[k] < 0 else (point[n][k] - lo))
+                         / (hi - lo) * 100 for n in names}
+    groups = {n: {g: _mean([scores[k][n] for k in keys if k in scores]) for g, _, _, keys, _ in RANK_GROUPS}
+              for n in names}
+    overall = {n: _mean([s for s in groups[n].values() if s is not None]) for n in names}
+    empty = [label for g, label, _, keys, _ in RANK_GROUPS if not any(k in scores for k in keys)]
+    if empty and len(empty) < len(RANK_GROUPS):
+        notes.append(f"{' and '.join(empty)}: no counted metric ({ABSENT}); overall is the mean of the other groups.")
+    elif empty:
+        notes.append(f"No group has a counted metric ({ABSENT}): there is no overall score.")
+    shown = [k for _, _, _, keys, extra in RANK_GROUPS for k in keys + extra]
+    order = sorted(names, key=lambda n: -overall[n] if overall[n] is not None else math.inf)
+    rows = [{"name": n, "headline_point": "@" in n, "routed": n in routed,
+             "values": {k: point[n][k] for k in shown}, "n": {k: counts[n][k] for k in shown},
+             "scores": {k: _tenth(scores[k][n]) for k in scores},
+             "groups": {g: _tenth(s) for g, s in groups[n].items()}, "overall": _tenth(overall[n])} for n in order]
+    best = {}
+    for g in [g for g, *_ in RANK_GROUPS] + ["overall"]:
+        got = [(r["name"], r["overall"] if g == "overall" else r["groups"][g]) for r in rows]
+        top = max((s for _, s in got if s is not None), default=None)
+        best[g] = [n for n, s in got if top is not None and s == top]
+    return {"rows": rows, "counted": list(scores), "notes": notes, "best": best}
+
+
+def ranking(cols: dict, names: list, routed: list, total: list, by_scope: dict, scope_order: list) -> dict:
+    """The overall ranking (ruling K6): one rank_table over every message, and
+    one per scope of at least MIN_MESSAGES messages; the smaller scopes named."""
+    ranked = ranked_systems(names)
+
+    def table(pos):
+        return rank_table({n: _rounded(metrics_of(cols[n], pos)) for n in ranked},
+                          {n: rate_counts(cols[n], pos) for n in ranked}, ranked, routed)
+    return {"systems": ranked, "headline_point": HEADLINE_POINT, "intro": RANK_INTRO, "note": RANK_NOTE,
+            "groups": [{"key": g, "label": lb, "short": sh, "counted": list(keys), "shown_only": list(extra)}
+                       for g, lb, sh, keys, extra in RANK_GROUPS],
+            "all": {"messages": len(total), **table(total)},
+            "scopes": [{"scope": s, "messages": len(by_scope[s]), **table(by_scope[s])}
+                       for s in scope_order if len(by_scope[s]) >= MIN_MESSAGES],
+            "too_few_scopes": [{"scope": s, "messages": len(by_scope[s])}
+                               for s in scope_order if len(by_scope[s]) < MIN_MESSAGES]}
+
+
+# Two judges side by side (SIMP-D1-168): each judge's metrics and its own
+# ranking (the ranking above, over every message) on the messages both rated.
+JUDGE_KEYS = ("precision", "f1", "needed_hit", "noise")
+JUDGES_NOTE = ("The ranking is recomputed per judge on these messages; where the judges disagree on the winner, "
+               "read the metric columns, not the score.")
+
+
+def judge_label(judged: dict) -> str:
+    """A judge by its model and effort, as the judged file records them."""
+    return f"{judged.get('model')} {judged.get('effort')}"
+
+
+def _ok_ids(judged: dict) -> set:
+    return {m["id"] for m in judged.get("messages") or [] if m["status"] == "ok"}
+
+
+def _judge_ranking(pool: dict, judged: dict, ids: set, names: list, routed: list) -> dict:
+    """ranking()'s table over every message for one judge, on the pool
+    messages in `ids` only."""
+    ratings = {m["id"]: m["ratings"] for m in judged.get("messages") or []
+               if m["status"] == "ok" and m["id"] in ids}
+    rows = [r for r in pool.get("messages") or [] if r["id"] in ratings]
+    cols = {n: columns(rows, ratings, n) for n in ranked_systems(names)}
+    return ranking(cols, names, routed, list(range(len(rows))), {}, [])["all"]
+
+
+def _best_overall(label: str, table: dict) -> str:
+    rows = table["rows"]
+    if not rows or rows[0]["overall"] is None:
+        return f"best overall ({label}): no overall score"
+    return f"best overall ({label}): {rows[0]['name']} {rows[0]['overall']:.1f}"
+
+
+def judges(pool: dict, judged: dict, check: dict, names: list, routed: list) -> dict:
+    """The two judges compared like for like: on the pool messages both rated
+    with status ok, per ranked system (K1) the JUDGE_KEYS metrics and the
+    overall score of each judge's own ranking, and the difference check minus
+    main (None where either side is missing or under MIN_MESSAGES messages).
+    Rows in the main judge's overall order; none when the overlap is under
+    MIN_MESSAGES. Columns are named by model and effort, `main` and `check`
+    when both judges have the same."""
+    pooled = {r["id"] for r in pool.get("messages") or []}
+    main_ok, check_ok = _ok_ids(judged) & pooled, _ok_ids(check) & pooled
+    both = main_ok & check_ok
+    lm, lc = judge_label(judged), judge_label(check)
+    labels = [lm, lc] if lm != lc else ["main", "check"]
+    out = {"labels": labels, "messages": len(both), "main_messages": len(main_ok), "check_messages": len(check_ok),
+           "keys": list(JUDGE_KEYS), "too_few": len(both) < MIN_MESSAGES, "note": JUDGES_NOTE, "rows": [],
+           "notes": [], "best_lines": [], "check_best": None}
+    lead = f"On the {len(both)} messages both judges rated"
+    if out["too_few"]:
+        out["intro"] = f"{lead}: {TOO_FEW} (under {MIN_MESSAGES})."
+        return out
+    intro = (f"{lead}: main judge {judged.get('model')}, effort {judged.get('effort')} (columns {labels[0]}), check "
+             f"judge {check.get('model')}, effort {check.get('effort')} (columns {labels[1]}); a difference is "
+             f"{labels[1]} minus {labels[0]}.")
+    if len(both) < max(len(main_ok), len(check_ok)):
+        intro += (f" The main judge rated {len(main_ok)} messages and the check judge {len(check_ok)}: every value "
+                  f"here, the main judge's too, is computed on the {len(both)} both rated only.")
+    out["intro"] = intro
+    m, c = (_judge_ranking(pool, j, both, names, routed) for j in (judged, check))
+    other = {r["name"]: r for r in c["rows"]}
+    for r in m["rows"]:
+        o = other[r["name"]]
+        cells = {}
+        for k in JUDGE_KEYS:
+            a, b, n = r["values"][k], o["values"][k], [r["n"][k], o["n"][k]]
+            few = min(n) < MIN_MESSAGES
+            cells[k] = {"main": a, "check": b, "n": n, "too_few": few,
+                        "diff": None if few or a is None or b is None else round(b - a, 4)}
+        a, b = r["overall"], o["overall"]
+        cells["overall"] = {"main": a, "check": b, "diff": None if a is None or b is None else round(b - a, 1)}
+        out["rows"].append({"name": r["name"], "headline_point": r["headline_point"], "cells": cells})
+    out["notes"] = [f"{label}: {note}" for label, t in zip(labels, (m, c)) for note in t["notes"]]
+    out["best_lines"] = [_best_overall(label, t) for label, t in zip(labels, (m, c))]
+    if c["rows"] and c["rows"][0]["overall"] is not None:
+        out["check_best"] = f"best overall (check {lc}): {c['rows'][0]['name']} {c['rows'][0]['overall']:.1f}"
+    return out
+
+
 def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     """Everything the markdown and the page show, from the pool and judged files.
     Every system, sweep points included, gets its 95% intervals and its paired
@@ -1183,12 +1493,17 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     counts = {n: rate_counts(cols[n], full) for n in names}
     ci, boot_diff = _settled(bootstrap(cols, full), counts, names)
     diffs = _point_diffs(point, names)
-    diff = {n: {k: {"point": diffs[n][k], **boot_diff[n][k]} for k, _, _ in METRICS} for n in diffs}
+    # Route recall: the tree systems of a pool that records `routed`; today has
+    # none, so no system has a difference from it there (the key is left out).
+    routed = [n for n in names if any(n in (r.get("routed") or {}) for r in pool.get("messages") or [])]
+    diff = {n: {k: {"point": diffs[n][k], **boot_diff[n][k]} for k, _, _ in METRICS
+                if not (k == ROUTE and REFERENCE not in routed)} for n in diffs}
     by_scope = {}
     for i, r in enumerate(rows):
         by_scope.setdefault(scope_of.get(r["id"], "global"), []).append(i)
     scopes = []
-    for scope in sorted(by_scope, key=lambda s: (-len(by_scope[s]), s)):
+    scope_order = sorted(by_scope, key=lambda s: (-len(by_scope[s]), s))
+    for scope in scope_order:
         pos = by_scope[scope]
         sn = {n: rate_counts(cols[n], pos) for n in own}
         sci, _ = _settled(bootstrap({n: cols[n] for n in own}, pos), sn, own)
@@ -1196,31 +1511,101 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
                        "systems": {n: {"point": _rounded(metrics_of(cols[n], pos)), "ci": sci[n], "n": sn[n]}
                                    for n in own}})
     sweep = [{"family": fam, "points": [{"floor": f, "name": n, **point[n], "ci": ci[n], "n": counts[n],
-                                         "diff": diff.get(n)} for f, n in pts]}
+                                         "diff": diff.get(n), "routed": n in routed} for f, n in pts]}
              for fam, pts in _families(systems)]
     failed = [m for m in status.values() if m["status"] == "failed"]
     causes = {}
     for m in failed:
         causes[failure_cause(m)] = causes.get(failure_cause(m), 0) + 1
-    tree = [n for n in own if n.startswith("tree:")]
-    best = max((n for n in tree if point[n]["f1"] is not None), key=lambda n: point[n]["f1"], default=None)
-    # The best sweep point: the tree point with the highest F1, own floors included,
-    # picked after the fact from every point (only when the pool was swept).
-    tree_points = [p for fam in sweep if fam["family"].startswith("tree:") for p in fam["points"]]
-    pick = max((p for p in tree_points if p["f1"] is not None), key=lambda p: p["f1"], default=None) \
-        if any("@" in p["name"] for p in tree_points) else None
+    # Per tree family ('tree:', 'tree.NAME:'): the own-floor system with the
+    # highest F1, and the best sweep point, the family's point with the highest
+    # F1, own floors included, picked after the fact from every point (only when
+    # the pool was swept). best_tree / best_sweep: the bare family's.
+    by_family = {}
+    for family in dict.fromkeys(tree_family(n) for n in own if tree_family(n)):
+        tree = [n for n in own if tree_family(n) == family]
+        best = max((n for n in tree if point[n]["f1"] is not None), key=lambda n: point[n]["f1"], default=None)
+        tree_points = [p for fam in sweep if tree_family(fam["family"]) == family for p in fam["points"]]
+        pick = max((p for p in tree_points if p["f1"] is not None), key=lambda p: p["f1"], default=None) \
+            if any("@" in p["name"] for p in tree_points) else None
+        by_family[family] = {"best": best,
+                             "sweep": {"name": pick["name"], "points": len(tree_points)} if pick else None}
+    bare = by_family.get("tree:") or {}
     return {"systems": own, "metric_defs": [{"key": k, "label": lb, "direction": d, "meaning": METRIC_MEANING[k]}
                                             for k, lb, d in METRICS],
             "headline_keys": list(HEADLINE), "rates": list(RATES), "min_messages": MIN_MESSAGES, "too_few": TOO_FEW,
             "point": {n: point[n] for n in own}, "ci": {n: ci[n] for n in own}, "n": {n: counts[n] for n in own},
             "diff": {n: diff[n] for n in own if n in diff},
-            "sweep": sweep, "scopes": scopes, "best_tree": best,
-            "best_sweep": {"name": pick["name"], "points": len(tree_points)} if pick else None,
+            "routed": routed, "sweep": sweep, "scopes": scopes, "best_tree": bare.get("best"),
+            "best_sweep": bare.get("sweep"), "best_by_family": by_family,
+            "ranking": ranking(cols, names, routed, full, by_scope, scope_order),
             "agreement": agreement(judged, check) if check is not None else None,
+            "judges": judges(pool, judged, check, names, routed) if check is not None else None,
             "counts": {"pool": len(pool.get("messages") or []), "ok": len(rows), "failed": len(failed),
                        "failed_by": {c: causes[c] for c in sorted(causes)},
                        "not_judged": len(pool.get("messages") or []) - len(status),
                        "hook_skipped": sum(1 for r in rows if r.get("hook_skipped"))}}
+
+
+# Several judges in one report (SIMP-D1-168 F5): each judge gets the whole
+# analysis above on its own messages; the comparison takes the messages every
+# judge rated. COMPARED_KEYS: the parts of an analysis the page's comparison reads.
+COMPARED_KEYS = ("systems", "point", "ci", "n", "diff", "routed", "ranking")
+
+
+def _side_rows(tables: list) -> list:
+    """Piece 1's side-by-side rows for any number of judges: per ranked system,
+    in the first judge's overall order, each JUDGE_KEYS metric and the overall
+    score of every judge's own ranking, and each later judge's difference from
+    the first (None where either side is missing or under MIN_MESSAGES)."""
+    by_name = [{r["name"]: r for r in t["rows"]} for t in tables]
+    rows = []
+    for r in tables[0]["rows"]:
+        same = [b[r["name"]] for b in by_name]
+        cells = {}
+        for k in JUDGE_KEYS:
+            vals, n = [s["values"][k] for s in same], [s["n"][k] for s in same]
+            few = [min(n[0], m) < MIN_MESSAGES for m in n[1:]]
+            cells[k] = {"values": vals, "n": n, "too_few": few,
+                        "diffs": [None if f or v is None or vals[0] is None else round(v - vals[0], 4)
+                                  for f, v in zip(few, vals[1:])]}
+        vals = [s["overall"] for s in same]
+        cells["overall"] = {"values": vals, "diffs": [None if v is None or vals[0] is None else round(v - vals[0], 1)
+                                                      for v in vals[1:]]}
+        rows.append({"name": r["name"], "headline_point": r["headline_point"], "cells": cells})
+    return rows
+
+
+def compared(pool: dict, sample: dict, judged_list: list, labels: list, analyses: list) -> dict:
+    """Every judge like for like, on the pool messages every judge rated with
+    status ok: per judge its headline and ranking values (COMPARED_KEYS of
+    analyse() over those messages: the judge's own analysis when it rated no
+    others) and its best-overall line; the side-by-side rows; the agreement of
+    every pair of judges over those messages. Nothing but the intro under
+    MIN_MESSAGES shared messages."""
+    pooled = {r["id"] for r in pool.get("messages") or []}
+    own = [_ok_ids(j) & pooled for j in judged_list]
+    shared = set.intersection(*own)
+    out = {"labels": list(labels), "messages": len(shared), "own": [len(o) for o in own], "keys": list(JUDGE_KEYS),
+           "too_few": len(shared) < MIN_MESSAGES, "note": JUDGES_NOTE, "judges": [], "side": [], "agreement": []}
+    lead = f"On the {len(shared)} messages every judge rated"
+    if out["too_few"]:
+        out["intro"] = f"{lead}: {TOO_FEW} (under {MIN_MESSAGES})."
+        return out
+    out["intro"] = (f"{lead}: {', '.join(labels)}; a difference is a judge's value minus {labels[0]}'s, the first "
+                    f"judge given.")
+    if any(len(o) > len(shared) for o in own):
+        out["intro"] += (" " + ", ".join(f"{lb} rated {len(o)}" for lb, o in zip(labels, own))
+                         + f": every value here is computed on the {len(shared)} every judge rated only; each "
+                           f"judge's own report below uses every message it rated.")
+    narrowed = [{**j, "messages": [m for m in j.get("messages") or [] if m["id"] in shared]} for j in judged_list]
+    on_shared = [a if o == shared else analyse(pool, sample, j) for a, o, j in zip(analyses, own, narrowed)]
+    out["judges"] = [{"label": lb, "rank_line": rank_line(a, lb) or f"best overall ({lb}): no overall score",
+                      **{k: a[k] for k in COMPARED_KEYS}} for lb, a in zip(labels, on_shared)]
+    out["side"] = _side_rows([a["ranking"]["all"] for a in on_shared])
+    out["agreement"] = [{"labels": [labels[i], labels[k]], **agreement(narrowed[i], narrowed[k])}
+                        for i in range(len(labels)) for k in range(i + 1, len(labels))]
+    return out
 
 
 # The second signal (piece 3): right after a message, the agent fetched a
@@ -1571,30 +1956,60 @@ def _cell(value, ci, n: int, key: str, diff=None) -> str:
 
 
 def _system_cell(a: dict, name: str, key: str, with_diff: bool = True) -> str:
-    """_cell for an own-floor system of the analysis."""
+    """_cell for an own-floor system of the analysis; ABSENT for route recall
+    where it does not exist."""
+    if key == ROUTE and name not in a["routed"]:
+        return ABSENT
     d = (a["diff"].get(name) or {}).get(key) if with_diff else None
     return _cell(a["point"][name][key], a["ci"][name][key], a["n"][name][key], key, d)
 
 
 def _point_cell(p: dict, key: str) -> str:
     """_cell for a sweep point (it carries its own ci, n and diff)."""
+    if key == ROUTE and not p.get("routed"):
+        return ABSENT
     return _cell(p[key], p["ci"][key], p["n"][key], key, (p.get("diff") or {}).get(key))
 
 
-def best_sweep_text(a: dict):
-    """The best-sweep-point line (ruling R13), shared by the markdown, the page and
-    the command's output; None when the pool has no sweep."""
-    b = a.get("best_sweep")
+def _kind(family: str) -> str:
+    return family.rstrip(":")
+
+
+def best_tree_text(a: dict, family: str = "tree:"):
+    """The best own-floor system of a tree family by F1, with its headline
+    metrics, shared by the markdown, the page and the command's output; None
+    when the family has none."""
+    best = ((a.get("best_by_family") or {}).get(family) or {}).get("best")
+    if not best:
+        return None
+    return f"best {_kind(family)} system by F1: " + _headline_line(best, a)
+
+
+def best_sweep_text(a: dict, family: str = "tree:"):
+    """The best-sweep-point line of a tree family (ruling R13), shared by the
+    markdown, the page and the command's output; None when the pool has no
+    sweep."""
+    b = ((a.get("best_by_family") or {}).get(family) or {}).get("sweep")
     if not b:
         return None
+    kind = _kind(family)
     p = next(q for fam in a["sweep"] for q in fam["points"] if q["name"] == b["name"])
     against = ""
     if p.get("diff"):
         against = f"; against {REFERENCE}: " + ", ".join(
             f"{_label(k)} {_diff_text(p['diff'][k])}" for k in HEADLINE + ("f1",))
-    return (f"Best sweep point: {b['name']}, the tree point with the highest F1: F1 {_cell(p['f1'], p['ci']['f1'], p['n']['f1'], 'f1')}"
+    lead = "Best sweep point" if kind == "tree" else f"Best sweep point of {kind}"
+    return (f"{lead}: {b['name']}, the {kind} point with the highest F1: F1 {_cell(p['f1'], p['ci']['f1'], p['n']['f1'], 'f1')}"
             f"{against}. Caution: picked from {b['points']} points on this one sample; a fresh sample is needed to "
             f"confirm it.")
+
+
+def best_lines(a: dict) -> list:
+    """Per tree family, its best own-floor system, then its best sweep point."""
+    out = []
+    for family in a.get("best_by_family") or {}:
+        out += [t for t in (best_tree_text(a, family), best_sweep_text(a, family)) if t]
+    return out
 
 
 def _table(headers: list, rows: list) -> list:
@@ -1616,6 +2031,17 @@ def _header(key: str) -> str:
     return _label(key) + (" ↑" if d > 0 else " ↓" if d < 0 else "")
 
 
+SCORE = "score"   # a _dir_row cell for a 0-100 score column of the ranking
+
+
+def _dir_row(cells: list) -> list:
+    """The subheader row under a table's headers, in italics: under a metric
+    column (its key) the direction that is better, under a SCORE column higher
+    is better; blank under any other column (None)."""
+    direction = {k: d for k, _, d in METRICS}
+    return ["" if c is None else f"*{_direction_text(1 if c == SCORE else direction[c])}*" for c in cells]
+
+
 def md_provenance(ctx: dict) -> list:
     rows = [(r["what"], r["value"]) for r in ctx["provenance"]]
     return ["## Provenance", ""] + _table(["", ""], rows)
@@ -1628,8 +2054,8 @@ def md_headline(ctx: dict) -> list:
            f"`{REFERENCE}` with its interval. A difference whose interval crosses 0 is not distinguishable. A value "
            f"over fewer than {MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
     rows = [[f"`{n}`"] + [_system_cell(a, n, k) for k in HEADLINE]
-            for n in a["systems"] if n == REFERENCE or n.startswith("tree:")]
-    return out + _table(["system"] + [_header(k) for k in HEADLINE], rows)
+            for n in a["systems"] if n == REFERENCE or tree_family(n)]
+    return out + _table(["system"] + [_header(k) for k in HEADLINE], [_dir_row([None, *HEADLINE])] + rows)
 
 
 def md_metrics(ctx: dict) -> list:
@@ -1640,7 +2066,8 @@ def md_metrics(ctx: dict) -> list:
     return (["## Every system at its own floor", "", f"{a['counts']['ok']} judged messages. Intervals: 95%, "
              f"bootstrap over messages ({BOOT_RESAMPLES:,} resamples, seed {BOOT_SEED}). n: the messages a rate is "
              f"taken over; under {MIN_MESSAGES}, \"{TOO_FEW}\" instead of an interval.", ""]
-            + _table(["system", "shown"] + [_header(k) for k, _, _ in METRICS], rows)
+            + _table(["system", "shown"] + [_header(k) for k, _, _ in METRICS],
+                     [_dir_row([None, None] + [k for k, _, _ in METRICS])] + rows)
             + ["", "What each column means (↑ higher is better, ↓ lower is better):", ""]
             + [f"- **{lb}** ({_direction_text(d)}): {METRIC_MEANING[k]}" for k, lb, d in METRICS])
 
@@ -1650,14 +2077,14 @@ def md_sweep(ctx: dict) -> list:
     out = ["## Floor sweep", "", f"Every floor of each family, with the same 95% intervals and paired difference "
            f"from `{REFERENCE}` as the systems at their own floors, over the same resamples. A value over fewer than "
            f"{MIN_MESSAGES} messages shows only its count and \"{TOO_FEW}\".", ""]
-    best = best_sweep_text(a)
-    if best:
-        out += [best, ""]
+    for line in best_lines(a):
+        out += [line, ""]
     for fam in a["sweep"]:
         out += [f"### `{fam['family']}`", ""]
         out += _table(["floor", "system"] + [_header(k) for k in SWEEP_COLUMNS],
-                      [[_f(p["floor"]), f"`{p['name']}`"] + [_point_cell(p, k) for k in SWEEP_COLUMNS]
-                       for p in fam["points"]])
+                      [_dir_row([None, None, *SWEEP_COLUMNS])]
+                      + [[_f(p["floor"]), f"`{p['name']}`"] + [_point_cell(p, k) for k in SWEEP_COLUMNS]
+                         for p in fam["points"]])
         out.append("")
     return out[:-1]
 
@@ -1672,7 +2099,117 @@ def md_scopes(ctx: dict) -> list:
         for n, v in sc["systems"].items():
             rows.append([sc["scope"], str(sc["messages"]), f"`{n}`"]
                         + [_cell(v["point"][k], v["ci"][k], v["n"][k], k) for k in keys])
-    return out + _table(["scope", "messages", "system"] + [_header(k) for k in keys], rows)
+    return out + _table(["scope", "messages", "system"] + [_header(k) for k in keys],
+                        [_dir_row([None, None, None, *keys])] + rows)
+
+
+def _rank_columns(r: dict) -> list:
+    """The ranking table's columns in order: (metric key, None) per metric of
+    a group, then (None, group key); last (None, "overall")."""
+    out = []
+    for g in r["groups"]:
+        out += [(k, None) for k in g["counted"] + g["shown_only"]] + [(None, g["key"])]
+    return out + [(None, "overall")]
+
+
+def _rank_header(r: dict, key, score) -> str:
+    if score == "overall":
+        return "overall"
+    if score:
+        return next(g["label"] for g in r["groups"] if g["key"] == score)
+    return _header(key) + (" (not counted)" if any(key in g["shown_only"] for g in r["groups"]) else "")
+
+
+def _rank_cell(row: dict, key, score, table: dict) -> str:
+    """A ranking cell: a metric's value with its score in brackets when it is
+    counted (n under MIN_MESSAGES shown); a group's or the overall score, the
+    best of its column bold and starred."""
+    if score:
+        value = row["overall"] if score == "overall" else row["groups"][score]
+        if value is None:
+            return ABSENT
+        return f"**{value:.1f}** *" if row["name"] in table["best"][score] else f"{value:.1f}"
+    if key == ROUTE and not row["routed"]:
+        return ABSENT
+    n = row["n"][key]
+    text = _f(row["values"][key]) + (f" (n={n})" if n < MIN_MESSAGES else "")
+    return text + (f" ({row['scores'][key]:.0f})" if key in row["scores"] else "")
+
+
+def _rank_name(name: str) -> str:
+    return f"`{name}`" + (" (headline point, fixed in advance)" if "@" in name else "")
+
+
+def rank_md(r: dict, table: dict) -> list:
+    """One ranking table in markdown, with its direction row, its notes and the
+    sentence on what the scores are not."""
+    cols = _rank_columns(r)
+    rows = [[_rank_name(row["name"])] + [_rank_cell(row, k, sc, table) for k, sc in cols] for row in table["rows"]]
+    out = _table(["system"] + [_rank_header(r, k, sc) for k, sc in cols],
+                 [_dir_row([None] + [SCORE if sc else k for k, sc in cols])] + rows)
+    return out + [""] + [f"- {note}" for note in table["notes"]] + ([""] if table["notes"] else []) + [r["note"]]
+
+
+def md_ranking(ctx: dict) -> list:
+    r = ctx["analysis"].get("ranking")
+    if not r or not r["systems"]:
+        return ["## Overall ranking", "", "No system to rank."]
+    out = ["## Overall ranking", "", r["intro"], "", f"### All messages ({r['all']['messages']})", ""]
+    out += rank_md(r, r["all"])
+    for sc in r["scopes"]:
+        out += ["", f"### Scope `{sc['scope']}` ({sc['messages']} messages)", ""] + rank_md(r, sc)
+    if r["too_few_scopes"]:
+        out += ["", f"Too few messages to rank (under {MIN_MESSAGES}): " + ", ".join(
+            f"`{sc['scope']}` ({sc['messages']})" for sc in r["too_few_scopes"]) + "."]
+    return out
+
+
+def rank_line(a: dict, label=None):
+    """The command's one-line summary of the ranking over every message, named
+    `best overall (<label>)` when a judge's label is given; None when no system
+    has an overall score."""
+    r = a.get("ranking")
+    rows = (r or {}).get("all", {}).get("rows") or []
+    if not rows or rows[0]["overall"] is None:
+        return None
+    best = r["all"]["best"]
+    groups = ", ".join(f"{g['short']}: {(best[g['key']] or [ABSENT])[0]}" for g in r["groups"])
+    name = f"best overall ({label})" if label else "best overall"
+    return f"{name}: {rows[0]['name']} {rows[0]['overall']:.1f} ({groups})"
+
+
+def _judge_cells(cell: dict, key: str) -> list:
+    """One metric's (or the overall score's) three cells: main, check, difference."""
+    if key == "overall":
+        return [ABSENT if v is None else f"{v:.1f}" for v in (cell["main"], cell["check"])] + [
+            ABSENT if cell["diff"] is None else f"{cell['diff']:+.1f}"]
+    vals = [_f(v) + (f" (n={n})" if n < MIN_MESSAGES else "") for v, n in zip((cell["main"], cell["check"]), cell["n"])]
+    return vals + [TOO_FEW if cell["too_few"] else _signed(cell["diff"])]
+
+
+def md_judges(ctx: dict) -> list:
+    """Two judges side by side (SIMP-D1-168); nothing without a --check file."""
+    j = ctx["analysis"].get("judges")
+    if j is None:
+        return []
+    out = ["## Judges side by side", "", j["intro"]]
+    if j["too_few"]:
+        return out
+    if not j["rows"]:
+        return out + ["", "No system to rank."]
+    lm, lc = j["labels"]
+    keys = j["keys"] + ["overall"]
+    headers, dirs = ["system"], [None]
+    for k in keys:
+        name = "overall" if k == "overall" else _header(k)
+        diff = "overall" if k == "overall" else _label(k)
+        headers += [f"{name} ({lm})", f"{name} ({lc})", f"{diff} difference ({lc} minus {lm})"]
+        dirs += [SCORE, SCORE, None] if k == "overall" else [k, k, None]
+    rows = [[_rank_name(r["name"])] + [c for k in keys for c in _judge_cells(r["cells"][k], k)] for r in j["rows"]]
+    out += [""] + _table(headers, [_dir_row(dirs)] + rows) + [""]
+    if j["notes"]:
+        out += [f"- {note}" for note in j["notes"]] + [""]
+    return out + [f"- {line}" for line in j["best_lines"]] + ["", j["note"]]
 
 
 def md_agreement(ctx: dict) -> list:
@@ -1701,17 +2238,57 @@ def md_lookups(ctx: dict) -> list:
                         [[e["id"], ", ".join(f"#{i}" for i in e["looked_up"])] for e in lk["per_message"]])
 
 
-MD_SECTIONS = (md_provenance, md_headline, md_metrics, md_sweep, md_scopes, md_agreement, md_lookups)
+MD_SECTIONS = (md_provenance, md_headline, md_ranking, md_judges, md_metrics, md_sweep, md_scopes, md_agreement,
+               md_lookups)
 
 
 def render_md(ctx: dict) -> str:
     lines = ["# Recall evaluation: today's recall against the memory tree", ""]
     for section in MD_SECTIONS:
-        lines += section(ctx) + [""]
+        body = section(ctx)
+        if body:                    # a section with nothing to say (md_judges without --check) is left out
+            lines += body + [""]
     return "\n".join(lines)
 
 
+def tree_copies_of(pool: dict) -> dict:
+    """{copy name: {path, sha256} or None} of a pool, '' the bare copy: its
+    tree_dbs, or for an older pool its one tree_db as the bare copy; a tree
+    family in the systems with no record maps to None."""
+    copies = dict(pool.get("tree_dbs") or ({"": pool["tree_db"]} if pool.get("tree_db") else {}))
+    for s in pool.get("systems") or []:
+        family = tree_family(s["name"])
+        if family:
+            copies.setdefault(family[len("tree"):-1].lstrip("."), None)
+    return copies
+
+
+def _family_of(name: str) -> str:
+    return f"{tree_label(name)}:"
+
+
+def tree_notes(values, pool: dict):
+    """({copy name: note}, None) or (None, error line) for the --tree-note
+    values: NAME=TEXT when NAME is a named tree copy of the pool, else TEXT
+    for the bare copy (or the pool's only copy). One note per copy."""
+    copies = tree_copies_of(pool)
+    notes = {}
+    for value in values or []:
+        name, sep, text = str(value).partition("=")
+        if not (sep and name and name in copies):
+            name, text = ("" if "" in copies or len(copies) != 1 else next(iter(copies))), str(value)
+            if name not in copies:
+                return None, (f"--tree-note {value}: say which tree copy it describes, NAME=TEXT with NAME one of "
+                              f"{', '.join(sorted(copies))}")
+        if name in notes:
+            return None, f"--tree-note: two notes for {_family_of(name)}"
+        notes[name] = text
+    return notes, None
+
+
 def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tree_note, left_out=()) -> list:
+    """The provenance rows; `tree_note` is {copy name: note} (tree_notes), and
+    every tree copy gets a row naming its system family, path and sha256."""
     c = analysis["counts"]
     rows = [{"what": "sample", "value": f"{pool['sample']['path']} (sha256 {pool['sample']['sha256']})"},
             {"what": "pool", "value": f"{paths['pool']['path']} (sha256 {paths['pool']['sha256']})"},
@@ -1733,9 +2310,32 @@ def provenance(paths: dict, pool: dict, judged: dict, check, analysis: dict, tre
              {"what": "harness-written", "value": f"{_harness_note(list(left_out))}: compaction summaries and "
                                                   f"other harness text, not the user's words, left out of every "
                                                   f"count (rulings R11, R18)"}]
-    if tree_note:
-        rows.append({"what": "tree copy", "value": tree_note})
+    notes = tree_note if isinstance(tree_note, dict) else ({"": tree_note} if tree_note else {})
+    for name, ref in tree_copies_of(pool).items():
+        value = f"{ref['path']} (sha256 {ref['sha256']})" if ref else "not recorded in the pool"
+        if notes.get(name):
+            value += f"; {notes[name]}"
+        rows.append({"what": f"tree copy, systems {_family_of(name)}", "value": value})
     return rows
+
+
+# The provenance rows that depend on the judge: with several judges, one each,
+# named by the judge's label; every other row once.
+JUDGE_ROWS = ("judged", "judge", "messages", "failed", "hook skips")
+
+
+def provenance_of_judges(per_judge: list, labels: list) -> list:
+    """One provenance for several judges from each judge's provenance rows:
+    the shared rows once, in place, and in the place of the judge's rows each
+    judge's, named `<what> (<label>)`."""
+    out = []
+    for row in per_judge[0]:
+        if row["what"] not in JUDGE_ROWS:
+            out.append(row)
+        elif row["what"] == JUDGE_ROWS[0]:
+            out += [{**r, "what": f"{r['what']} ({lb})"} for lb, rows in zip(labels, per_judge)
+                    for r in rows if r["what"] in JUDGE_ROWS]
+    return out
 
 
 def _first_words(text: str, n: int = 8) -> str:
@@ -1788,10 +2388,30 @@ def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
                      "content": memories.get(str(i), {}).get("content") or "",
                      "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used)}
     return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE), "best_sweep": best_sweep_text(a),
+            "best_lines": best_lines(a), "absent": ABSENT,
             "cross_checked": a["agreement"] is not None, "check_label": ctx.get("check_label"),
             "lookups": {**{k: v for k, v in lk.items() if k != "memories"}, "caution": lookup_caution(lk),
                         "summary": lookup_summary(lk), "rows": [list(r) for r in lookup_rows(lk)]},
             "messages": msgs, "memories": mems}
+
+
+# What of a page's data belongs to one judge: the page keys, and per message.
+PAGE_JUDGE_KEYS = ("analysis", "best_sweep", "best_lines", "cross_checked", "check_label")
+MESSAGE_JUDGE_KEYS = ("status", "reason", "ratings", "sweep_only")
+
+
+def page_data_of_judges(datas: list, labels: list, comparison: dict) -> dict:
+    """The page's data for several judges, from each judge's page_data: what
+    does not depend on the judge once (the first judge's), and `analyses`, one
+    entry per judge in the order given, its label, its analysis, its other
+    PAGE_JUDGE_KEYS and its MESSAGE_JUDGE_KEYS per message id; the page shows
+    one at a time. `compared` is the comparison (compared())."""
+    out = {k: v for k, v in datas[0].items() if k not in PAGE_JUDGE_KEYS}
+    out["analyses"] = [{"label": lb, **{k: d[k] for k in PAGE_JUDGE_KEYS},
+                        "judged": {m["id"]: {k: m[k] for k in MESSAGE_JUDGE_KEYS} for m in d["messages"]}}
+                       for lb, d in zip(labels, datas)]
+    out["compared"] = comparison
+    return out
 
 
 def render_page(data: dict) -> str:
@@ -1816,16 +2436,23 @@ def open_page(path: Path) -> None:
     subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_note, open_it: bool) -> int:
+def cmd_report(pool_path: Path, judged_paths, check_path, out_dir, tree_note, open_it: bool) -> int:
+    """The report. `judged_paths` is one judged file or several (SIMP-D1-168 F5):
+    with several, each gets the whole analysis on its own messages, the page
+    shows one judge at a time with the judges compared above, and the markdown
+    is the first judge's report with every judged file in its provenance."""
+    judged_paths = [judged_paths] if isinstance(judged_paths, (str, Path)) else list(judged_paths)
     pool, sample, err = load_pool(pool_path)
     if err:
         print(err)
         return 1
+    if len(judged_paths) > 1 and check_path is not None:
+        print("ERROR --check takes one --judged: with several --judged every pair of judges is compared, so give "
+              "the check file as one more --judged")
+        return 1
     paths = {"pool": _file(pool_path)}
-    files = {}
-    for flag, path in (("judged", judged_path), ("check", check_path)):
-        if path is None:
-            continue
+    loaded = []
+    for flag, path in [("judged", p) for p in judged_paths] + ([("check", check_path)] if check_path is not None else []):
         data, err = _read_json(path, "recall-eval-judged", "judged file")
         if err:
             print(err)
@@ -1833,34 +2460,73 @@ def cmd_report(pool_path: Path, judged_path: Path, check_path, out_dir, tree_not
         if (data.get("pool") or {}).get("sha256") != paths["pool"]["sha256"]:
             print(f"ERROR --{flag} {path} was judged on another pool (its pool sha256 differs)")
             return 1
-        files[flag], paths[flag] = data, _file(path)
-    judged, check = files["judged"], files.get("check")
-    if not tree_note:
+        loaded.append((flag, path, data, _file(path)))
+    judges_given = [(path, data, ref) for flag, path, data, ref in loaded if flag == "judged"]
+    labels = [judge_label(data) for _, data, _ in judges_given]
+    for i, lb in enumerate(labels):
+        if lb in labels[:i]:
+            print(f"ERROR --judged {judges_given[labels.index(lb)][0]} and --judged {judges_given[i][0]} were judged "
+                  f"by the same model and effort ({lb}): give each judge once")
+            return 1
+    paths["judged"] = judges_given[0][2]
+    check = next((data for flag, _, data, _ in loaded if flag == "check"), None)
+    if check is not None:
+        paths["check"] = loaded[-1][3]
+    notes, err = tree_notes(tree_note, pool)
+    if err:
+        print(f"ERROR {err}")
+        return 1
+    copies = tree_copies_of(pool)
+    if not notes and len(copies) <= 1:
         print("WARN no --tree-note given: say how the tree copy differs from the automatic build, if it does")
+    else:
+        for name in copies:
+            if name not in notes:
+                print(f"WARN no --tree-note for the copy of systems {_family_of(name)} "
+                      f"(--tree-note {name + '=TEXT' if name else 'TEXT'}): say how that tree copy differs from the "
+                      f"automatic build, if it does")
     # Rulings R11, R18: harness-written messages sampled before sample skipped them
     # are left out of every count, without re-sampling, so the judged files stay valid.
     left_out = [m["id"] for m in sample.get("messages") or [] if harness_written(m.get("prompt"))]
     pool = {**pool, "messages": [r for r in pool.get("messages") or [] if r["id"] not in left_out]}
-    judged = {**judged, "messages": [m for m in judged.get("messages") or [] if m["id"] not in left_out]}
+
+    def kept(j):
+        return {**j, "messages": [m for m in j.get("messages") or [] if m["id"] not in left_out]}
+    judged_list = [kept(data) for _, data, _ in judges_given]
+    judged = judged_list[0]
     if check is not None:
-        check = {**check, "messages": [m for m in check.get("messages") or [] if m["id"] not in left_out]}
-    analysis = analyse(pool, sample, judged, check)
-    ctx = {"analysis": analysis,
-           "provenance": provenance(paths, pool, judged, check, analysis, tree_note, left_out),
-           "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None,
-           "lookups": lookups(pool, sample)}
+        check = kept(check)
+    analyses = [analyse(pool, sample, j, check) for j in judged_list]
+    analysis = analyses[0]
+    lk = lookups(pool, sample)
+    per_judge = [provenance({**paths, "judged": ref}, pool, j, check, a, notes, left_out)
+                 for (_, _, ref), j, a in zip(judges_given, judged_list, analyses)]
+    ctxs = [{"analysis": a,
+             "provenance": per_judge[0] if len(per_judge) == 1 else provenance_of_judges(per_judge, labels),
+             "check_label": f"{check['model']}, effort {check['effort']}" if check is not None else None,
+             "lookups": lk} for a in analyses]
+    ctx = ctxs[0]
+    if len(judged_list) == 1:
+        page = page_data(ctx, pool, sample, judged)
+    else:
+        page = page_data_of_judges([page_data(c, pool, sample, j) for c, j in zip(ctxs, judged_list)], labels,
+                                   compared(pool, sample, judged_list, labels, analyses))
     out_dir = Path(out_dir) if out_dir is not None else Path(pool_path).parent
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name, text in ((MD_NAME, render_md(ctx)), (PAGE_NAME, render_page(page_data(ctx, pool, sample, judged)))):
+    for name, text in ((MD_NAME, render_md(ctx)), (PAGE_NAME, render_page(page))):
         with open(out_dir / name, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     print(f"OK report written to {out_dir}: {MD_NAME}, {PAGE_NAME}")
     if REFERENCE in analysis["point"]:
         print(_headline_line(REFERENCE, analysis))
-    if analysis["best_tree"]:
-        print("best tree system by F1: " + _headline_line(analysis["best_tree"], analysis))
-    if best_sweep_text(analysis):
-        print(best_sweep_text(analysis))
+    for line in best_lines(analysis):
+        print(line)
+    if rank_line(analysis):
+        print(rank_line(analysis))
+    if (analysis.get("judges") or {}).get("check_best"):
+        print(analysis["judges"]["check_best"])
+    for lb, a in zip(labels[1:], analyses[1:]):
+        print(rank_line(a, lb) or f"best overall ({lb}): no overall score")
     if open_it:
         try:
             open_page(out_dir / PAGE_NAME)
@@ -1912,6 +2578,8 @@ td small{color:var(--muted);display:block;font-size:12px}
 .bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
 .bars .panel{margin:0}
 .meaning{color:var(--muted);font-size:13px;margin:-4px 0 8px;line-height:1.4}
+.dirrow th{padding-top:0}
+.best{font-weight:700}
 .dir{font-size:12px;font-weight:500;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 6px;margin-left:4px;white-space:nowrap}
 .bars h3{margin:0 0 6px;font-size:14.5px}
 svg{display:block;width:100%;height:auto}
@@ -1952,18 +2620,38 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 .none{color:var(--muted);font-size:12.5px;font-style:italic;padding-top:2px}
 .full{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;background:var(--bg);white-space:pre-wrap;word-break:break-word;font-size:14px}
 .hidden{display:none}
+#judgepick{margin:0 0 12px}
+#judgepick button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);padding:5px 12px;margin:0 6px 6px 0;cursor:pointer}
+#judgepick button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 @media (max-width:560px){.sys{flex-direction:column;gap:2px}.sname{width:auto}main{padding:18px 10px 60px}}
 </style>
 </head>
 <body>
 <main>
 <h1>Recall comparison</h1>
+<div id="judgepick" hidden></div>
 <p class="sub" id="lede"></p>
 <div class="panel scroll"><table class="prov" id="prov"></table></div>
+
+<div id="comparesec" hidden>
+<h2>Judges compared</h2>
+<p class="sub" id="compareintro"></p>
+<div id="compare"></div>
+</div>
 
 <h2>Headline: today against each tree system</h2>
 <p class="sub" id="headnote"></p>
 <div class="panel scroll"><table id="headline"></table></div>
+
+<h2>Overall ranking</h2>
+<p class="sub" id="rankintro"></p>
+<div id="ranking"></div>
+
+<div id="judgesec" hidden>
+<h2>Judges side by side</h2>
+<p class="sub" id="judgesintro"></p>
+<div id="judges"></div>
+</div>
 
 <h2>Every system at its own floor</h2>
 <div class="bars" id="bars"></div>
@@ -2005,15 +2693,32 @@ details li{white-space:pre-wrap;word-break:break-word;margin:4px 0;color:var(--m
 <script type="application/json" id="data">/*DATA*/</script>
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
-const A = D.analysis;
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Several judges (SIMP-D1-168 F5): D.analyses holds one entry per judge; show(i) puts judge i's parts into D and
+// draws the whole page from them, so every judge gets the same page. One judge: D.analysis, drawn once.
+const JUDGES = D.analyses || null;
+function show(pick) {
+if (JUDGES) {
+  const P = JUDGES[pick];
+  for (const k of ['analysis', 'best_sweep', 'best_lines', 'cross_checked', 'check_label']) D[k] = P[k];
+  for (const m of D.messages) Object.assign(m, P.judged[m.id]);
+  document.querySelectorAll('#judgepick button').forEach((b, i) => b.classList.toggle('on', i === pick));
+}
+const A = D.analysis;
 const f2 = v => v == null ? 'n/a' : Number(v).toFixed(2);
 const sg = v => v == null ? 'n/a' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
 const iv = c => c ? '[' + f2(c[0]) + ', ' + f2(c[1]) + ']' : '';
 const arrow = d => d > 0 ? ' ↑' : d < 0 ? ' ↓' : '';
 const dirText = d => d > 0 ? 'higher is better' : d < 0 ? 'lower is better' : 'neither better nor worse';
 const label = k => { const m = A.metric_defs.find(m => m.key === k); return m.label + arrow(m.direction); };
-const RATE = new Set(['precision','recall','needed_recall','quiet','needed_hit','f1']);
+// The subheader row under a table's headers: which direction is better under each metric column
+// (its key), higher is better under a 0-100 score column ('score'), blank elsewhere (null).
+const dirOf = c => c === 'score' ? dirText(1) : dirText(A.metric_defs.find(m => m.key === c).direction);
+const dirRow = cells => '<tr class="dirrow">' + cells.map(c => '<th>' + (c == null ? '' :
+  '<span class="dir">' + esc(dirOf(c)) + '</span>') + '</th>').join('') + '</tr>';
+const RATE = new Set(['precision','recall','needed_recall','route_recall','quiet','needed_hit','f1']);
+// Route recall exists only for a tree system of a pool that records what the walk routed.
+const ROUTED = new Set(A.routed || []), absent = (n, k) => k === 'route_recall' && !ROUTED.has(n);
 const COLORS = ['--c1','--c3','--c4','--c5','--c6'];   // --c2 is today's, --c7 old's, as in the bars
 const C = A.counts;
 // Ruling R15: a value over fewer than A.min_messages messages shows its count and A.too_few only.
@@ -2038,21 +2743,125 @@ document.getElementById('lede').textContent =
   ' messages shows only its count and "' + TOO + '".';
 document.getElementById('prov').innerHTML = D.provenance.map(r =>
   '<tr><td>' + esc(r.what) + '</td><td>' + esc(r.value) + '</td></tr>').join('') +
-  (D.cross_checked ? '' : '<tr><td>agreement</td><td>judge not cross-checked</td></tr>');
+  (D.cross_checked || D.compared ? '' : '<tr><td>agreement</td><td>judge not cross-checked</td></tr>');
 
 // Headline
 document.getElementById('headnote').textContent = 'Each cell: the value and its interval; under it, for a tree ' +
   'system, the difference from today. Green or red only when the difference’s interval excludes 0. ' +
   '↑ higher is better, ↓ lower is better.';
 (function () {
-  const keys = A.headline_keys, names = A.systems.filter(n => n === 'today' || n.startsWith('tree:'));
-  let h = '<tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
+  const keys = A.headline_keys, names = A.systems.filter(n => n === 'today' || /^tree(\.[a-z0-9]+)?:/.test(n));
+  let h = '<thead><tr><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' +
+    dirRow([null].concat(keys)) + '</thead>';
   for (const n of names) {
     h += '<tr><td><code>' + esc(n) + '</code></td>';
     for (const k of keys) h += '<td>' + cellH(A.point[n][k], A.ci[n][k], A.n[n][k], k, (A.diff[n] || {})[k]) + '</td>';
     h += '</tr>';
   }
   document.getElementById('headline').innerHTML = h;
+})();
+
+// Overall ranking (rulings K1-K6): the same tables as the markdown, from A.ranking. rankPanel draws one table of
+// a ranking R, the comparison's too.
+const rankPanel = (R, title, t) => {
+  const cols = [];
+  for (const g of R.groups) {
+    for (const k of g.counted.concat(g.shown_only)) cols.push({key: k});
+    cols.push({score: g.key, label: g.label});
+  }
+  cols.push({score: 'overall', label: 'overall'});
+  const shownOnly = new Set(R.groups.flatMap(g => g.shown_only));
+  const cell = (row, c, t) => {
+    if (c.score) {
+      const v = c.score === 'overall' ? row.overall : row.groups[c.score];
+      if (v == null) return esc(D.absent);
+      return t.best[c.score].includes(row.name) ? '<span class="v best">' + v.toFixed(1) +
+        '</span><span class="d better">best</span>' : v.toFixed(1);
+    }
+    if (absent(row.name, c.key)) return esc(D.absent);
+    const n = row.n[c.key];
+    return f2(row.values[c.key]) + (n < MINM ? ' (n=' + n + ')' : '') +
+      (c.key in row.scores ? ' <small>(' + row.scores[c.key].toFixed(0) + ')</small>' : '');
+  };
+  let h = '<h3>' + esc(title) + '</h3><div class="scroll"><table><thead><tr><th>system</th>' + cols.map(c =>
+    '<th>' + esc(c.score ? c.label : label(c.key) + (shownOnly.has(c.key) ? ' (not counted)' : '')) + '</th>').join('') +
+    '</tr>' + dirRow([null].concat(cols.map(c => c.score ? 'score' : c.key))) + '</thead><tbody>';
+  for (const row of t.rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
+    '<small>headline point, fixed in advance</small>' : '') + '</td>' + cols.map(c => '<td>' + cell(row, c, t) + '</td>').join('') + '</tr>';
+  h += '</tbody></table></div>' + t.notes.map(n => '<p class="meaning">' + esc(n) + '</p>').join('') +
+    '<p class="meaning">' + esc(R.note) + '</p>';
+  return '<div class="panel">' + h + '</div>';
+};
+(function () {
+  const R = A.ranking;
+  if (!R || !R.systems.length) { document.getElementById('ranking').innerHTML = '<p>No system to rank.</p>'; return; }
+  document.getElementById('rankintro').textContent = R.intro;
+  let out = rankPanel(R, 'All messages (' + R.all.messages + ')', R.all);
+  for (const sc of R.scopes) out += rankPanel(R, 'Scope ' + sc.scope + ' (' + sc.messages + ' messages)', sc);
+  if (R.too_few_scopes.length) out += '<p class="sub">Too few messages to rank (under ' + MINM + '): ' +
+    R.too_few_scopes.map(sc => esc(sc.scope) + ' (' + sc.messages + ')').join(', ') + '.</p>';
+  document.getElementById('ranking').innerHTML = out;
+})();
+
+// Judges side by side (SIMP-D1-168), for any number of judges: each metric's value per judge, then each later
+// judge's difference from the first (piece 1's table with two)
+const sideTable = (labels, keys, rows) => {
+  const first = labels[0], later = labels.slice(1), one = v => v == null ? esc(D.absent) : v.toFixed(1);
+  const cells = (c, k) => k === 'overall' ? c.values.map(one).concat(c.diffs.map(d => d == null ? esc(D.absent) :
+      (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(1))) :
+    c.values.map((v, i) => f2(v) + (c.n[i] < MINM ? ' (n=' + c.n[i] + ')' : ''))
+      .concat(c.diffs.map((d, i) => c.too_few[i] ? esc(TOO) : sg(d)));
+  let h = '<div class="scroll"><table><thead><tr><th>system</th>' + keys.map(k => {
+    const name = k === 'overall' ? 'overall' : label(k), diff = k === 'overall' ? 'overall' :
+      A.metric_defs.find(m => m.key === k).label;
+    return labels.map(l => '<th>' + esc(name + ' (' + l + ')') + '</th>').join('') + later.map(l => '<th>' +
+      esc(diff + ' difference (' + l + ' minus ' + first + ')') + '</th>').join('');
+  }).join('') + '</tr>' + dirRow([null].concat(keys.flatMap(k => labels.map(() => k === 'overall' ? 'score' : k)
+    .concat(later.map(() => null))))) + '</thead><tbody>';
+  for (const row of rows) h += '<tr><td><code>' + esc(row.name) + '</code>' + (row.headline_point ?
+    '<small>headline point, fixed in advance</small>' : '') + '</td>' +
+    keys.flatMap(k => cells(row.cells[k], k)).map(c => '<td>' + c + '</td>').join('') + '</tr>';
+  return h + '</tbody></table></div>';
+};
+// Piece 1's section: the table above for the main and the check judge, from A.judges; only with a second judge
+(function () {
+  const J = A.judges;
+  if (!J) return;
+  document.getElementById('judgesec').hidden = false;
+  document.getElementById('judgesintro').textContent = J.intro;
+  if (J.too_few) return;
+  if (!J.rows.length) { document.getElementById('judges').innerHTML = '<p>No system to rank.</p>'; return; }
+  const rows = J.rows.map(r => ({...r, cells: Object.fromEntries(Object.entries(r.cells).map(([k, c]) =>
+    [k, {values: [c.main, c.check], n: c.n, diffs: [c.diff], too_few: [c.too_few]}]))}));
+  document.getElementById('judges').innerHTML = '<div class="panel">' + sideTable(J.labels, J.keys.concat(['overall']),
+    rows) + J.notes.concat(J.best_lines, [J.note]).map(n => '<p class="meaning">' + esc(n) + '</p>').join('') + '</div>';
+})();
+
+// Judges compared (SIMP-D1-168 F5): on the messages every judge rated, each judge's headline and best-overall line,
+// its ranking over every message, the judges side by side and the agreement of every pair; only with several judges
+(function () {
+  const X = D.compared;
+  if (!X) return;
+  document.getElementById('comparesec').hidden = false;
+  document.getElementById('compareintro').textContent = X.intro;
+  if (X.too_few) { document.getElementById('compare').innerHTML = ''; return; }
+  const keys = A.headline_keys, names = X.judges[0].systems.filter(n => n === 'today' || /^tree(\.[a-z0-9]+)?:/.test(n));
+  let h = '<h3>Headline: today against each tree system</h3><div class="scroll"><table><thead><tr><th>system</th>' +
+    X.judges.map(j => keys.map(k => '<th>' + esc(label(k) + ' (' + j.label + ')') + '</th>').join('')).join('') +
+    '</tr>' + dirRow([null].concat(X.judges.flatMap(() => keys))) + '</thead><tbody>';
+  for (const n of names) h += '<tr><td><code>' + esc(n) + '</code></td>' + X.judges.map(j => keys.map(k => '<td>' +
+    cellH(j.point[n][k], j.ci[n][k], j.n[n][k], k, (j.diff[n] || {})[k]) + '</td>').join('')).join('') + '</tr>';
+  h += '</tbody></table></div>' + X.judges.map(j => '<p class="meaning">' + esc(j.rank_line) + '</p>').join('');
+  let out = '<div class="panel">' + h + '</div>' + X.judges.map(j => rankPanel(j.ranking, j.label +
+    ': overall ranking, all messages (' + j.ranking.all.messages + ')', j.ranking.all)).join('');
+  out += '<div class="panel"><h3>Judges side by side</h3>' + sideTable(X.labels, X.keys.concat(['overall']), X.side) +
+    '<p class="meaning">' + esc(X.note) + '</p></div>';
+  out += '<div class="panel"><h3>Agreement of every pair of judges</h3><div class="scroll"><table><thead><tr>' +
+    '<th>judges</th><th>items</th><th>exact (0/1/2)</th><th>relevant vs not</th><th>Cohen’s kappa (relevant vs not)</th>' +
+    '</tr></thead><tbody>' + X.agreement.map(g => '<tr><td>' + esc(g.labels.join(' and ')) + '</td><td>' + g.items +
+    '</td><td>' + f2(g.exact) + '</td><td>' + f2(g.relevant) + '</td><td>' + f2(g.kappa) + '</td></tr>').join('') +
+    '</tbody></table></div></div>';
+  document.getElementById('compare').innerHTML = out;
 })();
 
 // Bars: one chart per metric, every own-floor system, interval whiskers
@@ -2071,6 +2880,11 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     s += '<line class="axis" x1="' + left + '" y1="2" x2="' + left + '" y2="' + (H - 4) + '"/>';
     names.forEach((n, i) => {
       const y = 4 + i * rowH, v = A.point[n][m.key], c = (A.ci[n] || {})[m.key], cn = A.n[n][m.key], few = cn < MINM;
+      if (absent(n, m.key)) {
+        s += '<text x="' + (left - 6) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(n) + '</text>' +
+          '<text class="muted" x="' + (W - 2) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(D.absent) + '</text>';
+        return;
+      }
       const col = n === 'today' ? 'var(--c2)' : n === 'old' ? 'var(--c7)' : 'var(--c1)';
       s += '<text x="' + (left - 6) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(n) + '</text>';
       if (v != null) s += '<rect x="' + left + '" y="' + (y + 4) + '" width="' + Math.max(0, x(v) - left) +
@@ -2138,20 +2952,22 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     '<line x1="1" y1="5" x2="25" y2="5" style="stroke:' + f.color + ';stroke-width:2.5' + (f.dash ? ';stroke-dasharray:' + f.dash : '') +
     '"/></svg>' + esc(f.name) + ' (own floor ' + f2((A.sweep.find(w => w.family === f.name).points.find(p => p.name === f.name) || {}).floor) +
     (f.pts.length === 1 ? '; one point: every floor gives the same result' : '') + ')</span>').join('');
-  document.getElementById('bestsweep').textContent = D.best_sweep || '';
-  const keys = ['shown_mean', 'precision', 'recall', 'needed_recall', 'noise', 'f1'];
+  document.getElementById('bestsweep').innerHTML = (D.best_lines || []).map(esc).join('<br>');
+  const keys = ['shown_mean', 'precision', 'recall', 'needed_recall', 'route_recall', 'noise', 'f1'];
   document.getElementById('sweeptables').innerHTML = '<h3>Every floor, with intervals and the difference from today</h3>' +
     A.sweep.map(f => '<details><summary><code>' + esc(f.family) + '</code>: ' + f.points.length + ' floor' +
-      (f.points.length === 1 ? '' : 's') + '</summary><table><tr><th>floor</th><th>system</th>' +
-      keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' + f.points.map(p => '<tr><td>' + f2(p.floor) +
-        '</td><td><code>' + esc(p.name) + '</code></td>' + keys.map(k => '<td>' + cellH(p[k], p.ci[k], p.n[k], k,
-        (p.diff || {})[k]) + '</td>').join('') + '</tr>').join('') + '</table></details>').join('');
+      (f.points.length === 1 ? '' : 's') + '</summary><table><thead><tr><th>floor</th><th>system</th>' +
+      keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>' + dirRow([null, null].concat(keys)) +
+      '</thead>' + f.points.map(p => '<tr><td>' + f2(p.floor) +
+        '</td><td><code>' + esc(p.name) + '</code></td>' + keys.map(k => '<td>' + (absent(p.name, k) ? esc(D.absent) :
+        cellH(p[k], p.ci[k], p.n[k], k, (p.diff || {})[k])) + '</td>').join('') + '</tr>').join('') + '</table></details>').join('');
 })();
 
 // Per scope
 (function () {
   const keys = ['shown_mean', 'precision', 'recall', 'needed_hit', 'noise', 'quiet', 'f1'];
-  let h = '<tr><th>scope</th><th>messages</th><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') + '</tr>';
+  let h = '<thead><tr><th>scope</th><th>messages</th><th>system</th>' + keys.map(k => '<th>' + esc(label(k)) + '</th>').join('') +
+    '</tr>' + dirRow([null, null, null].concat(keys)) + '</thead>';
   for (const sc of A.scopes) for (const n of A.systems) {
     const v = sc.systems[n];
     h += '<tr><td>' + esc(sc.scope) + '</td><td>' + sc.messages + '</td><td><code>' + esc(n) + '</code></td>' +
@@ -2163,7 +2979,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
 // Agreement and meaning
 (function () {
   const g = A.agreement;
-  document.getElementById('agree').innerHTML = '<h3>Agreement</h3>' + (g == null ?
+  document.getElementById('agree').innerHTML = '<h3>Agreement</h3>' + (D.compared ?
+    '<p>Every pair of judges: under Judges compared, at the top.</p>' : g == null ?
     '<p>Judge not cross-checked: no second judge was run on this pool.</p>' :
     '<p>Second judge: ' + esc(D.check_label) + ', over ' + g.items + ' memories both rated.</p>' +
     '<p>Exact agreement on 0/1/2: <b>' + f2(g.exact) + '</b></p><p>Agreement on relevant against not: <b>' +
@@ -2174,6 +2991,8 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     '<b>Recall</b>: shown and relevant over relevant in the pool. <b>Noise per message</b>: memories rated 0 that were shown, ' +
     'per message. <b>Quiet rate</b>: where the pool held nothing relevant, the share of messages where the system showed ' +
     'nothing. <b>Needed-hit rate</b>: where a needed memory existed, the share where at least one was shown. ' +
+    '<b>Route recall</b> (tree systems only): needed memories the tree routed (under a node the walk lit and matched, own match above 0, a node lit by inheritance alone not counting; or in the unsorted group when the system opened it) over needed memories in the ' +
+    'pool; beside needed recall it tells a routing miss (never lit) from a delivery miss (lit but not shown). ' +
     'The pool is what any system showed plus the top of a plain search, so recall counts only memories some ' +
     'method found. <b>n</b>: the messages a rate is taken over; under ' + MINM + ', no interval and no difference. ' +
     'Known limit: the plain search scores against every memory in the copy, those written after the message too, ' +
@@ -2197,9 +3016,10 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
 
 // Explorer
 (function () {
-  const scopeSel = document.getElementById('scope');
+  const scopeSel = document.getElementById('scope'), keep = scopeSel.value;
   const scopes = [...new Set(D.messages.map(m => m.scope))];
   scopeSel.innerHTML = '<option value="">every scope</option>' + scopes.map(s => '<option>' + esc(s) + '</option>').join('');
+  scopeSel.value = keep;
   document.getElementById('chiplegend').innerHTML = [['r2', '2 needed'], ['r1', '1 somewhat relevant'],
     ['r0', '0 not relevant'], ['rn', 'not rated'], ['rn lk', 'looked up by the agent']].map(([c, t]) => '<span><i class="chip ' + c + '" style="padding:0;width:12px;height:12px"></i>' + t + '</span>').join('');
   const chip = (m, id) => {
@@ -2248,6 +3068,7 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     return {m, el, text: (m.prompt + ' ' + m.turns.join(' ')).toLowerCase(), needed, missed: missed.length > 0};
   });
   const box = document.getElementById('msgs');
+  box.innerHTML = '';
   cards.forEach(c => box.appendChild(c.el));
   const apply = () => {
     const q = document.getElementById('q').value.trim().toLowerCase(), sc = scopeSel.value,
@@ -2262,9 +3083,18 @@ document.getElementById('headnote').textContent = 'Each cell: the value and its 
     }
     document.getElementById('count').textContent = shown + ' of ' + cards.length + ' messages';
   };
-  ['q', 'scope', 'kind'].forEach(id => document.getElementById(id).addEventListener('input', apply));
+  ['q', 'scope', 'kind'].forEach(id => { document.getElementById(id).oninput = apply; });
   apply();
 })();
+}
+if (JUDGES) {
+  const pick = document.getElementById('judgepick');
+  pick.innerHTML = '<span class="count">Judge shown below the comparison: </span>' + JUDGES.map((j, i) =>
+    '<button type="button" data-i="' + i + '">' + esc(j.label) + '</button>').join('');
+  pick.hidden = false;
+  pick.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) show(Number(b.dataset.i)); });
+}
+show(0);
 </script>
 </body>
 </html>
@@ -2309,7 +3139,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("pool", help="run every recall system on a sample and pool what they show")
     p.add_argument("--sample", type=Path, required=True, help="the sample file")
     p.add_argument("--db", type=Path, required=True, help="a copy of memory.db without a memory tree")
-    p.add_argument("--tree-db", type=Path, required=True, help="a copy of memory.db with a memory tree")
+    p.add_argument("--tree-db", action="append", required=True, metavar="[NAME=]PATH",
+                   help="a copy of memory.db with a memory tree; repeatable: a bare PATH (at most one) gives "
+                        "tree:V1 ..., NAME=PATH (NAME [a-z0-9]+) gives tree.NAME:V1 ...")
     p.add_argument("--sweep", action="store_true",
                    help="also run every system but old at floors 0.50 to 0.95 step 0.05")
     p.add_argument("--out", type=Path, help="the pool file (default: pool-<UTC>.json beside the sample); "
@@ -2330,10 +3162,15 @@ def main(argv=None) -> int:
     p.add_argument("--dry-run", action="store_true", help="call nothing; print the size and a cost estimate")
     p = sub.add_parser("report", help="the metrics, recall-eval.md and the page recall-comparison.html")
     p.add_argument("--pool", type=Path, required=True, help="the pool file")
-    p.add_argument("--judged", type=Path, required=True, help="the judged file")
-    p.add_argument("--check", type=Path, help="a second judged file on the same pool, for the agreement")
+    p.add_argument("--judged", type=Path, action="append", required=True,
+                   help="a judged file; repeatable: each judge (its model and effort, once each) gets the whole "
+                        "report on the page, one at a time, with the judges compared on the messages all rated")
+    p.add_argument("--check", type=Path, help="a second judged file on the same pool, for the agreement (with "
+                                              "one --judged only)")
     p.add_argument("--out-dir", type=Path, help="where the two files go (default: the pool's folder)")
-    p.add_argument("--tree-note", help="one line on how the tree copy was built, shown in the provenance")
+    p.add_argument("--tree-note", action="append", metavar="[NAME=]TEXT",
+                   help="one line on how a tree copy was built, shown in the provenance beside that copy; repeatable: "
+                        "NAME=TEXT for the copy given as --tree-db NAME=PATH, TEXT for the bare one")
     p.add_argument("--open", action="store_true", help="open the page with the OS opener")
     args = ap.parse_args(argv)
 
@@ -2348,7 +3185,12 @@ def main(argv=None) -> int:
                          args.out, args.dry_run)
     if args.command == "report":
         return cmd_report(args.pool, args.judged, args.check, args.out_dir, args.tree_note, args.open)
-    return cmd_pool(args.sample, args.db, args.tree_db, args.sweep, args.out)
+    trees, err = tree_copies(args.tree_db)
+    if err:
+        ap.print_usage(sys.stderr)
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+    return cmd_pool(args.sample, args.db, trees, args.sweep, args.out)
 
 
 if __name__ == "__main__":

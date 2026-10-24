@@ -410,6 +410,247 @@ def test_pool_refuses_when_the_prompt_embedding_is_unavailable(ev, monkeypatch, 
     assert code == 1 and "the prompt embedding is unavailable" in capsys.readouterr().out and not out.exists()
 
 
+def _second_tree(ev, name="addr.db", node="alpha/bake", desc="navmesh bake walkable layer"):
+    """Another tree copy of the same snapshot: one node holding the navmesh memories."""
+    path = ev.tmp / "copies" / name
+    assert recall_battery.main(["snapshot", "--out", str(path)]) == 0
+    with memory_tree.memory_db.use_db(path):
+        assert memory_tree.add_node(node, description=desc, allow_similar=True)["success"]
+        for eid in ev.ids.navs:
+            assert memory_tree.link(eid, node)["success"]
+    return path
+
+
+def test_pool_takes_several_tree_copies_bare_and_named(ev, capsys):
+    """Ruling R6: a bare --tree-db keeps tree:V1 ...; NAME=PATH gives
+    tree.NAME:V1 ...; every copy is pooled, recorded and checked."""
+    addr = _second_tree(ev)
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    code, data = _pool(ev, sample, "--tree-db", f"addr={addr}", "--sweep")
+    assert code == 0
+    names = [s["name"] for s in data["systems"]]
+    bare = [n for n in names if n.startswith("tree:")]
+    named = [n for n in names if n.startswith("tree.addr:")]
+    assert names == ["old", "today"] + [n for n in names if n.startswith("today@")] + bare + named
+    assert bare[:1] == ["tree:V1"] and named == [n.replace("tree:", "tree.addr:") for n in bare]
+    assert "tree.addr:V3@0.55" in names and "tree:V3@0.55" in names
+    assert {s["db"] for s in data["systems"] if s["name"] in named} == {"tree.addr"}
+    assert data["tree_db"] == recall_eval._file(ev.tree)
+    assert data["tree_dbs"] == {"": recall_eval._file(ev.tree), "addr": recall_eval._file(addr)}
+    row = data["messages"][0]
+    assert list(row["shown"]) == names and list(row["routed"]) == bare + named
+    assert set(row["shown"]["tree.addr:V4"]) <= set(ev.ids.navs) and row["shown"]["tree.addr:V4"]
+    assert "pool: tree copy 1/1 messages" in capsys.readouterr().err
+    # Only a named copy: tree_db is that copy, and no bare name appears.
+    code, only = _pool_with(ev, sample, ["--tree-db", f"addr={addr}"], out=ev.tmp / "only.json")
+    assert code == 0 and only["tree_db"] == recall_eval._file(addr) and list(only["tree_dbs"]) == ["addr"]
+    assert [s["name"] for s in only["systems"]] == ["old", "today"] + [f"tree.addr:V{i}" for i in range(1, 6)]
+    assert "pool: tree copy addr 1/1 messages" in capsys.readouterr().err
+
+
+def _pool_with(ev, sample, trees, *extra, out=None):
+    out = out or ev.tmp / "pool.json"
+    code = recall_eval.main(["pool", "--sample", str(sample), "--db", str(ev.notree), *trees, "--out", str(out),
+                             *extra])
+    return code, (json.loads(out.read_text(encoding="utf-8")) if code == 0 else None)
+
+
+def test_pool_refuses_bad_tree_db_values(ev, capsys):
+    """Ruling R6: NAME is unique, a path follows NAME=, at most one bare path;
+    usage errors exit 2 and write nothing. A value whose part before '=' is no
+    NAME is a bare path, refused when no such file exists. A named copy with no
+    tree is refused as the bare one is."""
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    out = ev.tmp / "pool.json"
+    for value in (f"Addr={ev.tree}", f"tree.x={ev.tree}"):
+        assert recall_eval.tree_copies([value]) == ([("", Path(value))], None)
+        assert _pool_with(ev, sample, ["--tree-db", value], out=out)[0] == 1
+        assert "no database file at" in capsys.readouterr().out
+    cases = ((["addr="], "no path after '='"),
+             ([str(ev.tree), str(ev.tree)], "at most one bare PATH; name the others NAME=PATH"),
+             ([f"a={ev.tree}", f"a={ev.tree}"], "the name a is given twice"))
+    for values, error in cases:
+        trees = [x for v in values for x in ("--tree-db", v)]
+        assert _pool_with(ev, sample, trees, out=out)[0] == 2, values
+        assert error in capsys.readouterr().err, values
+    assert not out.exists()
+    assert _pool_with(ev, sample, ["--tree-db", str(ev.tree), "--tree-db", f"addr={ev.notree}"], out=out)[0] == 1
+    assert capsys.readouterr().out.strip() == (f"ERROR --tree-db addr={ev.notree} holds no memory tree; --tree-db "
+                                               f"is the copy with one")
+    assert not out.exists()
+
+
+def test_pool_routed_holds_the_pooled_ids_under_a_lit_node(ev, monkeypatch):
+    """Rulings R5, R7, R8: per tree system and message, the pooled ids the copy
+    links under a matched lit node, and those in the unsorted tier when the
+    system opened it; an id outside the pool and a hook-skipped message route
+    nothing."""
+    hidden = None
+    for copy in (ev.notree, ev.tree):        # the same memory, the same id, in both copies
+        with memory_tree.memory_db.use_db(copy):
+            r = memory_tree.memory_db.add_entry("The walkable layer of the navmesh bake decides where agents "
+                                                "re-snap after enable.", entry_type="fact", importance=7,
+                                                scope="alpha")
+            assert r["success"] and hidden in (None, r["entry"]["id"])
+            hidden = r["entry"]["id"]
+            con = sqlite3.connect(memory_tree.memory_db.DB_PATH)
+            con.execute("UPDATE memory_entries SET created_at = ?, authored_at = ? WHERE id = ?", (OLD, OLD, hidden))
+            con.commit()
+            con.close()
+    with memory_tree.memory_db.use_db(ev.tree):      # an unsorted node is never lit
+        assert memory_tree.add_node("alpha/unsorted", description="not yet sorted", allow_similar=True)["success"]
+        assert memory_tree.link(hidden, "alpha/unsorted")["success"]
+    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": "navmesh bake walkable layer"}])
+    code, data = _pool(ev, sample, "--sweep")
+    assert code == 0
+    full, skipped = data["messages"]
+    tree_names = [s["name"] for s in data["systems"] if s["db"] == "tree"]
+    assert list(full["routed"]) == tree_names and "today" not in full["routed"]
+    assert hidden in full["pool"]            # pooled, but linked only under a node the walk never lights
+    with memory_tree.memory_db.use_db(ev.tree):
+        links = recall_eval._links()
+        case = recall_eval.case_of(json.loads(sample.read_text(encoding="utf-8"))["messages"][0])
+        walked = recall_battery.run_tree([case], ["V1", "V2", "V3", "V4", "V5"], True, recall_battery._embedder(),
+                                         with_lit=True)
+    tier = {}
+    for variant, name in recall_eval.TREE_VARIANTS:
+        for k, (floor, _, per_case) in enumerate(walked[variant]):
+            w = per_case[0]
+            point = name if k == 0 else f"{name}@{floor:.2f}"
+            tier[point] = w["unsorted_open"]
+            matched = set().union(*(links.get(p, set()) for p, own in w["lit"] if own > 0))
+            expected = [i for i in full["pool"] if i in matched or (w["unsorted_open"] and i in w["unsorted"])]
+            assert full["routed"][point] == expected, point
+            assert set(ev.ids.navs) <= set(expected)
+            assert ev.ids.late not in expected and ev.ids.late in links["alpha/navigation"]   # linked, not pooled
+            # Ruling R8: the unsorted memory is routed exactly when this system opened the unsorted tier.
+            assert (hidden in expected) is w["unsorted_open"], point
+    assert set(tier) == set(tree_names)
+    assert all(ids == [] for ids in skipped["routed"].values()) and skipped["hook_skipped"] is True
+
+
+def test_an_unsorted_memory_is_routed_when_the_system_opened_the_unsorted_tier(ev):
+    """Ruling R8: the unsorted tier is the tree's default route. A memory under
+    alpha/unsorted is routed for a message exactly when the system opened that
+    tier: not for the navmesh prompt (the navmesh node scores above the gate),
+    yes for the checklist prompt (no sorted node matches)."""
+    loose = None
+    for copy in (ev.notree, ev.tree):        # the same memory, the same id, in both copies
+        with memory_tree.memory_db.use_db(copy):
+            r = memory_tree.memory_db.add_entry("The release checklist on Fridays also rebakes the navmesh "
+                                                "walkable layer.", entry_type="fact", importance=7, scope="alpha")
+            assert r["success"] and loose in (None, r["entry"]["id"])
+            loose = r["entry"]["id"]
+            con = sqlite3.connect(memory_tree.memory_db.DB_PATH)
+            con.execute("UPDATE memory_entries SET created_at = ?, authored_at = ? WHERE id = ?", (OLD, OLD, loose))
+            con.commit()
+            con.close()
+    with memory_tree.memory_db.use_db(ev.tree):
+        assert memory_tree.add_node("alpha/unsorted", description="not yet sorted", allow_similar=True)["success"]
+        assert memory_tree.link(loose, "alpha/unsorted")["success"]
+    checklist = "when does the release checklist run on fridays this month"
+    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": checklist}])
+    cases = [recall_eval.case_of(m) for m in json.loads(sample.read_text(encoding="utf-8"))["messages"]]
+    with memory_tree.memory_db.use_db(ev.tree):
+        walked = recall_battery.run_tree(cases, ["V4"], False, recall_battery._embedder(), with_lit=True)
+    closed, opened = walked["V4"][0][2]
+    assert closed["unsorted_open"] is False and opened["unsorted_open"] is True
+    assert loose in closed["unsorted"] and loose in opened["unsorted"]
+    code, data = _pool(ev, sample)
+    assert code == 0
+    nav, check = data["messages"]
+    assert loose in nav["pool"] and loose in check["pool"]
+    assert loose not in nav["routed"]["tree:V4"] and set(ev.ids.navs) <= set(nav["routed"]["tree:V4"])
+    assert loose in check["routed"]["tree:V4"]
+    # A needed memory routed through the opened tier counts toward route recall.
+    ratings = {"E002": {str(i): (2 if i == loose else 0) for i in check["pool"]}}
+    col = recall_eval.columns([check], ratings, "tree:V4")
+    assert recall_eval.metrics_of(col, [0])["route_recall"] == 1.0
+
+
+def test_a_node_lit_by_inheritance_alone_routes_nothing(ev):
+    """Ruling R7: a memory counts as routed only under a lit node whose own
+    match is above 0. alpha/office matches nothing in the prompt and is lit by
+    the root's inherited strength alone; the needed memory under it is pooled
+    and not routed."""
+    held = None
+    for copy in (ev.notree, ev.tree):        # the same memory, the same id, in both copies
+        with memory_tree.memory_db.use_db(copy):
+            r = memory_tree.memory_db.add_entry("The walkable layer of the navmesh bake decides where agents "
+                                                "re-snap after enable.", entry_type="fact", importance=7,
+                                                scope="alpha")
+            assert r["success"] and held in (None, r["entry"]["id"])
+            held = r["entry"]["id"]
+            con = sqlite3.connect(memory_tree.memory_db.DB_PATH)
+            con.execute("UPDATE memory_entries SET created_at = ?, authored_at = ? WHERE id = ?", (OLD, OLD, held))
+            con.commit()
+            con.close()
+    with memory_tree.memory_db.use_db(ev.tree):
+        assert memory_tree.add_node("alpha/office", description="printer coffee badge invoices",
+                                    allow_similar=True)["success"]
+        assert memory_tree.link(held, "alpha/office")["success"]
+        con = sqlite3.connect(memory_tree.memory_db.DB_PATH)   # its member terms would match the prompt
+        con.execute("DELETE FROM node_keywords WHERE source = 'member' AND node_id = "
+                    "(SELECT id FROM memory_nodes WHERE path = 'alpha/office')")
+        con.commit()
+        con.close()
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    case = recall_eval.case_of(json.loads(sample.read_text(encoding="utf-8"))["messages"][0])
+    with memory_tree.memory_db.use_db(ev.tree):
+        lit = recall_battery.run_tree([case], ["V1", "V4"], False, recall_battery._embedder(), with_lit=True)
+    for variant in ("V1", "V4"):
+        nodes = dict(lit[variant][0][2][0]["lit"])
+        assert nodes["alpha/office"] == 0 and nodes["alpha/navigation"] > 0     # lit, but only by inheritance
+    code, data = _pool(ev, sample)
+    assert code == 0
+    row = data["messages"][0]
+    assert held in row["pool"]
+    for name in ("tree:V1", "tree:V4"):
+        assert set(ev.ids.navs) <= set(row["routed"][name]) and held not in row["routed"][name]
+
+
+def test_a_bare_tree_db_path_with_an_equals_sign_stays_a_path(ev, tmp_path, monkeypatch):
+    """A value is NAME=PATH only when the part before its first '=' is a NAME
+    and not a file; otherwise the whole value is a bare path."""
+    odd = tmp_path / "copies" / "run=2" / "tree.db"
+    odd.parent.mkdir(parents=True)
+    odd.write_bytes(ev.tree.read_bytes())
+    assert recall_eval.tree_copies([str(odd)]) == ([("", odd)], None)          # '/…/copies/run' is no NAME
+    monkeypatch.chdir(tmp_path / "copies")
+    assert recall_eval.tree_copies(["run=2/tree.db"]) == ([("run", Path("2/tree.db"))], None)
+    (tmp_path / "copies" / "run").write_text("", encoding="utf-8")            # 'run' is now a file
+    assert recall_eval.tree_copies(["run=2/tree.db"]) == ([("", Path("run=2/tree.db"))], None)
+    code, data = _pool_with(ev, ev.sample([{"prompt": NAV_PROMPT}]), ["--tree-db", "run=2/tree.db"])
+    assert code == 0 and data["tree_dbs"] == {"": recall_eval._file(odd)}
+    assert [s["name"] for s in data["systems"]][2] == "tree:V1"
+
+
+def test_run_tree_with_lit_admits_the_same_ids(ev):
+    """recall_battery.run_tree's opt-in with_lit adds the lit paths and changes
+    no admitted id."""
+    sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": "the release checklist cadence on fridays please"}])
+    cases = [recall_eval.case_of(m) for m in json.loads(sample.read_text(encoding="utf-8"))["messages"]]
+    with memory_tree.memory_db.use_db(ev.tree):
+        embed = recall_battery._embedder()
+        plain = recall_battery.run_tree(cases, ["V0", "V1", "V4"], True, embed)
+        lit = recall_battery.run_tree(cases, ["V0", "V1", "V4"], True, embed, with_lit=True)
+    assert plain == {v: [(f, ids) for f, ids, _ in pts] for v, pts in lit.items()}
+    assert all(len(pt) == 2 for pts in plain.values() for pt in pts)
+    assert lit["V0"][0][2] == [{"lit": [], "unsorted_open": False, "unsorted": []}] * 2
+    assert "alpha/navigation" in dict(lit["V1"][0][2][0]["lit"])
+
+
+def test_memories_reads_an_id_from_any_tree_copy(ev):
+    addr = _second_tree(ev)
+    with memory_tree.memory_db.use_db(addr):
+        r = memory_tree.memory_db.add_entry("Only the addressed copy holds this memory.", entry_type="fact",
+                                            importance=7, scope="alpha")
+    only = r["entry"]["id"]
+    got = recall_eval.memories([ev.ids.navs[0], only], ev.notree, [ev.tree, addr])
+    assert list(got) == [str(ev.ids.navs[0]), str(only)]
+    assert got[str(only)]["content"] == "Only the addressed copy holds this memory."
+
+
 def test_the_cli_routes_memory_eval(monkeypatch):
     assert cli.COMMANDS[("memory", "eval")] == ("memory.recall_eval", [])
     seen = {}
@@ -446,9 +687,11 @@ FIXTURE = [
 ]
 
 
-def _eval_files(tmp_path, fixture=FIXTURE, contents=None, prompts=None):
+def _eval_files(tmp_path, fixture=FIXTURE, contents=None, prompts=None, systems=SYSTEMS, routed=None):
     """A sample and a pool for `fixture` in tmp_path/eval, as piece 1 writes them;
-    `prompts` maps a message id to its prompt."""
+    `prompts` maps a message id to its prompt. With `routed` ({message id:
+    {system: ids}}) every message records routed for the tree systems, as
+    SIMP-D1-161 writes it; without, the pool is an older one (no routed, no tree_dbs)."""
     folder = tmp_path / "eval"
     folder.mkdir(exist_ok=True)
     sample = folder / "sample.json"
@@ -466,9 +709,12 @@ def _eval_files(tmp_path, fixture=FIXTURE, contents=None, prompts=None):
         "version": 1, "kind": "recall-eval-pool", "created_at": "x",
         "sample": {"path": sample.resolve().as_posix(), "sha256": recall_battery._sha256(sample)},
         "db": {"path": "notree.db", "sha256": "a"}, "tree_db": {"path": "tree.db", "sha256": "b"}, "sweep": True,
-        "systems": SYSTEMS,
-        "messages": [{"id": mid, "hook_skipped": skipped, "shown": {s["name"]: shown.get(s["name"], []) for s in SYSTEMS},
-                      "search": list(pooled), "pool": list(pooled)} for mid, _, skipped, pooled, shown, _ in fixture],
+        "systems": systems,
+        "messages": [{"id": mid, "hook_skipped": skipped, "shown": {s["name"]: shown.get(s["name"], []) for s in systems},
+                      "search": list(pooled), "pool": list(pooled),
+                      **({"routed": {s["name"]: routed.get(mid, {}).get(s["name"], []) for s in systems
+                                     if s["db"] != "notree"}} if routed is not None else {})}
+                     for mid, _, skipped, pooled, shown, _ in fixture],
         "memories": {str(i): {"type": "fact", "importance": 7, "scope": "alpha", "created_at": "2026-09-0%d 08:00:00" % (i % 9 + 1),
                               "content": contents.get(i, f"Memory number {i} says the navmesh bake uses the walkable layer only.")}
                      for i in ids}}), encoding="utf-8")
@@ -909,14 +1155,14 @@ def test_metrics_on_a_hand_computed_fixture(tmp_path):
     assert today["needed_hit"] == 0.5     # E001 yes, E003 no
     assert today["f1"] == pytest.approx(2 / 7, abs=1e-4)
     assert tree == {"messages": 4, "shown": 3, "shown_mean": 0.75, "precision": 1.0, "recall": 0.75,
-                    "needed_recall": 1.0, "noise": 0.0, "quiet": 1.0, "needed_hit": 1.0,
-                    "f1": pytest.approx(6 / 7, abs=1e-4)}
+                    "needed_recall": 1.0, "route_recall": None, "noise": 0.0, "quiet": 1.0, "needed_hit": 1.0,
+                    "f1": pytest.approx(6 / 7, abs=1e-4)}     # a pool without routed: no route recall
     assert old["precision"] == pytest.approx(2 / 3, abs=1e-4) and old["recall"] == 0.5 and old["noise"] == 0.25
     assert a["diff"]["tree:V1"]["precision"]["point"] == pytest.approx(2 / 3, abs=1e-4)
     # Ruling R15: the messages each metric is taken over. today rated memories in E001, E002; the pools of
     # E001, E003, E004 held a relevant memory, of E001, E003 a needed one, of E002 nothing relevant.
-    assert a["n"]["today"] == {"shown_mean": 4, "precision": 2, "recall": 3, "needed_recall": 2, "noise": 4,
-                               "quiet": 1, "needed_hit": 2, "f1": 2}
+    assert a["n"]["today"] == {"shown_mean": 4, "precision": 2, "recall": 3, "needed_recall": 2, "route_recall": 0,
+                               "noise": 4, "quiet": 1, "needed_hit": 2, "f1": 2}
     assert all(v is None for v in a["ci"]["today"].values())                  # every one under 10 messages
     assert {d["verdict"] for d in a["diff"]["tree:V1"].values()} == {"too few to compare"}
     assert "today" not in a["diff"] and a["best_tree"] == "tree:V1"
@@ -983,7 +1229,8 @@ def test_report_writes_both_files(tmp_path, capsys):
         assert heading in md
     assert md.index("## Provenance") < md.index("## Headline") < md.index("## Every system") < md.index(
         "## Floor sweep") < md.index("## Per scope") < md.index("## Agreement")
-    assert "Judge not cross-checked" in md and "| tree copy | The tree copy renamed three nodes (SIMP-T9-001). |" in md
+    assert "Judge not cross-checked" in md and ("| tree copy, systems tree: | tree.db (sha256 b); The tree copy renamed three nodes "
+                                                  "(SIMP-T9-001). |") in md
     assert "| failed | 1 (1 judge reply unusable twice); left out of the metrics |" in md
     assert recall_battery._sha256(judged) in md
     assert "| `tree:V1` | 3 | 0.75 (n=4) too few to compare |" in md        # shown, then shown per message
@@ -1369,7 +1616,7 @@ def test_every_sweep_point_has_intervals_and_the_paired_difference(tmp_path, cap
     sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
     assert "(no intervals)" not in md and "over the same resamples" in sweep
     best = next(line for line in sweep.splitlines() if line.startswith("Best sweep point:"))
-    assert best == printed[-1]
+    assert best == printed[-2] and printed[-1].startswith("best overall: ")
     assert best.startswith("Best sweep point: tree:V1, the tree point with the highest F1: F1 0.86 [")
     assert "; against today: precision +" in best and best.endswith(
         "Caution: picked from 2 points on this one sample; a fresh sample is needed to confirm it.")
@@ -1400,7 +1647,7 @@ def test_a_rate_over_fewer_than_ten_messages_shows_its_count_not_an_interval(tmp
     assert re.match(r"today: precision 0\.33 \[\d\.\d\d, \d\.\d\d\] \(n=10\), recall 0\.25 \[", today), today
     assert "quiet rate 0.00 (n=5) too few to compare" in today
     md = (out / "recall-eval.md").read_text(encoding="utf-8")
-    head = md[md.index("## Headline"):md.index("## Every system")]
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
     tree = next(line for line in head.splitlines() if line.startswith("| `tree:V1` |"))
     assert tree.endswith("| 1.00 (n=5) too few to compare |")              # quiet: no interval, no difference
     assert re.search(r"\| 1\.00 \[1\.00, 1\.00\] \(n=10\); \+0\.67 \[", tree), tree   # precision: both
@@ -1482,3 +1729,649 @@ def test_the_page_names_the_plain_search_limit(tmp_path):
     assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
     page, _ = _page_data(pool.parent)
     assert "Known limit: the plain search scores against every memory in the copy" in page
+
+
+# --- several tree copies and route recall (SIMP-D1-161 piece 2) --------------
+
+# E001: needed 1 shown and routed, needed 2 routed (lit) but not shown; E002: needed 4 never lit.
+ROUTE_FIXTURE = [
+    ("E001", "alpha", False, [1, 2, 3], {"today": [3], "today@0.50": [3], "tree:V1": [1], "tree:V1@0.50": [1, 3]},
+     {1: 2, 2: 2, 3: 0}),
+    ("E002", "alpha", False, [4, 5], {"tree:V1@0.50": [5]}, {4: 2, 5: 1}),
+]
+ROUTED = {"E001": {"tree:V1": [1, 2], "tree:V1@0.50": [1, 2]}, "E002": {}}
+
+
+def _scaled_of(fixture, k):
+    return [(f"E{i * len(fixture) + j + 1:03d}", *row[1:]) for i in range(k) for j, row in enumerate(fixture)]
+
+
+def test_route_recall_splits_a_routing_miss_from_a_delivery_miss(tmp_path, capsys):
+    """Ruling R5: route recall = needed memories in routed over needed memories,
+    with the same n, interval and rows as the other rates; '–' for a system
+    that records no routed. Memory 2 is lit but not shown, memory 4 never lit."""
+    fixture = _scaled_of(ROUTE_FIXTURE, 5)                 # 10 messages: 5 x E001, 5 x E002
+    routed = {mid: ROUTED[ROUTE_FIXTURE[(int(mid[1:]) - 1) % 2][0]] for mid, *_ in fixture}
+    _, pool = _eval_files(tmp_path, fixture=fixture, routed=routed)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    tree, today = a["point"]["tree:V1"], a["point"]["today"]
+    assert tree["needed_recall"] == pytest.approx(1 / 3, abs=1e-4)      # 1 of 1, 2, 4 shown
+    assert tree["route_recall"] == pytest.approx(2 / 3, abs=1e-4)       # 1 and 2 under a lit node, 4 not
+    assert a["n"]["tree:V1"]["route_recall"] == a["n"]["tree:V1"]["needed_recall"] == 10
+    lo, hi = a["ci"]["tree:V1"]["route_recall"]
+    assert lo < 2 / 3 < hi and lo >= 0.0                                  # bootstrap over the 10 messages
+    assert today["route_recall"] is None and a["n"]["today"]["route_recall"] == 0
+    assert a["routed"] == ["tree:V1", "tree:V1@0.50"]
+    assert "route_recall" not in a["diff"]["tree:V1"] and "needed_recall" in a["diff"]["tree:V1"]
+    assert "route_recall" not in recall_eval.HEADLINE
+    assert recall_eval.METRIC_MEANING["route_recall"] == (
+        "Of the memories the judge rated needed, the share that sat under a node the tree matched, or in the unsorted "
+        "group when the system opened that group; beside needed recall it shows whether a miss happened in routing "
+        "(never lit) or in delivery (lit but not shown).")
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"]) == 0
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    every = md[md.index("## Every system"):md.index("## Floor sweep")]
+    header = next(line for line in every.splitlines() if line.startswith("| system |"))
+    col = header.split(" | ").index("route recall ↑")
+    cells = {line.split(" | ")[0]: line.split(" | ")[col] for line in every.splitlines() if line.startswith("| `")}
+    assert cells["| `today`"] == cells["| `old`"] == "–"
+    assert re.fullmatch(r"0\.67 \[\d\.\d\d, \d\.\d\d\] \(n=10\)", cells["| `tree:V1`"]), cells
+    assert "- **route recall** (higher is better): Of the memories the judge rated needed" in every
+    sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
+    assert "| route recall ↑ |" in sweep
+    swept = next(line for line in sweep.splitlines() if "`tree:V1@0.50`" in line)
+    assert re.search(r"\| needed recall.*\| route recall ↑ \|", sweep)
+    assert re.search(r"\| 0\.67 \[\d\.\d\d, \d\.\d\d\] \(n=10\) \|", swept), swept      # no difference from today
+    assert next(line for line in sweep.splitlines() if "`today@0.50`" in line).count("| – |") == 1
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
+    assert "route recall" not in head
+    page, data = _page_data(out)
+    assert data["analysis"]["routed"] == ["tree:V1", "tree:V1@0.50"] and data["absent"] == "–"
+    assert any(m["key"] == "route_recall" and m["meaning"] == recall_eval.METRIC_MEANING["route_recall"]
+               for m in data["analysis"]["metric_defs"])
+    assert "<b>Route recall</b>" in page and "'route_recall'" in page
+
+
+def test_an_older_pool_without_routed_or_tree_dbs_still_reports(tmp_path, capsys):
+    """A pool written before SIMP-D1-161 (one tree_db, no tree_dbs, no routed)
+    loads in judge and report; route recall is '–' for every system."""
+    _, pool = _eval_files(tmp_path)
+    data = json.loads(pool.read_text(encoding="utf-8"))
+    assert "tree_dbs" not in data and all("routed" not in m for m in data["messages"])
+    judged = _judged_file(tmp_path, pool)
+    assert recall_eval.main(["judge", "--pool", str(pool), "--model", "claude-opus-5-5", "--effort", "low",
+                             "--dry-run"]) == 0
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
+    md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
+    every = md[md.index("## Every system"):md.index("## Floor sweep")]
+    rows = [line for line in every.splitlines() if line.startswith("| `")]
+    assert len(rows) == 3 and all(" | – | " in line for line in rows)
+    _, page = _page_data(pool.parent)
+    assert page["analysis"]["routed"] == [] and page["analysis"]["point"]["tree:V1"]["route_recall"] is None
+
+
+ADDR_SYSTEMS = SYSTEMS + [{"name": "tree.addr:V1", "db": "tree.addr", "variant": "V1", "floor": 0.92},
+                          {"name": "tree.addr:V1@0.50", "db": "tree.addr", "variant": "V1", "floor": 0.5},
+                          {"name": "tree.addr:V2", "db": "tree.addr", "variant": "V2", "floor": 0.65}]
+
+
+def test_the_best_pick_is_made_per_tree_family(tmp_path, capsys):
+    """Per family (tree:, tree.addr:): the best own-floor system and the best
+    sweep point; best_tree / best_sweep stay the bare family's."""
+    fixture = [(mid, scope, skipped, pooled, {**shown, "tree.addr:V1": shown.get("tree:V1@0.50", []),
+                                              "tree.addr:V1@0.50": shown.get("tree:V1", []),
+                                              "tree.addr:V2": shown.get("old", [])}, ratings)
+               for mid, scope, skipped, pooled, shown, ratings in FIXTURE]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=ADDR_SYSTEMS, routed={})
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    assert a["systems"] == ["old", "today", "tree:V1", "tree.addr:V1", "tree.addr:V2"]
+    # tree.addr:V1@0.50 shows what tree:V1 shows (F1 0.86): better than tree.addr:V1 (0.5) and V2 (0.57).
+    assert a["best_by_family"] == {"tree:": {"best": "tree:V1", "sweep": {"name": "tree:V1", "points": 2}},
+                                   "tree.addr:": {"best": "tree.addr:V2",
+                                                  "sweep": {"name": "tree.addr:V1@0.50", "points": 3}}}
+    assert a["best_tree"] == "tree:V1" and a["best_sweep"] == {"name": "tree:V1", "points": 2}
+    assert a["routed"] == [n["name"] for n in ADDR_SYSTEMS if n["db"] != "notree"]
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x", "--tree-note", "addr=y"]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    assert printed[2].startswith("best tree system by F1: tree:V1: precision ")
+    assert printed[3].startswith("Best sweep point: tree:V1, the tree point with the highest F1: ")
+    assert printed[4].startswith("best tree.addr system by F1: tree.addr:V2: precision ")
+    assert printed[5].startswith("Best sweep point of tree.addr: tree.addr:V1@0.50, the tree.addr point with the "
+                                 "highest F1: F1 0.86")
+    assert printed[5].endswith("Caution: picked from 3 points on this one sample; a fresh sample is needed to "
+                               "confirm it.")
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
+    for line in printed[2:6]:
+        assert line in sweep
+    assert "### `tree.addr:V1`" in sweep
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
+    assert "| `tree.addr:V1` |" in head and "| `tree.addr:V2` |" in head and "| `old` |" not in head
+    page, data = _page_data(out)
+    assert data["best_lines"] == printed[2:6] and data["best_sweep"] == printed[3]
+    assert data["analysis"]["best_by_family"]["tree.addr:"]["best"] == "tree.addr:V2"
+    assert "/^tree(\\.[a-z0-9]+)?:/.test(n)" in page and "D.best_lines" in page
+
+
+def test_the_provenance_names_every_tree_copy_and_its_family(tmp_path, capsys):
+    """F6: one provenance row per tree copy, naming its system family, path and
+    sha256, with that copy's --tree-note (NAME=TEXT for a named copy); a copy
+    without a note is warned about by family; an older one-copy pool names its
+    tree_db as tree:."""
+    _, pool = _eval_files(tmp_path, systems=ADDR_SYSTEMS, routed={})
+    data = json.loads(pool.read_text(encoding="utf-8"))
+    data["tree_dbs"] = {"": {"path": "tree.db", "sha256": "b"}, "addr": {"path": "addr.db", "sha256": "c"}}
+    pool.write_text(json.dumps(data), encoding="utf-8")
+    judged = _judged_file(tmp_path, pool)
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "addr=built by simplex memory tree address",
+                             "--tree-note", "the meaning tree as applied"]) == 0
+    assert "WARN" not in capsys.readouterr().out
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert "| tree copy, systems tree: | tree.db (sha256 b); the meaning tree as applied |" in md
+    assert "| tree copy, systems tree.addr: | addr.db (sha256 c); built by simplex memory tree address |" in md
+    _, page = _page_data(out)
+    assert {r["what"] for r in page["provenance"]} >= {"tree copy, systems tree:", "tree copy, systems tree.addr:"}
+    # A copy without a note is warned about by its family; a note for no copy, or two for one, is refused.
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "the meaning tree"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "WARN no --tree-note for the copy of systems tree.addr: (--tree-note addr=TEXT): say how that tree copy "
+        "differs from the automatic build, if it does")
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "a", "--tree-note", "b"]) == 1
+    assert capsys.readouterr().out.strip() == "ERROR --tree-note: two notes for tree:"
+    # An older one-copy pool still renders, its tree_db named as the tree: copy; a NAME= it does not know is text.
+    old_dir = tmp_path / "old"
+    old_dir.mkdir()
+    _, old = _eval_files(old_dir)
+    old_judged = _judged_file(old_dir, old)
+    assert recall_eval.main(["report", "--pool", str(old), "--judged", str(old_judged),
+                             "--tree-note", "addr=x"]) == 0
+    md = (old.parent / "recall-eval.md").read_text(encoding="utf-8")
+    assert "| tree copy, systems tree: | tree.db (sha256 b); addr=x |" in md and "tree.addr" not in md
+
+
+
+# --- the overall ranking (SIMP-D1-165, rulings K1-K6) -------------------------
+
+KEYS = ("shown_mean", "precision", "recall", "needed_recall", "route_recall", "noise", "quiet", "needed_hit", "f1")
+
+
+def _points(**values):
+    """{system: {metric: value}} from metric=(value per system a, b, c); every other metric 0.5 for all."""
+    names = ("a", "b", "c")
+    return {n: {k: (values[k][i] if k in values else 0.5) for k in KEYS} for i, n in enumerate(names)}
+
+
+def _counts(few=None):
+    """{system: {metric: messages}}: 20 everywhere, `few` {(system, metric): n} under it."""
+    return {n: {k: (few or {}).get((n, k), 20) for k in KEYS} for n in ("a", "b", "c")}
+
+
+def test_rank_scores_by_min_max_flipped_for_noise_and_equal_values_give_fifty():
+    """K2: 100 the best, 0 the worst, linear between; noise flipped; equal values 50.
+    K3: route recall is carried for display, never counted."""
+    point = _points(precision=(0.2, 0.4, 0.6), f1=(0.5, 0.5, 0.5), recall=(0.1, 0.3, 0.2),
+                    needed_recall=(0.0, 1.0, 0.5), needed_hit=(0.4, 0.4, 0.4), noise=(1.0, 0.5, 0.0),
+                    quiet=(0.9, 0.3, 0.6), route_recall=(1.0, None, None))
+    t = recall_eval.rank_table(point, _counts(), ["a", "b", "c"], routed=("a",))
+    rows = {r["name"]: r for r in t["rows"]}
+    assert [rows[n]["scores"]["precision"] for n in "abc"] == [0.0, 50.0, 100.0]
+    assert [rows[n]["scores"]["f1"] for n in "abc"] == [50.0, 50.0, 50.0]
+    assert [rows[n]["scores"]["noise"] for n in "abc"] == [0.0, 50.0, 100.0]      # lower is better: flipped
+    assert [rows[n]["scores"]["quiet"] for n in "abc"] == [100.0, 0.0, 50.0]
+    # finds: mean(precision, f1); catches: mean(recall, needed recall, needed-hit); quiet: mean(noise, quiet).
+    assert rows["a"]["groups"] == {"finds": 25.0, "catches": pytest.approx((0 + 0 + 50) / 3, abs=0.05), "quiet": 50.0}
+    assert rows["b"]["groups"] == {"finds": 50.0, "catches": pytest.approx((100 + 100 + 50) / 3, abs=0.05),
+                                   "quiet": 25.0}
+    assert rows["c"]["groups"] == {"finds": 75.0, "catches": 50.0, "quiet": 75.0}
+    assert rows["c"]["overall"] == pytest.approx(200 / 3, abs=0.05)
+    assert [r["name"] for r in t["rows"]] == ["c", "b", "a"]                       # by overall, highest first
+    assert t["best"] == {"finds": ["c"], "catches": ["b"], "quiet": ["c"], "overall": ["c"]}
+    # Route recall: a has the best by far, and it moves nothing.
+    assert "route_recall" not in t["counted"] and "route_recall" not in rows["a"]["scores"]
+    assert rows["a"]["values"]["route_recall"] == 1.0 and rows["a"]["routed"] and not rows["b"]["routed"]
+    assert t["notes"] == []
+    # Every value equal: 50 for all, everywhere.
+    flat = recall_eval.rank_table(_points(), _counts(), ["a", "b", "c"])
+    assert {r["overall"] for r in flat["rows"]} == {50.0} and flat["best"]["overall"] == ["a", "b", "c"]
+
+
+def test_rank_leaves_out_a_too_few_metric_for_every_system_and_names_it():
+    """K5: a metric under MIN_MESSAGES messages for any system is left out of every
+    system's score and named; a group with none counted shows '–' and the overall
+    is the mean of the other groups."""
+    point = _points(precision=(0.2, 0.4, 0.6), f1=(0.6, 0.4, 0.2))
+    few = {("b", "precision"): 5, ("a", "noise"): 3, ("c", "quiet"): 9}
+    t = recall_eval.rank_table(point, _counts(few), ["a", "b", "c"])
+    rows = {r["name"]: r for r in t["rows"]}
+    assert "precision" not in t["counted"] and "precision" not in rows["c"]["scores"]
+    assert rows["a"]["groups"]["finds"] == 100.0                                  # F1 alone counts
+    assert all(r["groups"]["quiet"] is None for r in t["rows"])
+    assert rows["a"]["overall"] == pytest.approx((100 + 50) / 2)                  # finds and catches only
+    assert t["notes"] == ["precision left out of every score (too few to compare: under 10 messages for b).",
+                          "noise per message left out of every score (too few to compare: under 10 messages for a).",
+                          "quiet rate left out of every score (too few to compare: under 10 messages for c).",
+                          "stays quiet: no counted metric (–); overall is the mean of the other groups."]
+    md = recall_eval.rank_md({"groups": [{"key": g, "label": lb, "short": sh, "counted": list(k), "shown_only": list(e)}
+                                         for g, lb, sh, k, e in recall_eval.RANK_GROUPS],
+                              "note": recall_eval.RANK_NOTE}, t)
+    top = next(line for line in md if line.startswith("| `a`"))
+    assert top.endswith("| **100.0** * | " + " | ".join(["0.50 (50)"] * 3) + " | – | **50.0** * | 0.50 (n=3) | "
+                        "0.50 | – | **75.0** * |")
+    assert "| 0.20 | 0.60 (100) | **100.0** * |" in top                           # precision shown, not scored
+    assert "- precision left out of every score (too few to compare: under 10 messages for b)." in md
+    assert md[-1] == recall_eval.RANK_NOTE
+
+
+def test_the_ranked_systems_are_old_today_each_family_v1_to_v5_and_its_headline_point():
+    """K1: sweep points other than each family's V3@0.55 are left out."""
+    names = ["old", "today", "today@0.50", "tree:V1", "tree:V1@0.55", "tree:V3", "tree:V3@0.50", "tree:V3@0.55",
+             "tree.addr:V3", "tree.addr:V3@0.55", "tree.addr:V3@0.60", "tree.addr:V5"]
+    assert recall_eval.ranked_systems(names) == ["old", "today", "tree:V1", "tree:V3", "tree:V3@0.55",
+                                                 "tree.addr:V3", "tree.addr:V5", "tree.addr:V3@0.55"]
+    assert recall_eval.ranked_systems(["old", "today", "tree:V3"]) == ["old", "today", "tree:V3"]
+
+
+RANK_SYSTEMS = SYSTEMS + [{"name": "tree:V3", "db": "tree", "variant": "V3", "floor": 0.9},
+                          {"name": "tree:V3@0.55", "db": "tree", "variant": "V3", "floor": 0.55},
+                          {"name": "tree:V3@0.60", "db": "tree", "variant": "V3", "floor": 0.6}]
+RANK_ROWS = [
+    ("alpha", [1, 2, 3], {"old": [3], "today": [1, 3], "today@0.50": [1], "tree:V1": [1], "tree:V3": [1, 2],
+                          "tree:V3@0.55": [1, 2, 3], "tree:V3@0.60": [1]}, {1: 2, 2: 1, 3: 0}),
+    ("alpha", [4], {"old": [4], "today": [4], "tree:V1": [4], "tree:V3": [4], "tree:V3@0.55": [4]}, {4: 0}),
+    ("global", [5, 6], {"old": [5], "tree:V1": [6], "tree:V3": [5]}, {5: 2, 6: 0}),
+]
+
+
+def test_the_report_ranks_overall_and_per_scope_with_direction_subheaders(tmp_path, capsys):
+    """The ranking after the headline, over every message and per scope of at least
+    ten messages (K6); the direction row under every metric table; the printed
+    best-overall line; the page's data and its subheader rows."""
+    fixture = [(f"R{i:03d}", scope, False, pooled, shown, ratings)
+               for i, (scope, pooled, shown, ratings) in enumerate(RANK_ROWS * 5)]   # alpha: 10, global: 5
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=RANK_SYSTEMS)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    a = recall_eval.analyse(pdata, sdata, json.loads(judged.read_text(encoding="utf-8")))
+    r = a["ranking"]
+    assert r["systems"] == ["old", "today", "tree:V1", "tree:V3", "tree:V3@0.55"]
+    assert {row["name"] for row in r["all"]["rows"]} == set(r["systems"])        # no today@0.50, tree:V3@0.60
+    assert [sc["scope"] for sc in r["scopes"]] == ["alpha"] and r["scopes"][0]["messages"] == 10
+    assert r["too_few_scopes"] == [{"scope": "global", "messages": 5}]
+    assert r["all"]["messages"] == 15
+    # The quiet rate is taken over the 5 messages whose pool holds nothing relevant: left out and named.
+    assert "quiet" not in r["all"]["counted"]
+    assert any(n.startswith("quiet rate left out of every score (too few to compare") for n in r["all"]["notes"])
+    out = tmp_path / "out"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    top, best = r["all"]["rows"][0], r["all"]["best"]
+    assert printed[-1] == (f"best overall: {top['name']} {top['overall']:.1f} (finds the right: {best['finds'][0]}, "
+                           f"catches what is needed: {best['catches'][0]}, stays quiet: {best['quiet'][0]})")
+    assert printed[-1].startswith("best overall: tree:V3 ")
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert md.index("## Headline") < md.index("## Overall ranking") < md.index("## Every system")
+    rank = md[md.index("## Overall ranking"):md.index("## Every system")]
+    assert "### All messages (15)" in rank and "### Scope `alpha` (10 messages)" in rank
+    assert "### Scope `global`" not in rank and "Too few messages to rank (under 10): `global` (5)." in rank
+    assert "`tree:V3@0.55` (headline point, fixed in advance)" in rank and "tree:V3@0.60" not in rank
+    assert "| route recall ↑ (not counted) |" in rank and rank.count(recall_eval.RANK_NOTE) == 2
+    header = next(line for line in rank.splitlines() if line.startswith("| system |"))
+    assert header.endswith("| noise per message ↓ | quiet rate ↑ | stays quiet | overall |")
+    sub = rank.splitlines()[rank.splitlines().index(header) + 2]
+    assert sub == "|  | " + " | ".join(["*higher is better*"] * 8 + ["*lower is better*"] + ["*higher is better*"] * 3) + " |"
+    top_line = next(line for line in rank.splitlines() if line.startswith(f"| `{top['name']}`"))
+    assert top_line.endswith(f"| **{top['overall']:.1f}** * |")                  # the best overall is marked
+    # The direction row under every metric table, blank under the other columns.
+    for start, end, cells in (("## Headline", "## Overall ranking", [""] + ["*higher is better*"] * 3
+                               + ["*lower is better*", "*higher is better*"]),
+                              ("## Every system", "## Floor sweep", ["", "", "*neither better nor worse*"]
+                               + ["*higher is better*"] * 4 + ["*lower is better*"] + ["*higher is better*"] * 3),
+                              ("### `tree:V3`", "## Per scope", ["", "", "*neither better nor worse*"]
+                               + ["*higher is better*"] * 4 + ["*lower is better*", "*higher is better*"]),
+                              ("## Per scope", "## Agreement", ["", "", "", "*neither better nor worse*"]
+                               + ["*higher is better*"] * 3 + ["*lower is better*"] + ["*higher is better*"] * 2)):
+        lines = md[md.index(start):md.index(end)].splitlines()
+        head = next(i for i, line in enumerate(lines) if line.startswith("| "))
+        assert lines[head + 2] == "| " + " | ".join(cells) + " |", (start, lines[head + 2])
+    page, data = _page_data(out)
+    assert data["analysis"]["ranking"]["all"]["rows"][0]["name"] == top["name"]
+    assert 'id="ranking"' in page and "dirRow(" in page and "<thead>" in page
+    assert page.index("<h2>Headline") < page.index("<h2>Overall ranking") < page.index("<h2>Every system")
+
+
+def test_an_older_pool_is_ranked_with_the_systems_it_has(tmp_path, capsys):
+    """A pool with one tree copy, no tree.addr family, no routed and no V3: the
+    ranking holds old, today and tree:V1, and the command prints its line."""
+    _, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--tree-note", "x"]) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    _, page = _page_data(pool.parent)
+    r = page["analysis"]["ranking"]
+    assert r["systems"] == ["old", "today", "tree:V1"] and r["scopes"] == []
+    assert r["too_few_scopes"] == [{"scope": "alpha", "messages": 2}, {"scope": "global", "messages": 2}]
+    # Four messages: every counted metric is under ten, so no group has a score and there is no overall.
+    assert r["all"]["counted"] == [] and all(row["overall"] is None for row in r["all"]["rows"])
+    assert r["all"]["notes"][-1] == "No group has a counted metric (–): there is no overall score."
+    assert not any(line.startswith("best overall:") for line in printed)
+    md = (pool.parent / "recall-eval.md").read_text(encoding="utf-8")
+    assert "## Overall ranking" in md and "| `tree:V1` |" in md
+
+
+# --- two judges side by side (SIMP-D1-168) ----------------------------------
+
+def _judges_files(tmp_path, check_rows=None, flip=None, model="claude-opus-5-5", effort="high"):
+    """RANK_ROWS five times over (15 messages), a main judge and a check judge;
+    the check judge rates the first `check_rows` messages only, with `flip`."""
+    fixture = [(f"R{i:03d}", scope, False, pooled, shown, ratings)
+               for i, (scope, pooled, shown, ratings) in enumerate(RANK_ROWS * 5)]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=RANK_SYSTEMS)
+    judged = _judged_file(tmp_path, pool, fixture=fixture)
+    check = _judged_file(tmp_path, pool, fixture=fixture[:check_rows] if check_rows else fixture, name="check.json",
+                         model=model, effort=effort, flip=flip)
+    return fixture, pool, judged, check
+
+
+def _report(pool, judged, out, check=None):
+    return recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x"] + (["--check", str(check)] if check else []))
+
+
+def _judges_md(out):
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    return md, md[md.index("## Judges side by side"):md.index("## Every system")]
+
+
+def test_judges_side_by_side_show_both_values_and_the_difference(tmp_path, capsys):
+    """Memory 3 rated 0 by the main judge, 1 by the check judge: today's
+    precision and noise change, its needed-hit rate does not (difference 0)."""
+    fixture, pool, judged, check = _judges_files(tmp_path, flip={(f"R{i:03d}", 3): 1 for i in range(15)})
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    md, sec = _judges_md(out)
+    assert md.index("## Overall ranking") < md.index("## Judges side by side") < md.index("## Every system")
+    assert md.index("## Agreement") > md.index("## Per scope")                  # the agreement stays where it was
+    lines = sec.splitlines()
+    assert lines[2].startswith("On the 15 messages both judges rated: main judge claude-opus-5-5, effort low")
+    assert "The main judge rated" not in sec                                    # a full overlap says no more
+    header = next(line for line in lines if line.startswith("| system |"))
+    assert header.startswith("| system | precision ↑ (claude-opus-5-5 low) | precision ↑ (claude-opus-5-5 high) | "
+                             "precision difference (claude-opus-5-5 high minus claude-opus-5-5 low) | F1 ↑ (")
+    assert header.endswith("| overall (claude-opus-5-5 low) | overall (claude-opus-5-5 high) | "
+                           "overall difference (claude-opus-5-5 high minus claude-opus-5-5 low) |")
+    sub = lines[lines.index(header) + 2]
+    hb, lb = "*higher is better*", "*lower is better*"
+    assert sub == "|  | " + " | ".join([hb, hb, ""] * 3 + [lb, lb, ""] + [hb, hb, ""]) + " |"
+    # today shows 1, 3 | 4 | -: precision 1 of 3 relevant, then 2 of 3; noise 2 per 3 messages, then 1.
+    today = next(line for line in lines if line.startswith("| `today` |")).split(" | ")
+    assert today[1:4] == ["0.33", "0.67", "+0.33"]                               # precision
+    assert today[7:10] == ["0.50", "0.50", "+0.00"]                              # needed-hit rate: unchanged
+    assert today[10:13] == ["0.67", "0.33", "-0.33"]                             # noise per message
+    # The overall scores are each judge's own ranking (the one above for the main judge).
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    own = {name: recall_eval.analyse(pdata, sdata, json.loads(path.read_text(encoding="utf-8")))["ranking"]["all"]
+           for name, path in (("main", judged), ("check", check))}
+    _, data = _page_data(out)
+    j = data["analysis"]["judges"]
+    assert [r["name"] for r in j["rows"]] == [r["name"] for r in own["main"]["rows"]]
+    for row in j["rows"]:
+        for side in ("main", "check"):
+            mine = next(r for r in own[side]["rows"] if r["name"] == row["name"])
+            assert row["cells"]["overall"][side] == mine["overall"]
+            assert row["cells"]["precision"][side] == mine["values"]["precision"]
+    top_m, top_c = own["main"]["rows"][0], own["check"]["rows"][0]
+    assert f"- best overall (claude-opus-5-5 low): {top_m['name']} {top_m['overall']:.1f}" in sec
+    assert f"- best overall (claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}" in sec
+    assert recall_eval.JUDGES_NOTE in sec
+    # The command keeps its best-overall line and adds the check judge's.
+    assert printed[-2].startswith(f"best overall: {top_m['name']} {top_m['overall']:.1f} (")
+    assert printed[-1] == f"best overall (check claude-opus-5-5 high): {top_c['name']} {top_c['overall']:.1f}"
+    page = (out / "recall-comparison.html").read_text(encoding="utf-8")
+    assert page.index('id="ranking"') < page.index("<h2>Judges side by side") < page.index("<h2>Every system")
+
+
+def test_judges_side_by_side_on_a_partial_check_use_the_overlap_for_both(tmp_path, capsys):
+    """A check file of 13 of the 15 messages: the section's counts and the main
+    judge's values are those of the 13, not of all 15."""
+    _, pool, judged, check = _judges_files(tmp_path, check_rows=13)
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    _, sec = _judges_md(out)
+    assert sec.splitlines()[2].startswith("On the 13 messages both judges rated:")
+    assert ("The main judge rated 15 messages and the check judge 13: every value here, the main judge's too, is "
+            "computed on the 13 both rated only.") in sec
+    _, data = _page_data(out)
+    today = next(r for r in data["analysis"]["judges"]["rows"] if r["name"] == "today")["cells"]
+    # today's noise: 9 memories rated 0 over 13 messages, against 10 over 15 on every message.
+    assert today["noise"]["main"] == round(9 / 13, 4) and data["analysis"]["point"]["today"]["noise"] == round(10 / 15, 4)
+    assert today["noise"]["diff"] == 0.0
+    # precision over the 9 of the 13 where today showed a rated memory (5 relevant of 14 shown, 0.33 on all
+    # 15): its count, and no difference.
+    assert today["precision"]["n"] == [9, 9] and today["precision"]["too_few"]
+    row = next(line for line in sec.splitlines() if line.startswith("| `today` |")).split(" | ")
+    assert row[1:4] == ["0.36 (n=9)", "0.36 (n=9)", "too few to compare"]
+
+
+def test_judges_side_by_side_under_ten_shared_messages_say_too_few(tmp_path, capsys):
+    _, pool, judged, check = _judges_files(tmp_path, check_rows=9)
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    printed = capsys.readouterr().out
+    _, sec = _judges_md(out)
+    assert sec.strip().splitlines() == ["## Judges side by side", "",
+                                        "On the 9 messages both judges rated: too few to compare (under 10)."]
+    assert "best overall (check" not in printed
+    _, data = _page_data(out)
+    assert data["analysis"]["judges"]["too_few"] and data["analysis"]["judges"]["rows"] == []
+
+
+def test_judges_with_the_same_model_and_effort_are_named_main_and_check(tmp_path, capsys):
+    _, pool, judged, check = _judges_files(tmp_path, effort="low")
+    out = tmp_path / "out"
+    assert _report(pool, judged, out, check) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    _, sec = _judges_md(out)
+    header = next(line for line in sec.splitlines() if line.startswith("| system |"))
+    assert header.startswith("| system | precision ↑ (main) | precision ↑ (check) | precision difference (check "
+                             "minus main) |")
+    assert "- best overall (main): " in sec and "- best overall (check): " in sec
+    assert printed[-1].startswith("best overall (check claude-opus-5-5 low): ")
+    today = next(line for line in sec.splitlines() if line.startswith("| `today` |")).split(" | ")
+    assert today[3] == "+0.00" and today[-1] == "+0.0 |"                       # the same ratings: no difference
+
+
+def test_without_check_the_report_has_no_judges_section(tmp_path, capsys, monkeypatch):
+    _, pool, judged, _ = _judges_files(tmp_path)
+    out = tmp_path / "out"
+    assert _report(pool, judged, out) == 0
+    printed = capsys.readouterr().out
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert "## Judges side by side" not in md and "best overall (check" not in printed
+    page, data = _page_data(out)
+    assert data["analysis"]["judges"] is None and '<div id="judgesec" hidden>' in page
+    # The markdown is the one before the section existed: the same report with md_judges taken out is identical,
+    # no blank line left behind.
+    monkeypatch.setattr(recall_eval, "MD_SECTIONS", tuple(s for s in recall_eval.MD_SECTIONS
+                                                         if s is not recall_eval.md_judges))
+    again = tmp_path / "again"
+    assert _report(pool, judged, again) == 0
+    assert (again / "recall-eval.md").read_text(encoding="utf-8") == md
+
+
+# --- several judges in one report (SIMP-D1-168 F5) ------------------------------
+
+def _three_judges(tmp_path, rows_third=None):
+    """RANK_ROWS five times over (15 messages) rated by three judges: opus low
+    as the fixture, sonnet medium with memory 3 rated 1, opus high with memory
+    2 rated 0 and, with `rows_third`, on the first that many messages only."""
+    fixture = [(f"R{i:03d}", scope, False, pooled, shown, ratings)
+               for i, (scope, pooled, shown, ratings) in enumerate(RANK_ROWS * 5)]
+    _, pool = _eval_files(tmp_path, fixture=fixture, systems=RANK_SYSTEMS)
+    files = [_judged_file(tmp_path, pool, fixture=fixture, name="low.json", model="opus", effort="low"),
+             _judged_file(tmp_path, pool, fixture=fixture, name="sonnet.json", model="sonnet", effort="medium",
+                          flip={(row[0], 3): 1 for row in fixture}),
+             _judged_file(tmp_path, pool, fixture=fixture[:rows_third] if rows_third else fixture, name="high.json",
+                          model="opus", effort="high", flip={(row[0], 2): 0 for row in fixture})]
+    return pool, files
+
+
+def _report_of(pool, files, out, *extra):
+    args = ["report", "--pool", str(pool), "--out-dir", str(out), "--tree-note", "x"]
+    for path in files:
+        args += ["--judged", str(path)]
+    return recall_eval.main(args + list(extra))
+
+
+def _judged_of(path, ids=None):
+    judged = json.loads(path.read_text(encoding="utf-8"))
+    if ids is not None:
+        judged["messages"] = [m for m in judged["messages"] if m["id"] in ids]
+    return judged
+
+
+def _own_analysis(pool, path, ids=None):
+    """A single-judge analyse() of the judged file (on `ids` only), as the page's JSON holds it."""
+    pdata, sdata, _ = recall_eval.load_pool(pool)
+    return json.loads(json.dumps(recall_eval.analyse(pdata, sdata, _judged_of(path, ids))))
+
+
+LABELS = ["opus low", "sonnet medium", "opus high"]
+
+
+def test_several_judges_each_get_the_whole_analysis_on_the_page(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    printed = capsys.readouterr().out.strip().splitlines()
+    page, data = _page_data(out)
+    assert "analysis" not in data and [e["label"] for e in data["analyses"]] == LABELS   # the order given
+    own = [_own_analysis(pool, path) for path in files]
+    for entry, path, a in zip(data["analyses"], files, own):
+        assert entry["analysis"] == a                     # every number a single-judge report of the file shows
+        assert entry["best_lines"] == recall_eval.best_lines(a) and entry["cross_checked"] is False
+        ratings = {m["id"]: m["ratings"] for m in _judged_of(path)["messages"]}
+        assert {mid: j["ratings"] for mid, j in entry["judged"].items()} == ratings
+    assert data["analyses"][1]["judged"]["R000"]["ratings"]["3"] == 1 and data["analyses"][0]["judged"]["R000"][
+        "ratings"]["3"] == 0
+    assert '<div id="judgepick" hidden></div>' in page and '<div id="comparesec" hidden>' in page   # the page fills them
+    # The printed summary: the first judge's, then each other judge's best-overall line in full.
+    assert printed[-3] == recall_eval.rank_line(own[0])
+    assert printed[-2:] == [recall_eval.rank_line(own[1], "sonnet medium"), recall_eval.rank_line(own[2], "opus high")]
+    assert printed[-1].startswith("best overall (opus high): ") and "(finds the right: " in printed[-1]
+    # The markdown is the first judge's report, its provenance naming every judged file.
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    for label, path in zip(LABELS, files):
+        assert f"| judged ({label}) | {path} (sha256 {recall_battery._sha256(path)}) |" in md
+        assert f"| messages ({label}) | 15 in the pool; 15 judged and counted, 0 not judged |" in md
+    assert md.index("| judged (opus low) |") < md.index("| judge (opus low) |") < md.index("| judged (sonnet medium) |")
+    assert "| sample |" in md and md.count("| harness-written |") == 1
+
+
+def test_judges_compared_holds_each_headline_and_every_pair(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    _, data = _page_data(out)
+    x = data["compared"]
+    assert x["labels"] == LABELS and x["messages"] == 15 and x["own"] == [15, 15, 15] and not x["too_few"]
+    assert x["intro"] == ("On the 15 messages every judge rated: opus low, sonnet medium, opus high; a difference is "
+                          "a judge's value minus opus low's, the first judge given.")
+    for j, path in zip(x["judges"], files):              # every judge rated every message: its own headline
+        a = _own_analysis(pool, path)
+        assert {k: j[k] for k in ("point", "ci", "n", "diff", "routed")} == {k: a[k] for k in ("point", "ci", "n",
+                                                                                               "diff", "routed")}
+        assert j["ranking"] == a["ranking"] and j["rank_line"] == recall_eval.rank_line(a, j["label"])
+    # today shows 1 and 3 (and 4): 5 relevant of 15 shown, 10 when memory 3 is rated 1; opus high moved memory 2 only.
+    today = next(r for r in x["side"] if r["name"] == "today")["cells"]["precision"]
+    assert today["values"] == [round(5 / 15, 4), round(10 / 15, 4), round(5 / 15, 4)]
+    assert today["diffs"] == [round(10 / 15, 4) - round(5 / 15, 4), 0.0] and today["too_few"] == [False, False]
+    pairs = [[LABELS[0], LABELS[1]], [LABELS[0], LABELS[2]], [LABELS[1], LABELS[2]]]
+    assert [g["labels"] for g in x["agreement"]] == pairs
+    for g, (i, k) in zip(x["agreement"], ((0, 1), (0, 2), (1, 2))):
+        assert {key: g[key] for key in ("items", "exact", "relevant", "kappa")} == recall_eval.agreement(
+            _judged_of(files[i]), _judged_of(files[k]))
+    # 5 x (3 + 1 + 2) memories; sonnet medium differs on memory 3 of each of the 5 first rows.
+    assert x["agreement"][0]["items"] == 30 and x["agreement"][0]["exact"] == round(25 / 30, 4)
+
+
+def test_judges_compared_narrows_every_judge_to_the_shared_messages_only(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path, rows_third=13)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    _, data = _page_data(out)
+    x = data["compared"]
+    assert x["messages"] == 13 and x["own"] == [15, 15, 13]
+    assert x["intro"].endswith(" opus low rated 15, sonnet medium rated 15, opus high rated 13: every value here is "
+                               "computed on the 13 every judge rated only; each judge's own report below uses every "
+                               "message it rated.")
+    shared = {f"R{i:03d}" for i in range(13)}
+    for j, path in zip(x["judges"], files):
+        assert j["point"] == _own_analysis(pool, path, shared)["point"]
+    # today's noise: 9 memories rated 0 over the 13 here, 10 over 15 in the first judge's own report.
+    assert x["judges"][0]["point"]["today"]["noise"] == round(9 / 13, 4)
+    assert data["analyses"][0]["analysis"]["point"]["today"]["noise"] == round(10 / 15, 4)
+    assert data["analyses"][2]["analysis"]["counts"]["ok"] == 13 and data["analyses"][0]["analysis"]["counts"]["ok"] == 15
+    # The agreement too: 5 x 3 + 4 x 1 + 4 x 2 memories on the 13 messages, for every pair.
+    assert [g["items"] for g in x["agreement"]] == [27, 27, 27]
+    assert x["agreement"][0]["exact"] == recall_eval.agreement(_judged_of(files[0], shared),
+                                                               _judged_of(files[1], shared))["exact"]
+
+
+def test_judges_compared_under_ten_shared_messages_say_too_few(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path, rows_third=9)
+    out = tmp_path / "out"
+    assert _report_of(pool, files, out) == 0
+    _, data = _page_data(out)
+    x = data["compared"]
+    assert x["too_few"] and x["intro"] == "On the 9 messages every judge rated: too few to compare (under 10)."
+    assert x["judges"] == [] and x["side"] == [] and x["agreement"] == []
+    assert len(data["analyses"]) == 3                     # each judge's own page is still there
+
+
+def test_several_judges_refuse_the_same_judge_twice_and_a_check_file(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    twin = _judged_file(tmp_path, pool, name="twin.json", model="sonnet", effort="medium")
+    out = tmp_path / "out"
+    assert _report_of(pool, [files[0], files[1], twin], out) == 1
+    assert capsys.readouterr().out.strip().splitlines()[-1] == (
+        f"ERROR --judged {files[1]} and --judged {twin} were judged by the same model and effort (sonnet medium): "
+        f"give each judge once")
+    assert _report_of(pool, files[:2], out, "--check", str(files[2])) == 1
+    assert capsys.readouterr().out.strip().startswith("ERROR --check takes one --judged")
+    assert not out.exists()
+    other = tmp_path / "other"
+    other.mkdir()
+    _, pool2 = _eval_files(other, fixture=FIXTURE[:2])
+    alien = _judged_file(other, pool2, fixture=FIXTURE[:2], name="alien.json", model="haiku", effort="high")
+    assert _report_of(pool, [files[0], alien], out) == 1
+    assert f"ERROR --judged {alien} was judged on another pool" in capsys.readouterr().out
+
+
+def test_one_judge_keeps_the_page_and_summary_of_one(tmp_path, capsys):
+    pool, files = _three_judges(tmp_path)
+    for extra in ((), ("--check", str(files[1]))):
+        out = tmp_path / f"out{len(extra)}"
+        assert _report_of(pool, files[:1], out, *extra) == 0
+        printed = capsys.readouterr().out
+        page, data = _page_data(out)
+        assert "analyses" not in data and "compared" not in data
+        assert data["analysis"] == json.loads(json.dumps(recall_eval.analyse(
+            *recall_eval.load_pool(pool)[:2], _judged_of(files[0]), _judged_of(files[1]) if extra else None)))
+        md = (out / "recall-eval.md").read_text(encoding="utf-8")
+        assert "| judged | " in md and "| judged (opus low) |" not in md
+        labelled = [line for line in printed.splitlines() if line.startswith("best overall (")]
+        assert labelled == (["best overall (check sonnet medium): " + labelled[0].split(": ", 1)[1]] if extra else [])

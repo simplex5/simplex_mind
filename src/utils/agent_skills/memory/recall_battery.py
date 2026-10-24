@@ -302,11 +302,23 @@ def decision(case: dict, cfg, pool: list, specificity: dict, embed=None):
     through decide(); under None (V0) analyse() on the prompt alone, its rows
     with a path in its own order, the first V0_TAKE. The embed state is
     decide()'s or analyse()'s: 'ran', 'unavailable' or 'skipped...'."""
+    ids, state, _ = _decision_lit(case, cfg, pool, specificity, embed)
+    return ids, state
+
+
+def _decision_lit(case: dict, cfg, pool: list, specificity: dict, embed=None):
+    """decision() and what the walk routed, from decide(): {"lit": [(path, own
+    match)] brightest first, "unsorted_open": whether the unsorted tier opened,
+    "unsorted": the pool ids in the unsorted tier (under an unsorted node, a
+    root only, or unfiled)}. V0 walks no tree: nothing lit, the tier closed."""
     if cfg is None:
         result = memory_recall.analyse(case["prompt"], pool, embed=embed)
-        return [r["entry"]["id"] for r in result["rows"] if r["path"] != "none"][:V0_TAKE], result["embed"]
+        return ([r["entry"]["id"] for r in result["rows"] if r["path"] != "none"][:V0_TAKE], result["embed"],
+                {"lit": [], "unsorted_open": False, "unsorted": []})
     result = decide(case, cfg, pool, specificity, embed)
-    return [r["entry"]["id"] for r in result["rows"] if r["admitted"]], result["embed"]
+    return ([r["entry"]["id"] for r in result["rows"] if r["admitted"]], result["embed"],
+            {"lit": [(n["path"], n["own"]) for n in result["lit"]], "unsorted_open": result["unsorted_open"],
+             "unsorted": [r["entry"]["id"] for r in result["rows"] if r["tier"] == "unsorted"]})
 
 
 def admitted(case: dict, cfg, pool: list, specificity: dict, embed=None) -> list:
@@ -336,20 +348,24 @@ def _points(name: str, sweep: bool) -> list:
     return points
 
 
-def run_tree(cases: list, variants: list, sweep: bool, embed) -> dict:
+def run_tree(cases: list, variants: list, sweep: bool, embed, with_lit: bool = False) -> dict:
     """{variant: [(floor, [admitted ids per case])]} on the database memory_db
-    points at, the variant's own floor first."""
+    points at, the variant's own floor first. With `with_lit` (opt-in, the
+    recall eval's route recall, SIMP-D1-161) each point is (floor, [admitted
+    ids per case], [what the walk routed per case, _decision_lit's dict]); the
+    admitted ids are the same."""
     prepared = [(case, case_pool(case), case_specificity(case)) for case in cases]
     out = {}
     for name in variants:
         out[name] = []
         for floor, cfg in _points(name, sweep):
-            per_case = []
+            per_case, lit = [], []
             for case, pool, spec in prepared:
-                ids, state = decision(case, cfg, pool, spec, embed)
+                ids, state, paths = _decision_lit(case, cfg, pool, spec, embed)
                 _embedded(case, name, state)
                 per_case.append(ids)
-            out[name].append((floor, per_case))
+                lit.append(paths)
+            out[name].append((floor, per_case, lit) if with_lit else (floor, per_case))
     return out
 
 

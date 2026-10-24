@@ -22,6 +22,7 @@ maintain() (SIMP-D1-147) is the weekly upkeep the memory sweep runs and
 and apply() once memory_tree.TREE_BUILD_READY, then file and grow.
 """
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -121,6 +122,7 @@ class _Subjects:
     def __init__(self):
         self.conns: Dict[str, Optional[sqlite3.Connection]] = {}
         self.cache: Dict[str, Optional[str]] = {}
+        self.facts: Dict[str, Optional[Dict[str, str]]] = {}
 
     def _conn(self, ticket_id: str) -> Optional[sqlite3.Connection]:
         project = project_resolver.infer_project_from_prefix(ticket_id)
@@ -163,6 +165,28 @@ class _Subjects:
         except sqlite3.Error:
             return None
         return None
+
+    def ticket(self, ticket_id: str) -> Optional[Dict[str, str]]:
+        """{title, subject, epic} of the ticket ('' when empty or the column
+        is absent) from the tickets.db its prefix routes to; None when the
+        prefix, the DB or the row is missing."""
+        if ticket_id not in self.facts:
+            self.facts[ticket_id] = self._ticket(ticket_id)
+        return self.facts[ticket_id]
+
+    def _ticket(self, ticket_id: str) -> Optional[Dict[str, str]]:
+        conn = self._conn(ticket_id)
+        if conn is None:
+            return None
+        try:
+            have = {r[1] for r in conn.execute("PRAGMA table_info(tickets)")}
+            cols = ", ".join(c if c in have else f"NULL AS {c}" for c in ("title", "subject", "epic"))
+            row = conn.execute(f"SELECT {cols} FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+        except sqlite3.Error:
+            return None
+        if row is None:
+            return None
+        return {k: (row[k] or "").strip() for k in ("title", "subject", "epic")}
 
     def close(self):
         for conn in self.conns.values():
@@ -771,6 +795,150 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
             item["reason"] = f"link refused: {refused[item['id']]}"
     result.update(placed=len(active) - len(unplaced), active=len(active), unplaced=unplaced)
     return result
+
+
+# --- addressed tree (SIMP-D1-161) -------------------------------------------
+#
+# A second way to build the tree, on a copy only, for the recall benchmark: a
+# node is the address a memory came from (scope / subject / ticket), not a
+# cluster of alike meaning. Rulings R1-R4 (memory #517): a parent's member
+# terms aggregate its subtree (R1); a ticket is looked up where its prefix
+# routes, a ticket not found still gets a node (R2); the path sits under the
+# memory's own scope (R3); a copy that already holds a tree is refused (R4).
+# A ticket subject that slugs to the unsorted node's own slug gets SUBJECT_UNSORTED
+# instead, so its tickets never merge into the node the walk never lights.
+
+SUBJECT_UNSORTED = f"{UNSORTED}-subject"
+HALF_BUILT = "start again from a fresh copy of memory.db"
+
+def _ticket_address(scope: str, ticket_id: str, tickets: _Subjects
+                    ) -> List[Tuple[str, str, Optional[str]]]:
+    """The nodes from the scope root down to the ticket's node, each
+    (path, name, description): <scope>/<subject>/<ticket> when the ticket has
+    a subject, <scope>/<epic>/<ticket> when it has an epic only, else
+    <scope>/<ticket>. A ticket that is itself an epic sits at <scope>/<ticket>,
+    the same node its children hang under. A subject slugged 'unsorted' becomes
+    SUBJECT_UNSORTED."""
+    facts = tickets.ticket(ticket_id)
+    leaf = slugify(ticket_id)
+    title = (facts or {}).get("title") or None
+    subject = slugify((facts or {}).get("subject") or "")
+    if subject == UNSORTED:
+        subject = SUBJECT_UNSORTED
+    epic = (facts or {}).get("epic") or ""
+    if subject:
+        return [(f"{scope}/{subject}", subject, None), (f"{scope}/{subject}/{leaf}", ticket_id, title)]
+    if epic and slugify(epic) and slugify(epic) != leaf:
+        epic_title = (tickets.ticket(epic) or {}).get("title") or None
+        top = f"{scope}/{slugify(epic)}"
+        return [(top, epic, epic_title), (f"{top}/{leaf}", ticket_id, title)]
+    return [(f"{scope}/{leaf}", ticket_id, title)]
+
+
+def build_addressed(db_path) -> Dict[str, Any]:
+    """Build the addressed tree on `db_path`, a copy of memory.db (the live
+    database is refused, as `--db` refuses it, and so is a copy that already
+    holds a tree, R4). Every active memory links (source 'backfill') under
+    the node of each ticket id in its tags, or under '<scope>/unsorted' when
+    it has none; nodes come from memory_tree.add_node (allow_similar: the
+    addresses are unique by construction), then every created node's member
+    keywords are rebuilt over its subtree, children first (R1). Ticket DBs
+    are read only. A memory of an unregistered scope is left out and listed
+    under `unplaced`."""
+    db_path = Path(db_path)
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(memory_db.use_db(db_path))
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
+        return _build_addressed(db_path)
+
+
+def _build_addressed(db_path: Path) -> Dict[str, Any]:
+    conn = _ro_connect(db_path)
+    try:
+        existing = _tree_node_count(conn)
+    finally:
+        conn.close()
+    if existing:
+        return {"success": False,
+                "error": (f"{db_path} already holds a tree ({existing} node(s) below a scope root); "
+                          f"start from a copy with no tree (a copy a failed build left half-built is refused "
+                          f"too: {HALF_BUILT})")}
+    conn = memory_db.get_connection()      # migrates the copy to the tree tables
+    try:
+        rows = conn.execute("SELECT id, scope, tags FROM memory_entries WHERE is_active = 1 ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+    scopes = memory_tree.known_scopes()
+    nodes: Dict[str, Tuple[str, Optional[str]]] = {}     # path -> (name, description); the first wins
+    pairs: List[Tuple[int, str]] = []
+    unplaced, not_found = [], set()
+    tickets = _Subjects()
+    try:
+        for r in rows:
+            scope = r["scope"] or "global"
+            if scope not in scopes:
+                unplaced.append({"id": r["id"], "reason": f"scope '{scope}' is not a registered scope"})
+                continue
+            ids = list(dict.fromkeys(_tickets_of(r["tags"])))
+            if not ids:
+                path = f"{scope}/{UNSORTED}"
+                nodes.setdefault(path, (UNSORTED, memory_tree.UNSORTED_DESCRIPTION))
+                pairs.append((r["id"], path))
+                continue
+            for ticket_id in ids:
+                if tickets.ticket(ticket_id) is None:
+                    not_found.add(ticket_id)
+                address = _ticket_address(scope, ticket_id, tickets)
+                for path, name, description in address:
+                    nodes.setdefault(path, (name, description))
+                pairs.append((r["id"], address[-1][0]))
+    finally:
+        tickets.close()
+
+    created = []
+    for path in sorted(nodes, key=lambda p: (p.count("/"), p)):     # parents first
+        name, description = nodes[path]
+        added = memory_tree.add_node(path, description=description, name=name, allow_similar=True)
+        if not added["success"]:
+            return {"success": False,
+                    "error": (f"node {path}: {added['error']} (stopped after {len(created)} node(s)); {db_path} "
+                              f"is now half-built and will be refused: {HALF_BUILT}")}
+        created.append(added["node"]["id"])
+    links = memory_tree.link_many(pairs, source="backfill")
+    if not links["success"]:
+        return {"success": False, "error": (f"{links['error']}; {db_path} is now half-built and will be refused: "
+                                            f"{HALF_BUILT}")}
+    conn = memory_db.get_connection()
+    try:
+        depth = {r["id"]: r["path"].count("/") for r in conn.execute("SELECT id, path FROM memory_nodes")}
+        for node_id in sorted(created, key=lambda n: (-depth[n], n)):     # children before parents
+            memory_tree.rebuild_keywords(node_id, conn=conn, descendants=True)
+        conn.commit()
+    finally:
+        conn.close()
+
+    refused = {(x["entry_id"], x["path"]) for x in links["refusals"]}
+    linked = [(mid, path) for mid, path in pairs if (mid, path) not in refused]
+    per_scope: Dict[str, Dict[str, Any]] = {}
+    for path in nodes:
+        per_scope.setdefault(path.split("/", 1)[0], {"nodes": 0, "memories": set(), "unsorted": set()})["nodes"] += 1
+    ticketed, unsorted = set(), set()
+    for mid, path in linked:
+        scope = per_scope[path.split("/", 1)[0]]
+        scope["memories"].add(mid)
+        if memory_tree.is_unsorted(path):
+            scope["unsorted"].add(mid)
+            unsorted.add(mid)
+        else:
+            ticketed.add(mid)
+    return {"success": True, "path": str(db_path), "nodes": len(created), "ticketed": len(ticketed),
+            "unsorted": len(unsorted), "active": len(rows), "links": len(linked),
+            "scopes": {s: {"nodes": v["nodes"], "memories": len(v["memories"]), "unsorted": len(v["unsorted"])}
+                       for s, v in sorted(per_scope.items())},
+            "not_found": sorted(not_found), "refusals": links["refusals"], "unplaced": unplaced}
 
 
 # --- maintain (SIMP-D1-147) -------------------------------------------------

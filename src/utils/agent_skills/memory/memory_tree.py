@@ -236,14 +236,24 @@ def _refresh_embedding(conn, node_id: int) -> str:
 
 # --- keywords ---------------------------------------------------------------
 
-def _member_terms(conn, node_id: int, scope: str) -> List[Tuple[str, float]]:
+def _member_terms(conn, node_id: int, scope: str, descendants: bool = False) -> List[Tuple[str, float]]:
     """The MEMBER_TERMS most distinctive terms of the node's active linked
     memories: tf (over all their contents) x smoothed idf (over every active
     memory of the node's scope plus global), as (term, weight), the best at
-    KW_MEMBER_MAX."""
-    members = [r[0] or "" for r in conn.execute(
-        "SELECT e.content FROM memory_node_links l JOIN memory_entries e ON e.id = l.entry_id "
-        "WHERE l.node_id = ? AND e.is_active = 1", (node_id,))]
+    KW_MEMBER_MAX. With `descendants` the members are the active memories
+    linked under the node or any active node below it, each counted once
+    (prefix aggregation of the addressed tree, SIMP-D1-161 R1)."""
+    if descendants:
+        path = conn.execute("SELECT path FROM memory_nodes WHERE id = ?", (node_id,)).fetchone()[0]
+        ids = {node_id} | {r["id"] for r in _subtree(conn, path, active_only=True)}
+        marks = ",".join("?" * len(ids))
+        members = [r[0] or "" for r in conn.execute(
+            "SELECT e.content FROM memory_entries e WHERE e.is_active = 1 AND e.id IN "
+            f"(SELECT entry_id FROM memory_node_links WHERE node_id IN ({marks}))", sorted(ids))]
+    else:
+        members = [r[0] or "" for r in conn.execute(
+            "SELECT e.content FROM memory_node_links l JOIN memory_entries e ON e.id = l.entry_id "
+            "WHERE l.node_id = ? AND e.is_active = 1", (node_id,))]
     if not members:
         return []
     tf = Counter()
@@ -264,11 +274,13 @@ def _member_terms(conn, node_id: int, scope: str) -> List[Tuple[str, float]]:
     return [(term, round(KW_MEMBER_MAX * score / best, 4)) for term, score in scored]
 
 
-def rebuild_keywords(node_id: int, conn=None) -> Dict[str, Any]:
+def rebuild_keywords(node_id: int, conn=None, descendants: bool = False) -> Dict[str, Any]:
     """Replace the node's 'name', 'description' and 'member' keyword rows
     ('miss'/'manual' rows are kept): name terms at KW_NAME, description terms
-    at KW_DESC, member terms from _member_terms(). A term in several sources
-    keeps one row per source. With `conn` the caller commits."""
+    at KW_DESC, member terms from _member_terms() (over the node's subtree
+    with `descendants`, opt-in: only the addressed tree's build passes it).
+    A term in several sources keeps one row per source. With `conn` the
+    caller commits."""
     own = conn is None
     if own:
         conn = memory_db.get_connection()
@@ -281,7 +293,8 @@ def rebuild_keywords(node_id: int, conn=None) -> Dict[str, Any]:
                      (node_id, *DERIVED_SOURCES))
         rows = [(term, KW_NAME, 'name') for term in sorted(set(terms_of(node["name"])))]
         rows += [(term, KW_DESC, 'description') for term in sorted(set(terms_of(node["description"] or "")))]
-        rows += [(term, weight, 'member') for term, weight in _member_terms(conn, node_id, node["scope"])]
+        rows += [(term, weight, 'member')
+                 for term, weight in _member_terms(conn, node_id, node["scope"], descendants=descendants)]
         conn.executemany("INSERT INTO node_keywords (node_id, term, weight, source) VALUES (?, ?, ?, ?)",
                          [(node_id, term, weight, source) for term, weight, source in rows])
         if own:
