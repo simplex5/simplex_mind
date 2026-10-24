@@ -28,8 +28,8 @@ global. Default output: database/memory/eval/sample-<UTC>.json (gitignored).
 
 pool runs on copies only (memory_db.use_db): --db must hold no memory tree,
 every --tree-db must hold one. --tree-db repeats (SIMP-D1-161, ruling R6): a
-bare PATH (at most one) gives tree:V1 ... tree:V5, a NAME=PATH (NAME
-[a-z0-9]+, unique) gives tree.NAME:V1 ... tree.NAME:V5, so several trees are
+bare PATH (at most one) gives tree:V1 ... tree:V6, a NAME=PATH (NAME
+[a-z0-9]+, unique) gives tree.NAME:V1 ... tree.NAME:V6, so several trees are
 measured in one pool and one judge run. Systems: old (V0) and today (V4, the
 old live config, frozen since SIMP-D1-172) on --db; the tree systems on each
 --tree-db; with --sweep every other floor too, named <system>@<floor>. For every tree system and message
@@ -137,7 +137,7 @@ def tree_label(name: str) -> str:
 
 
 def tree_variants(name: str = "") -> tuple:
-    return tuple((v, f"{tree_label(name)}:{v}") for v in ("V1", "V2", "V3", "V4", "V5"))
+    return tuple((v, f"{tree_label(name)}:{v}") for v in ("V1", "V2", "V3", "V4", "V5", "V6"))
 
 
 def tree_family(system: str):
@@ -1112,7 +1112,7 @@ RANK_GROUPS = (("finds", "finds the right memories", "finds the right", ("precis
                 ("recall", "needed_recall", "needed_hit"), (ROUTE,)),
                ("quiet", "stays quiet", "stays quiet", ("noise", "quiet"), ()))
 HEADLINE_POINT = "V3@0.55"     # each tree family's sweep point fixed in advance (K1)
-RANK_INTRO = ("Systems ranked: old, today, each tree family's V1-V5 at its own floor and its V3@0.55, the headline "
+RANK_INTRO = ("Systems ranked: old, today, each tree family's V1-V6 at its own floor and its V3@0.55, the headline "
               "point fixed in advance; the other sweep points are exploratory and left out. Each metric scores 0-100 "
               "over the ranked systems of the table: 100 the best value, 0 the worst (flipped where lower is "
               "better), 50 for all when every value is equal. A group score is the mean of its counted metrics; "

@@ -4,7 +4,7 @@ Purpose: Compare recall scorings on frozen, labelled cases. Each case is a
          prompt with its last turns, its tickets in play, its scope and its
          time, and the memories recall must show (must_show) or may show
          (ok_to_show). Every case runs under every chosen variant (named
-         memory_tree.RecallConfig values V1-V5, and V0: the old flat recall)
+         memory_tree.RecallConfig values V1-V6, and V0: the old flat recall)
          on a snapshot of memory.db, and a markdown report compares them.
 
 Usage:
@@ -67,12 +67,14 @@ V0_TAKE = 2   # ruling R3: the old hook showed at most 2
 SWEEP_FLOORS = tuple(round(0.50 + 0.05 * i, 2) for i in range(10))   # 0.50 ... 0.95
 
 # The live recall as it was measured until SIMP-D1-172 (round 4, rework 3),
-# every field written out so V0-V5 keep their meaning: it never follows the
-# live constants (memories #538, #543). Live recall runs V3 at floor 0.55 since.
+# every field written out so V0-V6 keep their meaning: it never follows the
+# live constants (memories #538, #543). Live recall ran V3 at floor 0.55 from
+# SIMP-D1-172 and runs V6 since SIMP-D1-173 (memory #547).
 _ROUND4 = memory_tree.RecallConfig(
     w_prompt=1.0, w_turns=(0.6, 0.4, 0.25), w_ticket=0.5, terms_per_source=8,
     root_project=1.0, root_global=0.7, inherit=0.3, trickle=0.05, own_full=0.8, term_max=0.5,
     w_meaning=0.5, cos_base=0.6, text_base=0.7, imp_step=0.05, show_floor=0.9, unsorted_gate=0.9,
+    node_min_terms=1, min_text=0.0, restore_power=0.0,
     max_entries=4, max_chars=4000, max_per_node=2, min_bm25=0.35, strong_bm25=0.6, min_hits=2,
     min_coverage=0.34, strong_coverage=0.4, min_embed_tokens=4, noise_df_share=0.2,
     noise_df_min_pool=20, min_cosine=0.7, min_combined=0.45,
@@ -87,14 +89,20 @@ VARIANTS = {
     "V3": replace(_ROUND4, term_max=1.0),
     "V4": _ROUND4,
     "V5": replace(_ROUND4, admit_needs_prompt=True),
+    # V3 at floor 0.55 (live from SIMP-D1-172) with the generic-word fix: a node's keyword match counts in
+    # full from three matched terms, a memory regains text^1.5 of what that took from its node, and its score
+    # is x min(1, text / 0.1): its own words ramp it down.
+    "V6": replace(_ROUND4, term_max=1.0, show_floor=0.55, unsorted_gate=0.55, node_min_terms=3, min_text=0.1,
+                  restore_power=1.5),
 }
 WHAT = {
     "V0": "old flat recall",
     "V1": "round 1, 4a build",
     "V2": "round 2, rework 1",
-    "V3": "round 3, rework 2 (live at floor 0.55 since SIMP-D1-172)",
+    "V3": "round 3, rework 2 (live at floor 0.55 from SIMP-D1-172 to SIMP-D1-173)",
     "V4": "round 4, rework 3 (the old live setting, frozen)",
     "V5": "turns pick the branch, admission needs the message",
+    "V6": "V3 at floor 0.55, one word no longer lights a node (live since SIMP-D1-173)",
 }
 REFILE_WITH = "V4"
 
@@ -622,7 +630,7 @@ def main(argv=None) -> int:
     p.add_argument("--variants", default=",".join(VARIANTS),
                    help=f"comma-separated, of {', '.join(VARIANTS)} (default: all)")
     p.add_argument("--sweep", action="store_true",
-                   help="also run V1-V5 at floors 0.50 to 0.95 step 0.05, unsorted_gate = floor")
+                   help="also run V1-V6 at floors 0.50 to 0.95 step 0.05, unsorted_gate = floor")
     p.add_argument("--tree", default="as-built", help=f"comma-separated, of {', '.join(TREES)} (default: as-built)")
     p.add_argument("--out", type=Path, help="the report file (default: stdout)")
     args = ap.parse_args(argv)
