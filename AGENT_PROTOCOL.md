@@ -10,7 +10,7 @@ and structured git commit behaviour across all projects.
 - Python 3.10+ (macOS: Apple's `/usr/bin/python3` is 3.9 — `brew install python@3.12`)
 - Git
 - simplex_mind cloned as a sibling repo (e.g. `~/projects/simplex_mind/`)
-- Tools live in `src/utils/agent_skills/` (memory, tickets, conversation, subconscious,
+- Tools live in `src/utils/agent_skills/` (memory, tickets, conversation,
   doctor, backup, git); the installable `simplex` CLI lives in `src/simplex_cli/`
 
 **Which Python:** commands below are written `python3 src/...`. On macOS/Linux run them as
@@ -41,7 +41,6 @@ pip install -e .
 # simplex checklist new|complete|audit
 # simplex project use <name> | --clear (writes the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects, refusing a project whose old brain branch carries more than its systems.md section; --clear clears the setting only) / project clean <name> | --all (removes generated files) / project list
 # back to branch mode: simplex project use --clear, then simplex project clean --all, then git checkout <branch>; a Claude Code session uses only its own project's generated agents and skills, a branch-mode session none
-# simplex subconscious audit|index
 # simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
 # simplex agents (the subagent launches the Claude Code agent guard logged: type, ticket, model/effort, launched or refused)
 # simplex cost (tokens counted once per API response: per session, per agent with --session, per ticket with --ticket)
@@ -401,39 +400,11 @@ decision, correction, or preference, or a new/changed system, MUST cite the memo
 
 ---
 
-## 4b. Subconscious — Context-Triggered Reasoning Philosophy
+## 4b. Subconscious (retired)
 
-A small library of reasoning-craft "pieces" is injected when the user's prompt signals a
-**moment** keywords can recognise — today only review requests ("can you review", "audit",
-"sanity check"), which fire `risk-triage` and `attack-your-conclusion`. Corrections and bug
-reports are always-on rules (4.0) instead (SIMP-D2-130).
-
-- **Library:** top-level `subconscious/*.md` — committed, canonical. Retired pieces live in
-  `subconscious/archive/` and are never indexed.
-- **Engine:** a `UserPromptSubmit` hook runs `src/utils/agent_skills/subconscious/subconscious_recall.py`
-  (Claude Code only): keyword-only, whole-word matching, at most 2 pieces, each re-armed after
-  30 eligible prompts (SIMP-D2-074), skips task notifications (SIMP-D2-020) and harness-sent prompts (SIMP-D2-148), always fails open.
-- **Piece format:** frontmatter (`name`, `summary`, `moment`, `keywords`, `source`) + prose body.
-- **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults; personal
-  tuning lives in the gitignored overlay `database/memory/subconscious_keywords.json`
-  (`{"<piece-name>": ["phrase", "-suppressed default"]}`), merged at index build. Never commit
-  personal phrasing.
-- **Rebuild after editing pieces or the overlay:** `python3 src/utils/agent_skills/subconscious/subconscious_index.py`
-
-**Miss audit (weekly, SIMP-D2-130):** `subconscious_audit.py` (`simplex subconscious audit`)
-labels the user's new real prompts with a headless `claude -p` call (correction / bug_report /
-review_request / none), caches each label, scores the live triggers per moment and queues
-add/remove trigger proposals. The Sunday 04:00 scheduled run is capped at 5 model calls — the
-one bounded exception to never-unattended spend. When the digest shows `PENDING SUBCONSCIOUS
-CANDIDATES`, run `simplex subconscious audit --review --json`, render the MANDATORY proposal
-table (CLAUDE.md / AGENTS.md Memory Protocol, TRIGGER PROPOSAL variant) and resolve with `--approve`/`--reject <id|all>`; never approve
-on your own. `--report` shows recall/precision and example misses. When the digest shows
-`SUBCONSCIOUS REVIEW DUE`, show the user `--report`, record their keep-or-retire decision, then
-`--review-done`.
-
-**Growth loop:** a durable reasoning lesson becomes a new piece only if its moment is
-keyword-recognisable (the audit's labels show whether it is); otherwise it belongs in the
-always-on rules. `subconscious_mine.py` remains a manual research tool.
+- Retired on 2026-10-27 (SIMP-D2-197): no hook, index, audit or `simplex subconscious` command remains.
+- Every piece's text is kept for reading in `subconscious/archive/`; nothing indexes or injects it.
+- Review moments are covered by the always-on "Before you send" items (4.0).
 
 ## 5. Input Prefixes
 
@@ -555,7 +526,7 @@ and AWAITING YOUR CONFIRMATION lists (capped at 50 rows; a longer queue ends wit
 `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), the 5 newest decisions from the last 14 days (up to 800
 chars each — SIMP-D2-071; dated by `authored_at`), active systems summary, last 5 git commits,
 the `Pending checklists:` line, and — when non-empty — the distiller queue (`## Memory
-Candidates`), the subconscious audit (`PENDING SUBCONSCIOUS CANDIDATES`, `SUBCONSCIOUS REVIEW DUE`, run failure) and the retire sweep
+Candidates`) and the retire sweep
 (`## Memory Sweep`: last run, `PENDING RETIRE CANDIDATES: N`, cron failure). On a project
 branch the project's ref file is injected verbatim under a `[ref-file: …]` marker. Under the Branch line a `RESUME: <ID> (<title>), noted <UTC time>: <note>` line shows the newest ticket note starting `HAND-OVER:` on an open, in-progress, blocked or parked ticket, cut at 300 characters and left out after 7 days (SIMP-D1-079). Broken
 subsystems render as `UNAVAILABLE — <reason> (run doctor.py)` — never as a healthy-looking zero. The digest also self-heals onboarding state: it prints
@@ -608,12 +579,12 @@ python3 src/utils/agent_skills/doctor.py --status   # compact status page, alway
 python3 src/utils/agent_skills/doctor.py --json     # machine-readable results
 ```
 
-Twenty-nine read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
+Thirty read-only checks, each reporting `[ OK ]/[WARN]/[FAIL]` plus a one-line remediation:
 onboarding classification, projects.yaml validity (incl. each project's ref file existing),
 every ticket DB, closure-guard schema (v5: origin, user_facing/checklist, findings/groups/merged, the consideration type), memory.db,
-conversation DB + FTS, ingest discovery (the brain's own transcript directory resolves) and ingest freshness (no transcript message more than 15 minutes ahead of the DB; SIMP-D2-147), subconscious index freshness, subconscious audit state, memory sweep state
+conversation DB + FTS, ingest discovery (the brain's own transcript directory resolves) and ingest freshness (no transcript message more than 15 minutes ahead of the DB; SIMP-D2-147), memory sweep state
 (the weekly retire proposal, SIMP-D2-102), venv deps vs pins, hook
-registration (digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard, pip-guard,
+registration (digest, gate, memory-recall, ingest, ticket-gate, push-guard, pip-guard,
 evidence-capture, verify-gate, agent-guard), hook events (degraded-outcome scan of hooks.db), Claude Code version (WARN when the installed CLI is newer than the last compatibility audit; SIMP-D2-148), db integrity
 (FK + integrity_check over all local DBs incl. hooks.db), git identity, branch→project
 mapping, and master free of the develop-only `testing/` tree. `classify_onboarding()` (the

@@ -1531,11 +1531,10 @@ def test_lookups_without_conversation_history_still_write_the_report(tmp_path, c
 
 # --- harness-written messages (ruling R11) ----------------------------------
 
-def test_compaction_summaries_share_one_prefix_with_the_audit():
-    from subconscious import subconscious_audit
+def test_compaction_summaries_use_the_common_prefix():
     assert COMPACTION.startswith(recall_eval._common.COMPACTION_SUMMARY_PREFIX)
-    assert recall_eval._common.COMPACTION_SUMMARY_PREFIX in subconscious_audit.ARTIFACT_PREFIXES
-    assert not subconscious_audit.eligible(COMPACTION) and recall_eval.harness_written("  " + COMPACTION)
+    assert recall_eval._common.COMPACTION_SUMMARY_PREFIX in recall_eval.HARNESS_TEXT_PREFIXES
+    assert recall_eval.harness_written("  " + COMPACTION)
     assert recall_eval.hook_skips(COMPACTION) and not recall_eval.harness_written(NAV_PROMPT)
 
 

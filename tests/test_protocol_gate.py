@@ -1,6 +1,6 @@
 """Protocol gate hook I/O contract (SIMP-D2-022): always exit 0, stdout is
 empty or one JSON object, broken checks surface once per session as a
-degraded marker, missing subconscious-audit state is a clean skip."""
+degraded marker, a missing distiller or sweep state is a clean skip."""
 import io
 import json
 import sqlite3
@@ -15,7 +15,7 @@ from memory import protocol_gate
 @pytest.fixture
 def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     """Healthy gate environment on temp state: valid empty memory.db, valid
-    empty tickets.db for the active project, no subconscious-audit file, temp hooks.db
+    empty tickets.db for the active project, no distiller or sweep state, temp hooks.db
     (SIMP-D2-038). Returns a runner: run(session_id) -> (exit_code, parsed_stdout|None)."""
     mem_db = tmp_path / "memory.db"
     con = sqlite3.connect(mem_db)
@@ -23,7 +23,6 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     con.commit()
     con.close()
     monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
-    monkeypatch.setattr(protocol_gate, "AUDIT_STATE", tmp_path / "audit_state.json")
     monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "distiller_state.json")
     monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "memory_sweep_state.json")
     # keep the substitution check off this machine's real harness auto-memory dir
@@ -169,16 +168,17 @@ def test_state_durable_and_events_logged(gate_env):
     assert json.loads(state_rows[0]["state"])["prompts"] == 1
 
 
-def test_subconscious_audit_pending_surfaces_once(gate_env):
-    (gate_env.tmp / "audit_state.json").write_text(
-        json.dumps({"pending": [{"id": 1, "action": "add", "moment": "correction", "phrase": "x"}]}),
-        encoding="utf-8")
+def test_old_subconscious_audit_state_raises_no_demand(gate_env):
+    """SIMP-D2-197: the subconscious is retired. An audit state left on the
+    machine with pending trigger candidates makes the gate say nothing."""
+    mem = gate_env.tmp / "database" / "memory"
+    mem.mkdir(parents=True, exist_ok=True)
+    (mem / "subconscious_audit_state.json").write_text(
+        json.dumps({"pending": [{"id": 1, "action": "add", "moment": "correction", "phrase": "x"}],
+                    "review_due": "2026-01-01"}), encoding="utf-8")
+    assert not hasattr(protocol_gate, "check_subconscious_audit")
     rc, out = gate_env.run("auto1")
-    assert rc == 0
-    assert "[protocol-gate: subconscious_audit]" in out["systemMessage"]
-    assert "1 subconscious trigger candidates" in out["hookSpecificOutput"]["additionalContext"]
-    rc, out = gate_env.run("auto1")  # once per session
-    assert out is None
+    assert rc == 0 and out is None
 
 
 # ── SIMP-D2-061 branch drift / SIMP-D2-062 ref drift ─────────────────────────

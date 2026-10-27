@@ -198,50 +198,8 @@ def check_conversation_db(root: Path) -> dict:
         return _result("history", FAIL, f"unreadable ({e})", "restore from simplex backup")
 
 
-def check_subconscious(root: Path) -> dict:
-    index = root / "database" / "memory" / "subconscious_index.json"
-    pieces = root / "subconscious"
-    if not index.exists():
-        if pieces.exists() and any(pieces.glob("*.md")):
-            return _result("subconscious", FAIL, "index not built",
-                           "run: python3 src/utils/agent_skills/subconscious/subconscious_index.py")
-        return _result("subconscious", OK, "no pieces (nothing to index)")
-    try:
-        from memory.session_digest import _check_subconscious_index_staleness
-        stale = _check_subconscious_index_staleness()
-    except Exception as e:
-        return _result("subconscious", WARN, f"staleness check failed ({e})", "run doctor from the repo root")
-    if stale:
-        return _result("subconscious", WARN, "index stale — pieces/keywords edited after last build",
-                       "run: python3 src/utils/agent_skills/subconscious/subconscious_index.py")
-    return _result("subconscious", OK, "index built and fresh")
-
-
-def check_subconscious_audit(root: Path) -> dict:
-    """Weekly subconscious miss audit (SIMP-D2-130; replaced autotune)."""
-    state_path = root / "database" / "memory" / "subconscious_audit_state.json"
-    if not state_path.exists():
-        return _result("subconscious audit", WARN, "never run (expected before the first weekly run)",
-                       "run: simplex subconscious audit --dry-run, then without --dry-run")
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        return _result("subconscious audit", FAIL, f"state file unreadable ({e})",
-                       "delete it and re-run simplex subconscious audit (labels are re-bought)")
-    err = state.get("last_run_error")
-    if err:
-        return _result("subconscious audit", FAIL, f"last run failed: {err.get('error', 'unknown')}",
-                       "check logs/subconscious_audit.log")
-    pending = len(state.get("pending", []))
-    detail = (f"last run {str(state.get('last_run', 'unknown'))[:10]}, "
-              f"{len(state.get('labels', {}))} prompts labelled")
-    if pending:
-        detail += f", {pending} trigger candidates pending review"
-    return _result("subconscious audit", OK, detail)
-
-
 def check_memory_sweep(root: Path) -> dict:
-    """Weekly retire sweep (SIMP-D2-102): same state-file contract as the subconscious audit."""
+    """Weekly retire sweep (SIMP-D2-102): a state file with last_run, last_run_error and pending."""
     state_path = root / "database" / "memory" / "memory_sweep_state.json"
     if not state_path.exists():
         return _result("memory sweep", WARN, "never run (expected before the first weekly cron run)",
@@ -287,14 +245,14 @@ def check_hooks(root: Path) -> dict:
         blob = json.dumps(json.loads(settings.read_text(encoding="utf-8")))
     except (OSError, json.JSONDecodeError) as e:
         return _result("hooks", FAIL, f"settings.json unparseable ({e})", "restore it from git")
-    required = ["session_digest.py", "subconscious_recall.py", "protocol_gate.py",
+    required = ["session_digest.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py", "pip_guard.py",
                 "memory_recall.py", "evidence_capture.py", "verification_stop.py",
                 "agent_guard.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
-    return _result("hooks", OK, "digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard, "
+    return _result("hooks", OK, "digest, gate, memory-recall, ingest, ticket-gate, push-guard, "
                                 "pip-guard, evidence-capture, verify-gate, agent-guard registered")
 
 
@@ -1228,8 +1186,6 @@ CHECKS = [
     check_conversation_db,
     check_ingest_discovery,
     check_ingest_freshness,
-    check_subconscious,
-    check_subconscious_audit,
     check_memory_sweep,
     check_venv,
     check_hooks,

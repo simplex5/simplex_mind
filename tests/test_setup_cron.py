@@ -1,7 +1,8 @@
 """scripts/setup_cron.sh (SIMP-L3-005): the macOS/Linux cron installer manages one
 delimited block, preserves every foreign line, replaces legacy hand-pasted
-simplex_mind lines instead of duplicating them, and installs the spending audit
-only on request. Runs against a fake `crontab` on PATH — never the real one."""
+simplex_mind lines instead of duplicating them, and no longer installs the
+subconscious audit, retired by SIMP-D2-197. Runs against a fake `crontab` on
+PATH — never the real one."""
 import os
 import shutil
 import subprocess
@@ -112,22 +113,24 @@ def test_remove_on_only_our_block_clears_crontab(cron):
     assert not cron.table.exists()
 
 
-def test_with_audit_scopes_path_to_its_own_line(cron):
-    claude_dir = cron.tmp / "claude-bin"
-    claude_dir.mkdir()
-    (claude_dir / "claude").write_text("#!/bin/sh\n")
-    (claude_dir / "claude").chmod(0o755)
-    r = cron("--with-audit", path_extra=claude_dir)
-    assert r.returncode == 0, r.stderr
-    audit = [ln for ln in cron.table.read_text().splitlines() if "subconscious_audit.py" in ln]
-    assert len(audit) == 1
-    assert f'env PATH="{claude_dir}' in audit[0]
-
-
-def test_with_audit_without_claude_fails_and_writes_nothing(cron):
+def test_with_audit_is_retired_and_rerun_drops_the_old_audit_line(cron):
+    """SIMP-D2-197: --with-audit prints that the audit was retired and carries on
+    (exit 0, not an unknown flag); the re-run rewrites the managed block, so the
+    audit line an older version wrote into it is gone."""
+    repo = cron.sk[:-len("/src/utils/agent_skills/")]
+    cron.table.write_text(
+        f"# >>> simplex_mind {repo} (managed by scripts/setup_cron.sh — edit there, not here) >>>\n"
+        f"*/5 * * * * \"{repo}/venv/bin/python\" \"{cron.sk}conversation/conversation_ingest.py\"\n"
+        f"0 4 * * 0 env PATH=\"/opt/claude:/usr/bin:/bin\" \"{repo}/venv/bin/python\" "
+        f"\"{cron.sk}subconscious/subconscious_audit.py\" >> \"{repo}/logs/subconscious_audit.cron.log\" 2>&1\n"
+        f"# <<< simplex_mind {repo} <<<\n")
     r = cron("--with-audit")
-    assert r.returncode == 5
-    assert not cron.table.exists()
+    assert r.returncode == 0, r.stderr
+    assert "the subconscious audit was retired (SIMP-D2-197)" in r.stdout
+    text = cron.table.read_text()
+    assert "subconscious" not in text
+    assert text.count(BEGIN) == 1
+    assert text.count("conversation_ingest.py") == 1 and "memory_sweep.py" in text
 
 
 def test_missing_crontab_binary_explains(cron):

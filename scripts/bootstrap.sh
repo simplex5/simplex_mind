@@ -12,7 +12,6 @@
 #                      D2 (desktop 2). Must differ from every other machine you use.
 #   --no-cron          do not install the scheduled jobs (later: scripts/setup_cron.sh, or on
 #                      Windows scripts/setup_windows_tasks.ps1)
-#   --with-audit       also install the weekly subconscious audit (runs `claude -p`, spends usage)
 #   --stay-on-branch   do not switch a fresh master checkout to develop
 #   --python PATH      use this interpreter (must be Python >= 3.10); otherwise python3.13 ...
 #                      python3 on macOS/Linux, the py launcher (py -3.13 ... py -3) on Windows
@@ -30,7 +29,6 @@ cd "$REPO"
 
 machine=""
 cron=1
-audit=0
 stay=0
 python_arg=""
 git_name="simplex5"
@@ -42,14 +40,14 @@ while [ $# -gt 0 ]; do
         --machine) machine="${2:-}"; shift ;;
         --machine=*) machine="${1#*=}" ;;
         --no-cron) cron=0 ;;
-        --with-audit) audit=1 ;;
+        --with-audit) echo "bootstrap: --with-audit does nothing: the subconscious audit was retired (SIMP-D2-197)" ;;
         --stay-on-branch) stay=1 ;;
         --python) python_arg="${2:-}"; shift ;;
         --python=*) python_arg="${1#*=}" ;;
         --git-name) git_name="${2:-}"; shift ;;
         --git-email) git_email="${2:-}"; shift ;;
         --_reexec) reexec=1 ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
         *) echo "bootstrap: unknown option '$1' (try --help)" >&2; exit 2 ;;
     esac
     shift
@@ -119,7 +117,6 @@ if [ "$reexec" = 0 ]; then
         # The checkout may have changed this very script: continue with develop's copy.
         args=(--_reexec --machine "$machine" --git-name "$git_name" --git-email "$git_email")
         [ "$cron" = 0 ] && args+=(--no-cron)
-        [ "$audit" = 1 ] && args+=(--with-audit)
         [ -n "$python_arg" ] && args+=(--python "$python_arg")
         exec bash "$REPO/scripts/bootstrap.sh" "${args[@]}"
     fi
@@ -221,29 +218,30 @@ step "6/9  databases and runtime directories"
 "$PY" src/utils/agent_skills/init.py | sed -E -n 's/^  (create|skip|write) +/    \1 /p'
 ok "database/ ready"
 
-# ── 8. subconscious index ───────────────────────────────────────────────────
-step "7/9  subconscious index (first run downloads a small embedding model)"
-idx_out="$("$PY" src/utils/agent_skills/subconscious/subconscious_index.py 2>&1)" \
-    || die "subconscious index build failed:
-$idx_out"
-printf '%s\n' "$idx_out" | { grep -v -E 'HF Hub|Fetching [0-9]+ files' || true; } | sed 's/^/    /'
+# ── 8. embedding model ──────────────────────────────────────────────────────
+# Memory search and the memory-recall hook embed text with a local model that is downloaded
+# on first use (~130 MB). Loading it here, through the memory code itself, keeps that download
+# out of the first memory write or recall hook call. Cached, so a re-run loads it from disk;
+# a failure never fails the install (the first memory write downloads it then).
+step "7/9  embedding model (first run downloads about 130 MB)"
+if emb_out="$("$PY" src/utils/agent_skills/memory/embed_memory.py --content warm-up 2>&1)"; then
+    ok "embedding model ready (memory/embed_memory.py)"
+else
+    emb_err="$(printf '%s\n' "$emb_out" | nocr | sed -n 's/^ERROR //p' | head -n 1)"
+    echo "    WARN embedding model not loaded (${emb_err:-no error line; try: src/utils/agent_skills/memory/embed_memory.py --content warm-up}) — setup continues; the first memory write downloads it"
+fi
 
 # ── 9. cron / Task Scheduler ────────────────────────────────────────────────
 step "8/9  scheduled jobs (cron / Task Scheduler)"
 if [ "$cron" = 1 ] && [ "$windows" = 1 ]; then
     tasks=(-NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1)
-    [ "$audit" = 1 ] && tasks+=(-WithAudit)
     powershell "${tasks[@]}" 2>&1 | nocr | sed 's/^/    /' \
         || echo "    WARN scheduled tasks not registered (see above) — setup continues"
 elif [ "$cron" = 1 ]; then
-    if [ "$audit" = 1 ]; then
-        bash scripts/setup_cron.sh --with-audit | sed 's/^/    /' || echo "    WARN cron not installed (see above) — setup continues"
-    else
-        bash scripts/setup_cron.sh | sed 's/^/    /' || echo "    WARN cron not installed (see above) — setup continues"
-    fi
+    bash scripts/setup_cron.sh | sed 's/^/    /' || echo "    WARN cron not installed (see above) — setup continues"
 else
     if [ "$windows" = 1 ]; then
-        ok "skipped (--no-cron); install later with scripts/setup_windows_tasks.ps1 (-WithAudit for the audit)"
+        ok "skipped (--no-cron); install later with scripts/setup_windows_tasks.ps1"
     else
         ok "skipped (--no-cron); install later with scripts/setup_cron.sh"
     fi

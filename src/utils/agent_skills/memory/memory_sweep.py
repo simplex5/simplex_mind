@@ -10,7 +10,7 @@ The user's decision (2026-09-06): retiring memories is not a manual chore, but
 it is also not automatic — the weekly job compiles, the digest and the
 protocol gate surface PENDING RETIRE CANDIDATES, and the session discusses
 them by rule. No write-time auto-expiry for events; everything goes through
-this queue. Same shape as subconscious_autotune.py and the distiller queue.
+this queue. Same shape as the distiller queue.
 
 Rules (rank order; one candidate per entry, the first rule that matches):
     closed-ticket   the entry reads as unfinished business (type task, or a

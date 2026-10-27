@@ -18,7 +18,7 @@ Usage:
                                [--tree-note [NAME=]TEXT ...] [--open]
 
 sample reads conversation_history.db and hooks.db read-only and keeps the user
-messages the recall hooks would see (task notifications, harness prompts, slash
+messages the memory recall hook would see (task notifications, harness prompts, slash
 commands and harness rows dropped; short messages kept), each exact text once.
 Each message's scope is the one recall used, or would have used: the scope the
 memory-recall hook logged for it in hooks.db recall_log, else the session's
@@ -191,7 +191,7 @@ def harness_written(text: str) -> bool:
 
 
 def hook_skips(text: str) -> bool:
-    """True for a user text row the recall hooks never see as the user's words:
+    """True for a user text row the memory recall hook never sees as the user's words:
     empty, a slash command (memory_recall.main's own test), a task notification
     or harness prompt (hook_state), a harness row (conversation_db.is_harness_row:
     local-command caveats, command names, reminders), a harness-written row

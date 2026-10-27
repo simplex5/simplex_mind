@@ -16,7 +16,7 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 > - The hooks in `.claude/settings.json` declare `bash` as their shell and detect Windows by
 >   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
 >   at all**, which silently disables every registered hook in Claude Code — conversation-history
->   ingest, subconscious recall, memory recall, the session-start digest, the protocol
+>   ingest, memory recall, the session-start digest, the protocol
 >   gate, the ticket-gate, the push guard, the pip guard, the agent guard, evidence capture and the verify-gate. Nothing
 >   errors — the features just never fire.
 > - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
@@ -61,13 +61,12 @@ cd ~/projects/simplex_mind
 claude            # then type: initialize
 ```
 
-The agent asks three questions — your machine ID (`L1` = laptop 1, `D1` = desktop 1; unique
-per computer), whether to install the scheduled jobs (recommended; cron, or Task Scheduler on
-Windows), and whether to add the weekly
-subconscious audit (default no) — then runs `scripts/bootstrap.sh`. That one script switches
+The agent asks two questions — your machine ID (`L1` = laptop 1, `D1` = desktop 1; unique
+per computer) and whether to install the scheduled jobs (recommended; cron, or Task Scheduler on
+Windows) — then runs `scripts/bootstrap.sh`. That one script switches
 the fresh clone from `master` to `develop`, builds the `venv/` (requirements + the `simplex`
-CLI), writes `projects.yaml`, creates the databases, builds the search index, installs the
-scheduled jobs and runs the health check. Success ends with `RESULT: HEALTHY with 2 warning(s)` (3 when your Claude Code is newer than the version the brain was last checked against)
+CLI), writes `projects.yaml`, creates the databases, downloads the embedding model, installs the
+scheduled jobs and runs the health check. Success ends with `RESULT: HEALTHY with 1 warning(s)` (2 when your Claude Code is newer than the version the brain was last checked against)
 and `simplex_mind is initialized on machine L1`.
 
 **Then quit Claude Code and start `claude` again in the repo.** The hooks and the session
@@ -79,9 +78,8 @@ on Windows) — it is idempotent, so re-running it repairs a half-finished setup
 
 ```bash
 cd ~/projects/simplex_mind
-scripts/bootstrap.sh --machine L1                  # cron: yes, weekly audit: no
+scripts/bootstrap.sh --machine L1                  # cron: yes
 scripts/bootstrap.sh --machine L1 --no-cron        # skip cron
-scripts/bootstrap.sh --machine L1 --with-audit     # cron + weekly subconscious audit
 ```
 
 If it stops with `bootstrap: FAILED — …`, the line names the fix; see
@@ -111,7 +109,6 @@ add or change it later:
 ```bash
 # pick one:
 scripts/setup_cron.sh                 # every 5 min history ingest + Sunday memory sweep
-scripts/setup_cron.sh --with-audit    # also the Sunday subconscious audit (uses your plan)
 scripts/setup_cron.sh --print         # show the block, change nothing
 scripts/setup_cron.sh --remove        # remove it
 ```
@@ -120,13 +117,11 @@ It writes one managed block into your crontab and leaves every other line alone.
 
 **Windows:** `bootstrap.sh` registers the equivalent Task Scheduler jobs instead (per-user, no
 admin required). To add or change them later, run
-`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1` (add
-`-WithAudit` for the Sunday subconscious audit).
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1`.
 
 > This step turns on verbatim transcript storage — your prompts and the agent's responses are
 > saved to a local database. [PRIVACY.md](PRIVACY.md) lists exactly what is collected, where
-> it lives (stored locally; the weekly subconscious audit sends recent prompts to the model
-> provider to label them — PRIVACY.md says how to stop it), and how to delete any of it.
+> it lives (stored locally), and how to delete any of it.
 
 ---
 
@@ -138,10 +133,10 @@ With the venv active, from the `simplex_mind` directory:
 simplex doctor
 ```
 
-This runs a battery of health checks — databases, config, hooks, search index, venv — and prints a
+This runs a battery of health checks — databases, config, hooks, venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
-(exit 0). A fresh setup may warn `subconscious audit: never run`, `memory sweep: never run`
-(both clear after the first weekly run) and `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against).
+(exit 0). A fresh setup may warn `memory sweep: never run`
+(clears after the first weekly run) and `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against).
 
 Then see the digest your agent gets at session start:
 
@@ -181,8 +176,8 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 - **To snapshot your data** (memories, tickets, conversation history): `simplex backup`
   copies every persistent database to a timestamped folder under `database/backups/`
   (hooks.db is excluded — regenerable runtime state that self-prunes at 90 days).
-  (The JSON queues and caches under `database/memory/` — audit labels, your approved trigger
-  overlay, distiller and sweep queues — are not included; copy them by hand if you want them.)
+  (The JSON queues under `database/memory/` — the distiller and sweep queues — are not
+  included; copy them by hand if you want them.)
 - **When the agent changes something you use** (a command, the digest, a report), it hands
   you a checklist under `testing/<date>/` with `[ ]` boxes, exact commands and expected
   output. Run it, mark the boxes, paste what you saw, and send it back as

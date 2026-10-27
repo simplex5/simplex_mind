@@ -3,15 +3,14 @@
 Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
 `hooks.db` (§4 — hook-layer session state + event log, verification evidence and the agent launch log).
-Non-DB state also lives under `database/`: the subconscious index + miss-audit state (§5),
-`backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
+Non-DB state also lives under `database/`: `backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
 onboarding state) and the memory retire-sweep queue (§9) — all local, none committed.
-Also local and uncommitted: daily logs `database/memory/logs/YYYY-MM-DD.md` (memory_write), the
-personal keyword overlay `database/memory/subconscious_keywords.json` (§5), and journals under
-`logs/` (`conversation_ingest.log` via `--log`, `distiller.log`, `subconscious_audit.log`,
-`memory_sweep.log`). `subconscious_autotune_state.json` and `logs/subconscious_autotune.log`
-are leftovers of the retired autotune (SIMP-D2-130); nothing reads them and they can be
-deleted. `simplex bench` writes nothing under `database/`: its sandboxes and report live in
+Also local and uncommitted: daily logs `database/memory/logs/YYYY-MM-DD.md` (memory_write) and
+journals under `logs/` (`conversation_ingest.log` via `--log`, `distiller.log`,
+`memory_sweep.log`). Two retired systems left files behind: the autotune (SIMP-D2-130),
+`subconscious_autotune_state.json` and `logs/subconscious_autotune.log`, and the subconscious
+(SIMP-D2-197), the files listed in §5. Nothing reads them, and they can be deleted.
+`simplex bench` writes nothing under `database/`: its sandboxes and report live in
 `<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, which git ignores (config key `work_dir`, §8).
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
@@ -280,8 +279,6 @@ Managed by `src/utils/agent_skills/conversation/conversation_db.py`.
 - `agent_usage.py`: `simplex cost`, tokens per session split into main session and subagents, one session by agent (`--session`), one ticket (`--ticket`); sums `counted = 1` rows of `message_usage`; opens the DB read-only and refuses while `user_version` is below 5 (SIMP-D1-079)
 - `memory/distiller.py` — reads quiet undistilled sessions, writes `sessions.summary` + `distilled_sessions` (SIMP-D2-046)
 - `memory/recall_eval.py`: `simplex memory eval sample` reads user `text` rows read-only to sample real messages, and `report` reads the agent's own memory lookups after each message (SIMP-D1-155)
-- `subconscious/subconscious_audit.py` — weekly miss audit; reads user `text` rows read-only to label prompts (SIMP-D2-130)
-- `subconscious/subconscious_mine.py` — manual trigger-gap research
 - `doctor.py` — `conversation DB`, `ingest freshness` and `db integrity` checks; `ingest freshness` and the session digest share `conversation_ingest.ingest_health()` (read-only, SIMP-D2-147)
 
 ---
@@ -306,10 +303,10 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 
 ### Writers / Readers
 
-- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `subconscious_recall.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `pip_guard.py`, `evidence_capture.py` (evidence rows), `agent_guard.py` (launch rows, its invocation events, its degraded flag), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`; recall misses through `recall_miss.record_miss`), `memory/memory_recall.py` (`recall_log` rows), `memory/recall_miss.py` (`recall_misses`, and `recall_log` rows for `--at`)
+- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `pip_guard.py`, `evidence_capture.py` (evidence rows), `agent_guard.py` (launch rows, its invocation events, its degraded flag), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`; recall misses through `recall_miss.record_miss`), `memory/memory_recall.py` (`recall_log` rows), `memory/recall_miss.py` (`recall_misses`, and `recall_log` rows for `--at`)
 - Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), `agent_usage.py` (`simplex agents`, read-only), `memory_recall.py --explain --eval` (`recall_log`, `recall_misses`, read-only), `memory/recall_eval.py` (`recall_log` and session stamps to set each sampled message's scope, read-only), `protocol_gate.py` (`agent_launches` for its delegation check, `commit` evidence for its clear-due check), same hooks for their own state
 
-Recall hooks log every invocation as `hook = memory_recall|subconscious_recall`, `check_name = invocation`, outcome `fired`/`skipped`/`degraded`; skip reasons include `short-or-command-prompt`, `task-notification` (SIMP-D2-020), `harness-prompt` (both hooks; SIMP-D2-133, SIMP-D2-148), `no-index`, `all-pieces-cooling`, `no-match`. The agent guard logs `hook = agent_guard`, `check_name = invocation`: `fired` when it refuses, `skipped` otherwise, with reason `launch:<type>:<reason>` or `write:<type>:<reason>`, `ungated-tool` or `main-session`.
+The memory recall hook logs every invocation as `hook = memory_recall`, `check_name = invocation`, outcome `fired`/`skipped`/`degraded`; skip reasons include `short-or-command-prompt`, `task-notification` (SIMP-D2-020), `harness-prompt` (SIMP-D2-133, SIMP-D2-148), `no-match`. The agent guard logs `hook = agent_guard`, `check_name = invocation`: `fired` when it refuses, `skipped` otherwise, with reason `launch:<type>:<reason>` or `write:<type>:<reason>`, `ungated-tool` or `main-session`.
 
 ---
 
@@ -335,30 +332,13 @@ orchestrator run (external repo)
 
 ---
 
-## 5. `database/memory/subconscious_index.json` — subconscious retrieval index
+## 5. Subconscious leftovers (retired)
 
-Derived, machine-local, gitignored. Built by `subconscious/subconscious_index.py` from the
-top-level philosophy pieces in the repo's own `subconscious/` directory (`archive/` is not
-read; frontmatter carries the `moment:` and the committed generic default keywords), merged
-with this machine's personal trigger keywords from `database/memory/subconscious_keywords.json`
-(local, gitignored — personal phrasing is never committed; a leading `-` suppresses a committed
-default). Self-contained, so prompt-time recall (`subconscious_recall.py`, UserPromptSubmit
-hook, keyword-only on whole-word boundaries since SIMP-D2-130) only ever reads this index. It
-still embeds each piece's summary + body for the manual miner (`subconscious_mine.py`); recall ignores
-the embeddings.
-
-Shape: `{model, built_at, library, pieces: [{name, file, summary, moment, keywords[], source,
-text, embedding[384]}]}`. Rebuild after adding or editing pieces or the keyword overlay.
-
-Sibling state file `subconscious_audit_state.json` (also local, gitignored): the weekly miss
-audit's memory (SIMP-D2-130, replaced keyword autotune) — `{labels: {uuid: {moment, signal,
-session, ts}}, last_run, last_run_summary, last_run_error, metrics, pending: [{id, action,
-moment, phrase, support, sessions, precision, example, queued_at}], applied, rejected, expired,
-next_id, review_due, review_done_at}`; `labels` caches each prompt's model label by message uuid so a prompt is paid
-for once, `pending` holds add/remove trigger proposals awaiting user review. The queue caps at
-10; a candidate unreviewed for 28 days moves to `expired`, and one the library has moved past
-is dropped as STALE (or GONE when named in `--approve`/`--reject`). Journal:
-`logs/subconscious_audit.log`.
+The subconscious was retired on 2026-10-27 (SIMP-D2-197): its index, recall hook, miss audit
+and miner were removed. A machine that ran it may still hold `database/memory/subconscious_index.json`,
+`subconscious_audit_state.json`, `subconscious_keywords.json` and `logs/subconscious_audit*.log`;
+nothing reads or writes them, and they can be deleted. hooks.db keeps the old
+`subconscious_recall` event rows until the 90-day pruning removes them.
 
 ## 6. `database/backups/` — local DB snapshots
 

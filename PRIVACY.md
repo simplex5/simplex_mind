@@ -2,12 +2,10 @@
 
 simplex_mind is a local-first system: almost everything it collects lives under
 `database/` in this repo (SQLite files and a few JSON queues), which is gitignored runtime state; the table names the exceptions (`logs/`, `testing/`, the bench folder, the scratch folders `<repo>/.work/`, the statusline's files if you install it) — **nothing is synced, and of what it collects only the `testing/` checklists (on develop) and
-`database/memory/MEMORY.md`, which `memory_sync.py` keeps in step with memory.db, are committed**. One scheduled job sends data out: the weekly subconscious miss audit sends your
-recent prompts to the model provider to label them. A new install sets it up only if you opt in, on every OS
-(`bootstrap.sh --with-audit`, or `setup_cron.sh --with-audit` / `setup_windows_tasks.ps1 -WithAudit`). On a
-Windows machine set up before 2026-10-21 the task was registered by default, and re-running the setup without
-`-WithAudit` leaves it in place: check with `Get-ScheduledTask SimplexMind-SubconsciousAudit` in PowerShell.
-See "Where it does NOT go" for the limits and how to stop it. This file is the honest inventory.
+`database/memory/MEMORY.md`, which `memory_sync.py` keeps in step with memory.db, are committed**. No scheduled job sends data out: the weekly subconscious miss audit, which sent
+recent prompts to the model provider to label them, was retired on 2026-10-27 (SIMP-D2-197). See
+"Where it does NOT go" for what still leaves the machine and how to clear an old audit job. This file is the
+honest inventory.
 
 ## What is collected
 
@@ -19,15 +17,14 @@ See "Where it does NOT go" for the limits and how to stop it. This file is the h
 | **Memory embeddings** (vector representations of memory content) | `database/memory/memory.db` | Computed **locally** via fastembed (required dependency). Only if fastembed is missing **and** `openai` is installed **and** `OPENAI_API_KEY` is set does `embed_memory.py` use OpenAI, and memory content then goes to OpenAI. If `HELICONE_API_KEY` is also set, those calls go through Helicone (oai.helicone.ai). The first fastembed use downloads the model once. |
 | **Tickets** (work items, notes — on user-reported bugs this includes the verbatim user confirmation passed via `--user-confirmed`, kept as a closure audit line) | `database/tickets.db` per project | Written via ticket tools |
 | **Project metadata** (name, description, tech stack, ticket prefix, onboarding state) | `database/config.json` (local, never committed) | Written during onboarding via `init.py` flags |
-| **Subconscious audit labels and trigger overlay** (per prompt: message id, session id, timestamp, a moment label, and the short phrase from your prompt that signalled it; your approved trigger phrases) | `database/memory/subconscious_audit_state.json`, `database/memory/subconscious_keywords.json`, `subconscious_index.json` (derived); journal in `logs/subconscious_audit.log` | Labels come from the weekly audit's model call (see "Where it does NOT go"). The overlay is written only when you approve a proposal. Delete the state file to discard labels; the next run pays to label them again. |
-| **Hook activity log** (per-prompt hook check outcomes: hook name, outcome, short reason (for the preference detector and subconscious recall, the matched phrase from your prompt; for the agent guard, the agent type, and the name of every Skill call, plugin skills included), duration; per-session hook state incl. the session-start timestamp) | `database/hooks.db` (`hook_events`, `hook_session_state`) | Written by the registered hooks (session digest, protocol gate, subconscious recall, memory recall, ticket-gate, push guard, pip guard, evidence capture, verify-gate, agent guard), by the ticket closure guard and by the memory-write duplicate guard (verdict only, never the content); auto-pruned after 90 days; not included in `simplex backup`; delete the file to remove it |
+| **Hook activity log** (per-prompt hook check outcomes: hook name, outcome, short reason (for the preference detector, the matched phrase from your prompt; for the agent guard, the agent type, and the name of every Skill call, plugin skills included), duration; per-session hook state incl. the session-start timestamp) | `database/hooks.db` (`hook_events`, `hook_session_state`) | Written by the registered hooks (session digest, protocol gate, memory recall, ticket-gate, push guard, pip guard, evidence capture, verify-gate, agent guard), by the ticket closure guard and by the memory-write duplicate guard (verdict only, never the content); auto-pruned after 90 days, which also ages out the rows of the retired subconscious recall hook (its matched phrases); not included in `simplex backup`; delete the file to remove it |
 | **Verification evidence** (which files you or the agent edited — suffix only — and which test/lint/build commands and git commits ran, with pass/fail; the first 120 chars of the command) | `database/hooks.db` (`evidence`) | Written by the PostToolUse `evidence_capture.py` hook (SIMP-D2-042); same 90-day pruning; delete the file to remove it |
 | **Agent launch log** (per subagent launch: time, session id, tool-call id, agent type, up to 8 ticket ids named in the launch, the model and effort its definition file sets, launched or refused with the reason, and the first 200 chars of the launch description) | `database/hooks.db` (`agent_launches`) | Written by the PreToolUse `agent_guard.py` hook (SIMP-D1-079); read by `simplex agents` and the protocol gate; rows older than 90 days are removed the next time a launch is logged; not included in `simplex backup`; delete the file to remove it |
 | **Session headers, keywords and summaries** (first prompt, ticket ids, edited file names, a keyword list per session; a prose summary when you run the distiller) | `database/conversation_history.db` (`sessions.header/keywords/summary`) | Header + keywords are derived locally at ingest; the summary comes from a headless model call you start yourself (`simplex distill`) — the transcript is sent to the model provider for that call, never automatically |
 | **Memory candidates** (facts proposed by the distiller, awaiting your approve/reject) | `database/memory/distiller_state.json` (local, gitignored) | Written by `simplex distill`; approved entries move into memory.db with `provenance=distiller`; delete the file to discard the queue |
 | **Retire proposals** (memory.db entry ids + a reason per rule, awaiting your approve/reject; the rejected history) | `database/memory/memory_sweep_state.json` (local, gitignored); journal in `logs/memory_sweep.log` | Written by the weekly `memory_sweep.py` job from deterministic rules, locally; approving retires the entry softly (`is_active = 0`, row kept); delete the file to discard the queue |
 | **Manual-test checklists** (steps, your `[x]` marks and pasted terminal output; screenshots you add) | `testing/<date>/` in the repo (committed on develop only, never on master); `testing/**/evidence/` is gitignored | Written by `simplex checklist new` and by you; `simplex checklist complete` moves finished rounds into `completed/`. Remember that pasted output is committed on develop — keep secrets out of it. `simplex checklist complete` replaces your username, hostname, shell prompts and home paths with `<user>`/`<host>` before the files move (`--no-scrub` skips this) |
-| `logs/*.log` (gitignored) | one-line job journals (ingest, distiller, subconscious audit, memory sweep); `subconscious_audit.log` quotes proposed trigger phrases from your prompts | delete freely. |
+| `logs/*.log` (gitignored) | one-line job journals (ingest, distiller, memory sweep); a `subconscious_audit.log` left by the retired audit quotes trigger phrases from your prompts | delete freely. |
 | **Agent office** (only while you run `simplex office up`) | In memory only; `database/office_state.json` (port, process id, a random instance id) and `logs/office.log` (start/stop and one line per agent event: event type and agent id; rotated to `office.log.1` past 1 MB), both local and gitignored | Reads the per-agent files Claude Code writes under `~/.claude/projects/` and shows, on a page served to this computer only (127.0.0.1): each running subagent's type, the first 80 characters of its task description, and per tool call the tool name, a file's base name, the first 60 characters of a shell command, the first 30 of a search pattern, a fetched URL's host name or a skill's name. A command or pattern is cut, not cleaned: whatever its first characters hold (a folder name, a token typed on the command line) is shown on the page. No prompt text, no results, no thinking and no final answers are read out. Nothing is sent anywhere and the page loads nothing from the internet. `simplex office down` stops it and the roster is gone. |
 | **Agent bench runs** (sandbox copies of the brain's code and instruction files, fixture data only, each run's stream-json transcript, `report.md`) | `%TEMP%\simplex-bench\<UTC>\` on Windows, `$TMPDIR/simplex-bench/…` on macOS (a `/var/folders/…` path), `/tmp/simplex-bench/…` on Linux, or `--out` | Written only by `simplex bench`. Each run sends the fixture task and the copied instruction files to the model provider and spends money; `--dry-run`, `--self-test` and `--list-tasks` make no calls. Never cleaned automatically, so delete the folder when done. |
 | **Delegated-work papers** (briefs, agent reports, and review packages: the commit list, the files changed and the full diff with ten lines of context, including the content of new files that are not gitignored) | `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, ignored by git there (`"work_dir"` in `database/config.json` moves every folder under one root) | Written by `simplex review-package` and by the agents. Stays on this machine. Never cleaned automatically, not touched by `simplex history purge`, not in `simplex backup`: delete a ticket's folder when its work is done |
@@ -40,17 +37,12 @@ See "Where it does NOT go" for the limits and how to stop it. This file is the h
 - Not into git: `database/*` is gitignored (only `ARCHITECTURE.md`, `MEMORY.md`, `systems.md` are tracked). The exception is `testing/` (checklists with your pasted evidence), which is committed on develop and stripped from every master merge.
 - Not to any storage server: there is no telemetry, no sync, and no remote copy of your databases.
   The only outbound traffic is the model-provider calls below. The optional statusline, if you install it, also asks api.anthropic.com for your usage figures (see its row above).
-- Two paths send data automatically. (1) The **weekly subconscious miss audit** (Sunday 04:00;
-  cron only if installed with `--with-audit`; Windows task `SimplexMind-SubconsciousAudit`, registered
-  with `-WithAudit`, or by default on a machine set up before 2026-10-21, and never removed by a re-run)
-  sends your not-yet-labelled prompts to the model provider through headless `claude -p`: at
-  most 5 calls of 40 prompts per run, and long prompts are clipped to their first 600 and last
-  200 characters. To stop it on macOS/Linux, re-run
-  `scripts/setup_cron.sh` without `--with-audit` (the managed block is rewritten without the
-  audit line) or `scripts/setup_cron.sh --remove` to drop all simplex_mind cron jobs; on
-  Windows run `Unregister-ScheduledTask -TaskName SimplexMind-SubconsciousAudit -Confirm:$false`
-  in PowerShell.
-  (2) The **optional** OpenAI embedding fallback above, which stays off unless you configure it.
+- One path sends data automatically: the **optional** OpenAI embedding fallback above, which stays
+  off unless you configure it. The **weekly subconscious miss audit**, which sent prompts through
+  headless `claude -p`, was retired on 2026-10-27 (SIMP-D2-197) and its script removed, so a job an
+  older setup left behind can no longer run it. To clear that job, re-run `scripts/setup_cron.sh`
+  on macOS/Linux (the managed block is rewritten without the audit line) or
+  `scripts/setup_windows_tasks.ps1` on Windows (it unregisters `SimplexMind-SubconsciousAudit`).
   `simplex distill`, `simplex bench` and `simplex memory eval judge` send data only when you run
   them; the eval judge sends each sampled message, its last turns (a turn over 1,400 characters
   cut to its head and tail) and the text of the memories pooled for it, under labels with no
@@ -75,6 +67,13 @@ See "Where it does NOT go" for the limits and how to stop it. This file is the h
 - **Old autotune leftovers:** Machines that ran the pre-SIMP-D2-130 autotune may still hold
   `database/memory/subconscious_autotune_state.json` and `logs/subconscious_autotune.log`;
   nothing reads them any more, so delete them.
+- **Subconscious leftovers:** a machine that ran the subconscious before its retirement
+  (SIMP-D2-197) may still hold `database/memory/subconscious_audit_state.json` (prompt labels and
+  signal phrases), `database/memory/subconscious_keywords.json` (your trigger phrases),
+  `database/memory/subconscious_index.json` and `logs/subconscious_audit*.log`; nothing reads them
+  any more, so delete them. `database/hooks.db` also keeps the old `subconscious_recall` event
+  rows, whose reason quotes the phrase matched in your prompt, until the 90-day pruning removes
+  them; delete hooks.db to remove them sooner.
 - **Everything:** deleting the `database/` directory removes the databases and queues on this machine; `init.py` recreates empty scaffolding. `logs/`, `testing/`, the scratch folders `.work/`, any bench folder and the statusline's files are separate: see their rows above.
 
 ## Multi-machine note

@@ -2,9 +2,10 @@
 Tool: Hook State Store (database/hooks.db)
 Purpose: Durable per-session state + append-only event log for the hook layer
          (SIMP-D2-038). Replaces the per-session temp-JSON files that
-         protocol_gate and subconscious_recall kept in the system temp dir —
-         those leaked forever (never cleaned), died on temp wipes, and left no
-         queryable trail of what the enforcement layer actually did.
+         protocol_gate and subconscious_recall (retired since, SIMP-D2-197)
+         kept in the system temp dir — those leaked forever (never cleaned),
+         died on temp wipes, and left no queryable trail of what the
+         enforcement layer actually did.
 
 Six tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
@@ -15,10 +16,9 @@ Six tables:
         their file suffix, test/lint/build runs with pass/fail, and commits, written by
         evidence_capture.py (PostToolUse) and read by verification_stop.py. This is the
         measurement substrate the reports batch called for: gate fire rates
-        decide warn->deny, invocation latency decides the warm-daemon question,
-        piece injection counts decide whether subconscious pieces earn their
-        keep. Rows older than RETENTION_DAYS are pruned opportunistically on
-        write, so the log stays bounded (no new unbounded-growth store).
+        decide warn->deny, invocation latency decides the warm-daemon question.
+        Rows older than RETENTION_DAYS are pruned opportunistically on write,
+        so the log stays bounded (no new unbounded-growth store).
     agent_launches — one row per subagent launch the agent guard saw
         (SIMP-D1-079): the agent type, the ticket named in its prompt, the model
         and effort its definition file sets, and whether it was launched or
@@ -202,7 +202,7 @@ def is_task_notification(prompt: str) -> bool:
     ``[SYSTEM NOTIFICATION - NOT USER INPUT]`` preamble. Measured 2026-09-08:
     one session had 6 user prompts but 25 fires of each recall hook, the tail of
     them hours after the last real prompt, each spending the once-per-session
-    injection budget on an agent's vocabulary. Recall hooks skip these; the
+    injection budget on an agent's vocabulary. The memory recall hook skips these; the
     outcome is logged as ``task-notification`` so hooks.db shows the skip.
 
     A preamble of any length inside TASK_NOTIFICATION_HEAD_CHARS is accepted,

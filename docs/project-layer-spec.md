@@ -271,8 +271,8 @@ claude_code:
     the generation record instead.
   - Headless `claude -p` sessions load every server in `.mcp.json` **without** any approval (C4). A headless
     run started in the brain folder therefore gets the active project's servers. That is harmless for the
-    brain's headless runs today: the distiller, the subconscious audit (through the distiller's runner) and the
-    bench all run in temporary folders (`distiller.py`, `agent_bench.py`). It is also the reason
+    brain's headless runs today: the distiller and the
+    bench both run in temporary folders (`distiller.py`, `agent_bench.py`). It is also the reason
     generated servers come only from registered projects (section 8).
 - A server already registered by hand in Claude Code's local scope for the brain folder is removed there
   (`claude mcp remove --scope local <name>`) when a manifest declares it, or it would be registered twice

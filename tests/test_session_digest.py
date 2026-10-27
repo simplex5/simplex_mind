@@ -305,50 +305,22 @@ def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
     assert "PENDING RETIRE CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
 
 
-# ── subconscious section (SIMP-D2-130) ──────────────────────────────────────
+# ── subconscious retired (SIMP-D2-197) ──────────────────────────────────────
 
-def _subconscious_root(root, audit_state=None):
+def test_retired_subconscious_leaves_no_digest_section(isolated_digest):
+    """Pieces with no index and an old audit state with a failure, pending
+    candidates and a review date due: the digest shows none of it."""
     import json
-    import os
-    lib = root / "subconscious"
-    lib.mkdir(exist_ok=True)
-    piece = lib / "03-risk-triage.md"
-    piece.write_text("---\nname: risk-triage\n---\nbody\n", encoding="utf-8")
-    mem = root / "database" / "memory"
-    mem.mkdir(parents=True, exist_ok=True)
-    (mem / "subconscious_index.json").write_text(
-        json.dumps({"built_at": "2026-09-27T12:00:00+00:00", "pieces": []}), encoding="utf-8")
-    old = 1722211200  # 2024-07-29 — the piece predates the index build above
-    os.utime(piece, (old, old))
-    if audit_state is not None:
-        (mem / "subconscious_audit_state.json").write_text(json.dumps(audit_state), encoding="utf-8")
-    return lib
-
-
-def test_readme_edit_does_not_flag_index_stale(isolated_digest):
-    lib = _subconscious_root(isolated_digest)
-    (lib / "README.md").write_text("docs edited just now\n", encoding="utf-8")
-    assert session_digest._check_subconscious_index_staleness() == []
-    (lib / "03-risk-triage.md").write_text("---\nname: risk-triage\n---\nedited\n", encoding="utf-8")
-    assert session_digest._check_subconscious_index_staleness()[0].startswith("SUBCONSCIOUS INDEX STALE")
-
-
-def test_audit_section_shows_pending_failure_and_review_due(isolated_digest):
-    _subconscious_root(isolated_digest, audit_state={
+    lib = isolated_digest / "subconscious"
+    lib.mkdir()
+    (lib / "03-risk-triage.md").write_text("---\nname: risk-triage\n---\nbody\n", encoding="utf-8")
+    (isolated_digest / "database" / "memory" / "subconscious_audit_state.json").write_text(json.dumps({
         "last_run": "2026-09-27T23:00:00+00:00", "last_run_summary": "labelled 1 new prompt(s)",
         "last_run_error": {"at": "2026-09-28T04:00:00+00:00", "error": "claude exited 1: Not logged in"},
-        "pending": [{"id": 2}], "review_due": "2026-01-01"})
-    lines = session_digest._get_subconscious_status()
-    text = "\n".join(lines)
-    assert "SUBCONSCIOUS AUDIT FAILED [2026-09-28]: claude exited 1: Not logged in" in text
-    assert "Subconscious audit last run: 2026-09-27" in text
-    assert "PENDING SUBCONSCIOUS CANDIDATES: 1" in text
-    assert "SUBCONSCIOUS REVIEW DUE (since 2026-01-01)" in text
-
-
-def test_review_due_in_future_stays_quiet(isolated_digest):
-    _subconscious_root(isolated_digest, audit_state={"pending": [], "review_due": "2999-01-01"})
-    assert not any("REVIEW DUE" in line for line in session_digest._get_subconscious_status())
+        "pending": [{"id": 2}], "review_due": "2026-01-01"}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "Open: 0" in out                     # the digest itself rendered
+    assert "subconscious" not in out.lower()
 
 
 # ── SIMP-D2-147: ingest staleness line ───────────────────────────────────────

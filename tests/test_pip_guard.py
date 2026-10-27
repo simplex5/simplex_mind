@@ -374,7 +374,7 @@ def test_doctor_requires_the_registration(tmp_path):
     import doctor
     root = tmp_path / "brainroot"
     (root / ".claude").mkdir(parents=True)
-    names = ("session_digest.py subconscious_recall.py protocol_gate.py conversation_ingest.py "
+    names = ("session_digest.py protocol_gate.py conversation_ingest.py "
              "pretooluse_gate.py push_guard.py memory_recall.py evidence_capture.py "
              "verification_stop.py agent_guard.py")
     settings = root / ".claude" / "settings.json"

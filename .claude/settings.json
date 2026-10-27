@@ -34,12 +34,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; esac",
-            "shell": "bash",
-            "timeout": 20
-          },
-          {
-            "type": "command",
             "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; esac",
             "shell": "bash",
             "timeout": 30

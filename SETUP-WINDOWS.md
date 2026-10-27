@@ -79,15 +79,13 @@ What differs on Windows:
   registers per-user Task Scheduler tasks (no admin, idempotent): `SimplexMind-Ingest` (every
   5 min, the crash-recovery safety net; the **Stop hook** remains the primary ingest path) and
   `SimplexMind-MemorySweep` (Sunday 04:30 weekly retire proposal for memory.db, a pending queue
-  you approve in-session). `SimplexMind-SubconsciousAudit` (Sunday 04:00, at most 5 headless
-  `claude -p` calls per run that spend your plan) is registered only on an explicit yes:
-  `--with-audit` passes `-WithAudit`. Without it the audit is not registered, and an audit task
-  registered earlier is left alone. The script also unregisters the old `SimplexMind-Autotune`
-  task. All run the venv's `pythonw.exe` windowless and log to `logs/`. `--no-cron` skips the
-  step; run the same `powershell` line later (add `-WithAudit` for the audit). Skipping it is
-  acceptable: ingest still works via the Stop hook; the sweep and the audit then run only by
-  hand (`venv/Scripts/python.exe src/utils/agent_skills/memory/memory_sweep.py`,
-  `venv/Scripts/python.exe src/utils/agent_skills/subconscious/subconscious_audit.py`).
+  you approve in-session). The script also unregisters the tasks of retired jobs it finds:
+  the old `SimplexMind-Autotune` and `SimplexMind-SubconsciousAudit` (the subconscious was
+  retired on 2026-10-27, SIMP-D2-197), so re-running it cleans up a machine set up earlier.
+  All run the venv's `pythonw.exe` windowless and log to `logs/`. `--no-cron` skips the
+  step; run the same `powershell` line later. Skipping it is
+  acceptable: ingest still works via the Stop hook; the sweep then runs only by
+  hand (`venv/Scripts/python.exe src/utils/agent_skills/memory/memory_sweep.py`).
 - **Agent guard, plugin switch, scratch folder:** the same as on macOS/Linux (SETUP.md, "What the repo's settings change in Claude Code"). The scratch folder is `.work\<TICKET-ID>\` inside the repository the ticket belongs to.
 
 Then the projects: a new one with SETUP.md [Add a project](SETUP.md#add-a-project), one already
@@ -97,12 +95,12 @@ used on another machine with
 ## Verify the installation
 
 For overall health, `simplex doctor` is the one-shot check; the installer runs it as its last
-step. Its first line reads `simplex_mind doctor — 32 checks`: read-only
+step. Its first line reads `simplex_mind doctor — 30 checks`: read-only
 subsystem checks (databases, transcript ingest discovery and freshness, the installed Claude Code version against the last one checked, hooks, venv drift, git identity, branch mapping, the weekly
-subconscious-audit and memory-sweep state, the statusline copy against the repo's, the memory tree, master free of the develop-only `testing/` tree) with a
+memory-sweep state, the statusline copy against the repo's, the memory tree, master free of the develop-only `testing/` tree) with a
 one-line fix per failure, exit 1 when
 degraded. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh
-setup may warn `subconscious audit: never run`, `memory sweep: never run` (both clear after the
+setup may warn `memory sweep: never run` (clears after the
 first weekly run) and `claude code: verified against <version>, installed <newer>` (your Claude
 Code is newer than the version the hooks and the ingester were last checked against). `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
 (`venv\Scripts\Activate.ps1` in PowerShell) once per terminal, or run

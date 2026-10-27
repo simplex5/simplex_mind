@@ -28,41 +28,8 @@ newest files first, and a folder with transcripts but no cwd is reported as a `W
 log instead of dropped silently — SIMP-L3-016), hooks auto-select the venv's interpreter, else `py`
 vs `python3`, via uname (the Windows venv arm since SIMP-L3-050), settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
 `scripts/setup_windows_tasks.ps1` registers Task Scheduler mirrors of the cron jobs
-(SimplexMind-Ingest 5-min safety net, SimplexMind-SubconsciousAudit Sun 4am only with `-WithAudit`,
-SimplexMind-MemorySweep Sun 4:30am; venv pythonw, per-user); it unregisters the retired SimplexMind-Autotune task
-the audit replaced. Onboarding: `scripts/bootstrap.sh` in Git Bash (SETUP.md "Initialize", SETUP-WINDOWS.md).
-
-**Subconscious** (`src/utils/agent_skills/subconscious/` + `subconscious/` library): context-
-triggered reasoning-philosophy injection. Piece library (markdown) lives
-canonically in the repo root `subconscious/` directory — migrated in-repo 2026-07-16
-(SIMP-L1-019); the projects.yaml `subconscious:` key and `get_subconscious_source()` were
-removed. Trigger keywords are two layers (SIMP-D1-045/046, 2026-07-16): generic defaults in
-piece frontmatter (committed — works out of the box) + personal phrasing in the local
-gitignored overlay `database/memory/subconscious_keywords.json` (a leading `-` suppresses a
-committed default), merged at index build. Indexer (`simplex subconscious index`) reads only
-top-level `subconscious/*.md` into `database/memory/subconscious_index.json` (derived,
-gitignored — rebuild once per machine and after piece/keyword edits; still stores embeddings
-for the manual miner); `subconscious_recall.py` runs as a UserPromptSubmit hook, keyword-only on
-whole-word boundaries, injects ≤2 matching pieces, each re-armed 30 eligible prompts after it
-fired (SIMP-D2-074), logs matched keywords per piece (`risk-triage[can you review]`), fails open.
-**Redesigned 2026-09-27 (SIMP-D2-130):** pieces carry a `moment:` field; only `risk-triage` and
-`attack-your-conclusion` are live (`moment: review_request`, data-chosen triggers), the other 8
-sit in `subconscious/archive/`. The first audit of 691 real prompts found corrections (82) and
-bug reports (70) almost never phrased the same way twice, so those moments moved to always-on
-CLAUDE.md rules; old triggers fired on 46% of prompts at 0.11–0.25 precision, the review
-triggers measure recall 0.55 / precision 0.70. The embedding rescue (bge-small 0.60–0.69 on
-every reasoning-flavoured prompt, ~1 rescue/week for ~1.1 s per no-match prompt) and prefix
-matching ("diff" fired on "different") were removed. The weekly **miss audit**
-(`subconscious_audit.py`, `simplex subconscious audit`, Sun 4am; replaced keyword autotune)
-labels unlabelled real prompts via headless `claude -p` (correction / bug_report /
-review_request / none, cached by message uuid), scores triggers per moment, and queues
-add/remove proposals — applied to the overlay only after in-session approval. Unattended spend
-capped at 5 model calls per run (~200 prompts), a documented exception to the distiller's
-never-unattended rule (user decision 2026-09-27). State
-`database/memory/subconscious_audit_state.json`, journal `logs/subconscious_audit.log`;
-session_digest `## Subconscious` section (pending candidates, failures, `SUBCONSCIOUS REVIEW
-DUE` 14 days after the first run), protocol_gate `subconscious_audit` check, doctor
-`subconscious audit` check.
+(SimplexMind-Ingest 5-min safety net, SimplexMind-MemorySweep Sun 4:30am; venv pythonw, per-user); it
+unregisters the tasks of retired jobs, SimplexMind-Autotune and SimplexMind-SubconsciousAudit (SIMP-D2-197). Onboarding: `scripts/bootstrap.sh` in Git Bash (SETUP.md "Initialize", SETUP-WINDOWS.md).
 
 **Recall eval** (`memory/recall_eval.py`, `simplex memory eval`, SIMP-D1-155, 2026-10-23;
 extended SIMP-D1-161/165/168/171): measures whether a recall system shows memories relevant to the
@@ -77,7 +44,7 @@ floor 0.55 (SIMP-D1-172), then V6 (SIMP-D1-173). Output in `database/memory/eval
 
 **Memory retire sweep** (`memory/memory_sweep.py` + `memory/memory_restore.py`, SIMP-D2-102/103,
 2026-09-06, user decision: retirement is a conversation, never a chore and never automatic):
-weekly cron (Sun 04:30, beside the subconscious audit; `SimplexMind-MemorySweep` on Windows) compiles a retire
+weekly cron (Sun 04:30; `SimplexMind-MemorySweep` on Windows) compiles a retire
 PROPOSAL from deterministic rules — `closed-ticket` (pending-wording task/event/decision whose
 cited tickets are all done/wont_fix), `duplicate-of` (older twin ≥ 0.85 covered by a newer
 visible entry), `stale-event` (event > 45 days, importance ≤ 8); preferences never proposed —
@@ -142,8 +109,8 @@ the agent declares Bash and none is found.
 **Protocol enforcement layer** (SIMP-D2-017, 2026-07-26): hooks enforce what instructions
 couldn't. SessionStart hook auto-injects `session_digest.py` (start protocol can no longer be
 skipped); `memory/protocol_gate.py` on UserPromptSubmit machine-counts the 5-ticket memory
-cadence (`tickets.resolved_at` vs `MAX(memory_entries.created_at)`), re-surfaces pending
-subconscious trigger candidates mid-session, and detects harness-auto-memory-instead-of-memory.db
+cadence (`tickets.resolved_at` vs `MAX(memory_entries.created_at)`), re-surfaced pending
+subconscious trigger candidates mid-session (until SIMP-D2-197 retired the subconscious), and detects harness-auto-memory-instead-of-memory.db
 substitution. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
 always fail-open. Born from the 2026-07-26 breakdown: a ~5-hour session wrote zero memory.db
 entries while following the ticket protocol perfectly — response-shaped instructions fire,
@@ -355,7 +322,7 @@ digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, 
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (writes the local `active_project`
 setting and generates the project's files beside other projects'; `--clear` clears the setting only), `project clean
-<name>|--all` (removes generated files; back to branch mode: `--clear`, `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `subconscious index|audit`, `bench`
+<name>|--all` (removes generated files; back to branch mode: `--clear`, `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `bench`
 (SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
 reporting `Binary file matches`). `doctor.py` runs 32 health checks with per-check remediation, exit 1 when degraded;
@@ -377,14 +344,16 @@ switched on and off, doctor's project-layer lines OK both ways (refuses unless `
 
 **Initialize, macOS/Linux and since SIMP-L3-050 Windows** (SIMP-L3-005/002/003/004, 2026-09-28 — born from a buggy first macOS
 setup on L3): the user clones, opens Claude Code and says "initialize"; the agent asks machine ID
-/ cron / audit and runs `scripts/bootstrap.sh --machine <ID>` (SETUP.md "Initialize"): develop
+and cron and runs `scripts/bootstrap.sh --machine <ID>` (SETUP.md "Initialize"): develop
 checkout, Python ≥ 3.10 discovery (Apple's 3.9 skipped), venv + requirements + dev tools +
 editable install, `projects.yaml`, repo-local simplex5 identity when none is set, init.py,
-subconscious index, `scripts/setup_cron.sh` (one path-labelled managed crontab block; the paid
-weekly audit only with `--with-audit`), mark onboarded, doctor. Idempotent: re-running repairs a
+an embedding-model warm-up (`memory/embed_memory.py --content warm-up`, so the model downloads
+during setup, not in the first recall hook), `scripts/setup_cron.sh` (one path-labelled managed
+crontab block), mark onboarded, doctor (the subconscious index step and the `--with-audit` opt-in
+went with SIMP-D2-197, the warm-up replaced the download the index step used to do). Idempotent: re-running repairs a
 half-finished setup. Since 2026-10-21 (SIMP-L3-050) the same script is the Windows installer, run in Git Bash:
 Python through the py launcher, `venv/Scripts/python.exe`, and `scripts/setup_windows_tasks.ps1` in place of
-cron (its audit task only with `-WithAudit`); the Windows hook arm runs `venv/Scripts/python.exe`, else `py`. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
+cron; the Windows hook arm runs `venv/Scripts/python.exe`, else `py`. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
 (CLAUDE.md/AGENTS.md macOS/Linux note) to run tools as `venv/bin/python`. Checklist scaffolds pick
 venv/bin vs venv/Scripts by platform. Linux is verified by CI only (no local Linux on L3). Since 2026-09 the suite is hermetic by fixture: autouse conftest
 isolation points memory_db/hook_state/conversation_db at tmp DBs and a session guard fails the run on any new
@@ -545,4 +514,16 @@ develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). A 
 
 ## Retired Systems
 
-*No systems retired yet.*
+**Subconscious** (retired 2026-10-27, SIMP-D2-197, user decision; why: its two live review pieces
+repeated CLAUDE.md's always-on "Before you send" items, and its weekly audit cost model calls every
+Sunday): context-triggered reasoning-piece injection, made of a piece library in the repo root
+`subconscious/` (SIMP-L1-019), a keyword-only UserPromptSubmit hook (`subconscious_recall.py`), a
+derived index with a personal keyword overlay (SIMP-D1-045/046), and from 2026-09-27 a weekly paid
+miss audit that labelled real prompts with headless `claude -p` and queued trigger proposals
+(SIMP-D2-130, which also moved corrections and bug reports to always-on CLAUDE.md rules). The
+engine, the hook, `simplex subconscious index|audit`, the cron line and
+`SimplexMind-SubconsciousAudit` task (the setup scripts now remove them), the digest's
+`## Subconscious` section, the protocol gate's candidates check and doctor's two checks were
+removed; every piece's text stays in `subconscious/archive/`, and the machine-local leftovers
+(`subconscious_index.json`, `subconscious_audit_state.json`, `subconscious_keywords.json`,
+`logs/subconscious_audit*.log`) are read by nothing.

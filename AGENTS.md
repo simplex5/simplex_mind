@@ -94,7 +94,7 @@ At the start of every new session:
    is missing or `onboarding_complete` is not `true`:
    - **Fresh clone** (digest line `ONBOARDING INCOMPLETE`): no `projects.yaml` and no recorded
      tickets or memory. Tell the user the checkout is not initialized; when they say
-     **"initialize"**, run SETUP.md → *Initialize*: ask machine ID / cron / audit, then run
+     **"initialize"**, run SETUP.md → *Initialize*: ask machine ID / cron, then run
      `scripts/bootstrap.sh --machine <ID>` (every OS; in Git Bash on Windows), then ask
      them to restart the agent. Create no tickets or memory until it finishes. Empty DB files
      prove nothing: the session hooks create them on first launch (SIMP-L3-002).
@@ -106,7 +106,7 @@ At the start of every new session:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
    ```
-   This outputs: the branch, with a `RESUME: <ID> (<title>), noted <UTC time>: <note>` line under it when an open, in-progress, blocked or parked ticket carries a note starting `HAND-OVER:` from the last 7 days (the newest one, cut at 300 characters; read that ticket's notes first), open tickets (count + critical/high, open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line — open considerations are left out of `Open: N`, SIMP-D2-157 — open findings, AWAITING YOUR CONFIRMATION with checklist paths — capped at 50 rows; a longer queue ends with `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / subconscious-audit / memory-sweep queues when non-empty.
+   This outputs: the branch, with a `RESUME: <ID> (<title>), noted <UTC time>: <note>` line under it when an open, in-progress, blocked or parked ticket carries a note starting `HAND-OVER:` from the last 7 days (the newest one, cut at 300 characters; read that ticket's notes first), open tickets (count + critical/high, open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line — open considerations are left out of `Open: N`, SIMP-D2-157 — open findings, AWAITING YOUR CONFIRMATION with checklist paths — capped at 50 rows; a longer queue ends with `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / memory-sweep queues when non-empty.
 
 2. **Load project config:**
    The digest from step 1 already includes the active project's ref file verbatim under a `[ref-file: … injected — N lines]` marker. Follow it. Only if that says MISSING or none, read `projects.yaml` and `<path>/<ref_file>` yourself and run `doctor.py`.
@@ -271,7 +271,6 @@ python3 src/utils/agent_skills/memory/memory_sync.py --dry-run # preview
 headless model pass over quiet, undistilled sessions and writes a prose session summary plus
 memory CANDIDATES to a pending queue — nothing reaches memory.db until the user approves
 (`--review`, then `--approve <id>` / `--reject <id>`). Never run it unattended; it spends tokens.
-(The weekly subconscious audit is the one bounded exception — see Subconscious.)
 
 **Bench (manual, SIMP-D2-126):** `simplex bench` spends money on every run except `--dry-run`,
 `--self-test` and `--list-tasks`; run it only when the user asks. Capped by `--budget-usd` per
@@ -319,10 +318,6 @@ Reply with ids to flip, or "run it".
 - `rec` is `keep` or `retire`; `why` ≤ 8 words. Start from the tool's `default_rec` /
   `default_why` and override after reading the entry — the override is what `why` explains.
 - Rows sort `keep` first, then rule rank (closed-ticket, duplicate-of, stale-event), then id.
-- Subconscious audit trigger candidates use the same block titled `TRIGGER PROPOSAL`, with
-  columns `id | action | moment | phrase | support | sessions | precision | rec | why`
-  (`rec` is `add`, `remove` or `reject`) and a
-  `Run: simplex subconscious audit --approve … --reject …` line.
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Read and edit `database/memory/MEMORY.md` directly.
@@ -521,64 +516,11 @@ intent, and names the exact command for every step. Every claim needs a source.
 
 ---
 
-## Subconscious — Context-Triggered Reasoning Philosophy
+## Subconscious (retired)
 
-A small library of reasoning-craft "pieces" is matched against the user's prompt when it
-signals a **moment** keywords can recognise — today only review requests ("can you review",
-"audit", "sanity check"), which match `risk-triage` and `attack-your-conclusion`. Corrections
-and bug reports are always-on rules under Your Behavior instead (SIMP-D2-130).
-
-> **IMPORTANT — this is NOT automatic outside Claude Code.** The matcher runs from a
-> `UserPromptSubmit` hook configured in `.claude/settings.json`, and **only Claude Code
-> executes that hook.** In Codex, Cursor, Windsurf and similar, nothing fires it and no
-> pieces are ever injected. Unlike conversation ingest, there is **no cron fallback** —
-> manual invocation is the only path. The script takes a JSON payload on **stdin** (it has
-> no CLI flags), so run it yourself like this:
->
-> ```bash
-> echo '{"prompt": "<the user request, verbatim>", "session_id": "<stable id for this session>"}' \
->   | python3 src/utils/agent_skills/subconscious/subconscious_recall.py
-> ```
->
-> Keep `session_id` stable for the whole session — it backs the per-piece cooldown (a piece
-> re-arms 30 eligible prompts after it fired, SIMP-D2-074), so a changing value re-injects the
-> same pieces repeatedly. Do this whenever the user asks for a review or an evaluation.
->
-> **It fails silently by design**, so no output is ambiguous. It prints nothing when the prompt
-> is under `MIN_PROMPT_WORDS`, starts with `/`, or matches no piece — and *also* when
-> `database/memory/subconscious_index.json` is missing. That index is derived and gitignored,
-> so on a fresh clone it does not exist yet and every call is a silent no-op until you build it
-> once with `subconscious_index.py` (see below). Never read silence as "no relevant pieces."
->
-> Never assume a piece is already in your context because this document describes the
-> mechanism — in your runtime, nothing ran it.
-
-- **Library:** top-level `subconscious/*.md` — committed, canonical. Retired pieces live in
-  `subconscious/archive/` and are never indexed.
-- **Engine:** `src/utils/agent_skills/subconscious/subconscious_recall.py` — keyword-only,
-  whole-word matching, at most 2 pieces, each re-armed after 30 eligible prompts
-  (SIMP-D2-074), skips task notifications (SIMP-D2-020) and harness-sent prompts (SIMP-D2-148), always fails open.
-- **Piece format:** frontmatter (`name`, `summary`, `moment`, `keywords`, `source`) + prose body.
-- **Keywords are two layers:** frontmatter `keywords:` = committed generic defaults; personal
-  tuning lives in the gitignored overlay `database/memory/subconscious_keywords.json`
-  (`{"<piece-name>": ["phrase", "-suppressed default"]}`), merged at index build. Never commit
-  personal phrasing.
-- **Rebuild after editing pieces or the overlay:** `python3 src/utils/agent_skills/subconscious/subconscious_index.py`
-
-**Miss audit (weekly, SIMP-D2-130):** `subconscious_audit.py` (`simplex subconscious audit`)
-labels the user's new real prompts with a headless `claude -p` call (correction / bug_report /
-review_request / none), caches each label, scores the live triggers per moment and queues
-add/remove trigger proposals. The Sunday 04:00 scheduled run is capped at 5 model calls — the
-one bounded exception to never-unattended spend. When the digest shows `PENDING SUBCONSCIOUS
-CANDIDATES`, run `simplex subconscious audit --review --json`, render the MANDATORY proposal
-table (TRIGGER PROPOSAL variant) and resolve with `--approve`/`--reject <id|all>`; never approve
-on your own. `--report` shows recall/precision and example misses. When the digest shows
-`SUBCONSCIOUS REVIEW DUE`, show the user `--report`, record their keep-or-retire decision, then
-`--review-done`.
-
-**Growth loop:** a durable reasoning lesson becomes a new piece only if its moment is
-keyword-recognisable (the audit's labels show whether it is); otherwise it belongs in the
-always-on rules. `subconscious_mine.py` remains a manual research tool.
+- Retired on 2026-10-27 (SIMP-D2-197): no hook, index, audit or `simplex subconscious` command remains.
+- Every piece's text is kept for reading in `subconscious/archive/`; nothing indexes or injects it.
+- Review moments are covered by the always-on "Before you send" items under Your Behavior.
 
 ---
 
@@ -788,7 +730,7 @@ The venv installs a `simplex` command (`pip install -e .`) fronting every brain 
 `simplex doctor`, `status`, `digest`, `init`, `backup`, `distill`, `bench` (spends money),
 `ticket create|list|read|update|merge`, `memory write|search|read|sync|retire|restore|sweep|explain|miss|tree|battery|eval` (`memory eval judge` spends money),
 `history ingest|search|stats|purge`, `checklist new|complete|audit|marks`,
-`subconscious audit|index`, `agents`, `cost`, `ci` (local CI posted as a GitHub commit status), `office up|down|status`, `review-package` (Claude Code's review hand-over), `project add|use|clean|list` (`project add` registers a project with no brain branch; `project use <name>` writes the local `active_project` setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects; it refuses a project whose old brain branch still carries more than its systems.md section; `--clear` clears the setting only; `project clean <name>|--all` removes generated files; back to branch mode: `project use --clear`, `project clean --all`, `git checkout <branch>`);
+`agents`, `cost`, `ci` (local CI posted as a GitHub commit status), `office up|down|status`, `review-package` (Claude Code's review hand-over), `project add|use|clean|list` (`project add` registers a project with no brain branch; `project use <name>` writes the local `active_project` setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects; it refuses a project whose old brain branch still carries more than its systems.md section; `--clear` clears the setting only; `project clean <name>|--all` removes generated files; back to branch mode: `project use --clear`, `project clean --all`, `git checkout <branch>`);
 `simplex --help` lists the full table. The CLI forces UTF-8 output, so piping it in Git Bash
 is safe (SIMP-D2-104). For agents without a hook system this CLI is the most convenient entry point. The
 script paths in this file remain canonical and always work without the install.
@@ -1006,7 +948,7 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- AGENTS.md                          <- this file — Codex/Cursor/Windsurf instructions
 |-- PRIVACY.md                         <- what is stored, where, how to remove it
 |-- projects.yaml                      <- maps project names -> paths (local, gitignored)
-|-- subconscious/                      <- reasoning-philosophy piece library (canonical, committed)
+|-- subconscious/                      <- retired reasoning pieces, kept for reading in archive/ (SIMP-D2-197)
 |-- pyproject.toml                     <- `simplex` CLI entry point, pytest/ruff config
 |-- .github/workflows/ci.yml           <- cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job with the readiness check on ubuntu, macos and windows
 |-- .claude/                           <- Claude Code only: settings.json hook registrations + subagent definitions (other agents: ignore)
@@ -1015,8 +957,8 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- testing/                           <- manual-test checklists by day (develop only; never on master)
 |-- scripts/
 |   |-- bootstrap.sh                   <- one-command initialize on macOS, Linux and Windows (Git Bash) (SETUP.md "Initialize"), idempotent
-|   |-- setup_cron.sh                  <- macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30, audit opt-in
-|   |-- setup_windows_tasks.ps1        <- Task Scheduler: Ingest every 5 min, MemorySweep Sun 04:30, SubconsciousAudit Sun 04:00 only with -WithAudit
+|   |-- setup_cron.sh                  <- macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30
+|   |-- setup_windows_tasks.ps1        <- Task Scheduler: Ingest every 5 min, MemorySweep Sun 04:30
 |   +-- statusline.sh                  <- reference copy of the Claude Code statusline (other agents: ignore)
 |-- database/
 |   |-- memory/
@@ -1035,7 +977,6 @@ simplex_mind/                          <- brain repo (agent launches here)
     |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook; distiller.py, memory_retire/restore/sweep.py, memory_tree*.py, recall_battery.py, recall_eval.py)
     |-- tickets/                       <- ticket tools (pretooluse_gate.py is a Claude Code hook)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
-    |-- subconscious/                  <- context-triggered philosophy: index, recall hook, miner, miss audit
     |-- git_commit.py                  <- git operations
     |-- agent_office/                  <- simplex office: shows Claude Code's running subagents on a local page (reads Claude Code's files; other agents: nothing to show)
     |-- agent_bench.py                 <- simplex bench: sandboxed subagent model/effort benchmark (spends money)

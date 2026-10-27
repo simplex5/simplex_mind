@@ -19,10 +19,15 @@ TASKS = "-NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps
 # One fake interpreter for the base Python and the venv's: it logs its argv, answers a
 # -c query with a version line (\r\n on Windows, as Windows Python prints), and turns
 # `-m venv DIR` into DIR/<layout> holding a copy of itself. The memory tree upkeep
-# (`... memory_tree_cli.py maintain`) exits with FAKE_MAINTAIN_EXIT.
+# (`... memory_tree_cli.py maintain`) exits with FAKE_MAINTAIN_EXIT; the embedding warm-up
+# (`... embed_memory.py --content warm-up`) prints an ERROR line and exits 1 when FAKE_EMBED_EXIT=1.
 FAKE_PYTHON = """#!/bin/sh
 echo "$0 $*" >> "$FAKE_LOG"
 if [ "$2" = maintain ]; then echo "OK no memories yet: nothing to build or file"; exit "${FAKE_MAINTAIN_EXIT:-0}"; fi
+if [ "$2" = --content ]; then
+  if [ "${FAKE_EMBED_EXIT:-0}" = 0 ]; then echo "OK Success"; else echo "ERROR fastembed failed: no network"; fi
+  exit "${FAKE_EMBED_EXIT:-0}"
+fi
 case "$1" in
   -c) printf '3.12.4%s\\n' "$FAKE_CR" ;;
   -m) if [ "$2" = venv ]; then mkdir -p "$3/$FAKE_VENV_SUB" && cp "$0" "$3/$FAKE_VENV_SUB/$FAKE_VENV_EXE"; fi ;;
@@ -95,7 +100,7 @@ def boot(tmp_path):
     ps_log = tmp_path / "powershell.log"
 
     def run(*args, system="MINGW64_NT-10.0-19045", py_has="-3.12", ps_exit=0, py_prints="", cygpath=False,
-            maintain_exit=0):
+            maintain_exit=0, embed_exit=0):
         windows = system.startswith("MINGW")
         _exe(stubs / "uname", f"#!/bin/sh\necho {system}\n")
         if cygpath:
@@ -112,6 +117,7 @@ def boot(tmp_path):
                "GIT_CONFIG_NOSYSTEM": "1", "FAKE_LOG": str(log), "FAKE_PS_LOG": str(ps_log),
                "FAKE_BASE": str(base), "FAKE_PY_HAS": py_has, "FAKE_PS_EXIT": str(ps_exit),
                "FAKE_PY_PRINTS": py_prints, "FAKE_MAINTAIN_EXIT": str(maintain_exit),
+               "FAKE_EMBED_EXIT": str(embed_exit),
                "FAKE_CR": "\r" if windows else "",
                "FAKE_VENV_SUB": "Scripts" if windows else "bin",
                "FAKE_VENV_EXE": "python.exe" if windows else "python"}
@@ -138,7 +144,7 @@ def test_windows_takes_python_from_the_py_launcher_and_builds_venv_scripts(boot)
         "py -3.12 -c import sys; print(sys.executable)"]
     assert f"{boot.base} -m venv {boot.repo}/venv" in calls
     assert f"{venv_py} -m pip install --quiet -r requirements.txt -r requirements-dev.txt -e ." in calls
-    for script in ("init.py", "subconscious/subconscious_index.py", "init.py --mark-onboarded",
+    for script in ("init.py", "memory/embed_memory.py --content warm-up", "init.py --mark-onboarded",
                    "memory/memory_tree_cli.py maintain", "doctor.py"):
         assert f"{venv_py} src/utils/agent_skills/{script}" in calls, script
     assert not [c for c in calls if c.startswith("python3-stub")]
@@ -150,7 +156,7 @@ def test_windows_takes_python_from_the_py_launcher_and_builds_venv_scripts(boot)
     assert "machine: D2" in (boot.repo / "projects.yaml").read_text(encoding="utf-8")
 
 
-def test_windows_registers_tasks_without_the_audit_by_default(boot):
+def test_windows_registers_the_tasks(boot):
     r = boot("--machine", "D2")
     assert r.returncode == 0, r.stderr
     assert boot.ps() == [TASKS]
@@ -159,10 +165,14 @@ def test_windows_registers_tasks_without_the_audit_by_default(boot):
     assert not [c for c in boot.calls() if c.startswith("setup_cron")]
 
 
-def test_windows_passes_with_audit_only_when_asked(boot):
+def test_with_audit_is_retired_and_passes_nothing_on(boot):
+    """SIMP-D2-197: the subconscious audit is retired; --with-audit says so and the
+    install carries on with the same task registration as without it."""
     r = boot("--machine", "D2", "--with-audit")
     assert r.returncode == 0, r.stderr
-    assert boot.ps() == [TASKS + " -WithAudit"]
+    assert "bootstrap: --with-audit does nothing: the subconscious audit was retired (SIMP-D2-197)" in r.stdout
+    assert boot.ps() == [TASKS]
+    assert not [c for c in boot.calls() if "subconscious" in c]
 
 
 def test_windows_no_cron_runs_no_powershell(boot):
@@ -211,7 +221,7 @@ def test_macos_and_linux_run_the_same_commands_as_before(boot, system):
         f"{py} -m pip install --quiet -r requirements.txt -r requirements-dev.txt -e .",
         f"{py} -c import sys; print(sys.version.split()[0])",
         f"{py} {sk}/init.py",
-        f"{py} {sk}/subconscious/subconscious_index.py",
+        f"{py} {sk}/memory/embed_memory.py --content warm-up",
         "setup_cron ",
         f"{py} {sk}/init.py --mark-onboarded",
         f"{py} {sk}/memory/memory_tree_cli.py maintain",
@@ -220,7 +230,7 @@ def test_macos_and_linux_run_the_same_commands_as_before(boot, system):
     assert "    OK no memories yet: nothing to build or file" in r.stdout
     assert boot.ps() is None
     r = boot("--machine", "L1", "--with-audit", system=system)
-    assert "setup_cron --with-audit" in boot.calls()
+    assert "setup_cron --with-audit" not in boot.calls() and "the subconscious audit was retired" in r.stdout
     assert "Use an existing project on this machine" in r.stdout
 
 
@@ -246,7 +256,7 @@ def test_windows_without_cygpath_turns_backslashes_into_slashes(boot):
 
 @pytest.mark.parametrize("system", ["Linux", "MINGW64_NT-10.0-19045"])
 def test_a_failed_memory_tree_upkeep_is_a_warning(boot, system):
-    """SIMP-D1-147: step 9 runs the upkeep once before the health check; its failure never
+    """SIMP-D1-147: the last step runs the upkeep once before the health check; its failure never
     fails the install."""
     r = boot("--machine", "L1", system=system, maintain_exit=1)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -255,4 +265,41 @@ def test_a_failed_memory_tree_upkeep_is_a_warning(boot, system):
     upkeep = [i for i, c in enumerate(calls) if c.endswith("memory/memory_tree_cli.py maintain")]
     doctor_run = [i for i, c in enumerate(calls) if c.endswith("agent_skills/doctor.py")]
     assert len(upkeep) == 1 and doctor_run and upkeep[0] < doctor_run[0]
+    assert "simplex_mind is initialized on machine L1." in r.stdout
+
+
+@pytest.mark.parametrize("system", ["Linux", "MINGW64_NT-10.0-19045"])
+def test_embedding_model_is_loaded_once_before_the_scheduled_jobs(boot, system):
+    """SIMP-D2-197: step 7 loads the memory system's embedding model through
+    embed_memory.py, so a fresh machine downloads it during setup and not inside the
+    first memory-recall hook; one OK line."""
+    r = boot("--machine", "L1", system=system)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "7/9  embedding model (first run downloads about 130 MB)" in r.stdout
+    assert "    OK  embedding model ready (memory/embed_memory.py)" in r.stdout
+    assert "OK Success" not in r.stdout
+    # the warm-up's OK line sits between its own step header and the scheduled-jobs step
+    out = r.stdout
+    step7 = out.index("7/9  embedding model")
+    ok_line = out.index("    OK  embedding model ready")
+    step8 = out.index("8/9  scheduled jobs (cron / Task Scheduler)")
+    assert step7 < ok_line < step8
+    calls = boot.calls()
+    warm = [i for i, c in enumerate(calls) if c.endswith("memory/embed_memory.py --content warm-up")]
+    init = [i for i, c in enumerate(calls) if c.endswith("agent_skills/init.py")]
+    assert len(warm) == 1 and init[0] < warm[0]
+    if system == "Linux":   # the scheduled jobs: setup_cron.sh's stub logs to the same file
+        cron = [i for i, c in enumerate(calls) if c.startswith("setup_cron")]
+        assert len(cron) == 1 and warm[0] < cron[0]
+    else:                   # powershell logs to its own file; it ran after the warm-up's OK line
+        assert boot.ps() == [TASKS]
+        assert out.index("    registered SimplexMind-Ingest") > ok_line
+
+
+@pytest.mark.parametrize("system", ["Linux", "MINGW64_NT-10.0-19045"])
+def test_a_failed_embedding_warm_up_is_a_warning(boot, system):
+    r = boot("--machine", "L1", system=system, embed_exit=1)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ("    WARN embedding model not loaded (fastembed failed: no network) — setup continues; "
+            "the first memory write downloads it") in r.stdout
     assert "simplex_mind is initialized on machine L1." in r.stdout

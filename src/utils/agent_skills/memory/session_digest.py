@@ -534,37 +534,6 @@ def _get_current_branch() -> str:
     return "unknown"
 
 
-def _get_subconscious_status() -> List[str]:
-    """Weekly miss-audit summary (SIMP-D2-130) + index staleness. Empty list =
-    section omitted. The staleness check runs even when no audit state exists."""
-    lines = []
-    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_audit_state.json'
-    try:
-        if state_path.exists():
-            state = json.loads(state_path.read_text(encoding='utf-8'))
-            err = state.get('last_run_error')
-            if err:
-                lines.append(f"SUBCONSCIOUS AUDIT FAILED [{str(err.get('at', ''))[:10]}]: "
-                             f"{err.get('error', 'unknown')} — check logs/subconscious_audit.log")
-            if state.get('last_run'):
-                lines.append(f"Subconscious audit last run: {state['last_run'][:10]} — "
-                             f"{state.get('last_run_summary', '')}")
-            pending = state.get('pending', [])
-            if pending:
-                lines.append(f"PENDING SUBCONSCIOUS CANDIDATES: {len(pending)} — render the proposal "
-                             f"table for the user (simplex subconscious audit --review --json, then "
-                             f"--approve/--reject <id|all>)")
-            due = state.get('review_due')
-            if due and due <= datetime.now().date().isoformat():
-                lines.append(f"SUBCONSCIOUS REVIEW DUE (since {due}): keep or retire the subconscious — "
-                             f"show the user 'simplex subconscious audit --report', record the decision, "
-                             f"then --review-done")
-    except Exception as e:
-        log.warning("digest: subconscious audit state unreadable (%s)", e)
-    lines.extend(_check_subconscious_index_staleness())
-    return lines
-
-
 def _get_distiller_status() -> List[str]:
     """Pending distiller candidates (SIMP-D2-046) — only when there is
     something to review; a missing state file means the distiller never ran."""
@@ -606,34 +575,6 @@ def _get_sweep_status() -> List[str]:
                      f"--approve/--reject <id|all>); "
                      f"nothing is retired until approved, simplex memory restore reverses it")
     return lines
-
-
-def _check_subconscious_index_staleness() -> List[str]:
-    """Warn when pieces/keyword-overlay were edited after the index was built —
-    the recall hook would silently serve stale text (SIMP-L1-028)."""
-    index_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_index.json'
-    pieces_dir = PROJECT_ROOT / 'subconscious'
-    overlay = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_keywords.json'
-    try:
-        if not index_path.exists():
-            if pieces_dir.exists() and any(pieces_dir.glob('*.md')):
-                return ["SUBCONSCIOUS INDEX MISSING — run subconscious_index.py to build it"]
-            return []
-        built_at = json.loads(index_path.read_text(encoding='utf-8')).get('built_at', '')
-        built = datetime.fromisoformat(built_at).timestamp()
-        # README.md is the library's docs, not a piece — the indexer skips it,
-        # so editing it must not flag the index stale (SIMP-D2-130).
-        sources = ([p for p in pieces_dir.glob('*.md') if p.name != 'README.md']
-                   if pieces_dir.exists() else [])
-        if overlay.exists():
-            sources.append(overlay)
-        newest = max((f.stat().st_mtime for f in sources), default=0)
-        if newest > built:
-            return ["SUBCONSCIOUS INDEX STALE — pieces/keywords edited after last build; "
-                    "run subconscious_index.py to refresh"]
-    except Exception as e:
-        log.warning("digest: subconscious staleness check failed (%s)", e)
-    return []
 
 
 def _check_onboarding_state() -> List[str]:
@@ -804,7 +745,6 @@ def _collect() -> Dict[str, Any]:
     data["project_systems"] = (_project_systems_block(data["setting_project"])
                                if data["setting_project"] else [])
     data["commits"], data["git_error"] = _get_recent_git()
-    data["subconscious"] = _get_subconscious_status()
     data["distiller"] = _get_distiller_status()
     data["sweep"] = _get_sweep_status()
     data["env"] = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
@@ -915,20 +855,13 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
             parts.append(f"- {c}")
         parts.append("")
 
-    # 5. Subconscious miss audit — only when there is something to act on
-    if data["subconscious"]:
-        parts.append("## Subconscious")
-        for line in data["subconscious"]:
-            parts.append(line)
-        parts.append("")
-
-    # 6. Distiller queue — only when candidates await review
+    # 5. Distiller queue — only when candidates await review
     if data["distiller"]:
         parts.append("## Memory Candidates")
         parts.extend(data["distiller"])
         parts.append("")
 
-    # 7. Retire sweep — only once the weekly job has run (SIMP-D2-102)
+    # 6. Retire sweep — only once the weekly job has run (SIMP-D2-102)
     if data["sweep"]:
         parts.append("## Memory Sweep")
         parts.extend(data["sweep"])

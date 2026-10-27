@@ -170,13 +170,11 @@ def test_hook_and_stored_row_views_share_the_harness_prompt_list():
 
 
 def test_hooks_carry_no_tempfile_state():
-    """The plan's grep check as a regression test: neither hook may reintroduce
+    """The plan's grep check as a regression test: the gate may not reintroduce
     temp-dir session state."""
     import inspect
     from memory import protocol_gate
-    from subconscious import subconscious_recall
     assert "tempfile" not in inspect.getsource(protocol_gate)
-    assert "tempfile" not in inspect.getsource(subconscious_recall)
 
 
 def test_stamp_records_the_project_on_the_first_stamp_only(hooks_db):

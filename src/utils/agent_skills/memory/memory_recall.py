@@ -3,9 +3,9 @@ Tool: Memory Recall (UserPromptSubmit hook — SIMP-D2-072)
 Purpose: The read half of memory.db, made automatic. memory.db had 299 entries
          and 5 access-log rows when this was written: every read path required
          the model to remember to run hybrid_search, and it did not. This hook
-         applies the subconscious pattern to facts — match each prompt against
-         the active project's + global entries and inject the best few, once
-         per session each, with a visible marker.
+         matches each prompt against the active project's + global entries
+         and injects the best few, once per session each, with a visible
+         marker.
 
 Scoring (SIMP-L3-033): the situation — the prompt, the last three turns of the
 conversation and the tickets in play — walks the memory tree

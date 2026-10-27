@@ -82,7 +82,7 @@ HARNESS_PROMPT_PREFIXES = (
     "You can continue now.",
 )
 # The summary the harness writes as a user-role row after a compaction: not the
-# user's words (subconscious_audit.ARTIFACT_PREFIXES, recall_eval's sample).
+# user's words (recall_eval.HARNESS_TEXT_PREFIXES).
 COMPACTION_SUMMARY_PREFIX = "This session is being continued"
 
 CLAUDE_FOLDER_MAX_CHARS = 200

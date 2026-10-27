@@ -48,8 +48,9 @@ database/memory/*
 logs/
 .tmp/
 
-# Note: database/memory/* above already keeps the subconscious index, personal
-# keyword overlay, and miss-audit state machine-local — never shared.
+# Note: database/memory/* above keeps every queue, cache and state file there machine-local
+# (distiller and sweep queues, memory tree state; the files the retired subconscious left
+# behind, SIMP-D2-197) — never shared.
 
 # Hermes CLI-driven simplex_mind variant: separate project scope, never on master/develop
 .hermes/

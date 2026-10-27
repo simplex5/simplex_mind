@@ -7,16 +7,15 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Fourteen checks per prompt, read-only on every protocol database:
+Thirteen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
    tickets.resolved_at vs MAX(memory_entries.created_at), scoped to entries
    tagged 'project:<name>' when a project is active (global fallback until the
    first tagged write); the agent-counted version fired 0 times in 8 closures.
-2. Pending subconscious trigger candidates from the weekly miss audit
-   (SIMP-D2-130; replaced autotune) — re-surface mid-session. Anything announced
-   only in the t=0 digest competes with the user's first request and loses.
+2. (Removed: pending subconscious trigger candidates. The subconscious was
+   retired on 2026-10-27, SIMP-D2-197; the numbering below is kept.)
 3. Substitution detector — the harness's own auto-memory directory received a
    write more recently than memory.db while memory.db has been silent for
    hours: project facts are leaking into the wrong memory system (the exact
@@ -50,8 +49,9 @@ Fourteen checks per prompt, read-only on every protocol database:
    that names no registered project counts as none here; instead it gets a
    once-per-session demand with a `[setting-invalid: …]` marker.
 7. Pending distiller candidates — the memory distiller queued candidates
-   that await the user's approve/reject (SIMP-D2-046); same shape as the
-   subconscious audit check, once per session.
+   that await the user's approve/reject (SIMP-D2-046) -> re-surface them
+   once per session. Anything announced only in the t=0 digest competes
+   with the user's first request and loses.
 8. Pending retire candidates — the weekly memory sweep queued entries to
    retire (SIMP-D2-102); re-surfaced once per session, never applied.
 9. Preference / correction detector (SIMP-D2-095) — the user's own words
@@ -80,8 +80,8 @@ Plus one measurement that never demands: cadence_followup logs whether a
 cadence demand was followed by a memory write within two prompts (the
 evidence a Stop-hook block mode would need).
 
-Registered in .claude/settings.json under hooks.UserPromptSubmit, after
-subconscious_recall.py.
+Registered in .claude/settings.json under hooks.UserPromptSubmit, before
+memory_recall.py.
 
 Guarantees:
 - Always exits 0 (fail-open) — a broken gate must never block a prompt.
@@ -90,13 +90,13 @@ Guarantees:
   event log, replacing the leaked temp-dir JSON files (SIMP-D2-038).
 - Throttled: the cadence nag repeats at most every CADENCE_NAG_EVERY prompts
   while the condition holds, the delegation demand every DELEGATION_NAG_EVERY;
-  the subconscious audit and substitution nag once per session; clear-due
+  the distiller, sweep and substitution nags once per session; clear-due
   once per completed piece.
 - Background-task notifications and harness-sent prompts are not the user's
   turn (SIMP-D2-148): the gate returns before loading its state, so they count
   toward no prompt window and consume no once-per-session demand — whatever
   would have fired waits for the next real prompt. Logged `skipped` with the
-  reason (`task-notification` / `harness-prompt`), like the recall hooks.
+  reason (`task-notification` / `harness-prompt`), like the memory recall hook.
 - Prints a visible `[protocol-gate: <check names>]` marker line (systemMessage)
   so the user can see in the terminal when enforcement fires (SIMP-D2-019).
 - A check that raises is reported once per session as a visible
@@ -132,7 +132,6 @@ except ImportError:
     import project_resolver
 
 MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
-AUDIT_STATE = _REPO_ROOT / "database" / "memory" / "subconscious_audit_state.json"
 DISTILLER_STATE = _REPO_ROOT / "database" / "memory" / "distiller_state.json"
 SWEEP_STATE = _REPO_ROOT / "database" / "memory" / "memory_sweep_state.json"
 
@@ -236,23 +235,6 @@ def cadence_followup(session_id: str, last_mem, state: dict) -> None:
     state["cadence_fired_at"] = None
     hook_state.log_event("protocol_gate", session_id, "cadence_followup", outcome,
                          reason=f"prompts_after={elapsed}")
-
-
-def check_subconscious_audit(state: dict) -> str:
-    """Pending subconscious trigger candidates -> surface them, once per session."""
-    if "subconscious_audit" in state["once"]:
-        return ""
-    if not AUDIT_STATE.exists():
-        return ""  # the audit never ran on this machine — nothing pending, not an error
-    pending = json.loads(AUDIT_STATE.read_text(encoding="utf-8")).get("pending", [])
-    if not pending:
-        return ""
-    state["once"].append("subconscious_audit")
-    return (
-        f"- PENDING CANDIDATES: {len(pending)} subconscious trigger candidates from the "
-        f"weekly miss audit await review. Propose them to the user this session as the "
-        f"proposal table (simplex subconscious audit --review --json, then --approve/--reject <id|all>)."
-    )
 
 
 def check_distiller(state: dict) -> str:
@@ -880,7 +862,6 @@ def main() -> int:
     reasons = {}  # check name -> hooks.db reason (checks that have one)
     for name, check in (
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
-        ("subconscious_audit", lambda: check_subconscious_audit(state)),
         ("distiller", lambda: check_distiller(state)),
         ("sweep", lambda: check_sweep(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
