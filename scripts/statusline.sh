@@ -2,7 +2,8 @@
 # Claude Code StatusLine - bash port matching ccstatusline-style layout
 # Layout:
 #   Line 1: MODEL <name>  VERSION <ver>          CONTEXT <used> / <total> (<pct>%) [bar]
-#   Line 2: PROJECT <dir>                         ELAPSED <hh:mm:ss>
+#   Line 2: PROJECT <active project> (<session|setting|branch>)   ELAPSED <hh:mm:ss>
+#           (PROJECT none (brain) when no project is active)
 #   Line 3: BRANCH <branch> (<dirty>)  PATH <cwd>
 #   Line 4: ─────────────────────────────────────────────────────────
 #   Line 5: IN <in>  OUT <out> •        CACHE <cache>   SESSION $<cost>
@@ -120,16 +121,88 @@ CWD="${CWD/#$HOME/$TILDE}"
 
 PROJECT=$(basename "${CWD/#\~/$HOME}" 2>/dev/null || printf '%s' "$CWD")
 
-# Active project resolution: the active_project setting in database/config.json when it
-# names a project in projects.yaml, else the project whose branch: is the simplex_mind git
-# branch. Mirrors steps 3 and 4 of project_resolver.py:get_active_project() (SIMP-014,
-# SIMP-D1-121); its steps 1 and 2, the session's stamp and SIMPLEX_PROJECT, are not
-# visible to the status line, so a setting changed mid-session shows here before the
-# session follows it.
+# Active project resolution, in the order of project_resolver.py:_resolve() (SIMP-014,
+# SIMP-D1-121, SIMP-D1-177): this session's stamp (the project the SessionStart hook
+# recorded in database/hooks.db), then the active_project setting in database/config.json,
+# then the project whose branch: is the simplex_mind git branch. A stamp or a setting counts
+# only when it names a project in projects.yaml. Only SIMPLEX_PROJECT (step 2 there) is not
+# visible to the status line. ACTIVE_SOURCE records the step that won: session, setting,
+# branch, or empty when no project is active.
 ACTIVE_PROJECT_NAME=""
 ACTIVE_PROJECT_PATH=""
+ACTIVE_SOURCE=""
 PROJECTS_YAML="${CWD/#\~/$HOME}/projects.yaml"
 CONFIG_JSON="${CWD/#\~/$HOME}/database/config.json"
+HOOKS_DB="${CWD/#\~/$HOME}/database/hooks.db"
+_SLUG_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+
+# lookup_project <name> — succeeds when <name> is a project in projects.yaml, with its
+# path (~ expanded) in _LOOKUP_PATH.
+lookup_project() {
+    local want="$1" line _name="" _path=""
+    _LOOKUP_PATH=""
+    [[ -n "$want" && -f "$PROJECTS_YAML" ]] || return 1
+    while IFS= read -r line; do
+        line=${line%$'\r'}   # projects.yaml may be saved with CRLF on Windows
+        if [[ "$line" =~ ^[[:space:]]{2}([a-zA-Z0-9_.-]+):$ ]]; then
+            [[ "$_name" == "$want" ]] && break
+            _name="${BASH_REMATCH[1]}"
+            _path=""
+        elif [[ "$line" =~ ^[[:space:]]+path:[[:space:]]*(.+)$ ]]; then
+            _path="${BASH_REMATCH[1]}"
+        fi
+    done < "$PROJECTS_YAML"
+    [[ "$_name" == "$want" ]] || return 1
+    _LOOKUP_PATH="${_path/#\~/$HOME}"
+    return 0
+}
+
+# The session's stamp: hook_session_state row hook='session', key "project" of its JSON
+# state (written only in setting mode). A found name never changes for a session, so it is
+# cached for good; no stamp is cached as an empty file and re-checked after 30 s. Whatever
+# is read back, cache or DB, must be a slug or it counts as no stamp (SIMP-D2-144).
+_STAMP=""
+_SESS_ID=$(jget "$INPUT" '.session_id // empty')
+_SESS_ID=${_SESS_ID//[^a-zA-Z0-9_-]/}   # it becomes part of a file name and of the query
+if [[ -n "$_SESS_ID" ]]; then
+    _STAMP_CACHE="$CACHE_DIR/claude-statusline-session-project-${_SESS_ID}"
+    _STAMP_NEEDS_QUERY=true
+    if [[ -f "$_STAMP_CACHE" ]]; then
+        _cached=$(cat "$_STAMP_CACHE" 2>/dev/null || true)
+        if [[ "$_cached" =~ $_SLUG_RE ]]; then
+            _STAMP="$_cached"
+            _STAMP_NEEDS_QUERY=false
+        else
+            _SC_AGE=$(( $(date +%s) - $(num "$(date -r "$_STAMP_CACHE" +%s 2>/dev/null || true)") ))
+            (( _SC_AGE < 30 )) && _STAMP_NEEDS_QUERY=false
+        fi
+    fi
+    if [[ "$_STAMP_NEEDS_QUERY" == "true" ]]; then
+        _state=""
+        if [[ -f "$HOOKS_DB" ]]; then
+            if command -v sqlite3 &>/dev/null; then
+                _state=$(sqlite3 "$HOOKS_DB" "SELECT state FROM hook_session_state WHERE hook = 'session' AND session_id = '${_SESS_ID}';" 2>/dev/null || true)
+            else
+                _state=$("$PY" -c "
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(sys.argv[1])
+    for row in conn.execute(sys.argv[3], (sys.argv[2],)):
+        print(row[0])
+    conn.close()
+except: pass
+" "$HOOKS_DB" "$_SESS_ID" "SELECT state FROM hook_session_state WHERE hook = 'session' AND session_id = ?" 2>/dev/null || true)
+            fi
+        fi
+        _state=${_state//$'\r'/}
+        _stamp_re='"project"[[:space:]]*:[[:space:]]*"([^"]*)"'
+        if [[ "$_state" =~ $_stamp_re ]]; then
+            _found="${BASH_REMATCH[1]}"
+            [[ "$_found" =~ $_SLUG_RE ]] && _STAMP="$_found"
+        fi
+        printf '%s' "$_STAMP" > "$_STAMP_CACHE" 2>/dev/null || true
+    fi
+fi
 
 # The setting: a slug only, as the resolver accepts (anything else falls to the branch)
 _SETTING=""
@@ -140,23 +213,19 @@ if [[ -f "$CONFIG_JSON" ]]; then
         _SETTING="${BASH_REMATCH[1]}"
     fi
 fi
-if [[ -n "$_SETTING" ]] && [[ -f "$PROJECTS_YAML" ]]; then
-    _current_name=""
-    _current_path=""
-    while IFS= read -r line; do
-        line=${line%$'\r'}
-        if [[ "$line" =~ ^[[:space:]]{2}([a-zA-Z0-9_.-]+):$ ]]; then
-            [[ "$_current_name" == "$_SETTING" ]] && break
-            _current_name="${BASH_REMATCH[1]}"
-            _current_path=""
-        elif [[ "$line" =~ ^[[:space:]]+path:[[:space:]]*(.+)$ ]]; then
-            _current_path="${BASH_REMATCH[1]}"
-        fi
-    done < "$PROJECTS_YAML"
-    if [[ "$_current_name" == "$_SETTING" ]]; then
-        ACTIVE_PROJECT_NAME="$_SETTING"
-        ACTIVE_PROJECT_PATH="${_current_path/#\~/$HOME}"
+# A registered setting naming another project than the session's: shown as drift on line 2
+_SETTING_DRIFT=""
+if [[ -n "$_STAMP" ]] && lookup_project "$_STAMP"; then
+    ACTIVE_PROJECT_NAME="$_STAMP"
+    ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
+    ACTIVE_SOURCE=session
+    if [[ -n "$_SETTING" && "$_SETTING" != "$_STAMP" ]] && lookup_project "$_SETTING"; then
+        _SETTING_DRIFT="$_SETTING"
     fi
+elif [[ -n "$_SETTING" ]] && lookup_project "$_SETTING"; then
+    ACTIVE_PROJECT_NAME="$_SETTING"
+    ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
+    ACTIVE_SOURCE=setting
 fi
 
 # Current git branch of the simplex_mind workspace
@@ -180,11 +249,13 @@ if [[ -z "$ACTIVE_PROJECT_NAME" ]] && [[ -f "$PROJECTS_YAML" ]] && [[ -n "$_CURR
             if [[ "$_branch_val" == "$_CURRENT_BRANCH" ]]; then
                 ACTIVE_PROJECT_NAME="$_current_name"
                 ACTIVE_PROJECT_PATH="${_current_path/#\~/$HOME}"
+                ACTIVE_SOURCE=branch
                 break
             fi
         fi
     done < "$PROJECTS_YAML"
 fi
+# The TICKETS line falls back to the brain's own tickets, labelled with the folder name
 ACTIVE_PROJECT_PATH="${ACTIVE_PROJECT_PATH:-${CWD/#\~/$HOME}}"
 ACTIVE_PROJECT_NAME="${ACTIVE_PROJECT_NAME:-$PROJECT}"
 
@@ -579,7 +650,16 @@ L1_LEFT="${LABEL}MODEL${RESET}  ${WHT}${MODEL}${RESET}   ${LABEL}VERSION${RESET}
 L1_RIGHT="${LABEL}CONTEXT${RESET} ${WHT}${USED_FMT} / ${TOTAL_FMT}${RESET} ${DIM}(${RESET}${CTX_PCT_COL}${CTX_PCT}%${RESET}${DIM})${RESET} ${CTX_BAR}"
 
 # Line 2
-L2_LEFT="${LABEL}PROJECT${RESET} ${WHT}${PROJECT}${RESET}"
+# The active project and the step that chose it (SIMP-D1-177); a setting changed mid-session
+# to another project shows as drift, since the session keeps its stamped project.
+if [[ -n "$ACTIVE_SOURCE" ]]; then
+    L2_LEFT="${LABEL}PROJECT${RESET} ${VAL}${ACTIVE_PROJECT_NAME}${RESET} ${DIM}(${ACTIVE_SOURCE})${RESET}"
+    if [[ -n "$_SETTING_DRIFT" ]]; then
+        L2_LEFT+=" ${ORANGE}· setting now ${_SETTING_DRIFT}: new session to switch${RESET}"
+    fi
+else
+    L2_LEFT="${LABEL}PROJECT${RESET} ${DIM}none (brain)${RESET}"
+fi
 L2_RIGHT="${LABEL}ELAPSED${RESET} ${WHT}${ELAPSED_FMT}${RESET}"
 
 # Line 3
