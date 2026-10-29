@@ -172,6 +172,10 @@ with no subagents at all.
 
 simplex_mind is the launch directory, but most work happens in the active project.
 
+- **A git request that names no repo** ("do a pull", "push", "what's new on origin") means the
+  active project's repo whenever a project is active (the digest's `Project:` line), never
+  simplex_mind; simplex_mind only when no project is active or the user names it (SIMP-D1-179).
+
 - **Tickets, memory, conversation:** Always use simplex_mind's tools (centralized in this repo).
 - **Git operations on project code:** Use native git commands in the project directory:
   ```bash
