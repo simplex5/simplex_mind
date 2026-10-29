@@ -228,6 +228,34 @@ def test_fresh_clone_step_needs_a_nonzero_doctor_that_says_fresh_clone(monkeypat
     assert calls[1][1:] == ["-m", "simplex_cli", "doctor"]
 
 
+def _install_command():
+    from memory.session_digest import venv_install_command
+    return venv_install_command()
+
+
+def test_ruff_step_names_the_install_command_when_ruff_is_not_in_the_venv(monkeypatch, tmp_path):
+    """SIMP-L3-010: the step went red with a bare `No module named ruff`."""
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(1, "/venv/bin/python: No module named ruff\n")], []))
+    res = local_ci.step_ruff({"clone": tmp_path, "env": {}})
+    assert (res.ok, res.detail) == (False, f"ruff not installed in the venv; run {_install_command()}")
+    assert "-r requirements.txt -r requirements-dev.txt -e ." in res.detail
+
+
+def test_ruff_step_names_the_install_command_when_no_executable_is_found(monkeypatch, tmp_path):
+    def gone(cmd, cwd, env, stdin_text=None):
+        raise FileNotFoundError(2, "No such file or directory", cmd[0])
+    monkeypatch.setattr(local_ci, "_run", gone)
+    res = local_ci.step_ruff({"clone": tmp_path, "env": {}})
+    assert (res.ok, res.detail) == (False, f"ruff not installed in the venv; run {_install_command()}")
+
+
+def test_ruff_step_reports_lint_errors_as_before(monkeypatch, tmp_path):
+    lint = "src/a.py:1:1: F401 `os` imported but unused\nFound 1 error.\n"
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(1, lint)], []))
+    res = local_ci.step_ruff({"clone": tmp_path, "env": {}})
+    assert (res.ok, res.detail, res.output) == (False, "Found 1 error.", lint)
+
+
 def test_pytest_step_never_adds_q_and_reports_the_counts(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(local_ci, "pytest_parallel_args", lambda python: [])

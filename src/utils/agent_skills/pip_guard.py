@@ -146,12 +146,17 @@ _SETUP_FLAGS = {"-q", "--quiet", "--no-input", "--disable-pip-version-check"}
 _SETUP_EXTRAS = {"openai", "rank-bm25"}
 _REQ_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*([<>=!~]=?.*)?$")
 
+# The one command that installs the brain's requirements (session_digest.venv_install_command, kept
+# in step here: the hook must not import the digest). Forward slashes: Git Bash drops backslashes.
+BRAIN_INSTALL = (("venv/Scripts/python.exe" if os.name == "nt" else "venv/bin/python")
+                 + " -m pip install -r requirements.txt -r requirements-dev.txt -e .")
+
 DENY_POLICY = (
     "Installs never go into the brain's venv. A project's packages go in the project's own "
     "venv (`<project>/.venv/bin/python -m pip install …`, or the manifest's `project-python`), "
     "or a one-off run takes them with `uv run --no-project --with <pkg>==<ver> …`. The brain's "
-    "own packages come only from requirements.txt (`venv/bin/python -m pip install -r "
-    "requirements.txt`), and `simplex doctor`'s venv line shows drift. If this install is "
+    f"own packages come only from requirements.txt and requirements-dev.txt (`{BRAIN_INSTALL}`), "
+    "and `simplex doctor`'s venv line shows drift. If this install is "
     "really meant, the user can run it by hand in a terminal — the hook only governs "
     "agent-driven tool calls."
 )

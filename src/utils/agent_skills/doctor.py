@@ -228,13 +228,16 @@ def check_venv(root: Path) -> dict:
             fix = "run scripts/bootstrap.sh — until venv/ exists the hooks fall back to system python3"
         return _result("venv", WARN, "no venv directory", fix)
     try:
-        from memory.session_digest import _check_venv_drift
+        from memory.session_digest import _check_venv_drift, venv_install_command
         issues = _check_venv_drift()
     except Exception as e:
         return _result("venv", WARN, f"drift check failed ({e})", "run doctor from the repo root")
     if issues:
-        return _result("venv", WARN, "; ".join(issues), "pip install -r requirements.txt")
-    return _result("venv", OK, "deps match requirements.txt pins")
+        fix = venv_install_command()
+        suffix = f"; run {fix}"   # each DEP MISSING carries the command; doctor names it once, as the remedy
+        issues = [i[:-len(suffix)] if i.endswith(suffix) else i for i in issues]
+        return _result("venv", WARN, "; ".join(issues), fix)
+    return _result("venv", OK, "deps match requirements.txt and requirements-dev.txt")
 
 
 def check_hooks(root: Path) -> dict:

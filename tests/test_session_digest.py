@@ -1227,3 +1227,68 @@ def test_a_failed_ref_state_write_is_logged_and_the_digest_unchanged(animal_size
                         "AND check_name = 'ref_state' AND session_id = 'd176-f'").fetchall()
     conn.close()
     assert [r["outcome"] for r in rows] == ["degraded"]
+
+
+# ── SIMP-L3-010: the venv check reads requirements-dev.txt too ───────────────
+
+def _venv(root, installed, req="", dev=None):
+    """A temp repo venv holding `installed` ({name: version}) and the two requirement files."""
+    site = root / "venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True, exist_ok=True)
+    for name, version in installed.items():
+        info = site / f"{name.replace('-', '_')}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+                                       encoding="utf-8")
+    (root / "requirements.txt").write_text(req, encoding="utf-8")
+    if dev is not None:
+        (root / "requirements-dev.txt").write_text(dev, encoding="utf-8")
+
+
+def _fix():
+    return session_digest.venv_install_command()
+
+
+def test_a_missing_dev_tool_is_reported_with_its_file_and_the_install_command(isolated_digest):
+    _venv(isolated_digest, {"PyYAML": "6.0.3", "pytest": "8.3.0"},
+          req="PyYAML==6.0.3\n", dev="# Dev/test tooling\npytest>=8\n\nruff>=0.5\n")
+    assert session_digest._check_venv_drift() == [
+        f"DEP MISSING in venv: ruff (requirements-dev.txt); run {_fix()}"]
+    assert "-r requirements.txt -r requirements-dev.txt -e ." in _fix()
+
+
+def test_an_installed_dev_tool_is_not_reported_even_below_its_minimum(isolated_digest):
+    """`>=` is checked for presence only: no version parsing (SIMP-L3-010)."""
+    _venv(isolated_digest, {"ruff": "0.1.0", "pytest-xdist": "3.6.1"}, dev="ruff>=0.5\npytest_xdist>=3\n")
+    assert session_digest._check_venv_drift() == []
+
+
+def test_a_pin_mismatch_still_names_the_file_it_came_from(isolated_digest):
+    _venv(isolated_digest, {"PyYAML": "6.0.1", "ruff": "0.5.0"},
+          req="PyYAML==6.0.3\n", dev="ruff==0.6.0\n")
+    assert session_digest._check_venv_drift() == [
+        "DEP DRIFT: pyyaml installed 6.0.1, requirements.txt pins 6.0.3",
+        "DEP DRIFT: ruff installed 0.5.0, requirements-dev.txt pins 0.6.0"]
+
+
+def test_a_bare_name_and_extras_are_checked_for_presence(isolated_digest):
+    _venv(isolated_digest, {"fastembed": "0.8.0"}, req="fastembed\nuvicorn[standard]>=0.30\n")
+    assert session_digest._check_venv_drift() == [
+        f"DEP MISSING in venv: uvicorn (requirements.txt); run {_fix()}"]
+
+
+@pytest.mark.parametrize("os_name,python", [("nt", "venv/Scripts/python.exe"), ("posix", "venv/bin/python")])
+def test_the_install_command_names_the_venv_python_of_the_os(monkeypatch, os_name, python):
+    from types import SimpleNamespace
+    monkeypatch.setattr(session_digest, "os", SimpleNamespace(name=os_name))   # not the real os.name: pathlib reads it
+    assert session_digest.venv_install_command() == (
+        f"{python} -m pip install -r requirements.txt -r requirements-dev.txt -e .")
+    assert "\\" not in session_digest.venv_install_command()   # Git Bash drops unquoted backslashes
+
+
+def test_an_environment_marker_is_not_read_as_a_pin(isolated_digest):
+    """`; sys_platform == "win32"` once made `"win32"` the wanted version (review of SIMP-L3-010)."""
+    _venv(isolated_digest, {"colorama": "0.4.6"},
+          dev='colorama>=0.4; sys_platform == "win32"\nwatchdog ; python_version >= "3.9"\n')
+    assert session_digest._check_venv_drift() == [
+        f"DEP MISSING in venv: watchdog (requirements-dev.txt); run {_fix()}"]

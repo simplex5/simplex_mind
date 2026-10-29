@@ -282,8 +282,19 @@ def _ruff_cmd() -> List[str]:
     return [sys.executable, "-m", "ruff"]
 
 
+def _ruff_missing() -> str:
+    from memory.session_digest import venv_install_command
+    return f"ruff not installed in the venv; run {venv_install_command()}"
+
+
 def step_ruff(ctx: dict) -> StepResult:
-    out = _run(_ruff_cmd() + ["check", "."], ctx["clone"], ctx["env"])
+    # ruff is a dev requirement: a venv built from requirements.txt alone has none (SIMP-L3-010).
+    try:
+        out = _run(_ruff_cmd() + ["check", "."], ctx["clone"], ctx["env"])
+    except FileNotFoundError as e:
+        return StepResult(False, _ruff_missing(), str(e))
+    if out.returncode != 0 and "No module named ruff" in (out.stdout or ""):
+        return StepResult(False, _ruff_missing(), out.stdout)
     return StepResult(out.returncode == 0, "" if out.returncode == 0 else _last_line(out.stdout), out.stdout)
 
 
