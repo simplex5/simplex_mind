@@ -49,6 +49,10 @@ script refuses any other root inside the live brain.
   is readable from the page (headless Chrome).
 - **Leave for the user:** looks, physical feel, the user's own desktop or terminal, interactive-only actions such
   as `/clear`, and real subagent launches that would spend at that agent's model.
+- **A step for another OS is stale text (CLAUDE.md checklist rule 15, user decision 2026-10-29).** A checklist holds
+  steps only for the OS it was authored on. Move such a step to Known limits as `Not tested on <OS>: <what it would
+  check>` (section 4), never leave it as a box for the user. (SIMP-L3-010 B1: a Windows step in a Linux checklist,
+  run on Linux.)
 - **A step left for the user sets up its own state (SIMP-D1-139 F6, user decision 2026-10-21).** Everything the pass
   ran happened in the sandbox, not on the user's brain. When a step left for the user needs what an earlier step made
   (a registered project, a ticket, a file, a setting), that step's own command creates it on the live brain first,

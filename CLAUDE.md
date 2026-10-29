@@ -416,6 +416,14 @@ intent, and names the exact command for every step. Every claim needs a source.
     which also catches a tool found only through the author's shell profile. Round 01 of 2026-10-23
     (SIMP-D1-161 F11): `D` and `S`, set once above the steps, were empty in the user's
     terminal, so A1 died with `mkdir: missing operand` and A5 read `/addr.db`.
+15. **A checklist holds steps only for the OS it is authored on** (the platform `simplex checklist
+    new` scaffolds for; the prerequisites block names it). A step that could run only on another OS
+    (a Windows command checked from Linux, a macOS path) is never a checkbox: it goes under Known
+    limits as `Not tested on <OS>: <what it would check>`, and a test on that OS gets its own
+    checklist made there. The agent pass treats an other-OS step it finds as stale text (the
+    checklist-pass skill). Round 01 of 2026-10-29 (SIMP-L3-010 F8, user decision 2026-10-29,
+    SIMP-L3-014): B1, a Windows-only step, sat in a Linux checklist as an ordinary box, and the user
+    ran it on Linux (`Error: Directory not found`).
 
 ---
 
