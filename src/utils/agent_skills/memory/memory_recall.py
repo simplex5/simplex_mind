@@ -127,8 +127,37 @@ PREAMBLE = (
 )
 
 
-def _read_only():
-    return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+def _read_only(path=None):
+    """A read-only connection to one memory file (default memory_db.DB_PATH)."""
+    return sqlite3.connect(f"file:{Path(memory_db.DB_PATH if path is None else path).as_posix()}?mode=ro", uri=True)
+
+
+def _files(scopes=None) -> list:
+    """The memory files a read of `scopes` opens (scope names, None every
+    store; memory_db's layout decides, SIMP-D1-180): the combined layout's one
+    file whether or not it exists (its open then fails as before the split),
+    each existing store of those scopes in the split one."""
+    return memory_db._read_files(None if scopes is None else list(scopes))
+
+
+def _each_file(scopes=None):
+    """(path, read-only connection) for every file of _files(scopes), each
+    closed when the loop moves on. The hook fails open: in the split layout a
+    store that cannot be opened is skipped, never a crash; the combined
+    file's error is raised, as before the split."""
+    split = memory_db.layout() == memory_db.SPLIT
+    for path in _files(scopes):
+        try:
+            con = _read_only(path)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+        except sqlite3.Error:
+            if not split:
+                raise
+            continue
+        try:
+            yield path, con
+        finally:
+            con.close()
 
 
 # The recall pool spans every scope; the session's scope orders it (SIMP-D1-180).
@@ -142,21 +171,23 @@ def candidates(injected: set, scope: str = 'auto', now: datetime = None) -> list
     older than EVENT_MAX_AGE_DAYS before `now` (None = the current UTC time;
     the battery passes a case's time, SIMP-D1-098) are left out."""
     pred_sql, pred_params = memory_db.scope_predicate(scope)
-    con = _read_only()
-    try:
+    rows = []
+    for _, con in _each_file(memory_db.visible_scopes(scope)):   # every store of the visible scopes
         con.row_factory = sqlite3.Row
-        # Read-only means this hook never migrates: a DB no writer has touched
-        # since v4 shipped lacks authored_at/context columns until the next
-        # get_connection() — select what exists (SIMP-D2-093).
-        have = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)").fetchall()}
-        optional = [c for c in ("authored_at", "context", "tags") if c in have]
-        cols = ", ".join(["id", "type", "content", "importance", "scope", "created_at", *optional, "embedding"])
-        rows = con.execute(
-            f"SELECT {cols} FROM memory_entries WHERE {pred_sql} AND importance >= ?",
-            [*pred_params, MIN_IMPORTANCE],
-        ).fetchall()
-    finally:
-        con.close()
+        try:
+            # Read-only means this hook never migrates: a DB no writer has touched
+            # since v4 shipped lacks authored_at/context columns until the next
+            # get_connection() — select what exists (SIMP-D2-093).
+            have = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)").fetchall()}
+            optional = [c for c in ("authored_at", "context", "tags") if c in have]
+            cols = ", ".join(["id", "type", "content", "importance", "scope", "created_at", *optional, "embedding"])
+            rows += con.execute(
+                f"SELECT {cols} FROM memory_entries WHERE {pred_sql} AND importance >= ?",
+                [*pred_params, MIN_IMPORTANCE],
+            ).fetchall()
+        except sqlite3.Error:
+            if memory_db.layout() == memory_db.COMBINED:
+                raise
     now = datetime.now(timezone.utc) if now is None else now
     stale_before = (now - timedelta(days=EVENT_MAX_AGE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     return [dict(r) for r in rows if r["id"] not in injected
@@ -745,19 +776,20 @@ def _not_candidate_reason(entry_id: str, scope: str = POOL_SCOPE, created_at: st
     """Why an entry is not in candidates(set(), scope) as replay() filtered it,
     in the terms of its filters (replay's pool is POOL_SCOPE: every scope)."""
     pred_sql, pred_params = memory_db.scope_predicate(scope)
-    con = _read_only()
-    try:
+    row = None
+    for _, con in _each_file():          # the store that holds it
         con.row_factory = sqlite3.Row
-        row = con.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
-        if row is None:
-            return "not in memory.db"
-        row = dict(row)
+        found = con.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+        if found is None:
+            continue
+        row = dict(found)
         visible = con.execute(f"SELECT 1 FROM memory_entries WHERE {pred_sql} AND id = ?",
                               [*pred_params, entry_id]).fetchone()
         expired = con.execute("SELECT 1 FROM memory_entries WHERE id = ? AND expires_at IS NOT NULL "
                               "AND expires_at <= datetime('now')", (entry_id,)).fetchone()
-    finally:
-        con.close()
+        break
+    if row is None:
+        return "not in memory.db"
     if not row.get("is_active"):
         return "inactive"
     if expired:
@@ -979,12 +1011,10 @@ def _stored_ids(values) -> dict:
     if not old:
         return out
     try:
-        con = _read_only()
-        try:
+        for _, con in _each_file():      # each store once; the first that holds an id wins
             for v in old:
-                out[v] = memory_db._resolve_on(con, v) or v
-        finally:
-            con.close()
+                if out[v] == v:
+                    out[v] = memory_db._resolve_on(con, v) or v
     except sqlite3.Error:
         pass
     return out
@@ -1036,23 +1066,46 @@ def _marker(chosen: list) -> str:
 
 
 def _touch(ids: list, session_id: str = None) -> None:
-    """Access bookkeeping — the only memory.db write this hook makes. Fail-open.
-    access_type is CHECK-constrained to read/search/update/reference; an
-    unprompted injection is a 'reference'."""
-    try:
-        con = sqlite3.connect(str(memory_db.DB_PATH))
+    """Access bookkeeping — the only memory.db write this hook makes, in the
+    store that holds each memory (SIMP-D1-180). Fail-open, and never creates a
+    file: a store that is not there is not written (nor is the combined file
+    once it is gone). access_type is CHECK-constrained to
+    read/search/update/reference; an unprompted injection is a 'reference'."""
+    left = [eid for eid in dict.fromkeys(ids)]
+    if not left:
+        return
+    first = []                   # the stores the ids' prefixes name, opened first
+    for eid in left:
         try:
-            con.execute("PRAGMA busy_timeout=2000")
-            for eid in ids:
-                con.execute("UPDATE memory_entries SET last_accessed = CURRENT_TIMESTAMP, "
-                            "access_count = access_count + 1 WHERE id = ?", (eid,))
-                con.execute("INSERT INTO memory_access_log (memory_id, access_type, session_id) "
-                            "VALUES (?, ?, ?)", (eid, "reference", session_id))
-            con.commit()
-        finally:
-            con.close()
-    except Exception:
-        pass
+            scope = memory_db._scope_of_prefix(str(eid).split("-", 1)[0]) if "-M-" in str(eid).upper() else None
+            path = memory_db.store_path(scope) if scope else None
+        except Exception:
+            path = None
+        if path is not None and path not in first:
+            first.append(path)
+    for path in first + [p for p in _files() if p not in first]:
+        if not left:
+            break
+        try:
+            if not Path(path).is_file():
+                continue
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=rw", uri=True)
+            try:
+                con.execute("PRAGMA busy_timeout=2000")
+                done = []
+                for eid in left:
+                    cur = con.execute("UPDATE memory_entries SET last_accessed = CURRENT_TIMESTAMP, "
+                                      "access_count = access_count + 1 WHERE id = ?", (eid,))
+                    if cur.rowcount:
+                        con.execute("INSERT INTO memory_access_log (memory_id, access_type, session_id) "
+                                    "VALUES (?, ?, ?)", (eid, "reference", session_id))
+                        done.append(eid)
+                con.commit()
+            finally:
+                con.close()
+            left = [eid for eid in left if eid not in done]
+        except Exception:
+            continue
 
 
 USAGE = (

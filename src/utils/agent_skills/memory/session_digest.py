@@ -69,17 +69,15 @@ SWEEP_STATE = MEMORY_DIR / "memory_sweep_state.json"
 
 # Import memory_db
 try:
-    from .memory_db import list_entries, get_recent, get_connection
+    from .memory_db import list_entries, get_recent
 except ImportError:
     try:
-        from memory_db import list_entries, get_recent, get_connection
+        from memory_db import list_entries, get_recent
     except ImportError:
         def list_entries(**kwargs):
             return {"success": False, "entries": []}
         def get_recent(**kwargs):
             return {"success": False, "entries": []}
-        def get_connection():
-            return None
 
 # Import ticket_db and project_resolver
 _ticket_list = None
@@ -322,7 +320,12 @@ def _get_recent_decisions(days: int = 14):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
         recent = [e for e in result.get('entries', []) if _decided_at(e) >= cutoff]
         recent.sort(key=_decided_at, reverse=True)
-        return recent[:DIGEST_DECISIONS], None
+        # A memory store get_recent could not read (split layout, SIMP-D1-180) is
+        # left out; the others' decisions are still shown, the gap named.
+        skipped = result.get('skipped') or []
+        error = ("memory store(s) unreadable: " + "; ".join(f"{s['store']} ({s['error']})" for s in skipped)
+                 if skipped else None)
+        return recent[:DIGEST_DECISIONS], error
     except Exception as e:
         log.warning("digest: recent-decisions section unavailable (%s)", e)
         return [], f"{type(e).__name__}: {e}"
@@ -815,18 +818,16 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
 
     # 2. Recent decisions (newest first: a cut drops the oldest)
     decision_rows = data["decisions"][:decisions]
-    if data["decisions_error"]:
+    if decision_rows or data["decisions_error"]:
         parts.append("## Recent Decisions (14d)")
-        parts.append(f"UNAVAILABLE — {data['decisions_error']} (run doctor.py)")
-        parts.append("")
-    elif decision_rows:
-        parts.append("## Recent Decisions (14d)")
-        for d in decision_rows:
+        for d in decision_rows:       # rows from the stores that could be read, with an error below
             created = _decided_at(d)[:10]
             content = d.get('content', '')
             if len(content) > DECISION_CHARS:
                 content = content[:DECISION_CHARS - 3] + '...'
             parts.append(f"- [{created}] {content}")
+        if data["decisions_error"]:
+            parts.append(f"UNAVAILABLE — {data['decisions_error']} (run doctor.py)")
         parts.append("")
 
     # 3. Active systems summary

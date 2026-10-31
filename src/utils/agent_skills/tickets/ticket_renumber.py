@@ -36,7 +36,6 @@ except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from _common import REPO_ROOT as _REPO_ROOT
-_MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
 _LOGS_DIR = _REPO_ROOT / "database" / "memory" / "logs"
 
 
@@ -111,11 +110,14 @@ def migrate(dry_run: bool = False) -> int:
             conn.close()
         print(f"Updated {db_path}")
 
-    # 2. memory.db: tags JSON + free text
-    if not _MEMORY_DB.exists():
-        print(f"WARNING: memory DB not found at {_MEMORY_DB} — skipped")
-    if _MEMORY_DB.exists():
-        conn = sqlite3.connect(str(_MEMORY_DB))
+    # 2. memory: tags JSON + free text, in every store (SIMP-D1-180: the
+    #    combined memory.db, or one file per scope), each file once
+    from memory import memory_db
+    files = memory_db.store_files()
+    if not files:
+        print(f"WARNING: no memory database at {memory_db.DB_PATH} — skipped")
+    for path in files:
+        conn = sqlite3.connect(str(path))
         try:
             cur = conn.cursor()
             rows = cur.execute(
@@ -136,7 +138,7 @@ def migrate(dry_run: bool = False) -> int:
             conn.commit()
         finally:
             conn.close()
-        print(f"Updated memory.db ({changed} entries)")
+        print(f"Updated {path.name if len(files) == 1 else path} ({changed} entries)")
 
     # 3. Daily logs
     if _LOGS_DIR.exists():

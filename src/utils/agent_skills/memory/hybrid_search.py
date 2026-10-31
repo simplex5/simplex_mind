@@ -47,10 +47,10 @@ load_dotenv_if_available()
 # Import from sibling modules
 try:
     from .semantic_search import scope_weigher, semantic_search
-    from .memory_db import get_connection, scope_predicate, state_fields
+    from .memory_db import layout, read_scopes, scope_predicate, state_fields, visible_scopes, SPLIT
 except ImportError:
     from semantic_search import scope_weigher, semantic_search
-    from memory_db import get_connection, scope_predicate, state_fields
+    from memory_db import layout, read_scopes, scope_predicate, state_fields, visible_scopes, SPLIT
 
 # Try to import rank_bm25, fall back to simple implementation
 try:
@@ -99,20 +99,17 @@ def get_all_entries_for_bm25(project_scope: str = 'auto', include_retired: bool 
     (the session's scope + 'you' by default, '*' every scope), which also
     enforces expiry (SIMP-D2-037). include_retired: also replaced, retired
     and expired entries (scope_predicate's include_inactive, SIMP-D1-183)."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
     pred_sql, pred_params = scope_predicate(project_scope, include_inactive=include_retired)
-    cursor.execute(f'''
+    scopes = visible_scopes(project_scope)          # their stores, each once (SIMP-D1-180)
+    entries = [dict(row) for row in read_scopes(None if scopes is None else list(scopes), f'''
         SELECT id, type, content, source, importance, tags, created_at, scope,
                is_active, expires_at, superseded_by, context
         FROM memory_entries
         WHERE {pred_sql}
         ORDER BY importance DESC
-    ''', pred_params)
-
-    entries = [dict(row) for row in cursor.fetchall()]
-    conn.close()
+    ''', pred_params)]
+    if layout() == SPLIT:
+        entries.sort(key=lambda e: -(e['importance'] or 0))   # across stores; stable within one
     return entries
 
 

@@ -165,7 +165,19 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def _ro(path: Path) -> sqlite3.Connection:
+    """Read-only: a database file, or a folder copy of the memory stores
+    (SIMP-D1-180) read as one (memory_tree.read_only_db)."""
+    if Path(path).is_dir():
+        return memory_tree.read_only_db(path)
     return sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+
+
+def _copy_exists(path) -> bool:
+    """True for a memory copy that is there: a file, or a folder holding store files."""
+    path = Path(path)
+    if str(path) in ("", "."):
+        return False
+    return path.is_file() or (path.is_dir() and bool(memory_tree.folder_stores(path)))
 
 
 # --- sample: which messages ---------------------------------------------------
@@ -375,8 +387,12 @@ def message(n: int, c: dict) -> dict:
 def cmd_sample(n: int, since: str, seed: int, out) -> int:
     if out is None:
         stamp = datetime.now(timezone.utc).strftime(STAMP_FORMAT)
-        out = Path(memory_db.DB_PATH).parent / "eval" / f"sample-{stamp}.json"
+        out = memory_tree.memory_home() / "eval" / f"sample-{stamp}.json"
     out = Path(out)
+    refused = memory_db.live_store_refusal(out)    # every live memory store, either layout (SIMP-D1-180)
+    if refused:
+        print(f"ERROR {out} {refused}; a sample goes to another file")
+        return 1
     if out.exists():
         print(f"ERROR {out} already exists; a sample never overwrites")
         return 1
@@ -405,7 +421,7 @@ def cmd_sample(n: int, since: str, seed: int, out) -> int:
 def holds_tree() -> bool:
     """True when the database memory_db points at has an active node below a
     scope root (memory_tree.tree_built's node test), read-only."""
-    con = _ro(Path(memory_db.DB_PATH))
+    con = memory_tree.read_only_db()      # the copy memory_db points at: a file or a folder of stores
     try:
         if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_nodes'").fetchone() is None:
             return False
@@ -486,7 +502,7 @@ def _progress(label: str, i: int, total: int) -> None:
 def _links() -> dict:
     """{node path: {entry id}} over the active nodes of the database memory_db
     points at, read-only."""
-    con = _ro(Path(memory_db.DB_PATH))
+    con = memory_tree.read_only_db()      # the copy memory_db points at: a file or a folder of stores
     try:
         rows = con.execute("SELECT n.path, l.entry_id FROM memory_node_links l JOIN memory_nodes n "
                            "ON n.id = l.node_id WHERE n.is_active = 1").fetchall()
@@ -516,7 +532,7 @@ def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list,
     links = _links() if reach is not None else {}
     limit = None
     if search is not None:
-        con = _ro(Path(memory_db.DB_PATH))
+        con = memory_tree.read_only_db()      # the copy memory_db points at: a file or a folder of stores
         try:
             limit = max(SEARCH_TAKE, con.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0])
         finally:
@@ -590,6 +606,7 @@ def memories(ids: list, db: Path, tree_dbs: list) -> dict:
 
 
 def _file(path: Path) -> dict:
+    """{path, sha256}; a folder copy of the stores hashes as recall_battery._sha256 does."""
     return {"path": Path(path).resolve().as_posix(), "sha256": recall_battery._sha256(Path(path))}
 
 
@@ -607,6 +624,10 @@ def cmd_pool(sample_path: Path, db: Path, trees: list, sweep: bool, out) -> int:
     if out is None:
         out = Path(sample_path).parent / f"pool-{datetime.now(timezone.utc).strftime(STAMP_FORMAT)}.json"
     out = Path(out)
+    refused = memory_db.live_store_refusal(out)    # every live memory store, either layout (SIMP-D1-180)
+    if refused:
+        print(f"ERROR {out} {refused}; a pool goes to another file")
+        return 1
     if out.exists():
         print(f"ERROR {out} already exists; a pool never overwrites")
         return 1
@@ -969,6 +990,10 @@ def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call:
     if refusal:
         print(f"ERROR {refusal}", file=sys.stderr)
         return 2
+    refused = memory_db.live_store_refusal(out) if out is not None else ""   # every live store (SIMP-D1-180)
+    if refused:
+        print(f"ERROR {out} {refused}; a judged file goes to another file")
+        return 1
     pool, sample, err = load_pool(pool_path)
     if err:
         print(err)
@@ -1919,7 +1944,7 @@ def _stored_ids(path: Path, ids) -> dict:
     resolver on a copy at v7 (old_id). An id maps to itself when the copy is
     older, missing or unreadable, or the id does not resolve."""
     out = {i: i for i in ids}
-    if not out or not Path(path).is_file():
+    if not out or not _copy_exists(path):
         return out
     con = _ro(Path(path))
     try:
@@ -1936,7 +1961,7 @@ def _stored_ids(path: Path, ids) -> dict:
 def _copy_memories(path: Path, ids: list) -> dict:
     """{str(id): type, created_at, content} from a memory.db copy, read-only;
     {} when the file is not there."""
-    if not ids or not Path(path).is_file():
+    if not ids or not _copy_exists(path):
         return {}
     con = _ro(Path(path))
     try:
@@ -1987,7 +2012,7 @@ def lookups(pool: dict, sample: dict) -> dict:
     own = [s["name"] for s in pool.get("systems") or [] if "@" not in s["name"]]
     db_copy = Path((pool.get("db") or {}).get("path") or "")
     out = {"available": history.is_file(), "history": history.as_posix(), "messages": len(rows),
-           "db_copy": db_copy.as_posix(), "db_copy_found": db_copy.is_file(), "hooks": hooks_path.is_file(),
+           "db_copy": db_copy.as_posix(), "db_copy_found": _copy_exists(db_copy), "hooks": hooks_path.is_file(),
            "turn_not_found": [], "recall_log_matched": 0, "recall_log_since": None,
            "left_out": {"injected": 0, "not_before": 0}, "per_message": [], "with_lookups": 0, "ids": 0,
            "too_few": True, "min_lookups": MIN_LOOKUPS, "subsets": [], "memories": {}}
@@ -2635,6 +2660,11 @@ def cmd_report(pool_path: Path, judged_paths, check_path, out_dir, tree_note, op
     shows one judge at a time with the judges compared above, and the markdown
     is the first judge's report with every judged file in its provenance."""
     judged_paths = [judged_paths] if isinstance(judged_paths, (str, Path)) else list(judged_paths)
+    # A folder its two files go into: never at or inside a live store's place (SIMP-D1-180).
+    refused = memory_db.live_store_refusal(out_dir, folder=True) if out_dir is not None else ""
+    if refused:
+        print(f"ERROR --out-dir {out_dir} {refused}; the report goes to another folder")
+        return 1
     pool, sample, err = load_pool(pool_path)
     if err:
         print(err)

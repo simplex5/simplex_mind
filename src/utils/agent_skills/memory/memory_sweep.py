@@ -154,29 +154,27 @@ def _authored(row: dict) -> str:
 def load_pool() -> list:
     """Every entry a rule may look at: active, no validity end, not
     superseded, not a never-proposed type. Any scope (the sweep is a
-    machine-wide chore, not a project view)."""
-    conn = memory_db.get_connection()
-    try:
-        placeholders = ",".join("?" * len(NEVER_PROPOSED_TYPES))
-        rows = conn.execute(
-            "SELECT id, type, content, importance, tags, scope, context, created_at, authored_at "
-            "FROM memory_entries "
-            "WHERE is_active = 1 AND expires_at IS NULL AND superseded_by IS NULL "
-            f"AND type NOT IN ({placeholders}) ORDER BY rowid",
-            NEVER_PROPOSED_TYPES).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+    machine-wide chore, not a project view): every store, oldest written
+    first (created_at; a file's own rowid order within one time)."""
+    placeholders = ",".join("?" * len(NEVER_PROPOSED_TYPES))
+    rows = [dict(r) for r in memory_db.read_scopes(
+        None,
+        "SELECT id, type, content, importance, tags, scope, context, created_at, authored_at "
+        "FROM memory_entries "
+        "WHERE is_active = 1 AND expires_at IS NULL AND superseded_by IS NULL "
+        f"AND type NOT IN ({placeholders}) ORDER BY created_at, rowid",
+        NEVER_PROPOSED_TYPES)]
+    rows.sort(key=lambda r: str(r["created_at"] or ""))   # across stores; stable within one
+    return rows
 
 
 def _rowids() -> dict:
-    """id -> rowid for every entry: the order entries were written in (the
-    order of the ids before v7). Ids themselves are never compared."""
-    conn = memory_db.get_connection()
-    try:
-        return {r[0]: r[1] for r in conn.execute("SELECT id, rowid FROM memory_entries")}
-    finally:
-        conn.close()
+    """id -> its place in the order entries were written in (created_at,
+    then the file's rowid: rowid is per store since SIMP-D1-180). Ids
+    themselves are never compared."""
+    rows = sorted(((str(r[1] or ""), n, r[0]) for n, r in enumerate(memory_db.read_scopes(
+        None, "SELECT id, created_at FROM memory_entries ORDER BY created_at, rowid"))))
+    return {entry_id: place for place, (_, _, entry_id) in enumerate(rows)}
 
 
 def cited_tickets(row: dict) -> list:
@@ -324,18 +322,14 @@ def refresh_pending(state: dict) -> int:
     no longer resolves is kept as text, and a pending one is dropped."""
     if not state.get("pending") and not state.get("rejected"):
         return 0
-    conn = memory_db.get_connection()
-    try:
-        for c in state.get("pending", []) + state.get("rejected", []):
-            c["id"] = memory_db._resolve_on(conn, c["id"]) or str(c["id"])
-        if not state.get("pending"):
-            return 0
-        ids = [c["id"] for c in state["pending"]]
-        placeholders = ",".join("?" * len(ids))
-        live = {r[0] for r in conn.execute(
-            f"SELECT id FROM memory_entries WHERE is_active = 1 AND id IN ({placeholders})", ids)}
-    finally:
-        conn.close()
+    for c in state.get("pending", []) + state.get("rejected", []):
+        c["id"] = memory_db.resolve_id(c["id"]) or str(c["id"])
+    if not state.get("pending"):
+        return 0
+    ids = [c["id"] for c in state["pending"]]
+    placeholders = ",".join("?" * len(ids))
+    live = {r[0] for r in memory_db.read_scopes(
+        None, f"SELECT id FROM memory_entries WHERE is_active = 1 AND id IN ({placeholders})", ids)}
     kept = [c for c in state["pending"] if c["id"] in live]
     dropped = len(state["pending"]) - len(kept)
     state["pending"] = kept
@@ -415,14 +409,9 @@ def _full_content(ids: list) -> dict:
     counts for every review)."""
     if not ids:
         return {}
-    conn = memory_db.get_connection()
-    try:
-        placeholders = ",".join("?" * len(ids))
-        rows = conn.execute(
-            f"SELECT id, content FROM memory_entries WHERE id IN ({placeholders})", ids).fetchall()
-        return {r[0]: r[1] for r in rows}
-    finally:
-        conn.close()
+    placeholders = ",".join("?" * len(ids))
+    return {r[0]: r[1] for r in memory_db.read_scopes(
+        None, f"SELECT id, content FROM memory_entries WHERE id IN ({placeholders})", ids)}
 
 
 def _sorted_pending(pending: list) -> list:
@@ -494,20 +483,16 @@ def _parse_ids(specs: list, pending_ids: list):
     wanted, errors = [], []
     if not specs:
         return wanted, errors
-    conn = memory_db.get_connection()
-    try:
-        for spec in specs or []:
-            s = str(spec).strip()
-            if s.lower() == "all":
-                found = list(pending_ids)
-            elif _ID_TOKEN.fullmatch(s):
-                found = [memory_db._resolve_on(conn, s) or s]
-            else:
-                errors.append(f"ERROR: not an id: {s}")
-                continue
-            wanted += [i for i in found if i not in wanted]
-    finally:
-        conn.close()
+    for spec in specs or []:
+        s = str(spec).strip()
+        if s.lower() == "all":
+            found = list(pending_ids)
+        elif _ID_TOKEN.fullmatch(s):
+            found = [memory_db.resolve_id(s) or s]
+        else:
+            errors.append(f"ERROR: not an id: {s}")
+            continue
+        wanted += [i for i in found if i not in wanted]
     return wanted, errors
 
 

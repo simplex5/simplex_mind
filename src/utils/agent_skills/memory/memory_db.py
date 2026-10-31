@@ -119,22 +119,26 @@ def _open(path: Path):
     existed = path.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
-    # WAL: the protocol_gate hook reads this DB on every prompt while the live
-    # session writes. Rollback journal made every prompt a lock-collision dice
-    # roll — degraded gate markers, worst case a lost memory write after the
-    # busy timeout. Readers and writers never block each other under WAL.
-    # conversation_db has run WAL on this disk since day one. (SIMP-D2-035)
-    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        # WAL: the protocol_gate hook reads this DB on every prompt while the live
+        # session writes. Rollback journal made every prompt a lock-collision dice
+        # roll — degraded gate markers, worst case a lost memory write after the
+        # busy timeout. Readers and writers never block each other under WAL.
+        # conversation_db has run WAL on this disk since day one. (SIMP-D2-035)
+        conn.execute("PRAGMA journal_mode=WAL")
 
-    key = str(path.resolve())
-    if existed and key in _schema_ready:
+        key = str(path.resolve())
+        if existed and key in _schema_ready:
+            return conn
+
+        run_migrations(conn, MIGRATIONS)
+        _schema_ready.add(key)
         return conn
-
-    run_migrations(conn, MIGRATIONS)
-    _schema_ready.add(key)
-    return conn
+    except BaseException:
+        conn.close()          # a failed open never leaves its connection behind (F39)
+        raise
 
 
 def get_connection(scope: Optional[str] = None, create: bool = False):
@@ -194,9 +198,10 @@ SPLIT = "split"         # one file per scope (project_resolver.get_memory_db_pat
 def layout() -> str:
     """COMBINED or SPLIT. DB_PATH a folder (use_db(folder)): split, every
     store at <folder>/<scope>.db. DB_PATH the live default
-    MEMORY_DIR / "memory.db": combined while that file exists, split (the
-    resolver's paths) once it is gone. Any other DB_PATH (use_db(file), a
-    test's file): combined on it."""
+    MEMORY_DIR / "memory.db": combined only while that file holds memory
+    rows (_holds_memories; a missing, empty or table-less file is not one),
+    split (the resolver's paths) otherwise. Any other DB_PATH (use_db(file),
+    a test's file): combined on it."""
     path = Path(DB_PATH)
     if path.is_dir():
         return SPLIT
@@ -219,8 +224,11 @@ def _holds_memories(path: Path) -> bool:
     instead of the memories silently moving. A positive answer is kept for
     the process while the file is there."""
     key = str(Path(path).resolve())
-    if not path.is_file() or path.stat().st_size == 0:
-        return False
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+    except OSError:
+        return True           # its folder cannot be entered: counts as one, the open shows the error
     if key in _combined_seen:
         return True
     try:
@@ -237,6 +245,18 @@ def _holds_memories(path: Path) -> bool:
     if held:
         _combined_seen.add(key)
     return held
+
+
+def _store_exists(path) -> bool:
+    """Path.is_file() for a store file, True when that cannot be told (its
+    folder cannot be entered: PermissionError, any OSError, F31). Such a store
+    is listed like a present one, so a reader's open of it fails, is skipped
+    by the readers that skip an unreadable store (the hooks, get_recent) and
+    named where they name one; never a crash of the store listing itself."""
+    try:
+        return Path(path).is_file()
+    except OSError:
+        return True
 
 
 def _store_folder() -> Optional[Path]:
@@ -328,16 +348,24 @@ def stores(existing_only: bool = True) -> List[tuple]:
             path = store_path(name)
         except ValueError:
             continue
-        if folder is None and _registered_project(name) and not path.parent.parent.is_dir():
+        try:
+            missing = folder is None and _registered_project(name) and not path.parent.parent.is_dir()
+        except OSError:
+            missing = False        # cannot be told: listed, its open says why (F31)
+        if missing:
             continue
-        if existing_only and not path.is_file():
+        if existing_only and not _store_exists(path):
             continue
         found.append((name, path))
     names = {name for name, _ in found}
     extra = folder if folder is not None else _resolver().get_memory_scopes_dir()
-    if extra.is_dir():
-        for path in sorted(extra.glob("*.db")):
-            if path.stem not in names and path.is_file():
+    try:
+        extra_files = sorted(extra.glob("*.db")) if extra.is_dir() else []
+    except OSError:
+        extra_files = []           # a scopes folder that cannot be read lists nothing (F31)
+    if extra_files:
+        for path in extra_files:
+            if path.stem not in names and _store_exists(path):
                 found.append((path.stem, path))
                 names.add(path.stem)
     return found
@@ -348,7 +376,7 @@ def store_files(existing_only: bool = True) -> List[Path]:
     [DB_PATH] (when it exists, with existing_only)."""
     if layout() == COMBINED:
         path = Path(DB_PATH)
-        return [path] if path.is_file() or not existing_only else []
+        return [path] if _store_exists(path) or not existing_only else []
     files: List[Path] = []
     for _, path in stores(existing_only):
         if path not in files:
@@ -374,19 +402,33 @@ def _read_files(scopes=None) -> List[Path]:
             path = store_path(scope)
         except ValueError:
             continue
-        if path.is_file() and path not in files:
+        if _store_exists(path) and path not in files:
             files.append(path)
     return files
 
 
-def _rows_per_file(scopes, sql: str, params=()) -> List[tuple]:
+def _rows_per_file(scopes, sql: str, params=(), skipped: Optional[list] = None) -> List[tuple]:
     """[(path, rows)] of `sql` run on each file _read_files(scopes) gives;
-    every connection is closed before this returns."""
+    every connection is closed before this returns. With a `skipped` list,
+    in the split layout a store that cannot be opened or read is left out
+    and (path, error text) appended to it instead of raising (the
+    SessionStart digest, SIMP-D1-180); the combined file's error is raised."""
     out = []
+    split = skipped is not None and layout() == SPLIT
     for path in _read_files(scopes):
-        conn = _open(path)
+        try:
+            conn = _open(path)
+        except (sqlite3.Error, OSError) as e:
+            if not split:
+                raise
+            skipped.append((path, f"{type(e).__name__}: {e}"))
+            continue
         try:
             out.append((path, conn.execute(sql, tuple(params)).fetchall()))
+        except sqlite3.Error as e:
+            if not split:
+                raise
+            skipped.append((path, f"{type(e).__name__}: {e}"))
         finally:
             conn.close()
     return out
@@ -517,6 +559,26 @@ def _live_store_paths() -> List[Path]:
         if folder.is_dir():
             paths.extend(sorted(folder.glob("*.db")))
     return paths
+
+
+def live_store_refusal(path, folder: bool = False) -> str:
+    """Why an output at `path` (a report, a snapshot, a draft, a backup) may
+    not be written, "" when it may (SIMP-D1-180). Refused, in either layout:
+    a live memory store path (_live_store_paths: existing or not yet
+    written), a path inside one (making it would turn the store's path into a
+    folder), and a folder that holds one. With `folder` (an output folder its
+    tool fills with new names) an existing folder that holds a store is
+    allowed: only creating it could take the store's place."""
+    target = Path(path).resolve()
+    for live in _live_store_paths():
+        live = Path(live).resolve()
+        if target == live:
+            return f"is the live memory database ({live})"
+        if live in target.parents:
+            return f"is inside the path of the live memory database ({live})"
+        if target in live.parents and not (folder and target.is_dir()):
+            return f"is a folder that holds the live memory database ({live})"
+    return ""
 
 
 def _live_store_folders() -> List[Path]:
@@ -2516,6 +2578,7 @@ def get_recent(hours: int = 24, entry_type: Optional[str] = None,
 
     pred_sql, pred_params = scope_predicate(project_scope)
     scopes = visible_scopes(project_scope)
+    skipped: list = []     # split layout: an unreadable store is left out, the others still read
 
     # Recency means when the fact was decided, not when it was filed
     # (SIMP-D2-093): a distiller approval of an old session must not look new.
@@ -2524,18 +2587,21 @@ def get_recent(hours: int = 24, entry_type: Optional[str] = None,
             SELECT * FROM memory_entries
             WHERE {pred_sql} AND type = ? AND COALESCE(authored_at, created_at) >= ?
             ORDER BY COALESCE(authored_at, created_at) DESC
-        ''', (*pred_params, entry_type, cutoff))
+        ''', (*pred_params, entry_type, cutoff), skipped=skipped)
     else:
         per_file = _rows_per_file(scopes, f'''
             SELECT * FROM memory_entries
             WHERE {pred_sql} AND COALESCE(authored_at, created_at) >= ?
             ORDER BY COALESCE(authored_at, created_at) DESC
-        ''', (*pred_params, cutoff))
+        ''', (*pred_params, cutoff), skipped=skipped)
 
     entries = [row_to_dict(row) for row in _merged(
         per_file, lambda r: r['authored_at'] or r['created_at'] or '')]
 
-    return {"success": True, "entries": entries, "count": len(entries), "hours": hours}
+    result = {"success": True, "entries": entries, "count": len(entries), "hours": hours}
+    if skipped:
+        result["skipped"] = [{"store": str(path), "error": error} for path, error in skipped]
+    return result
 
 
 def get_stats() -> Dict[str, Any]:

@@ -136,14 +136,14 @@ def _init_databases():
     database_dir.mkdir(parents=True, exist_ok=True)
 
     # Memory: a machine that still has the combined database/memory/memory.db
-    # keeps it; a new machine starts with one store per scope (SIMP-D1-180) and
-    # gets simplex_mind's store, database/memory.db. Every other store is made
-    # by its first write.
-    mem_db = database_dir / "memory.db"
-    if mem_db.exists():
+    # (holding memories: memory_db.layout(), so a stray empty file does not
+    # count) keeps it; a new machine starts with one store per scope
+    # (SIMP-D1-180) and gets simplex_mind's store, database/memory.db. Every
+    # other store is made by its first write.
+    from memory import memory_db
+    if memory_db.layout() == memory_db.COMBINED:
         print("  skip   database/memory/memory.db")
     else:
-        from memory import memory_db
         store = memory_db.store_path(memory_db.BRAIN_SCOPE)
         try:
             shown = store.relative_to(ROOT).as_posix()

@@ -159,6 +159,179 @@ def _default_name(path: str) -> str:
     return path.rsplit("/", 1)[-1].replace("-", " ")
 
 
+# --- stores (SIMP-D1-180) ---------------------------------------------------
+#
+# A node and every memory linked under it share one store (R8: a memory links
+# under its own scope's nodes only), so each node function opens the store of
+# its path's scope. Node ids are integers per file: one is never used without
+# the connection of its store.
+
+def _scope_of(path: str) -> str:
+    """The scope a node path starts with (its root segment)."""
+    return (path or "").strip().strip("/").split("/")[0]
+
+
+def _open_store(scope: str, create: bool = False):
+    """A connection to `scope`'s memory store (memory_db.get_connection; the
+    one file in the combined layout); None when that store does not exist yet
+    and `create` is False (it then holds no node and no memory)."""
+    try:
+        return memory_db.get_connection(scope, create=create)
+    except FileNotFoundError:
+        if create:
+            raise
+        return None
+
+
+def _node_at(path: str):
+    """The active node row at `path` from its store, or None."""
+    conn = _open_store(_scope_of(path))
+    if conn is None:
+        return None
+    try:
+        return _get_node(conn, path)
+    finally:
+        conn.close()
+
+
+def _entry_row(given, conn=None):
+    """(stored id, {id, scope, is_active}) of the memory `given` names (any
+    form memory_db.resolve_id takes): looked for on `conn` first (the store
+    of the node it is to link under), then in every store (memory_db's
+    locate_entry); (given, None) when no store holds it."""
+    if conn is not None:
+        entry_id = memory_db._resolve_on(conn, given)
+        if entry_id is not None:
+            row = conn.execute("SELECT id, scope, is_active FROM memory_entries WHERE id = ?",
+                               (entry_id,)).fetchone()
+            if row is not None:
+                return entry_id, dict(row)
+    loc = memory_db.locate_entry(given)
+    if loc is None:
+        return given, None
+    rows = list(memory_db.read_scopes([loc["scope"] or memory_db.BRAIN_SCOPE],
+                                      "SELECT id, scope, is_active FROM memory_entries WHERE id = ?", (loc["id"],)))
+    return loc["id"], (dict(rows[0]) if rows else None)
+
+
+def store_files(scopes=None) -> List[Path]:
+    """The memory files that exist among those a read of `scopes` opens
+    (scope names; None every store; memory_db's layout decides): the one
+    file in the combined layout, each scope's own store in the split one.
+    Read-only callers open them with _read_only."""
+    return [p for p in memory_db._read_files(None if scopes is None else list(scopes)) if memory_db._store_exists(p)]
+
+
+def _scopes_by_file(scopes) -> List[Tuple[Path, List[str]]]:
+    """[(file, the scopes of `scopes` it is the store of)] for the stores that
+    exist, in the order first named; the combined file is every scope's."""
+    out: Dict[Path, List[str]] = {}
+    for scope in scopes:
+        try:
+            path = memory_db.store_path(scope)
+        except ValueError:
+            continue
+        if memory_db._store_exists(path):
+            out.setdefault(Path(path), []).append(scope)
+    return list(out.items())
+
+
+def memory_home() -> Path:
+    """The folder the memory files of this process live in, for the files
+    kept beside them (the upkeep's state, a draft): database/memory/ on the
+    live database, a copy's folder under memory_db.use_db (the folder itself
+    for a folder of stores), a test file's folder otherwise."""
+    path = Path(memory_db.DB_PATH)
+    return path if path.is_dir() else path.parent
+
+
+UNION_TABLES = ("memory_entries", "memory_nodes", "node_keywords", "memory_node_links")
+
+
+def read_only_union(files: Optional[List[Path]] = None, connect=None) -> sqlite3.Connection:
+    """One read-only view of several memory files (the split layout's stores,
+    or a folder copy of them): an in-memory database holding a copy of their
+    memory_entries, memory_nodes, node_keywords and memory_node_links rows,
+    for the tools that read the whole tree at once (the backfill, the battery,
+    the eval). Memories of several files in created_at order (stable: a
+    file's own rowid order within one time), so ORDER BY rowid reads oldest
+    first across files; node
+    ids renumbered and their keywords and links with them, a path held by two
+    files kept from the first (stores() order). Columns are the union of the
+    files' columns, a missing one NULL. `files`: None every existing store;
+    `connect`: the read-only opener (default _read_only). Never writes a file."""
+    files = store_files() if files is None else [Path(f) for f in files]
+    connect = connect or _read_only
+    columns: Dict[str, List[str]] = {}
+    data: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {t: [] for t in UNION_TABLES}
+    for idx, path in enumerate(files):
+        con = connect(path)
+        try:
+            con.row_factory = sqlite3.Row
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            for table in UNION_TABLES:
+                if table not in names:
+                    continue
+                cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+                known = columns.setdefault(table, [])
+                known += [c for c in cols if c not in known]
+                order = " ORDER BY rowid" if table in ("memory_entries", "memory_nodes") else ""
+                data[table] += [(idx, dict(r)) for r in con.execute(f"SELECT * FROM {table}{order}")]
+        finally:
+            con.close()
+    out = sqlite3.connect(":memory:")
+    out.row_factory = sqlite3.Row
+    node_ids: Dict[Tuple[int, Any], int] = {}
+    paths = set()
+    for table in UNION_TABLES:
+        if table not in columns:
+            continue
+        cols = columns[table]
+        names = ", ".join(f'"{c}"' for c in cols)
+        out.execute(f"CREATE TABLE {table} ({names})")
+        rows = data[table]
+        if table == "memory_entries":
+            rows = sorted(rows, key=lambda r: str(r[1].get("created_at") or "")) if len(files) > 1 else rows
+        elif table == "memory_nodes":
+            kept = []
+            for idx, row in rows:
+                if row.get("path") in paths:
+                    continue
+                paths.add(row.get("path"))
+                node_ids[(idx, row.get("id"))] = len(kept) + 1
+                kept.append((idx, dict(row, id=len(kept) + 1)))
+            rows = kept
+        else:
+            rows = [(idx, dict(row, node_id=node_ids[(idx, row.get("node_id"))])) for idx, row in rows
+                    if (idx, row.get("node_id")) in node_ids]
+        out.executemany(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(cols))})",
+                        [tuple(row.get(c) for c in cols) for _, row in rows])
+    out.commit()
+    return out
+
+
+def folder_stores(folder) -> List[Path]:
+    """The store files of a folder copy (use_db(folder): <folder>/<scope>.db),
+    'you' and 'simplex_mind' first, the rest by name."""
+    files = {p.stem: p for p in Path(folder).glob("*.db") if p.is_file()}
+    head = [s for s in (memory_db.YOU_SCOPE, memory_db.BRAIN_SCOPE) if s in files]
+    return [files[s] for s in head] + [files[s] for s in sorted(files) if s not in head]
+
+
+def read_only_db(path=None) -> sqlite3.Connection:
+    """A read-only connection to the memories at `path`: a file (a combined
+    copy) opened mode=ro; a folder copy of the stores (SIMP-D1-180) as
+    read_only_union of its files. None: where memory_db points (its combined
+    file, else the union of every store). Never creates or writes a file."""
+    if path is None:
+        if memory_db.layout() == memory_db.COMBINED:
+            return _read_only(memory_db.DB_PATH)
+        return read_only_union()
+    if Path(path).is_dir():
+        return read_only_union(folder_stores(path))
+    return _read_only(path)
+
+
 # --- rows -------------------------------------------------------------------
 
 def _node_dict(row) -> Optional[Dict[str, Any]]:
@@ -263,8 +436,7 @@ def _member_terms(conn, node_id: int, scope: str, descendants: bool = False) -> 
         tf.update(terms_of(content))
     if not tf:
         return []
-    pred_sql, pred_params = memory_db.scope_predicate(scope)
-    pool = [r[0] or "" for r in conn.execute(f"SELECT content FROM memory_entries WHERE {pred_sql}", pred_params)]
+    pool = _idf_pool(conn, scope)
     df = Counter()
     for content in pool:
         df.update(set(terms_of(content)))
@@ -276,16 +448,57 @@ def _member_terms(conn, node_id: int, scope: str, descendants: bool = False) -> 
     return [(term, round(KW_MEMBER_MAX * score / best, 4)) for term, score in scored]
 
 
+def _conn_file(conn) -> Optional[Path]:
+    """The file a connection has open as 'main', None for an in-memory one."""
+    try:
+        name = conn.execute("PRAGMA database_list").fetchone()[2]
+    except (sqlite3.Error, TypeError, IndexError):
+        return None
+    return Path(name) if name else None
+
+
+def _idf_pool(conn, scope: str) -> List[str]:
+    """The contents of every active memory a node of `scope` sees
+    (memory_db.scope_predicate, visible_scopes): read from `conn` (its
+    store, the caller's transaction included) and, in the split layout, from
+    every other store of those scopes, so a project node's pool still holds
+    the 'you' memories the combined file gave it (SIMP-D1-180). An in-memory
+    connection (the draft's scorer, a read-only union) is the pool itself."""
+    pred_sql, pred_params = memory_db.scope_predicate(scope)
+    sql = f"SELECT content FROM memory_entries WHERE {pred_sql}"
+    pool = [r[0] or "" for r in conn.execute(sql, pred_params)]
+    own = _conn_file(conn)
+    if own is None or memory_db.layout() != memory_db.SPLIT:
+        return pool
+    for path in store_files(memory_db.visible_scopes(scope)):
+        if memory_db._same_file(path, own):
+            continue
+        try:
+            con = _read_only(path)
+            try:
+                pool += [r[0] or "" for r in con.execute(sql, pred_params)]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue          # a store that cannot be read (F31) leaves the pool, not the rebuild
+    return pool
+
+
 def rebuild_keywords(node_id: int, conn=None, descendants: bool = False) -> Dict[str, Any]:
     """Replace the node's 'name', 'description' and 'member' keyword rows
     ('miss'/'manual' rows are kept): name terms at KW_NAME, description terms
     at KW_DESC, member terms from _member_terms() (over the node's subtree
     with `descendants`, opt-in: only the addressed tree's build passes it).
     A term in several sources keeps one row per source. With `conn` the
-    caller commits."""
+    caller commits. A node id is a number within one store: `conn` is that
+    store's connection; without one only the combined layout's one file
+    can be meant (the split layout refuses)."""
     own = conn is None
     if own:
-        conn = memory_db.get_connection()
+        if memory_db.layout() == memory_db.SPLIT:
+            return {"success": False, "error": f"node id {node_id}: node ids are per store in the split "
+                                               f"layout; pass the store's connection"}
+        conn = memory_db.get_connection(memory_db.BRAIN_SCOPE)   # combined: every scope opens the one file
     try:
         node = conn.execute("SELECT * FROM memory_nodes WHERE id = ?", (node_id,)).fetchone()
         if node is None:
@@ -310,26 +523,31 @@ def rebuild_keywords(node_id: int, conn=None, descendants: bool = False) -> Dict
 def rebuild_for_entry(entry_id: str) -> Dict[str, Any]:
     """Rebuild the keywords of every node memory `entry_id` is linked under
     (memory_db calls it after a retire, restore, supersede or content edit,
-    SIMP-L3-031 F1). A no-op without links or without the tree tables."""
-    conn = memory_db.get_connection()
+    SIMP-L3-031 F1), in the store that holds the memory. A no-op without
+    links, without the tree tables or when no store holds it."""
+    loc = memory_db.locate_entry(entry_id)
+    if loc is None:
+        return {"success": True, "nodes": []}
+    conn = memory_db.get_connection(loc["scope"] or memory_db.BRAIN_SCOPE)
     try:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'").fetchone() \
                 is None:
             return {"success": True, "nodes": []}
         nodes = [r[0] for r in conn.execute(
-            "SELECT node_id FROM memory_node_links WHERE entry_id = ? ORDER BY node_id", (entry_id,))]
+            "SELECT node_id FROM memory_node_links WHERE entry_id = ? ORDER BY node_id", (loc["id"],))]
     finally:
         conn.close()
-    return rebuild_nodes(nodes)
+    return rebuild_nodes(nodes, scope=loc["scope"])
 
 
-def rebuild_nodes(node_ids: List[int]) -> Dict[str, Any]:
+def rebuild_nodes(node_ids: List[int], scope: Optional[str] = None) -> Dict[str, Any]:
     """Rebuild the keywords of each node in `node_ids` in one transaction
-    (memory_db's hard delete calls it once the entry's links are gone)."""
+    (memory_db's hard delete calls it once the entry's links are gone). The
+    ids are those of `scope`'s store (None: the combined layout's one file)."""
     nodes = sorted(set(node_ids))
     if not nodes:
         return {"success": True, "nodes": []}
-    conn = memory_db.get_connection()
+    conn = memory_db.get_connection(scope or memory_db.BRAIN_SCOPE)
     try:
         for node_id in nodes:
             rebuild_keywords(node_id, conn=conn)
@@ -345,7 +563,9 @@ def keywords(path: str) -> Dict[str, Any]:
     if error:
         return {"success": False, "error": error}
     path = path.strip().strip("/")
-    conn = memory_db.get_connection()
+    conn = _open_store(_scope_of(path))
+    if conn is None:
+        return {"success": False, "error": f"no active node '{path}'"}
     try:
         node = _get_node(conn, path)
         if node is None:
@@ -383,7 +603,10 @@ def add_node(path: str, description: Optional[str] = None, name: Optional[str] =
     name = (name or "").strip() or _default_name(path)
     description = (description or "").strip() or None
     parent = _parent_of(path)
-    conn = memory_db.get_connection()
+    try:
+        conn = _open_store(segments[0], create=True)   # the node's store: its scope's (SIMP-D1-180)
+    except FileNotFoundError as e:
+        return {"success": False, "error": f"cannot add {path}: {e}"}
     try:
         existing = _get_node(conn, path, active_only=False)
         if existing is not None:
@@ -467,14 +690,18 @@ def move_node(path: str, new_parent_path: str) -> Dict[str, Any]:
         if error:
             return {"success": False, "error": error}
     path, new_parent_path = path.strip().strip("/"), new_parent_path.strip().strip("/")
-    conn = memory_db.get_connection()
+    conn = _open_store(_scope_of(path))
+    if conn is None:
+        return {"success": False, "error": f"no active node '{path}'"}
     try:
         node = _get_node(conn, path)
         if node is None:
             return {"success": False, "error": f"no active node '{path}'"}
         if node["parent_path"] is None:
             return {"success": False, "error": f"{path} is a scope root and cannot be moved"}
-        parent = _get_node(conn, new_parent_path)
+        # Another scope's node lives in another store (the scope rule refuses it below).
+        parent = _get_node(conn, new_parent_path) if _scope_of(new_parent_path) == node["scope"] \
+            else _node_at(new_parent_path)
         if parent is None:
             return {"success": False, "error": f"no active node '{new_parent_path}'"}
         if parent["scope"] != node["scope"]:
@@ -510,9 +737,13 @@ def merge_node(src_path: str, dst_path: str) -> Dict[str, Any]:
         if error:
             return {"success": False, "error": error}
     src_path, dst_path = src_path.strip().strip("/"), dst_path.strip().strip("/")
-    conn = memory_db.get_connection()
+    conn = _open_store(_scope_of(src_path))
+    if conn is None:
+        return {"success": False, "error": f"no active node '{src_path}'"}
     try:
-        src, dst = _get_node(conn, src_path), _get_node(conn, dst_path)
+        src = _get_node(conn, src_path)
+        # Another scope's node lives in another store (the scope rule refuses it below).
+        dst = _get_node(conn, dst_path) if _scope_of(dst_path) == _scope_of(src_path) else _node_at(dst_path)
         for p, row in ((src_path, src), (dst_path, dst)):
             if row is None:
                 return {"success": False, "error": f"no active node '{p}'"}
@@ -574,7 +805,9 @@ def check_link(entry_scope: str, path: str, conn=None) -> Optional[str]:
     path = path.strip().strip("/")
     own = conn is None
     if own:
-        conn = memory_db.get_connection()
+        conn = _open_store(_scope_of(path))
+        if conn is None:
+            return f"no active node '{path}'"
     try:
         node = _get_node(conn, path)
         if node is None:
@@ -598,16 +831,18 @@ def link(entry_id, path: str, source: str = "manual") -> Dict[str, Any]:
     result is the stored text id."""
     if source not in LINK_SOURCES:
         return {"success": False, "error": f"invalid link source '{source}': one of {', '.join(LINK_SOURCES)}"}
-    conn = memory_db.get_connection()
+    given = entry_id
+    entry_id, entry = _entry_row(given)
+    if entry is None:
+        return {"success": False, "error": f"memory entry {given} not found"}
+    if not entry["is_active"]:
+        return {"success": False, "error": f"memory entry {entry_id} is inactive (retired or superseded)"}
+    # The memory's store holds its scope's nodes: a node of another scope is
+    # checked in its own store, where check_link refuses it (R8).
+    conn = memory_db.get_connection(entry["scope"] or memory_db.BRAIN_SCOPE)
     try:
-        given, entry_id = entry_id, memory_db._resolve_on(conn, entry_id)
-        entry = None if entry_id is None else conn.execute(
-            "SELECT id, scope, is_active FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
-        if entry is None:
-            return {"success": False, "error": f"memory entry {given} not found"}
-        if not entry["is_active"]:
-            return {"success": False, "error": f"memory entry {entry_id} is inactive (retired or superseded)"}
-        error = check_link(entry["scope"], path, conn=conn)
+        same = memory_db.layout() == memory_db.COMBINED or _scope_of(path) == (entry["scope"] or memory_db.BRAIN_SCOPE)
+        error = check_link(entry["scope"], path, conn=conn if same else None)
         if error:
             return {"success": False, "error": error}
         path = path.strip().strip("/")
@@ -634,45 +869,67 @@ def link_many(pairs: List[Tuple[str, str]], source: str = "backfill") -> Dict[st
     every insert (link() rebuilds per link, which re-reads the whole scope)."""
     if source not in LINK_SOURCES:
         return {"success": False, "error": f"invalid link source '{source}': one of {', '.join(LINK_SOURCES)}"}
-    conn = memory_db.get_connection()
+    # One connection per store, opened when a pair first needs it (the
+    # combined layout's one file for every pair); node ids are per store.
+    conns: Dict[Path, Any] = {}
+
+    def store_conn(path: str):
+        segments, error = parse_path(path)
+        if error:
+            return None
+        try:
+            file = Path(memory_db.store_path(segments[0]))
+        except ValueError:
+            return None
+        if file not in conns:
+            conns[file] = _open_store(segments[0])
+        return conns[file]
+
     try:
         added, existing, refusals = 0, 0, []
-        nodes: Dict[int, str] = {}
-        touched = set()
+        nodes: Dict[Tuple[int, int], str] = {}
+        touched: Dict[int, set] = {}
         for given, path in pairs:
-            entry_id = memory_db._resolve_on(conn, given)
-            entry = None if entry_id is None else conn.execute(
-                "SELECT id, scope, is_active FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+            conn = store_conn(path)
+            entry_id, entry = _entry_row(given, conn)
             if entry is None:
-                entry_id = given
                 error = f"memory entry {entry_id} not found"
             elif not entry["is_active"]:
                 error = f"memory entry {entry_id} is inactive (retired or superseded)"
+            elif conn is None:
+                error = check_link(entry["scope"], path)
             else:
                 error = check_link(entry["scope"], path, conn=conn)
             if error:
                 refusals.append({"entry_id": entry_id, "path": path, "error": error})
                 continue
             node = _get_node(conn, path.strip().strip("/"))
-            nodes[node["id"]] = node["path"]
+            nodes[(id(conn), node["id"])] = node["path"]
             cur = conn.execute("INSERT OR IGNORE INTO memory_node_links (entry_id, node_id, source) VALUES (?, ?, ?)",
                                (entry_id, node["id"], source))
             if cur.rowcount == 0:
                 existing += 1
             else:
                 added += 1
-                touched.add(node["id"])
-        for node_id in sorted(touched):
-            rebuild_keywords(node_id, conn=conn)
-        conn.commit()
+                touched.setdefault(id(conn), set()).add(node["id"])
+        for conn in conns.values():
+            if conn is None:
+                continue
+            for node_id in sorted(touched.get(id(conn), ())):
+                rebuild_keywords(node_id, conn=conn)
+            conn.commit()
         return {"success": True, "added": added, "existing": existing, "refused": len(refusals),
                 "refusals": refusals, "nodes": sorted(nodes.values()),
-                "rebuilt": sorted(nodes[n] for n in touched)}
+                "rebuilt": sorted(nodes[(c, n)] for c, ids in touched.items() for n in ids)}
     except Exception:
-        conn.rollback()
+        for conn in conns.values():
+            if conn is not None:
+                conn.rollback()
         raise
     finally:
-        conn.close()
+        for conn in conns.values():
+            if conn is not None:
+                conn.close()
 
 
 def unlink(entry_id, path: str) -> Dict[str, Any]:
@@ -684,7 +941,9 @@ def unlink(entry_id, path: str) -> Dict[str, Any]:
     if error:
         return {"success": False, "error": error}
     path = path.strip().strip("/")
-    conn = memory_db.get_connection()
+    conn = _open_store(_scope_of(path))
+    if conn is None:
+        return {"success": False, "error": f"no active node '{path}'"}
     try:
         node = _get_node(conn, path)
         if node is None:
@@ -704,10 +963,13 @@ def unlink(entry_id, path: str) -> Dict[str, Any]:
 
 def links_of(entry_id) -> List[str]:
     """Paths of the active nodes memory `entry_id` (resolved as link()
-    resolves it) hangs under."""
-    conn = memory_db.get_connection()
+    resolves it) hangs under, read in the store that holds it."""
+    loc = memory_db.locate_entry(entry_id)
+    if loc is None:
+        return []
+    conn = memory_db.get_connection(loc["scope"] or memory_db.BRAIN_SCOPE)
     try:
-        entry_id = memory_db._resolve_on(conn, entry_id) or entry_id
+        entry_id = loc["id"]
         return [r[0] for r in conn.execute(
             "SELECT n.path FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
             "WHERE l.entry_id = ? AND n.is_active = 1 ORDER BY n.path", (entry_id,))]
@@ -758,26 +1020,29 @@ def get_tree(path: Optional[str] = None, members: bool = False) -> Dict[str, Any
         if error:
             return {"success": False, "error": error}
         tops = ["/".join(segments)]
-    conn = memory_db.get_connection()
-    try:
-        roots = []
-        for top in tops:
-            row = _get_node(conn, top)
+    roots = []
+    for top in tops:
+        conn = _open_store(_scope_of(top))     # each top in its own scope's store
+        try:
+            row = _get_node(conn, top) if conn is not None else None
             if row is None:
                 if "/" in top:
                     return {"success": False, "error": f"no active node '{top}'"}
                 continue
             roots.append(_build(conn, row, members))
-        nodes, links = _count(roots)
-        return {"success": True, "roots": roots, "nodes": nodes, "links": links}
-    finally:
-        conn.close()
+        finally:
+            if conn is not None:
+                conn.close()
+    nodes, links = _count(roots)
+    return {"success": True, "roots": roots, "nodes": nodes, "links": links}
 
 
-def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
+def tree_status(db_path=None) -> Dict[str, Any]:
     """Whether this machine's tree is built (SIMP-L3-044 item 1), read-only:
-    memory.db is opened with mode=ro, never created, migrated or given tables.
-    db_path defaults to memory_db.DB_PATH. Keys:
+    every file is opened with mode=ro, never created, migrated or given tables.
+    db_path: one memory file, or a list of them (the split layout's stores,
+    SIMP-D1-180: their counts added up); None the files memory_db points at
+    (the combined file, else every existing store). Keys:
       exists  memory.db is there
       tables  the v6 tree tables are there
       active  active memories
@@ -792,9 +1057,33 @@ def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
               tables count as no node). Zero active memories, or no
               memory.db at all, is built=True: a fresh clone grows its tree
               through memory_write --path.
-    {"success": False, "error": ...} when the file cannot be read."""
-    db = Path(db_path or memory_db.DB_PATH)
-    status = {"success": True, "exists": db.exists(), "tables": False,
+    With several files, exists and tables hold when they hold in every
+    existing file (exists: at least one). {"success": False, "error": ...}
+    when a file cannot be read."""
+    if db_path is None:
+        db_path = Path(memory_db.DB_PATH) if memory_db.layout() == memory_db.COMBINED else store_files()
+    if not isinstance(db_path, (list, tuple)):
+        return _file_tree_status(Path(db_path))
+    total = {"success": True, "exists": False, "tables": False,
+             "active": 0, "nodes": 0, "placed": 0, "unsorted": 0, "unplaced_scopes": {}, "built": True}
+    found = [_file_tree_status(Path(p)) for p in db_path if memory_db._store_exists(p)]
+    for status in found:
+        if not status["success"]:
+            return status
+        for key in ("active", "nodes", "placed", "unsorted"):
+            total[key] += status[key]
+        for scope, n in status["unplaced_scopes"].items():
+            total["unplaced_scopes"][scope] = total["unplaced_scopes"].get(scope, 0) + n
+    total["exists"] = bool(found)
+    total["tables"] = bool(found) and all(s["tables"] for s in found)
+    total["unplaced_scopes"] = dict(sorted(total["unplaced_scopes"].items()))
+    total["built"] = total["active"] == 0 or total["nodes"] > 0
+    return total
+
+
+def _file_tree_status(db: Path) -> Dict[str, Any]:
+    """tree_status of one memory file."""
+    status = {"success": True, "exists": memory_db._store_exists(db), "tables": False,
               "active": 0, "nodes": 0, "placed": 0, "unsorted": 0, "unplaced_scopes": {}, "built": True}
     if not status["exists"]:
         return status
@@ -849,23 +1138,27 @@ def nearest_nodes(text: str, scope: str, limit: int = 3,
     first, scores below SUGGEST_MIN_SCORE and every unsorted node left out;
     [] when those scopes have no nodes (the text is then never embedded)."""
     scopes = list(scopes) if scopes else _linkable_scopes(scope)
-    conn = memory_db.get_connection()
-    try:
-        rows = conn.execute("SELECT id, path, embedding FROM memory_nodes WHERE is_active = 1 "
-                            f"AND scope IN ({','.join('?' * len(scopes))})", scopes).fetchall()
-        if not rows:
-            return []
-        node_terms: Dict[int, set] = {}
-        for r in conn.execute("SELECT node_id, term FROM node_keywords"):
-            node_terms.setdefault(r["node_id"], set()).add(r["term"])
-    finally:
-        conn.close()
+    rows, node_terms = [], {}     # node ids are per store: keyed (file, id)
+    for file, in_file in _scopes_by_file(scopes):
+        conn = _open_store(in_file[0])
+        if conn is None:
+            continue
+        try:
+            rows += [(file, r) for r in conn.execute(
+                "SELECT id, path, embedding FROM memory_nodes WHERE is_active = 1 "
+                f"AND scope IN ({','.join('?' * len(in_file))})", in_file).fetchall()]
+            for r in conn.execute("SELECT node_id, term FROM node_keywords"):
+                node_terms.setdefault((file, r["node_id"]), set()).add(r["term"])
+        finally:
+            conn.close()
+    if not rows:
+        return []
     terms = set(terms_of(text))
     vector = None
-    if any(r["embedding"] for r in rows):
+    if any(r["embedding"] for _, r in rows):
         vector, _ = _embed(text)
     scored = []
-    for r in rows:
+    for file, r in rows:
         if is_unsorted(r["path"]):
             continue   # the backfill's holding node is never a filing suggestion (SIMP-L3-033)
         score = 0.0
@@ -874,9 +1167,9 @@ def nearest_nodes(text: str, scope: str, limit: int = 3,
             if len(node_vector) == len(vector):
                 score = _cosine(vector, node_vector)
             elif terms:
-                score = len(terms & node_terms.get(r["id"], set())) / len(terms)
+                score = len(terms & node_terms.get((file, r["id"]), set())) / len(terms)
         elif terms:
-            score = len(terms & node_terms.get(r["id"], set())) / len(terms)
+            score = len(terms & node_terms.get((file, r["id"]), set())) / len(terms)
         if score >= SUGGEST_MIN_SCORE:
             scored.append((r["path"], round(score, 3)))
     scored.sort(key=lambda s: (-s[1], s[0]))
@@ -890,23 +1183,20 @@ def has_nodes(scope: str) -> bool:
     """True when the tree is built for a memory of `scope`: an active node
     below a scope root in any scope it may link under (_linkable_scopes)."""
     scopes = _linkable_scopes(scope)
-    conn = memory_db.get_connection()
-    try:
-        return conn.execute("SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL "
-                            f"AND scope IN ({','.join('?' * len(scopes))}) LIMIT 1", scopes).fetchone() is not None
-    finally:
-        conn.close()
+    return any(memory_db.read_scopes(scopes, "SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT "
+                                     f"NULL AND scope IN ({','.join('?' * len(scopes))}) LIMIT 1", scopes))
 
 
 TREE_STATE_NAME = "memory_tree_state.json"   # beside memory.db: the upkeep's own record (SIMP-D1-147)
 
 
 def tree_state_path() -> Path:
-    """The tree upkeep's state file, beside memory.db (database/memory/ on the
-    live database; beside a test's or a copy's memory.db otherwise):
+    """The tree upkeep's state file, beside the memory files (memory_home():
+    database/memory/ on the live database; inside a copy's folder under
+    use_db(folder), beside a test's or a copy's memory.db otherwise):
     {"tree_maintain": {at, summary, error}  the last real upkeep run,
      "build": {draft, status, started_at, finished_at}  the first build}."""
-    return Path(memory_db.DB_PATH).parent / TREE_STATE_NAME
+    return memory_home() / TREE_STATE_NAME
 
 
 def load_tree_state() -> Dict[str, Any]:
@@ -931,12 +1221,8 @@ def tree_built() -> bool:
     (build_in_progress: nothing is filed into a half-built tree)."""
     if build_in_progress():
         return False
-    conn = memory_db.get_connection()
-    try:
-        return conn.execute("SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL "
-                            "LIMIT 1").fetchone() is not None
-    finally:
-        conn.close()
+    return any(memory_db.read_scopes(None, "SELECT 1 FROM memory_nodes WHERE is_active = 1 "
+                                           "AND parent_path IS NOT NULL LIMIT 1"))
 
 
 def file_auto(entry_id: str, content: str, scope: str,
@@ -967,12 +1253,7 @@ def file_auto(entry_id: str, content: str, scope: str,
             path, score = hit[0]
         else:
             path, score = f"{scope}/{UNSORTED}", None
-            conn = memory_db.get_connection()
-            try:
-                missing = _get_node(conn, path) is None
-            finally:
-                conn.close()
-            if missing:
+            if _node_at(path) is None:
                 added = add_node(path, description=UNSORTED_DESCRIPTION, allow_similar=True)
                 if not added.get("success"):
                     print(f"WARN auto-filing {entry_id}: adding {path} failed: {added.get('error')}",
@@ -1517,19 +1798,25 @@ def is_unsorted(path: str) -> bool:
 
 
 def _root_scopes() -> List[str]:
-    """The scopes with an active root node, by name; [] without memory.db or
-    the tree tables. Read-only."""
-    if not Path(memory_db.DB_PATH).exists():
-        return []
-    con = _read_only()
-    try:
-        if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_nodes'"
-                       ).fetchone() is None:
-            return []
-        return [r[0] for r in con.execute(
-            "SELECT path FROM memory_nodes WHERE is_active = 1 AND parent_path IS NULL ORDER BY path")]
-    finally:
-        con.close()
+    """The scopes with an active root node, by name, over every store; []
+    without a memory file or the tree tables. Read-only; a store that cannot
+    be read is skipped in the split layout (the recall hook fails open)."""
+    found = set()
+    for path in store_files():
+        try:
+            con = _read_only(path)
+            try:
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_nodes'"
+                               ).fetchone() is None:
+                    continue
+                found.update(r[0] for r in con.execute(
+                    "SELECT path FROM memory_nodes WHERE is_active = 1 AND parent_path IS NULL"))
+            finally:
+                con.close()
+        except sqlite3.Error:
+            if memory_db.layout() == memory_db.COMBINED:
+                raise
+    return sorted(found)
 
 
 def walk_roots(scope: Optional[str], cfg=None, named=()) -> List[Tuple[str, float]]:
@@ -1585,39 +1872,53 @@ def path_label(path: Optional[str], names: Dict[str, str]) -> str:
     return " > ".join(out)
 
 
-def _read_only():
-    return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+def _read_only(path=None):
+    """A read-only connection to one memory file (default memory_db.DB_PATH):
+    never creates, migrates or switches it to WAL."""
+    path = Path(memory_db.DB_PATH if path is None else path)
+    return sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
 
 
 def _tree_rows(roots: List[Tuple[str, float]], links: bool = True):
     """(nodes, keywords, links) of the walked scopes' active nodes, read-only:
-    nodes {path: row}, keywords {node_id: {term: MAX(weight)}} over every
-    source (R6), links [(entry_id, path)] ([] when links=False). Empty when
-    memory.db or the tree tables do not exist."""
+    nodes {path: row}, keywords {path: {term: MAX(weight)}} over every source
+    (R6), links [(entry_id, path)] by path ([] when links=False). Each scope
+    is read in its own store (SIMP-D1-180: node ids are per file, so keywords
+    key on the path); a store that does not exist, has no tree tables or (in
+    the split layout) cannot be read gives nothing."""
     scopes = sorted({root.split("/")[0] for root, _ in roots})
-    marks = ",".join("?" * len(scopes))
-    if not Path(memory_db.DB_PATH).exists():
-        return {}, {}, []
-    con = _read_only()
-    try:
-        con.row_factory = sqlite3.Row
-        if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'"
-                       ).fetchone() is None:
-            return {}, {}, []
-        nodes = {r["path"]: dict(r) for r in con.execute(
-            "SELECT id, path, parent_path, scope, name, embedding FROM memory_nodes "
-            f"WHERE is_active = 1 AND scope IN ({marks})", scopes)}
-        keywords: Dict[int, Dict[str, float]] = {}
-        for r in con.execute(
-                "SELECT k.node_id, k.term, MAX(k.weight) AS weight FROM node_keywords k "
-                "JOIN memory_nodes n ON n.id = k.node_id "
-                f"WHERE n.is_active = 1 AND n.scope IN ({marks}) GROUP BY k.node_id, k.term", scopes):
-            keywords.setdefault(r["node_id"], {})[r["term"]] = r["weight"]
-        rows = [] if not links else [(r["entry_id"], r["path"]) for r in con.execute(
-            "SELECT l.entry_id, n.path FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
-            f"WHERE n.is_active = 1 AND n.scope IN ({marks}) ORDER BY n.path", scopes)]
-    finally:
-        con.close()
+    nodes: Dict[str, Dict[str, Any]] = {}
+    keywords: Dict[str, Dict[str, float]] = {}
+    rows: List[Tuple[str, str]] = []
+    for path, in_file in _scopes_by_file(scopes):
+        marks = ",".join("?" * len(in_file))
+        try:
+            con = _read_only(path)
+            try:
+                con.row_factory = sqlite3.Row
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'"
+                               ).fetchone() is None:
+                    continue
+                here = {r["path"]: dict(r) for r in con.execute(
+                    "SELECT id, path, parent_path, scope, name, embedding FROM memory_nodes "
+                    f"WHERE is_active = 1 AND scope IN ({marks})", in_file)}
+                paths = {n["id"]: p for p, n in here.items()}
+                for r in con.execute(
+                        "SELECT k.node_id, k.term, MAX(k.weight) AS weight FROM node_keywords k "
+                        "JOIN memory_nodes n ON n.id = k.node_id "
+                        f"WHERE n.is_active = 1 AND n.scope IN ({marks}) GROUP BY k.node_id, k.term", in_file):
+                    keywords.setdefault(paths[r["node_id"]], {})[r["term"]] = r["weight"]
+                if links:
+                    rows += [(r["entry_id"], r["path"]) for r in con.execute(
+                        "SELECT l.entry_id, n.path FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                        f"WHERE n.is_active = 1 AND n.scope IN ({marks}) ORDER BY n.path", in_file)]
+                nodes.update(here)
+            finally:
+                con.close()
+        except sqlite3.Error:
+            if memory_db.layout() == memory_db.COMBINED:
+                raise
+    rows.sort(key=lambda r: r[1])     # one file is already in path order (a stable sort keeps it)
     return nodes, keywords, rows
 
 
@@ -1719,7 +2020,7 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
     own: Dict[str, float] = {}
     own_unscaled: Dict[str, float] = {}
     for path, node in nodes.items():
-        node_terms = keywords.get(node["id"], {})
+        node_terms = keywords.get(path, {})
         parts = [situation_weight[t] * matched[t] * w for t, w in node_terms.items() if t in matched]
         by_meaning = cfg.w_meaning * meaning(embedding, node["embedding"], cfg)
         # One matched term alone lights a node only part of the way (SIMP-D1-173).
@@ -1773,7 +2074,7 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
                             "nodes": sorted_paths or paths}
 
     if entries is None:
-        entries = _linked_entries(list(by_entry))
+        entries = _linked_entries(list(by_entry), sorted({root.split("/")[0] for root, _ in roots}))
     if cfg.text_mode == "prompt":
         from_prompt = prompt_terms(terms)
         text_weight = {t: w for t, w in situation_weight.items() if t in from_prompt}
@@ -1802,15 +2103,23 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
             "names": {p: n["name"] for p, n in nodes.items()}, "matched": matched}
 
 
-def _linked_entries(ids: List[str]) -> List[Dict[str, Any]]:
-    """Active memories among `ids` (id, importance, content), read-only."""
+def _linked_entries(ids: List[str], scopes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Active memories among `ids` (id, importance, content), read-only, from
+    the stores of `scopes` (None every store)."""
     if not ids:
         return []
-    con = _read_only()
-    try:
-        con.row_factory = sqlite3.Row
-        return [dict(r) for r in con.execute(
-            f"SELECT id, importance, content FROM memory_entries WHERE is_active = 1 "
-            f"AND id IN ({','.join('?' * len(ids))})", ids)]
-    finally:
-        con.close()
+    out = []
+    for path in store_files(scopes):
+        try:
+            con = _read_only(path)
+            try:
+                con.row_factory = sqlite3.Row
+                out += [dict(r) for r in con.execute(
+                    f"SELECT id, importance, content FROM memory_entries WHERE is_active = 1 "
+                    f"AND id IN ({','.join('?' * len(ids))})", ids)]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            if memory_db.layout() == memory_db.COMBINED:
+                raise
+    return out

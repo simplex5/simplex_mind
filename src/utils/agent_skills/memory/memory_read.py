@@ -257,6 +257,8 @@ def read_db_entries(
     result = get_recent(hours=hours, entry_type=entry_type, project_scope=project_scope)
 
     if result.get('success'):
+        for skipped in result.get('skipped') or []:      # an unreadable store (split layout, SIMP-D1-180)
+            print(f"WARN memory store {skipped['store']} unreadable, left out: {skipped['error']}", file=sys.stderr)
         entries = result.get('entries', [])
         return [e for e in entries if (e.get('importance') or 0) >= min_importance]
 

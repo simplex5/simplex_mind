@@ -78,6 +78,29 @@ def _ro_connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _has_memory_files() -> bool:
+    """True when a memory file exists where memory_db points (the combined
+    file, or at least one store of the split layout, SIMP-D1-180)."""
+    return bool(memory_tree.store_files())
+
+
+def _memory_conn(write: bool = False) -> sqlite3.Connection:
+    """The one connection the backfill reads every memory and the whole tree
+    through. Combined layout: the file itself, read-only, or with `write`
+    memory_db's connection (which migrates it). Split layout (SIMP-D1-180):
+    a read-only union of every store (memory_tree.read_only_union, opened
+    with _ro_connect), each store migrated first with `write`. Writes always
+    go through memory_tree's path-based functions, never this connection."""
+    if memory_db.layout() == memory_db.COMBINED:
+        if write:
+            return memory_db.get_connection(memory_db.BRAIN_SCOPE)   # every scope opens the one file
+        return _ro_connect(Path(memory_db.DB_PATH))
+    if write:
+        for _ in memory_db.read_scopes(None, "SELECT 1"):          # each store opened once: migrated
+            pass
+    return memory_tree.read_only_union(connect=_ro_connect)
+
+
 def _q(text: str) -> str:
     """A YAML double-quoted scalar for any string (JSON escapes are YAML
     escapes); characters YAML refuses raw are written as \\u escapes."""
@@ -552,9 +575,9 @@ def draft(out_path: Optional[Path] = None, join: float = DRAFT_JOIN) -> Dict[str
     writes only the file. Refused when the tree already has a node below a
     scope root."""
     db_path = Path(memory_db.DB_PATH)
-    if not db_path.is_file():
+    if not _has_memory_files():
         return {"success": False, "error": f"no memory database at {db_path}"}
-    conn = _ro_connect(db_path)
+    conn = _memory_conn()
     try:
         existing = _tree_node_count(conn)
         if existing:
@@ -598,9 +621,12 @@ def draft(out_path: Optional[Path] = None, join: float = DRAFT_JOIN) -> Dict[str
     drafted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if out_path is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-        copy = memory_db.copy_in_use()     # on a copy (--db) the draft goes beside it (SIMP-D1-098)
-        out_path = (copy.parent if copy is not None else MEMORY_DIR) / f"memory_tree_draft-{stamp}.yaml"
+        copy = memory_db.copy_in_use()     # on a copy (--db) the draft goes beside it (SIMP-D1-098), into a folder copy
+        out_path = (memory_tree.memory_home() if copy is not None else MEMORY_DIR) / f"memory_tree_draft-{stamp}.yaml"
     out_path = Path(out_path)
+    refused = memory_db.live_store_refusal(out_path)      # every live memory store, either layout (SIMP-D1-180)
+    if refused:
+        return {"success": False, "error": f"--out {out_path} {refused}; the draft goes to another file"}
     out_path.parent.mkdir(parents=True, exist_ok=True)
     text = _render(nodes, unplaced, {r["id"]: r for r in rows}, len(rows), max_id, drafted_at)
     with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
@@ -818,9 +844,9 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
     if dry_run:
         # A dry run writes nothing: read-only, so no migration and no WAL switch.
         db_path = Path(memory_db.DB_PATH)
-        if not db_path.is_file():
+        if not _has_memory_files():
             return {"success": False, "path": str(path), "error": f"no memory database at {db_path}"}
-        conn = _ro_connect(db_path)
+        conn = _memory_conn()
         absent = [t for t in TREE_TABLES if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone() is None]
         if absent:
@@ -834,7 +860,7 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
                     "error": (f"{db_path} still has integer memory ids: the database must be at migration v7 "
                               f"(text ids) — run any simplex memory command once, then the dry run")}
     else:
-        conn = memory_db.get_connection()
+        conn = _memory_conn(write=True)
     try:
         nodes, errors = _check(data, conn)
         if errors:
@@ -855,6 +881,12 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
         copy = memory_db.copy_in_use()
         if copy is None:
             backup = backup_db.backup_all()
+        elif Path(copy).is_dir():
+            # A folder copy of the stores (SIMP-D1-180): each file to a sibling folder.
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+            backup = copy.with_name(f"{copy.name}.pre-apply-{stamp}")
+            for store in sorted(Path(copy).glob("*.db")):
+                backup_db.backup_one(store, backup / store.name)
         else:
             # On a copy (--db) only that file is backed up, to a sibling; the
             # live databases are not this run's to copy (SIMP-D1-098).
@@ -885,7 +917,7 @@ def apply(path, dry_run: bool = False) -> Dict[str, Any]:
     result["links"] = links
     for step in done:
         step["keywords"] = len(memory_tree.keywords(step["path"]).get("keywords", []))
-    conn = memory_db.get_connection()
+    conn = _memory_conn(write=True)
     try:
         active, unplaced = _unplaced(conn, _linked(conn), data)
     finally:
@@ -956,7 +988,7 @@ def build_addressed(db_path) -> Dict[str, Any]:
 
 
 def _build_addressed(db_path: Path) -> Dict[str, Any]:
-    conn = _ro_connect(db_path)
+    conn = _memory_conn()
     try:
         existing = _tree_node_count(conn)
     finally:
@@ -966,7 +998,7 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
                 "error": (f"{db_path} already holds a tree ({existing} node(s) below a scope root); "
                           f"start from a copy with no tree (a copy a failed build left half-built is refused "
                           f"too: {HALF_BUILT})")}
-    conn = memory_db.get_connection()      # migrates the copy to the tree tables
+    conn = _memory_conn(write=True)      # migrates the copy to the tree tables
     try:
         rows = conn.execute("SELECT id, scope, tags FROM memory_entries WHERE is_active = 1 "
                             "ORDER BY rowid").fetchall()
@@ -1008,19 +1040,24 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
             return {"success": False,
                     "error": (f"node {path}: {added['error']} (stopped after {len(created)} node(s)); {db_path} "
                               f"is now half-built and will be refused: {HALF_BUILT}")}
-        created.append(added["node"]["id"])
+        created.append(path)
     links = memory_tree.link_many(pairs, source="backfill")
     if not links["success"]:
         return {"success": False, "error": (f"{links['error']}; {db_path} is now half-built and will be refused: "
                                             f"{HALF_BUILT}")}
-    conn = memory_db.get_connection()
-    try:
-        depth = {r["id"]: r["path"].count("/") for r in conn.execute("SELECT id, path FROM memory_nodes")}
-        for node_id in sorted(created, key=lambda n: (-depth[n], n)):     # children before parents
-            memory_tree.rebuild_keywords(node_id, conn=conn, descendants=True)
-        conn.commit()
-    finally:
-        conn.close()
+    # Node ids are per store (SIMP-D1-180): each store's created nodes rebuilt on its own connection.
+    by_store: Dict[Path, List[str]] = {}
+    for path in created:
+        by_store.setdefault(Path(memory_db.node_store(path)), []).append(path)
+    for paths in by_store.values():
+        conn = memory_db.get_connection(memory_tree._scope_of(paths[0]))
+        try:
+            ids = {r["path"]: r["id"] for r in conn.execute("SELECT id, path FROM memory_nodes")}
+            for path in sorted(paths, key=lambda p: (-p.count("/"), ids[p])):     # children before parents
+                memory_tree.rebuild_keywords(ids[path], conn=conn, descendants=True)
+            conn.commit()
+        finally:
+            conn.close()
 
     refused = {(x["entry_id"], x["path"]) for x in links["refusals"]}
     linked = [(mid, path) for mid, path in pairs if (mid, path) not in refused]
@@ -1207,7 +1244,7 @@ def _resume_build(dry_run: bool, result: Dict[str, Any], build: Dict[str, Any], 
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "draft.yaml" if dry_run else Path(draft_path)
-            conn = _ro_connect(Path(memory_db.DB_PATH))
+            conn = _memory_conn()
             try:
                 result["dropped"], result["dropped_nodes"] = _refresh_draft(Path(draft_path), target, conn)
             finally:
@@ -1242,12 +1279,11 @@ def _build_step(dry_run: bool, result: Dict[str, Any]) -> bool:
     first (_resume_build); until it completes the tree counts as unbuilt.
     True when the tree is built afterwards, so the file and grow steps may
     run."""
-    db_path = Path(memory_db.DB_PATH)
-    if not db_path.is_file():
+    if not _has_memory_files():
         result["build"] = "empty"
         return False
     build = load_tree_state().get("build") or {}
-    conn = _ro_connect(db_path)
+    conn = _memory_conn()
     try:
         active = _active_count(conn)
         nodes = _tree_node_count(conn)
@@ -1275,7 +1311,6 @@ def _fresh_build(dry_run: bool, result: Dict[str, Any]) -> bool:
     complete. A refusal that wrote nothing removes its draft and its record
     (the next upkeep drafts afresh). A dry run drafts into a temp folder and
     applies with dry_run."""
-    db_path = Path(memory_db.DB_PATH)
     if dry_run:
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -1291,7 +1326,7 @@ def _fresh_build(dry_run: bool, result: Dict[str, Any]) -> bool:
         _build_done(True, result, applied, drafted["path"])
         return False
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-    drafted = draft(db_path.parent / f"memory_tree_draft-{stamp}.yaml")
+    drafted = draft(memory_tree.memory_home() / f"memory_tree_draft-{stamp}.yaml")
     if not drafted["success"]:
         result["build"] = "error"
         result["errors"].append(_apply_error(drafted))
@@ -1303,7 +1338,7 @@ def _fresh_build(dry_run: bool, result: Dict[str, Any]) -> bool:
     if not applied["success"]:
         result["build"] = "error"
         result["errors"].append(_apply_error(applied))
-        conn = _ro_connect(db_path)
+        conn = _memory_conn()
         try:
             wrote = _tree_node_count(conn) > 0
         finally:
@@ -1324,7 +1359,7 @@ def _file_step(dry_run: bool, result: Dict[str, Any]) -> None:
     memory_tree.file_auto (R3). A memory whose scope is not a registered
     scope (a project removed from projects.yaml) cannot be filed: it is
     counted under 'unregistered', by scope."""
-    conn = _ro_connect(Path(memory_db.DB_PATH))
+    conn = _memory_conn()
     try:
         rows = conn.execute(
             "SELECT e.id, e.content, e.scope FROM memory_entries e WHERE e.is_active = 1 AND NOT EXISTS "
@@ -1378,7 +1413,7 @@ def _grow_step(dry_run: bool, result: Dict[str, Any]) -> None:
     there with the source their unsorted link had. Memories with no embedding
     stay. The unsorted node of a scope projects.yaml no longer registers is
     left as it is (no node can be added there), named in "skipped_unsorted"."""
-    conn = _ro_connect(Path(memory_db.DB_PATH))
+    conn = _memory_conn()
     try:
         known = set(memory_tree.known_scopes())
         holders = []
@@ -1534,7 +1569,7 @@ def maintain(dry_run: bool = False) -> Dict[str, Any]:
         try:
             # A build cut short by the raise is still in progress: the tree is
             # not built until its next upkeep completes it.
-            conn = _ro_connect(Path(memory_db.DB_PATH))
+            conn = _memory_conn()
             try:
                 build = load_tree_state().get("build") or {}
                 if build.get("status") == "in_progress":

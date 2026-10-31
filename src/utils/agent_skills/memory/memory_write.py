@@ -242,16 +242,18 @@ def _predecessor_scope(given) -> Optional[str]:
 
 
 def _entry_state(entry_id: str):
-    """(is_active, scope) of an entry, or None when it is not there."""
+    """(is_active, scope) of an entry, or None when it is not there: read in
+    the store that holds it (SIMP-D1-180)."""
     try:
-        from .memory_db import get_connection
+        from .memory_db import locate_entry, read_scopes
     except ImportError:
-        from memory_db import get_connection
-    conn = get_connection()
-    try:
-        row = conn.execute("SELECT is_active, scope FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
-    finally:
-        conn.close()
+        from memory_db import locate_entry, read_scopes
+    loc = locate_entry(entry_id)
+    if loc is None:
+        return None
+    rows = list(read_scopes([loc["scope"] or BRAIN_SCOPE],
+                            "SELECT is_active, scope FROM memory_entries WHERE id = ?", (loc["id"],)))
+    row = rows[0] if rows else None
     return (bool(row["is_active"]), row["scope"] or BRAIN_SCOPE) if row else None
 
 
@@ -288,18 +290,14 @@ def link_existing(entry_id: str, paths: List[str], scope: Optional[str] = None) 
 
 
 def _created_since(ids: List[str], since: str) -> set:
-    """The ids among `ids` whose created_at is at or after `since`."""
+    """The ids among `ids` whose created_at is at or after `since`, over every store."""
     try:
-        from .memory_db import get_connection
+        from .memory_db import read_scopes
     except ImportError:
-        from memory_db import get_connection
-    conn = get_connection()
-    try:
-        marks = ",".join("?" * len(ids))
-        return {r[0] for r in conn.execute(
-            f"SELECT id FROM memory_entries WHERE id IN ({marks}) AND created_at >= ?", [*ids, since])}
-    finally:
-        conn.close()
+        from memory_db import read_scopes
+    marks = ",".join("?" * len(ids))
+    return {r[0] for r in read_scopes(
+        None, f"SELECT id FROM memory_entries WHERE id IN ({marks}) AND created_at >= ?", [*ids, since])}
 
 
 def detect_recall_misses(content: str, scope: Optional[str], written_id: Optional[str] = None) -> List[str]:

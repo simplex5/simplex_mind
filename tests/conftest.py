@@ -71,6 +71,39 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
             monkeypatch.setattr(mod, "DB_PATH", tmp_path / f"isolated-{name}.db", raising=False)
             if hasattr(mod, "_schema_ready"):
                 monkeypatch.setattr(mod, "_schema_ready", False)
+    if os.environ.get(SCOPED_SWITCH) == "1":
+        _require_scoped_connections(monkeypatch)
+
+
+# SIMP-D1-180 piece 3b: with TEST_MEMORY_NEEDS_SCOPE=1 the whole suite runs
+# under the split layout's rule for every caller outside memory_db (and outside
+# the tests' own fixtures): memory_db.get_connection() with no scope raises
+# RuntimeError, as it does in the split layout, in either layout. A module
+# that still opens memory without naming a store fails its tests.
+SCOPED_SWITCH = "TEST_MEMORY_NEEDS_SCOPE"
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _require_scoped_connections(monkeypatch):
+    memory_dbs = [m for name, m in list(sys.modules.items())
+                  if m is not None and (name == "memory_db" or name.endswith(".memory_db"))
+                  and hasattr(m, "get_connection") and hasattr(m, "read_scopes")]
+    own = {Path(m.__file__).resolve() for m in memory_dbs}
+    originals = {id(m.get_connection): m.get_connection for m in memory_dbs}
+
+    def strict_for(real):
+        def get_connection(scope=None, create=False):
+            if scope is None:
+                caller = Path(sys._getframe(1).f_code.co_filename).resolve()
+                if caller not in own and _TESTS_DIR not in caller.parents:
+                    raise RuntimeError(f"{SCOPED_SWITCH}: memory_db.get_connection() without a scope from {caller}")
+            return real(scope, create)
+        return get_connection
+
+    for name, mod in list(sys.modules.items()):
+        real = getattr(mod, "get_connection", None) if mod is not None else None
+        if real is not None and id(real) in originals:
+            monkeypatch.setattr(mod, "get_connection", strict_for(originals[id(real)]))
 
 
 @pytest.fixture(scope="session", autouse=True)

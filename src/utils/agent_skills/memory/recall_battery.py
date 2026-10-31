@@ -247,12 +247,14 @@ def bring_copy_to_current() -> None:
     copy = memory_db.copy_in_use()
     if copy is None:
         raise ValueError("no memory.db copy in use: the live database is never migrated here")
-    con = sqlite3.connect(str(copy))
-    con.row_factory = sqlite3.Row          # as memory_db.get_connection runs them, without its WAL switch
-    try:
-        memory_db.run_migrations(con, memory_db.MIGRATIONS)
-    finally:
-        con.close()
+    # A folder copy (SIMP-D1-180) is one file per store: each is migrated.
+    for path in (memory_tree.folder_stores(copy) if Path(copy).is_dir() else [copy]):
+        con = sqlite3.connect(str(path))
+        con.row_factory = sqlite3.Row          # as memory_db.get_connection runs them, without its WAL switch
+        try:
+            memory_db.run_migrations(con, memory_db.MIGRATIONS)
+        finally:
+            con.close()
 
 
 def check_against_db(cases: list, problems: list) -> None:
@@ -266,8 +268,9 @@ def check_against_db(cases: list, problems: list) -> None:
     unexpired; the pool spans every scope, memory_recall.POOL_SCOPE), its
     importance reaches MIN_IMPORTANCE, and a
     must_show event is not older than EVENT_MAX_AGE_DAYS at the case's time
-    (candidates() leaves it out of the pool: a MISS under every variant)."""
-    con = sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
+    (candidates() leaves it out of the pool: a MISS under every variant).
+    A folder snapshot is read as one (memory_tree.read_only_db)."""
+    con = memory_tree.read_only_db()
     try:
         con.row_factory = sqlite3.Row
         have = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)")}
@@ -458,12 +461,9 @@ def lit_nodes(cases: list, embed) -> dict:
 
 
 def _entry_scope(entry_id: str):
-    con = sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
-    try:
-        row = con.execute("SELECT scope FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
-    finally:
-        con.close()
-    return row[0] if row else None
+    """The scope of a memory in the copy memory_db points at (its store's row), None when it is not there."""
+    loc = memory_db.locate_entry(entry_id)
+    return loc["scope"] if loc else None
 
 
 def refile(cases: list, lit: dict) -> list:
@@ -502,7 +502,12 @@ def run(name: str, cases: list, db: Path, variants: list, trees: list, sweep: bo
         # The refiled tree lives in a temporary copy, never beside the snapshot.
         with tempfile.TemporaryDirectory(prefix="simplex-battery-") as tmp:
             copy = Path(tmp) / "refiled.db"
-            backup_db.backup_one(Path(db), copy)
+            if Path(db).is_dir():       # a folder snapshot: a folder of store copies (SIMP-D1-180)
+                copy = Path(tmp) / "refiled"
+                for store in memory_tree.folder_stores(db):
+                    backup_db.backup_one(store, copy / store.name)
+            else:
+                backup_db.backup_one(Path(db), copy)
             with memory_db.use_db(copy):
                 refiled = refile(cases, lit)
                 results["refiled"] = run_tree(cases, variants, sweep, embed)
@@ -512,11 +517,28 @@ def run(name: str, cases: list, db: Path, variants: list, trees: list, sweep: bo
 # --- the report -------------------------------------------------------------
 
 def _sha256(path: Path) -> str:
+    """The SHA-256 of a file; of a folder snapshot of the stores (SIMP-D1-180)
+    one stable digest over its store files: each '<name>:<file digest>' line
+    in name order."""
+    if Path(path).is_dir():
+        digest = hashlib.sha256()
+        for store in sorted(Path(path).glob("*.db")):
+            digest.update(f"{store.name}:{_sha256(store)}\n".encode("utf-8"))
+        return digest.hexdigest()
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _live_target(path) -> str:
+    """Why `path` may not be written (a snapshot or a report): the memory
+    database memory_db points at, or memory_db.live_store_refusal's reasons
+    (every live store of either layout, SIMP-D1-180); "" when it may."""
+    if Path(path).resolve() == Path(memory_db.DB_PATH).resolve():
+        return f"is the live memory database ({Path(memory_db.DB_PATH).resolve()})"
+    return memory_db.live_store_refusal(path)
 
 
 def _cell(text) -> str:
@@ -628,28 +650,38 @@ def _problems(path: Path, problems: list) -> int:
 
 
 def cmd_snapshot(out) -> int:
+    """The combined layout: one file. The split layout (SIMP-D1-180): a
+    folder of store copies, each <folder>/<scope>.db, the form use_db(folder)
+    reads, so check and run take it as --db."""
     live = Path(memory_db.DB_PATH)
+    split = memory_db.layout() == memory_db.SPLIT
     if out is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        out = live.parent / "battery" / f"memory-{stamp}.db"
+        out = memory_tree.memory_home() / "battery" / (f"memory-{stamp}" if split else f"memory-{stamp}.db")
     out = Path(out)
-    if out.resolve() == live.resolve():
-        print(f"ERROR {out} is the live memory database; a snapshot is a copy")
+    refused = _live_target(out)
+    if refused:
+        print(f"ERROR {out} {refused}; a snapshot is a copy")
         return 1
     if out.exists():
         print(f"ERROR {out} already exists; a snapshot never overwrites")
         return 1
-    if not live.is_file():
+    sources = [(scope, Path(path)) for scope, path in memory_db.stores()] if split else [(None, live)]
+    sources = [(scope, path) for n, (scope, path) in enumerate(sources)
+               if path not in [p for _, p in sources[:n]]]          # each file once
+    if not sources or not all(path.is_file() for _, path in sources):
         print(f"ERROR no memory database at {live}")
         return 1
     try:
-        backup_db.backup_one(live, out)
-        # A frozen file: out of WAL mode, a read-only open leaves no -wal/-shm beside it.
-        con = sqlite3.connect(str(out))
-        try:
-            con.execute("PRAGMA journal_mode=DELETE")
-        finally:
-            con.close()
+        for scope, path in sources:
+            copy = out / f"{scope}.db" if split else out
+            backup_db.backup_one(path, copy)
+            # A frozen file: out of WAL mode, a read-only open leaves no -wal/-shm beside it.
+            con = sqlite3.connect(str(copy))
+            try:
+                con.execute("PRAGMA journal_mode=DELETE")
+            finally:
+                con.close()
     except sqlite3.Error as e:
         print(f"ERROR snapshot failed: {type(e).__name__}: {e}")
         return 1
@@ -677,12 +709,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="The recall scoring battery: frozen labelled cases under named "
                                              "recall settings, on a snapshot of memory.db (SIMP-D1-098)")
     sub = ap.add_subparsers(dest="command")
-    p = sub.add_parser("snapshot", help="copy the live memory.db with SQLite's online backup")
-    p.add_argument("--out", type=Path, help="the copy (default: database/memory/battery/memory-<UTC>.db); "
-                                            "never an existing file or the live database")
+    p = sub.add_parser("snapshot", help="copy the live memory.db with SQLite's online backup (split into "
+                                        "stores: a folder of store copies)")
+    p.add_argument("--out", type=Path, help="the copy (default: database/memory/battery/memory-<UTC>.db, or the "
+                                            "folder memory-<UTC> for stores); never an existing file or the live "
+                                            "database")
     on_snapshot = argparse.ArgumentParser(add_help=False)
     on_snapshot.add_argument("--file", type=Path, required=True, help="the battery file (YAML)")
-    on_snapshot.add_argument("--db", type=Path, required=True, help="the snapshot of memory.db")
+    on_snapshot.add_argument("--db", type=Path, required=True,
+                             help="the snapshot of memory.db (a file, or a folder of store copies)")
     sub.add_parser("check", parents=[on_snapshot], help="validate a battery file against a snapshot")
     p = sub.add_parser("run", parents=[on_snapshot], help="run every case under every variant, write the report")
     p.add_argument("--variants", default=",".join(VARIANTS),
@@ -705,6 +740,13 @@ def main(argv=None) -> int:
                  Path(args.file).resolve(): "the battery file"}
         if args.out.resolve() in taken:
             print(f"ERROR --out {args.out} is {taken[args.out.resolve()]}; the report goes to another file")
+            return 2
+        if Path(args.db).is_dir() and Path(args.db).resolve() in args.out.resolve().parents:   # F38
+            print(f"ERROR --out {args.out} is inside the --db snapshot folder; the report goes to another file")
+            return 2
+        refused = _live_target(args.out)       # every live store of either layout (SIMP-D1-180)
+        if refused:
+            print(f"ERROR --out {args.out} {refused}; the report goes to another file")
             return 2
     if args.command == "run":
         try:

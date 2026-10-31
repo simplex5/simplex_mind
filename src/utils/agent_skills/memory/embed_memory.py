@@ -82,16 +82,26 @@ except ImportError:
 # Import memory_db functions
 try:
     from .memory_db import (
-        _resolve_on,
+        BRAIN_SCOPE,
+        COMBINED,
         get_entries_without_embeddings,
+        layout,
+        read_scopes,
+        resolve_id,
         store_embedding,
+        stores,
         get_connection
     )
 except ImportError:
     from memory_db import (
-        _resolve_on,
+        BRAIN_SCOPE,
+        COMBINED,
         get_entries_without_embeddings,
+        layout,
+        read_scopes,
+        resolve_id,
         store_embedding,
+        stores,
         get_connection
     )
 
@@ -223,12 +233,10 @@ def embed_entry(entry_id, client=None) -> Dict[str, Any]:
     """
     # Fetch content directly — get_entry() would bump access_count and write
     # an access-log row, polluting usage analytics with embedding runs.
-    conn = get_connection()
-    given, entry_id = entry_id, _resolve_on(conn, entry_id)
-    row = conn.execute(
-        'SELECT content FROM memory_entries WHERE id = ?', (entry_id,)
-    ).fetchone()
-    conn.close()
+    given, entry_id = entry_id, resolve_id(entry_id)
+    found = [] if entry_id is None else list(read_scopes(
+        None, 'SELECT content FROM memory_entries WHERE id = ?', (entry_id,)))
+    row = found[0] if found else None
 
     if row is None:
         entry_id = given
@@ -295,19 +303,29 @@ def embed_all_pending(batch_size: int = 50, client=None) -> Dict[str, Any]:
         try:
             model = _get_local_model()
             vectors = list(model.embed([e['content'] for e in entries]))
-            conn = get_connection()
-            cursor = conn.cursor()
-            for entry, vec in zip(entries, vectors):
-                emb_bytes = embedding_to_bytes([float(x) for x in vec])
-                cursor.execute('''
-                    UPDATE memory_entries
-                    SET embedding = ?, embedding_model = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                ''', (emb_bytes, LOCAL_EMBEDDING_MODEL, entry['id']))
-                results['processed'] += 1
-                results['entries'].append({"id": entry['id'], "success": True, "error": None})
-            conn.commit()
-            conn.close()
+            if layout() == COMBINED:
+                conn = get_connection(BRAIN_SCOPE)   # combined: every scope opens the one file
+                cursor = conn.cursor()
+                for entry, vec in zip(entries, vectors):
+                    emb_bytes = embedding_to_bytes([float(x) for x in vec])
+                    cursor.execute('''
+                        UPDATE memory_entries
+                        SET embedding = ?, embedding_model = ?, updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                    ''', (emb_bytes, LOCAL_EMBEDDING_MODEL, entry['id']))
+                    results['processed'] += 1
+                    results['entries'].append({"id": entry['id'], "success": True, "error": None})
+                conn.commit()
+                conn.close()
+            else:
+                # Split layout (SIMP-D1-180): each vector written in its entry's own store.
+                for entry, vec in zip(entries, vectors):
+                    stored = store_embedding(entry['id'], embedding_to_bytes([float(x) for x in vec]),
+                                             LOCAL_EMBEDDING_MODEL)
+                    if not stored.get('success'):
+                        raise RuntimeError(stored.get('error') or f"storing {entry['id']} failed")
+                    results['processed'] += 1
+                    results['entries'].append({"id": entry['id'], "success": True, "error": None})
             batched = True
         except Exception as e:
             # Fall back to the per-entry path below
@@ -352,13 +370,16 @@ def reindex_all(batch_size: int = 100, client=None) -> Dict[str, Any]:
     Returns:
         dict with aggregated reindex results
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    # Clear existing embeddings
-    cursor.execute('UPDATE memory_entries SET embedding = NULL, embedding_model = NULL')
-    conn.commit()
-    conn.close()
+    # Clear existing embeddings, in every store (each file once)
+    cleared = set()
+    for scope, path in (stores() if layout() != COMBINED else [(BRAIN_SCOPE, None)]):
+        if path in cleared:
+            continue
+        cleared.add(path)
+        conn = get_connection(scope)
+        conn.execute('UPDATE memory_entries SET embedding = NULL, embedding_model = NULL')
+        conn.commit()
+        conn.close()
 
     totals = {"success": True, "processed": 0, "failed": 0, "total_tokens": 0, "batches": 0}
     while True:
@@ -384,40 +405,38 @@ def reindex_all(batch_size: int = 100, client=None) -> Dict[str, Any]:
 
 
 def get_embedding_stats() -> Dict[str, Any]:
-    """Get statistics about embeddings in the database."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    # Total entries
-    cursor.execute('SELECT COUNT(*) as total FROM memory_entries WHERE is_active = 1')
-    total = cursor.fetchone()['total']
-
-    # With embeddings
-    cursor.execute('SELECT COUNT(*) as count FROM memory_entries WHERE embedding IS NOT NULL AND is_active = 1')
-    with_embeddings = cursor.fetchone()['count']
-
-    # Without embeddings
-    cursor.execute('SELECT COUNT(*) as count FROM memory_entries WHERE embedding IS NULL AND is_active = 1')
-    without_embeddings = cursor.fetchone()['count']
+    """Get statistics about embeddings in the database: every store added up
+    (SIMP-D1-180)."""
+    total = with_embeddings = without_embeddings = 0
+    length_sum = length_count = 0
+    by_model: Dict[str, int] = {}
+    for row in read_scopes(None, '''
+        SELECT
+            SUM(is_active = 1) AS total,
+            SUM(embedding IS NOT NULL AND is_active = 1) AS with_embeddings,
+            SUM(embedding IS NULL AND is_active = 1) AS without_embeddings,
+            SUM(CASE WHEN embedding IS NOT NULL AND is_active = 1 THEN LENGTH(content) END) AS length_sum,
+            SUM(CASE WHEN embedding IS NOT NULL AND is_active = 1 AND content IS NOT NULL THEN 1 END)
+                AS length_count
+        FROM memory_entries
+    '''):
+        total += row['total'] or 0
+        with_embeddings += row['with_embeddings'] or 0
+        without_embeddings += row['without_embeddings'] or 0
+        length_sum += row['length_sum'] or 0
+        length_count += row['length_count'] or 0
 
     # By model
-    cursor.execute('''
+    for row in read_scopes(None, '''
         SELECT embedding_model, COUNT(*) as count
         FROM memory_entries
         WHERE embedding IS NOT NULL AND is_active = 1
         GROUP BY embedding_model
-    ''')
-    by_model = {row['embedding_model']: row['count'] for row in cursor.fetchall()}
+    '''):
+        by_model[row['embedding_model']] = by_model.get(row['embedding_model'], 0) + row['count']
 
     # Average content length for entries with embeddings
-    cursor.execute('''
-        SELECT AVG(LENGTH(content)) as avg_length
-        FROM memory_entries
-        WHERE embedding IS NOT NULL AND is_active = 1
-    ''')
-    avg_length = cursor.fetchone()['avg_length'] or 0
-
-    conn.close()
+    avg_length = length_sum / length_count if length_count else 0
 
     return {
         "success": True,

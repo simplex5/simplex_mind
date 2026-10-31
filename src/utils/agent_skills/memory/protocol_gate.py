@@ -131,6 +131,14 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import project_resolver
 
+try:
+    from . import memory_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import memory_db
+
+# The combined memory file (SIMP-D1-180): read while it holds memories,
+# otherwise every memory store (_memory_files).
 MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
 DISTILLER_STATE = _REPO_ROOT / "database" / "memory" / "distiller_state.json"
 SWEEP_STATE = _REPO_ROOT / "database" / "memory" / "memory_sweep_state.json"
@@ -163,26 +171,48 @@ def _read_only(db_path: Path):
     return sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
 
 
+def _memory_files() -> list:
+    """The memory files the gate reads (SIMP-D1-180): MEMORY_DB, the combined
+    file, while it exists and holds memories (memory_db's layout rule: a file
+    that cannot be read counts as one, so its error still reaches the
+    degraded marker); otherwise every memory store that exists
+    (memory_db.store_files()), [] on a machine with none yet."""
+    if memory_db._store_exists(MEMORY_DB) and memory_db._holds_memories(Path(MEMORY_DB)):
+        return [Path(MEMORY_DB)]
+    return memory_db.store_files()
+
+
 def _last_memory_write(project: str = None) -> str:
-    """UTC 'YYYY-MM-DD HH:MM:SS' of the newest memory.db entry, or EPOCH.
-    With a project name, prefer entries tagged 'project:<name>' (memory_write
-    auto-tags them, SIMP-D2-022) so a write about another project can't
-    suppress this project's cadence. Falls back to the global max while no
-    tagged entries exist yet — the transition period before the first tagged
-    write per project."""
-    con = _read_only(MEMORY_DB)
-    try:
-        if project:
-            row = con.execute(
-                "SELECT MAX(created_at) FROM memory_entries WHERE tags LIKE ?",
-                (f'%"project:{project}"%',),
-            ).fetchone()
-            if row[0]:
-                return row[0]
-        row = con.execute("SELECT MAX(created_at) FROM memory_entries").fetchone()
-        return row[0] or EPOCH
-    finally:
-        con.close()
+    """UTC 'YYYY-MM-DD HH:MM:SS' of the newest memory.db entry, or EPOCH,
+    over every memory file (_memory_files). With a project name, prefer
+    entries tagged 'project:<name>' (memory_write auto-tags them,
+    SIMP-D2-022) so a write about another project can't suppress this
+    project's cadence. Falls back to the global max while no tagged entries
+    exist yet — the transition period before the first tagged write per
+    project. The combined file's read error is raised (the degraded marker);
+    in the split layout a store that cannot be read is skipped."""
+    tagged, newest = [], []
+    files = _memory_files()
+    combined = files == [Path(MEMORY_DB)] or memory_db.layout() == memory_db.COMBINED
+    for path in files:
+        try:
+            con = _read_only(path)
+            try:
+                if project:
+                    tagged.append(con.execute(
+                        "SELECT MAX(created_at) FROM memory_entries WHERE tags LIKE ?",
+                        (f'%"project:{project}"%',),
+                    ).fetchone()[0])
+                newest.append(con.execute("SELECT MAX(created_at) FROM memory_entries").fetchone()[0])
+            finally:
+                con.close()
+        except sqlite3.Error:
+            if combined:
+                raise
+    tagged = [t for t in tagged if t]
+    if tagged:
+        return max(tagged)
+    return max((t for t in newest if t), default=None) or EPOCH
 
 
 def check_cadence(last_mem: str, state: dict) -> str:

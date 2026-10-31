@@ -107,17 +107,12 @@ def session_scope_at(session_id: str, created_at: str):
 def stored_ids(values) -> dict:
     """{value: the stored text id} for memory ids given by a person or read
     from hooks.db history (rows written before v7 hold old integer ids or
-    their string form): memory_db's resolver on one connection. A value that
-    does not resolve maps to itself."""
+    their string form): memory_db's resolver, every store read (SIMP-D1-180:
+    a text id in the store its prefix names first). A value that does not
+    resolve maps to itself."""
     out = {v: v for v in values}
-    if not out:
-        return out
-    conn = memory_db.get_connection()
-    try:
-        for v in out:
-            out[v] = memory_db._resolve_on(conn, v) or v
-    finally:
-        conn.close()
+    for v in out:
+        out[v] = memory_db.resolve_id(v) or v
     return out
 
 

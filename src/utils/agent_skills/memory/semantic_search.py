@@ -44,10 +44,12 @@ load_dotenv_if_available()
 # Import from sibling modules
 try:
     from .embed_memory import generate_embedding, bytes_to_embedding
-    from .memory_db import _resolve_on, get_connection, scope_predicate, scope_weight, state_fields
+    from .memory_db import (layout, read_scopes, resolve_id, scope_predicate, scope_weight, state_fields,
+                          visible_scopes, SPLIT)
 except ImportError:
     from embed_memory import generate_embedding, bytes_to_embedding
-    from memory_db import _resolve_on, get_connection, scope_predicate, scope_weight, state_fields
+    from memory_db import (layout, read_scopes, resolve_id, scope_predicate, scope_weight, state_fields,
+                        visible_scopes, SPLIT)
 
 
 def scope_weigher(project_scope: str = 'auto', query: str = ""):
@@ -118,9 +120,6 @@ def get_all_embeddings(
     Returns:
         List of entries with their embeddings
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
     conditions = ['embedding IS NOT NULL']
     params = []
 
@@ -135,24 +134,33 @@ def get_all_embeddings(
 
     where_clause = ' AND '.join(conditions)
 
-    cursor.execute(f'''
+    # The stores of the scopes the predicate sees, each once (SIMP-D1-180);
+    # active_only=False reads every store, as it reads every row.
+    rows = list(read_scopes(_scopes_read(project_scope) if active_only else None, f'''
         SELECT id, type, content, source, importance, embedding, created_at, tags, scope,
                is_active, expires_at, superseded_by, context
         FROM memory_entries
         WHERE {where_clause}
         ORDER BY importance DESC
-    ''', params)
+    ''', params))
+    if layout() == SPLIT:
+        rows.sort(key=lambda r: -(r['importance'] or 0))   # across stores; stable within one
 
     entries = []
-    for row in cursor.fetchall():
+    for row in rows:
         entry = dict(row)
         # Convert embedding bytes to list
         if entry['embedding']:
             entry['embedding'] = bytes_to_embedding(entry['embedding'])
         entries.append(entry)
-
-    conn.close()
     return entries
+
+
+def _scopes_read(project_scope: str):
+    """The scope names whose stores a read under scope_predicate(project_scope)
+    opens: visible_scopes ('*': every store, None)."""
+    scopes = visible_scopes(project_scope)
+    return None if scopes is None else list(scopes)
 
 
 def semantic_search(
@@ -263,26 +271,21 @@ def find_similar(
     Returns:
         dict with similar entries
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    # Get source entry embedding
-    given, entry_id = entry_id, _resolve_on(conn, entry_id)
-    cursor.execute('SELECT content, embedding FROM memory_entries WHERE id = ?', (entry_id,))
-    row = cursor.fetchone()
+    # Get source entry embedding, from the store that holds it
+    given, entry_id = entry_id, resolve_id(entry_id)
+    found = [] if entry_id is None else list(read_scopes(
+        None, 'SELECT content, embedding FROM memory_entries WHERE id = ?', (entry_id,)))
+    row = found[0] if found else None
 
     if not row:
         entry_id = given
-        conn.close()
         return {"success": False, "error": f"Entry {entry_id} not found"}
 
     if not row['embedding']:
-        conn.close()
         return {"success": False, "error": f"Entry {entry_id} has no embedding"}
 
     source_embedding = bytes_to_embedding(row['embedding'])
     source_content = row['content']
-    conn.close()
 
     # Get all other entries
     entries = get_all_embeddings()
