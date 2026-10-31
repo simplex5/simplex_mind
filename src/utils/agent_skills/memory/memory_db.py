@@ -12,8 +12,8 @@ Usage:
     python src/utils/agent_skills/memory/memory_db.py --action add --type preference --content "Dark mode enabled" --source user
     python src/utils/agent_skills/memory/memory_db.py --action search --query "preferences"
     python src/utils/agent_skills/memory/memory_db.py --action list [--type fact|preference|event|insight]
-    python src/utils/agent_skills/memory/memory_db.py --action get --id 5
-    python src/utils/agent_skills/memory/memory_db.py --action delete --id 5
+    python src/utils/agent_skills/memory/memory_db.py --action get --id SIMP-M-D1-005
+    python src/utils/agent_skills/memory/memory_db.py --action delete --id SIMP-M-D1-005
     python src/utils/agent_skills/memory/memory_db.py --action stats
     python src/utils/agent_skills/memory/memory_db.py --action recent --hours 24
 
@@ -33,7 +33,7 @@ import hashlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 
 try:
     from .._common import MEMORY_DIR, row_to_dict as _base_row_to_dict, run_migrations
@@ -409,6 +409,206 @@ def _migration_6_memory_tree(conn):
     conn.commit()
 
 
+_V7_FINGERPRINT = "SELECT COUNT(*), MAX(id), MAX(updated_at) FROM memory_entries"
+
+
+def _has_v7_backup(backups: Path, fingerprint) -> bool:
+    """True when a *-pre-memory-v7 copy already holds this state of the file:
+    the same row count, highest id and latest update. A migration that keeps
+    failing (in every hook, on every prompt) then copies the file once, while
+    a file that changed since its last copy gets a new one. An unreadable
+    copy does not count."""
+    for copy in sorted(backups.glob("*-pre-memory-v7/memory.db")):
+        try:
+            other = sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                if tuple(other.execute(_V7_FINGERPRINT).fetchone()) == tuple(fingerprint):
+                    return True
+            finally:
+                other.close()
+        except sqlite3.Error:
+            continue
+    return False
+
+
+def _backup_before_v7(conn) -> None:
+    """The safety copy migration 7 takes of the live default database
+    (MEMORY_DIR / "memory.db", no use_db copy in use) when it holds rows:
+    the sqlite3 backup API into
+    <MEMORY_DIR.parent>/backups/<UTC %Y%m%d-%H%M%SZ>-pre-memory-v7/memory.db,
+    one stderr line naming it. Taken once per state of the file
+    (_has_v7_backup). Test paths and copies are not backed up. A failed
+    backup raises: the rebuild never runs on the live file without it."""
+    if _copy_path is not None:
+        return
+    files = [r[2] for r in conn.execute("PRAGMA database_list").fetchall() if r[1] == "main"]
+    if not files or not files[0]:
+        return
+    live = MEMORY_DIR / "memory.db"
+    if not live.exists() or Path(files[0]).resolve() != live.resolve():
+        return
+    if conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is None:
+        return
+    backups = MEMORY_DIR.parent / "backups"
+    if _has_v7_backup(backups, conn.execute(_V7_FINGERPRINT).fetchone()):
+        return
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+    dest = backups / f"{stamp}-pre-memory-v7" / "memory.db"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    conn.commit()
+    target = sqlite3.connect(str(dest))
+    try:
+        conn.backup(target)
+    finally:
+        target.close()
+    print(f"NOTE memory.db backed up to {dest} before migration 7 (text memory ids)", file=sys.stderr)
+
+
+def _migration_7_text_ids(conn):
+    """v7: ticket-style text ids, <PREFIX>-M-<MACHINE>-NNN (SIMP-D1-180).
+
+    memory_entries is rebuilt with id TEXT PRIMARY KEY, old_id INTEGER UNIQUE
+    (the integer id a row had before v7; NULL for rows minted after) and
+    superseded_by TEXT. Existing rows get ids minted in ascending old id order,
+    one counter per prefix in memory_counter, and are inserted in that order so
+    rowid order equals the old id order. superseded_by, memory_node_links.entry_id
+    and memory_access_log.memory_id are rewritten through the same mapping
+    (both columns become TEXT). A link to an entry that no longer exists is
+    dropped and an access-log row pointing at one keeps a NULL memory_id: both
+    already failed foreign_key_check. A superseded_by that points at a missing
+    row keeps its old number as text. memory_nodes and node_keywords are
+    untouched (node ids stay integer).
+
+    Foreign keys (see _migration_5_repair_access_log_fk): the parent is never
+    renamed while a child references it. The new tables are built under _v7
+    names with their children referencing memory_entries(id), the old three
+    are dropped, then the _v7 tables are renamed; nothing references a _v7
+    name, so no RENAME rewrites a child's DDL. One transaction; a re-run after
+    a crash finds id TEXT and returns. The live default file is backed up
+    first (_backup_before_v7). Minting needs a machine id only when the file
+    holds rows. DDL is frozen literal SQL (SIMP-D2-040)."""
+    id_type = [r[2] for r in conn.execute("PRAGMA table_info(memory_entries)").fetchall() if r[1] == "id"]
+    if not id_type or id_type[0].upper() == "TEXT":
+        return
+    # Rows need a machine id to be minted: refuse before the backup, so a
+    # machine without one copies nothing on each of its failed opens.
+    if (conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is not None
+            and not _resolver().get_machine_id()):
+        raise RuntimeError(MACHINE_ID_GUIDANCE)
+    _backup_before_v7(conn)
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Checked again under the write lock: a second process that opened the
+        # old file at the same moment waits here, then finds it migrated.
+        id_type = [r[2] for r in conn.execute("PRAGMA table_info(memory_entries)").fetchall() if r[1] == "id"]
+        if id_type[0].upper() == "TEXT":
+            conn.rollback()
+            return
+        conn.execute("DROP TABLE IF EXISTS memory_entries_v7")
+        conn.execute("DROP TABLE IF EXISTS memory_node_links_v7")
+        conn.execute("DROP TABLE IF EXISTS memory_access_log_v7")
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS memory_counter (
+                prefix TEXT PRIMARY KEY,
+                next_num INTEGER NOT NULL
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE memory_entries_v7 (
+                id TEXT PRIMARY KEY NOT NULL,
+                type TEXT NOT NULL CHECK(type IN ('fact', 'preference', 'event', 'insight', 'task', 'relationship', 'decision')),
+                content TEXT NOT NULL,
+                content_hash TEXT UNIQUE,
+                source TEXT DEFAULT 'session' CHECK(source IN ('user', 'inferred', 'session', 'external', 'system')),
+                confidence REAL DEFAULT 1.0,
+                importance INTEGER DEFAULT 5 CHECK(importance BETWEEN 1 AND 10),
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_accessed DATETIME,
+                access_count INTEGER DEFAULT 0,
+                embedding BLOB,
+                embedding_model TEXT,
+                tags TEXT,
+                context TEXT,
+                expires_at DATETIME,
+                is_active INTEGER DEFAULT 1,
+                scope TEXT NOT NULL DEFAULT 'global',
+                provenance TEXT NOT NULL DEFAULT 'agent',
+                superseded_by TEXT,
+                authored_at DATETIME,
+                old_id INTEGER UNIQUE
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE memory_node_links_v7 (
+                entry_id TEXT NOT NULL REFERENCES memory_entries(id),
+                node_id INTEGER NOT NULL REFERENCES memory_nodes(id),
+                source TEXT NOT NULL CHECK (source IN ('write', 'backfill', 'miss', 'manual')),
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (entry_id, node_id)
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE memory_access_log_v7 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id TEXT,
+                access_type TEXT CHECK(access_type IN ('read', 'search', 'update', 'reference')),
+                query TEXT,
+                accessed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                session_id TEXT,
+                FOREIGN KEY (memory_id) REFERENCES memory_entries(id)
+            )
+        ''')
+        rows = [dict(r) for r in conn.execute("SELECT * FROM memory_entries ORDER BY id").fetchall()]
+        mapping = {}
+        for row in rows:
+            mapping[row["id"]] = _mint_id(conn, memory_prefix(row.get("scope"), row.get("tags")))
+        for row in rows:
+            sup = row.get("superseded_by")
+            if sup is not None:
+                sup = mapping.get(sup, str(sup))
+            conn.execute('''
+                INSERT INTO memory_entries_v7
+                (id, type, content, content_hash, source, confidence, importance, created_at, updated_at,
+                 last_accessed, access_count, embedding, embedding_model, tags, context, expires_at, is_active,
+                 scope, provenance, superseded_by, authored_at, old_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (mapping[row["id"]], row["type"], row["content"], row["content_hash"], row["source"],
+                  row["confidence"], row["importance"], row["created_at"], row["updated_at"],
+                  row["last_accessed"], row["access_count"], row["embedding"], row["embedding_model"],
+                  row["tags"], row["context"], row["expires_at"], row["is_active"], row["scope"],
+                  row["provenance"], sup, row["authored_at"], row["id"]))
+        for link in conn.execute(
+                "SELECT entry_id, node_id, source, created_at FROM memory_node_links ORDER BY rowid").fetchall():
+            if link[0] in mapping:
+                conn.execute("INSERT INTO memory_node_links_v7 (entry_id, node_id, source, created_at) "
+                             "VALUES (?, ?, ?, ?)", (mapping[link[0]], link[1], link[2], link[3]))
+        for log in conn.execute("SELECT id, memory_id, access_type, query, accessed_at, session_id "
+                                "FROM memory_access_log ORDER BY id").fetchall():
+            conn.execute("INSERT INTO memory_access_log_v7 (id, memory_id, access_type, query, accessed_at, "
+                         "session_id) VALUES (?, ?, ?, ?, ?, ?)",
+                         (log[0], mapping.get(log[1]), log[2], log[3], log[4], log[5]))
+        conn.execute("DROP TABLE memory_node_links")
+        conn.execute("DROP TABLE memory_access_log")
+        conn.execute("DROP TABLE memory_entries")
+        conn.execute("ALTER TABLE memory_entries_v7 RENAME TO memory_entries")
+        conn.execute("ALTER TABLE memory_node_links_v7 RENAME TO memory_node_links")
+        conn.execute("ALTER TABLE memory_access_log_v7 RENAME TO memory_access_log")
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_type ON memory_entries(type)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_source ON memory_entries(source)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_created ON memory_entries(created_at)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_active ON memory_entries(is_active)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_importance ON memory_entries(importance)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_scope ON memory_entries(scope)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_superseded_by ON memory_entries(superseded_by)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_memory_node_links_node ON memory_node_links(node_id)')
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migrate_type_constraint),
@@ -416,7 +616,104 @@ MIGRATIONS = [
     (4, _migration_4_supersede_authored),
     (5, _migration_5_repair_access_log_fk),
     (6, _migration_6_memory_tree),
+    (7, _migration_7_text_ids),
 ]
+
+
+# --- text memory ids (SIMP-D1-180) ---
+
+MACHINE_ID_GUIDANCE = (
+    "No machine id configured — add a top-level `machine: <ID>` key to "
+    "projects.yaml (e.g. `machine: L1` for laptop 1, `machine: D1` for "
+    "desktop 1). Memory IDs embed it so machines never mint colliding IDs."
+)
+
+
+def _resolver():
+    try:
+        from .. import project_resolver
+    except ImportError:
+        import project_resolver
+    return project_resolver
+
+
+def _tag_list(tags) -> List[str]:
+    """Tags as a list of stripped strings, from a list or the stored JSON text."""
+    if isinstance(tags, str):
+        try:
+            tags = json.loads(tags)
+        except ValueError:
+            return []
+    if not isinstance(tags, (list, tuple)):
+        return []
+    return [t.strip() for t in tags if isinstance(t, str)]
+
+
+def memory_prefix(scope: Optional[str], tags=None) -> str:
+    """The first segment of a memory id (SIMP-D1-180): scope 'global' gives
+    USER when the tags hold kind:you, else SIMP; a project registered in
+    projects.yaml gives its ticket prefix; any other scope gives itself
+    upper-cased with everything but A-Z and 0-9 removed, MEM when nothing is
+    left. Registration is read from projects.yaml itself (load_projects), so
+    an unregistered name never falls back to the brain's SIMP."""
+    scope = (scope or "global").strip()
+    if scope == "global":
+        return "USER" if "kind:you" in _tag_list(tags) else "SIMP"
+    proj = _resolver().load_projects().get(scope)
+    if proj:
+        prefix = "".join(ch for ch in str(proj.get("ticket_prefix") or "").upper() if ch.isascii() and ch.isalnum())
+        if prefix:
+            return prefix
+    prefix = "".join(ch for ch in scope.upper() if "A" <= ch <= "Z" or "0" <= ch <= "9")
+    return prefix or "MEM"
+
+
+def _mint_id(conn, prefix: str) -> str:
+    """Next <PREFIX>-M-<MACHINE>-NNN on an open connection, inside the caller's
+    transaction: NNN zero-padded to 3 digits and continuing past 999, one
+    counter per prefix. Raises RuntimeError with MACHINE_ID_GUIDANCE when
+    projects.yaml has no machine id."""
+    machine = _resolver().get_machine_id()
+    if not machine:
+        raise RuntimeError(MACHINE_ID_GUIDANCE)
+    conn.execute("INSERT OR IGNORE INTO memory_counter (prefix, next_num) VALUES (?, 1)", (prefix,))
+    conn.execute("UPDATE memory_counter SET next_num = next_num + 1 WHERE prefix = ?", (prefix,))
+    num = conn.execute("SELECT next_num - 1 FROM memory_counter WHERE prefix = ?", (prefix,)).fetchone()[0]
+    return f"{prefix}-M-{machine}-{num:03d}"
+
+
+def _resolve_on(conn, value) -> Optional[str]:
+    """resolve_id on an open connection."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        old = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if text.startswith("#"):
+            text = text[1:].strip()
+        if "-M-" in text.upper():
+            row = conn.execute("SELECT id FROM memory_entries WHERE id = ?", (text.upper(),)).fetchone()
+            return row[0] if row else None
+        if not (text.isascii() and text.isdigit()):
+            return None
+        old = int(text)
+    else:
+        return None
+    row = conn.execute("SELECT id FROM memory_entries WHERE old_id = ?", (old,)).fetchone()
+    return row[0] if row else None
+
+
+def resolve_id(value) -> Optional[str]:
+    """The stored text id an id given by a person or a caller names: a text id
+    in any letter case returns the stored id when the row exists; 471, "471"
+    and "#471" return the id of the row whose old_id is 471 (an id from
+    before v7). Anything else, or no such row, returns None."""
+    conn = get_connection()
+    try:
+        return _resolve_on(conn, value)
+    finally:
+        conn.close()
 
 
 def normalize_datetime(value: Optional[str]) -> Optional[str]:
@@ -585,17 +882,20 @@ def _insert_entry(conn, content: str, entry_type: str = 'fact', source: str = 's
     if not isinstance(provenance, str) or not provenance.strip():
         return {"success": False, "error": f"Invalid provenance {provenance!r}"}
 
+    # The id is minted in the insert's transaction (SIMP-D1-180): a failed
+    # insert rolls the counter back with it.
+    entry_id = _mint_id(conn, memory_prefix(scope.strip(), tags))
+
     # authored_at defaults to the row's own created_at: CURRENT_TIMESTAMP is
     # evaluated once per statement, so both columns get the same instant.
     cursor.execute('''
         INSERT INTO memory_entries
-        (type, content, content_hash, source, confidence, importance, tags, context, expires_at, scope, provenance,
-         authored_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
-    ''', (entry_type, content, content_hash, source, confidence, importance, tags_json, context, expires_at,
-          scope.strip(), provenance.strip(), authored_at))
+        (id, type, content, content_hash, source, confidence, importance, tags, context, expires_at, scope,
+         provenance, authored_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+    ''', (entry_id, entry_type, content, content_hash, source, confidence, importance, tags_json, context,
+          expires_at, scope.strip(), provenance.strip(), authored_at))
 
-    entry_id = cursor.lastrowid
     if commit:
         conn.commit()
 
@@ -616,7 +916,7 @@ def resolve_scope(scope: Optional[str]) -> Optional[str]:
     return scope
 
 
-def _refresh_tree_keywords(entry_id: int) -> None:
+def _refresh_tree_keywords(entry_id: str) -> None:
     """Rebuild the keywords of every memory-tree node the entry hangs under
     (SIMP-L3-031 F1): retiring, restoring, superseding or editing an entry
     changes which terms its nodes draw from it. Called after the change has
@@ -649,7 +949,7 @@ def _refresh_tree_nodes(node_ids: List[int]) -> None:
         pass
 
 
-def _linked_nodes(conn, entry_id: int, active_only: bool = False) -> list:
+def _linked_nodes(conn, entry_id: str, active_only: bool = False) -> list:
     """(id, path, scope) of the memory-tree nodes the entry hangs under; []
     when the tree tables do not exist."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_node_links'").fetchone() is None:
@@ -659,13 +959,13 @@ def _linked_nodes(conn, entry_id: int, active_only: bool = False) -> list:
     return conn.execute(sql, (entry_id,)).fetchall()
 
 
-def supersede_entry(old_id: int, **new_entry) -> Dict[str, Any]:
+def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
     """Replace one entry with another at a single instant (SIMP-D2-093;
     MemPalace's KG supersede()). One transaction: insert the successor, then
     close the predecessor — is_active = 0, expires_at = now (its validity
     end), superseded_by = the new id — so scope_predicate() hides it on every
     read path while entry_chain() can still walk it. The successor's context
-    records 'supersedes #<old>'.
+    records 'supersedes <old id>'. old_id is any form resolve_id accepts.
 
     Scope rule: allowed when the scopes are equal or the successor is
     'global' (widening); refused when it would narrow (a global fact replaced
@@ -676,14 +976,18 @@ def supersede_entry(old_id: int, **new_entry) -> Dict[str, Any]:
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        given = old_id
+        old_id = _resolve_on(conn, given)
+        if old_id is None:
+            return {"success": False, "error": f"Memory entry {given} not found"}
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (old_id,))
         old = cursor.fetchone()
         if not old:
-            return {"success": False, "error": f"Memory entry {old_id} not found"}
+            return {"success": False, "error": f"Memory entry {given} not found"}
         old = dict(old)
         if old.get('superseded_by'):
             return {"success": False,
-                    "error": f"Memory entry {old_id} is already superseded by #{old['superseded_by']}"}
+                    "error": f"Memory entry {old_id} is already superseded by {old['superseded_by']}"}
         if not old.get('is_active'):
             return {"success": False, "error": f"Memory entry {old_id} is inactive (retired) — nothing to supersede"}
 
@@ -692,17 +996,17 @@ def supersede_entry(old_id: int, **new_entry) -> Dict[str, Any]:
         if new_scope != old_scope and new_scope != 'global':
             if old_scope == 'global':
                 return {"success": False,
-                        "error": (f"Refused: #{old_id} is global and the replacement is scoped to "
+                        "error": (f"Refused: {old_id} is global and the replacement is scoped to "
                                   f"'{new_scope}' — narrowing would hide the fact from every other "
                                   f"project. Pass --scope global to replace it, or write the new "
                                   f"entry without --supersedes.")}
             return {"success": False,
-                    "error": (f"Refused: #{old_id} belongs to project '{old_scope}', the replacement to "
+                    "error": (f"Refused: {old_id} belongs to project '{old_scope}', the replacement to "
                               f"'{new_scope}' — separate pools. Write the new entry on its own and "
-                              f"retire #{old_id} explicitly (simplex memory retire {old_id} --reason ...).")}
+                              f"retire {old_id} explicitly (simplex memory retire {old_id} --reason ...).")}
         new_entry['scope'] = new_scope
 
-        marker = f"supersedes #{old_id}"
+        marker = f"supersedes {old_id}"
         ctx = new_entry.get('context')
         new_entry['context'] = f"{ctx}; {marker}" if ctx else marker
 
@@ -722,14 +1026,14 @@ def supersede_entry(old_id: int, **new_entry) -> Dict[str, Any]:
                        (old_id, 'update'))
         conn.commit()
         res['superseded'] = old_id
-        res['message'] = f"Memory entry created with ID {new_id}, superseding #{old_id}"
+        res['message'] = f"Memory entry created with ID {new_id}, superseding {old_id}"
         _refresh_tree_keywords(old_id)
         return res
     finally:
         conn.close()
 
 
-def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
+def retire_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
     """Close an entry without a successor (SIMP-D2-093; MemPalace's KG
     invalidate()): is_active = 0, expires_at = now, and the reason appended
     to context as 'retired <date>: <reason>' so the row explains itself in
@@ -740,10 +1044,14 @@ def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        given = entry_id
+        entry_id = _resolve_on(conn, given)
+        if entry_id is None:
+            return {"success": False, "error": f"Memory entry {given} not found"}
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
         row = cursor.fetchone()
         if not row:
-            return {"success": False, "error": f"Memory entry {entry_id} not found"}
+            return {"success": False, "error": f"Memory entry {given} not found"}
         row = dict(row)
         if not row.get('is_active'):
             return {"success": False, "error": f"Memory entry {entry_id} is already inactive"}
@@ -768,7 +1076,7 @@ def retire_entry(entry_id: int, reason: str) -> Dict[str, Any]:
         conn.close()
 
 
-def restore_entry(entry_id: int, reason: str) -> Dict[str, Any]:
+def restore_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
     """Reverse a retirement (SIMP-D2-103): is_active = 1, expires_at cleared,
     'restored <date>: <reason>' appended to context. The safety net that makes
     approving weekly sweep candidates low-stakes. Refused when the entry is
@@ -781,17 +1089,21 @@ def restore_entry(entry_id: int, reason: str) -> Dict[str, Any]:
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        given = entry_id
+        entry_id = _resolve_on(conn, given)
+        if entry_id is None:
+            return {"success": False, "error": f"Memory entry {given} not found"}
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
         row = cursor.fetchone()
         if not row:
-            return {"success": False, "error": f"Memory entry {entry_id} not found"}
+            return {"success": False, "error": f"Memory entry {given} not found"}
         row = dict(row)
         if row.get('is_active'):
             return {"success": False, "error": f"Memory entry {entry_id} is already active"}
         if row.get('superseded_by'):
             return {"success": False,
-                    "error": (f"Memory entry {entry_id} was superseded by #{row['superseded_by']} — "
-                              f"the successor is the current truth. Retire #{row['superseded_by']} "
+                    "error": (f"Memory entry {entry_id} was superseded by {row['superseded_by']} — "
+                              f"the successor is the current truth. Retire {row['superseded_by']} "
                               f"and write the fact again instead of restoring the predecessor.")}
         stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         note = f"restored {stamp}: {reason}"
@@ -853,39 +1165,42 @@ def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3
         conn = get_connection()
         try:
             rows = conn.execute(
-                "SELECT id, content, scope FROM memory_entries WHERE is_active = 1").fetchall()
+                "SELECT rowid, id, content, scope FROM memory_entries WHERE is_active = 1").fetchall()
         finally:
             conn.close()
         hits = []
         for r in rows:
             cov = len(q & set(tokenize(r["content"] or ""))) / len(q)
             if cov >= min_coverage:
-                hits.append({"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or "global",
-                             "snippet": _snippet(r["content"]),
-                             "signal_tokens": len(q)})
-        hits.sort(key=lambda h: (-h["coverage"], h["id"]))
-        return hits[:limit]
+                hits.append((r["rowid"], {"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or "global",
+                                          "snippet": _snippet(r["content"]),
+                                          "signal_tokens": len(q)}))
+        # Ties go to the older entry: rowid order is filing order (SIMP-D1-180).
+        hits.sort(key=lambda h: (-h[1]["coverage"], h[0]))
+        return [h for _, h in hits][:limit]
     except Exception:
         return []
 
 
-def entry_chain(entry_id: int) -> Dict[str, Any]:
+def entry_chain(entry_id: Union[str, int]) -> Dict[str, Any]:
     """The supersede lineage around one entry: predecessors (entries whose
     superseded_by leads here, oldest first) and successors (following this
     entry's superseded_by links, nearest first)."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
+        given = entry_id
+        entry_id = _resolve_on(conn, given)
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
         row = cursor.fetchone()
         if not row:
-            return {"success": False, "error": f"Memory entry {entry_id} not found"}
+            return {"success": False, "error": f"Memory entry {given} not found"}
         entry = row_to_dict(row)
         seen = {entry_id}
         predecessors = []
         cur = entry_id
         while True:
-            cursor.execute('SELECT * FROM memory_entries WHERE superseded_by = ? ORDER BY id LIMIT 1', (cur,))
+            cursor.execute('SELECT * FROM memory_entries WHERE superseded_by = ? ORDER BY rowid LIMIT 1', (cur,))
             prev = cursor.fetchone()
             if not prev or prev['id'] in seen:
                 break
@@ -907,17 +1222,19 @@ def entry_chain(entry_id: int) -> Dict[str, Any]:
         conn.close()
 
 
-def get_entry(entry_id: int) -> Dict[str, Any]:
-    """Get a single memory entry by ID and record access."""
+def get_entry(entry_id: Union[str, int]) -> Dict[str, Any]:
+    """Get a single memory entry by ID (any form resolve_id accepts) and record access."""
     conn = get_connection()
     cursor = conn.cursor()
 
+    given = entry_id
+    entry_id = _resolve_on(conn, given)
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
     entry = row_to_dict(cursor.fetchone())
 
     if not entry:
         conn.close()
-        return {"success": False, "error": f"Memory entry {entry_id} not found"}
+        return {"success": False, "error": f"Memory entry {given} not found"}
 
     # Update access tracking
     cursor.execute('''
@@ -1075,7 +1392,7 @@ def search_entries(
     return {"success": True, "entries": entries, "query": query, "count": len(entries)}
 
 
-def update_entry(entry_id: int, **kwargs) -> Dict[str, Any]:
+def update_entry(entry_id: Union[str, int], **kwargs) -> Dict[str, Any]:
     """
     Update a memory entry.
 
@@ -1092,10 +1409,12 @@ def update_entry(entry_id: int, **kwargs) -> Dict[str, Any]:
     conn = get_connection()
     cursor = conn.cursor()
 
+    given = entry_id
+    entry_id = _resolve_on(conn, given)
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
     if not cursor.fetchone():
         conn.close()
-        return {"success": False, "error": f"Memory entry {entry_id} not found"}
+        return {"success": False, "error": f"Memory entry {given} not found"}
 
     # Scope rule of the memory tree (R8, SIMP-L3-031 F7): a project entry sits
     # only under its own scope's nodes, a global one anywhere. A scope change
@@ -1164,7 +1483,7 @@ def update_entry(entry_id: int, **kwargs) -> Dict[str, Any]:
     return {"success": True, "entry": entry, "message": f"Memory entry {entry_id} updated"}
 
 
-def delete_entry(entry_id: int, soft_delete: bool = True) -> Dict[str, Any]:
+def delete_entry(entry_id: Union[str, int], soft_delete: bool = True) -> Dict[str, Any]:
     """
     Delete a memory entry.
 
@@ -1178,10 +1497,12 @@ def delete_entry(entry_id: int, soft_delete: bool = True) -> Dict[str, Any]:
     conn = get_connection()
     cursor = conn.cursor()
 
+    given = entry_id
+    entry_id = _resolve_on(conn, given)
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
     if not cursor.fetchone():
         conn.close()
-        return {"success": False, "error": f"Memory entry {entry_id} not found"}
+        return {"success": False, "error": f"Memory entry {given} not found"}
 
     nodes = []
     if soft_delete:
@@ -1362,7 +1683,7 @@ def get_daily_log(date: str) -> Dict[str, Any]:
     return {"success": True, "log": log}
 
 
-def store_embedding(entry_id: int, embedding: bytes, model: str = 'text-embedding-3-small') -> Dict[str, Any]:
+def store_embedding(entry_id: Union[str, int], embedding: bytes, model: str = 'text-embedding-3-small') -> Dict[str, Any]:
     """
     Store an embedding for a memory entry.
     Called by embed_memory.py after generating embeddings.
@@ -1377,6 +1698,12 @@ def store_embedding(entry_id: int, embedding: bytes, model: str = 'text-embeddin
     """
     conn = get_connection()
     cursor = conn.cursor()
+
+    given = entry_id
+    entry_id = _resolve_on(conn, given)
+    if entry_id is None:
+        conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
 
     cursor.execute('''
         UPDATE memory_entries
@@ -1416,7 +1743,7 @@ def main():
                        choices=['add', 'get', 'list', 'search', 'update', 'delete',
                                'recent', 'stats', 'add-log', 'get-log', 'needs-embedding'],
                        help='Action to perform')
-    parser.add_argument('--id', type=int, help='Entry ID')
+    parser.add_argument('--id', help='Entry ID: a text id (SIMP-M-D1-012) or an id from before v7 (471, #471)')
     parser.add_argument('--content', help='Memory content')
     parser.add_argument('--type', help='Memory type (fact, preference, event, insight, task, relationship)')
     parser.add_argument('--source', default=None, help='Source (user, inferred, session, external, system)')

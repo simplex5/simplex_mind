@@ -269,9 +269,11 @@ def test_legacy_db_access_log_fk_survives_migrations(tmp_path, monkeypatch):
     conn = memory_db.get_connection()
     sql, rows, fk_violations = _access_log_state(conn)
     conn.close()
+    eid = memory_db.resolve_id(1)   # v7 gave the old row a text id; the log follows it
+    assert eid == "SIMP-M-T9-001"
     assert "memory_entries_old" not in sql
     assert "REFERENCES memory_entries(id)" in sql
-    assert rows == [(1, 1, "read", None, "s1"), (2, 1, "search", "old", "s1")]
+    assert rows == [(1, eid, "read", None, "s1"), (2, eid, "search", "old", "s1")]
     assert fk_violations == []
 
 
@@ -319,7 +321,7 @@ def test_supersede_closes_old_and_links_new(mem_db):
     r = mem_db.supersede_entry(old, content="X was fixed on 2026-09-06", entry_type="fact", scope="global")
     assert r["success"], r
     new = r["entry"]["id"]
-    assert f"supersedes #{old}" in (r["entry"]["context"] or "")
+    assert f"supersedes {old}" in (r["entry"]["context"] or "")
     old_row = _raw(mem_db, old)
     assert old_row["is_active"] == 0
     assert old_row["expires_at"] is not None
@@ -388,8 +390,8 @@ def test_describe_chain_text(mem_db):
     a = mem_db.add_entry("v1 rule", scope="global")["entry"]["id"]
     b = mem_db.supersede_entry(a, content="v2 rule", scope="global")["entry"]["id"]
     text = memory_read.describe_entry(b)
-    assert f"#{b}" in text and "v2 rule" in text
-    assert f"supersedes #{a}" in text and "v1 rule" in text
+    assert text.startswith(f"{b} [") and "v2 rule" in text
+    assert f"supersedes {a} (authored" in text and "v1 rule" in text
     assert "not found" in memory_read.describe_entry(9999)
 
 
@@ -480,10 +482,11 @@ def test_migration_6_keeps_every_entry(tmp_path, monkeypatch):
     conn.close()
     assert len(before[1]) == 5
 
-    monkeypatch.setattr(memory_db, "DB_PATH", db_path)
-    monkeypatch.setattr(memory_db, "_schema_ready", False)
-    conn = memory_db.get_connection()
+    from _common import run_migrations
+    conn = sqlite3.connect(db_path)   # migrations 1-6 only: v7 rebuilds memory_entries (test_memory_ids)
+    conn.row_factory = sqlite3.Row
     try:
+        assert run_migrations(conn, memory_db.MIGRATIONS[:6]) == 6
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         after = _entries_snapshot(conn)
         assert after == before   # column list, ids, content_hash and every value per row

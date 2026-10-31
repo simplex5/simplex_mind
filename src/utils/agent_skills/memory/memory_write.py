@@ -120,18 +120,18 @@ def check_duplicate(content: str, scope: Optional[str], allow_duplicate: bool = 
     new_scope = resolve_scope(scope) or 'global'
     visible = hit["scope"] == new_scope or hit["scope"] == "global"
     pct = int(hit["coverage"] * 100)
-    reason = f"#{hit['id']} cov={hit['coverage']:.2f} scope={hit['scope']} new_scope={new_scope}"
+    reason = f"{hit['id']} cov={hit['coverage']:.2f} scope={hit['scope']} new_scope={new_scope}"
     strong = hit["coverage"] >= DUP_REFUSE_COVERAGE and hit["signal_tokens"] >= DUP_REFUSE_MIN_TOKENS
     if strong and visible and not allow_duplicate:
         replace = (f"--supersedes {hit['id']}" if hit["scope"] == new_scope
                    else f"--supersedes {hit['id']} --scope global")
-        error = (f"Refused: near-duplicate of #{hit['id']} ({pct}% of this entry's words are already "
+        error = (f"Refused: near-duplicate of {hit['id']} ({pct}% of this entry's words are already "
                  f"in it, scope {hit['scope']}): \"{hit['snippet']}\" — if this replaces it, rerun with "
                  f"{replace}; if both should exist, rerun with --allow-duplicate.")
         _log_dup("refused", reason)
         return {"refuse": True, "error": error, "warning": None, "hit": hit}
     where = f"scope {hit['scope']}" + ("" if visible else " — another project's pool, not consolidated")
-    warning = (f"WARN near-duplicate of #{hit['id']} ({pct}% overlap, {where}): \"{hit['snippet']}\" "
+    warning = (f"WARN near-duplicate of {hit['id']} ({pct}% overlap, {where}): \"{hit['snippet']}\" "
                f"— consider --supersedes {hit['id']} or `simplex memory retire {hit['id']} --reason ...`")
     _log_dup("warned", reason + (" allow_duplicate" if allow_duplicate and strong and visible else ""))
     return {"refuse": False, "error": None, "warning": warning, "hit": hit}
@@ -165,8 +165,8 @@ def check_paths(paths: List[str], content: str, scope: Optional[str]) -> Optiona
     return None
 
 
-def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[str],
-               inherit_from: Optional[int] = None) -> Dict[str, Any]:
+def file_entry(entry_id: str, content: str, scope: Optional[str], paths: List[str],
+               inherit_from: Optional[str] = None) -> Dict[str, Any]:
     """After a successful write: link the new entry under every --path (source
     'write') and under every node the superseded entry hung under; without
     either, file it with memory_tree.file_auto (SIMP-D1-147) and print one
@@ -191,7 +191,7 @@ def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[st
                 if res.get("success"):
                     out["inherited"].append(path)
                 else:
-                    print(f"WARN link under {path} (from #{inherit_from}) failed: {res.get('error')}",
+                    print(f"WARN link under {path} (from {inherit_from}) failed: {res.get('error')}",
                           file=sys.stderr)
         if not out["linked"] and not out["inherited"]:
             write_scope = resolve_scope(scope) or 'global'
@@ -208,7 +208,7 @@ def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[st
         print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
     return out
 
-def _entry_state(entry_id: int):
+def _entry_state(entry_id: str):
     """(is_active, scope) of an entry, or None when it is not there."""
     try:
         from .memory_db import get_connection
@@ -222,7 +222,7 @@ def _entry_state(entry_id: int):
     return (bool(row["is_active"]), row["scope"] or 'global') if row else None
 
 
-def link_existing(entry_id: int, paths: List[str], scope: Optional[str] = None) -> Dict[str, Any]:
+def link_existing(entry_id: str, paths: List[str], scope: Optional[str] = None) -> Dict[str, Any]:
     """--path on a write that resolved to an identical entry already on file:
     link that entry under each path (source 'write'). An identical entry that
     is retired, or outside the write's scope (neither the same scope nor
@@ -247,14 +247,14 @@ def link_existing(entry_id: int, paths: List[str], scope: Optional[str] = None) 
             if res.get("success"):
                 linked.append(res["path"])
             else:
-                print(f"WARN link of existing #{entry_id} under {path} failed: {res.get('error')}",
+                print(f"WARN link of existing {entry_id} under {path} failed: {res.get('error')}",
                       file=sys.stderr)
     except Exception as e:
         print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
     return out
 
 
-def _created_since(ids: List[int], since: str) -> set:
+def _created_since(ids: List[str], since: str) -> set:
     """The ids among `ids` whose created_at is at or after `since`."""
     try:
         from .memory_db import get_connection
@@ -269,7 +269,7 @@ def _created_since(ids: List[int], since: str) -> set:
         conn.close()
 
 
-def detect_recall_misses(content: str, scope: Optional[str], written_id: Optional[int] = None) -> List[int]:
+def detect_recall_misses(content: str, scope: Optional[str], written_id: Optional[str] = None) -> List[str]:
     """Automatic recall-miss detection (SIMP-L3-030, ruling R1): a write that
     re-records a fact already on file, which recall did not show this session,
     is a miss. Overlap = find_similar_entries at >= DUP_WARN_COVERAGE, visible to
@@ -309,7 +309,7 @@ def detect_recall_misses(content: str, scope: Optional[str], written_id: Optiona
             miss = _recall_miss.record_miss(h["id"], session_id, log_id, "overlap-write")
             if not miss.get("existing"):
                 logged.append(h["id"])
-                print(f"NOTE recall miss logged: memory #{h['id']} was already on file but not shown "
+                print(f"NOTE recall miss logged: memory {h['id']} was already on file but not shown "
                       f"this session (simplex memory miss --list)", file=sys.stderr)
         return logged
     except Exception:
@@ -433,7 +433,7 @@ def write_to_memory(
     log_to_file: bool = True,
     add_to_db: bool = True,
     scope: Optional[str] = None,
-    supersedes: Optional[int] = None,
+    supersedes: Optional[str] = None,
     authored_at: Optional[str] = None,
     allow_duplicate: bool = False,
     paths: Optional[List[str]] = None
@@ -453,7 +453,8 @@ def write_to_memory(
         scope: None = auto (active project, else 'global'); pass 'global'
                explicitly for a cross-project fact written mid-project
                (SIMP-D2-037)
-        supersedes: id of the entry this one replaces (SIMP-D2-093) — the old
+        supersedes: id of the entry this one replaces (SIMP-D2-093), a text id
+               or an id from before v7 (memory_db.resolve_id) — the old
                row is closed in the same transaction; scope rules in
                memory_db.supersede_entry(); a refusal writes nothing
         authored_at: when the fact was decided, if not now (SIMP-D2-093)
@@ -489,7 +490,7 @@ def write_to_memory(
                       context=context, scope=scope, authored_at=authored_at)
         if supersedes is not None:
             # Consolidating on purpose — the near-duplicate IS the old entry.
-            db_result = supersede_entry(int(supersedes), **fields)
+            db_result = supersede_entry(supersedes, **fields)
         else:
             verdict = check_duplicate(content, scope, allow_duplicate=allow_duplicate)
             if verdict["warning"]:
@@ -510,7 +511,7 @@ def write_to_memory(
             results["message"] = db_result['message']
         if db_result.get('success') and db_result.get('entry'):
             tree = file_entry(db_result["entry"]["id"], content, scope, paths,
-                              inherit_from=int(supersedes) if supersedes is not None else None)
+                              inherit_from=db_result.get("superseded"))
             if any(tree.values()):   # no nodes: the result stays exactly as before the tree
                 results["tree"] = tree
         elif paths and db_result.get('existing_id'):
@@ -694,10 +695,11 @@ def main():
     parser.add_argument('--scope', help="Recall scope: a project name or 'global'. "
                         "Default: the active project (else global). Use --scope global "
                         "for a cross-project fact written during a project session.")
-    parser.add_argument('--supersedes', type=int, metavar='ID',
+    parser.add_argument('--supersedes', metavar='ID',
                         help='Replace memory entry ID with this one (SIMP-D2-093): the old row is '
                              'closed in the same transaction and linked to the new one. Same scope '
-                             'or widening to global only; a refusal writes nothing.')
+                             'or widening to global only; a refusal writes nothing. ID is a text id '
+                             '(SIMP-M-D1-012) or an id from before v7 (471, #471).')
     parser.add_argument('--authored', metavar='DATE',
                         help='When the fact was decided, if not now (YYYY-MM-DD or '
                              'YYYY-MM-DD HH:MM:SS UTC) — recency in digest/recall follows this date.')
@@ -799,13 +801,14 @@ def main():
             tree = result.get('tree') or {}
             for path in tree.get('linked', []):
                 print(f"OK linked under {path}")
+            superseded = (result.get('db_result') or {}).get('superseded') or args.supersedes
             for path in tree.get('inherited', []):
-                print(f"OK linked under {path} (from #{args.supersedes})")
+                print(f"OK linked under {path} (from {superseded})")
             existing = ((result.get('db_result') or {}).get('existing_id'))
             for path in tree.get('linked_existing', []):
-                print(f"OK linked existing #{existing} under {path}")
+                print(f"OK linked existing {existing} under {path}")
             for miss in tree.get('not_linked', []):
-                print(f"NOT linked under {miss['path']}: identical memory #{existing} is {miss['reason']}")
+                print(f"NOT linked under {miss['path']}: identical memory {existing} is {miss['reason']}")
                 if miss['reason'] == 'retired':
                     print(f'restore it with: simplex memory restore {existing} --reason "..."')
         cli_finish(result, ok=result.get('message') or 'Memory written successfully')

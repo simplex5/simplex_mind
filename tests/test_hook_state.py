@@ -83,6 +83,52 @@ def test_recall_log_from_before_the_scope_column_gains_it(hooks_db, tmp_path):
     assert rows == [("old", None), ("s1", "alpha")]
 
 
+def test_recall_misses_from_before_text_memory_ids_keep_their_rows(hooks_db, tmp_path):
+    """SIMP-D1-180: recall_misses.entry_id was INTEGER; it is rebuilt as TEXT on
+    open, every row kept with its id in string form ("471"), which
+    memory_db.resolve_id still resolves; a second open changes nothing."""
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "hooks.db")
+    con.execute("CREATE TABLE recall_misses (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, "
+                "recall_log_id INTEGER, entry_id INTEGER NOT NULL, detected_by TEXT NOT NULL, "
+                "refile_state TEXT NOT NULL DEFAULT 'none', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
+    con.execute("CREATE UNIQUE INDEX idx_recall_misses_session_entry ON recall_misses(session_id, entry_id)")
+    con.executemany("INSERT INTO recall_misses (session_id, recall_log_id, entry_id, detected_by, refile_state, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, '2026-10-01 10:00:00')",
+                    [("s1", 4, 471, "manual", "none"), ("s2", None, 12, "overlap-write", "refiled")])
+    con.commit()
+    con.close()
+
+    def state():
+        conn = hooks_db.get_connection()
+        try:
+            types = {r[1]: r[2] for r in conn.execute("PRAGMA table_info(recall_misses)")}
+            rows = [tuple(r) for r in conn.execute("SELECT * FROM recall_misses ORDER BY id")]
+            index = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'idx_recall_misses_session_entry'"
+                                 ).fetchone()
+            return types, rows, index
+        finally:
+            conn.close()
+    types, rows, index = state()
+    assert types["entry_id"] == "TEXT"
+    assert rows == [(1, "s1", 4, "471", "manual", "none", "2026-10-01 10:00:00"),
+                    (2, "s2", None, "12", "overlap-write", "refiled", "2026-10-01 10:00:00")]
+    assert index is not None and "UNIQUE" in index[0]
+    assert state() == (types, rows, index)
+    conn = hooks_db.get_connection()
+    conn.execute("INSERT INTO recall_misses (session_id, entry_id, detected_by) VALUES ('s3', 'SIMP-M-T9-007', 'manual')")
+    conn.commit()
+    assert conn.execute("SELECT entry_id FROM recall_misses WHERE session_id = 's3'").fetchone()[0] == "SIMP-M-T9-007"
+    conn.close()
+
+
+def test_fresh_hooks_db_has_text_entry_ids(hooks_db):
+    conn = hooks_db.get_connection()
+    types = {r[1]: r[2] for r in conn.execute("PRAGMA table_info(recall_misses)")}
+    conn.close()
+    assert types["entry_id"] == "TEXT"
+
+
 def test_fail_open_when_db_path_is_a_directory(tmp_path, monkeypatch):
     bad = tmp_path / "not-a-db"
     bad.mkdir()

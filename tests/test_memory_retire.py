@@ -10,7 +10,7 @@ def test_retire_closes_entry_and_records_reason(mem_db, monkeypatch, capsys):
     rc = memory_retire.main([str(eid), "--reason", "fixed by SIMP-D2-093"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert f"retired #{eid}" in out
+    assert f"OK retired {eid}: " in out
     row = mem_db.entry_chain(eid)["entry"]
     assert row["is_active"] == 0 and "fixed by SIMP-D2-093" in row["context"]
     assert all(e["id"] != eid for e in mem_db.list_entries(project_scope="*")["entries"])

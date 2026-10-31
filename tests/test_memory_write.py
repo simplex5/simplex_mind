@@ -38,7 +38,7 @@ def test_write_with_supersedes_closes_the_old_entry(write_env):
                                      log_to_file=False, supersedes=old)
     assert r["success"], r
     new = r["db_result"]["entry"]
-    assert f"supersedes #{old}" in new["context"]
+    assert f"supersedes {old}" in new["context"]
     assert write_env.get_entry(old)["entry"]["superseded_by"] == new["id"]
     assert write_env.get_entry(old)["entry"]["is_active"] == 0
 
@@ -64,7 +64,7 @@ def test_cli_flags_reach_the_db(write_env, monkeypatch, capsys):
                                      "--authored", "2026-08-15"])
     memory_write.main()
     out = capsys.readouterr().out
-    assert f"superseding #{old}" in out
+    assert f"superseding {old}" in out
     chain = write_env.entry_chain(old)
     assert chain["successors"] and chain["successors"][0]["authored_at"] == "2026-08-15 00:00:00"
 
@@ -116,7 +116,7 @@ def test_near_verbatim_same_scope_write_is_refused_with_both_exits(dup_env):
     old = dup_env.add_entry(PUSH, scope="global")["entry"]["id"]
     r = _write(PUSH + " again")
     assert r["success"] is False
-    assert f"#{old}" in r["error"] and "--supersedes" in r["error"] and "--allow-duplicate" in r["error"]
+    assert f"near-duplicate of {old}" in r["error"] and "--supersedes" in r["error"] and "--allow-duplicate" in r["error"]
     assert dup_env.list_entries(project_scope="*")["total"] == 1
     assert dup_env.events() and dup_env.events()[-1][0] == "refused"
 
@@ -210,11 +210,11 @@ def test_overlapping_write_not_shown_this_session_logs_one_miss(miss_write_env, 
     assert [(m["entry_id"], m["session_id"], m["detected_by"], m["recall_log_id"]) for m in misses] == \
         [(old, "sess-write-1", "overlap-write", log_id)]
     err = capsys.readouterr().err
-    assert (f"NOTE recall miss logged: memory #{old} was already on file but not shown this session "
+    assert (f"NOTE recall miss logged: memory {old} was already on file but not shown this session "
             "(simplex memory miss --list)") in err
     _write(OVERLAP + " today")   # the same miss again is not a new row, and no second NOTE for it
     assert [m["entry_id"] for m in miss_write_env.misses()].count(old) == 1
-    assert f"memory #{old} was" not in capsys.readouterr().err
+    assert f"memory {old} was" not in capsys.readouterr().err
 
 
 def test_refused_write_still_logs_the_miss(miss_write_env):
@@ -245,7 +245,7 @@ def test_supersedes_write_and_no_session_env_log_none(miss_write_env, monkeypatc
                                      scope="global")["entry"]["id"]
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
     r = _write("user prefers big modal windows on wide screens")
-    assert r["success"] is True and f"#{other}" in r["dup_warning"]   # it overlaps, and still no miss
+    assert r["success"] is True and f"near-duplicate of {other}" in r["dup_warning"]   # it overlaps, and still no miss
     assert miss_write_env.misses() == []
 
 
@@ -475,7 +475,7 @@ def test_supersede_without_path_inherits_and_does_not_auto_file(tree_env, monkey
     _main(monkeypatch, "--scope", "global", "--content", "the bench clamp needs a soft jaw",
           "--supersedes", str(old))
     out, err = capsys.readouterr()
-    assert f"OK linked under global/rules (from #{old})" in out
+    assert f"OK linked under global/rules (from {old})" in out
     assert "FILED" not in err
     new_id = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
     assert tree_env.tree.links_of(new_id) == ["global/rules"]
@@ -490,7 +490,7 @@ def test_supersede_inherits_the_old_entry_links(tree_env, monkeypatch, capsys):
           "--supersedes", str(old), "--path", "global/rules")
     out = capsys.readouterr().out
     assert "OK linked under global/rules\n" in out
-    assert f"OK linked under global/tools (from #{old})" in out
+    assert f"OK linked under global/tools (from {old})" in out
     new_id = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
     assert tree_env.tree.links_of(new_id) == ["global/rules", "global/tools"]
 
@@ -511,7 +511,7 @@ def test_path_on_an_exact_duplicate_files_the_existing_entry(tree_env, monkeypat
     old = tree_env.add_entry("bench clamp soft jaw", scope="global")["entry"]["id"]   # < 6 tokens: no dup guard
     _main(monkeypatch, "--scope", "global", "--content", "bench clamp soft jaw", "--path", "global/tools")
     out = capsys.readouterr().out
-    assert f"OK linked existing #{old} under global/tools" in out
+    assert f"OK linked existing {old} under global/tools" in out
     assert tree_env.tree.links_of(old) == ["global/tools"]
 
 
@@ -546,7 +546,7 @@ def test_path_on_a_retired_or_foreign_identical_entry_links_nothing(tree_env, mo
         argv += ["--path", p]
     _main(monkeypatch, *argv)   # no SystemExit: exit code unchanged
     out, err = capsys.readouterr()
-    assert f"NOT linked under {paths[0]}: identical memory #{old} {expect}" in out
+    assert f"NOT linked under {paths[0]}: identical memory {old} {expect}" in out
     restore = f'restore it with: simplex memory restore {old} --reason "..."'
     assert (restore in out) == (case == "retired")
     assert "WARN link of existing" not in err

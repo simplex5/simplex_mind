@@ -37,6 +37,10 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     monkeypatch.setattr(project_resolver, "_stamp_cache", ...)
     monkeypatch.setattr(project_resolver, "_warned", set())
     monkeypatch.setattr(project_resolver, "_no_stamp_logged", False)
+    # Memory ids embed the machine id (SIMP-D1-180): every test mints under T9,
+    # whatever this machine's projects.yaml says or whether it has one (CI has
+    # none). fake_projects resets the cache and reads T9 from its own yaml.
+    monkeypatch.setattr(project_resolver, "_machine_cache", "T9")
     # conversation_history.db too (SIMP-D1-079): conversation_ingest and conversation_read
     # import the bare `conversation_db`, a second module object with its own DB_PATH, and a
     # test that redirects only one of the two writes to the live database.

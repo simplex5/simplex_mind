@@ -8,7 +8,7 @@ def test_restore_reactivates_and_clears_expiry(mem_db, capsys):
     eid = mem_db.add_entry("X is broken on Windows", scope="global")["entry"]["id"]
     assert mem_db.retire_entry(eid, "fixed")["success"]
     assert memory_restore.main([str(eid), "--reason", "still broken after all"]) == 0
-    assert f"restored #{eid}" in capsys.readouterr().out
+    assert f"OK restored {eid}: " in capsys.readouterr().out
     row = mem_db.entry_chain(eid)["entry"]
     assert row["is_active"] == 1 and row["expires_at"] is None
     assert "retired" in row["context"] and "restored" in row["context"]
@@ -29,5 +29,5 @@ def test_restore_refuses_a_superseded_entry(mem_db, capsys):
     old = mem_db.add_entry("the port is 8080", scope="global")["entry"]["id"]
     new = mem_db.supersede_entry(old, content="the port is 9090", scope="global")["entry"]["id"]
     assert memory_restore.main([str(old), "--reason", "x"]) == 1
-    assert f"superseded by #{new}" in capsys.readouterr().out
+    assert f"superseded by {new}" in capsys.readouterr().out
     assert mem_db.entry_chain(old)["entry"]["is_active"] == 0

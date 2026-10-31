@@ -66,18 +66,23 @@ except ImportError:
             return {"success": False, "error": "memory_db not available"}
 
 
+def _shown_id(e: Dict[str, Any]) -> str:
+    """The text id, plus '(was #471)' for a row that had an id before v7 (SIMP-D1-180)."""
+    return f"{e['id']} (was #{e['old_id']})" if e.get('old_id') is not None else str(e['id'])
+
+
 def _entry_line(e: Dict[str, Any]) -> str:
     when = str(e.get('authored_at') or e.get('created_at') or '')[:10]
     state = 'active' if e.get('is_active') else 'retired'
-    return (f"#{e['id']} [{e.get('type')}, importance {e.get('importance')}, scope {e.get('scope')}, "
+    return (f"{_shown_id(e)} [{e.get('type')}, importance {e.get('importance')}, scope {e.get('scope')}, "
             f"authored {when}, {state}]\n{e.get('content')}")
 
 
-def describe_entry(entry_id: int) -> str:
+def describe_entry(entry_id) -> str:
     """One entry with its supersede lineage (SIMP-D2-093): the entries it
     replaced (oldest first) and the ones that replaced it (nearest first),
     plus its context line — where 'retired <date>: <reason>' and
-    'supersedes #N' live."""
+    'supersedes <id>' live. entry_id is a text id or an id from before v7."""
     chain = entry_chain(entry_id)
     if not chain.get('success'):
         return f"ERROR {chain.get('error', 'memory entry not found')}"
@@ -86,10 +91,10 @@ def describe_entry(entry_id: int) -> str:
     if e.get('context'):
         parts.append(f"  context: {e['context']}")
     for p in chain.get('predecessors', []):
-        parts.append(f"  supersedes #{p['id']} (authored {str(p.get('authored_at') or p.get('created_at') or '')[:10]}): "
+        parts.append(f"  supersedes {_shown_id(p)} (authored {str(p.get('authored_at') or p.get('created_at') or '')[:10]}): "
                      f"{p.get('content')}")
     for s in chain.get('successors', []):
-        parts.append(f"  superseded by #{s['id']} (authored {str(s.get('authored_at') or s.get('created_at') or '')[:10]}): "
+        parts.append(f"  superseded by {_shown_id(s)} (authored {str(s.get('authored_at') or s.get('created_at') or '')[:10]}): "
                      f"{s.get('content')}")
     return '\n'.join(parts)
 
@@ -391,8 +396,9 @@ def main():
     parser.add_argument('--format', choices=['markdown', 'json', 'summary'], default='markdown',
                        help='Output format')
     parser.add_argument('--quiet', action='store_true', help='Suppress status messages')
-    parser.add_argument('--id', type=int, metavar='ID',
-                       help='Show one memory entry with its supersede chain (SIMP-D2-093) and exit')
+    parser.add_argument('--id', metavar='ID',
+                       help='Show one memory entry with its supersede chain (SIMP-D2-093) and exit: '
+                            'a text id (SIMP-M-D1-012) or an id from before v7 (471, #471)')
 
     args = parser.parse_args()
 

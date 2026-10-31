@@ -30,7 +30,10 @@ Six tables:
     recall_misses — one row per memory that should have been shown in a session
         and was not (`simplex memory miss`, or a memory write that re-records a
         fact recall never showed). Never pruned; the recall_log rows they point
-        at survive retention.
+        at survive retention. entry_id is TEXT since SIMP-D1-180: a text memory
+        id, or the string form of an id from before memory.db v7 ("471"), which
+        memory_db.resolve_id still resolves. recall_log.injected stays a JSON
+        list; rows written since hold text ids.
 
 Contract: every public function is fail-open and silent — hook state must
 never crash a hook or block a prompt. A broken hooks.db degrades to
@@ -114,7 +117,7 @@ CREATE TABLE IF NOT EXISTS recall_misses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT,
     recall_log_id INTEGER,
-    entry_id INTEGER NOT NULL,
+    entry_id TEXT NOT NULL,
     detected_by TEXT NOT NULL,
     refile_state TEXT NOT NULL DEFAULT 'none',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -235,6 +238,7 @@ def get_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
     _add_missing_columns(conn)
+    _retype_recall_misses(conn)
     return conn
 
 
@@ -255,6 +259,54 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
                 conn.commit()
             except sqlite3.OperationalError:
                 pass   # a concurrent hook added it first
+
+
+def _entry_id_is_integer(conn: sqlite3.Connection) -> bool:
+    return any(r[1] == "entry_id" and str(r[2]).upper() == "INTEGER"
+               for r in conn.execute("PRAGMA table_info(recall_misses)").fetchall())
+
+
+def _retype_recall_misses(conn: sqlite3.Connection) -> None:
+    """recall_misses.entry_id INTEGER -> TEXT (SIMP-D1-180): a column type
+    cannot be altered, so a table from before is rebuilt once, rows kept with
+    entry_id in its string form ("471"). Checked again inside BEGIN IMMEDIATE
+    so two hooks opening at once rebuild it once. Nothing references the
+    table. Fail-open like _add_missing_columns: on an error the old table
+    stays and the next open tries again."""
+    if not _entry_id_is_integer(conn):
+        return
+    try:
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        if not _entry_id_is_integer(conn):
+            conn.rollback()
+            return
+        conn.execute("DROP TABLE IF EXISTS recall_misses_v2")
+        conn.execute("""
+            CREATE TABLE recall_misses_v2 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                recall_log_id INTEGER,
+                entry_id TEXT NOT NULL,
+                detected_by TEXT NOT NULL,
+                refile_state TEXT NOT NULL DEFAULT 'none',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )""")
+        conn.execute("""
+            INSERT INTO recall_misses_v2 (id, session_id, recall_log_id, entry_id, detected_by, refile_state,
+                                          created_at)
+            SELECT id, session_id, recall_log_id, CAST(entry_id AS TEXT), detected_by, refile_state, created_at
+            FROM recall_misses ORDER BY id""")
+        conn.execute("DROP TABLE recall_misses")
+        conn.execute("ALTER TABLE recall_misses_v2 RENAME TO recall_misses")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_recall_misses_session_entry "
+                     "ON recall_misses(session_id, entry_id)")
+        conn.commit()
+    except sqlite3.Error:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
 
 
 SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
