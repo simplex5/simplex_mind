@@ -273,8 +273,12 @@ describe("Ticket panel: findings by state and notes oldest or newest first (DASH
 
 // -- DASH-D1-021, DASH-D1-027: Memory
 
-function mem(id: number, over: Partial<MemoryEntry> = {}): MemoryEntry {
-  return { id, type: "fact", importance: 5, scope: "global", content: "Memory " + id, tags: [], created_at: "2026-01-01 00:00:00", updated_at: null,
+/** The brain's text id of fixture entry n (SIMP-D1-180); `nOf` reads n back. */
+const M = (n: number) => "SIMP-M-T9-" + String(n).padStart(3, "0");
+const nOf = (id: string | undefined) => Number(id?.slice(-3));
+
+function mem(n: number, over: Partial<MemoryEntry> = {}): MemoryEntry {
+  return { id: M(n), type: "fact", importance: 5, scope: "you", content: "Memory " + n, tags: [], created_at: "2026-01-01 00:00:00", updated_at: null,
     superseded_by: null, ticket_ids: [], ...over };
 }
 
@@ -300,7 +304,7 @@ function memoryServer(path: string): unknown {
   const have = rows.filter((m) => key(m) !== null).sort((a, b) => {
     const x = key(a) as string | number;
     const y = key(b) as string | number;
-    const c = x < y ? -1 : x > y ? 1 : a.id - b.id;
+    const c = x < y ? -1 : x > y ? 1 : a.id.localeCompare(b.id);
     return desc ? -c : c;
   });
   const sorted = [...have, ...rows.filter((m) => key(m) === null)];
@@ -310,7 +314,7 @@ function memoryServer(path: string): unknown {
 }
 
 const memoryCalls = (calls: Call[]) => calls.filter((c) => c.path.startsWith("/api/memory?")).map((c) => c.path);
-const memRows = () => screen.queryAllByTestId(/^memory-row-/).map((n) => Number(n.dataset.testid?.slice(11)));
+const memRows = () => screen.queryAllByTestId(/^memory-row-/).map((n) => nOf(n.dataset.testid));
 
 async function openMemory(url: string) {
   const calls = stubFetch(memoryServer);
@@ -335,14 +339,14 @@ describe("Memory sort (DASH-D1-021)", () => {
     expect(search()).toEqual({ sort: "updated" });
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?sort=updated&limit=50&offset=0");
     await waitFor(() => expect(memRows().slice(0, 3)).toEqual([1, 2, 3]));   // updated on day 60, 59, 58
-    expect(screen.getByTestId("updated-1").textContent).toBe("updated " + day(60).slice(0, 10));
+    expect(screen.getByTestId("updated-" + M(1)).textContent).toBe("updated " + day(60).slice(0, 10));
     await act(async () => { fireEvent.click(screen.getByTestId("sort-dir")); });
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?sort=updated&dir=asc&limit=50&offset=0");
     await waitFor(() => expect(memRows().slice(0, 3)).toEqual([60, 59, 58]));
     await act(async () => { fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "importance" } }); });
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?sort=importance&limit=50&offset=0");
     await waitFor(() => expect(memRows().slice(0, 3)).toEqual([59, 49, 39]));   // importance 10, newest first
-    expect(screen.queryByTestId("updated-59")).toBeNull();                   // the updated date shows only under its sort
+    expect(screen.queryByTestId("updated-" + M(59))).toBeNull();                   // the updated date shows only under its sort
     await act(async () => { fireEvent.click(screen.getByTestId("sort-dir")); });
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?sort=importance&dir=asc&limit=50&offset=0");
     await waitFor(() => expect(memRows().slice(0, 3)).toEqual([10, 20, 30]));
@@ -358,7 +362,7 @@ describe("Memory sort (DASH-D1-021)", () => {
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?sort=updated&dir=asc&limit=50&offset=50");
     const rows = memRows();
     // every entry with an updated date, oldest first across both pages, then the eight without one
-    expect(rows.slice(0, 52)).toEqual(ACTIVE.filter((m) => m.updated_at).map((m) => m.id).sort((a, b) => b - a));
+    expect(rows.slice(0, 52)).toEqual(ACTIVE.filter((m) => m.updated_at).map((m) => nOf(m.id)).sort((a, b) => b - a));
     expect(rows.slice(52)).toEqual([7, 14, 21, 28, 35, 42, 49, 56]);
   });
 

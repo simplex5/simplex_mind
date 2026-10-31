@@ -351,7 +351,9 @@ def events(session_id: str) -> list[dict]:
 
 # -- memory in context
 
-def _ids(raw) -> set[int]:
+def _ids(raw) -> set[str]:
+    """The ids of one stored injected list, as text: the brain's text ids, and the whole numbers rows
+    written before them hold (SIMP-D1-180), which the route resolves."""
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
     except (ValueError, TypeError):
@@ -360,17 +362,19 @@ def _ids(raw) -> set[int]:
         value = value.get("injected")
     if not isinstance(value, list):
         return set()
-    return {int(v) for v in value if isinstance(v, int) or (isinstance(v, str) and v.isdigit())}
+    return {str(v).strip() for v in value
+            if (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.strip())}
 
 
-def memory_in_context(session_id: str) -> list[int]:
-    """The memory ids recall injected into the session, each injection marked `[memory-recall: #id]`:
+def memory_in_context(session_id: str) -> list[str]:
+    """The memory ids recall injected into the session, each injection marked `[memory-recall: <id>]`:
     what recall_miss.shown_ids() reads (the memory_recall hook's session state and every recall_log row
-    of the session), here on a read-only connection to hooks.db. The conversation history does not
-    store the injected context itself."""
+    of the session), here on a read-only connection to hooks.db, as stored (text ids, or the whole
+    numbers of rows from before them). The conversation history does not store the injected context
+    itself."""
     au = agent_usage()
     path = au.hook_state.DB_PATH
-    found: set[int] = set()
+    found: set[str] = set()
     for r in au._rows(path, "SELECT injected FROM recall_log WHERE session_id = ?", (session_id,)):
         found |= _ids(r["injected"])
     for r in au._rows(path, "SELECT state FROM hook_session_state WHERE session_id = ? AND hook = 'memory_recall'",

@@ -219,10 +219,11 @@ export type MemoryType = "fact" | "preference" | "event" | "insight" | "task" | 
 
 /** GET /api/memory: one entry of the list. */
 export interface MemoryEntry {
-  id: number;
+  /** The brain's text id, `<PREFIX>-M-<MACHINE>-NNN` (`ALPH-M-D1-012`), shown as it is, without `#` (SIMP-D1-180). */
+  id: string;
   type: MemoryType;
   importance: number;
-  /** "global" or a project name. */
+  /** "you" (the user's own rules, seen from every scope) or a project name, simplex_mind among them. */
   scope: string;
   /** Who wrote it: user, inferred, session, external, system (the brain's sources); "user" is the user's own. */
   source?: string | null;
@@ -231,7 +232,7 @@ export interface MemoryEntry {
   created_at: string;
   /** The last write to the row (a retire or restore included); null when the brain stored none. */
   updated_at: string | null;
-  superseded_by: number | null;
+  superseded_by: string | null;
   ticket_ids: string[];
   /**
    * An archived entry (inactive, no successor) only: the date and reason of the last
@@ -300,14 +301,14 @@ export interface MemoryWritten {
 /** POST /api/memory/:id/correct (Fix it): the new entry, which supersedes the old one. */
 export interface MemoryCorrected {
   entry: MemoryEntryFull;
-  superseded: number;
+  superseded: string;
 }
 
 /** GET /api/memory/review: one item of Needs review (DASH-D1-034), a memory or a distiller candidate. */
 export interface ReviewItem {
   kind: "memory" | "candidate";
-  /** A memory id, or the candidate's own id (8 hex characters). */
-  id: number | string;
+  /** A memory's text id, or the candidate's own id (8 hex characters). */
+  id: string;
   type: MemoryType;
   importance: number;
   scope: string;
@@ -342,7 +343,8 @@ export interface MemoryReview {
 /** POST /api/memory/candidates/:id/approve */
 export interface CandidateApproved {
   id: string;
-  memory_id: number | null;
+  /** The text id of the entry the approval wrote. */
+  memory_id: string | null;
 }
 
 export interface ProjectCounts {
@@ -780,8 +782,9 @@ export interface SessionEvents {
 }
 
 export interface SessionMemory {
-  id: number;
-  /** null when the entry is not in memory.db (so are importance and first_line). */
+  /** The stored text id; an id recall recorded before the text ids that names no entry, as recorded. */
+  id: string;
+  /** null when no memory store holds the entry (so are importance and first_line). */
   type: MemoryType | null;
   importance: number | null;
   first_line: string | null;

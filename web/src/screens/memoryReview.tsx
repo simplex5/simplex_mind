@@ -15,7 +15,7 @@ import { shortId } from "../sessions/model";
 import { kitMono } from "../shell/kit";
 import { localTime } from "../shell/time";
 import { applyFilters, prefixed, type FilterVariable } from "./filters";
-import { band, IMPORTANCE_BANDS, MEMORY_TYPES, recallLine, type RecallOf } from "./memoryModel";
+import { band, IMPORTANCE_BANDS, MEMORY_TYPES, recallLine, YOU_SCOPE, type RecallOf } from "./memoryModel";
 import { monoArea, Refusal } from "./memoryDialogs";
 import { compareBy, sortItems, type SortOption } from "./sort";
 
@@ -26,45 +26,45 @@ import { compareBy, sortItems, type SortOption } from "./sort";
 export const REVIEW_VIEW = "review";
 /** The list's chips and sort live under `r.` (`?r.type=fact&r.sort=importance`), apart from All entries' own. */
 export const REVIEW_PREFIX = "r.";
-/** A candidate's `?id=` is `c-<its id>`; a memory's is its number, as in All entries. */
+/** A candidate's `?id=` is `c-<its id>`; a memory's is its text id, as in All entries. */
 export const CANDIDATE_PREFIX = "c-";
 /** The reason Wrong archives with when the user gives none. */
 export const WRONG_REASON = "marked wrong in Needs review";
 
-export const itemKey = (item: ReviewItem): string => (item.kind === "candidate" ? CANDIDATE_PREFIX + item.id : String(item.id));
+export const itemKey = (item: ReviewItem): string => (item.kind === "candidate" ? CANDIDATE_PREFIX + item.id : item.id);
 
 const monoSmall: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" };
 
 /**
  * Needs review's filter variables, under REVIEW_PREFIX: Source (a memory or a distiller candidate),
- * Type, Scope (global, every scope an item names, and any scope the URL has chosen, so a chip whose
+ * Type, Scope (you, every scope an item names, and any scope the URL has chosen, so a chip whose
  * last item left stays on to be taken off), Importance band and Date written (the Captures' Taken
  * bands, by local days before `now`).
  */
 export function reviewFilters(items: readonly ReviewItem[], query: URLSearchParams, now: Date): FilterVariable<ReviewItem>[] {
   const chosen = (query.get(REVIEW_PREFIX + "scope") ?? "").split(",").map((v) => v.trim()).filter(Boolean);
-  const named = [...new Set(items.map((i) => i.scope))].filter((s) => s !== "global").sort();
-  const scopes = [...new Set(["global", ...named, ...chosen])];
+  const named = [...new Set(items.map((i) => i.scope))].filter((s) => s !== YOU_SCOPE).sort();
+  const scopes = [...new Set([YOU_SCOPE, ...named, ...chosen])];
   return prefixed<ReviewItem>([
     { key: "source", label: "Source", field: "kind", values: [{ value: "memory", label: "Memory" }, { value: "candidate", label: "Distiller candidate" }] },
     { key: "type", label: "Type", field: "type", values: MEMORY_TYPES.map((t) => ({ value: t, label: t })) },
     { key: "scope", label: "Scope", field: "scope",
-      values: scopes.map((s) => (s === "global" ? { value: s, label: s } : { value: s, label: s, ownCase: true })) },
+      values: scopes.map((s) => (s === YOU_SCOPE ? { value: s, label: s } : { value: s, label: s, ownCase: true })) },
     { key: "imp", label: "Importance", field: "importance", values: IMPORTANCE_BANDS.map((b) => ({ value: b.value, label: b.value })), bucket: band },
     { key: "written", label: "Date written", field: "written_at", values: TAKEN.map((t) => ({ value: t.value, label: t.label })),
       bucket: (raw) => (typeof raw === "string" ? takenBands(raw, now) : null) },
   ], REVIEW_PREFIX);
 }
 
-const memoryNumber = (i: ReviewItem): number | null => (i.kind === "memory" ? Number(i.id) : null);
-const candidateId = (i: ReviewItem): string | null => (i.kind === "candidate" ? String(i.id) : null);
+const memoryId = (i: ReviewItem): string | null => (i.kind === "memory" ? i.id : null);
+const candidateId = (i: ReviewItem): string | null => (i.kind === "candidate" ? i.id : null);
 
 /** Needs review's sorts (`?r.sort=&r.dir=`): Date written (the default, newest first) and Importance. */
 export const REVIEW_SORTS: readonly SortOption<ReviewItem>[] = [
   { value: "written", label: "Date written", asc: "Oldest first", desc: "Newest first", defaultDir: "desc",
-    compare: compareBy<ReviewItem>((i) => i.written_at, memoryNumber, candidateId) },
+    compare: compareBy<ReviewItem>((i) => i.written_at, memoryId, candidateId) },
   { value: "importance", label: "Importance", asc: "Least first", desc: "Most first", defaultDir: "desc",
-    compare: compareBy<ReviewItem>((i) => i.importance, (i) => i.written_at, memoryNumber, candidateId) },
+    compare: compareBy<ReviewItem>((i) => i.importance, (i) => i.written_at, memoryId, candidateId) },
 ];
 
 /** The items the URL's search (`q`, case-blind), chips and sort let through, in its order. */
@@ -80,7 +80,7 @@ export function ReviewRow({ item, chosen, onOpen }: { item: ReviewItem; chosen: 
     <button data-testid={"review-row-" + key} data-focus="inset" onClick={() => onOpen(key)}
       style={{ all: "unset", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: 6, padding: "12px 20px", cursor: "pointer", borderLeft: "3px solid " + (chosen ? "var(--accent)" : "transparent"), background: chosen ? "var(--surface-hover)" : "transparent", borderTop: "1px solid var(--border-hair)" }}>
       <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <span style={{ ...monoSmall, whiteSpace: "nowrap" }}>{item.kind === "candidate" ? "candidate " + item.id : "#" + item.id}</span>
+        <span style={{ ...monoSmall, whiteSpace: "nowrap" }}>{item.kind === "candidate" ? "candidate " + item.id : item.id}</span>
         <Badge>{item.type}</Badge>
         {item.kind === "candidate" ? <Badge tone="info" dot>Candidate</Badge> : <Badge tone="warn" dot>Review</Badge>}
         <span style={{ ...monoSmall, whiteSpace: "nowrap" }} title="Importance">{"imp " + item.importance}</span>
@@ -108,7 +108,7 @@ export function SessionRef({ id }: { id: string | null | undefined }) {
 
 /**
  * The hand-off's dashed warn box: "Claude saved this in <session>.", what recall does with it by the
- * server's judgment (recallLine, ruling memory #409: "Recall may bring it into new alpha sessions when
+ * server's judgment (recallLine, ruling memory #409: "Recall may bring it into alpha sessions when
  * a prompt matches it.", or that it is below recall's floor or an old event and stays searchable; a
  * candidate's leads "Approved, "), "Is it right?", then the actions given as children.
  */

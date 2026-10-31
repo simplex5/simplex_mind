@@ -52,7 +52,7 @@ export function ReasonDialog({ open, title, line, action, danger, onClose, run }
 }
 
 /**
- * New memory (DASH-D1-034): type (the brain's seven), scope (global or a project), importance and the
+ * New memory (DASH-D1-034): type (the brain's seven), scope (you or a project), importance and the
  * text, written through POST /api/memory, the brain's write_to_memory with the scope given. The
  * hand-off's pin switch is left out: the brain has no such field. A refusal (an exact or a near
  * duplicate) is shown in the dialog, which stays open with what was typed. `floor` is recall's

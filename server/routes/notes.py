@@ -25,13 +25,14 @@ Note = {id, project, text, time, edited, pinned, promoted: null | {kind: "issue"
   POST /memory (400 here).
 - POST /memory writes the note's text through the brain's memory_write.write_to_memory() (CLAUDE.md.ref
   rule 1: its duplicate guard, scope and tags apply), source "user", with an explicit scope: the
-  note's project, or `global` for a simplex_mind note (MEMORY_SCOPE_FOR_BRAIN). Never None, which the
-  brain would resolve from its own checkout's branch, not the note's project. `scope` in the body
-  may only be that same value or `global`. type is one of the brain's types, importance a whole
+  note's project (simplex_mind for a simplex_mind note, SIMP-D1-180). Never None, which the brain
+  would resolve from its own checkout's branch, not the note's project. `scope` in the body may only
+  be that same value or `you` (a rule about how the user works, seen from every scope). type is one of the brain's types, importance a whole
   number 1-10 (400 otherwise). The brain's refusal is 409 {error: <its text>, ids: [the memory ids
-  it refused over]}: a near-duplicate (db_result.duplicate_of), or an exact duplicate of an entry
-  already on file, active or not (db_result.existing_id). The ids come from those fields only, never
-  from the error text, which quotes the existing entry and so any #id that entry cites. On success the note is promoted to the new entry's id;
+  it refused over, text ids]}: a near-duplicate (db_result.duplicate_of), or an exact duplicate of an
+  entry already on file, active or not (db_result.existing_id). The ids come from those fields only,
+  never from the error text, which quotes the existing entry and so any id that entry cites. On
+  success the note is promoted to the new entry's text id;
   `warning` is the brain's near-duplicate warning when it gave one (the write went ahead), else null.
   The note's lock is held from the read to the promotion, so a double click writes one memory.
 """
@@ -39,7 +40,7 @@ Note = {id, project, text, time, edited, pinned, promoted: null | {kind: "issue"
 from server import notes
 from server.app import Request, register
 from server.routes.common import (
-    MEMORY_SCOPE_FOR_BRAIN, Fail, answers, fresh_resolver, memory_db, memory_scope, memory_write, project_or_404,
+    YOU_SCOPE, Fail, answers, fresh_resolver, memory_db, memory_write, project_or_404,
 )
 
 CREATE_KEYS = {"project", "text"}
@@ -85,7 +86,7 @@ def _run(action):
 
 
 def _promoted_text(promoted: dict) -> str:
-    return f"{promoted['kind']} {'#' if promoted['kind'] == 'memory' else ''}{promoted['id']}"
+    return f"{promoted['kind']} {promoted['id']}"
 
 
 @answers
@@ -171,29 +172,31 @@ def _memory_fields(body: dict, project: str) -> tuple[str, int, str]:
     importance = body.get("importance")
     if not isinstance(importance, int) or isinstance(importance, bool) or not 1 <= importance <= 10:
         raise Fail(400, "importance must be a whole number from 1 to 10")
-    scope = memory_scope(project)
     asked = body.get("scope")
-    if asked is not None and asked not in (scope, MEMORY_SCOPE_FOR_BRAIN):
-        raise Fail(400, f"scope must be {scope}" + ("" if scope == MEMORY_SCOPE_FOR_BRAIN else " or global")
-                   + f" for a note of {project}")
-    return entry_type, importance, asked or scope
+    if asked is not None and asked not in (project, YOU_SCOPE):
+        raise Fail(400, f"scope must be {project} or {YOU_SCOPE} for a note of {project}")
+    return entry_type, importance, asked or project
 
 
-def _refused_ids(result: dict) -> list[int]:
+def _is_text(value) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _refused_ids(result: dict) -> list[str]:
     """The memory ids a refusal was over: db_result's duplicate_of (a near-duplicate) and existing_id (an
-    exact one). Never the #ids in its text: that quotes the existing entry, and so any id the entry cites."""
+    exact one). Never the ids in its text: that quotes the existing entry, and so any id the entry cites."""
     db = result.get("db_result") or {}
-    found = [db[key] for key in ("duplicate_of", "existing_id") if isinstance(db.get(key), int)]
+    found = [db[key] for key in ("duplicate_of", "existing_id") if _is_text(db.get(key))]
     return list(dict.fromkeys(found))
 
 
-def _new_entry_id(db: dict) -> int | None:
+def _new_entry_id(db: dict) -> str | None:
     if not db.get("success"):
         return None
-    if isinstance(db.get("id"), int):
+    if _is_text(db.get("id")):
         return db["id"]
     entry = db.get("entry") or {}
-    return entry.get("id") if isinstance(entry.get("id"), int) else None
+    return entry.get("id") if _is_text(entry.get("id")) else None
 
 
 @answers
@@ -219,7 +222,7 @@ def save_to_memory(req: Request) -> tuple[int, dict]:
         if memory_id is None:
             error = str(result.get("error") or db.get("error") or "the brain refused the write")
             if db.get("existing_id") is not None and not result.get("error"):
-                error = f"Refused: this text is already in memory as #{db['existing_id']} ({error})"
+                error = f"Refused: this text is already in memory as {db['existing_id']} ({error})"
             return 409, {"error": error, "ids": _refused_ids(result)}
         promoted = _run(lambda: store.update(note_id, promoted={"kind": "memory", "id": memory_id}))
     return 200, {"note": promoted, "memory_id": memory_id, "warning": result.get("dup_warning")}

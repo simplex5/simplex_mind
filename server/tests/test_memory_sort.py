@@ -3,19 +3,22 @@ list, the search hits and the archived list on the server, then pages, so a sort
 and not one page.
 
 Entries are made with the brain's own memory_db.add_entry, retire_entry and delete_entry inside
-tmp_brain (conftest.py); only created_at, updated_at and a retire note's date are set by hand (test
-rig), so every order below is known.
+tmp_brain (conftest.py), in both memory layouts (memory_layout) and over three scopes, so in the split
+layout every list merges three stores; only created_at, updated_at and a retire note's date are set by
+hand (test rig), so every order below is known.
 """
 
 import json
 import sqlite3
 import textwrap
-from pathlib import Path
 
 import pytest
 
 from server.routes import memory as memory_routes
 
+# the scope of each label: three stores in the split layout
+SCOPES = {"a": "simplex_mind", "b": "alpha", "c": "you", "d": "alpha", "e": "simplex_mind",
+          "r1": "simplex_mind", "r2": "alpha", "r3": "you", "r4": "simplex_mind"}
 # label: (created_at, updated_at, importance); `none` has no updated_at
 ACTIVE = {
     "a": ("2026-01-01 10:00:00", "2026-03-01 10:00:00", 5),
@@ -34,7 +37,7 @@ ARCHIVED = {
 
 
 @pytest.fixture
-def sorted_world(tmp_brain, tmp_path):
+def sorted_world(tmp_brain, tmp_path, memory_layout):
     tmp_brain.projects_yaml.write_text(textwrap.dedent(f"""\
         machine: T9
         projects:
@@ -49,7 +52,8 @@ def sorted_world(tmp_brain, tmp_path):
     mdb = m["memory.memory_db"]
 
     def add(label, importance):
-        res = mdb.add_entry(f"memory {label} about the sort", entry_type="fact", importance=importance, scope="global")
+        res = mdb.add_entry(f"memory {label} about the sort", entry_type="fact", importance=importance,
+                            scope=SCOPES[label])
         assert res["success"], res
         return res["id"] if "id" in res else res["entry"]["id"]
 
@@ -58,16 +62,22 @@ def sorted_world(tmp_brain, tmp_path):
     for label in ("r1", "r2", "r3"):
         assert mdb.retire_entry(ids[label], "out of date")["success"]
     assert mdb.delete_entry(ids["r4"])["success"]
-    con = sqlite3.connect(Path(mdb.DB_PATH))   # test rig only: known times
     for label, (created, updated, _) in ACTIVE.items():
-        con.execute("UPDATE memory_entries SET created_at = ?, updated_at = ? WHERE id = ?", (created, updated, ids[label]))
+        rig(mdb, ids[label], "created_at = ?, updated_at = ?", (created, updated))
     for label, (day, updated) in ARCHIVED.items():
         context = f"retired {day}: out of date" if day else None
-        con.execute("UPDATE memory_entries SET created_at = ?, updated_at = ?, context = ? WHERE id = ?",
-                    ("2026-01-01 00:00:00", updated, context, ids[label]))
-    con.commit()
-    con.close()
+        rig(mdb, ids[label], "created_at = ?, updated_at = ?, context = ?", ("2026-01-01 00:00:00", updated, context))
     return ids
+
+
+def rig(mdb, entry_id: str, assignments: str, values: tuple) -> None:
+    """Test rig only: known values on one entry, in the file that holds it."""
+    con = sqlite3.connect(mdb.locate_entry(entry_id)["store"])
+    try:
+        con.execute(f"UPDATE memory_entries SET {assignments} WHERE id = ?", (*values, entry_id))
+        con.commit()
+    finally:
+        con.close()
 
 
 def get(live, path: str):
@@ -150,12 +160,9 @@ ARCHIVED_FIELDS = {
 
 @pytest.fixture
 def archived_fields(sorted_world, tmp_brain):
-    con = sqlite3.connect(Path(tmp_brain.modules["memory.memory_db"].DB_PATH))   # test rig only: known values
     for label, (created, importance) in ARCHIVED_FIELDS.items():
-        con.execute("UPDATE memory_entries SET created_at = ?, importance = ? WHERE id = ?",
-                    (created, importance, sorted_world[label]))
-    con.commit()
-    con.close()
+        rig(tmp_brain.modules["memory.memory_db"], sorted_world[label], "created_at = ?, importance = ?",
+            (created, importance))
     return sorted_world
 
 
@@ -196,7 +203,16 @@ def test_an_unknown_sort_or_direction_is_400(sorted_world, live, query, error):
 
 
 def test_rows_without_a_value_sort_last_in_either_direction():
-    rows = [{"id": 1, "updated_at": None, "created_at": "2026-01-02"}, {"id": 2, "updated_at": "2026-01-01", "created_at": "2026-01-01"},
-            {"id": 3, "updated_at": None, "created_at": "2026-01-03"}, {"id": 4, "updated_at": "2026-02-01", "created_at": "2026-01-01"}]
-    assert [r["id"] for r in memory_routes.sorted_rows(rows, "updated", "desc")] == [4, 2, 3, 1]
-    assert [r["id"] for r in memory_routes.sorted_rows(rows, "updated", "asc")] == [2, 4, 1, 3]
+    rows = [{"id": "A-M-T9-001", "updated_at": None, "created_at": "2026-01-02"},
+            {"id": "A-M-T9-002", "updated_at": "2026-01-01", "created_at": "2026-01-01"},
+            {"id": "A-M-T9-003", "updated_at": None, "created_at": "2026-01-03"},
+            {"id": "A-M-T9-004", "updated_at": "2026-02-01", "created_at": "2026-01-01"}]
+    order = lambda direction: [r["id"][-1] for r in memory_routes.sorted_rows(rows, "updated", direction)]   # noqa: E731
+    assert order("desc") == ["4", "2", "3", "1"]
+    assert order("asc") == ["2", "4", "1", "3"]
+
+
+def test_rows_of_the_same_time_fall_to_the_id_as_text():
+    rows = [{"id": i, "created_at": "2026-01-01 10:00:00"} for i in ("SIMP-M-T9-002", "ALPH-M-T9-010", "ALPH-M-T9-002")]
+    assert [r["id"] for r in memory_routes.sorted_rows(rows, "created", "desc")] == ["SIMP-M-T9-002", "ALPH-M-T9-010",
+                                                                                     "ALPH-M-T9-002"]

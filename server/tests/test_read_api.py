@@ -1,8 +1,9 @@
 """The read API (DASH-D1-003) against a temporary brain: projects, tickets, checklists, memory, overview.
 
 The world is built with the brain's own functions (ticket_db.create_ticket, memory_db.add_entry,
-memory_tree.add_node/link) inside tmp_brain (conftest.py); only created_at is set by hand, so
-the merge order has distinct times to sort by.
+memory_tree.add_node/link) inside tmp_brain (conftest.py), in both memory layouts (memory_layout:
+the combined file, or one store per scope); only created_at is set by hand, so the merge order has
+distinct times to sort by.
 """
 
 import json
@@ -29,8 +30,9 @@ class World:
     sha1: str
     mem: dict           # label -> memory id
 
-    def memory_db_path(self) -> Path:
-        return Path(self.brain.modules["memory.memory_db"].DB_PATH)
+    @property
+    def mdb(self):
+        return self.brain.modules["memory.memory_db"]
 
 
 def _ticket(tdb, target: str, created_at: str, **fields) -> str:
@@ -55,7 +57,7 @@ def _write(path: Path, text: str) -> Path:
 
 
 @pytest.fixture
-def world(tmp_brain, tmp_path) -> World:
+def world(tmp_brain, tmp_path, memory_layout) -> World:
     alpha, beta, gone = tmp_path / "alpha", tmp_path / "beta", tmp_path / "gone"
     alpha.mkdir()
     beta.mkdir()
@@ -133,17 +135,18 @@ def world(tmp_brain, tmp_path) -> World:
         return res["id"] if "id" in res else res["entry"]["id"]
 
     mem = {
-        "global": add("The dashboard shows 100% of the brain's data", "fact", 9, "global", ["ALPH-T9-001", "ui"]),
+        "brain": add("The dashboard shows 100% of the brain's data", "fact", 9, "simplex_mind", ["ALPH-T9-001", "ui"]),
+        "you": add("The user reads the board first, then a list", "preference", 8, "you"),
         "alpha": add("alpha_scope note about the board", "decision", 7, "alpha"),
         "beta": add("beta only memory about deployment", "fact", 5, "beta"),
-        "old": add("old wording of the token rule for the server", "fact", 6, "global"),
+        "old": add("old wording of the token rule for the server", "fact", 6, "simplex_mind"),
     }
     res = mdb.supersede_entry(mem["old"], content="new wording of the token rule for the server",
-                              entry_type="fact", importance=6, scope="global")
+                              entry_type="fact", importance=6, scope="simplex_mind")
     assert res["success"], res
     mem["new"] = res["id"] if "id" in res else res["entry"]["id"]
-    assert tree.add_node("global/ui")["success"]
-    assert tree.link(mem["global"], "global/ui")["success"]
+    assert tree.add_node("simplex_mind/ui")["success"]
+    assert tree.link(mem["brain"], "simplex_mind/ui")["success"]
 
     # the digest's queue files: two distiller candidates, no sweep state
     sd = m["memory.session_digest"]
@@ -488,41 +491,60 @@ def ids(body) -> list:
     return [e["id"] for e in body["entries"]]
 
 
-def test_memory_list_respects_the_scope(world, live):
+def test_memory_list_respects_the_scope(world, live, memory_layout):
     mem = world.mem
+    stores = [p.name for p in world.mdb.store_files()]
+    assert stores == (["you.db", "simplex_mind.db", "alpha.db", "beta.db"] if memory_layout == "split" else ["memory.db"])
+    every = [mem["brain"], mem["you"], mem["alpha"], mem["new"], mem["beta"]]   # importance, then newest
     # sort=importance is the brain's own order (DASH-D1-021); the default, newest first, is tested below
     _, body = get(live, "/api/memory?sort=importance")
-    assert ids(body) == [mem["global"], mem["alpha"], mem["new"], mem["beta"]]   # importance, then newest
-    assert body["total"] == 4
+    assert ids(body) == every and body["total"] == 5     # every store, in the split layout
     _, body = get(live, "/api/memory?scope=*&sort=importance")
-    assert ids(body) == [mem["global"], mem["alpha"], mem["new"], mem["beta"]]
+    assert ids(body) == every
     _, body = get(live, "/api/memory?scope=alpha&sort=importance")
-    assert ids(body) == [mem["global"], mem["alpha"], mem["new"]]
+    assert ids(body) == [mem["you"], mem["alpha"]]       # a project and you; never another project's
+    _, body = get(live, "/api/memory?scope=simplex_mind&sort=importance")
+    assert ids(body) == [mem["brain"], mem["you"], mem["new"]]
+    # global, the name before SIMP-D1-180, reads as simplex_mind, as the brain reads it
     _, body = get(live, "/api/memory?scope=global&sort=importance")
-    assert ids(body) == [mem["global"], mem["new"]]
+    assert ids(body) == [mem["brain"], mem["you"], mem["new"]]
+    assert ids(get(live, "/api/memory?q=the+board&scope=global")[1]) == [mem["you"]]
+    _, body = get(live, "/api/memory?scope=you&sort=importance")
+    assert ids(body) == [mem["you"]] and body["total"] == 1
     _, body = get(live, "/api/memory?type=decision")
     assert ids(body) == [mem["alpha"]]
     _, body = get(live, "/api/memory?limit=1&offset=1&sort=importance")
-    assert ids(body) == [mem["alpha"]] and body["total"] == 4
+    assert ids(body) == [mem["you"]] and body["total"] == 5
+
+
+def test_memory_ids_are_text_with_the_scopes_prefix(world, live):
+    mem = world.mem
+    assert all(isinstance(i, str) for i in mem.values())
+    assert mem["brain"].startswith("SIMP-M-T9-") and mem["you"].startswith("USER-M-T9-")
+    assert mem["alpha"].startswith("ALPH-M-T9-") and mem["beta"].startswith("BETA-M-T9-")
+    assert {e["scope"] for e in get(live, "/api/memory")[1]["entries"]} == {"simplex_mind", "you", "alpha", "beta"}
 
 
 def test_memory_entries_carry_tags_and_ticket_ids(world, live):
-    _, body = get(live, "/api/memory?scope=global&sort=importance")
+    _, body = get(live, "/api/memory?scope=simplex_mind&sort=importance")
     first = body["entries"][0]
     assert set(first) == {"id", "type", "importance", "scope", "content", "tags", "created_at", "updated_at",
                           "superseded_by", "ticket_ids", "source", "needs_review"}
     assert first["tags"] == ["ALPH-T9-001", "ui"]
     assert first["ticket_ids"] == ["ALPH-T9-001"]
-    assert first["scope"] == "global" and first["importance"] == 9
+    assert first["scope"] == "simplex_mind" and first["importance"] == 9
 
 
 def test_memory_search_finds_a_like_hit_in_scope(world, live):
     mem = world.mem
     _, body = get(live, "/api/memory?q=dashboard")
-    assert ids(body) == [mem["global"]] and body["total"] == 1
+    assert ids(body) == [mem["brain"]] and body["total"] == 1
     _, body = get(live, "/api/memory?q=DEPLOYMENT")                    # LIKE is case-blind for ASCII
     assert ids(body) == [mem["beta"]]
     assert ids(get(live, "/api/memory?q=deployment&scope=alpha")[1]) == []
+    assert ids(get(live, "/api/memory?q=the+board&sort=importance")[1]) == [mem["you"], mem["alpha"]]   # two stores
+    assert ids(get(live, "/api/memory?q=the+board&scope=you")[1]) == [mem["you"]]
+    assert ids(get(live, "/api/memory?q=the+board&scope=simplex_mind")[1]) == [mem["you"]]
     assert ids(get(live, "/api/memory?q=token+rule")[1]) == [mem["new"]]   # the superseded entry is not active
     assert ids(get(live, "/api/memory?q=the&type=decision")[1]) == [mem["alpha"]]
 
@@ -530,8 +552,8 @@ def test_memory_search_finds_a_like_hit_in_scope(world, live):
 def test_memory_search_escapes_percent_and_underscore(world, live):
     mem = world.mem
     # unescaped, `%` and `_` would match every entry
-    assert ids(get(live, "/api/memory?q=" + quote("%"))[1]) == [mem["global"]]
-    assert ids(get(live, "/api/memory?q=" + quote("100%"))[1]) == [mem["global"]]
+    assert ids(get(live, "/api/memory?q=" + quote("%"))[1]) == [mem["brain"]]
+    assert ids(get(live, "/api/memory?q=" + quote("100%"))[1]) == [mem["brain"]]
     assert ids(get(live, "/api/memory?q=_")[1]) == [mem["alpha"]]
     assert ids(get(live, "/api/memory?q=" + quote("e_d"))[1]) == []   # unescaped, `_` would match "the dashboard"
     assert ids(get(live, "/api/memory?q=" + quote("\\"))[1]) == []
@@ -556,23 +578,40 @@ def test_memory_entry_with_its_chain_and_tree_paths(world, live):
     _, body = get(live, f"/api/memory/{mem['old']}")
     assert [e["id"] for e in body["successors"]] == [mem["new"]]
     assert body["entry"]["superseded_by"] == mem["new"] and body["entry"]["is_active"] == 0
-    _, body = get(live, f"/api/memory/{mem['global']}")
-    assert body["tree_paths"] == ["global/ui"]
+    _, body = get(live, f"/api/memory/{mem['brain']}")
+    assert body["tree_paths"] == ["simplex_mind/ui"]
     assert body["entry"]["ticket_ids"] == ["ALPH-T9-001"]
 
 
+def test_memory_entry_by_its_text_id_in_any_case_and_by_an_old_whole_number_id(world, live):
+    mem = world.mem
+    store = world.mdb.locate_entry(mem["brain"])["store"]
+    con = sqlite3.connect(store)   # test rig only: the id the entry had before the text ids
+    con.execute("UPDATE memory_entries SET old_id = 471 WHERE id = ?", (mem["brain"],))
+    con.commit()
+    con.close()
+    for raw in (mem["brain"], mem["brain"].lower(), "471", quote("#471"), quote(" #471 ")):
+        status, body = get(live, "/api/memory/" + raw)
+        assert status == 200 and body["entry"]["id"] == mem["brain"], raw
+        assert body["tree_paths"] == ["simplex_mind/ui"], raw
+    assert live.request("GET", "/api/memory/472").status == 404
+
+
 def test_an_unknown_memory_id_is_404(world, live):
-    for raw in ("99999", "abc", "-1", "²"):
+    for raw in ("99999", "abc", "-1", "²", "#99999", "SIMP-M-T9-999", "NOPE-M-T9-001"):
         assert live.request("GET", "/api/memory/" + quote(raw)).status == 404, raw
 
 
-def _bookkeeping(db: Path):
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
-    try:
-        log = con.execute("SELECT * FROM memory_access_log ORDER BY id").fetchall()
-        counts = con.execute("SELECT id, access_count, last_accessed FROM memory_entries ORDER BY id").fetchall()
-    finally:
-        con.close()
+def _bookkeeping(mdb):
+    """Every memory_access_log row and every entry's access count, from every memory file."""
+    log, counts = [], []
+    for path in mdb.store_files():
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            log += con.execute("SELECT * FROM memory_access_log ORDER BY id").fetchall()
+            counts += con.execute("SELECT id, access_count, last_accessed FROM memory_entries ORDER BY id").fetchall()
+        finally:
+            con.close()
     return log, counts
 
 
@@ -580,16 +619,17 @@ def test_memory_reads_write_no_access_bookkeeping(world, live):
     """Ruling R-D3: list, search, chain and tree reads add no memory_access_log row and leave every
     access_count (and last_accessed) as it was. The world's one log row is the brain's own
     'update' row from supersede_entry(), written before any read."""
-    log_before, counts_before = _bookkeeping(world.memory_db_path())
+    log_before, counts_before = _bookkeeping(world.mdb)
     assert [row[2] for row in log_before] == ["update"]
     assert all(count == 0 for _, count, _ in counts_before)
-    for path in ["/api/memory", "/api/memory?scope=alpha", "/api/memory?scope=global&type=fact",
-                 "/api/memory?q=dashboard", "/api/memory?q=rule&scope=global", "/api/overview",
+    for path in ["/api/memory", "/api/memory?scope=alpha", "/api/memory?scope=simplex_mind&type=fact",
+                 "/api/memory?q=dashboard", "/api/memory?q=rule&scope=simplex_mind", "/api/memory?scope=you",
+                 "/api/memory?q=board", "/api/overview",
                  "/api/memory?sort=updated&dir=asc", "/api/memory?sort=importance&limit=1&offset=2",
                  "/api/memory?q=the&sort=created&dir=asc", "/api/memory?archived=1&sort=archived&dir=asc",
                  *[f"/api/memory/{i}" for i in world.mem.values()]]:
         assert live.request("GET", path).status == 200, path
-    log_after, counts_after = _bookkeeping(world.memory_db_path())
+    log_after, counts_after = _bookkeeping(world.mdb)
     assert log_after == log_before   # zero rows written by the reads
     assert counts_after == counts_before
 
@@ -605,7 +645,7 @@ def test_overview_counts_match_the_world(world, live):
         {"name": "beta", "open": 1, "awaiting_you": 0, "pending_checklists": 0},    # checklists: false
     ]
     assert (body["open"], body["awaiting_you"], body["pending_checklists"]) == (4, 1, 2)
-    assert body["memories_active"] == 4
+    assert body["memories_active"] == 5   # every store, in the split layout
     assert body["resume_line"].startswith("RESUME: ALPH-T9-001 (alpha high), noted ")
     assert body["resume_line"].endswith("UTC: piece 2 is done, P3 is next")
     assert (body["distill_pending"], body["sweep_pending"]) == (2, 0)

@@ -41,8 +41,10 @@ Session = {id, project, title, header_built, automated, started, ended, status, 
   when there is one, the models of the main session's responses (most first), the subagents by type,
   files_changed (every path an Edit, Write, MultiEdit or NotebookEdit call named, with its count, in
   first-edit order; conversation_db.EDIT_TOOL_RE), the context meter (context, window,
-  window_source), memory_in_context ([{id, type, importance, first_line}], all but id null when the entry is not
-  in memory.db; read through memory_db.entry_chain, which writes nothing, ruling R-D3),
+  window_source), memory_in_context ([{id, type, importance, first_line}], all but id null when the entry is in no
+  memory store; read through memory_db.entry_chain, which writes nothing, ruling R-D3; id is the stored
+  text id, an id from before the text ids resolved to it (SIMP-D1-180), or the id as recorded when it
+  names no entry; one entry once, in id order),
   recall_logged_since (the oldest row of the two records memory_in_context reads, recall_log and the
   memory_recall hook state; null when neither has one) and predates_recall_log (true only when
   neither holds a row for this session and it ended before recall_logged_since, or there is no
@@ -60,7 +62,6 @@ Session = {id, project, title, header_built, automated, started, ended, status, 
 """
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from server import sessions, spend
 from server.app import Request, register
@@ -274,15 +275,16 @@ def memory_rows(session_id: str) -> list[dict]:
     if not ids:
         return []
     mdb = memory_db()
-    found = Path(mdb.DB_PATH).is_file()   # memory_db's connection would create a missing one
-    out = []
+    found = bool(mdb.store_files())   # memory_db's combined connection would create a missing file
+    out: dict[str, dict] = {}
     for i in ids:
         chain = mdb.entry_chain(i) if found else {"success": False}
         entry = chain.get("entry") if chain.get("success") else None
-        out.append({"id": i, "type": entry.get("type") if entry else None,
-                    "importance": entry.get("importance") if entry else None,
-                    "first_line": first_line(entry.get("content") or "") if entry else None})
-    return out
+        shown = entry["id"] if entry else i
+        out.setdefault(shown, {"id": shown, "type": entry.get("type") if entry else None,
+                               "importance": entry.get("importance") if entry else None,
+                               "first_line": first_line(entry.get("content") or "") if entry else None})
+    return [out[k] for k in sorted(out)]
 
 
 @answers

@@ -8,7 +8,7 @@ import { parentOf } from "../shell/back";
 import { navSections } from "../shell/Shell";
 import { localTime } from "../shell/time";
 import { brainTagLine, CHANGED_ELSEWHERE_LINE, DELETED_LINE, draftHasContent, HELD_GONE_LINE, HELD_HIDDEN_LINE, NOTE_REQUIRED, PROJECT_REQUIRED, PROJECTS_WAITING, REPLACE_DRAFT_LINE, SAVE_KEYS } from "./NotesScreen";
-import { baseOf, memoryScope, type Note, promotedHref, sortNotes, TEXT_MAX, textLength } from "./model";
+import { baseOf, type Note, promotedHref, promotedLabel, sortNotes, TEXT_MAX, textLength } from "./model";
 
 // Notes (DASH-D1-029). The api module is the real one: every request goes through fetch to the stub
 // below, a small fake server that keeps the notes (live and deleted), so both the request sent and
@@ -37,6 +37,7 @@ const NOTES = [
   note("n20261012T100000-000002", { pinned: true, text: "Pinned idea for the board" }),
   note("n20261013T100000-000003", { edited: "2026-10-16T09:00:00.000Z", text: "Edited later about memory recall" }),
   note("n20261014T100000-000004", { promoted: { kind: "issue", id: "ALPH-T9-004" }, text: "Became an issue" }),
+  // promoted before the text memory ids (SIMP-D1-180): the whole number it holds still opens the memory
   note("n20261015T100000-000005", { project: "simplex_mind", promoted: { kind: "memory", id: 412 }, text: "Brain note saved to memory" }),
 ];
 const [N1, N2, N3, N4, N5] = NOTES.map((n) => n.id) as [string, string, string, string, string];
@@ -46,7 +47,7 @@ interface Srv {
   deleted: Note[];
   calls: Call[];
   issues: Issue[];
-  /** Answer POST /memory yourself (undefined: saved as #500). */
+  /** Answer POST /memory yourself (undefined: saved as ALPH-M-T9-500). */
   memory?: (body: Record<string, unknown>) => Response | undefined;
 }
 
@@ -84,9 +85,9 @@ function stub(srv: Srv): void {
       if (one[2] === "memory") {
         const own = srv.memory?.(body ?? {});
         if (own) return own;
-        const promoted = { ...live, promoted: { kind: "memory" as const, id: 500 } };
+        const promoted = { ...live, promoted: { kind: "memory" as const, id: "ALPH-M-T9-500" } };
         srv.live = srv.live.map((n) => (n.id === id ? promoted : n));
-        return json({ note: promoted, memory_id: 500, warning: null });
+        return json({ note: promoted, memory_id: "ALPH-M-T9-500", warning: null });
       }
       if (method === "PATCH") {
         // as the server: an edit whose base is no longer the note's is 409 with the note as it is now
@@ -199,7 +200,7 @@ describe("note cards", () => {
     const issueLink = within(card(N4)).getByRole("link", { name: "Open issue ALPH-T9-004" });
     expect(issueLink.getAttribute("href")).toBe("/review/issues?id=ALPH-T9-004");
     expect(within(card(N4)).getByTestId("promoted-badge").textContent).toBe("→ issue ALPH-T9-004");
-    const memLink = within(card(N5)).getByRole("link", { name: "Open memory #412" });
+    const memLink = within(card(N5)).getByRole("link", { name: "Open memory 412" });
     expect(memLink.getAttribute("href")).toBe("/memory?id=412");
     // a promoted note is one thing: its two actions are off and say why
     for (const name of ["Make issue", "Save to memory"]) {
@@ -655,7 +656,9 @@ describe("Save to memory", () => {
     const importance = within(dialog).getByLabelText("Importance") as HTMLSelectElement;
     expect(importance.value).toBe("5");
     expect(Array.from(importance.options).map((o) => o.value)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
-    expect(within(dialog).getByTestId("memory-scope").textContent).toBe("Scopealpha");
+    // the scope: the note's project (the default) or you, the two the server takes
+    const scope = within(dialog).getByLabelText("Scope") as HTMLSelectElement;
+    expect([scope.value, Array.from(scope.options).map((o) => o.value)]).toEqual(["alpha", ["alpha", "you"]]);
     // the brain's tag bug (SIMP-D1-104) is said in small print: it tags with its own branch's project
     expect(within(dialog).getByTestId("memory-tag-note").textContent).toBe(brainTagLine("beta"));
     expect(brainTagLine("beta")).toBe("The brain also tags it project:beta, its own branch's project, not the note's (SIMP-D1-104).");
@@ -673,20 +676,39 @@ describe("Save to memory", () => {
     fireEvent.click(within(again).getByRole("button", { name: "Save to memory" }));
     await waitFor(() => expect(writes(srv)).toEqual([{ method: "POST", path: "/api/notes/" + N1 + "/memory", body: { type: "decision", importance: 8, scope: "alpha" } }]));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(await screen.findByText("Saved to memory as #500")).toBeTruthy();
-    await waitFor(() => expect(within(card(N1)).getByTestId("promoted-badge").textContent).toBe("→ memory #500"));
+    expect(await screen.findByText("Saved to memory as ALPH-M-T9-500")).toBeTruthy();
+    await waitFor(() => expect(within(card(N1)).getByTestId("promoted-badge").textContent).toBe("→ memory ALPH-M-T9-500"));
   });
 
-  it("a simplex_mind note's scope is global", async () => {
+  it("a simplex_mind note's scope is simplex_mind (SIMP-D1-180: no global)", async () => {
     const srv = server([note("n20261016T100000-000009", { project: "simplex_mind", text: "brain only" })]);
     open("/notes");
     await screen.findByTestId("note-n20261016T100000-000009");
     fireEvent.click(screen.getByRole("button", { name: "Save to memory" }));
-    expect(within(screen.getByRole("dialog")).getByTestId("memory-scope").textContent).toContain("global");
+    expect((within(screen.getByRole("dialog")).getByLabelText("Scope") as HTMLSelectElement).value).toBe("simplex_mind");
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save to memory" }));
-    await waitFor(() => expect(writes(srv).at(-1)?.body).toEqual({ type: "fact", importance: 5, scope: "global" }));
-    expect(memoryScope("simplex_mind")).toBe("global");
-    expect(memoryScope("alpha")).toBe("alpha");
+    await waitFor(() => expect(writes(srv).at(-1)?.body).toEqual({ type: "fact", importance: 5, scope: "simplex_mind" }));
+  });
+
+  it("the scope can be you, the user's own rules: it is sent, and a fresh dialog starts at the note's project again", async () => {
+    const srv = server([note("n20261016T100000-00000a", { project: "beta", text: "a rule about how the user works" })]);
+    open("/notes");
+    await screen.findByTestId("note-n20261016T100000-00000a");
+    fireEvent.click(screen.getByRole("button", { name: "Save to memory" }));
+    fireEvent.change(within(screen.getByRole("dialog")).getByLabelText("Scope"), { target: { value: "you" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save to memory" }));
+    expect((within(screen.getByRole("dialog")).getByLabelText("Scope") as HTMLSelectElement).value).toBe("beta");
+    fireEvent.change(within(screen.getByRole("dialog")).getByLabelText("Scope"), { target: { value: "you" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save to memory" }));
+    await waitFor(() => expect(writes(srv).at(-1)?.body).toEqual({ type: "fact", importance: 5, scope: "you" }));
+  });
+
+  it("a memory a note was promoted to is named by its text id, or the whole number of one promoted before them", () => {
+    expect(promotedLabel({ kind: "memory", id: "SIMP-M-D1-012" })).toBe("memory SIMP-M-D1-012");
+    expect(promotedHref({ kind: "memory", id: "SIMP-M-D1-012" })).toBe("/memory?id=SIMP-M-D1-012");
+    expect(promotedLabel({ kind: "memory", id: 471 })).toBe("memory 471");
+    expect(promotedHref({ kind: "memory", id: 471 })).toBe("/memory?id=471");
   });
 
   it("a note of the project the brain's branch is on gets the tag it should: no small print then", async () => {
@@ -695,21 +717,21 @@ describe("Save to memory", () => {
     await screen.findByTestId("note-n20261016T100000-000008");
     await waitFor(() => expect(screen.getByTestId("notes-project-alpha")).toBeTruthy());   // alpha comes only from /api/projects: the active project is known
     fireEvent.click(screen.getByRole("button", { name: "Save to memory" }));
-    expect(within(screen.getByRole("dialog")).getByTestId("memory-scope").textContent).toBe("Scopebeta");
+    expect((within(screen.getByRole("dialog")).getByLabelText("Scope") as HTMLSelectElement).value).toBe("beta");
     expect(within(screen.getByRole("dialog")).queryByTestId("memory-tag-note")).toBeNull();
   });
 
   it("a near-duplicate refusal stays in the dialog with the memories it names, each a link", async () => {
     const srv = server();
-    srv.memory = () => json({ error: "Refused: near-duplicate of #77 (90% of this entry's words are already in it, scope alpha)", ids: [77] }, 409);
+    srv.memory = () => json({ error: "Refused: near-duplicate of ALPH-M-T9-077 (90% of this entry's words are already in it, scope alpha)", ids: ["ALPH-M-T9-077"] }, 409);
     open("/notes");
     await screen.findByTestId("note-" + N1);
     fireEvent.click(within(card(N1)).getByRole("button", { name: "Save to memory" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save to memory" }));
     const refusal = await screen.findByTestId("memory-refusal");
-    expect(refusal.textContent).toContain("Refused: near-duplicate of #77");
-    const link = within(refusal).getByRole("link", { name: "Open memory #77" });
-    expect(link.getAttribute("href")).toBe("/memory?id=77");
+    expect(refusal.textContent).toContain("Refused: near-duplicate of ALPH-M-T9-077");
+    const link = within(refusal).getByRole("link", { name: "Open memory ALPH-M-T9-077" });
+    expect(link.getAttribute("href")).toBe("/memory?id=ALPH-M-T9-077");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(within(card(N1)).queryByTestId("promoted-badge")).toBeNull();
   });

@@ -3,7 +3,8 @@
 import { compareBy, sortItems, type SortOption } from "../screens/sort";
 import { projectValues, type FilterVariable } from "../screens/filters";
 
-export type Promoted = { kind: "issue"; id: string } | { kind: "memory"; id: number };
+/** A memory's id is the brain's text id; a note promoted before the text ids (SIMP-D1-180) holds a whole number. */
+export type Promoted = { kind: "issue"; id: string } | { kind: "memory"; id: string | number };
 
 export interface Note {
   id: string;
@@ -22,7 +23,7 @@ export interface Note {
 export interface NoteList { notes: Note[] }
 
 /** The answer of POST /api/notes/:id/memory. */
-export interface SavedToMemory { note: Note; memory_id: number; warning: string | null }
+export interface SavedToMemory { note: Note; memory_id: string; warning: string | null }
 
 /** The server's cap on a note's text (server/notes.py TEXT_MAX), in characters as textLength counts them. */
 export const TEXT_MAX = 20000;
@@ -33,10 +34,6 @@ export const DELETED_VIEW = "deleted";
 /** `?pinfirst=0`: the sort alone, pinned notes not lifted to the top. */
 export const PIN_FIRST_KEY = "pinfirst";
 
-/** The scope a note, or a New memory, is saved to memory under (routes/common.py memory_scope): its project, or global for simplex_mind's own. */
-export function memoryScope(project: string): string {
-  return project === BRAIN_PROJECT ? "global" : project;
-}
 
 /**
  * A text's length as the server's clean_text counts it: line ends made \n, trimmed, then code points
@@ -53,12 +50,12 @@ export function baseOf(note: Note): string {
 
 /** `/memory?id=12`, `/review/issues?id=ALPH-1`: where a promoted note's badge leads. */
 export function promotedHref(p: Promoted): string {
-  return p.kind === "issue" ? "/review/issues?id=" + encodeURIComponent(p.id) : "/memory?id=" + p.id;
+  return p.kind === "issue" ? "/review/issues?id=" + encodeURIComponent(p.id) : "/memory?id=" + encodeURIComponent(String(p.id));
 }
 
-/** `issue ALPH-D1-3`, `memory #12`. */
+/** `issue ALPH-D1-3`, `memory ALPH-M-D1-012`. */
 export function promotedLabel(p: Promoted): string {
-  return p.kind === "issue" ? "issue " + p.id : "memory #" + p.id;
+  return (p.kind === "issue" ? "issue " : "memory ") + p.id;
 }
 
 const DATES = { asc: "Oldest first", desc: "Newest first" } as const;
