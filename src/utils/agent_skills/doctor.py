@@ -338,6 +338,38 @@ def check_memory_split_leftovers(root: Path) -> list:
     return out
 
 
+def check_memory_ids(root: Path) -> list:
+    """A memory id active in two stores of the split layout (SIMP-D1-180,
+    ruling #695): it can follow a merge where one computer moved a memory to
+    another store while the other edited it. WARN per id, naming both stores;
+    OK with two stores or more and none; [] with fewer (or the combined
+    file). A store that cannot be read is left to its own check."""
+    if _combined_memory(root) is not None:
+        return []
+    stores = _split_stores(root)
+    if len(stores) < 2:
+        return []
+    where = {}
+    for scope, path in stores:
+        try:
+            con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+            try:
+                ids = [r[0] for r in con.execute("SELECT id FROM memory_entries WHERE is_active = 1")]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        for entry_id in ids:
+            where.setdefault(entry_id, []).append(f"{scope} ({path})")
+    twice = sorted((i, s) for i, s in where.items() if len(s) > 1)
+    if not twice:
+        return [_result("memory ids", OK, f"no memory id active in two of {len(stores)} stores")]
+    return [_result("memory ids", WARN, f"{entry_id} is active in {' and '.join(found)}",
+                    "the two rows came from a merge: compare them, keep the right one active and close the "
+                    f"other in its store (simplex memory read --id {entry_id} shows one of them only)")
+            for entry_id, found in twice]
+
+
 def check_conversation_db(root: Path) -> dict:
     db = root / "database" / "conversation_history.db"
     if not db.exists():
@@ -643,7 +675,7 @@ def _root_projects(root: Path) -> list:
         projects.append({"name": name, "path": str(Path(str(cfg.get("path", ""))).expanduser()),
                          "ticket_prefix": cfg.get("ticket_prefix", name.upper()[:4]),
                          "ref_file": cfg.get("ref_file"), "branch": cfg.get("branch"),
-                         "manifest": cfg.get("manifest")})
+                         "manifest": cfg.get("manifest"), "commit_db": cfg.get("commit_db", False)})
     return projects
 
 
@@ -989,6 +1021,43 @@ def check_project_repos(root: Path) -> dict:
                        "push per each ref file's Pushing line (git -C <path> push origin <branch>); "
                        "a clone behind its origin is not shown (no fetch)")
     return _result(name, OK, f"{checked} project repo(s) with a remote: nothing unpushed")
+
+
+def check_project_db_git(root: Path) -> list:
+    """Each `commit_db: true` project (SIMP-D1-180) whose merge driver or
+    hooks are missing on this computer (the second computer after cloning):
+    WARN with the setup command. OK when every one is wired; [] when no
+    project commits its databases."""
+    try:
+        from . import project_db_git
+    except ImportError:
+        import project_db_git
+    projects = [p for p in _root_projects(root)
+                if p["name"] != "simplex_mind" and project_resolver.flag_on(p.get("commit_db"))]
+    if not projects:
+        return []
+    out = []
+    for project in projects:
+        state = project_db_git.local_state(project)
+        command = project_db_git.setup_command(project["name"])
+        if state["repo"]:
+            # The setup refuses a missing folder or one that is no git repo: the repo comes first.
+            path = project["path"]
+            if Path(path).is_dir() and any(Path(path).iterdir()):   # git will not clone into a folder with files
+                remedy = (f"git cannot clone into a folder that is not empty: move {path} aside, clone the "
+                          f"project's repo to {path}, copy back what the clone lacks, then {command}")
+            else:
+                remedy = f"clone the project's repo to {path} (or correct its path in projects.yaml), then {command}"
+            out.append(_result("project databases", WARN, f"{project['name']}: {state['repo']}", remedy))
+            continue
+        problems = project_db_git.local_problems(state)
+        if problems:
+            out.append(_result("project databases", WARN,
+                               f"{project['name']}: on this computer " + "; ".join(problems), command))
+    if not out:
+        out.append(_result("project databases", OK, f"{_cut([p['name'] for p in projects], 5)}: merge driver and "
+                                                     f"hooks set on this computer"))
+    return out
 
 
 def _local_mcp_servers(root: Path) -> list:
@@ -1344,6 +1413,7 @@ CHECKS = [
     check_closure_guard,
     check_memory_db,
     check_memory_split_leftovers,
+    check_memory_ids,
     check_conversation_db,
     check_ingest_discovery,
     check_ingest_freshness,
@@ -1368,6 +1438,7 @@ CHECKS = [
     check_statusline,
     check_memory_tree,
     check_project_repos,
+    check_project_db_git,
     check_master_develop_only,
 ]
 

@@ -12,6 +12,7 @@ Functions:
     get_ticket_db_path(target)   -> Path to <project_path>/database/tickets.db
     get_memory_db_path(scope)    -> Path to the scope's memory store (SIMP-D1-180)
     get_memory_scopes_dir()      -> folder of the stores of unregistered scopes
+    commits_db(name)             -> True when the project's entry says `commit_db: true`
     get_all_projects()           -> list of all project configs
     get_machine_id()             -> this machine's ticket-ID segment (e.g. "L1")
                                     from the top-level `machine:` key
@@ -63,9 +64,10 @@ _CONFIG_JSON = _REPO_ROOT / "database" / "config.json"
 # optional layout hints for checklist_audit.py (SIMP-D2-032) — defaults live
 # there, never here.
 # manifest: the project's manifest file (project layer, SIMP-D1-121); the digest
-# reads the systems file beside it.
+# reads the systems file beside it. commit_db: the project commits its
+# databases to its own repo (SIMP-D1-180; simplex project db setup).
 _PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir", "checklists",
-                 "manifest")
+                 "manifest", "commit_db")
 
 # simplex_mind is always implicitly a project (brain tickets)
 _SIMPLEX_MIND_ENTRY = {
@@ -139,6 +141,7 @@ def load_projects(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
             "completed_subdir": cfg.get("completed_subdir"),
             "checklists": cfg.get("checklists", True),
             "manifest": cfg.get("manifest"),
+            "commit_db": cfg.get("commit_db", False),
         }
     _projects_cache = result
     return result
@@ -491,6 +494,33 @@ def checklists_enabled(project: Optional[str]) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).split("#", 1)[0].strip().strip("'\"").lower() not in ("false", "no", "off", "0")
+
+
+def flag_on(value) -> bool:
+    """A projects.yaml yes/no value that defaults to off: True only for true
+    (or the text true, yes, on, 1, any letter case, a trailing comment
+    aside)."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).split("#", 1)[0].strip().strip("'\"").lower() in ("true", "yes", "on", "1")
+
+
+def commits_db(name: Optional[str]) -> bool:
+    """True when the project's projects.yaml entry says `commit_db: true`
+    (SIMP-D1-180): its database/tickets.db and database/memory.db are
+    committed to its own git repo and both computers' records are combined on
+    pull (simplex project db setup). Off by default, off for the brain
+    (simplex_mind's databases are never committed), for an unknown project and
+    for anything unreadable."""
+    if not name or name == "simplex_mind":
+        return False
+    try:
+        proj = load_projects().get(name)
+    except Exception:
+        return False
+    return bool(proj) and flag_on(proj.get("commit_db"))
 
 
 def checklists_enabled_for_ticket(ticket_id: str) -> bool:

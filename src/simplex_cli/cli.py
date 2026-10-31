@@ -22,6 +22,8 @@ then `git checkout <branch>`. `simplex project add` (plan step C13a,
 SIMP-D1-139) registers a project the project-layer way: a projects.yaml entry
 with no `branch:`, and the project's ref file, simplex-systems.md and
 tickets.db in its own folder; it never touches a brain branch.
+`simplex project db setup|pull|status` (SIMP-D1-180) forwards to
+project_db_git.py: a `commit_db: true` project commits its databases.
 """
 import importlib
 import json
@@ -94,6 +96,11 @@ def _print_usage(file=None):
     print("  simplex project list         the setting, then registered projects, active one starred", file=file)
     print("  simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   register a "
           "project with no brain branch and create its ref file, simplex-systems.md and tickets.db", file=file)
+    print("  simplex project db setup <name> [--apply]   wire a commit_db project's repo to commit its "
+          "databases (dry run without --apply)", file=file)
+    print("  simplex project db pull <name> [--commit]   checkpoint the databases, git pull, integrity check; "
+          "--commit commits the two databases first (never pushes)", file=file)
+    print("  simplex project db status [<name>]   each commit_db project's wiring on this computer", file=file)
     for words in sorted(COMMANDS):
         print(f"  simplex {' '.join(words)}", file=file)
     print("\nEvery subcommand forwards to the corresponding agent-skills tool —", file=file)
@@ -356,8 +363,9 @@ def _project_list() -> int:
     active_name = active["name"] if active else None
     for proj in project_resolver.get_all_projects():
         marker = "*" if proj["name"] == active_name else " "
+        commits = ", commits its databases" if project_resolver.commits_db(proj["name"]) else ""
         print(f"{marker} {proj['name']}  (branch {proj.get('branch') or '-'}, "
-              f"prefix {proj['ticket_prefix']})")
+              f"prefix {proj['ticket_prefix']}{commits})")
     return 0
 
 
@@ -675,6 +683,8 @@ def main(argv=None) -> int:
             return _project_list()
         if sub == "add":
             return _project_add(args[2:])
+        if sub == "db":
+            return _dispatch("project_db_git", args[2:], "project db")
         print(f"ERROR unknown command: project {sub}".rstrip(), file=sys.stderr)
         _print_usage(file=sys.stderr)
         return 2

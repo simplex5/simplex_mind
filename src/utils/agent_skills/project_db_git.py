@@ -9,6 +9,31 @@ Purpose: Combine two computers' copies of a project's tickets.db or memory.db
 
 Usage:
     python src/utils/agent_skills/project_db_git.py merge <base> <ours> <theirs> <path>
+    python src/utils/agent_skills/project_db_git.py checkpoint <repo> [--stage]   # the pre-commit hook
+    python src/utils/agent_skills/project_db_git.py restage <repo>                # the post-commit hook
+    python src/utils/agent_skills/project_db_git.py check <repo>                  # post-merge, post-checkout
+    simplex project db setup <name> [--apply] | pull <name> [--commit] | status [<name>]
+
+Switching a project on (piece 5b): its projects.yaml entry says
+`commit_db: true` (project_resolver.commits_db). `setup` refuses without the
+key, outside a git repo's top, on a ref file whose `- Pushing:` line is
+`never` (or that cannot be read) and on a .gitignore that ignores the
+databases by any line but a database/ one. Without --apply it prints what it
+would change; with --apply it changes it. Each change sits in a marked
+`# simplex_mind commit_db` block and is idempotent: .gitignore (a database/
+line rewritten to database/*, the two files re-included, their -wal, -shm and
+-journal ignored), .gitattributes (merge=simplex-db -diff), this computer's
+.git/config driver and .git/hooks (pre-commit: `checkpoint --stage`; a busy
+connection stops the commit; post-commit: `restage`, git's index entry of
+each database set to HEAD's copy, so a commit that named other files leaves
+no older database in the index; post-merge and
+post-checkout: `check`). A
+foreign shell hook gets the block at its end; any other foreign hook refuses.
+The first commit is the user's: the command prints it. `pull` checkpoints,
+refuses while a -wal holds frames, refuses while a database has changes not
+committed (--commit commits the two databases alone first, with "chore:
+databases before pull", refused while other files are staged; never
+pushes), runs git pull, then the integrity check.
 
 The arguments are git's %O %A %B %P. The result is written to <ours> (git's
 contract) and the exit is 0. On any failure the exit is 1, <ours> is exactly
@@ -81,6 +106,7 @@ Dependencies: sqlite3 (stdlib); ticket_db and memory_db for their migrations.
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -841,13 +867,879 @@ def merge(base, ours, theirs, path) -> int:
     return 0
 
 
-def main(argv=None) -> int:
-    argv = sys.argv[1:] if argv is None else list(argv)
-    if len(argv) != 5 or argv[0] != "merge":
-        print("usage: project_db_git.py merge <base> <ours> <theirs> <path>  (git's %O %A %B %P)",
+# ── Switching a project on (SIMP-D1-180, piece 5b) ──────────────────────────
+#
+# A project whose projects.yaml entry says `commit_db: true` commits its two
+# databases to its own repo. `setup` wires the repo (dry run unless --apply),
+# `checkpoint` is the pre-commit hook's call, `check` the post-merge and
+# post-checkout hooks' call, `pull` the safe pull and `status` the state.
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DRIVER = Path(__file__).resolve()
+DATABASES = ("database/tickets.db", "database/memory.db")      # project_resolver's two paths, repo-relative
+TEMP_FILES = tuple(f"{db}{suffix}" for db in DATABASES for suffix in ("-wal", "-shm", "-journal"))
+MARK = "# simplex_mind commit_db"
+MARK_END = "# simplex_mind commit_db end"
+DRIVER_NAME = "simplex_mind: project databases merged by id"
+HOOKS = ("pre-commit", "post-commit", "post-merge", "post-checkout")
+CHECKPOINT_TIMEOUT = 2.0        # seconds a checkpoint waits for a busy connection
+_PULL_ENV = "SIMPLEX_DB_PULL"   # set for git pull's hooks by `pull`, which runs the check itself
+# A .gitignore line ignoring the whole folder: git cannot re-include a file
+# under it, so it is rewritten to database/* (the folder's contents).
+_FOLDER_LINES = ("database", "database/", "/database", "/database/")
+_CONTENTS_LINES = ("database/*", "/database/*")
+_SHELL_HOOK = re.compile(r"^#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh|ksh)(?:\s|$)")
+_EXIT_LINE = re.compile(r"^\s*exit\b")
+_FIRST_COMMIT = "Track the simplex_mind databases (commit_db)"
+PULL_COMMIT = "chore: databases before pull"
+# Git judges a commit empty before it counts what the pre-commit hook staged
+# (piece 5b F-a): a commit of the databases alone stages them first.
+STAGE_FIRST = ("A commit of the databases alone: git add database/tickets.db database/memory.db first (or git "
+               "commit -a); git counts nothing the hook stages when nothing else is staged")
+
+_GITIGNORE_BLOCK = [
+    "# The project's databases are tracked (simplex project db setup); their temp files never are.",
+    "!database/tickets.db",
+    "!database/memory.db",
+    "database/*.db-wal",
+    "database/*.db-shm",
+    "database/*.db-journal",
+]
+_GITATTRIBUTES_BLOCK = [
+    "# The project's databases merge by id (simplex_mind's merge driver; simplex project db setup).",
+    "database/tickets.db merge=simplex-db -diff",
+    "database/memory.db merge=simplex-db -diff",
+]
+
+
+class SetupError(Exception):
+    """The command cannot go ahead: the message says why."""
+
+
+def brain_python(brain: Path = REPO_ROOT):
+    """This brain's venv interpreter (venv/Scripts/python.exe on Windows,
+    venv/bin/python elsewhere), or None when it is not there."""
+    exe = brain / "venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    return exe if exe.is_file() else None
+
+
+def _sh(path) -> str:
+    """A path as a word of git's shell (sh, Git Bash's on Windows), quoted
+    when it holds a space or anything else the shell would read."""
+    return shlex.quote(Path(path).as_posix())
+
+
+def driver_command(python) -> str:
+    """merge.simplex-db.driver: the venv Python, this file, git's %O %A %B %P."""
+    return f"{_sh(python)} {_sh(DRIVER)} merge %O %A %B %P"
+
+
+def _hook_block(hook: str, python) -> list:
+    if hook == "pre-commit":
+        return [MARK, "# Checkpoints the project's databases and stages them when they changed "
+                      "(simplex project db setup).",
+                f"{_sh(python)} {_sh(DRIVER)} checkpoint . --stage || exit 1", MARK_END]
+    if hook == "post-commit":
+        return [MARK, "# Sets the databases in git's index to the commit's copies (a commit that named other "
+                      "files; simplex project db setup).",
+                f"{_sh(python)} {_sh(DRIVER)} restage .", MARK_END]
+    return [MARK, "# Integrity check of the project's databases after git replaced them "
+                  "(simplex project db setup).",
+            f"{_sh(python)} {_sh(DRIVER)} check .", MARK_END]
+
+
+def _run_git(repo, *args, timeout=30):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout)
+
+
+def _git_out(repo, *args):
+    """git's stdout stripped, or None when it fails or cannot run."""
+    try:
+        r = _run_git(repo, *args)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+# ── Files and marked blocks ─────────────────────────────────────────────────
+
+def _read_lines(path: Path):
+    """(lines, newline, existed): a missing file is no lines; the newline is
+    the file's own (CRLF kept)."""
+    if not path.is_file():
+        return [], "\n", False
+    text = path.read_text(encoding="utf-8")
+    return text.splitlines(), ("\r\n" if "\r\n" in text else "\n"), True
+
+
+def _block_span(lines: list, where: str):
+    """(start, end) of the marked block, end inclusive; None when there is
+    none. SetupError when its end line is missing (the file was edited by hand)."""
+    starts = [i for i, line in enumerate(lines) if line.strip() == MARK]
+    if not starts:
+        return None
+    start = starts[0]
+    for i in range(start + 1, len(lines)):
+        if lines[i].strip() == MARK_END:
+            return start, i
+    raise SetupError(f"{where} has a '{MARK}' line with no '{MARK_END}' line after it; "
+                     f"fix the block by hand, then run the setup again")
+
+
+def _without_block(lines: list, where: str) -> list:
+    span = _block_span(lines, where)
+    return list(lines) if span is None else lines[:span[0]] + lines[span[1] + 1:]
+
+
+def _own_lines(lines: list, where: str) -> list:
+    """The lines that are not ours: the block taken out, trailing blank lines too."""
+    out = _without_block(lines, where)
+    while out and not out[-1].strip():
+        out.pop()
+    return out
+
+
+def _with_block(lines: list, block: list, where: str) -> list:
+    """The lines with the marked block at their end: an existing block is
+    taken out and the current one added last, after one blank line. A file
+    whose block already is that, last, comes back unchanged."""
+    out = _own_lines(lines, where)
+    return out + ([""] if out else []) + block
+
+
+def _join(lines: list, newline: str) -> str:
+    return newline.join(lines) + newline if lines else ""
+
+
+# ── .gitignore ──────────────────────────────────────────────────────────────
+
+def _git_path(repo: Path, name: str) -> Path:
+    out = _git_out(repo, "rev-parse", "--git-path", name)
+    if out is None:
+        raise SetupError(f"cannot ask git where {name} is in {repo}")
+    path = Path(out)
+    return path if path.is_absolute() else repo / path
+
+
+def _check_ignore(repo: Path, paths, excludes: str = None) -> dict:
+    """{path: (source, line, pattern) of the rule that ignores it, or None}
+    by git's own rules (check-ignore --no-index: patterns, not the index)."""
+    cmd = ["git", "-C", str(repo)]
+    if excludes:
+        cmd += ["-c", f"core.excludesFile={excludes}"]
+    try:
+        r = subprocess.run(cmd + ["check-ignore", "--no-index", "-v", "-n", "-z", "--stdin"],
+                           input="".join(f"{p}\0" for p in paths), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SetupError(f"cannot run git check-ignore ({type(e).__name__}: {e})") from e
+    if r.returncode not in (0, 1):
+        raise SetupError(f"git check-ignore failed in {repo}: {(r.stderr.strip().splitlines() or ['?'])[0]}")
+    fields = r.stdout.split("\0")
+    out = {}
+    for i in range(0, len(fields) - 3, 4):
+        source, line, pattern, path = fields[i:i + 4]
+        out[path] = (source, line, pattern) if pattern and not pattern.startswith("!") else None
+    return out
+
+
+def _simulate_ignore(repo: Path, gitignore_lines: list, paths) -> dict:
+    """_check_ignore for `paths` as git would answer with `gitignore_lines`
+    as the repo's .gitignore and everything else as it is (database/.gitignore,
+    .git/info/exclude, core.excludesFile, the global excludes file), in a
+    temp repo: the real one is not written."""
+    excludes = _git_out(repo, "config", "--path", "--get", "core.excludesFile")
+    with tempfile.TemporaryDirectory(prefix="simplex-db-ignore-") as tmp:
+        sim = Path(tmp)
+        try:
+            r = subprocess.run(["git", "init", "-q", str(sim)], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise SetupError(f"cannot run git init ({type(e).__name__}: {e})") from e
+        if r.returncode != 0:
+            raise SetupError(f"git init failed in a temp folder: {r.stderr.strip()}")
+        (sim / ".gitignore").write_text(_join(gitignore_lines, "\n"), encoding="utf-8")
+        (sim / "database").mkdir()
+        nested = repo / "database" / ".gitignore"
+        if nested.is_file():
+            shutil.copyfile(nested, sim / "database" / ".gitignore")
+        exclude = _git_path(repo, "info/exclude")
+        if exclude.is_file():
+            target = _git_path(sim, "info/exclude")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(exclude, target)
+        return _check_ignore(sim, paths, excludes)
+
+
+def _plan_gitignore(repo: Path, plan) -> None:
+    where = ".gitignore"
+    path = repo / where
+    lines, newline, _ = _read_lines(path)
+    span = _block_span(lines, where)
+    inside = set(range(span[0], span[1] + 1)) if span else set()
+    # The databases ignored some other way than a database/ line (a *.db line,
+    # a global excludes file): the user's to change, never edited here. Lines
+    # are blanked, not dropped, so a line number git names is the file's own.
+    others = ["" if i in inside or line.strip() in _FOLDER_LINES + _CONTENTS_LINES else line
+              for i, line in enumerate(lines)]
+    for db, rule in _simulate_ignore(repo, others, DATABASES).items():
+        if rule:
+            source, number, pattern = rule
+            plan.refuse(f"{db} is ignored by {source} line {number} ({pattern!r}), not by a database/ line; "
+                        f"the setup does not edit that: change it so it no longer matches {db} (or add the "
+                        f"line !{db} after it in .gitignore), then run the setup again")
+    if plan.errors:
+        return
+    new, rewrites = [], []
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if i not in inside and stripped in _FOLDER_LINES:
+            wanted = ("/" if stripped.startswith("/") else "") + "database/*"
+            new.append(f'{MARK}: was "{stripped}"; git cannot re-include a file under an ignored folder')
+            new.append(wanted)
+            rewrites.append((i + 1, stripped, wanted))
+        else:
+            new.append(line)
+    new = _with_block(new, [MARK] + _GITIGNORE_BLOCK + [MARK_END], where)
+    after = _simulate_ignore(repo, new, DATABASES + TEMP_FILES)
+    for db in DATABASES:
+        if after.get(db):
+            source, number, pattern = after[db]
+            plan.refuse(f"{db} would still be ignored after the setup, by {source} line {number} ({pattern!r}); "
+                        f"change that line, then run the setup again")
+    for temp in TEMP_FILES:
+        if not after.get(temp):
+            plan.refuse(f"{temp} would not be ignored after the setup (a later rule un-ignores it); "
+                        f"change that rule, then run the setup again")
+    if plan.errors:
+        return
+    for number, old, wanted in rewrites:
+        plan.step(where, f'line {number}: "{old}" -> "{wanted}" (git cannot re-include a file under an '
+                         f'ignored folder)', True)
+    block = [MARK] + _GITIGNORE_BLOCK + [MARK_END]
+    plan.step(where, f"the {MARK} block: track {DATABASES[0]} and {DATABASES[1]}, ignore their -wal, -shm "
+                     f"and -journal files", _with_block(lines, block, where) != lines)
+    plan.write(path, new, newline, lines)
+
+
+# ── .gitattributes, driver config, hooks ────────────────────────────────────
+
+def _plan_gitattributes(repo: Path, plan) -> None:
+    where = ".gitattributes"
+    path = repo / where
+    lines, newline, _ = _read_lines(path)
+    new = _with_block(lines, [MARK] + _GITATTRIBUTES_BLOCK + [MARK_END], where)
+    plan.step(where, f"the {MARK} block: {DATABASES[0]} and {DATABASES[1]} merge=simplex-db -diff",
+              new != lines)
+    plan.write(path, new, newline, lines)
+
+
+def _plan_driver(repo: Path, python, plan) -> None:
+    wanted = {"merge.simplex-db.name": DRIVER_NAME, "merge.simplex-db.driver": driver_command(python)}
+    for key, value in wanted.items():
+        current = _git_out(repo, "config", "--local", "--get", key)
+        plan.step(".git/config", f"{key} = {value}", current != value)
+        if current != value:
+            plan.actions.append(lambda key=key, value=value: _set_config(repo, key, value))
+
+
+def _set_config(repo: Path, key: str, value: str) -> None:
+    r = _run_git(repo, "config", "--local", key, value)
+    if r.returncode != 0:
+        raise SetupError(f"git config {key} failed: {r.stderr.strip()}")
+
+
+def _hooks_dir(repo: Path) -> Path:
+    hooks_path = _git_out(repo, "config", "--get", "core.hooksPath")
+    if hooks_path:
+        raise SetupError(f"core.hooksPath is set ({hooks_path}): git reads this repo's hooks there, not from "
+                         f".git/hooks; add the {MARK} blocks to its pre-commit, post-commit, post-merge and "
+                         f"post-checkout "
+                         f"yourself (simplex project db status shows them), or unset it")
+    return _git_path(repo, "hooks")
+
+
+def _plan_hooks(repo: Path, python, plan) -> None:
+    hooks = _hooks_dir(repo)
+    rel = os.path.relpath(hooks, repo).replace(os.sep, "/")
+    for hook in HOOKS:
+        path = hooks / hook
+        where = f"{rel}/{hook}"
+        block = _hook_block(hook, python)
+        lines, newline, existed = _read_lines(path)
+        ours = existed and bool(lines) and _block_span(lines, where) is not None
+        if not existed:
+            new = ["#!/bin/sh"] + [""] + block
+            plan.step(where, f"create it with the {MARK} block", True)
+        elif ours or (lines and _SHELL_HOOK.match(lines[0])):
+            new = _with_block(lines, block, where)
+            own = _own_lines(lines, where)
+            foreign = own != ["#!/bin/sh"]
+            what = f"add the {MARK} block at its end" if not ours else f"the {MARK} block"
+            plan.step(where, what + (" (its own lines are kept)" if foreign else ""), new != lines)
+            if foreign and any(_EXIT_LINE.match(x) for x in own):
+                plan.note(f"{where} has an exit line of its own: the {MARK} block at its end runs only when "
+                          f"the hook reaches it")
+        else:
+            plan.refuse(f"{where} exists and is not a shell script; it is not changed: make it run this "
+                        f"command yourself, then run the setup again: {block[2]}")
+            continue
+        plan.write(path, new, newline, lines, executable=True)
+
+
+# ── The plan ────────────────────────────────────────────────────────────────
+
+class _Plan:
+    """What the setup would change: printed lines, the writes behind them,
+    refusals (nothing is changed when there is one) and notes."""
+
+    def __init__(self):
+        self.lines, self.actions, self.errors, self.notes = [], [], [], []
+
+    def step(self, where: str, what: str, change: bool) -> None:
+        self.lines.append((change, where, what))
+
+    def refuse(self, why: str) -> None:
+        self.errors.append(why)
+
+    def note(self, text: str) -> None:
+        self.notes.append(text)
+
+    def write(self, path: Path, new: list, newline: str, old: list, executable: bool = False) -> None:
+        if new == old and (not executable or not path.exists() or os.access(path, os.X_OK) or os.name == "nt"):
+            return
+
+        def act():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".simplex-tmp")
+            tmp.write_text(_join(new, newline), encoding="utf-8", newline="")
+            if path.exists():
+                shutil.copymode(path, tmp)
+            if executable and os.name != "nt":
+                tmp.chmod(tmp.stat().st_mode | 0o755)
+            os.replace(tmp, path)
+        self.actions.append(act)
+
+
+def _ref_file_lines(project: dict, plan) -> None:
+    """The project's ref file, read (not guessed): a `- Pushing:` line of
+    `never` refuses (the databases could never reach the other computer); a
+    named ref file that cannot be read refuses (its rules are unknown); each
+    other line naming database/ or a database file is a NOTE to check."""
+    ref = project.get("ref_file")
+    if not ref:
+        return
+    path = Path(project["path"]) / str(ref)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        plan.refuse(f"cannot read the project's ref file {path} ({type(e).__name__}); its rules are not known")
+        return
+    try:
+        from . import push_guard
+    except ImportError:
+        import push_guard
+    rule, value = push_guard.pushing_rule(project)
+    if rule == push_guard.PUSHING_NEVER:
+        plan.refuse(f"the ref file's Pushing line is '{value}': the databases could never reach the other "
+                    f"computer")
+    for number, line in enumerate(text.splitlines(), 1):
+        if re.search(r"(?<![\w.-])database/|tickets\.db|memory\.db", line):
+            plan.note(f"{ref} line {number} names the databases; check it still holds once they are "
+                      f"committed: {line.strip()}")
+
+
+def _project(name: str):
+    """(project config, repo top) for a commit_db project, or SetupError."""
+    try:
+        from . import project_resolver
+    except ImportError:
+        import project_resolver
+    project = project_resolver.get_project(name) if name != "simplex_mind" else None
+    if not project:
+        raise SetupError(f"unknown project '{name}' (not registered in projects.yaml)" if name != "simplex_mind"
+                         else "simplex_mind is the brain: its databases are never committed")
+    if not project_resolver.commits_db(name):
+        raise SetupError(f"{name} has no 'commit_db: true' in its projects.yaml entry; add it there first")
+    path = Path(project["path"])
+    top = _git_out(path, "rev-parse", "--show-toplevel") if path.is_dir() else None
+    if top is None:
+        raise SetupError(f"{path} is not a git repo")
+    if Path(top).resolve() != path.resolve():
+        raise SetupError(f"{path} is inside the git repo {top}, not at its top; the setup wires a project "
+                         f"folder that is its repo's top")
+    return project, path
+
+
+def _commit_lines(repo: Path, plan) -> list:
+    """The first commit the user makes: what the setup changed or will
+    change, and each database not yet tracked or changed since its commit."""
+    files = [f for f in (".gitignore", ".gitattributes")
+             if any(change and where == f for change, where, _ in plan.lines)
+             or _git_out(repo, "status", "--porcelain", "--", f)]
+    for db in DATABASES:
+        if not (repo / db).is_file():
+            continue
+        tracked = _git_out(repo, "ls-files", "--error-unmatch", "--", db) is not None
+        if not tracked or _run_git(repo, "diff", "--quiet", "--", db).returncode != 0:
+            files.append(db)
+    if not files:
+        return []
+    where = _sh(repo)
+    return [f"  git -C {where} add {' '.join(files)}", f'  git -C {where} commit -m "{_FIRST_COMMIT}"']
+
+
+def setup(name: str, apply: bool = False) -> int:
+    try:
+        project, repo = _project(name)
+        python = brain_python()
+        if python is None:
+            raise SetupError(f"no venv Python in {REPO_ROOT / 'venv'}: the merge driver and the hooks run it "
+                             f"(scripts/bootstrap.sh makes it)")
+        plan = _Plan()
+        _ref_file_lines(project, plan)
+        if not plan.errors:
+            _plan_gitignore(repo, plan)
+        if not plan.errors:
+            _plan_gitattributes(repo, plan)
+            _plan_driver(repo, python, plan)
+            _plan_hooks(repo, python, plan)
+    except SetupError as e:
+        print(f"ERROR simplex project db setup {name}: {e}", file=sys.stderr)
+        return 1
+    if plan.errors:
+        for why in plan.errors:
+            print(f"ERROR simplex project db setup {name}: {why}", file=sys.stderr)
+        print("Nothing was changed.", file=sys.stderr)
+        return 1
+    changes = [x for x in plan.lines if x[0]]
+    if apply:
+        try:
+            for act in plan.actions:
+                act()
+        except (OSError, SetupError) as e:
+            print(f"ERROR simplex project db setup {name}: {e}; the steps before it are done, run the setup "
+                  f"again", file=sys.stderr)
+            return 1
+        print(f"simplex project db setup {name} ({repo}): " + ("done" if changes else "nothing to change"))
+    else:
+        print(f"simplex project db setup {name} ({repo}): dry run, nothing is changed "
+              f"(--apply makes the changes marked WOULD)")
+    for change, where, what in plan.lines:
+        print(f"  {('DONE' if apply else 'WOULD') if change else 'OK'} {where}: {what}")
+    for text in plan.notes:
+        print(f"NOTE {text}")
+    commit = _commit_lines(repo, plan)
+    if commit:
+        print("Then commit (this command makes no commit; the project's own git rules apply, and pushing is as "
+              "its ref file's Pushing line says):")
+        for line in commit:
+            print(line)
+    print(STAGE_FIRST)
+    return 0
+
+
+# ── Checkpoint, integrity check, pull ───────────────────────────────────────
+
+def wal_frames(db: Path) -> int:
+    """How many frames the database's -wal file holds (0: none, or no file)."""
+    wal = Path(f"{db}-wal")
+    try:
+        size = wal.stat().st_size
+        if size <= 32:          # the header alone: no frame
+            return 0
+        with open(wal, "rb") as f:
+            page = int.from_bytes(f.read(32)[8:12], "big")
+    except OSError:
+        return 0
+    return max(1, (size - 32) // (24 + page)) if page else 1
+
+
+def _checkpoint_one(db: Path):
+    """None when the database's changes are all in the file; else why not."""
+    journal = Path(f"{db}-journal")
+    if journal.is_file() and journal.stat().st_size > 0:
+        return "a write is in progress (its -journal file holds one)"
+    try:
+        con = sqlite3.connect(str(db), timeout=CHECKPOINT_TIMEOUT)
+        try:
+            busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.OperationalError as e:
+        if "locked" in str(e) or "busy" in str(e):
+            busy = 1
+        else:
+            return f"the checkpoint failed ({e})"
+    except sqlite3.Error as e:
+        return f"the checkpoint failed ({e})"
+    if busy:
+        return "a connection is busy, so the checkpoint could not complete"
+    if wal_frames(db):
+        return "its -wal file still holds changes after the checkpoint (a session is writing)"
+    return None
+
+
+def checkpoint_all(repo: Path):
+    """Checkpoints both databases: None when both are flushed into their
+    files, else (repo-relative file, why) of the first that is not."""
+    for rel in DATABASES:
+        db = Path(repo) / rel
+        if db.is_file():
+            why = _checkpoint_one(db)
+            if why:
+                return rel, why
+    return None
+
+
+def _stage(repo: Path) -> int:
+    for rel in DATABASES:
+        if not (repo / rel).is_file():
+            continue
+        tracked = _git_out(repo, "ls-files", "--error-unmatch", "--", rel) is not None
+        if tracked and _run_git(repo, "diff", "--quiet", "--", rel).returncode == 0:
+            continue
+        if not tracked and _run_git(repo, "check-ignore", "-q", "--", rel).returncode == 0:
+            print(f"simplex-db: {rel} is ignored by git here, not staged (simplex project db status)",
+                  file=sys.stderr)
+            continue
+        r = _run_git(repo, "add", "--", rel)
+        if r.returncode != 0:
+            print(f"simplex-db: git add {rel} failed: {r.stderr.strip()}", file=sys.stderr)
+            return 1
+        print(f"simplex-db: staged {rel}", file=sys.stderr)
+    return 0
+
+
+def checkpoint(repo, stage: bool = False) -> int:
+    """The pre-commit hook: both databases checkpointed, and with stage each
+    one that changed is staged. A database that cannot be flushed stops the
+    commit with one line: a database with unflushed changes is never committed."""
+    repo = Path(repo).resolve()
+    failed = checkpoint_all(repo)
+    if failed:
+        rel, why = failed
+        print(f"simplex-db: commit stopped: {rel}: {why}; a database with unflushed changes is never committed. "
+              f"Close the agent sessions on this project (or let them finish) and commit again", file=sys.stderr)
+        return 1
+    return _stage(repo) if stage else 0
+
+
+def restage(repo) -> int:
+    """The post-commit hook. A commit that names other files (`git commit --
+    <file>`) commits what the pre-commit hook staged into git's temporary
+    index, while git's own index keeps an older database: a later commit
+    would put that copy back into HEAD. The file may also have been written
+    while the commit was open (the message editor; agent sessions write in
+    the background). So each database's index entry is set to HEAD's copy
+    whenever the two differ (`git reset -q -- <db>`), whatever the working
+    file holds: a working change stays in the file, unstaged, for the next
+    commit. Always 0 (git ignores this hook's exit)."""
+    repo = Path(repo).resolve()
+    for rel in DATABASES:
+        if _git_out(repo, "cat-file", "-e", f"HEAD:{rel}") is None:
+            continue
+        if _run_git(repo, "diff", "--cached", "--quiet", "HEAD", "--", rel).returncode != 0:
+            r = _run_git(repo, "reset", "-q", "--", rel)
+            if r.returncode == 0:
+                print(f"simplex-db: {rel} in git's index set to the commit's copy", file=sys.stderr)
+            else:
+                print(f"simplex-db: could not set {rel} in git's index to the commit's copy "
+                      f"({r.stderr.strip()}); run git reset -q -- {rel}", file=sys.stderr)
+    return 0
+
+
+def _integrity(db: Path):
+    """None when integrity_check says ok; else what it says. Read-only: a
+    file git just replaced is not written."""
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=CHECKPOINT_TIMEOUT)
+        try:
+            result = [r[0] for r in con.execute("PRAGMA integrity_check").fetchall()]
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return f"cannot be read ({e})"
+    return None if result == ["ok"] else f"integrity_check says {result[0]!r}"
+
+
+def check(repo) -> int:
+    """The post-merge and post-checkout hooks: both databases' integrity
+    after git replaced them; one WARN line per failing file with the two ways
+    back. Always 0 (git ignores these hooks' exit)."""
+    repo = Path(repo).resolve()
+    for rel in DATABASES:
+        db = repo / rel
+        if not db.is_file():
+            continue
+        why = _integrity(db)
+        if why:
+            print(f"WARN simplex-db: {rel} failed its integrity check after git replaced it ({why}); "
+                  f"two ways back: the latest simplex backup snapshot (database/backups/ in simplex_mind), or "
+                  f"the file's git history (git log -- {rel}, then git checkout <commit> -- {rel})")
+    return 0
+
+
+def _uncommitted(repo: Path) -> list:
+    """The databases that are untracked, or whose working file or index
+    entry differs from HEAD (checkpointed first, so a change still in a -wal
+    counts). The index counts on its own: a commit naming other files
+    (`git commit -- <file>`) leaves the hook's staging in git's temporary
+    index only, so HEAD and the file agree while the real index holds the
+    old database, and git pull refuses it."""
+    out = []
+    for rel in DATABASES:
+        if not (repo / rel).is_file():
+            continue
+        tracked = _git_out(repo, "ls-files", "--error-unmatch", "--", rel) is not None
+        if (not tracked or _run_git(repo, "diff", "--quiet", "HEAD", "--", rel).returncode != 0
+                or _run_git(repo, "diff", "--cached", "--quiet", "HEAD", "--", rel).returncode != 0):
+            out.append(rel)
+    return out
+
+
+def _commit_databases(repo: Path, changed: list):
+    """The changed databases staged from their working files, then a `git
+    commit` of them only, with PULL_COMMIT and git's own identity, when they
+    still differ from HEAD (a stale index alone needs only the staging).
+    (committed list, None) when done, else (None, why not). Refused while any
+    other file is staged: that commit is the user's."""
+    staged = _git_out(repo, "diff", "--cached", "--name-only")
+    if staged is None:
+        return None, "cannot list the staged files (git diff --cached failed)"
+    others = [f for f in staged.splitlines() if f and f not in DATABASES]
+    if others:
+        return None, (f"other files are staged ({', '.join(others[:5])}{' ...' if len(others) > 5 else ''}); "
+                      f"commit or unstage them yourself, then run it again")
+
+    def failed(args, r):
+        detail = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        return None, f"git {args[0]} failed: {detail[-1] if detail else r.returncode}"
+    args = ("add", "--", *changed)
+    r = _run_git(repo, *args, timeout=120)
+    if r.returncode != 0:
+        return failed(args, r)
+    differ = [rel for rel in changed if _run_git(repo, "diff", "--cached", "--quiet", "HEAD", "--", rel).returncode]
+    if differ:
+        args = ("commit", "-q", "-m", PULL_COMMIT, "--", *differ)
+        r = _run_git(repo, *args, timeout=120)
+        if r.returncode != 0:
+            return failed(args, r)
+    return differ, None
+
+
+def pull(name: str, commit: bool = False) -> int:
+    """The safe pull: both databases checkpointed, refused while one cannot
+    be flushed; refused while one has changes not committed, unless commit,
+    which commits the two databases alone first (never pushes); then git
+    pull, then the integrity check."""
+    label = f"simplex project db pull {name}"
+    try:
+        project, repo = _project(name)
+    except SetupError as e:
+        print(f"ERROR {label}: {e}", file=sys.stderr)
+        return 1
+    problems = local_problems(local_state(project))
+    if problems:
+        print(f"ERROR {label}: this computer is not set up for it ({'; '.join(problems)}); run "
+              f"{setup_command(name)}", file=sys.stderr)
+        return 1
+    failed = checkpoint_all(repo)
+    if failed:
+        rel, why = failed
+        print(f"ERROR {label}: {rel}: {why}; close the agent sessions on this project and run it again",
               file=sys.stderr)
         return 1
-    return merge(*argv[1:])
+    changed = _uncommitted(repo)
+    if changed and not commit:
+        where = _sh(repo)
+        stale = [rel for rel in changed if _git_out(repo, "ls-files", "--error-unmatch", "--", rel) is not None
+                 and _run_git(repo, "diff", "--quiet", "HEAD", "--", rel).returncode == 0]
+        if stale == changed:
+            # Only git's index is behind: staging the file is the whole fix, a commit would find nothing.
+            print(f"ERROR {label}: git's index holds an older copy of {' and '.join(changed)} than HEAD and the "
+                  f"file; run {label} --commit (stages {'it' if len(changed) == 1 else 'them'} again), or git -C "
+                  f"{where} add {' '.join(changed)}, then run it again", file=sys.stderr)
+        else:
+            print(f"ERROR {label}: {' and '.join(changed)} {'has' if len(changed) == 1 else 'have'} changes not "
+                  f"committed; run {label} --commit (commits only the two databases), or git -C {where} add "
+                  f"{' '.join(changed)} and git -C {where} commit, then run it again", file=sys.stderr)
+        return 1
+    if changed:
+        committed, why = _commit_databases(repo, changed)
+        if why:
+            print(f"ERROR {label} --commit: {why}", file=sys.stderr)
+            return 1
+        if committed:
+            print(f"committed {', '.join(committed)}: {PULL_COMMIT} (not pushed)")
+        stale = [rel for rel in changed if rel not in committed]
+        if stale:
+            print(f"staged {', '.join(stale)} again: git's index held an older copy than HEAD and the file "
+                  f"(nothing to commit)")
+    try:
+        # The hooks' check is left to this command, so a damaged file is named once.
+        env = dict(os.environ, **{_PULL_ENV: "1"})
+        rc = subprocess.run(["git", "-C", str(repo), "pull"], timeout=600, env=env).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"ERROR simplex project db pull {name}: git pull did not run ({type(e).__name__}: {e})",
+              file=sys.stderr)
+        return 1
+    check(repo)
+    return rc
+
+
+# ── Status (simplex project db status, doctor) ──────────────────────────────
+
+def local_state(project: dict) -> dict:
+    """This computer's part of a commit_db project's wiring: {'repo': error
+    text or None, 'driver': 'ok' | what is wrong, 'hooks': {hook: 'ok' |
+    'missing' | 'differs' | why it cannot be told}}, against what the setup
+    writes on this computer (this brain's venv Python, this file)."""
+    python = brain_python()
+    path = Path(project["path"])
+    state = {"repo": None, "driver": "not configured", "hooks": {h: "missing" for h in HOOKS}}
+    if not path.is_dir():
+        state["repo"] = f"the project folder {path} is not there on this computer"
+        return state
+    if _git_out(path, "rev-parse", "--show-toplevel") is None:
+        state["repo"] = f"{path} is not a git repo"
+        return state
+    current = _git_out(path, "config", "--local", "--get", "merge.simplex-db.driver")
+    if current is not None:
+        if python is None:
+            state["driver"] = f"set, but this brain has no venv Python to check it against ({current})"
+        else:
+            state["driver"] = "ok" if current == driver_command(python) else f"names another program ({current})"
+    try:
+        hooks = _hooks_dir(path)
+    except SetupError as e:
+        state["hooks"] = {h: str(e) for h in HOOKS}
+        return state
+    for hook in HOOKS:
+        lines, _, existed = _read_lines(hooks / hook)
+        if not existed:
+            continue
+        try:
+            span = _block_span(lines, hook)
+        except SetupError:
+            span = None
+        if span is None:
+            continue
+        ok = python is not None and lines[span[0]:span[1] + 1] == _hook_block(hook, python)
+        if ok and os.name != "nt" and not os.access(hooks / hook, os.X_OK):
+            ok = False
+        state["hooks"][hook] = "ok" if ok else "differs"
+    return state
+
+
+def local_problems(state: dict) -> list:
+    """local_state's driver and hooks as the texts of what is wrong; [] when
+    this computer is wired."""
+    problems = [] if state["driver"] == "ok" else [f"merge driver {state['driver']}"]
+    missing = [h for h, s in state["hooks"].items() if s != "ok"]
+    if missing:
+        problems.append("hooks " + ", ".join(f"{h} {state['hooks'][h]}" for h in missing))
+    return problems
+
+
+def setup_command(name: str) -> str:
+    return f"simplex project db setup {name} (a dry run), then again with --apply"
+
+
+def _status_lines(project: dict) -> list:
+    try:
+        from . import project_resolver
+    except ImportError:
+        import project_resolver
+    name, path = project["name"], Path(project["path"])
+    out = [f"{name} ({path})", f"  commit_db: {'true' if project_resolver.commits_db(name) else 'false'}"]
+    state = local_state(project)
+    if state["repo"]:
+        return out + [f"  repo: {state['repo']}"]
+    try:
+        ignored = _check_ignore(path, DATABASES + TEMP_FILES)
+        bad = [f"{db} ignored by {ignored[db][0]} line {ignored[db][1]}" for db in DATABASES if ignored.get(db)]
+        bad += [f"{t} not ignored" for t in TEMP_FILES if not ignored.get(t)]
+        out.append(f"  .gitignore: {'; '.join(bad) if bad else 'the databases tracked, their temp files ignored'}")
+    except SetupError as e:
+        out.append(f"  .gitignore: {e}")
+    attrs = _git_out(path, "check-attr", "merge", "diff", "--", *DATABASES) or ""
+    wrong = [db for db in DATABASES
+             if f"{db}: merge: simplex-db" not in attrs or f"{db}: diff: unset" not in attrs]
+    out.append(f"  .gitattributes: {'not set for ' + ', '.join(wrong) if wrong else 'merge=simplex-db -diff'}")
+    out.append(f"  merge driver (this computer): {state['driver']}")
+    out.append("  hooks (this computer): " + ", ".join(f"{h} {s}" for h, s in state["hooks"].items()))
+    tracked = [f"{db} {'yes' if _git_out(path, 'ls-files', '--error-unmatch', '--', db) is not None else 'no'}"
+               for db in DATABASES]
+    out.append(f"  tracked in git: {', '.join(tracked)}")
+    wal = []
+    for db in DATABASES:
+        file = path / db
+        wal.append(f"{db} " + ("missing" if not file.is_file() else
+                               f"{wal_frames(file)} frame(s) in its -wal" if wal_frames(file) else "flushed"))
+    out.append(f"  WAL: {', '.join(wal)}")
+    out.append(f"  {STAGE_FIRST}")
+    return out
+
+
+def status(name: str = None) -> int:
+    try:
+        from . import project_resolver
+    except ImportError:
+        import project_resolver
+    if name:
+        project = project_resolver.get_project(name) if name != "simplex_mind" else None
+        if not project:
+            print(f"ERROR unknown project '{name}' (not registered in projects.yaml)", file=sys.stderr)
+            return 1
+        projects = [project]
+    else:
+        projects = [p for p in project_resolver.load_projects().values() if project_resolver.commits_db(p["name"])]
+        if not projects:
+            print("no project has 'commit_db: true' in projects.yaml")
+            return 0
+    for project in projects:
+        for line in _status_lines(project):
+            print(line)
+    return 0
+
+
+_USAGE = """usage: project_db_git.py <command>
+  merge <base> <ours> <theirs> <path>   git's merge driver (%O %A %B %P)
+  checkpoint <repo> [--stage]           the pre-commit hook: checkpoint both databases (and stage them)
+  restage <repo>                        the post-commit hook: the databases in git's index set to HEAD's
+  check <repo>                          the post-merge / post-checkout hooks: integrity check
+  setup <name> [--apply]                simplex project db setup: dry run, --apply makes the changes
+  pull <name> [--commit]                simplex project db pull: checkpoint, git pull, integrity check;
+                                        --commit commits the two databases first (never pushes)
+  status [<name>]                       simplex project db status"""
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    command, rest = (argv[0], argv[1:]) if argv else ("", [])
+    if command == "merge" and len(rest) == 4:
+        return merge(*rest)
+    if command == "checkpoint" and len(rest) in (1, 2) and rest[1:] in ([], ["--stage"]):
+        return checkpoint(rest[0], stage=bool(rest[1:]))
+    if command == "restage" and len(rest) == 1:
+        return restage(rest[0])
+    if command == "check" and len(rest) == 1:
+        if os.environ.get(_PULL_ENV) == "1":
+            return 0          # inside simplex project db pull: it checks once, after git pull
+        return check(rest[0])
+    if command == "setup" and len(rest) in (1, 2) and rest[1:] in ([], ["--apply"]) and not rest[0].startswith("-"):
+        return setup(rest[0], apply=bool(rest[1:]))
+    if command == "pull" and len(rest) in (1, 2) and rest[1:] in ([], ["--commit"]) and not rest[0].startswith("-"):
+        return pull(rest[0], commit=bool(rest[1:]))
+    if command == "status" and len(rest) <= 1 and not (rest and rest[0].startswith("-")):
+        return status(rest[0] if rest else None)
+    if command in ("-h", "--help"):
+        print(_USAGE)
+        return 0
+    print(_USAGE, file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
