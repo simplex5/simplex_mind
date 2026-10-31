@@ -15,12 +15,12 @@ deactivated, its links and keywords moved (R11).
 
 Rules (memory #215, R6-R11):
 - Paths: segments match SEGMENT, joined by '/'. The first segment is the
-  scope, 'global' or a project registered in projects.yaml, spelled as
-  registered (SCOPE_SEGMENT, so 'My_Project' works); the scope root's
-  path is the scope itself, created on first use. At most MAX_DEPTH levels
-  below the root.
-- Scope (R8): a memory links under a node of its own scope, or anywhere when
-  it is global; nodes move and merge within one scope only.
+  scope, 'you', 'simplex_mind' or a project registered in projects.yaml,
+  spelled as registered (SCOPE_SEGMENT, so 'My_Project' works); the scope
+  root's path is the scope itself, created on first use. At most MAX_DEPTH
+  levels below the root.
+- Scope (R8, SIMP-D1-180): a memory links under a node of its own scope
+  only; nodes move and merge within one scope only.
 - Keywords (R6): one row per (node, term, source); rebuild_keywords()
   replaces the 'name'/'description'/'member' rows and keeps 'miss'/'manual'.
   Readers take MAX(weight) per (node, term).
@@ -33,7 +33,7 @@ import re
 import sqlite3
 import sys
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -50,7 +50,7 @@ except ImportError:
     from memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
 
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")              # every segment below the scope
-SCOPE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")     # the scope: 'global' or a project name as registered
+SCOPE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")     # the scope: 'you', 'simplex_mind' or a project name
 MAX_DEPTH = 3              # levels below the scope root: '<scope>/a/b/c' is the deepest path
 SIBLING_SIMILARITY = 0.8   # difflib ratio of slug or name at which a new sibling is refused
 KW_NAME = 1.0              # weight of a term of the node's name
@@ -115,12 +115,14 @@ def terms_of(text: str) -> List[str]:
 # --- paths ------------------------------------------------------------------
 
 def known_scopes() -> List[str]:
-    """'global' plus every project registered in projects.yaml."""
+    """'simplex_mind' and 'you' (SIMP-D1-180) plus every project registered
+    in projects.yaml."""
     try:
         from .. import project_resolver
     except ImportError:
         import project_resolver
-    return ['global'] + sorted(project_resolver.load_projects())
+    fixed = [memory_db.BRAIN_SCOPE, memory_db.YOU_SCOPE]
+    return fixed + sorted(p for p in project_resolver.load_projects() if p not in fixed)
 
 
 def parse_path(path: str) -> Tuple[Optional[List[str]], Optional[str]]:
@@ -130,8 +132,8 @@ def parse_path(path: str) -> Tuple[Optional[List[str]], Optional[str]]:
         return None, "empty node path"
     segments = text.split("/")
     if not SCOPE_SEGMENT.match(segments[0]):
-        return None, (f"invalid scope segment '{segments[0]}' in '{text}': 'global' or a project name "
-                      f"as registered in projects.yaml")
+        return None, (f"invalid scope segment '{segments[0]}' in '{text}': 'you', 'simplex_mind' or a "
+                      f"project name as registered in projects.yaml")
     for seg in segments[1:]:
         if not SEGMENT.match(seg):
             return None, (f"invalid path segment '{seg}' in '{text}': segments are lowercase letters "
@@ -239,7 +241,7 @@ def _refresh_embedding(conn, node_id: int) -> str:
 def _member_terms(conn, node_id: int, scope: str, descendants: bool = False) -> List[Tuple[str, float]]:
     """The MEMBER_TERMS most distinctive terms of the node's active linked
     memories: tf (over all their contents) x smoothed idf (over every active
-    memory of the node's scope plus global), as (term, weight), the best at
+    memory the node's scope sees, memory_db.scope_predicate), as (term, weight), the best at
     KW_MEMBER_MAX. With `descendants` the members are the active memories
     linked under the node or any active node below it, each counted once
     (prefix aggregation of the addressed tree, SIMP-D1-161 R1)."""
@@ -577,10 +579,10 @@ def check_link(entry_scope: str, path: str, conn=None) -> Optional[str]:
         node = _get_node(conn, path)
         if node is None:
             return f"no active node '{path}'"
-        entry_scope = entry_scope or 'global'
-        if entry_scope != node["scope"] and entry_scope != 'global':
+        entry_scope = entry_scope or memory_db.BRAIN_SCOPE
+        if entry_scope != node["scope"]:
             return (f"refused: the memory's scope is {entry_scope}, {path} is in scope {node['scope']}; "
-                    f"a memory links under its own scope's nodes, or anywhere when global")
+                    f"a memory links under its own scope's nodes only")
         return None
     finally:
         if own:
@@ -589,8 +591,8 @@ def check_link(entry_scope: str, path: str, conn=None) -> Optional[str]:
 
 def link(entry_id, path: str, source: str = "manual") -> Dict[str, Any]:
     """Hang memory `entry_id` under the node at `path`. The entry must exist
-    and be active; scope rule (R8): the entry's scope equals the node's, or
-    the entry is global. A duplicate link is a no-op success with
+    and be active; scope rule (R8): the entry's scope equals the node's
+    (SIMP-D1-180). A duplicate link is a no-op success with
     existing=True. Rebuilds the node's member keywords. `entry_id` is a text
     id or an id from before v7 (memory_db.resolve_id); entry_id in the
     result is the stored text id."""
@@ -746,11 +748,11 @@ def _count(nodes: list) -> Tuple[int, int]:
 def get_tree(path: Optional[str] = None, members: bool = False) -> Dict[str, Any]:
     """Active nodes with their children, active-memory link counts and
     keywords (members=True adds the linked memories). path=None shows the
-    current scope's root and global's; a scope with no root yet shows
+    current scope's root and the 'you' root; a scope with no root yet shows
     nothing."""
     if path is None:
-        current = memory_db.resolve_scope(None) or 'global'
-        tops = [current] + ([] if current == 'global' else ['global'])
+        current = memory_db.resolve_scope(None) or memory_db.BRAIN_SCOPE
+        tops = [current] + ([] if current == memory_db.YOU_SCOPE else [memory_db.YOU_SCOPE])
     else:
         segments, error = parse_path(path)
         if error:
@@ -834,13 +836,8 @@ def tree_status(db_path: Optional[Path] = None) -> Dict[str, Any]:
 
 def _linkable_scopes(scope: str) -> List[str]:
     """The node scopes a memory of `scope` may link under (R8): its own
-    project's; for a global memory, global's plus the active project's (none
-    on the brain branches)."""
-    scope = scope or 'global'
-    if scope != 'global':
-        return [scope]
-    active = memory_db.resolve_scope(None) or 'global'
-    return ['global'] + ([] if active == 'global' else [active])
+    only (SIMP-D1-180)."""
+    return [scope or memory_db.BRAIN_SCOPE]
 
 
 def nearest_nodes(text: str, scope: str, limit: int = 3,
@@ -955,10 +952,9 @@ def file_auto(entry_id: str, content: str, scope: str,
     build is the weekly job's), the memory's scope is
     not a registered scope (no node can take it; quietly), or a link failed
     (a WARN on stderr). `scopes` narrows the node scopes searched (the weekly
-    upkeep passes the memory's own, so a global memory is never filed under
-    whatever project is active when the job runs); None = _linkable_scopes,
-    the rule for a write in a session. Never raises."""
-    scope = scope or 'global'
+    upkeep passes the memory's own); None = _linkable_scopes, the memory's
+    own scope (SIMP-D1-180). Never raises."""
+    scope = scope or memory_db.BRAIN_SCOPE
     try:
         if not tree_built() or scope not in known_scopes():
             return None
@@ -1016,6 +1012,50 @@ def ticket_ids_in(text: str) -> List[str]:
         if TICKET_ID.match(token) and token not in out:
             out.append(token)
     return out
+
+
+def _name_pattern(scope: str):
+    """A scope name as a whole word in any letter case; each '_' or '-' in it
+    also matches a space ('simplex mind', 'app test2')."""
+    parts = [re.escape(p) for p in re.split(r"[_-]", scope) if p]
+    return re.compile(r"(?<![A-Za-z0-9_])" + r"[ _-]".join(parts) + r"(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+NAME_MIN_CHARS = 4   # a shorter scope name ('r1') is ordinary text ("ruling R1"): named only by ticket id
+
+
+def _nameable(scope: str) -> bool:
+    """True when `scope` can be named by its name: NAME_MIN_CHARS or more
+    letters and digits (review fix 3, SIMP-D1-180)."""
+    return sum(ch.isalnum() for ch in scope) >= NAME_MIN_CHARS
+
+
+def named_scopes(texts) -> Tuple[str, ...]:
+    """The scopes the user names in `texts` (the prompt and the last turns,
+    SIMP-D1-180, user ruling 2026-10-31), by name: every scope with an active
+    root node (_root_scopes) and a name of NAME_MIN_CHARS letters and digits
+    or more (_nameable) whose name appears as a whole word (_name_pattern),
+    and the project of every ticket id in the texts (ticket_ids_in, through
+    project_resolver.infer_project_from_prefix; an unregistered prefix gives
+    nothing). 'you' is never named. The current scope may be among them; it
+    changes nothing. Read-only; () on any failure."""
+    text = " ".join(t for t in (texts or ()) if isinstance(t, str))
+    if not text.strip():
+        return ()
+    try:
+        found = {s for s in _root_scopes() if s != memory_db.YOU_SCOPE and _nameable(s)
+                 and _name_pattern(s).search(text)}
+        try:
+            from .. import project_resolver
+        except ImportError:
+            import project_resolver
+        for tid in ticket_ids_in(text):
+            name = project_resolver.infer_project_from_prefix(tid)
+            if name and name != memory_db.YOU_SCOPE:
+                found.add(name)
+        return tuple(sorted(found))
+    except Exception:
+        return ()
 
 
 def _conversation_modules():
@@ -1326,7 +1366,9 @@ def situation_from_terms(stored) -> Optional[List[List[Any]]]:
 # confirmed on a fresh one (SIMP-D1-173).
 
 ROOT_PROJECT = 1.0     # strength of the current scope's root
-ROOT_GLOBAL = 0.7      # ...of the global root on a project branch
+ROOT_YOU = 0.7         # ...of the 'you' root (rules about how the user works; SIMP-D1-180)
+ROOT_OTHER = 0.6       # ...of every other scope's root (other projects; user ruling 2026-10-31, SIMP-D1-180)
+NAME_BOOST = True      # a scope named in the prompt or the last turns counts as the current one (SIMP-D1-180)
 INHERIT = 0.3          # share of the parent's strength a child keeps without matching
 TRICKLE = 0.05         # children below this strength are not followed
 OWN_FULL = 0.8         # an own match (0-1, R23) at or above this earns the full share
@@ -1384,7 +1426,9 @@ class RecallConfig:
     terms_per_source: Optional[int] = TERMS_PER_SOURCE
     # the walk
     root_project: float = ROOT_PROJECT
-    root_global: float = ROOT_GLOBAL
+    root_you: float = ROOT_YOU
+    root_other: float = ROOT_OTHER
+    name_boost: bool = NAME_BOOST
     inherit: float = INHERIT
     trickle: float = TRICKLE
     own_full: float = OWN_FULL
@@ -1417,8 +1461,12 @@ class RecallConfig:
     text_mode: str = "situation"
     unsorted_pool: str = "whole"
     admit_needs_prompt: bool = False
+    # The name of root_you before SIMP-D1-180: a setting that still says root_global sets root_you.
+    root_global: InitVar[Optional[float]] = None
 
-    def __post_init__(self):
+    def __post_init__(self, root_global):
+        if root_global is not None:
+            object.__setattr__(self, "root_you", root_global)
         for name, allowed in (("own_match", OWN_MATCHES), ("text_mode", TEXT_MODES),
                               ("unsorted_pool", UNSORTED_POOLS)):
             if getattr(self, name) not in allowed:
@@ -1432,7 +1480,8 @@ class RecallConfig:
 LIVE = RecallConfig()
 
 # The numeric fields read back by resolve_config(): field name = constant name, lowercased.
-_TREE_FIELDS = ("w_prompt", "w_turns", "w_ticket", "terms_per_source", "root_project", "root_global",
+_TREE_FIELDS = ("w_prompt", "w_turns", "w_ticket", "terms_per_source", "root_project", "root_you",
+                "root_other", "name_boost",
                 "inherit", "trickle", "own_full", "term_max", "w_meaning", "cos_base", "text_base",
                 "imp_step", "show_floor", "unsorted_gate", "node_min_terms", "min_text", "restore_power")
 _RECALL_FIELDS = ("max_entries", "max_chars", "max_per_node", "min_bm25", "strong_bm25", "min_hits",
@@ -1467,12 +1516,41 @@ def is_unsorted(path: str) -> bool:
     return _depth(path) == 1 and path.rsplit("/", 1)[-1] == UNSORTED
 
 
-def walk_roots(scope: Optional[str], cfg=None) -> List[Tuple[str, float]]:
-    """(root path, strength): the current scope's root at ROOT_PROJECT and, on
-    a project branch, global's at ROOT_GLOBAL. Piece 4b adds linked projects."""
+def _root_scopes() -> List[str]:
+    """The scopes with an active root node, by name; [] without memory.db or
+    the tree tables. Read-only."""
+    if not Path(memory_db.DB_PATH).exists():
+        return []
+    con = _read_only()
+    try:
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_nodes'"
+                       ).fetchone() is None:
+            return []
+        return [r[0] for r in con.execute(
+            "SELECT path FROM memory_nodes WHERE is_active = 1 AND parent_path IS NULL ORDER BY path")]
+    finally:
+        con.close()
+
+
+def walk_roots(scope: Optional[str], cfg=None, named=()) -> List[Tuple[str, float]]:
+    """(root path, strength), SIMP-D1-180: the current scope's root at
+    root_project; with cfg.name_boost each scope in `named` (named_scopes)
+    at root_project too, in the order given; the 'you' root at root_you;
+    then every other scope with an active root node at root_other, by name.
+    The current scope is `scope`; None, 'auto' and '*' give 'simplex_mind'
+    (the session scope with no project), and 'global' (the name before
+    migration 8) reads as it."""
     cfg = resolve_config(cfg)
-    scope = scope if scope and scope not in ('*', 'auto') else 'global'
-    return [(scope, cfg.root_project)] + ([] if scope == 'global' else [('global', cfg.root_global)])
+    if not scope or scope in ('*', 'auto', 'global'):
+        scope = memory_db.BRAIN_SCOPE
+    roots = [(scope, cfg.root_project)]
+    if cfg.name_boost:
+        roots += [(s, cfg.root_project) for s in dict.fromkeys(named)
+                  if s not in (scope, memory_db.YOU_SCOPE)]
+    if scope != memory_db.YOU_SCOPE:
+        roots.append((memory_db.YOU_SCOPE, cfg.root_you))
+    taken = {r for r, _ in roots}
+    return roots + [(s, cfg.root_other) for s in _root_scopes() if s not in taken]
 
 
 def importance_factor(importance, cfg=None) -> float:

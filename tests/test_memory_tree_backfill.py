@@ -1,7 +1,7 @@
 """Memory tree backfill (SIMP-L3-032, epic SIMP-L3-028): `simplex memory tree
 draft` proposes a tree placing every active memory, `apply` checks the edited
 file, backs up and loads it, memory_tree.link_many links in bulk. Every test
-runs on a temp memory.db with a fake projects.yaml (scopes 'global', 'alpha'),
+runs on a temp memory.db with a fake projects.yaml (scopes 'simplex_mind', 'you', 'alpha'),
 fixture ticket DBs routed by monkeypatching project_resolver, hand-made
 embedding vectors and a stubbed embedding backend — no model is loaded."""
 import hashlib
@@ -101,13 +101,13 @@ def test_subjects_seed_level_one(bf):
     d = _mem(bf, "tie goes to the alphabetically first", tags=["ALPH-T9-001", "ALPH-T9-003"])
     # a missing ticket, an unknown prefix and a non-ticket tag are skipped silently
     e = _mem(bf, "nothing resolves for this one", tags=["ALPH-T9-099", "ZZZ-T9-001", "project:alpha"])
-    g = _mem(bf, "the brain's tree design", scope="global", tags=["SIMP-T9-010"])
+    g = _mem(bf, "the brain's tree design", scope="simplex_mind", tags=["SIMP-T9-010"])
     _, data = _draft(bf)
     members = _members(data)
     assert members["alpha/mob-combat"] == [a]
     assert members["alpha/fabrication"] == [b, c, d]
     assert members["alpha/unsorted"] == [e]
-    assert members["global/memory-tree"] == [g]
+    assert members["simplex_mind/memory-tree"] == [g]
     seeds = {n["path"]: n["seed"] for n in data["nodes"]}
     assert seeds["alpha/mob-combat"] == "subject mob-combat"
     assert seeds["alpha/unsorted"] == "unsorted"
@@ -424,7 +424,7 @@ def test_unknown_scope_goes_to_unplaced_with_its_reason(bf):
 
 def test_every_active_memory_is_placed_or_unplaced_and_inactive_ones_never_appear(bf):
     ids = [_mem(bf, f"memory number {n}", vec=[1, n / 10, 0, 0] if n % 2 else None) for n in range(6)]
-    ids.append(_mem(bf, "a global fact", scope="global"))
+    ids.append(_mem(bf, "a global fact", scope="simplex_mind"))
     ids.append(_mem(bf, "an unregistered one", scope="beta"))
     retired = _mem(bf, "retired later", vec=[1, 0, 0, 0])
     assert bf.db.retire_entry(retired, "gone")["success"]
@@ -475,7 +475,7 @@ def test_draft_writes_no_database(bf):
     _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
     _ticket(bf, "simplex_mind", "SIMP-T9-001", subject="brain")
     _mem(bf, "alpha memory", vec=[1, 0, 0, 0], tags=["ALPH-T9-001"])
-    _mem(bf, "global memory", scope="global", tags=["SIMP-T9-001"])
+    _mem(bf, "global memory", scope="simplex_mind", tags=["SIMP-T9-001"])
     files = [bf.db.DB_PATH, *bf.ticket_dbs.values()]
     before = [_digest(p) for p in files]
     _draft(bf)
@@ -532,7 +532,7 @@ def _entries(bf):
 
 def test_apply_refuses_listing_every_problem_and_writes_nothing(bf):
     a = _mem(bf, "alpha memory")
-    g = _mem(bf, "global memory", scope="global")
+    g = _mem(bf, "global memory", scope="simplex_mind")
     gone = _mem(bf, "retired memory")
     bf.db.retire_entry(gone, "gone")
     assert bf.tree.add_node("alpha/paint", description="paint")["success"]
@@ -547,7 +547,7 @@ def test_apply_refuses_listing_every_problem_and_writes_nothing(bf):
         dict(node, path="alpha/fabrication"),
         dict(node, path="alpha/fabrications"),               # near-duplicate of a file sibling
         dict(node, path="alpha/ids", memories=[999, gone, a]),
-        dict(node, path="global/shared", memories=[a, g]),   # an alpha memory under a global node
+        dict(node, path="simplex_mind/shared", memories=[a, g]),   # an alpha memory under a brain node
     ]}
     path = _write(bf, data)
     before = _tree_state(bf)
@@ -562,7 +562,7 @@ def test_apply_refuses_listing_every_problem_and_writes_nothing(bf):
         "node 8 (alpha/fabrications): \"fabrications\" is too similar to sibling alpha/fabrication",
         "node 9 (alpha/ids): memory 999 does not exist",
         f"node 9 (alpha/ids): memory {gone} is inactive (retired or superseded)",
-        f"node 10 (global/shared): memory {a}: refused: the memory's scope is alpha, global/shared is in scope global",
+        f"node 10 (simplex_mind/shared): memory {a}: refused: the memory's scope is alpha, simplex_mind/shared is in scope simplex_mind",
         "1 node(s) have no description: alpha/no-desc",
     ]
     for want in expected:
@@ -578,16 +578,16 @@ def test_a_broken_node_still_has_its_ids_checked(bf):
     missing keys) has its memory ids checked in the same pass: unknown,
     inactive, and the scope rule when the path's scope can be read."""
     a = _mem(bf, "alpha memory")
-    g = _mem(bf, "global memory", scope="global")
+    g = _mem(bf, "global memory", scope="simplex_mind")
     gone = _mem(bf, "retired memory")
     bf.db.retire_entry(gone, "gone")
     node = {"name": "", "description": "fine"}
     path = _write(bf, {"version": 1, "nodes": [
         dict(node, path="alpha/Bad_Path", memories=[999, gone, a]),
-        dict(node, path="global", memories=[a, g]),
+        dict(node, path="simplex_mind", memories=[a, g]),
         dict(node, path="alpha/ok", memories=[a]),
-        dict(node, path="global/ok", memories=[g]),
-        dict(node, path="global/ok", memories=[a]),
+        dict(node, path="simplex_mind/ok", memories=[g]),
+        dict(node, path="simplex_mind/ok", memories=[a]),
         {"path": "alpha/no-keys", "memories": [998]},
         dict(node, path="Nope/x", memories=[997, a]),          # no scope readable: no scope check
     ]})
@@ -597,10 +597,10 @@ def test_a_broken_node_still_has_its_ids_checked(bf):
         "node 1 (alpha/Bad_Path): invalid path segment 'Bad_Path'",
         "node 1 (alpha/Bad_Path): memory 999 does not exist",
         f"node 1 (alpha/Bad_Path): memory {gone} is inactive (retired or superseded)",
-        "node 2 (global): a scope root is created implicitly",
-        f"node 2 (global): memory {a}: refused: the memory's scope is alpha, global is in scope global",
-        "node 5 (global/ok): path listed twice (also node 4)",
-        f"node 5 (global/ok): memory {a}: refused: the memory's scope is alpha, global/ok is in scope global",
+        "node 2 (simplex_mind): a scope root is created implicitly",
+        f"node 2 (simplex_mind): memory {a}: refused: the memory's scope is alpha, simplex_mind is in scope simplex_mind",
+        "node 5 (simplex_mind/ok): path listed twice (also node 4)",
+        f"node 5 (simplex_mind/ok): memory {a}: refused: the memory's scope is alpha, simplex_mind/ok is in scope simplex_mind",
         "node 6 (alpha/no-keys) lacks name, description",
         "node 6 (alpha/no-keys): memory 998 does not exist",
         "node 7 (Nope/x): unknown scope 'Nope'",
@@ -731,7 +731,7 @@ def test_apply_backs_up_first_then_adds_nodes_and_links(bf, monkeypatch, capsys)
     _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
     paint = [_mem(bf, f"paint primer coat {n}", vec=[1, n / 10, 0, 0], tags=["ALPH-T9-001"]) for n in range(3)]
     weld = [_mem(bf, "weld bracket fillet", vec=[0, 1, 0, 0]), _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])]
-    g = _mem(bf, "global tooling fact", scope="global")
+    g = _mem(bf, "global tooling fact", scope="simplex_mind")
     path, data = _described(bf)
     entries_before = _entries(bf)
 
@@ -775,13 +775,13 @@ def test_apply_backs_up_first_then_adds_nodes_and_links(bf, monkeypatch, capsys)
     links = _rows(bf.db, "SELECT l.entry_id, n.path, l.source FROM memory_node_links l "
                          "JOIN memory_nodes n ON n.id = l.node_id ORDER BY l.entry_id")
     assert {(r["entry_id"], r["path"]) for r in links} == (
-        {(m, "alpha/paint") for m in paint} | {(m, "alpha/bracket-weld") for m in weld} | {(g, "global/unsorted")})
+        {(m, "alpha/paint") for m in paint} | {(m, "alpha/bracket-weld") for m in weld} | {(g, "simplex_mind/unsorted")})
     assert {r["source"] for r in links} == {"backfill"}
     nodes = {r["path"]: r for r in _rows(bf.db, "SELECT * FROM memory_nodes")}
     assert nodes["alpha/paint"]["description"] == "what paint holds"
-    assert set(nodes) == {"alpha", "global", "alpha/paint", "alpha/bracket-weld", "global/unsorted"}
+    assert set(nodes) == {"alpha", "simplex_mind", "alpha/paint", "alpha/bracket-weld", "simplex_mind/unsorted"}
     # one rebuild per node that gained links, in link_many
-    touched = {nodes[p]["id"] for p in ("alpha/paint", "alpha/bracket-weld", "global/unsorted")}
+    touched = {nodes[p]["id"] for p in ("alpha/paint", "alpha/bracket-weld", "simplex_mind/unsorted")}
     assert dict(rebuilt) == {n: 1 for n in touched}
     member_terms = _rows(bf.db, "SELECT term FROM node_keywords WHERE node_id = ? AND source = 'member'",
                          (nodes["alpha/paint"]["id"],))
@@ -870,10 +870,10 @@ def test_draft_cli_output(bf, capsys):
 
 def test_link_many_refuses_per_pair_and_rebuilds_each_node_once(bf, monkeypatch):
     a1, a2 = _mem(bf, "paint primer"), _mem(bf, "paint booth")
-    g = _mem(bf, "global fact", scope="global")
+    g = _mem(bf, "brain fact", scope="simplex_mind")
     gone = _mem(bf, "retired")
     bf.db.retire_entry(gone, "gone")
-    for p in ("alpha/paint", "global/tools"):
+    for p in ("alpha/paint", "simplex_mind/tools"):
         assert bf.tree.add_node(p)["success"]
     assert bf.tree.link(a1, "alpha/paint")["success"]
     calls = Counter()
@@ -884,18 +884,20 @@ def test_link_many_refuses_per_pair_and_rebuilds_each_node_once(bf, monkeypatch)
         return real(node_id, conn=conn)
     monkeypatch.setattr(bf.tree, "rebuild_keywords", rebuild)
     r = bf.tree.link_many([(a1, "alpha/paint"), (a2, "alpha/paint"), (g, "alpha/paint"),
-                           (a2, "global/tools"), (999, "alpha/paint"), (gone, "alpha/paint"),
-                           (g, "global/tools")])
+                           (a2, "simplex_mind/tools"), (999, "alpha/paint"), (gone, "alpha/paint"),
+                           (g, "simplex_mind/tools")])
     assert r["success"]
-    assert (r["added"], r["existing"], r["refused"]) == (3, 1, 3)
-    assert [x["entry_id"] for x in r["refusals"]] == [a2, 999, gone]
-    assert "the memory's scope is alpha" in r["refusals"][0]["error"]
-    assert r["nodes"] == ["alpha/paint", "global/tools"]
+    assert (r["added"], r["existing"], r["refused"]) == (2, 1, 4)
+    # a brain memory under a project node is refused like any other cross-scope pair (SIMP-D1-180)
+    assert [x["entry_id"] for x in r["refusals"]] == [g, a2, 999, gone]
+    assert "the memory's scope is simplex_mind" in r["refusals"][0]["error"]
+    assert "the memory's scope is alpha" in r["refusals"][1]["error"]
+    assert r["nodes"] == ["alpha/paint", "simplex_mind/tools"]
     ids = {row["path"]: row["id"] for row in _rows(bf.db, "SELECT id, path FROM memory_nodes")}
-    assert dict(calls) == {ids["alpha/paint"]: 1, ids["global/tools"]: 1}
+    assert dict(calls) == {ids["alpha/paint"]: 1, ids["simplex_mind/tools"]: 1}
     links = {(row["entry_id"], row["source"]) for row in _rows(
         bf.db, "SELECT entry_id, source FROM memory_node_links WHERE node_id = ?", (ids["alpha/paint"],))}
-    assert links == {(a1, "manual"), (a2, "backfill"), (g, "backfill")}
+    assert links == {(a1, "manual"), (a2, "backfill")}
     assert bf.tree.link_many([(a1, "alpha/paint")], source="bogus")["success"] is False
 
 
@@ -961,7 +963,7 @@ def _seed_memories(bf):
     _ticket(bf, "alpha", "ALPH-T9-001", subject="paint")
     ids = [_mem(bf, f"paint primer coat {n}", vec=[1, n / 10, 0, 0], tags=["ALPH-T9-001"]) for n in range(2)]
     ids += [_mem(bf, "weld bracket fillet", vec=[0, 1, 0, 0]), _mem(bf, "weld bracket preheat", vec=[0, 0.99, 0.1, 0])]
-    ids += [_mem(bf, "office wifi password rotation"), _mem(bf, "global tooling fact", scope="global")]
+    ids += [_mem(bf, "office wifi password rotation"), _mem(bf, "global tooling fact", scope="simplex_mind")]
     return ids
 
 
@@ -1042,7 +1044,7 @@ def test_maintain_on_a_built_tree_files_unlinked_memories_through_file_auto(up, 
 def test_maintain_files_a_project_with_no_node_under_its_own_unsorted(up):
     """SIMP-D1-147: a project registered after the first build (no node of its
     own) gets <scope>/unsorted, its root made with it."""
-    up.tree.add_node("global/tools", description="bench clamp jaws")
+    up.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
     eid = _mem(up, "an alpha memory about anodized hinge pins")
     assert _rows(up.db, "SELECT path FROM memory_nodes WHERE scope = 'alpha'") == []
     result = up.maintain()
@@ -1384,7 +1386,7 @@ def test_a_resume_drops_ids_retired_deleted_or_rescoped_since_the_draft(up, monk
     # the week between: the sweep retires one, one is deleted outright, one changes scope
     assert up.db.retire_entry(paint0, "weekly sweep")["success"]
     assert up.db.delete_entry(weld0, soft_delete=False)["success"]
-    assert up.db.update_entry(shared, scope="alpha")["success"]          # its draft node is global's
+    assert up.db.update_entry(shared, scope="alpha")["success"]          # its draft node is simplex_mind's
     done = up.maintain()
     assert (done["success"], done["build"], done["resumed"]) == (True, "built", True), done
     assert sorted(done["dropped"]) == sorted([paint0, weld0, shared])
@@ -1469,13 +1471,13 @@ def test_nothing_is_filed_into_a_half_built_tree(up, monkeypatch):
     assert _links_of(up, late) and up.tree.tree_built() is True
 
 
-# --- final fix round: unregistered scopes in grow and resume; global memories stay global ---
+# --- final fix round: unregistered scopes in grow and resume; brain memories stay in their scope ---
 
 def test_grow_leaves_the_unsorted_node_of_an_unregistered_scope_alone(up, monkeypatch):
     """Final review M1: a project removed from projects.yaml keeps its unsorted
     node; grow no longer tries (and fails) to add a node there every week."""
     weld, pair, bare = _unsorted_world(up)
-    monkeypatch.setattr(up.tree, "known_scopes", lambda: ["global"])     # alpha removed from projects.yaml
+    monkeypatch.setattr(up.tree, "known_scopes", lambda: ["simplex_mind", "you"])     # alpha removed from projects.yaml
     result = up.maintain()
     assert (result["success"], result["errors"], result["grown"], result["moved"]) == (True, [], [], 0)
     assert result["skipped_unsorted"] == ["alpha/unsorted"]
@@ -1495,7 +1497,7 @@ def test_a_resume_drops_the_nodes_of_a_scope_removed_since_the_draft(up, monkeyp
     alpha_nodes = [r["path"] for r in _rows(up.db, "SELECT path FROM memory_nodes WHERE scope = 'alpha' "
                                                    "AND parent_path IS NOT NULL")]
     assert alpha_nodes
-    monkeypatch.setattr(up.tree, "known_scopes", lambda: ["global"])
+    monkeypatch.setattr(up.tree, "known_scopes", lambda: ["simplex_mind", "you"])
     done = up.maintain()
     assert (done["success"], done["build"], done["resumed"]) == (True, "built", True), done
     assert sorted(done["dropped_nodes"]) == sorted(alpha_nodes)
@@ -1523,16 +1525,17 @@ def test_a_resume_whose_every_node_was_dropped_still_reads(up, monkeypatch):
     assert data["nodes"] == [] and data["version"] == up.DRAFT_VERSION
 
 
-def test_the_upkeep_files_a_global_memory_under_global_nodes_only(up, on_branch):
-    """Final review M2: the unattended file step does not file a global memory
-    under the project active when the job runs; a write in a session still
-    may (piece 1's rule)."""
-    up.tree.add_node("global/tools", description="paint booth humidity")
+def test_the_upkeep_files_a_brain_memory_under_brain_nodes_only(up, on_branch):
+    """Final review M2: the unattended file step does not file a brain memory
+    under the project active when the job runs, and since SIMP-D1-180 a write
+    in a session does not either (the old global exception is gone)."""
+    up.tree.add_node("simplex_mind/tools", description="paint booth humidity")
     up.tree.add_node("alpha/fab", description="bracket tolerances and welding jigs")
     on_branch("alpha-branch")                                  # alpha is the active project at that hour
-    unattended = _mem(up, "bracket tolerances for the frame jig", scope="global")
-    in_session = _mem(up, "bracket tolerances for the welding jig", scope="global")
-    assert up.tree.file_auto(in_session, "bracket tolerances for the welding jig", "global")["path"] == "alpha/fab"
+    unattended = _mem(up, "bracket tolerances for the frame jig", scope="simplex_mind")
+    in_session = _mem(up, "bracket tolerances for the welding jig", scope="simplex_mind")
+    assert up.tree.file_auto(in_session, "bracket tolerances for the welding jig",
+                             "simplex_mind")["path"] == "simplex_mind/unsorted"
     result = up.maintain()
     assert (result["success"], result["filed"]) == (True, 1)
-    assert _links_of(up, unattended) == [{"path": "global/unsorted", "source": "write"}]
+    assert _links_of(up, unattended) == [{"path": "simplex_mind/unsorted", "source": "write"}]

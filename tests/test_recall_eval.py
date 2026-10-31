@@ -1,7 +1,7 @@
 """The recall evaluation (SIMP-D1-155 piece 1): `simplex memory eval sample | pool`.
 Every test builds its own conversation_history.db, hooks.db and memory.db in a
 temp folder (conftest points the modules there); a fake projects.yaml gives the
-scopes 'global' and 'alpha'. Embeddings are stubbed, so no model is loaded,
+scopes 'simplex_mind', 'you' and 'alpha'. Embeddings are stubbed, so no model is loaded,
 and conversation_ingest's transcript-folder discovery is stubbed, so nothing
 under the home folder is read."""
 import json
@@ -104,9 +104,9 @@ def test_sample_skips_what_the_hooks_skip_and_keeps_short_messages(conv, capsys)
     out, data = _sample(conv)
     assert [m["uuid"] for m in data["messages"]] == kept
     assert [m["prompt"] for m in data["messages"]][0] == "continue"
-    assert data["candidates"] == {"global": 4}
+    assert data["candidates"] == {"simplex_mind": 4}
     assert data["kind"] == "recall-eval-sample" and data["version"] == 1 and data["since"] == SINCE
-    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 4 messages (global 4)"
+    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 4 messages (simplex_mind 4)"
 
 
 def test_sample_keeps_the_earliest_of_an_exact_duplicate(conv):
@@ -139,7 +139,7 @@ def test_sample_is_deterministic_for_a_seed(conv):
                              str(conv.root / "one.json")]) == 1   # an existing --out is refused
 
 
-def test_sample_resolves_scope_from_stamp_folder_branch_then_global(conv):
+def test_sample_resolves_scope_from_stamp_folder_branch_then_simplex_mind(conv):
     conv.session("stamped", branch="develop", stamp="alpha")
     conv.session("unregistered-stamp", branch="develop", stamp="gone-project")
     conv.session("in-folder", branch="feature/x", folder_key=conv.folder_key)
@@ -159,9 +159,9 @@ def test_sample_resolves_scope_from_stamp_folder_branch_then_global(conv):
     }
     _, data = _sample(conv)
     scope = {m["uuid"]: m["scope"] for m in data["messages"]}
-    assert scope == {ids["stamped"]: "alpha", ids["unregistered-stamp"]: "global", ids["in-folder"]: "alpha",
-                     ids["other-folder"]: "global", ids["branch"]: "alpha", ids["brain"]: "global"}
-    assert data["candidates"] == {"alpha": 3, "global": 3}
+    assert scope == {ids["stamped"]: "alpha", ids["unregistered-stamp"]: "simplex_mind", ids["in-folder"]: "alpha",
+                     ids["other-folder"]: "simplex_mind", ids["branch"]: "alpha", ids["brain"]: "simplex_mind"}
+    assert data["candidates"] == {"alpha": 3, "simplex_mind": 3}
 
 
 def test_sample_stratifies_by_scope(conv, capsys):
@@ -171,13 +171,13 @@ def test_sample_stratifies_by_scope(conv, capsys):
         conv.msg("g", f"global message {i}", f"2026-10-02T10:{i:02d}:00.000Z")
     for i in range(5):
         conv.msg("a", f"alpha message {i}", f"2026-10-03T10:{i:02d}:00.000Z")
-    # alpha: min(5, max(10, round(20 x 5/55))) = 5; global: max(10, 18) = 18; 23 > 20: trimmed from global
+    # alpha: min(5, max(10, round(20 x 5/55))) = 5; simplex_mind: max(10, 18) = 18; 23 > 20: trimmed from it
     out, data = _sample(conv, n=20)
     counts = {}
     for m in data["messages"]:
         counts[m["scope"]] = counts.get(m["scope"], 0) + 1
-    assert counts == {"alpha": 5, "global": 15}
-    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 20 messages (global 15, alpha 5)"
+    assert counts == {"alpha": 5, "simplex_mind": 15}
+    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 20 messages (simplex_mind 15, alpha 5)"
 
 
 def test_quotas_trim_and_top_up():
@@ -230,7 +230,7 @@ def ev(tmp_path, monkeypatch, mem_db, fake_projects, on_branch):
         return eid
 
     ids = types.SimpleNamespace(navs=[add(t) for t in NAVS], filler=[add(t) for t in FILLER])
-    ids.glob = add("The release checklist cadence is weekly on Fridays.", scope="global")
+    ids.glob = add("The release checklist cadence is weekly on Fridays.", scope="simplex_mind")
     ids.late = add("Agents re-snap after enable whenever the navmesh bake changes the walkable layer.", when=LATER)
     live = Path(mem_db.DB_PATH)
     notree = tmp_path / "copies" / "notree.db"
@@ -365,7 +365,8 @@ def test_pool_union_and_the_memories_block(ev):
     nav, glob, _ = data["messages"]
     assert data["messages"][0]["shown"]["old"] and set(nav["shown"]["old"]) <= set(ev.ids.navs)
     assert nav["shown"]["tree:V4"] and set(nav["shown"]["tree:V4"]) <= set(ev.ids.navs)
-    assert set(glob["pool"]) <= {ev.ids.glob} and ev.ids.glob in glob["search"]   # global scope: no alpha memory
+    # the case's scope 'global' reads as simplex_mind; the search spans every scope, its own memory first
+    assert glob["search"][0] == ev.ids.glob
     pooled = sorted({i for r in data["messages"] for i in r["pool"]})
     assert list(data["memories"]) == [str(i) for i in pooled]
     entry = data["memories"][str(ev.ids.navs[0])]
@@ -1773,7 +1774,7 @@ def test_sample_takes_the_scope_the_hook_logged(conv):
     hook_state.log_recall("other", "a prompt the hook never logged", scope="alpha")      # another session
     _, data = _sample(conv)
     scope = {m["uuid"]: m["scope"] for m in data["messages"]}
-    assert scope == {logged: "alpha", plain: "global", unscoped: "global", stamped: "global"}
+    assert scope == {logged: "alpha", plain: "simplex_mind", unscoped: "simplex_mind", stamped: "global"}
 
 
 def test_the_second_signal_says_what_it_cannot_show(lk):

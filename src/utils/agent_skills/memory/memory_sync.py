@@ -149,7 +149,7 @@ def _build_block() -> tuple:
     parts.append(f"## Auto-Synced from memory.db — {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
 
     # Decisions
-    result = list_entries(entry_type='decision', min_importance=1, limit=50, project_scope='global')
+    result = list_entries(entry_type='decision', min_importance=1, limit=50, project_scope='simplex_mind')
     decisions = result.get('entries', []) if result.get('success') else []
     lines = keep([_format_decision(entry) for entry in decisions])
     parts.append("### Decisions\n")
@@ -160,7 +160,7 @@ def _build_block() -> tuple:
     parts.append("")
 
     # High-importance facts (skip noisy rolling-average entries)
-    result = list_entries(entry_type='fact', min_importance=6, limit=30, project_scope='global')
+    result = list_entries(entry_type='fact', min_importance=6, limit=30, project_scope='simplex_mind')
     facts = result.get('entries', []) if result.get('success') else []
     facts = [f for f in facts if 'rolling average' not in f.get('content', '').lower()]
     lines = keep([_format_entry(entry) for entry in facts])
@@ -172,7 +172,7 @@ def _build_block() -> tuple:
     parts.append("")
 
     # Insights (manual only — exclude automated run metrics)
-    result = list_entries(entry_type='insight', min_importance=1, limit=50, project_scope='global')
+    result = list_entries(entry_type='insight', min_importance=1, limit=50, project_scope='simplex_mind')
     all_insights = result.get('entries', []) if result.get('success') else []
     manual_insights = [e for e in all_insights if not _is_automated_insight(e)]
     lines = keep([_format_entry(entry) for entry in manual_insights])
@@ -184,7 +184,7 @@ def _build_block() -> tuple:
     parts.append("")
 
     # Events (recent, high importance)
-    result = list_entries(entry_type='event', min_importance=6, limit=20, project_scope='global')
+    result = list_entries(entry_type='event', min_importance=6, limit=20, project_scope='simplex_mind')
     events = result.get('entries', []) if result.get('success') else []
     lines = keep([f"- [{entry.get('created_at', '')[:10]}] {_neutralize(entry.get('content', ''))}"
                   for entry in events])

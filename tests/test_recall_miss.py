@@ -18,7 +18,7 @@ def miss_env(tmp_path, monkeypatch, mem_db):
     monkeypatch.setattr(cdb, "DB_PATH", tmp_path / "conversation_history.db")
 
     def add(content="The navmesh bake uses the walkable layer only.", importance=7):
-        return mem_db.add_entry(content, importance=importance, scope="global")["entry"]["id"]
+        return mem_db.add_entry(content, importance=importance, scope="simplex_mind")["entry"]["id"]
 
     def log(session, prompt, injected=(), created_at=None):
         log_id = hook_state.log_recall(session, prompt, None, [], list(injected))
@@ -215,7 +215,7 @@ def test_at_builds_a_row_from_conversation_history_and_the_hook_event(miss_env, 
     assert row["prompt_excerpt"] == "how does the navmesh bake treat walkable layers"
     assert json.loads(row["injected"]) == [149, 147]
     assert result["recall_log_id"] == row["id"]
-    assert row["scope"] == "global"   # develop maps to no project
+    assert row["scope"] == "simplex_mind"   # develop maps to no project
 
 
 def test_at_takes_the_scope_from_the_messages_branch(miss_env, capsys, fake_projects):
@@ -226,8 +226,8 @@ def test_at_takes_the_scope_from_the_messages_branch(miss_env, capsys, fake_proj
     rc, out = _run(capsys, str(eid), "--session", "sess-alpha", "--at", "2026-10-15 18:30:00", "--json")
     assert rc == 0 and json.loads(out)["recall_log"]["scope"] == "alpha"
     assert recall_miss.scope_for_branch("alpha-branch") == "alpha"
-    assert recall_miss.scope_for_branch("master") == "global"
-    assert recall_miss.scope_for_branch(None) == "global"
+    assert recall_miss.scope_for_branch("master") == "simplex_mind"
+    assert recall_miss.scope_for_branch(None) == "simplex_mind"
 
 
 def test_at_with_no_message_near_that_time_is_an_error(miss_env, capsys):
@@ -284,7 +284,7 @@ def test_tables_and_indexes_exist(miss_env):
 
 
 def test_at_on_a_message_without_a_branch_stores_no_scope(miss_env, capsys):
-    """Fix round 2 (F7): no recorded git_branch -> scope NULL, not 'global', so
+    """Fix round 2 (F7): no recorded git_branch -> scope NULL, not 'simplex_mind', so
     --eval derives it or says it replayed against the current pool."""
     eid = miss_env.add()
     _history(miss_env, "sess-nobranch", [("user", "the navmesh question", "2026-10-15T18:30:00Z")],

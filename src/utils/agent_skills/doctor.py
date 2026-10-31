@@ -967,7 +967,8 @@ def check_memory_tree(root: Path) -> dict:
               f"{status['unsorted']} in unsorted, last upkeep {last}")
     # A memory of a scope projects.yaml no longer registers cannot be filed:
     # reported, never warned about (SIMP-D1-147).
-    known = {"global"} | {p["name"] for p in _root_projects(root)}
+    # 'you' and 'simplex_mind' since SIMP-D1-180; 'global' in a file no writer has opened since (pre-v8).
+    known = {"simplex_mind", "you", "global"} | {p["name"] for p in _root_projects(root)}
     unregistered = {s: n for s, n in status["unplaced_scopes"].items() if s not in known}
     if unregistered:
         detail += (f"; {sum(unregistered.values())} in unregistered scope(s) {', '.join(sorted(unregistered))} "

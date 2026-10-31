@@ -303,8 +303,8 @@ def test_the_documented_capture_takes_a_text_memory_id(mem_db, monkeypatch, caps
     from memory import memory_write
     sed = re.search(r"sed -n 's/(.*?)/\\1/p'", checklist_new.TEMPLATE).group(1)
     pattern = re.compile(sed.replace(r"\(", "(").replace(r"\)", ")"))
-    first = mem_db.add_entry("The bench clamp has soft jaws.", scope="global")["entry"]["id"]
-    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "global", "--content",
+    first = mem_db.add_entry("The bench clamp has soft jaws.", scope="simplex_mind")["entry"]["id"]
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "simplex_mind", "--content",
                                      "The bench clamp has soft jaws of cork.", "--supersedes", first])
     memory_write.main()
     line = capsys.readouterr().out.splitlines()[0]

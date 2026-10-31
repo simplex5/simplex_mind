@@ -45,10 +45,10 @@ load_dotenv_if_available()
 
 # Import from sibling modules
 try:
-    from .semantic_search import semantic_search
+    from .semantic_search import scope_weigher, semantic_search
     from .memory_db import get_connection, scope_predicate
 except ImportError:
-    from semantic_search import semantic_search
+    from semantic_search import scope_weigher, semantic_search
     from memory_db import get_connection, scope_predicate
 
 # Try to import rank_bm25, fall back to simple implementation
@@ -94,14 +94,15 @@ def simple_bm25_score(query_tokens: List[str], doc_tokens: List[str],
 
 
 def get_all_entries_for_bm25(project_scope: str = 'auto') -> List[Dict[str, Any]]:
-    """Get active entries for BM25 indexing — scoped to the active project +
-    global by default; the shared predicate also enforces expiry (SIMP-D2-037)."""
+    """Get active entries for BM25 indexing — scoped by the shared predicate
+    (the session's scope + 'you' by default, '*' every scope), which also
+    enforces expiry (SIMP-D2-037)."""
     conn = get_connection()
     cursor = conn.cursor()
 
     pred_sql, pred_params = scope_predicate(project_scope)
     cursor.execute(f'''
-        SELECT id, type, content, source, importance, tags, created_at
+        SELECT id, type, content, source, importance, tags, created_at, scope
         FROM memory_entries
         WHERE {pred_sql}
         ORDER BY importance DESC
@@ -205,11 +206,14 @@ def hybrid_search(
         min_score: Minimum combined score
         semantic_only: Only use semantic search
         keyword_only: Only use keyword search
-        project_scope: see memory_db.scope_predicate() — 'auto' scopes to the
-                       active project + global; '*' = --all-projects (SIMP-D2-037)
+        project_scope: every scope is searched (SIMP-D1-180): 'auto' (the
+                       session's scope) or a scope name multiplies each
+                       result's score by memory_db.scope_weight against it
+                       (a scope the query names at 1.0) before ranking; '*' = --all-projects, unweighted.
+                       min_score reads the unweighted score.
 
     Returns:
-        dict with combined results
+        dict with combined results, each with its scope
     """
     results = {
         "success": True,
@@ -219,8 +223,9 @@ def hybrid_search(
         "results": []
     }
 
-    # Get entries for BM25
-    all_entries = get_all_entries_for_bm25(project_scope=project_scope)
+    # Get entries for BM25: every scope, weighed by scope (SIMP-D1-180)
+    read_scope, weigh = scope_weigher(project_scope, query)
+    all_entries = get_all_entries_for_bm25(project_scope=read_scope)
 
     # Filter by type if specified
     if entry_type:
@@ -233,15 +238,16 @@ def hybrid_search(
     # Keyword-only search
     if keyword_only:
         results["method"] = "keyword_only"
-        bm25_results = bm25_search(query, all_entries, limit=limit)
-        results["results"] = [{
+        results["results"] = sorted(({
             "id": r["id"],
             "type": r["type"],
             "content": r["content"],
-            "score": r["bm25_score"],
+            "score": round(r["bm25_score"] * weigh(r["scope"]), 4),
             "bm25_score": r["bm25_score"],
-            "semantic_score": None
-        } for r in bm25_results]
+            "semantic_score": None,
+            "scope": r["scope"]
+        } for r in bm25_search(query, all_entries, limit=len(all_entries))),
+            key=lambda r: r["score"], reverse=True)[:limit]
         return results
 
     # Semantic-only search
@@ -254,21 +260,24 @@ def hybrid_search(
                 "id": r["id"],
                 "type": r["type"],
                 "content": r["content"],
-                "score": r["similarity"],
+                "score": r["score"],
                 "bm25_score": None,
-                "semantic_score": r["similarity"]
+                "semantic_score": r["similarity"],
+                "scope": r["scope"]
             } for r in sem_results.get("results", [])]
         return results
 
     # Full hybrid search
-    # Step 1: BM25 search (get more candidates than needed)
-    bm25_results = bm25_search(query, all_entries, limit=limit * 3)
+    # Step 1: BM25 search: every match, so the scope weighting below ranks
+    # them all (a cut by the unweighted score first could drop the current
+    # project's hit behind other projects', SIMP-D1-180)
+    bm25_results = bm25_search(query, all_entries, limit=len(all_entries))
     bm25_scores = {r["id"]: r["bm25_score"] for r in bm25_results}
 
     # Step 2: Semantic search on candidates. If the backend is unavailable,
     # degrade to keyword-only — but say so instead of pretending it's hybrid.
-    sem_results = semantic_search(query, entry_type=entry_type, limit=limit * 3, threshold=0.2,
-                                  project_scope=project_scope)
+    sem_results = semantic_search(query, entry_type=entry_type, limit=len(all_entries), threshold=0.2,
+                                  project_scope='*')   # unweighted: the combined score is weighed below
     semantic_scores = {}
     if sem_results.get("success"):
         semantic_scores = {r["id"]: r["similarity"] for r in sem_results.get("results", [])}
@@ -295,13 +304,14 @@ def hybrid_search(
                     "id": entry_id,
                     "type": entry_data["type"],
                     "content": entry_data["content"],
-                    "score": round(combined_score, 4),
+                    "score": round(combined_score * weigh(entry_data["scope"]), 4),
                     "bm25_score": round(bm25, 4) if bm25 > 0 else None,
                     "semantic_score": round(semantic, 4) if semantic > 0 else None,
-                    "importance": entry_data.get("importance")
+                    "importance": entry_data.get("importance"),
+                    "scope": entry_data["scope"]
                 })
 
-    # Sort by combined score
+    # Sort by the scope-weighted combined score
     combined.sort(key=lambda x: x["score"], reverse=True)
 
     results["results"] = combined[:limit]
@@ -327,7 +337,8 @@ def main():
     parser.add_argument('--keyword-only', action='store_true',
                        help='Only use keyword/BM25 search')
     parser.add_argument('--all-projects', action='store_true',
-                       help='Search across every project scope (default: active project + global)')
+                       help='Rank every scope unweighted (default: every scope, the active '
+                            "project's first, then 'you', then the others)")
 
     args = parser.parse_args()
 

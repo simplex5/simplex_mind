@@ -429,8 +429,9 @@ def log_recall(session_id: str, prompt: str, transcript_path: str = None,
     situation_terms in the weighted form [[term, weight, source], ...] since
     SIMP-L3-033 (older rows hold plain strings; readers accept both), lit_nodes
     as [[path, strength], ...], the brightest RECALL_LIT_NODES (NULL when not
-    given); scope is the pool the hook decided against (a project name or
-    'global'), which --eval replays the row under.
+    given); scope is the session scope the hook decided in (a project name,
+    'simplex_mind', or 'global' in a row logged before the scope split,
+    SIMP-D1-180), which --eval replays the row under.
     Rows past RETENTION_DAYS are pruned on the way, except the ones a
     recall_misses row points at. Fail-open: returns the new row id, or None."""
     try:

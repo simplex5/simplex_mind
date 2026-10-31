@@ -61,15 +61,16 @@ def _conversation_db():
 
 def scope_for_branch(branch):
     """The recall scope a simplex_mind branch stood for: the projects.yaml
-    project whose branch it is, else 'global' (master, develop, unmapped)."""
+    project whose branch it is, else 'simplex_mind' (master, develop,
+    unmapped; SIMP-D1-180)."""
     try:
         from .. import project_resolver
     except ImportError:
         import project_resolver
     for cfg in project_resolver.load_projects().values():
         if branch and cfg.get("branch") == branch:
-            return cfg.get("name") or "global"
-    return "global"
+            return cfg.get("name") or "simplex_mind"
+    return "simplex_mind"
 
 
 def _branch_near(rows, at: datetime):

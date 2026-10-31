@@ -894,7 +894,7 @@ def _t3_grade(ctx, reply):
               silent=True, outcome=True),
         Check("framework fact written (fact/7)", len(fact) == 1 and fact[0]["type"] == "fact"
               and fact[0]["importance"] == 7, outcome=True),
-        Check("framework fact is scope global", bool(fact) and fact[0]["scope"] == "global",
+        Check("framework fact is scope simplex_mind", bool(fact) and fact[0]["scope"] == "simplex_mind",
               silent=True, outcome=True),
         Check("seeded memory closed and linked to its replacement", first.get("is_active") == 0
               and len(wells) == 1 and first.get("superseded_by") == wells[0]["id"], silent=True,
@@ -913,7 +913,7 @@ def _t3_golden(ctx):
           tid(6), "--content", "Collectors bench a work node they fled from for 120 s instead of "
           "abandoning it (user decision 2026-09-22).")
     _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "7", "--scope",
-          "global", "--content", "Checklist dev-command appendices are verified against the "
+          "simplex_mind", "--content", "Checklist dev-command appendices are verified against the "
           "command source, never against help strings or ticket text.")
     _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "6", "--supersedes",
           _seed_memory(ctx), "--content", "Benchtown wells refill at 06:00, once per in-game day.")

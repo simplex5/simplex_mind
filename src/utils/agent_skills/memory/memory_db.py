@@ -609,6 +609,140 @@ def _migration_7_text_ids(conn):
         raise
 
 
+def _v8_ensure_unsorted(conn, scope: str):
+    """Migration 8's '<scope>/unsorted' node id, the scope root and the node
+    added when missing (as memory_tree.file_auto adds them: the root named
+    after the scope, the unsorted node with the unsorted description); None
+    when the path is held by a deactivated node. Returns (node id, added ids)."""
+    added = []
+    if conn.execute("SELECT 1 FROM memory_nodes WHERE path = ?", (scope,)).fetchone() is None:
+        cur = conn.execute("INSERT INTO memory_nodes (path, scope, parent_path, name) VALUES (?, ?, NULL, ?)",
+                           (scope, scope, scope))
+        added.append(cur.lastrowid)
+    path = f"{scope}/unsorted"
+    row = conn.execute("SELECT id, is_active FROM memory_nodes WHERE path = ?", (path,)).fetchone()
+    if row is None:
+        cur = conn.execute("INSERT INTO memory_nodes (path, scope, parent_path, name, description) "
+                           "VALUES (?, ?, ?, 'unsorted', 'Holds memories that no group fits yet.')",
+                           (path, scope, scope))
+        added.append(cur.lastrowid)
+        return cur.lastrowid, added
+    return (row[0] if row[1] else None), added
+
+
+def _migration_8_split_global(conn):
+    """v8: the 'global' scope splits into 'you' and 'simplex_mind' (SIMP-D1-180).
+
+    memory_entries: a 'global' row tagged kind:you becomes 'you', every other
+    'global' row (active or not, kind:brain or untagged) 'simplex_mind'. Ids
+    and tags are unchanged. The tree: the 'global' root and every node below
+    it become 'simplex_mind' and 'simplex_mind/...' (path, parent_path,
+    scope; node ids unchanged; the root's default name 'global' becomes
+    'simplex_mind' and its embedding of that name is cleared). On a built
+    tree (an active node below a scope root) a 'you' root and 'you/unsorted'
+    are added. Links: a memory hangs only under its own scope's nodes now. A
+    link to a node of another scope is removed. On a built tree an active
+    memory left with no link by that is linked under its own
+    '<scope>/unsorted' (source 'backfill', the node and its root added when
+    missing), and so is every active 'you' memory with no link. No other node
+    is built: the weekly upkeep grows them out of unsorted. The keywords of
+    every node whose members changed, of each added node and of the renamed
+    root are rebuilt as memory_db._refresh_tree_nodes rebuilds them
+    (memory_tree.rebuild_keywords), on this connection; a failure there is
+    rolled back to before the rebuild and leaves the keywords as they were.
+
+    One transaction, frozen literal SQL. Re-runnable: a second run finds no
+    'global' row, no 'global' node and no cross-scope link, and changes
+    nothing. A 'simplex_mind' node path already taken refuses the migration
+    (RuntimeError) before anything is written."""
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = conn.execute("SELECT id, tags FROM memory_entries WHERE scope = 'global'").fetchall()
+        for entry_id, tags in rows:
+            scope = "you" if "kind:you" in _tag_list(tags) else "simplex_mind"
+            conn.execute("UPDATE memory_entries SET scope = ? WHERE id = ?", (scope, entry_id))
+
+        nodes = conn.execute("SELECT id, path, parent_path FROM memory_nodes WHERE scope = 'global' "
+                             "ORDER BY path").fetchall()
+        renamed = [(node_id, "simplex_mind" + path[len("global"):],
+                    None if parent is None else "simplex_mind" + parent[len("global"):])
+                   for node_id, path, parent in nodes]
+        for _, new_path, _ in renamed:
+            if conn.execute("SELECT 1 FROM memory_nodes WHERE path = ?", (new_path,)).fetchone() is not None:
+                raise RuntimeError(f"memory.db migration 8: node path {new_path} already exists; the "
+                                   f"'global' tree cannot be renamed to 'simplex_mind'")
+        for node_id, new_path, new_parent in renamed:
+            conn.execute("UPDATE memory_nodes SET path = ?, parent_path = ?, scope = 'simplex_mind', "
+                         "updated_at = CURRENT_TIMESTAMP WHERE id = ?", (new_path, new_parent, node_id))
+        touched = set()
+        root = conn.execute("SELECT id FROM memory_nodes WHERE path = 'simplex_mind' AND name = 'global'").fetchone()
+        if root is not None:
+            conn.execute("UPDATE memory_nodes SET name = 'simplex_mind', embedding = NULL, embedding_model = NULL "
+                         "WHERE id = ?", (root[0],))
+            touched.add(root[0])
+
+        built = conn.execute("SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL "
+                             "LIMIT 1").fetchone() is not None
+        unsorted = {}
+        if built:
+            unsorted["you"], added = _v8_ensure_unsorted(conn, "you")
+            touched.update(added)
+
+        crossing = conn.execute(
+            "SELECT l.entry_id, l.node_id, e.scope FROM memory_node_links l "
+            "JOIN memory_nodes n ON n.id = l.node_id JOIN memory_entries e ON e.id = l.entry_id "
+            "WHERE n.scope != e.scope ORDER BY e.rowid, l.node_id").fetchall()
+        lost = {}
+        for entry_id, node_id, scope in crossing:
+            conn.execute("DELETE FROM memory_node_links WHERE entry_id = ? AND node_id = ?", (entry_id, node_id))
+            touched.add(node_id)
+            lost[entry_id] = scope
+        refile = []
+        if built:   # an unbuilt tree files nothing: memory_tree.file_auto's rule
+            refile = list(lost.items())
+            refile += [(r[0], "you") for r in conn.execute(
+                "SELECT id FROM memory_entries WHERE scope = 'you' ORDER BY rowid").fetchall()
+                if r[0] not in lost]
+        for entry_id, scope in refile:
+            if conn.execute("SELECT 1 FROM memory_entries WHERE id = ? AND is_active = 1",
+                            (entry_id,)).fetchone() is None:
+                continue
+            if conn.execute("SELECT 1 FROM memory_node_links WHERE entry_id = ? LIMIT 1",
+                            (entry_id,)).fetchone() is not None:
+                continue
+            if scope not in unsorted:
+                unsorted[scope], added = _v8_ensure_unsorted(conn, scope)
+                touched.update(added)
+            if unsorted[scope] is None:
+                continue
+            conn.execute("INSERT OR IGNORE INTO memory_node_links (entry_id, node_id, source) "
+                         "VALUES (?, ?, 'backfill')", (entry_id, unsorted[scope]))
+            touched.add(unsorted[scope])
+
+        if touched:
+            conn.execute("SAVEPOINT v8_keywords")
+            factory = conn.row_factory
+            conn.row_factory = sqlite3.Row
+            try:
+                try:
+                    from . import memory_tree
+                except ImportError:
+                    import memory_tree
+                for node_id in sorted(touched):
+                    memory_tree.rebuild_keywords(node_id, conn=conn)
+                conn.execute("RELEASE v8_keywords")
+            except Exception:
+                conn.execute("ROLLBACK TO v8_keywords")
+                conn.execute("RELEASE v8_keywords")
+            finally:
+                conn.row_factory = factory
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migrate_type_constraint),
@@ -617,6 +751,7 @@ MIGRATIONS = [
     (5, _migration_5_repair_access_log_fk),
     (6, _migration_6_memory_tree),
     (7, _migration_7_text_ids),
+    (8, _migration_8_split_global),
 ]
 
 
@@ -649,14 +784,25 @@ def _tag_list(tags) -> List[str]:
     return [t.strip() for t in tags if isinstance(t, str)]
 
 
+def _split_global(tags) -> str:
+    """Where a 'global' entry goes since migration 8 (SIMP-D1-180): 'you'
+    when its tags hold kind:you, else 'simplex_mind'."""
+    return YOU_SCOPE if "kind:you" in _tag_list(tags) else BRAIN_SCOPE
+
+
 def memory_prefix(scope: Optional[str], tags=None) -> str:
-    """The first segment of a memory id (SIMP-D1-180): scope 'global' gives
+    """The first segment of a memory id (SIMP-D1-180): scope 'you' gives
+    USER, 'simplex_mind' SIMP; 'global' (a row read before migration 8) gives
     USER when the tags hold kind:you, else SIMP; a project registered in
     projects.yaml gives its ticket prefix; any other scope gives itself
     upper-cased with everything but A-Z and 0-9 removed, MEM when nothing is
     left. Registration is read from projects.yaml itself (load_projects), so
     an unregistered name never falls back to the brain's SIMP."""
     scope = (scope or "global").strip()
+    if scope == "you":
+        return "USER"
+    if scope == "simplex_mind":
+        return "SIMP"
     if scope == "global":
         return "USER" if "kind:you" in _tag_list(tags) else "SIMP"
     proj = _resolver().load_projects().get(scope)
@@ -736,40 +882,106 @@ def normalize_datetime(value: Optional[str]) -> Optional[str]:
     raise ValueError(f"unrecognised date {value!r} — use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS")
 
 
+BRAIN_SCOPE = 'simplex_mind'   # the session's scope with no project active (SIMP-D1-180)
+YOU_SCOPE = 'you'               # rules about how the user works, seen from every scope
+
+
 def _default_scope() -> str:
-    """Resolve 'auto' scope: the active project's name, or 'global' on the
-    brain branches. A resolver failure fails open to '*' (unfiltered) —
-    availability beats precision for recall."""
+    """Resolve 'auto' scope: the active project's name, or 'simplex_mind' on
+    the brain branches (no project active). A resolver failure fails open to
+    '*' (unfiltered) — availability beats precision for recall."""
     try:
         try:
             from ..project_resolver import get_active_project
         except ImportError:
             from project_resolver import get_active_project
         active = get_active_project()
-        return active['name'] if active else 'global'
+        return active['name'] if active else BRAIN_SCOPE
     except Exception:
         return '*'
+
+
+def _session_scope(scope: Optional[str]) -> str:
+    """A scope value as the session's scope: None and 'auto' resolve
+    (_default_scope, '*' on a resolver failure); 'global', the name before
+    migration 8, reads as 'simplex_mind'; anything else passes through."""
+    if scope in (None, 'auto'):
+        scope = _default_scope()
+    return BRAIN_SCOPE if scope == 'global' else scope
+
+
+def visible_scopes(scope: Optional[str]) -> Optional[tuple]:
+    """The scopes an entry of `scope` (or a session in it) sees: itself plus
+    'you'; 'you' alone for 'you'; None (every scope) for '*'. 'auto', None and
+    'global' as _session_scope reads them."""
+    scope = _session_scope(scope)
+    if scope == '*':
+        return None
+    return (YOU_SCOPE,) if scope == YOU_SCOPE else (scope, YOU_SCOPE)
 
 
 def scope_predicate(project_scope: str = 'auto'):
     """The one active-memory predicate every read path shares (SIMP-D2-037):
     active + unexpired + scope-visible. Returns (sql_fragment, params).
 
-    project_scope values:
-        'auto'   — resolve from the active project (default for all readers)
-        '<name>' — that project's entries plus 'global'
-        'global' — global entries only (brain branches resolve to this)
+    project_scope values (visible_scopes):
+        'auto'   — the session's scope (the active project, else
+                   'simplex_mind') plus 'you'; the listing default
+        '<name>' — that scope's entries plus 'you' ('simplex_mind' too)
+        'you'    — 'you' entries only
+        'global' — read as 'simplex_mind' (the name before migration 8)
         '*'      — no scope filter (--all-projects)
     Centralizing this is what fixed expiry being honored by list but ignored
     by every search path."""
-    if project_scope == 'auto':
-        project_scope = _default_scope()
     sql = 'is_active = 1 AND (expires_at IS NULL OR expires_at > datetime("now"))'
-    if project_scope == '*':
+    scopes = visible_scopes(project_scope)
+    if scopes is None:
         return sql, []
-    if project_scope == 'global':
-        return sql + " AND scope = 'global'", []
-    return sql + " AND scope IN (?, 'global')", [project_scope]
+    return sql + f" AND scope IN ({', '.join('?' * len(scopes))})", list(scopes)
+
+
+def scope_is_near(scope: Optional[str], current: Optional[str], cfg=None, named=()) -> bool:
+    """True when a memory of `scope` is near the session scope `current`
+    (review fix 4, SIMP-D1-180): the current scope, 'you', or a scope in
+    `named` while cfg.name_boost is on; every scope when current is '*'.
+    Recall's unsorted tier admits a memory that is not near only on its
+    weighted score (memory_recall.analyse). Same readings as scope_weight."""
+    current = _session_scope(current)
+    if current == '*':
+        return True
+    scope = BRAIN_SCOPE if scope == 'global' else scope
+    if scope in (current, YOU_SCOPE):
+        return True
+    try:
+        from . import memory_tree
+    except ImportError:
+        import memory_tree
+    return bool(memory_tree.resolve_config(cfg).name_boost and scope in named)
+
+
+def scope_weight(scope: Optional[str], current: Optional[str], cfg=None, named=()) -> float:
+    """The factor recall and search put on a memory of `scope` seen from the
+    session scope `current` (SIMP-D1-180: current project > you > other
+    projects): 1.0 for the current scope, and for a scope in `named`
+    (memory_tree.named_scopes: the user named it) while cfg.name_boost is on;
+    cfg.root_you for 'you'; cfg.root_other for any other (cfg a
+    memory_tree.RecallConfig, None = LIVE, as memory_tree.walk_roots weighs
+    the tree roots). `current` '*' weighs every scope 1.0; 'auto', None and
+    'global' as _session_scope reads them, and so is a 'global' `scope`."""
+    current = _session_scope(current)
+    if current == '*':
+        return 1.0
+    scope = BRAIN_SCOPE if scope == 'global' else scope
+    if scope == current:
+        return 1.0
+    try:
+        from . import memory_tree
+    except ImportError:
+        import memory_tree
+    cfg = memory_tree.resolve_config(cfg)
+    if scope == YOU_SCOPE:
+        return cfg.root_you
+    return 1.0 if cfg.name_boost and scope in named else cfg.root_other
 
 
 def row_to_dict(row) -> Optional[Dict]:
@@ -813,9 +1025,13 @@ def add_entry(
         tags: Optional list of tags
         context: Optional context about when/why this was learned
         expires_at: Optional expiration datetime
-        scope: 'global' or a project name. None resolves from the active
-               project (SIMP-D2-037) — pass 'global' explicitly to write a
-               cross-project fact from inside a project session.
+        scope: a project name, 'simplex_mind' or 'you'. None resolves from
+               the active project, else 'simplex_mind' (SIMP-D2-037,
+               SIMP-D1-180) — pass 'you' explicitly for a rule about how the
+               user works, true everywhere. 'global' (an old caller, a
+               distiller candidate queued before migration 8) is stored as
+               migration 8 sorts it: 'you' with the tag kind:you, else
+               'simplex_mind'.
         provenance: who wrote this ('agent', 'user', 'distiller', ...)
         authored_at: when the fact was decided (SIMP-D2-093); None = now,
                the same instant as created_at. Any shape normalize_datetime
@@ -878,7 +1094,9 @@ def _insert_entry(conn, content: str, entry_type: str = 'fact', source: str = 's
 
     scope = resolve_scope(scope)
     if not isinstance(scope, str) or not scope.strip():
-        return {"success": False, "error": f"Invalid scope {scope!r} — 'global' or a project name"}
+        return {"success": False, "error": f"Invalid scope {scope!r} — a project name, 'simplex_mind' or 'you'"}
+    if scope.strip() == 'global':
+        scope = _split_global(tags)
     if not isinstance(provenance, str) or not provenance.strip():
         return {"success": False, "error": f"Invalid provenance {provenance!r}"}
 
@@ -907,12 +1125,13 @@ def _insert_entry(conn, content: str, entry_type: str = 'fact', source: str = 's
 
 
 def resolve_scope(scope: Optional[str]) -> Optional[str]:
-    """None -> the active project's name (else 'global'); the resolver's
-    failure wildcard '*' is never stored. Explicit values pass through."""
+    """None -> the active project's name (else 'simplex_mind'); the
+    resolver's failure wildcard '*' is never stored. Explicit values pass
+    through."""
     if scope is None:
         scope = _default_scope()
         if scope == '*':
-            scope = 'global'
+            scope = BRAIN_SCOPE
     return scope
 
 
@@ -967,12 +1186,13 @@ def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
     read path while entry_chain() can still walk it. The successor's context
     records 'supersedes <old id>'. old_id is any form resolve_id accepts.
 
-    Scope rule: allowed when the scopes are equal or the successor is
-    'global' (widening); refused when it would narrow (a global fact replaced
-    by a project-scoped one would vanish for every other project — pass
-    scope='global') and across two different projects (separate pools —
-    retire the old one explicitly instead). Refused when old_id is missing or
-    already superseded. A refusal writes nothing."""
+    The successor is written in new_entry's scope, or in the predecessor's
+    when none is given (review fix 2, SIMP-D1-180). Across scopes it is the
+    same (user ruling 2026-10-31): the predecessor keeps the superseded_by
+    pointer (a text id names its scope, so the pointer can be followed when
+    scopes live in separate files), and the message names both scopes.
+    Refused when old_id is missing, inactive or already superseded. A
+    refusal writes nothing."""
     conn = get_connection()
     try:
         cursor = conn.cursor()
@@ -991,19 +1211,11 @@ def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
         if not old.get('is_active'):
             return {"success": False, "error": f"Memory entry {old_id} is inactive (retired) — nothing to supersede"}
 
-        new_scope = resolve_scope(new_entry.get('scope'))
-        old_scope = old.get('scope') or 'global'
-        if new_scope != old_scope and new_scope != 'global':
-            if old_scope == 'global':
-                return {"success": False,
-                        "error": (f"Refused: {old_id} is global and the replacement is scoped to "
-                                  f"'{new_scope}' — narrowing would hide the fact from every other "
-                                  f"project. Pass --scope global to replace it, or write the new "
-                                  f"entry without --supersedes.")}
-            return {"success": False,
-                    "error": (f"Refused: {old_id} belongs to project '{old_scope}', the replacement to "
-                              f"'{new_scope}' — separate pools. Write the new entry on its own and "
-                              f"retire {old_id} explicitly (simplex memory retire {old_id} --reason ...).")}
+        old_scope = old.get('scope')
+        # No scope given: the successor stays where the fact was (review fix 2).
+        new_scope = old_scope if new_entry.get('scope') is None else new_entry['scope']
+        if new_scope == 'global':
+            new_scope = _split_global(new_entry.get('tags'))
         new_entry['scope'] = new_scope
 
         marker = f"supersedes {old_id}"
@@ -1026,7 +1238,11 @@ def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
                        (old_id, 'update'))
         conn.commit()
         res['superseded'] = old_id
-        res['message'] = f"Memory entry created with ID {new_id}, superseding {old_id}"
+        if new_scope == old_scope:
+            res['message'] = f"Memory entry created with ID {new_id}, superseding {old_id}"
+        else:
+            res['message'] = (f"Memory entry created with ID {new_id}, superseding {old_id} (scope {old_scope}) "
+                              f"by {new_id} (scope {new_scope})")
         _refresh_tree_keywords(old_id)
         return res
     finally:
@@ -1172,7 +1388,7 @@ def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3
         for r in rows:
             cov = len(q & set(tokenize(r["content"] or ""))) / len(q)
             if cov >= min_coverage:
-                hits.append((r["rowid"], {"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or "global",
+                hits.append((r["rowid"], {"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or BRAIN_SCOPE,
                                           "snippet": _snippet(r["content"]),
                                           "signal_tokens": len(q)}))
         # Ties go to the older entry: rowid order is filing order (SIMP-D1-180).
@@ -1275,8 +1491,8 @@ def list_entries(
         limit: Max results
         offset: Pagination offset
         min_importance: Minimum importance level
-        project_scope: see scope_predicate() — 'auto' scopes to the active
-                       project + global; '*' disables (SIMP-D2-037)
+        project_scope: see scope_predicate() — 'auto' scopes to the
+                       session's scope + 'you'; '*' disables (SIMP-D2-037)
 
     Returns:
         dict with entries array
@@ -1412,22 +1628,26 @@ def update_entry(entry_id: Union[str, int], **kwargs) -> Dict[str, Any]:
     given = entry_id
     entry_id = _resolve_on(conn, given)
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
-    if not cursor.fetchone():
+    current = cursor.fetchone()
+    if not current:
         conn.close()
         return {"success": False, "error": f"Memory entry {given} not found"}
 
-    # Scope rule of the memory tree (R8, SIMP-L3-031 F7): a project entry sits
-    # only under its own scope's nodes, a global one anywhere. A scope change
-    # that would break it for a node the entry hangs under is refused.
+    # Scope rule of the memory tree (R8, SIMP-L3-031 F7; SIMP-D1-180): an
+    # entry sits only under its own scope's nodes. A scope change that would
+    # break it for a node the entry hangs under is refused. 'global' is
+    # stored as migration 8 sorts it (add_entry).
+    if kwargs.get('scope') == 'global':
+        kwargs['scope'] = _split_global(kwargs.get('tags', current['tags']))
     new_scope = kwargs.get('scope')
-    if 'scope' in kwargs and new_scope != 'global':
+    if 'scope' in kwargs:
         clash = [n['path'] for n in _linked_nodes(conn, entry_id, active_only=True) if n['scope'] != new_scope]
         if clash:
             conn.close()
             return {"success": False,
                     "error": (f"Refused: memory entry {entry_id} hangs under {', '.join(clash)}, outside scope "
-                              f"'{new_scope}' — a project entry may only sit under its own scope's nodes. "
-                              f"Unlink it first (simplex memory tree unlink {entry_id} <path>), or keep it global.")}
+                              f"'{new_scope}' — an entry may only sit under its own scope's nodes. "
+                              f"Unlink it first (simplex memory tree unlink {entry_id} <path>).")}
 
     updates = []
     values = []

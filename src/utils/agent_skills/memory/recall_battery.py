@@ -72,7 +72,8 @@ SWEEP_FLOORS = tuple(round(0.50 + 0.05 * i, 2) for i in range(10))   # 0.50 ... 
 # SIMP-D1-172 and runs V6 since SIMP-D1-173 (memory #547).
 _ROUND4 = memory_tree.RecallConfig(
     w_prompt=1.0, w_turns=(0.6, 0.4, 0.25), w_ticket=0.5, terms_per_source=8,
-    root_project=1.0, root_global=0.7, inherit=0.3, trickle=0.05, own_full=0.8, term_max=0.5,
+    root_project=1.0, root_you=0.7, root_other=0.6, name_boost=True, inherit=0.3, trickle=0.05, own_full=0.8,
+    term_max=0.5,
     w_meaning=0.5, cos_base=0.6, text_base=0.7, imp_step=0.05, show_floor=0.9, unsorted_gate=0.9,
     node_min_terms=1, min_text=0.0, restore_power=0.0,
     max_entries=4, max_chars=4000, max_per_node=2, min_bm25=0.35, strong_bm25=0.6, min_hits=2,
@@ -167,6 +168,8 @@ def _case(n: int, raw, seen: dict, problems: list):
         problems.append(f"{where}: tickets is not a list of {{id, title, subject}}")
     checkable = all(k in raw for k in ("scope", "created_at", "must_show", "ok_to_show"))
     scope = raw.get("scope")
+    if scope == "global":   # a case written before migration 8 (SIMP-D1-180): the brain's scope then
+        scope = memory_db.BRAIN_SCOPE
     if "scope" in raw and (not isinstance(scope, str) or not scope.strip()):
         problems.append(f"{where}: scope is not a text")
         checkable = False
@@ -174,7 +177,8 @@ def _case(n: int, raw, seen: dict, problems: list):
         problems.append(f"{where}: scope 'auto' depends on the checkout's branch; name the scope")
         checkable = False
     elif "scope" in raw and scope not in memory_tree.known_scopes():
-        # An unknown scope reads as a global-only pool and tree: a quiet case would pass for free.
+        # An unknown scope has no tree of its own and weighs every memory as another project's:
+        # a quiet case would pass for free.
         problems.append(f"{where}: scope {scope!r} is not a registered scope: one of "
                         f"{', '.join(memory_tree.known_scopes())}")
     created = raw.get("created_at")
@@ -258,8 +262,9 @@ def check_against_db(cases: list, problems: list) -> None:
     integer id is an id from before v7, found by old_id on a migrated copy),
     in the case itself, so the run compares stored ids; an id that does not
     resolve is kept and reported as not existing. Then: the id exists, it was
-    created at or before the case, it is visible from the case's scope
-    (memory_db.scope_predicate), its importance reaches MIN_IMPORTANCE, and a
+    created at or before the case, it is in the recall pool (active and
+    unexpired; the pool spans every scope, memory_recall.POOL_SCOPE), its
+    importance reaches MIN_IMPORTANCE, and a
     must_show event is not older than EVENT_MAX_AGE_DAYS at the case's time
     (candidates() leaves it out of the pool: a MISS under every variant)."""
     con = sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
@@ -289,7 +294,7 @@ def check_against_db(cases: list, problems: list) -> None:
                         problems.append(f"{case['where']}: memory {mid} is in both must_show and ok_to_show")
             when = datetime.strptime(case["created_at"], TIME_FORMAT)
             stale_before = (when - timedelta(days=memory_recall.EVENT_MAX_AGE_DAYS)).strftime(TIME_FORMAT)
-            pred_sql, pred_params = memory_db.scope_predicate(case["scope"])
+            pred_sql, pred_params = memory_db.scope_predicate(memory_recall.POOL_SCOPE)
             visible = {r[0] for r in con.execute(f"SELECT id FROM memory_entries WHERE {pred_sql}", pred_params)}
             for key in ("must_show", "ok_to_show"):
                 for mid in case[key]:
@@ -302,7 +307,7 @@ def check_against_db(cases: list, problems: list) -> None:
                                         f"after the case ({case['created_at']})")
                     if mid not in visible:
                         problems.append(f"{case['where']}: {key} memory {mid} (scope {entry['scope']}) is not "
-                                        f"visible from scope {case['scope']} (inactive, expired or another scope)")
+                                        f"in the recall pool (inactive or expired)")
                     if (entry["importance"] or 0) < memory_recall.MIN_IMPORTANCE:
                         problems.append(f"{case['where']}: {key} memory {mid} has importance {entry['importance']}, "
                                         f"below MIN_IMPORTANCE {memory_recall.MIN_IMPORTANCE}")
@@ -339,10 +344,11 @@ def _embedder():
 
 
 def case_pool(case: dict) -> list:
-    """The hook's pool for the case's scope as it stood at the case's time:
-    candidates() aged from created_at, minus every entry created after it."""
+    """The hook's pool as it stood at the case's time: candidates() over every
+    scope (memory_recall.POOL_SCOPE; the case's scope orders it in decide),
+    aged from created_at, minus every entry created after it."""
     when = datetime.strptime(case["created_at"], TIME_FORMAT).replace(tzinfo=timezone.utc)
-    pool = memory_recall.candidates(set(), case["scope"], now=when)
+    pool = memory_recall.candidates(set(), memory_recall.POOL_SCOPE, now=when)
     return [e for e in pool if str(e.get("created_at") or "") <= case["created_at"]]
 
 
@@ -352,9 +358,11 @@ def case_specificity(case: dict) -> dict:
 
 
 def decide(case: dict, cfg, pool: list, specificity: dict, embed=None) -> dict:
-    """memory_recall.decide() for the case under `cfg` (a RecallConfig)."""
+    """memory_recall.decide() for the case under `cfg` (a RecallConfig), with
+    the scopes the case's prompt and turns name (memory_tree.named_scopes)."""
     terms = memory_tree.situation(case["prompt"], case["turns"], case["tickets"], specificity, cfg=cfg)
-    return memory_recall.decide(case["prompt"], pool, terms, case["scope"], embed=embed, cfg=cfg)
+    return memory_recall.decide(case["prompt"], pool, terms, case["scope"], embed=embed, cfg=cfg,
+                                named=memory_tree.named_scopes([case["prompt"], *case["turns"]]))
 
 
 class EmbeddingUnavailable(RuntimeError):
@@ -375,8 +383,12 @@ def _decision_lit(case: dict, cfg, pool: list, specificity: dict, embed=None):
     """decision() and what the walk routed, from decide(): {"lit": [(path, own
     match)] brightest first, "unsorted_open": whether the unsorted tier opened,
     "unsorted": the pool ids in the unsorted tier (under an unsorted node, a
-    root only, or unfiled)}. V0 walks no tree: nothing lit, the tier closed."""
+    root only, or unfiled)}. V0 walks no tree: nothing lit, the tier closed;
+    it reads only the case's scope plus you of the pool."""
     if cfg is None:
+        # V0 keeps the pool the old hook had live: the case's scope plus you, unweighted (review fix 1).
+        seen = memory_db.visible_scopes(case["scope"])
+        pool = [e for e in pool if seen is None or e.get("scope") in seen]
         result = memory_recall.analyse(case["prompt"], pool, embed=embed, cfg=V0_CFG)
         return ([r["entry"]["id"] for r in result["rows"] if r["path"] != "none"][:V0_TAKE], result["embed"],
                 {"lit": [], "unsorted_open": False, "unsorted": []})
@@ -460,8 +472,8 @@ def refile(cases: list, lit: dict) -> list:
     and that the memory may link under (memory_tree's scope rule,
     check_link), through memory_tree.link. A node lit by inheritance alone is
     skipped (rulings R9, R9b): an unmatched level-1 node at INHERIT is
-    brighter than a matched child under it, or than a matched global node
-    behind the project's root. No such node: the memory is not refiled.
+    brighter than a matched child under it, or than a matched node under
+    another root behind the project's. No such node: the memory is not refiled.
     [(case id, memory id, path or None, already linked)]."""
     out = []
     for case in cases:

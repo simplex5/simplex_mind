@@ -260,7 +260,7 @@ class _TermScorer:
                           "is_active INTEGER, expires_at DATETIME)")
         self.conn.execute("CREATE TABLE memory_node_links (entry_id TEXT, node_id INTEGER)")
         self.conn.executemany("INSERT INTO memory_entries VALUES (?, ?, ?, 1, ?)",
-                              [(r["id"], r["content"], r["scope"] or "global", r["expires_at"]) for r in rows])
+                              [(r["id"], r["content"], r["scope"] or memory_db.BRAIN_SCOPE, r["expires_at"]) for r in rows])
 
     def terms(self, members: List[str], scope: str) -> List[str]:
         self.conn.execute("DELETE FROM memory_node_links")
@@ -574,7 +574,7 @@ def draft(out_path: Optional[Path] = None, join: float = DRAFT_JOIN) -> Dict[str
     by_scope: Dict[str, List[sqlite3.Row]] = {}
     unplaced = []
     for r in rows:
-        scope = r["scope"] or "global"
+        scope = r["scope"] or memory_db.BRAIN_SCOPE
         if scope not in scopes:
             unplaced.append({"id": r["id"], "reason": f"scope '{scope}' is not a registered scope"})
             continue
@@ -659,12 +659,12 @@ def _check_ids(where: str, memories, path: str, scope: Optional[str], keep: bool
         if not entry["is_active"]:
             errors.append(f"{where}: memory {mid} is inactive (retired or superseded)")
             continue
-        entry_scope = entry["scope"] or "global"
+        entry_scope = entry["scope"] or memory_db.BRAIN_SCOPE
         if keep:
             error = memory_tree.check_link(entry_scope, path, conn=conn)
-        elif scope is not None and entry_scope not in (scope, "global"):
+        elif scope is not None and entry_scope != scope:
             error = (f"refused: the memory's scope is {entry_scope}, {path} is in scope {scope}; "
-                     f"a memory links under its own scope's nodes, or anywhere when global")
+                     f"a memory links under its own scope's nodes only")
         else:
             error = None
         if error:
@@ -980,7 +980,7 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
     tickets = _Subjects()
     try:
         for r in rows:
-            scope = r["scope"] or "global"
+            scope = r["scope"] or memory_db.BRAIN_SCOPE
             if scope not in scopes:
                 unplaced.append({"id": r["id"], "reason": f"scope '{scope}' is not a registered scope"})
                 continue
@@ -1171,7 +1171,7 @@ def _refresh_draft(src: Path, dst: Path, conn) -> Tuple[List[str], List[str]]:
         if member:
             mid = memory_db._resolve_on(conn, member.group(1))
             entry = entries.get(mid)
-            if entry is None or not entry["is_active"] or (entry["scope"] or "global") not in (scope, "global"):
+            if entry is None or not entry["is_active"] or (entry["scope"] or memory_db.BRAIN_SCOPE) != scope:
                 dropped.append(mid or member.group(1))
                 continue
         lines.append(line)
@@ -1335,7 +1335,7 @@ def _file_step(dry_run: bool, result: Dict[str, Any]) -> None:
     known = set(memory_tree.known_scopes())
     filable = []
     for r in rows:
-        scope = r["scope"] or "global"
+        scope = r["scope"] or memory_db.BRAIN_SCOPE
         if scope in known:
             filable.append(r)
         else:
@@ -1344,9 +1344,8 @@ def _file_step(dry_run: bool, result: Dict[str, Any]) -> None:
         result["filed"] = len(filable)
         return
     for r in filable:
-        # The memory's own scope only: an unattended run has no session, so a
-        # global memory never goes under whatever project is active then.
-        scope = r["scope"] or "global"
+        # The memory's own scope only (the rule of every write since SIMP-D1-180).
+        scope = r["scope"] or memory_db.BRAIN_SCOPE
         if memory_tree.file_auto(r["id"], r["content"] or "", scope, scopes=[scope]) is None:
             result["unfiled"] += 1
         else:

@@ -33,7 +33,7 @@ def world(mem_db, tmp_path, monkeypatch):
 
 
 def _add(db, content, entry_type="event", **kw):
-    kw.setdefault("scope", "global")
+    kw.setdefault("scope", "simplex_mind")
     res = db.add_entry(content, entry_type=entry_type, **kw)
     assert res.get("success"), res
     return res["entry"]["id"]
@@ -100,11 +100,24 @@ def test_duplicate_proposes_the_older_visible_twin(world):
     assert newer not in got
 
 
-def test_duplicate_in_a_narrower_scope_does_not_hide_a_global_fact(world):
+def test_duplicate_in_a_narrower_scope_does_not_hide_a_brain_fact(world):
     base = "the statusline script lives outside the repo in the user claude directory and never gets committed"
-    older = _add(world.db, base, entry_type="fact", scope="global")
+    older = _add(world.db, base, entry_type="fact", scope="simplex_mind")
     _add(world.db, base + " (re-verified)", entry_type="fact", scope="alpha")
     assert older not in _mine()
+
+
+def test_duplicate_rule_compares_within_the_scope_plus_you(world):
+    """SIMP-D1-180: a newer twin in 'you' covers a project's entry (you is seen from every scope);
+    a newer twin in simplex_mind, another project now, does not."""
+    base = "the user reads a table of ids before any prose summary and replies by id"
+    by_you = _add(world.db, base, entry_type="fact", scope="alpha")
+    _add(world.db, base + " (re-verified)", entry_type="fact", scope="you")
+    other = "the release checklist cadence is weekly on fridays and the calendar follows it"
+    by_brain = _add(world.db, other, entry_type="fact", scope="alpha")
+    _add(world.db, other + " (re-verified)", entry_type="fact", scope="simplex_mind")
+    got = _mine()
+    assert got[by_you]["rule"] == "duplicate-of" and by_brain not in got
 
 
 # ── queue mechanics ─────────────────────────────────────────────────────────
@@ -203,7 +216,7 @@ def test_a_queue_written_before_v7_is_read_by_its_old_ids(world, capsys):
     _set_old_id(world.db, a, 12)
     _set_old_id(world.db, b, 13)
     queued = dict(rule="closed-ticket", reason="cites ZZ-T9-001 (done 2026-08-01); reads as pending",
-                  snippet="Merge pending", type="event", importance=5, authored="2026-10-01", scope="global")
+                  snippet="Merge pending", type="event", importance=5, authored="2026-10-01", scope="simplex_mind")
     sweep.save_state({"pending": [dict(queued, id=12), dict(queued, id=99)],
                       "rejected": [dict(queued, id=13)], "applied": []})
     assert sweep.run() == 0
@@ -271,7 +284,7 @@ def test_review_drops_superseded_id_and_saves_state(world, capsys):
     a, b = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round",
                   "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round")
     res = world.db.supersede_entry(a, content="Widget batch merged 2026-09-01 (ZZ-T9-001)",
-                                   entry_type="event", scope="global")
+                                   entry_type="event", scope="simplex_mind")
     assert res.get("success"), res
     capsys.readouterr()                                      # discard the queueing run's output
     assert sweep.main(["--review"]) == 0

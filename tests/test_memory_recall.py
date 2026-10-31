@@ -1,5 +1,5 @@
 """memory_recall UserPromptSubmit hook (SIMP-D2-072): inject matching
-memory.db entries once per session, scoped to the active project + global,
+memory.db entries once per session, every scope ranked current > you > other,
 importance-floored, keyword-only when no embedder, access-tracked, fail-open."""
 import contextlib
 import io
@@ -98,14 +98,19 @@ def test_short_and_slash_prompts_are_skipped(recall_env):
     assert ("skipped", "short-or-command-prompt") in recall_env.events()
 
 
-def test_low_importance_and_other_project_entries_are_excluded(recall_env):
+def test_low_importance_entries_are_excluded_and_every_scope_ranks_by_priority(recall_env):
+    """The pool spans every scope (SIMP-D1-180): another project's memory is shown when nothing nearer
+    matches, and behind 'you' and the current project's on an equal match (current > you > other)."""
     recall_env.add("Unity NavMeshAgent enable-snap is async during validate (low).", importance=4)
-    recall_env.add("Unity NavMeshAgent enable-snap is async during validate (beta).", scope="beta")
     rc, out = recall_env.run(PROMPT)
     assert out is None
-    gid = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (global).", scope="global")
+    beta = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (beta).", scope="beta")
+    rc, out = recall_env.run(PROMPT, "b")
+    assert out["systemMessage"] == f"[memory-recall: {beta} unfiled]"
+    you = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (user).", scope="you")
+    alpha = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (alpha).")
     rc, out = recall_env.run(PROMPT, "g")
-    assert out["systemMessage"] == f"[memory-recall: {gid} unfiled]"
+    assert out["systemMessage"] == f"[memory-recall: {alpha} unfiled, {you} unfiled, {beta} unfiled]"
 
 
 def test_long_entries_are_capped_and_stop_at_max_chars(recall_env):
@@ -649,14 +654,14 @@ def test_hook_records_the_scope_it_decided_in(recall_env, on_branch):
     on_branch("master")
     recall_env.run(NAV_PROMPT, "on-master")
     assert [(r["session_id"], r["scope"]) for r in recall_env.recall_log()] == \
-        [("on-alpha", "alpha"), ("on-master", "global")]
+        [("on-alpha", "alpha"), ("on-master", "simplex_mind")]
 
 
 def test_eval_replays_a_project_miss_in_its_scope_from_another_branch(recall_env, on_branch,
                                                                        monkeypatch, capsys):
     eid = recall_env.add(NAV)                       # scope alpha
     _seed_miss(recall_env, eid, NAV_PROMPT, "sess-proj")
-    on_branch("master")                             # the current pool is global only
+    on_branch("master")                             # the current scope is simplex_mind
     lines = _eval(monkeypatch, capsys).splitlines()
     assert lines[0] == "MISSES: 1 case(s) — 1 hit, 0 miss, 0 skipped"
     assert lines[1].startswith(f"  HIT   memory {eid}  ") and "[scope" not in lines[1]
@@ -705,9 +710,10 @@ def test_eval_falls_back_to_the_current_pool_and_says_so(recall_env, on_branch, 
     _unscoped_miss(eid, "sess-nohistory")
     on_branch("master")
     lines = _eval(monkeypatch, capsys).splitlines()
-    assert lines[1].startswith(f"  MISS  memory {eid}  ")
-    assert lines[1].endswith("(not a candidate: scope alpha not visible in scope global)"
-                             "  [situation: prompt only]  [scope not recorded: replayed against the current pool]")
+    # the pool spans every scope since SIMP-D1-180: alpha's memory is a candidate from master too
+    assert lines[1].startswith(f"  HIT   memory {eid}  ")
+    assert lines[1].endswith("(unsorted, unfiled)  [situation: prompt only]  "
+                             "[scope not recorded: replayed against the current pool]")
 
 
 def test_eval_leaves_out_entries_created_after_the_prompt(recall_env, monkeypatch, capsys):
@@ -764,3 +770,99 @@ def test_eval_names_memory_db_when_memory_db_fails(recall_env, monkeypatch, caps
     monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain", "--eval"])
     assert memory_recall.main() == 1
     assert capsys.readouterr().out.startswith("ERROR memory.db could not be read: OperationalError")
+
+
+def test_the_unsorted_tier_weighs_each_candidate_by_its_scope(recall_env):
+    """SIMP-D1-180: an equal match scores x1.0 in the current project, x root_you in 'you' and
+    x root_other in any other project (simplex_mind included), the factor its tree root gets."""
+    from memory import memory_tree
+    ids = {scope: recall_env.add(f"Unity NavMeshAgent enable-snap is async during validate ({tag}).", scope=scope)
+           for scope, tag in (("alpha", "a"), ("you", "u"), ("beta", "b"), ("simplex_mind", "s"))}
+    pool = memory_recall.candidates(set(), memory_recall.POOL_SCOPE)
+    assert {e["id"] for e in pool} == set(ids.values())
+    rows = {r["entry"]["id"]: r for r in memory_recall.decide(PROMPT, pool, None, "alpha")["rows"]}
+    raw = rows[ids["alpha"]]["score"]
+    assert raw > 0 and {rows[i]["bm25"] for i in ids.values()} == {rows[ids["alpha"]]["bm25"]}   # equal matches
+    assert rows[ids["you"]]["score"] == pytest.approx(raw * memory_tree.ROOT_YOU)
+    assert rows[ids["beta"]]["score"] == pytest.approx(raw * memory_tree.ROOT_OTHER)
+    assert rows[ids["simplex_mind"]]["score"] == pytest.approx(raw * memory_tree.ROOT_OTHER)
+    # from develop the brain is the current scope and alpha another project
+    rows = {r["entry"]["id"]: r for r in memory_recall.decide(PROMPT, pool, None, "simplex_mind")["rows"]}
+    assert rows[ids["simplex_mind"]]["score"] == pytest.approx(raw)
+    assert rows[ids["alpha"]]["score"] == pytest.approx(raw * memory_tree.ROOT_OTHER)
+    # analyse() on its own (no scope) weighs nothing
+    flat = {r["entry"]["id"]: r["score"] for r in memory_recall.analyse(PROMPT, pool)["rows"]}
+    assert all(score == pytest.approx(raw) for score in flat.values())
+
+
+def test_a_named_project_weighs_like_the_current_one_in_the_unsorted_tier(recall_env):
+    """User ruling 2026-10-31 (SIMP-D1-180): naming a project in the prompt (or the last turns) lifts its
+    memories to the current project's weight; unnamed, it weighs root_other."""
+    from memory import memory_tree
+    memory_tree.add_node("simplex_mind/tools", description="torque wrench")   # simplex_mind gets a root
+    alpha = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (a).")
+    brain = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (s).", scope="simplex_mind")
+    pool = memory_recall.candidates(set(), memory_recall.POOL_SCOPE)
+
+    def scores(prompt, **kw):
+        rows = {r["entry"]["id"]: r for r in memory_recall.decide(prompt, pool, None, "alpha", **kw)["rows"]}
+        return rows[alpha]["score"], rows[brain]["score"]
+    current, other = scores(PROMPT)
+    assert other == pytest.approx(current * memory_tree.ROOT_OTHER)
+    current, named = scores(PROMPT + " in simplex mind")                       # named in the prompt itself
+    assert named == pytest.approx(current)
+    current, named = scores(PROMPT, named=("simplex_mind",))                  # named in a turn (the hook's)
+    assert named == pytest.approx(current)
+    off = memory_tree.RecallConfig(name_boost=False)
+    current, other = scores(PROMPT + " in simplex mind", cfg=off)
+    assert other == pytest.approx(current * memory_tree.ROOT_OTHER)
+
+
+def test_the_hook_reads_named_scopes_from_the_prompt_and_its_last_turns(recall_env, monkeypatch):
+    seen = {}
+    real = memory_recall.decide
+
+    def spy(prompt, pool, terms=None, scope=None, embed=None, cfg=None, named=None):
+        seen["named"] = named
+        return real(prompt, pool, terms, scope, embed, cfg, named)
+    monkeypatch.setattr(memory_recall, "decide", spy)
+    monkeypatch.setattr(memory_recall, "_live_turns", lambda prompt, path, cfg=None: ["see ALPH-T9-001 first"])
+    recall_env.add("Unity NavMeshAgent enable-snap is async during validate.")
+    recall_env.run(PROMPT)
+    assert seen.get("named") == ("alpha",), recall_env.events()
+
+
+def _flat(content, scope, eid, embedding=None):
+    from memory import embed_memory
+    return {"id": eid, "type": "fact", "content": content, "importance": 7, "scope": scope,
+            "created_at": "2026-01-01 00:00:00",
+            "embedding": embed_memory.embedding_to_bytes(embedding) if embedding else None}
+
+
+def test_a_far_memory_takes_only_the_combined_path_on_its_weighted_score(fake_projects):
+    """Review fix 4: a memory of another, unnamed project is admitted in the unsorted tier only through
+    the combined path on its weighted score; the kw and emb shortcuts stay for alpha, named scopes and you."""
+    from memory import memory_tree
+    full = "Unity NavMeshAgent enable-snap is async during validate when enabling the agent."
+    part = "Unity navmesh agent snap notes."
+    pool = [_flat(full, "alpha", "A1"), _flat(part, "beta", "B2"), _flat(part, "you", "U2")]
+    rows = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool, embed=lambda p: None,
+                                                                scope="alpha")["rows"]}
+    b = rows["B2"]["bm25"]
+    assert memory_recall.MIN_BM25 <= b and b * memory_tree.ROOT_OTHER < memory_recall.MIN_COMBINED   # kw once
+    assert (rows["A1"]["path"], rows["U2"]["path"], rows["B2"]["path"]) == ("kw", "kw", "none")
+    named = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool, embed=lambda p: None, scope="alpha",
+                                                                 named=("beta",))["rows"]}
+    assert named["B2"]["path"] == "kw"                                         # named: near again
+    # equal full matches: the far one still gets in through the combined path (0.6 x 1.0 >= 0.45)
+    pool2 = [_flat(full, "alpha", "A1"), _flat(full + " (b)", "beta", "B1")]
+    rows2 = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool2, embed=lambda p: None,
+                                                                 scope="alpha")["rows"]}
+    assert (rows2["A1"]["path"], rows2["B1"]["path"]) == ("kw", "combined")
+    # the cosine rescue: words shared with nothing, the meaning alone; only the near memory takes it
+    vec = [1.0, 0.0, 0.0]
+    pool3 = [_flat("Something else entirely here.", "beta", "B3", vec),
+             _flat("Something different entirely here.", "you", "U3", vec)]
+    rows3 = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool3, embed=lambda p: vec,
+                                                                 scope="alpha")["rows"]}
+    assert rows3["U3"]["path"] == "emb" and rows3["B3"]["path"] == "none" and rows3["B3"]["cos"] >= 0.99

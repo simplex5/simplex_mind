@@ -554,8 +554,9 @@ def check_preference(prompt: str, last_mem, state: dict, reasons: dict) -> str:
             out.append(
                 f"- PREFERENCE/CORRECTION DETECTED (regex match on this prompt: \"{phrase}\"): if this "
                 f"prompt corrects your approach or states a durable preference, write it to memory.db NOW "
-                f"via memory_write.py (type preference or decision, declarative phrasing, --scope global "
-                f"if it applies beyond this project) before continuing. If it is not one, ignore this line.")
+                f"via memory_write.py (type preference or decision, declarative phrasing, --scope you "
+                f"if it is about how the user works everywhere) before continuing. If it is not one, ignore "
+                f"this line.")
     return "\n".join(out)
 
 

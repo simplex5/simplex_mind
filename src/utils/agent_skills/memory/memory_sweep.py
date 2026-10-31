@@ -20,7 +20,7 @@ Rules (rank order; one candidate per entry, the first rule that matches):
                     NOT closed — no proposal.
     duplicate-of    a NEWER active entry covers >= DUP_COVERAGE of this one's
                     content tokens (memory_db.find_similar_entries) and is
-                    visible wherever this one is (same scope, or global).
+                    visible wherever this one is (same scope, or 'you').
                     The OLDER entry is proposed.
     stale-event     type event, COALESCE(authored_at, created_at) older than
                     STALE_EVENT_DAYS, importance <= STALE_EVENT_MAX_IMPORTANCE
@@ -247,11 +247,11 @@ def rule_duplicate_of(row: dict, by_id: dict, order: dict = None) -> str:
     Newer = written later: `order` maps id -> rowid (None = read it)."""
     order = _rowids() if order is None else order
     hits = memory_db.find_similar_entries(row.get("content") or "", min_coverage=DUP_COVERAGE, limit=5)
-    my_scope = row.get("scope") or "global"
+    seen = memory_db.visible_scopes(row.get("scope") or memory_db.BRAIN_SCOPE)
     for h in hits:
         if order.get(h["id"], -1) <= order.get(row["id"], -1):
             continue                      # older or itself — the older one is the candidate
-        if h["scope"] not in (my_scope, "global"):
+        if seen is not None and h["scope"] not in seen:
             continue                      # the twin is invisible where this one is seen
         newer = by_id.get(h["id"])
         when = f" ({_authored(newer)})" if newer else ""
@@ -278,7 +278,7 @@ def _candidate(row: dict, rule: str, reason: str) -> dict:
         "id": row["id"], "rule": rule, "reason": reason,
         "snippet": memory_db._snippet(row.get("content")),
         "type": row.get("type"), "importance": row.get("importance"),
-        "authored": _authored(row), "scope": row.get("scope") or "global",
+        "authored": _authored(row), "scope": row.get("scope") or memory_db.BRAIN_SCOPE,
     }
 
 

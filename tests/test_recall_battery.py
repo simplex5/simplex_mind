@@ -2,7 +2,7 @@
 snapshot | check | run`. Every test builds a tiny tree and pool in a temp
 memory.db (the "live" database here), copies it to a snapshot with the
 snapshot command, and runs against the snapshot under memory_db.use_db.
-A fake projects.yaml gives the scopes 'global' and 'alpha'; embeddings are
+A fake projects.yaml gives the scopes 'simplex_mind', 'you' and 'alpha'; embeddings are
 stubbed, so no model is loaded."""
 import hashlib
 import sqlite3
@@ -32,7 +32,8 @@ OLD = "2026-01-01 00:00:00"      # every fixture memory's time
 CASE_AT = "2026-02-01 00:00:00"  # every fixture case's time
 # The live recall until SIMP-D1-172, every RecallConfig field: the battery's frozen base (V4, V0's flat fields).
 ROUND4 = {"w_prompt": 1.0, "w_turns": (0.6, 0.4, 0.25), "w_ticket": 0.5, "terms_per_source": 8,
-          "root_project": 1.0, "root_global": 0.7, "inherit": 0.3, "trickle": 0.05, "own_full": 0.8,
+          "root_project": 1.0, "root_you": 0.7, "root_other": 0.6, "name_boost": True, "inherit": 0.3,
+          "trickle": 0.05, "own_full": 0.8,
           "term_max": 0.5, "w_meaning": 0.5, "cos_base": 0.6, "text_base": 0.7, "imp_step": 0.05,
           "show_floor": 0.9, "unsorted_gate": 0.9, "max_entries": 4, "max_chars": 4000, "max_per_node": 2,
           "min_bm25": 0.35, "strong_bm25": 0.6, "min_hits": 2, "min_coverage": 0.34, "strong_coverage": 0.4,
@@ -52,7 +53,7 @@ def _sha(path: Path) -> str:
 @pytest.fixture
 def bat(tmp_path, monkeypatch, mem_db, fake_projects, on_branch):
     """A tree (alpha/internal-baffles, paint-shop, wiring), the baffle memory
-    under it, three unfiled navmesh memories, an unfiled global memory and two
+    under it, three unfiled navmesh memories, an unfiled simplex_mind memory and two
     events, all dated OLD; its snapshot (the snapshot command); and a battery
     file writer."""
     from memory import embed_memory
@@ -78,14 +79,14 @@ def bat(tmp_path, monkeypatch, mem_db, fake_projects, on_branch):
                        ("alpha/wiring", "wire harness routing and connector pinouts"),
                        ("alpha/storage", "warehouse shelving"),
                        ("alpha/storage/crates", "crate labels and pallet barcodes"),
-                       ("global/ops", "office logistics"),
-                       ("global/ops/release", "release checklist cadence calendar")):
+                       ("simplex_mind/ops", "office logistics"),
+                       ("simplex_mind/ops/release", "release checklist cadence calendar")):
         assert memory_tree.add_node(path, description=desc, allow_similar=True)["success"]
     ids = SimpleNamespace()
     ids.baffle = add(BAFFLE_MEMORY, importance=9)
     assert memory_tree.link(ids.baffle, "alpha/internal-baffles")["success"]
     ids.navs = [add(text) for text in NAVS]
-    ids.glob = add("The release checklist cadence is weekly on Fridays.", scope="global")
+    ids.glob = add("The release checklist cadence is weekly on Fridays.", scope="simplex_mind")
     ids.crate = add("Crates get their labels at the loading dock.")
     ids.low = add("A low-importance aside about the release checklist.", importance=3)
     ids.ev_old = add("Session event: the release checklist cadence was reviewed.", entry_type="event",
@@ -174,7 +175,7 @@ def test_check_reports_every_problem_in_one_run(bat, capsys):
         no_prompt,
         bat.case("D1", "miss", PROMPT, [99999]),
         bat.case("D1", "miss", PROMPT, [ids.baffle], created_at="2025-12-01 00:00:00"),
-        bat.case("V1", "miss", PROMPT, [ids.baffle], scope="global"),
+        bat.case("V1", "miss", PROMPT, [ids.glob], scope="global"),   # a case from before the split: fine
         bat.case("I1", "should_show", PROMPT, [ids.low]),
         bat.case("Q1", "short_task", PROMPT, [ids.baffle]),
         bat.case("K1", "hunch", PROMPT),
@@ -183,16 +184,15 @@ def test_check_reports_every_problem_in_one_run(bat, capsys):
     ])
     assert _main("check", "--file", path, "--db", bat.snap) == 1
     out = capsys.readouterr().out
-    assert out.startswith(f"ERROR 10 problem(s) in {path}:")
+    assert out.startswith(f"ERROR 9 problem(s) in {path}:")
     for expected in ("case 1 (X1) lacks prompt",
                      "case 3 (D1): id D1 listed twice (also case 2)",
                      "case 2 (D1): must_show memory 99999 does not exist in the snapshot",
                      f"must_show memory {ids.baffle} was created {OLD}, after the case (2025-12-01 00:00:00)",
-                     f"case 4 (V1): must_show memory {ids.baffle} (scope alpha) is not visible from scope global",
                      f"case 5 (I1): must_show memory {ids.low} has importance 3, below MIN_IMPORTANCE 6",
                      "case 6 (Q1): a short_task case must have an empty must_show",
                      "case 7 (K1): kind 'hunch' is not one of",
-                     "case 8 (U1): scope 'alpah' is not a registered scope: one of global, alpha",
+                     "case 8 (U1): scope 'alpah' is not a registered scope: one of simplex_mind, you, alpha",
                      f"case 9 (E1): must_show memory {ids.ev_old} is an event from {OLD}, more than "
                      "EVENT_MAX_AGE_DAYS (14) before the case: never in the pool"):
         assert expected in out, (expected, out)
@@ -429,6 +429,21 @@ def test_v0_is_analyses_first_two_admitted_rows(bat, monkeypatch, capsys):
     assert f"| S1 | should_show | {bat.ids.navs[0]} |" in out and "### as-built, V0 (floor -)" in out
 
 
+def test_v0_keeps_the_old_hooks_pool_the_cases_scope_plus_you(bat):
+    """Review fix 1 (SIMP-D1-180): V0 (and eval's "old" system) reads the pool the old hook had live, the
+    case's scope plus you, unweighted; the tree variants read every scope. GA asks from alpha for the
+    simplex_mind memory: V0 cannot see it; G1 asks from simplex_mind, where V0 sees it."""
+    cases = _loaded(bat, bat.good())
+    case = cases["GA"]
+    with bat.db.use_db(bat.snap):
+        pool = recall_battery.case_pool(case)
+        assert bat.ids.glob in {e["id"] for e in pool}                       # the pool spans every scope
+        v0 = recall_battery.admitted(case, None, pool, {})
+        g1 = recall_battery.admitted(cases["G1"], None, pool, {})
+        alpha_only = recall_battery.admitted(case, None, [e for e in pool if e["scope"] in ("alpha", "you")], {})
+    assert bat.ids.glob not in v0 and v0 == alpha_only and bat.ids.glob in g1
+
+
 def test_refiled_links_only_in_a_temp_copy(bat, monkeypatch, capsys):
     temp = bat.tmp / "system-temp"
     temp.mkdir()
@@ -448,11 +463,11 @@ def test_refiled_links_only_in_a_temp_copy(bat, monkeypatch, capsys):
     assert f"| R1 | {bat.ids.navs[2]} | alpha/paint-shop |" in out         # the node the prompt lights
     assert f"| S1 | {bat.ids.navs[0]} | not refiled |" in out              # R9: every node lit by INHERIT alone
     # R9b: a matched node behind brighter unmatched ones. C1 matches only alpha/storage/crates, under the
-    # unmatched alpha/storage (0.3); GA's global memory matches only global/ops/release (0.7 x 0.3 at most),
-    # behind the project's unmatched level-1 nodes at 0.3.
+    # unmatched alpha/storage (0.3); GA's simplex_mind memory matches only simplex_mind/ops/release (0.6 x 0.3
+    # at most, another project's root), behind the project's unmatched level-1 nodes at 0.3.
     assert f"| C1 | {bat.ids.crate} | alpha/storage/crates |" in out
-    assert f"| GA | {bat.ids.glob} | global/ops/release |" in out
-    assert f"| G1 | {bat.ids.glob} | global/ops/release (already linked) |" in out   # GA linked it first
+    assert f"| GA | {bat.ids.glob} | simplex_mind/ops/release |" in out
+    assert f"| G1 | {bat.ids.glob} | simplex_mind/ops/release (already linked) |" in out   # GA linked it first
     assert "## Tree as-built" not in out and "## Tree refiled" in out
 
 

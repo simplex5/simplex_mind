@@ -44,10 +44,34 @@ load_dotenv_if_available()
 # Import from sibling modules
 try:
     from .embed_memory import generate_embedding, bytes_to_embedding
-    from .memory_db import _resolve_on, get_connection, scope_predicate
+    from .memory_db import _resolve_on, get_connection, scope_predicate, scope_weight
 except ImportError:
     from embed_memory import generate_embedding, bytes_to_embedding
-    from memory_db import _resolve_on, get_connection, scope_predicate
+    from memory_db import _resolve_on, get_connection, scope_predicate, scope_weight
+
+
+def scope_weigher(project_scope: str = 'auto', query: str = ""):
+    """(the predicate scope to read, {scope: factor} function) of a search
+    (SIMP-D1-180): every scope is read; 'auto' or a scope name weighs each
+    memory by memory_db.scope_weight against that scope (the session's for
+    'auto'), a scope the query names (memory_tree.named_scopes) at 1.0;
+    '*' (--all-projects) weighs every memory 1.0."""
+    cache: Dict[Any, float] = {}
+    named = _named_scopes(query) if project_scope != '*' else ()
+
+    def weigh(scope) -> float:
+        if scope not in cache:
+            cache[scope] = scope_weight(scope, project_scope, named=named)
+        return cache[scope]
+    return '*', weigh
+
+
+def _named_scopes(query: str) -> tuple:
+    try:
+        from . import memory_tree
+    except ImportError:
+        import memory_tree
+    return memory_tree.named_scopes([query])
 
 
 def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
@@ -109,7 +133,7 @@ def get_all_embeddings(
     where_clause = ' AND '.join(conditions)
 
     cursor.execute(f'''
-        SELECT id, type, content, source, importance, embedding, created_at, tags
+        SELECT id, type, content, source, importance, embedding, created_at, tags, scope
         FROM memory_entries
         WHERE {where_clause}
         ORDER BY importance DESC
@@ -144,10 +168,13 @@ def semantic_search(
         limit: Maximum results to return
         threshold: Minimum similarity threshold (0-1)
         client: Optional OpenAI client
-        project_scope: see memory_db.scope_predicate() (SIMP-D2-037)
+        project_scope: every scope is searched (SIMP-D1-180); 'auto' (the
+               session's scope) or a scope name ranks by similarity x
+               memory_db.scope_weight against it (a scope the query names
+               at 1.0), '*' (--all-projects) by similarity alone. threshold reads the unweighted similarity.
 
     Returns:
-        dict with ranked results
+        dict with ranked results, each with its scope and its ranking score
     """
     # Generate query embedding
     embed_result = generate_embedding(query, client)
@@ -157,7 +184,8 @@ def semantic_search(
     query_embedding = embed_result['embedding']
 
     # Get all entries with embeddings
-    entries = get_all_embeddings(entry_type=entry_type, project_scope=project_scope)
+    read_scope, weigh = scope_weigher(project_scope, query)
+    entries = get_all_embeddings(entry_type=entry_type, project_scope=read_scope)
 
     if not entries:
         return {
@@ -184,12 +212,14 @@ def semantic_search(
                     "source": entry['source'],
                     "importance": entry['importance'],
                     "similarity": round(similarity, 4),
+                    "score": round(similarity * weigh(entry['scope']), 4),
+                    "scope": entry['scope'],
                     "created_at": entry['created_at'],
                     "tags": json.loads(entry['tags']) if entry['tags'] else None
                 })
 
-    # Sort by similarity (descending)
-    scored_entries.sort(key=lambda x: x['similarity'], reverse=True)
+    # Sort by the scope-weighted similarity (descending)
+    scored_entries.sort(key=lambda x: x['score'], reverse=True)
 
     # Limit results
     results = scored_entries[:limit]
@@ -282,7 +312,8 @@ def main():
                        help='Minimum similarity threshold (0-1)')
     parser.add_argument('--similar-to', help='Find entries similar to this ID (SIMP-M-D1-012, or an id from before v7)')
     parser.add_argument('--all-projects', action='store_true',
-                       help='Search across every project scope (default: active project + global)')
+                       help='Rank every scope by similarity alone (default: every scope, the active '
+                            "project's first, then 'you', then the others)")
 
     args = parser.parse_args()
 

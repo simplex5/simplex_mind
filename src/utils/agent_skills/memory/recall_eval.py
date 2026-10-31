@@ -24,7 +24,7 @@ Each message's scope is the one recall used, or would have used: the scope the
 memory-recall hook logged for it in hooks.db recall_log, else the session's
 SessionStart stamp, else the registered project whose transcript folder holds
 the session, else the project whose branch: is the message's git branch, else
-global. Default output: database/memory/eval/sample-<UTC>.json (gitignored).
+simplex_mind. Default output: database/memory/eval/sample-<UTC>.json (gitignored).
 
 pool runs on copies only (memory_db.use_db): --db must hold no memory tree,
 every --tree-db must hold one. --tree-db repeats (SIMP-D1-161, ruling R6): a
@@ -324,7 +324,7 @@ def candidates(since: str) -> list:
             continue
         seen.add(prompt)
         scope = (_logged_scope(logged, sid, prompt) or stamps.get(sid) or folders.get(source_file or "")
-                 or branches.get(branch or session_branch or "") or "global")
+                 or branches.get(branch or session_branch or "") or "simplex_mind")
         out.append({"session_id": sid, "uuid": uuid, "timestamp": ts, "scope": scope, "prompt": prompt})
     return out
 
@@ -782,7 +782,7 @@ def judge_prompt(m: dict, pool_ids: list, memories: dict):
         lines.append(f"[{label}] ({mem.get('type') or '?'}, written {str(mem.get('created_at') or '?')[:10]}) "
                      f"{mem.get('content') or ''}")
     turns = "\n".join(f"[turn {i}] {trim_turn(t)}" for i, t in enumerate(m.get("turns") or [], 1)) or "(none)"
-    text = JUDGE_PROMPT.format(scope=m.get("scope") or "global", turns=turns, prompt=m["prompt"],
+    text = JUDGE_PROMPT.format(scope=m.get("scope") or "simplex_mind", turns=turns, prompt=m["prompt"],
                                memories="\n".join(lines))
     return text, labels
 
@@ -1555,7 +1555,7 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
     status = {m["id"]: m for m in judged.get("messages") or []}
     ratings = {mid: m["ratings"] for mid, m in status.items() if m["status"] == "ok"}
     rows = [r for r in pool.get("messages") or [] if r["id"] in ratings]
-    scope_of = {m["id"]: m.get("scope") or "global" for m in sample.get("messages") or []}
+    scope_of = {m["id"]: m.get("scope") or "simplex_mind" for m in sample.get("messages") or []}
     cols = {n: columns(rows, ratings, n) for n in names}
     full = list(range(len(rows)))
     point = {n: _rounded(metrics_of(cols[n], full)) for n in names}
@@ -1569,7 +1569,7 @@ def analyse(pool: dict, sample: dict, judged: dict, check=None) -> dict:
                 if not (k == ROUTE and REFERENCE not in routed)} for n in diffs}
     by_scope = {}
     for i, r in enumerate(rows):
-        by_scope.setdefault(scope_of.get(r["id"], "global"), []).append(i)
+        by_scope.setdefault(scope_of.get(r["id"], "simplex_mind"), []).append(i)
     scopes = []
     scope_order = sorted(by_scope, key=lambda s: (-len(by_scope[s]), s))
     for scope in scope_order:
@@ -2567,7 +2567,7 @@ def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
         s, j = by_id.get(r["id"]) or {}, status.get(r["id"])
         shown = {n: list(r["shown"].get(n) or []) for n in a["systems"]}
         used.update(r["pool"], looked.get(r["id"], []))
-        msgs.append({"id": r["id"], "scope": s.get("scope") or "global", "created_at": s.get("created_at"),
+        msgs.append({"id": r["id"], "scope": s.get("scope") or "simplex_mind", "created_at": s.get("created_at"),
                      "prompt": s.get("prompt") or "", "turns": list(s.get("turns") or []),
                      "hook_skipped": bool(r.get("hook_skipped")),
                      "status": j["status"] if j else "not judged", "reason": (j or {}).get("reason") or "",

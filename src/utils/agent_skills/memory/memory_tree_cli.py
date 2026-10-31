@@ -220,7 +220,7 @@ def main(argv=None) -> int:
                                              "memories under them (SIMP-L3-028)")
     sub = ap.add_subparsers(dest="command")
     p = sub.add_parser("show", parents=[common, on_copy], help="the nodes, indented by level")
-    p.add_argument("path", nargs="?", help="a node or scope root (default: the current scope and global)")
+    p.add_argument("path", nargs="?", help="a node or scope root (default: the current scope and you)")
     p.add_argument("--members", action="store_true", help="list the memories under each node")
     p = sub.add_parser("add", parents=[common], help="add a context node")
     p.add_argument("path")

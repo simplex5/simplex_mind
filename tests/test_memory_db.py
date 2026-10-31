@@ -102,32 +102,67 @@ def test_non_content_update_keeps_embedding(mem_db):
 
 # --- project-scoped recall + centralized expiry (SIMP-D2-037) ---
 
-def test_scope_isolation_in_search(mem_db):
+def test_scope_isolation_in_search(mem_db, fake_projects, on_branch):
+    """scope_predicate (SIMP-D1-180): a scope sees itself plus 'you'; 'you' sees 'you'; 'global' (an old
+    caller) reads as 'simplex_mind'; 'auto' is the session's scope; '*' sees every scope."""
     mem_db.add_entry("alpha secret plans", scope="alpha")
     mem_db.add_entry("beta secret plans", scope="beta")
-    mem_db.add_entry("global secret plans", scope="global")
-    r = mem_db.search_entries("secret plans", project_scope="alpha")
-    assert {e["content"] for e in r["entries"]} == {"alpha secret plans", "global secret plans"}
-    r_all = mem_db.search_entries("secret plans", project_scope="*")
-    assert len(r_all["entries"]) == 3
-    r_glob = mem_db.search_entries("secret plans", project_scope="global")
-    assert {e["content"] for e in r_glob["entries"]} == {"global secret plans"}
+    mem_db.add_entry("brain secret plans", scope="simplex_mind")
+    mem_db.add_entry("user secret plans", scope="you")
+
+    def seen(scope):
+        return {e["content"].split()[0] for e in mem_db.search_entries("secret plans", project_scope=scope)["entries"]}
+    assert seen("alpha") == {"alpha", "user"}
+    assert seen("simplex_mind") == {"brain", "user"}
+    assert seen("global") == {"brain", "user"}
+    assert seen("you") == {"user"}
+    assert seen("*") == {"alpha", "beta", "brain", "user"}
+    on_branch("alpha-branch")
+    assert seen("auto") == {"alpha", "user"}
+    on_branch("develop")
+    assert seen("auto") == {"brain", "user"}
 
 
 def test_scope_isolation_in_list_and_recent(mem_db):
     mem_db.add_entry("alpha fact", scope="alpha")
-    mem_db.add_entry("global fact", scope="global")
+    mem_db.add_entry("user fact", scope="you")
+    mem_db.add_entry("brain fact", scope="simplex_mind")
     listed = mem_db.list_entries(project_scope="beta")
-    assert {e["content"] for e in listed["entries"]} == {"global fact"}
+    assert {e["content"] for e in listed["entries"]} == {"user fact"}
     recent = mem_db.get_recent(hours=24, project_scope="beta")
-    assert {e["content"] for e in recent["entries"]} == {"global fact"}
+    assert {e["content"] for e in recent["entries"]} == {"user fact"}
+
+
+def test_scope_weight_current_you_other(mem_db, fake_projects, on_branch):
+    from memory import memory_tree
+    assert mem_db.scope_weight("alpha", "alpha") == 1.0
+    assert mem_db.scope_weight("you", "alpha") == memory_tree.ROOT_YOU == 0.7
+    assert mem_db.scope_weight("simplex_mind", "alpha") == memory_tree.ROOT_OTHER == 0.6
+    assert mem_db.scope_weight("beta", "simplex_mind") == 0.6
+    assert mem_db.scope_weight("simplex_mind", "global") == 1.0          # 'global' reads as simplex_mind
+    assert mem_db.scope_weight("beta", "*") == 1.0                       # every scope unweighted
+    cfg = memory_tree.RecallConfig(root_you=0.5, root_other=0.2)
+    assert (mem_db.scope_weight("you", "alpha", cfg), mem_db.scope_weight("beta", "alpha", cfg)) == (0.5, 0.2)
+    on_branch("alpha-branch")
+    assert mem_db.scope_weight("alpha", "auto") == 1.0 and mem_db.scope_weight("simplex_mind", None) == 0.6
+
+
+def test_scope_weight_of_a_named_scope_is_full_while_name_boost_is_on(mem_db):
+    """User ruling 2026-10-31 (SIMP-D1-180): a project the user names counts as the current one."""
+    from memory import memory_tree
+    assert mem_db.scope_weight("beta", "alpha", named=("beta",)) == 1.0
+    assert mem_db.scope_weight("gamma", "alpha", named=("beta",)) == memory_tree.ROOT_OTHER
+    assert mem_db.scope_weight("you", "alpha", named=("you",)) == memory_tree.ROOT_YOU   # you is never named
+    off = memory_tree.RecallConfig(name_boost=False)
+    assert mem_db.scope_weight("beta", "alpha", off, named=("beta",)) == memory_tree.ROOT_OTHER
+    assert mem_db.scope_weight("beta", "*", off, named=()) == 1.0
 
 
 def test_expired_entry_invisible_everywhere(mem_db):
     # expiry was honored by list but ignored by search — the shared predicate
     # must make every read path agree
-    mem_db.add_entry("stale entry", expires_at="2000-01-01 00:00:00", scope="global")
-    mem_db.add_entry("fresh entry", scope="global")
+    mem_db.add_entry("stale entry", expires_at="2000-01-01 00:00:00", scope="simplex_mind")
+    mem_db.add_entry("fresh entry", scope="simplex_mind")
     searched = {e["content"] for e in mem_db.search_entries("entry", project_scope="*")["entries"]}
     listed = {e["content"] for e in mem_db.list_entries(project_scope="*")["entries"]}
     assert "stale entry" not in searched and "fresh entry" in searched
@@ -140,7 +175,15 @@ def test_add_entry_auto_scope_resolves_active_project(mem_db, fake_projects, on_
     assert r["entry"]["scope"] == "alpha"
     on_branch("develop")
     r2 = mem_db.add_entry("written on brain branch")
-    assert r2["entry"]["scope"] == "global"
+    assert r2["entry"]["scope"] == "simplex_mind"
+
+
+def test_a_global_write_is_stored_as_migration_8_sorts_it(mem_db):
+    """An old caller (a distiller candidate queued before the split) still passing 'global'."""
+    you = mem_db.add_entry("the user wants tables", scope="global", tags=["kind:you"])["entry"]
+    brain = mem_db.add_entry("the digest stays byte stable", scope="global")["entry"]
+    assert (you["scope"], you["id"][:4]) == ("you", "USER")
+    assert (brain["scope"], brain["id"][:4]) == ("simplex_mind", "SIMP")
 
 
 def test_migration_backfills_scope_from_tags(tmp_path, monkeypatch):
@@ -168,16 +211,16 @@ def test_migration_backfills_scope_from_tags(tmp_path, monkeypatch):
     rows = {r["content"]: r["scope"]
             for r in conn.execute("SELECT content, scope FROM memory_entries")}
     conn.close()
-    assert rows == {"tagged entry": "alpha", "untagged entry": "global"}
+    assert rows == {"tagged entry": "alpha", "untagged entry": "simplex_mind"}   # global, then v8
 
 
 def test_bm25_corpus_respects_scope(mem_db):
     from memory import hybrid_search as hs
     mem_db.add_entry("quantum widget alpha", scope="alpha")
     mem_db.add_entry("quantum widget beta", scope="beta")
-    mem_db.add_entry("quantum widget global", scope="global")
+    mem_db.add_entry("quantum widget you", scope="you")
     contents = {e["content"] for e in hs.get_all_entries_for_bm25(project_scope="alpha")}
-    assert contents == {"quantum widget alpha", "quantum widget global"}
+    assert contents == {"quantum widget alpha", "quantum widget you"}
 
 
 # --- frozen migration SQL (SIMP-D2-040) ---
@@ -303,22 +346,22 @@ def test_migration_4_adds_columns_and_backfills_authored_at(mem_db):
     conn.close()
     assert {"superseded_by", "authored_at"} <= cols
     assert version >= 4
-    eid = mem_db.add_entry("dated by filing", scope="global")["entry"]["id"]
+    eid = mem_db.add_entry("dated by filing", scope="simplex_mind")["entry"]["id"]
     row = _raw(mem_db, eid)
     assert row["authored_at"] == row["created_at"]
 
 
 def test_add_entry_accepts_explicit_authored_at(mem_db):
-    r = mem_db.add_entry("decided long ago", scope="global", authored_at="2026-01-05 00:00:00")
+    r = mem_db.add_entry("decided long ago", scope="simplex_mind", authored_at="2026-01-05 00:00:00")
     assert r["success"], r
     assert _raw(mem_db, r["entry"]["id"])["authored_at"] == "2026-01-05 00:00:00"
-    bad = mem_db.add_entry("bad date", scope="global", authored_at="yesterday")
+    bad = mem_db.add_entry("bad date", scope="simplex_mind", authored_at="yesterday")
     assert bad["success"] is False
 
 
 def test_supersede_closes_old_and_links_new(mem_db):
-    old = mem_db.add_entry("X is broken", scope="global")["entry"]["id"]
-    r = mem_db.supersede_entry(old, content="X was fixed on 2026-09-06", entry_type="fact", scope="global")
+    old = mem_db.add_entry("X is broken", scope="simplex_mind")["entry"]["id"]
+    r = mem_db.supersede_entry(old, content="X was fixed on 2026-09-06", entry_type="fact", scope="simplex_mind")
     assert r["success"], r
     new = r["entry"]["id"]
     assert f"supersedes {old}" in (r["entry"]["context"] or "")
@@ -331,10 +374,10 @@ def test_supersede_closes_old_and_links_new(mem_db):
 
 
 def test_supersede_refuses_missing_and_already_superseded(mem_db):
-    assert mem_db.supersede_entry(9999, content="x", scope="global")["success"] is False
-    old = mem_db.add_entry("first version", scope="global")["entry"]["id"]
-    assert mem_db.supersede_entry(old, content="second version", scope="global")["success"]
-    again = mem_db.supersede_entry(old, content="third version", scope="global")
+    assert mem_db.supersede_entry(9999, content="x", scope="simplex_mind")["success"] is False
+    old = mem_db.add_entry("first version", scope="simplex_mind")["entry"]["id"]
+    assert mem_db.supersede_entry(old, content="second version", scope="simplex_mind")["success"]
+    again = mem_db.supersede_entry(old, content="third version", scope="simplex_mind")
     assert again["success"] is False
     assert "already superseded" in again["error"]
     # nothing was written by the refused call
@@ -342,21 +385,28 @@ def test_supersede_refuses_missing_and_already_superseded(mem_db):
 
 
 def test_supersede_scope_rules(mem_db):
-    same = mem_db.add_entry("alpha rule v1", scope="alpha")["entry"]["id"]
-    assert mem_db.supersede_entry(same, content="alpha rule v2", scope="alpha")["success"]
-    widen = mem_db.add_entry("alpha-only rule", scope="alpha")["entry"]["id"]
-    assert mem_db.supersede_entry(widen, content="now a global rule", scope="global")["success"]
-    narrow = mem_db.add_entry("global rule", scope="global")["entry"]["id"]
-    r = mem_db.supersede_entry(narrow, content="alpha-only replacement", scope="alpha")
-    assert r["success"] is False and "--scope global" in r["error"]
-    assert _raw(mem_db, narrow)["is_active"] == 1
-    cross = mem_db.add_entry("beta rule", scope="beta")["entry"]["id"]
-    r = mem_db.supersede_entry(cross, content="alpha replacement", scope="alpha")
-    assert r["success"] is False and "retire" in r["error"]
+    """Within a scope and across scopes alike (SIMP-D1-180, user ruling 2026-10-31): the new entry in
+    its own scope, the old one closed with the superseded_by pointer to it."""
+    for old_scope, new_scope in (("alpha", "alpha"), ("alpha", "you"), ("you", "alpha"), ("beta", "alpha")):
+        old = mem_db.add_entry(f"{old_scope} rule to replace by {new_scope}", scope=old_scope,
+                               context="seen once")["entry"]["id"]
+        r = mem_db.supersede_entry(old, content=f"{new_scope} replacement of {old_scope}", scope=new_scope)
+        new_id = r["entry"]["id"]
+        assert r["success"] and r["superseded"] == old and "retired" not in r
+        assert r["message"] == (f"Memory entry created with ID {new_id}, superseding {old}"
+                                + ("" if old_scope == new_scope else
+                                   f" (scope {old_scope}) by {new_id} (scope {new_scope})"))
+        assert r["entry"]["scope"] == new_scope and r["entry"]["context"] == f"supersedes {old}"
+        row = _raw(mem_db, old)
+        assert (row["is_active"], row["superseded_by"], row["context"]) == (0, new_id, "seen once")
+        assert row["expires_at"] is not None
+        chain = mem_db.entry_chain(old)
+        assert [e["id"] for e in chain["successors"]] == [new_id]
+        assert mem_db.restore_entry(old, "check")["success"] is False   # superseded: the successor is the truth
 
 
 def test_retire_entry_closes_with_reason(mem_db):
-    eid = mem_db.add_entry("env-dependent failure", scope="global", context="seen once")["entry"]["id"]
+    eid = mem_db.add_entry("env-dependent failure", scope="simplex_mind", context="seen once")["entry"]["id"]
     r = mem_db.retire_entry(eid, reason="fixed by SIMP-D2-093")
     assert r["success"], r
     row = _raw(mem_db, eid)
@@ -368,9 +418,9 @@ def test_retire_entry_closes_with_reason(mem_db):
 
 
 def test_entry_chain_walks_both_directions(mem_db):
-    a = mem_db.add_entry("v1", scope="global")["entry"]["id"]
-    b = mem_db.supersede_entry(a, content="v2", scope="global")["entry"]["id"]
-    c = mem_db.supersede_entry(b, content="v3", scope="global")["entry"]["id"]
+    a = mem_db.add_entry("v1", scope="simplex_mind")["entry"]["id"]
+    b = mem_db.supersede_entry(a, content="v2", scope="simplex_mind")["entry"]["id"]
+    c = mem_db.supersede_entry(b, content="v3", scope="simplex_mind")["entry"]["id"]
     chain = mem_db.entry_chain(b)
     assert chain["success"]
     assert [e["id"] for e in chain["predecessors"]] == [a]
@@ -379,16 +429,16 @@ def test_entry_chain_walks_both_directions(mem_db):
 
 
 def test_get_recent_uses_authored_at(mem_db):
-    mem_db.add_entry("old decision approved today", scope="global", authored_at="2020-01-01 00:00:00")
-    mem_db.add_entry("fresh decision", scope="global")
+    mem_db.add_entry("old decision approved today", scope="simplex_mind", authored_at="2020-01-01 00:00:00")
+    mem_db.add_entry("fresh decision", scope="simplex_mind")
     recent = {e["content"] for e in mem_db.get_recent(hours=24, project_scope="*")["entries"]}
     assert recent == {"fresh decision"}
 
 
 def test_describe_chain_text(mem_db):
     from memory import memory_read
-    a = mem_db.add_entry("v1 rule", scope="global")["entry"]["id"]
-    b = mem_db.supersede_entry(a, content="v2 rule", scope="global")["entry"]["id"]
+    a = mem_db.add_entry("v1 rule", scope="simplex_mind")["entry"]["id"]
+    b = mem_db.supersede_entry(a, content="v2 rule", scope="simplex_mind")["entry"]["id"]
     text = memory_read.describe_entry(b)
     assert text.startswith(f"{b} [") and "v2 rule" in text
     assert f"supersedes {a} (authored" in text and "v1 rule" in text
@@ -401,42 +451,52 @@ PUSH = "the push guard hook denies publishing project branches from the brain re
 
 
 def test_find_similar_entries_reports_coverage_scope_and_snippet(mem_db):
-    old = mem_db.add_entry(PUSH, scope="global")["entry"]["id"]
+    old = mem_db.add_entry(PUSH, scope="simplex_mind")["entry"]["id"]
     mem_db.add_entry("user prefers big modal windows", scope="alpha")
     hits = mem_db.find_similar_entries(PUSH + " again")
     assert hits and hits[0]["id"] == old
     assert hits[0]["coverage"] >= 0.85
-    assert hits[0]["scope"] == "global"
+    assert hits[0]["scope"] == "simplex_mind"
     assert hits[0]["snippet"].startswith("the push guard hook")
     assert mem_db.find_similar_entries("user prefers something else entirely today") == []
 
 
 def test_find_similar_entries_skips_inactive_and_short_candidates(mem_db):
-    old = mem_db.add_entry(PUSH, scope="global")["entry"]["id"]
+    old = mem_db.add_entry(PUSH, scope="simplex_mind")["entry"]["id"]
     assert mem_db.retire_entry(old, "gone")["success"]
     assert mem_db.find_similar_entries(PUSH) == []
-    mem_db.add_entry("push guard", scope="global")
+    mem_db.add_entry("push guard", scope="simplex_mind")
     assert mem_db.find_similar_entries("push guard") == []   # under DUP_MIN_TOKENS
 
 
 def test_find_similar_entries_needs_six_content_tokens(mem_db):
     """SIMP-D2-098 (round 07 C2): four words that all happen to occur in a
     longer entry scored 100% — too few tokens to mean anything."""
-    mem_db.add_entry("checklist 093: decided in July, filed today", scope="global")
+    mem_db.add_entry("checklist 093: decided in July, filed today", scope="simplex_mind")
     assert mem_db.find_similar_entries("checklist 093: decided today") == []          # 4 tokens
     assert mem_db.find_similar_entries("checklist 093: decided filed today ok") == []  # 5 tokens
-    mem_db.add_entry(PUSH, scope="global")
+    mem_db.add_entry(PUSH, scope="simplex_mind")
     assert mem_db.find_similar_entries(PUSH + " again")                                # 11 tokens
 
 
 def test_find_similar_entries_snippet_ends_on_a_word_boundary(mem_db):
     """SIMP-D2-101 (round 08): the hit was shown as '...from the b' — cut mid-word at 80."""
-    mem_db.add_entry(PUSH + " and never lets a project branch reach origin", scope="global")
+    mem_db.add_entry(PUSH + " and never lets a project branch reach origin", scope="simplex_mind")
     hit = mem_db.find_similar_entries(PUSH + " again")[0]
     assert len(hit["snippet"]) <= 100
     assert not hit["snippet"].endswith("the b")
     assert hit["snippet"].endswith("…") or hit["snippet"] == PUSH + " and never lets a project branch reach origin"
     assert hit["snippet"].rstrip("…").split(" ")[-1] in (PUSH + " and never lets a project branch reach origin").split(" ")
+
+
+def test_supersede_without_a_scope_keeps_the_predecessors_scope(mem_db, fake_projects, on_branch):
+    """Review fix 2: in an alpha session a `you` rule replaced with no scope given stays a `you` rule
+    (before the fix the successor took the session's scope, alpha, and every other scope lost it)."""
+    on_branch("alpha-branch")
+    old = mem_db.add_entry("the user wants answers as tables", scope="you")["entry"]["id"]
+    r = mem_db.supersede_entry(old, content="the user wants answers as short tables")
+    assert r["entry"]["scope"] == "you" and r["entry"]["id"].startswith("USER-")
+    assert r["message"] == f"Memory entry created with ID {r['entry']['id']}, superseding {old}"
 
 
 # --- memory tree, migration v6 (SIMP-L3-031): no memory may be lost ---

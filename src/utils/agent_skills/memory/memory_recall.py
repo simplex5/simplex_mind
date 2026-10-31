@@ -3,7 +3,8 @@ Tool: Memory Recall (UserPromptSubmit hook — SIMP-D2-072)
 Purpose: The read half of memory.db, made automatic. memory.db had 299 entries
          and 5 access-log rows when this was written: every read path required
          the model to remember to run hybrid_search, and it did not. This hook
-         matches each prompt against the active project's + global entries
+         matches each prompt against the entries of every scope, the active
+         project's first, then 'you', then the other projects (SIMP-D1-180),
          and injects the best few, once per session each, with a visible
          marker.
 
@@ -130,12 +131,16 @@ def _read_only():
     return sqlite3.connect(f"file:{Path(memory_db.DB_PATH).as_posix()}?mode=ro", uri=True)
 
 
+# The recall pool spans every scope; the session's scope orders it (SIMP-D1-180).
+POOL_SCOPE = '*'
+
+
 def candidates(injected: set, scope: str = 'auto', now: datetime = None) -> list:
     """Scoped, active, important-enough entries not yet injected this session.
     scope is memory_db.scope_predicate's: 'auto' (the current branch), a project
-    name, 'global' or '*'. Events older than EVENT_MAX_AGE_DAYS before `now`
-    (None = the current UTC time; the battery passes a case's time, SIMP-D1-098)
-    are left out."""
+    name, 'you', 'simplex_mind' or '*' (the recall pool, POOL_SCOPE). Events
+    older than EVENT_MAX_AGE_DAYS before `now` (None = the current UTC time;
+    the battery passes a case's time, SIMP-D1-098) are left out."""
     pred_sql, pred_params = memory_db.scope_predicate(scope)
     con = _read_only()
     try:
@@ -256,16 +261,42 @@ def _entry_cosine(vec: list, entry: dict) -> float:
         return 0.0
 
 
-def analyse(prompt: str, entries: list, embed=None, cfg=None) -> dict:
+def analyse(prompt: str, entries: list, embed=None, cfg=None, scope: str = None, named=()) -> dict:
     """Score every candidate and say why. Returns
     {rows, signal, dropped, noise, embed} where rows is a list of
     {entry, bm25, cov, cos, score, path, shared, admitted} — path is 'kw'
     (keyword floor + strong), 'combined' (keyword floor + blended score), 'emb'
     (cosine rescue) or 'none'; admitted marks the final MAX_ENTRIES. embed is
     'ran', 'unavailable', 'skipped(strong-keywords)' or 'skipped(signal=N)'.
-    Pure function of its inputs: no state, no DB writes. Floors and caps
-    from `cfg` (None = LIVE)."""
+    With `scope` (the session's scope) each score is multiplied by
+    memory_db.scope_weight(the entry's scope, scope, cfg, named), the factor
+    its tree root gets (SIMP-D1-180), before the combined floor and the
+    ranking read it. A memory that is not near (memory_db.scope_is_near: not
+    the current scope, not named, not 'you') takes only the combined path,
+    on that weighted score: bm25 >= min_bm25 and score >= min_combined, also
+    without an embedding (review fix 4); the kw and emb shortcuts, which read
+    the unweighted signals, are for near memories. Pure function of its
+    inputs: no state, no DB writes. Floors and caps from `cfg` (None =
+    LIVE)."""
     cfg = _tree().resolve_config(cfg)
+    weights, nearness = {}, {}
+
+    def weight(e):
+        if scope is None:
+            return 1.0
+        key = e.get("scope")
+        if key not in weights:
+            weights[key] = memory_db.scope_weight(key, scope, cfg, named)
+        return weights[key]
+
+    def near(e):
+        if scope is None:
+            return True
+        key = e.get("scope")
+        if key not in nearness:
+            nearness[key] = memory_db.scope_is_near(key, scope, cfg, named)
+        return nearness[key]
+
     noise = pool_noise(entries, cfg)
     q = signal_tokens(prompt, noise)
     qset = set(q)
@@ -279,7 +310,7 @@ def analyse(prompt: str, entries: list, embed=None, cfg=None) -> dict:
                      "cos": 0.0, "score": 0.0, "path": "none", "shared": shared, "admitted": False})
 
     def kw_strong(r):
-        return r["bm25"] >= cfg.strong_bm25 and r["cov"] >= cfg.strong_coverage
+        return near(r["entry"]) and r["bm25"] >= cfg.strong_bm25 and r["cov"] >= cfg.strong_coverage
 
     strong = [r for r in rows if kw_strong(r)]
     if len(strong) >= cfg.max_entries:
@@ -294,16 +325,19 @@ def analyse(prompt: str, entries: list, embed=None, cfg=None) -> dict:
         b = r["bm25"]
         r["cos"] = c = _entry_cosine(vec, r["entry"])
         if vec is None:
-            r["score"] = b
-            if kw_strong(r) or b >= cfg.min_bm25:
+            r["score"] = b * weight(r["entry"])
+            if not near(r["entry"]):
+                if b >= cfg.min_bm25 and r["score"] >= cfg.min_combined:
+                    r["path"] = "combined"
+            elif kw_strong(r) or b >= cfg.min_bm25:
                 r["path"] = "kw"
         else:
-            r["score"] = 0.6 * b + 0.4 * c
+            r["score"] = (0.6 * b + 0.4 * c) * weight(r["entry"])
             if kw_strong(r):
                 r["path"] = "kw"
             elif b >= cfg.min_bm25 and r["score"] >= cfg.min_combined:
                 r["path"] = "combined"
-            elif c >= cfg.min_cosine:
+            elif c >= cfg.min_cosine and near(r["entry"]):
                 r["path"] = "emb"
     # Exact ties break toward the more recently decided entry (SIMP-D2-093;
     # MemPalace's authored_at tie-break): fresher fact wins on equal evidence.
@@ -346,7 +380,7 @@ def _tickets_in_tags(tags) -> list:
     return [v.strip() for v in values if isinstance(v, str) and pattern.match(v.strip())]
 
 
-def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, cfg=None) -> dict:
+def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, cfg=None, named=None) -> dict:
     """The recall decision over `pool` (SIMP-L3-033, memory #221, R18): the
     hook, explain and --eval all decide here.
 
@@ -357,7 +391,8 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
     2. Unsorted tier: the rest (under an unsorted node, or under none: unfiled),
        scored by analyse() over the WHOLE pool, the population its floors were
        calibrated on (R25: scored alone, a small sub-pool made its best entry
-       look strong), and only those rows taken; a row that clears analyse()'s
+       look strong), each score weighted by its scope (analyse's `scope`,
+       SIMP-D1-180), and only those rows taken; a row that clears analyse()'s
        floors is admissible. The tier opens only when the best sorted score is
        below memory_tree.UNSORTED_GATE.
     3. Sorted first by score, at most MAX_PER_NODE per node (the node each
@@ -373,6 +408,11 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
     ('kw', 'combined', 'emb', 'none'), or 'gated' (the unsorted tier was
     closed). No state, no DB writes.
 
+    `named` are the scopes the user named (memory_tree.named_scopes over the
+    prompt and the last turns; None = over the prompt alone): their roots walk
+    and their unsorted memories weigh as the current scope's while
+    cfg.name_boost is on (SIMP-D1-180).
+
     Every constant above is read from `cfg` (memory_tree.RecallConfig, None =
     LIVE); its switches unsorted_pool and admit_needs_prompt change steps 2
     and 3: a sorted row admit_needs_prompt refuses stays unadmitted with
@@ -381,6 +421,7 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
     c = tree.resolve_config(cfg)
     terms = tree.situation(prompt, cfg=c) if terms is None else terms
     scope = _resolve(scope)
+    named = tree.named_scopes([prompt]) if named is None else tuple(named)
     noise = pool_noise(pool, c)
     q = signal_tokens(prompt, noise)
     cache = {}
@@ -391,7 +432,7 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
         return cache["v"]
 
     walk_vec = vector(prompt) if len(q) >= c.min_embed_tokens else None
-    walked = tree.walk(terms, walk_vec, scope, entries=pool, cfg=c)
+    walked = tree.walk(terms, walk_vec, scope, entries=pool, roots=tree.walk_roots(scope, c, named), cfg=c)
     names = walked["names"]
 
     def row(e, tier, node, **values):
@@ -420,7 +461,8 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
 
     flat_admitted = []
     flat_over = unsorted_pool if c.unsorted_pool == "subpool" else pool
-    flat = analyse(prompt, flat_over, embed=vector, cfg=c) if unsorted_open and unsorted_pool else None
+    flat = (analyse(prompt, flat_over, embed=vector, cfg=c, scope=scope, named=named)
+            if unsorted_open and unsorted_pool else None)
     for e in ([] if flat else unsorted_pool):
         place = walked["placed"].get(e["id"])
         rows.append(row(e, "unsorted", place["nodes"][0] if place else None, match="gated"))
@@ -512,16 +554,12 @@ def _reason(result: dict) -> str:
 SITUATION_PROMPT_ONLY = "prompt only"
 
 
-def replay_situation(prompt: str, session_id: str = None, created_at: str = None,
-                     transcript_path: str = None, stored_terms=None, scope: str = 'auto', cfg=None):
-    """(terms, source) of a logged prompt's situation, rebuilt in the order of
-    ruling R19: the turns before `created_at` from the transcript file when it
-    still exists ('transcript'), else from conversation_history.db ('history');
-    else the weighted terms the row stored ('stored'); else the prompt alone
-    (SITUATION_PROMPT_ONLY). Tickets in play are the ones named in the prompt
-    and the turns (the session's touched tickets are live only); each turn and
-    ticket gives its most specific terms in `scope`'s tree (R22). Read-only.
-    The turn count and the weights come from `cfg` (None = LIVE)."""
+def replay_turns(prompt: str, session_id: str = None, created_at: str = None,
+                 transcript_path: str = None, cfg=None):
+    """(turns, source) before a logged prompt (ruling R19): from the
+    transcript file when it still exists ('transcript'), else from
+    conversation_history.db ('history'); ([], SITUATION_PROMPT_ONLY) without
+    a time or when neither has them. Read-only."""
     tree = _tree()
     turns, source = [], SITUATION_PROMPT_ONLY
     if created_at:
@@ -533,6 +571,23 @@ def replay_situation(prompt: str, session_id: str = None, created_at: str = None
                 turns, source = tree.history_turns_before(session_id, created_at, prompt, cfg=cfg), "history"
         except (OSError, sqlite3.Error):
             turns = []
+    return (turns, source) if turns else ([], SITUATION_PROMPT_ONLY)
+
+
+def replay_situation(prompt: str, session_id: str = None, created_at: str = None,
+                     transcript_path: str = None, stored_terms=None, scope: str = 'auto', cfg=None,
+                     read=None):
+    """(terms, source) of a logged prompt's situation, rebuilt in the order of
+    ruling R19: the turns before `created_at` (replay_turns; `read` is their
+    (turns, source) when the caller has read them already); else the weighted
+    terms the row stored ('stored'); else the prompt alone
+    (SITUATION_PROMPT_ONLY). Tickets in play are the ones named in the prompt
+    and the turns (the session's touched tickets are live only); each turn and
+    ticket gives its most specific terms in `scope`'s tree (R22). Read-only.
+    The turn count and the weights come from `cfg` (None = LIVE)."""
+    tree = _tree()
+    turns, source = read if read is not None else replay_turns(prompt, session_id, created_at,
+                                                                transcript_path, cfg)
     if not turns:
         stored = tree.situation_from_terms(stored_terms)
         if stored:
@@ -544,19 +599,26 @@ def replay_situation(prompt: str, session_id: str = None, created_at: str = None
 
 
 def _resolve(scope: str) -> str:
-    return memory_db._default_scope() if scope in (None, 'auto') else scope
+    return memory_db._session_scope(scope)
 
 
-def live_situation(prompt: str, transcript_path, session_id: str, scope: str = 'auto', cfg=None) -> list:
-    """The hook's situation: the last turns from the transcript's tail, the
-    tickets named in the prompt and those turns, plus up to SESSION_TICKETS
-    tickets touched this session. Each part fails open to nothing. The hook
-    passes no `cfg`: it runs LIVE."""
-    tree = _tree()
+def _live_turns(prompt: str, transcript_path, cfg=None) -> list:
+    """The last turns from the transcript's tail; [] on any failure."""
     try:
-        turns = tree.live_turns(transcript_path, prompt, cfg=cfg)
+        return _tree().live_turns(transcript_path, prompt, cfg=cfg)
     except Exception:
-        turns = []
+        return []
+
+
+def live_situation(prompt: str, transcript_path, session_id: str, scope: str = 'auto', cfg=None,
+                   turns=None) -> list:
+    """The hook's situation: the last turns from the transcript's tail (or
+    `turns`, already read by the caller), the tickets named in the prompt and
+    those turns, plus up to SESSION_TICKETS tickets touched this session. Each
+    part fails open to nothing. The hook passes no `cfg`: it runs LIVE."""
+    tree = _tree()
+    if turns is None:
+        turns = _live_turns(prompt, transcript_path, cfg)
     ids = tree.ticket_ids_in(" ".join([prompt, *turns]))
     try:
         ids += [t for t in _session_tickets(session_id) if t not in ids]
@@ -592,12 +654,14 @@ def replay(prompt: str, session_id: str = None, created_at: str = None, scope: s
     situation_source. The situation is rebuilt by replay_situation; with no
     session or time it is the prompt alone. Read-only. explain (current
     branch, no time) and --eval both decide through here, under `cfg` (None =
-    LIVE)."""
-    pool = candidates(set(), scope)
+    LIVE). The pool covers every scope, as the hook's does (SIMP-D1-180)."""
+    pool = candidates(set(), POOL_SCOPE)
     if created_at:
         pool = [e for e in pool if str(e.get("created_at") or "") <= created_at]
-    terms, source = replay_situation(prompt, session_id, created_at, transcript_path, stored_terms, scope, cfg)
-    result = decide(prompt, pool, terms, scope, cfg=cfg)
+    read = replay_turns(prompt, session_id, created_at, transcript_path, cfg)
+    terms, source = replay_situation(prompt, session_id, created_at, transcript_path, stored_terms, scope, cfg,
+                                     read=read)
+    result = decide(prompt, pool, terms, scope, cfg=cfg, named=_tree().named_scopes([prompt, *read[0]]))
     result["situation_source"] = source
     return result
 
@@ -610,7 +674,7 @@ def explain(prompt: str, cfg=None) -> int:
     """`--explain "<prompt>"`: replay the hook's decision for a prompt against the
     current pool and print every verdict. Read-only — no hooks.db row, no
     access bookkeeping, no session throttle. The CLI passes no `cfg` (LIVE)."""
-    pool = candidates(set())
+    pool = candidates(set(), POOL_SCOPE)
     result = replay(prompt, cfg=cfg)
     rows = result["rows"]
     embedded = sum(1 for e in pool if e.get("embedding"))
@@ -677,9 +741,9 @@ def _hooks_db_rows(sql: str, params=()) -> list:
         raise HooksDbError(f"{type(e).__name__}: {e}") from e
 
 
-def _not_candidate_reason(entry_id: str, scope: str = 'auto', created_at: str = None) -> str:
+def _not_candidate_reason(entry_id: str, scope: str = POOL_SCOPE, created_at: str = None) -> str:
     """Why an entry is not in candidates(set(), scope) as replay() filtered it,
-    in the terms of its filters."""
+    in the terms of its filters (replay's pool is POOL_SCOPE: every scope)."""
     pred_sql, pred_params = memory_db.scope_predicate(scope)
     con = _read_only()
     try:
@@ -825,7 +889,7 @@ def _evaluate(cfg=None) -> int:
             continue
         miss += 1
         if pos is None:
-            why = f"not a candidate: {_not_candidate_reason(m['entry_id'], scope, m['created_at'])}"
+            why = f"not a candidate: {_not_candidate_reason(m['entry_id'], created_at=m['created_at'])}"
         else:
             why = _miss_why(result, pos, cfg)
         lines.append(f"  MISS  {where}  ({why}){note}")
@@ -1070,9 +1134,10 @@ def main() -> int:
         stored = _stored_ids(injected)   # a session begun before v7 holds old ids
         injected = list(dict.fromkeys(stored[i] for i in injected))
         scope = memory_db._default_scope()   # what 'auto' resolves to, recorded with the decision
-        pool = candidates(set(injected), scope)
-        terms = live_situation(prompt, data.get("transcript_path"), session_id, scope)
-        result = decide(prompt, pool, terms, scope)
+        pool = candidates(set(injected), POOL_SCOPE)
+        turns = _live_turns(prompt, data.get("transcript_path"))
+        terms = live_situation(prompt, data.get("transcript_path"), session_id, scope, turns=turns)
+        result = decide(prompt, pool, terms, scope, named=_tree().named_scopes([prompt, *turns]))
         chosen = [r for r in result["rows"] if r["admitted"]]
     except Exception as e:
         if not state.get("degraded_reported"):

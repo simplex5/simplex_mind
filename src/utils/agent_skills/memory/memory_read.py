@@ -392,7 +392,7 @@ def main():
     parser.add_argument('--db-hours', type=int, default=24, help='Hours of DB entries')
     parser.add_argument('--min-importance', type=int, default=5, help='Min importance for DB entries')
     parser.add_argument('--all-projects', action='store_true',
-                       help='Include DB entries from every project scope (default: active project + global)')
+                       help='Include DB entries from every project scope (default: the active project, else simplex_mind, plus you)')
     parser.add_argument('--format', choices=['markdown', 'json', 'summary'], default='markdown',
                        help='Output format')
     parser.add_argument('--quiet', action='store_true', help='Suppress status messages')

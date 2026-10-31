@@ -41,9 +41,13 @@ def _v6_file(path, entries, links=(), log=()):
     conn.close()
 
 
-def _open(monkeypatch, path):
+def _open(monkeypatch, path, upto=None):
+    """get_connection on `path`; `upto` stops the migrations there (the v7
+    tests check v7 alone: v8 then moves the 'global' rows, SIMP-D1-180)."""
     monkeypatch.setattr(memory_db, "DB_PATH", path)
     monkeypatch.setattr(memory_db, "_schema_ready", False)
+    if upto is not None:
+        monkeypatch.setattr(memory_db, "MIGRATIONS", [m for m in memory_db.MIGRATIONS if m[0] <= upto])
     return memory_db.get_connection()
 
 
@@ -79,7 +83,7 @@ def test_migration_7_mints_ids_per_prefix_in_old_id_order(v6, monkeypatch):
     before = _all(raw, "SELECT type, content, content_hash, importance, tags, context, scope, embedding, "
                        "authored_at, created_at, is_active FROM memory_entries ORDER BY id")
     raw.close()
-    conn = _open(monkeypatch, v6)
+    conn = _open(monkeypatch, v6, upto=7)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         assert _all(conn, "SELECT old_id, id FROM memory_entries ORDER BY rowid") == [
@@ -158,13 +162,13 @@ def test_migration_7_is_one_transaction(v6, monkeypatch):
         return real(scope, tags)
     monkeypatch.setattr(memory_db, "memory_prefix", flaky)
     with pytest.raises(RuntimeError, match="crash mid-migration"):
-        _open(monkeypatch, v6)
+        _open(monkeypatch, v6, upto=7)
     raw = sqlite3.connect(v6)
     assert raw.execute("PRAGMA user_version").fetchone()[0] == 6
     assert _schema(raw) == schema and _all(raw, "SELECT * FROM memory_entries ORDER BY id") == rows
     raw.close()
     monkeypatch.setattr(memory_db, "memory_prefix", real)
-    conn = _open(monkeypatch, v6)
+    conn = _open(monkeypatch, v6, upto=7)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         assert conn.execute("SELECT id FROM memory_entries WHERE old_id = 10").fetchone()[0] == "ALPH-M-T9-002"
@@ -212,7 +216,9 @@ def test_prefix_rules(fake_projects):
     assert memory_db.memory_prefix("global", json.dumps(["kind:you"])) == "USER"   # the stored JSON text
     assert memory_db.memory_prefix("alpha", ["kind:you"]) == "ALPH"                # registered: its ticket prefix
     assert memory_db.memory_prefix("beta-x 2") == "BETAX2"                         # unregistered, never SIMP
-    assert memory_db.memory_prefix("simplex_mind") == "SIMPLEXMIND"                # not in projects.yaml
+    assert memory_db.memory_prefix("simplex_mind") == "SIMP"                       # the brain's scope (v8)
+    assert memory_db.memory_prefix("you") == "USER"
+    assert memory_db.memory_prefix("simplex_mind", ["kind:you"]) == "SIMP"         # the scope decides, not the tag
     assert memory_db.memory_prefix("--- _") == "MEM"                               # nothing left
 
 
@@ -243,7 +249,7 @@ def test_minting_continues_past_999(mem_db):
 def test_no_machine_id_raises_the_guidance_and_writes_nothing(mem_db, monkeypatch):
     monkeypatch.setattr(project_resolver, "_machine_cache", None)
     conn = mem_db.get_connection()   # an empty file migrates with no machine id
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == mem_db.MIGRATIONS[-1][0]
     conn.close()
     with pytest.raises(RuntimeError, match="machine: <ID>` key to projects.yaml"):
         mem_db.add_entry("needs a machine", scope="global")
@@ -328,7 +334,8 @@ def test_clis_take_both_forms(migrated, capsys, monkeypatch):
 def test_chain_view_shows_text_ids_and_the_old_number(migrated):
     new = migrated.supersede_entry(471, content="X was fixed on Windows", scope="global")["entry"]["id"]
     text = memory_read.describe_entry("#471")
-    assert text.startswith("SIMP-M-T9-002 (was #471) [fact, importance 6, scope global, authored 2026-01-02, retired]")
+    assert text.startswith("SIMP-M-T9-002 (was #471) [fact, importance 6, scope simplex_mind, authored 2026-01-02, "
+                           "retired]")
     assert f"  superseded by {new} (authored " in text and "(was #" not in text.split("superseded by")[1]
     text = memory_read.describe_entry(new)
     assert text.startswith(f"{new} [fact")
@@ -339,7 +346,7 @@ def test_chain_view_shows_text_ids_and_the_old_number(migrated):
 def test_memory_write_supersedes_an_old_id(migrated, monkeypatch, capsys):
     from memory import memory_write
     monkeypatch.setattr(memory_write, "_memory_tree", None)
-    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "global",
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "simplex_mind",
                                      "--content", "the port moved to 9090", "--supersedes", "#470"])
     memory_write.main()
     out = capsys.readouterr().out
@@ -437,3 +444,168 @@ def test_repeated_failed_migrations_back_up_once_until_the_file_changes(tmp_path
     open_fails()
     assert sorted(p.parent.name for p in backups.glob("*-pre-memory-v7/memory.db")) == [
         "20261031-040115Z-pre-memory-v7", "20261031-040116Z-pre-memory-v7"]
+
+
+# --- migration 8: 'global' splits into 'you' and 'simplex_mind' (SIMP-D1-180, piece 2) ---
+
+V8_ENTRIES = [
+    (1, "global", None, "the brain digest is byte stable"),                 # untagged -> simplex_mind
+    (2, "alpha", ["project:alpha"], "alpha keeps clamps in bay two"),
+    (3, "global", ["kind:brain"], "the old gate rule", 5),                  # superseded (inactive) -> simplex_mind
+    (4, "global", ["kind:you"], "the user prefers short answers"),         # -> you
+    (5, "global", ["kind:brain"], "the new gate rule"),
+    (6, "global", ["kind:you"], "the user once wanted long answers"),      # retired below -> you
+    (8, "global", ["kind:you"], "the user reads tables before prose"),     # never filed -> you/unsorted
+    (10, "alpha", None, "alpha paints the fab jigs blue"),
+]
+# (path, parent) of the v6 tree; the global root keeps its default name 'global'
+V8_NODES = [("global", None), ("global/tools", "global"), ("global/tools/clamps", "global/tools"),
+            ("alpha", None), ("alpha/fab", "alpha")]
+V8_LINKS = [(1, "global/tools"), (1, "alpha/fab"),          # brain memory: keeps global/tools, loses alpha/fab
+            (4, "global/tools"), (4, "alpha/fab"),          # a you memory under two other scopes' nodes
+            (5, "alpha/fab"),                               # brain memory under alpha only -> simplex_mind/unsorted
+            (2, "global/tools"),                            # a project memory under a brain node -> alpha/unsorted
+            (10, "alpha/fab"), (3, "global/tools")]         # 3 is inactive: unlinked from nothing (same scope)
+
+
+def _v8_source(path, nodes=V8_NODES, links=V8_LINKS):
+    _v6_file(path, V8_ENTRIES)
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE memory_entries SET is_active = 0, context = 'retired 2026-01-03: stale' WHERE id = 6")
+    for node_path, parent in nodes:
+        conn.execute("INSERT INTO memory_nodes (path, scope, parent_path, name) VALUES (?, ?, ?, ?)",
+                     (node_path, node_path.split("/")[0], parent, node_path.rsplit("/", 1)[-1]))
+    for old, node_path in links:
+        conn.execute("INSERT INTO memory_node_links (entry_id, node_id, source) SELECT ?, id, 'manual' "
+                     "FROM memory_nodes WHERE path = ?", (old, node_path))
+    conn.commit()
+    conn.close()
+
+
+def _tree_state(conn):
+    return (_all(conn, "SELECT id, scope, tags, is_active FROM memory_entries ORDER BY rowid"),
+            _all(conn, "SELECT id, path, scope, parent_path, name, is_active, embedding FROM memory_nodes ORDER BY id"),
+            _all(conn, "SELECT entry_id, node_id, source FROM memory_node_links ORDER BY entry_id, node_id"),
+            _all(conn, "SELECT node_id, term, weight, source FROM node_keywords ORDER BY node_id, term, source"))
+
+
+def _links(conn):
+    out = {}
+    for old, node_path in _all(conn, "SELECT e.old_id, n.path FROM memory_node_links l JOIN memory_entries e "
+                                     "ON e.id = l.entry_id JOIN memory_nodes n ON n.id = l.node_id "
+                                     "ORDER BY e.old_id, n.path"):
+        out.setdefault(old, []).append(node_path)
+    return out
+
+
+def test_migration_8_splits_global_rows_by_their_tag(tmp_path, monkeypatch, fake_projects):
+    path = tmp_path / "v6.db"
+    _v8_source(path)
+    raw = sqlite3.connect(path)
+    node_ids = dict(_all(raw, "SELECT path, id FROM memory_nodes"))
+    raw.close()
+    conn = _open(monkeypatch, path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert _all(conn, "SELECT old_id, id, scope, is_active FROM memory_entries ORDER BY rowid") == [
+            (1, "SIMP-M-T9-001", "simplex_mind", 1), (2, "ALPH-M-T9-001", "alpha", 1),
+            (3, "SIMP-M-T9-002", "simplex_mind", 0), (4, "USER-M-T9-001", "you", 1),
+            (5, "SIMP-M-T9-003", "simplex_mind", 1), (6, "USER-M-T9-002", "you", 0),
+            (8, "USER-M-T9-003", "you", 1), (10, "ALPH-M-T9-002", "alpha", 1)]
+        # tags untouched: no project:<name> added or changed
+        assert _all(conn, "SELECT old_id, tags FROM memory_entries WHERE old_id IN (2, 4)") == [
+            (2, '["project:alpha"]'), (4, '["kind:you"]')]
+        # the global tree is the simplex_mind tree; node ids kept; the root's default name follows
+        nodes = {r[0]: r[1:] for r in _all(conn, "SELECT path, id, scope, parent_path, name FROM memory_nodes")}
+        assert nodes["simplex_mind"] == (node_ids["global"], "simplex_mind", None, "simplex_mind")
+        assert nodes["simplex_mind/tools"] == (node_ids["global/tools"], "simplex_mind", "simplex_mind", "tools")
+        assert nodes["simplex_mind/tools/clamps"] == (node_ids["global/tools/clamps"], "simplex_mind",
+                                                      "simplex_mind/tools", "clamps")
+        assert not [p for p in nodes if p.split("/")[0] == "global"]
+        # a you root and its unsorted node; unsorted nodes where a memory needed one
+        assert nodes["you"][1:] == ("you", None, "you")
+        assert nodes["you/unsorted"][1:] == ("you", "you", "unsorted")
+        assert nodes["simplex_mind/unsorted"][1:] == ("simplex_mind", "simplex_mind", "unsorted")
+        assert nodes["alpha/unsorted"][1:] == ("alpha", "alpha", "unsorted")
+        assert conn.execute("SELECT description FROM memory_nodes WHERE path = 'you/unsorted'").fetchone()[0] == (
+            "Holds memories that no group fits yet.")
+        # every link under the memory's own scope; re-filed ones from the backfill
+        assert _links(conn) == {1: ["simplex_mind/tools"], 2: ["alpha/unsorted"], 3: ["simplex_mind/tools"],
+                                4: ["you/unsorted"], 5: ["simplex_mind/unsorted"], 8: ["you/unsorted"],
+                                10: ["alpha/fab"]}
+        assert _all(conn, "SELECT e.old_id, l.source FROM memory_node_links l JOIN memory_entries e "
+                          "ON e.id = l.entry_id WHERE l.source = 'backfill' ORDER BY e.old_id") == [
+            (2, "backfill"), (4, "backfill"), (5, "backfill"), (8, "backfill")]
+        # keywords of the nodes whose members changed are rebuilt from their members now
+        terms = {p: {r[0] for r in conn.execute(
+            "SELECT k.term FROM node_keywords k JOIN memory_nodes n ON n.id = k.node_id "
+            "WHERE n.path = ? AND k.source = 'member'", (p,))} for p in ("you/unsorted", "alpha/fab")}
+        from memory.memory_tree import terms_of
+        assert set(terms_of("short answers tables")) <= terms["you/unsorted"]
+        assert set(terms_of("answers")).isdisjoint(terms["alpha/fab"]) and set(terms_of("paints")) <= terms["alpha/fab"]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        # a second run changes nothing
+        before = _tree_state(conn)
+        memory_db._migration_8_split_global(conn)
+        assert _tree_state(conn) == before
+    finally:
+        conn.close()
+
+
+def test_migration_8_on_an_unbuilt_tree_adds_no_node(tmp_path, monkeypatch, fake_projects):
+    """Only scope roots (or no tree): the scopes move, nothing is filed (file_auto's rule) and no
+    'you' node is added, so tree_built() stays False and the weekly upkeep still builds the tree."""
+    path = tmp_path / "v6.db"
+    _v8_source(path, nodes=[("global", None), ("alpha", None)], links=[(1, "global"), (4, "global")])
+    conn = _open(monkeypatch, path)
+    try:
+        assert _all(conn, "SELECT path, scope, name FROM memory_nodes ORDER BY path") == [
+            ("alpha", "alpha", "alpha"), ("simplex_mind", "simplex_mind", "simplex_mind")]
+        assert _links(conn) == {1: ["simplex_mind"]}   # 4 (you) left the brain root and is not re-filed
+        assert dict(_all(conn, "SELECT old_id, scope FROM memory_entries WHERE old_id IN (1, 4)")) == {
+            1: "simplex_mind", 4: "you"}
+    finally:
+        conn.close()
+    from memory import memory_tree
+    assert memory_tree.tree_built() is False
+
+
+def test_migration_8_refuses_a_taken_simplex_mind_path_and_writes_nothing(tmp_path, monkeypatch, fake_projects):
+    path = tmp_path / "v6.db"
+    _v8_source(path, nodes=V8_NODES + [("simplex_mind", None)], links=[])
+    monkeypatch.setattr(memory_db, "MIGRATIONS", [m for m in memory_db.MIGRATIONS if m[0] <= 7])
+    _open(monkeypatch, path).close()
+    raw = sqlite3.connect(path)
+    before = _tree_state(raw)
+    with pytest.raises(RuntimeError, match="node path simplex_mind already exists"):
+        memory_db._migration_8_split_global(raw)
+    assert _tree_state(raw) == before
+    raw.close()
+
+
+def test_migration_8_is_frozen_literal_sql():
+    import inspect
+    src = "".join(inspect.getsource(fn).split('"""')[2]   # the code after each docstring
+                  for fn in (memory_db._migration_8_split_global, memory_db._v8_ensure_unsorted))
+    assert "f'''" not in src and 'f"""' not in src and "format(" not in src
+    assert "execute(f" not in src
+    for name in ("BRAIN_SCOPE", "YOU_SCOPE", "_split_global(", "UNSORTED"):   # no mutable constant
+        assert name not in src, name
+
+
+def test_migration_8_keeps_a_superseded_by_pointer_that_now_crosses_scopes(tmp_path, monkeypatch, fake_projects):
+    """A former global row superseded by a project's row (the live file has two into one project): the
+    pointer stays, and entry_chain and memory_read follow it across the scopes (user ruling 2026-10-31)."""
+    path = tmp_path / "v6.db"
+    _v6_file(path, [(1, "global", None, "the old brain rule", 2), (2, "alpha", None, "the alpha rule now"),
+                    (3, "global", ["kind:you"], "the user wanted x", 4), (4, "alpha", None, "alpha does y")])
+    conn = _open(monkeypatch, path)
+    try:
+        assert _all(conn, "SELECT old_id, scope, is_active, superseded_by FROM memory_entries ORDER BY rowid") == [
+            (1, "simplex_mind", 0, "ALPH-M-T9-001"), (2, "alpha", 1, None),
+            (3, "you", 0, "ALPH-M-T9-002"), (4, "alpha", 1, None)]
+    finally:
+        conn.close()
+    assert [e["id"] for e in memory_db.entry_chain("SIMP-M-T9-001")["successors"]] == ["ALPH-M-T9-001"]
+    assert "  superseded by ALPH-M-T9-001 (was #2) (authored " in memory_read.describe_entry("SIMP-M-T9-001")
+    assert "  supersedes SIMP-M-T9-001 (was #1) (authored " in memory_read.describe_entry("ALPH-M-T9-001")

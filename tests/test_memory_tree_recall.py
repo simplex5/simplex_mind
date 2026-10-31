@@ -2,7 +2,7 @@
 situation (prompt, last turns, tickets in play), the activation walk, the sorted and
 unsorted tiers, paths and ticket ids in the injection, recall_log's weighted situation
 terms and lit nodes, and the replay. Every test runs on temp memory.db / hooks.db /
-conversation_history.db with a fake projects.yaml (scopes 'global', 'alpha') and a
+conversation_history.db with a fake projects.yaml (scopes 'simplex_mind', 'you', 'alpha') and a
 stubbed embedding backend — no model is loaded."""
 import contextlib
 import dataclasses
@@ -27,7 +27,8 @@ NAV = "The navmesh bake uses the walkable layer only; agents re-snap after enabl
 # capped at 0.5, floors 0.9. Literals, so a later change of the live constants leaves it alone.
 OLD_LIVE = memory_tree.RecallConfig(
     w_prompt=1.0, w_turns=(0.6, 0.4, 0.25), w_ticket=0.5, terms_per_source=8,
-    root_project=1.0, root_global=0.7, inherit=0.3, trickle=0.05, own_full=0.8, term_max=0.5,
+    root_project=1.0, root_you=0.7, root_other=0.6, name_boost=True, inherit=0.3, trickle=0.05, own_full=0.8,
+    term_max=0.5,
     w_meaning=0.5, cos_base=0.6, text_base=0.7, imp_step=0.05, show_floor=0.9, unsorted_gate=0.9,
     max_entries=4, max_chars=4000, max_per_node=2, min_bm25=0.35, strong_bm25=0.6, min_hits=2,
     min_coverage=0.34, strong_coverage=0.4, min_embed_tokens=4, noise_df_share=0.2,
@@ -170,14 +171,78 @@ def test_unsorted_nodes_are_never_lit_and_roots_hold_no_sorted_memory(env):
     assert not memory_tree.is_unsorted("alpha/internal-baffles/unsorted")
 
 
-def test_global_root_walks_beside_the_project_root_on_a_project_branch(env, on_branch):
-    assert memory_tree.walk_roots("alpha") == [("alpha", memory_tree.ROOT_PROJECT),
-                                               ("global", memory_tree.ROOT_GLOBAL)]
-    assert memory_tree.walk_roots("global") == [("global", memory_tree.ROOT_PROJECT)]
-    env.node("global/tools", description="torque wrench calibration")
+def test_walk_roots_current_then_you_then_every_other_root(env, on_branch):
+    """SIMP-D1-180: the current scope at root_project, 'you' at root_you, then every other scope with
+    an active root node at root_other, by name; with no project the current scope is simplex_mind."""
+    you, other = memory_tree.ROOT_YOU, memory_tree.ROOT_OTHER
+    assert (you, other) == (0.7, 0.6)
+    assert memory_tree.walk_roots("alpha") == [("alpha", 1.0), ("you", you)]   # no other root yet
+    env.node("simplex_mind/tools", description="torque wrench calibration")
+    env.node("alpha/fab", description="bracket jigs")
+    env.node("you/habits", description="reply format")
+    assert memory_tree.walk_roots("alpha") == [("alpha", 1.0), ("you", you), ("simplex_mind", other)]
+    for none in (None, "auto", "*", "simplex_mind", "global"):   # 'global' reads as simplex_mind
+        assert memory_tree.walk_roots(none) == [("simplex_mind", 1.0), ("you", you), ("alpha", other)], none
+    assert memory_tree.walk_roots("you") == [("you", 1.0), ("alpha", other), ("simplex_mind", other)]
+    cfg = memory_tree.RecallConfig(root_you=0.5, root_other=0.25)
+    assert memory_tree.walk_roots("alpha", cfg) == [("alpha", 1.0), ("you", 0.5), ("simplex_mind", 0.25)]
     walked = memory_tree.walk(memory_tree.situation("nothing in common here at all"), None, "alpha")
-    assert {n["path"]: n["strength"] for n in walked["lit"]}["global/tools"] == pytest.approx(
-        memory_tree.ROOT_GLOBAL * memory_tree.INHERIT)
+    lit = {n["path"]: n["strength"] for n in walked["lit"]}
+    assert lit["alpha/fab"] == pytest.approx(memory_tree.INHERIT)
+    assert lit["you/habits"] == pytest.approx(you * memory_tree.INHERIT)
+    assert lit["simplex_mind/tools"] == pytest.approx(other * memory_tree.INHERIT)
+
+
+def test_walk_roots_walks_a_named_scope_at_full_strength_while_name_boost_is_on(env):
+    """User ruling 2026-10-31: a scope the user names walks beside the current one."""
+    env.node("simplex_mind/tools", description="torque wrench calibration")
+    env.node("you/habits", description="reply format")
+    other = memory_tree.ROOT_OTHER
+    assert memory_tree.walk_roots("alpha", named=("simplex_mind",)) == [
+        ("alpha", 1.0), ("simplex_mind", 1.0), ("you", memory_tree.ROOT_YOU)]
+    assert memory_tree.walk_roots("alpha", named=("alpha", "you")) == [   # current and you: unchanged
+        ("alpha", 1.0), ("you", memory_tree.ROOT_YOU), ("simplex_mind", other)]
+    off = memory_tree.RecallConfig(name_boost=False)
+    assert memory_tree.walk_roots("alpha", off, named=("simplex_mind",)) == [
+        ("alpha", 1.0), ("you", memory_tree.ROOT_YOU), ("simplex_mind", other)]
+
+
+def test_named_scopes_reads_names_and_ticket_ids(env):
+    """A scope with a root, named as a whole word in any letter case ('_' and '-' also match a space),
+    and the project of a ticket id; never 'you', never a name inside another word."""
+    env.node("simplex_mind/tools", description="torque wrench calibration")
+    env.node("alpha/fab", description="bracket jigs")
+    env.node("you/habits", description="reply format")
+    named = memory_tree.named_scopes
+    assert named(["what did Alpha decide about the jigs"]) == ("alpha",)
+    assert named(["the alphabet soup", "an alpha_numeric id"]) == ()            # inside another word
+    assert named(["how does simplex mind file it"]) == ("simplex_mind",)
+    assert named(["", "turn two mentions Simplex-Mind"]) == ("simplex_mind",)    # a turn counts too
+    assert named(["can you look at ALPH-T9-001 please"]) == ("alpha",)          # through the ticket prefix
+    assert named(["SIMP-T9-004 and ZZZ-T9-001"]) == ("simplex_mind",)            # unregistered prefix: none
+    assert named(["you and you again, alpha"]) == ("alpha",)                     # 'you' is never named
+    assert named([]) == () and named(["   "]) == ()
+
+
+def test_a_name_shorter_than_four_characters_is_named_only_through_its_ticket_ids(env, monkeypatch):
+    """Review fix 3: 'r1' is ordinary text ("ruling R1"); RONE-T9-001 still names it."""
+    import project_resolver
+    yml = project_resolver._PROJECTS_YAML
+    yml.write_text(yml.read_text(encoding="utf-8") + "  r1:\n    path: /tmp/r1\n    ticket_prefix: RONE\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(project_resolver, "_projects_cache", None)
+    env.node("r1/notes", description="r one notes")
+    env.node("alpha/fab", description="bracket jigs")
+    assert memory_tree.named_scopes(["per ruling R1 and r1 again, see alpha"]) == ("alpha",)
+    assert memory_tree.named_scopes(["see RONE-T9-001"]) == ("r1",)
+    assert memory_tree.NAME_MIN_CHARS == 4 and memory_tree._nameable("deal") and not memory_tree._nameable("r_1")
+
+
+def test_a_setting_that_still_says_root_global_sets_root_you():
+    old = memory_tree.RecallConfig(root_global=0.6)
+    assert (old.root_you, old.root_other) == (0.6, memory_tree.ROOT_OTHER)
+    assert dataclasses.replace(old, root_other=0.3).root_you == 0.6
+    assert "root_global" not in {f.name for f in dataclasses.fields(memory_tree.RecallConfig)}
 
 
 # --- the hook: sorted tier, situation, rendering --------------------------------
@@ -770,13 +835,13 @@ def test_a_memory_carrying_a_specific_word_is_still_admitted_under_a_node_that_w
     assert v3[nav]["admitted"]
 
 
-def test_on_a_project_branch_a_global_memory_matching_one_specific_word_is_still_admitted(env):
-    """F3 (SIMP-D1-173 review): under the global root (0.7) a node one word lights reaches 0.7 x
-    (0.3 + 0.7 x (1/3) / 0.8) = 0.414, so without the restore a global memory scored at most
+def test_on_a_project_branch_a_you_memory_matching_one_specific_word_is_still_admitted(env):
+    """F3 (SIMP-D1-173 review): under the you root (0.7, the global root's until SIMP-D1-180) a node
+    one word lights reaches 0.7 x (0.3 + 0.7 x (1/3) / 0.8) = 0.414, so without the restore a you memory scored at most
     0.414 x 1.0 x imp(10) = 0.497 < 0.55 however well its words matched. Its own words win back
     the node's full lighting (text^RESTORE_POWER), so it is admitted under V6 as under V3."""
-    env.node("global/navigation", name="navmesh", description="bake schedule and walkable layer")
-    nav = env.add(NAV, importance=10, scope="global", path="global/navigation")
+    env.node("you/navigation", name="navmesh", description="bake schedule and walkable layer")
+    nav = env.add(NAV, importance=10, scope="you", path="you/navigation")
     prompt = "what did we settle about the navmesh"
     terms = memory_tree.situation(prompt)
     pool = memory_recall.candidates(set(), "alpha")
@@ -793,9 +858,9 @@ def test_on_a_project_branch_a_global_memory_matching_one_specific_word_is_still
     assert live["text"] == pytest.approx(1.0)
     assert live["strength"] == pytest.approx(0.7) and live["score"] == pytest.approx(0.84) and live["admitted"]
     lit = {n["path"]: n for n in memory_tree.walk(terms, None, "alpha")["lit"]}
-    assert lit["global/navigation"]["strength"] == pytest.approx(0.414, abs=1e-3)   # the node stays dim
+    assert lit["you/navigation"]["strength"] == pytest.approx(0.414, abs=1e-3)   # the node stays dim
     # explain's verdict says what the memory got: its strength 0.70 and its node's 0.41 (F9)
-    assert "n=0.70 lit=0.41 t=1.00 ramp=1.00 @global/navigation" in memory_recall._verdict(live)
+    assert "n=0.70 lit=0.41 t=1.00 ramp=1.00 @you/navigation" in memory_recall._verdict(live)
 
 
 @pytest.mark.parametrize("importance", [6, 7])
