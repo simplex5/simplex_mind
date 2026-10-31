@@ -527,3 +527,11 @@ engine, the hook, `simplex subconscious index|audit`, the cron line and
 removed; every piece's text stays in `subconscious/archive/`, and the machine-local leftovers
 (`subconscious_index.json`, `subconscious_audit_state.json`, `subconscious_keywords.json`,
 `logs/subconscious_audit*.log`) are read by nothing.
+
+**Per-project memory stores** (SIMP-D1-180, 2026-10-31): each project's memories in
+`<project>/database/memory.db`, simplex_mind's in `database/memory.db`, the user's working rules in
+`database/memory/you.db`; text memory ids `<PREFIX>-M-<MACHINE>-NNN` with old numbers still
+resolving; recall over every scope weighted current 1.0, you 0.7, other projects 0.6, and a
+project named in the prompt or the last three turns at 1.0; `simplex memory split` converts a
+computer once; `commit_db: true` projects commit their databases with a merge driver
+(`simplex project db setup|pull|status`).

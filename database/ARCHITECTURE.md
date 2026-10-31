@@ -26,6 +26,8 @@ idempotent schema with no `user_version` — it is regenerable runtime state.)
 
 ## 1. `database/memory/memory.db`
 
+Since SIMP-D1-180 each scope has its own store with this schema: a project's `<project>/database/memory.db`, simplex_mind's `database/memory.db`, `you`'s `database/memory/you.db`, an unregistered scope's `database/memory/scopes/<scope>.db`. Before `simplex memory split --apply` every scope is in the one combined file named in this heading. Migration v7 made `id` TEXT (`<PREFIX>-M-<MACHINE>-NNN`) with `old_id INTEGER UNIQUE` holding the number a row had before, and added `memory_counter (prefix TEXT PRIMARY KEY, next_num INTEGER NOT NULL)`; `memory_node_links.entry_id` and `memory_access_log.memory_id` are TEXT. Node ids stay integer per store; nodes are matched across stores by `path`.
+
 Managed by `src/utils/agent_skills/memory/memory_db.py`.
 
 ### Tables
@@ -62,9 +64,9 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `context` | TEXT | Free-text context (e.g. run_id) |
 | `expires_at` | DATETIME | Optional expiry — enforced by the shared `scope_predicate()` on every read path (SIMP-D2-037) |
 | `is_active` | INTEGER | Soft-delete flag |
-| `scope` | TEXT | `'global'` or a project name (migration v3, backfilled from `project:<name>` tags). Every read path defaults to active project + global; `--all-projects` widens (SIMP-D2-037) |
+| `scope` | TEXT | a project name, `simplex_mind` or `you` (migration v8 split `'global'` by the `kind:you` tag: `you`, every other row `simplex_mind`) (migration v3, backfilled from `project:<name>` tags). Every read path defaults to active project + global; `--all-projects` widens (SIMP-D2-037) |
 | `provenance` | TEXT | Who wrote the entry: `'agent'` (default), `'user'`, `'distiller'`, … (SIMP-D2-037/046) |
-| `superseded_by` | INTEGER | Id of the entry that replaced this one (migration v4, SIMP-D2-093 — MemPalace KG `supersede()` adopted). Set by `supersede_entry()` in the same transaction that closes this row (`is_active = 0`, `expires_at = now` as its validity end), so every reader's `scope_predicate()` hides it while `entry_chain()` can still walk the lineage. Nullable; indexed |
+| `superseded_by` | TEXT | Id of the entry that replaced this one (migration v4, SIMP-D2-093 — MemPalace KG `supersede()` adopted). Set by `supersede_entry()` in the same transaction that closes this row (`is_active = 0`, `expires_at = now` as its validity end), so every reader's `scope_predicate()` hides it while `entry_chain()` can still walk the lineage. Nullable; indexed |
 | `authored_at` | DATETIME | When the fact was decided, as opposed to `created_at` (when it was filed); backfilled from `created_at` (v4). Set by `memory_write --authored`, and by the distiller to the session's `first_message_at`. Recency in the digest, `get_recent` and the recall tie-break reads `COALESCE(authored_at, created_at)`; protocol_gate's cadence deliberately keeps `created_at` (last *write*) |
 
 Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way without a successor and carry `retired <date>: <reason>` in `context`. Nothing is deleted; `memory_read --id` shows the chain.

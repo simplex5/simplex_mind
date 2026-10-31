@@ -211,11 +211,15 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 (`--type note` is accepted but is daily-log-only — NOT persisted to memory.db, never
 recalled. Use a real type for anything that must survive.)
 
-When a project is active, the entry is auto-scoped to that project (`scope` column +
-`project:<name>` tag — SIMP-D2-037); sessions on other branches will NOT recall it. A
-framework-level or cross-project fact written while a project is active MUST pass
-`--scope global`. Recall widens with `--all-projects` on `hybrid_search.py` and
-`memory_read.py`.
+**Scopes and stores (SIMP-D1-180):** every memory has a scope: a project's name, `simplex_mind`
+(brain development, a project like any other) or `you` (rules about how the user works, true
+everywhere). A write takes the session's scope: the active project, else `simplex_mind`;
+`--scope you` or `--scope <project>` names another; `--scope global` is refused. Each scope lives in
+its own SQLite store: a project's at `<project>/database/memory.db` beside its tickets.db,
+`simplex_mind`'s at `database/memory.db`, `you` at `database/memory/you.db`. Until
+`simplex memory split --apply` has run on a computer, its memories stay in the one combined file
+`database/memory/memory.db`, and every tool reads that. Listings (`memory_read.py`, the digest,
+MEMORY.md) show the session's scope plus `you`; recall and search read every scope.
 
 **Write with ticket cross-reference:**
 ```bash
@@ -225,19 +229,19 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 
 **Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
 entry is written with `--supersedes <ID>` — the old row is closed in the same transaction
-(`is_active = 0`, `superseded_by` link; same scope or widening to global only). A fact that
+(`is_active = 0`, `superseded_by` link). With no `--scope` the new entry takes the old one's scope; with `--scope` it can move to another scope, and the link still points across. A fact that
 simply stopped being true is closed with `simplex memory retire <ID> --reason "..."`
 (`memory/memory_retire.py`); `simplex memory restore <ID> --reason "..."` reverses either.
-Nothing is ever deleted; `memory_read.py --id <ID>` shows the chain. Every plain write is
+Nothing is ever deleted; `memory_read.py --id <ID>` shows the chain. Ids are text, `<PREFIX>-M-<MACHINE>-NNN` (`TBOT-M-D1-012`; `USER-M-..` for `you`, `SIMP-M-..` for simplex_mind), shown without `#`; an old number (`471`, `#471`) still resolves on the computer that wrote it. Every plain write is
 scored against the existing active entries first: ≥ 0.85 coverage on an entry the new one can
 see is REFUSED and the message names the only exits (`--supersedes <ID>`,
-`--supersedes <ID> --scope global`, `--allow-duplicate`); 0.6–0.85 warns and proceeds.
+`--supersedes <ID> --scope you`, `--allow-duplicate`); 0.6–0.85 warns and proceeds.
 `--authored <DATE>` dates a fact by when it was decided rather than when it was filed.
 
 **Search memory:**
 ```bash
 python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
-python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
+python3 src/utils/agent_skills/memory/memory_read.py --id SIMP-M-D1-217   # one entry with its supersede chain (an old 217 also works)
 ```
 
 **Memory tree (SIMP-L3-028):** memories also hang under context nodes
@@ -246,7 +250,7 @@ abstraction keywords. **Filing is automatic (SIMP-D1-147, user decision 2026-10-
 and no agent sorts memories.** On a built tree every write is filed as it is made: under the best
 node below a scope root that scores at least 0.60, else under `<scope>/unsorted`, printing
 `FILED under <path> (auto, …)`; `memory_write.py --path <node>` overrides it (repeatable, checked
-before the write). A memory links only under its own scope's nodes, or anywhere when global. The
+before the write). A memory links only under its own scope's nodes. The
 weekly memory sweep runs the upkeep (`simplex memory tree maintain` runs it now): it files any
 memory still unplaced, turns groups of 3 or more alike memories in `unsorted` into new nodes, and
 builds a machine's first tree on its own (`memory_tree.TREE_BUILD_READY` is set, SIMP-D1-172).
@@ -322,6 +326,18 @@ Reply with ids to flip, or "run it".
 - `rec` is `keep` or `retire`; `why` ≤ 8 words. Start from the tool's `default_rec` /
   `default_why` and override after reading the entry — the override is what `why` explains.
 - Rows sort `keep` first, then rule rank (closed-ticket, duplicate-of, stale-event), then id.
+
+**Projects that commit their databases (SIMP-D1-180):** a projects.yaml entry with
+`commit_db: true` keeps its `database/tickets.db` and `database/memory.db` in its own git repo.
+`simplex project db setup <name>` shows the changes, `--apply` makes them on this computer
+(.gitignore, .gitattributes `merge=simplex-db`, the merge driver, a pre-commit checkpoint, a
+post-commit index realign, post-merge integrity checks); run it again on each computer after
+cloning. The merge driver combines both computers' rows by id on pull: no edit is lost, both
+computers end the same, and on any failure git keeps this computer's copy and reports a conflict.
+Pull with `simplex project db pull <name>` (it refuses while a database has unflushed or
+uncommitted changes; `--commit` commits just the two databases first). A commit of only the
+databases needs `git add database/tickets.db database/memory.db` first. Only the user switches a
+project on and pushes.
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Read and edit `database/memory/MEMORY.md` directly.
