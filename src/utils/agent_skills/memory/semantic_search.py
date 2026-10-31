@@ -44,10 +44,10 @@ load_dotenv_if_available()
 # Import from sibling modules
 try:
     from .embed_memory import generate_embedding, bytes_to_embedding
-    from .memory_db import _resolve_on, get_connection, scope_predicate, scope_weight
+    from .memory_db import _resolve_on, get_connection, scope_predicate, scope_weight, state_fields
 except ImportError:
     from embed_memory import generate_embedding, bytes_to_embedding
-    from memory_db import _resolve_on, get_connection, scope_predicate, scope_weight
+    from memory_db import _resolve_on, get_connection, scope_predicate, scope_weight, state_fields
 
 
 def scope_weigher(project_scope: str = 'auto', query: str = ""):
@@ -101,7 +101,8 @@ def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
 def get_all_embeddings(
     entry_type: Optional[str] = None,
     active_only: bool = True,
-    project_scope: str = 'auto'
+    project_scope: str = 'auto',
+    include_retired: bool = False
 ) -> List[Dict[str, Any]]:
     """
     Get all memory entries with embeddings.
@@ -111,6 +112,8 @@ def get_all_embeddings(
         active_only: Only get active entries (applies the shared scope +
                      expiry predicate — SIMP-D2-037)
         project_scope: see memory_db.scope_predicate()
+        include_retired: also replaced, retired and expired entries
+                     (scope_predicate's include_inactive, SIMP-D1-183)
 
     Returns:
         List of entries with their embeddings
@@ -122,7 +125,7 @@ def get_all_embeddings(
     params = []
 
     if active_only:
-        pred_sql, pred_params = scope_predicate(project_scope)
+        pred_sql, pred_params = scope_predicate(project_scope, include_inactive=include_retired)
         conditions.append(pred_sql)
         params.extend(pred_params)
 
@@ -133,7 +136,8 @@ def get_all_embeddings(
     where_clause = ' AND '.join(conditions)
 
     cursor.execute(f'''
-        SELECT id, type, content, source, importance, embedding, created_at, tags, scope
+        SELECT id, type, content, source, importance, embedding, created_at, tags, scope,
+               is_active, expires_at, superseded_by, context
         FROM memory_entries
         WHERE {where_clause}
         ORDER BY importance DESC
@@ -157,7 +161,8 @@ def semantic_search(
     limit: int = 10,
     threshold: float = 0.5,
     client=None,
-    project_scope: str = 'auto'
+    project_scope: str = 'auto',
+    include_retired: bool = False
 ) -> Dict[str, Any]:
     """
     Search memories by semantic similarity.
@@ -172,6 +177,9 @@ def semantic_search(
                session's scope) or a scope name ranks by similarity x
                memory_db.scope_weight against it (a scope the query names
                at 1.0), '*' (--all-projects) by similarity alone. threshold reads the unweighted similarity.
+        include_retired: also search replaced, retired and expired entries,
+               ranked like any other; each result then carries
+               memory_db.state_fields (SIMP-D1-183)
 
     Returns:
         dict with ranked results, each with its scope and its ranking score
@@ -185,7 +193,8 @@ def semantic_search(
 
     # Get all entries with embeddings
     read_scope, weigh = scope_weigher(project_scope, query)
-    entries = get_all_embeddings(entry_type=entry_type, project_scope=read_scope)
+    entries = get_all_embeddings(entry_type=entry_type, project_scope=read_scope,
+                                 include_retired=include_retired)
 
     if not entries:
         return {
@@ -215,7 +224,8 @@ def semantic_search(
                     "score": round(similarity * weigh(entry['scope']), 4),
                     "scope": entry['scope'],
                     "created_at": entry['created_at'],
-                    "tags": json.loads(entry['tags']) if entry['tags'] else None
+                    "tags": json.loads(entry['tags']) if entry['tags'] else None,
+                    **(state_fields(entry) if include_retired else {})
                 })
 
     # Sort by the scope-weighted similarity (descending)

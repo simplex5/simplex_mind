@@ -30,6 +30,7 @@ import json
 import sqlite3
 import argparse
 import hashlib
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -920,7 +921,7 @@ def visible_scopes(scope: Optional[str]) -> Optional[tuple]:
     return (YOU_SCOPE,) if scope == YOU_SCOPE else (scope, YOU_SCOPE)
 
 
-def scope_predicate(project_scope: str = 'auto'):
+def scope_predicate(project_scope: str = 'auto', include_inactive: bool = False):
     """The one active-memory predicate every read path shares (SIMP-D2-037):
     active + unexpired + scope-visible. Returns (sql_fragment, params).
 
@@ -931,13 +932,68 @@ def scope_predicate(project_scope: str = 'auto'):
         'you'    — 'you' entries only
         'global' — read as 'simplex_mind' (the name before migration 8)
         '*'      — no scope filter (--all-projects)
+    include_inactive (SIMP-D1-183: a search that looks deeper) keeps the
+    scope part and drops the active and expiry tests, so replaced, retired
+    and expired entries match too (entry_state says which each is).
     Centralizing this is what fixed expiry being honored by list but ignored
     by every search path."""
-    sql = 'is_active = 1 AND (expires_at IS NULL OR expires_at > datetime("now"))'
+    parts = [] if include_inactive else [
+        'is_active = 1 AND (expires_at IS NULL OR expires_at > datetime("now"))']
     scopes = visible_scopes(project_scope)
-    if scopes is None:
-        return sql, []
-    return sql + f" AND scope IN ({', '.join('?' * len(scopes))})", list(scopes)
+    params = []
+    if scopes is not None:
+        parts.append(f"scope IN ({', '.join('?' * len(scopes))})")
+        params = list(scopes)
+    return (' AND '.join(parts) or '1 = 1'), params
+
+
+_RETIRED_NOTE = re.compile(r'retired \d{4}-\d{2}-\d{2}: ')
+_RESTORED_NOTE = re.compile(r'restored \d{4}-\d{2}-\d{2}: ')
+
+
+def entry_state(row) -> str:
+    """What a memory row is (SIMP-D1-183), in this order: 'superseded' when
+    superseded_by is set; 'retired' when is_active = 0; 'expired' when
+    expires_at is past (the string comparison scope_predicate's SQL makes
+    against datetime("now")); else 'active'. Retire and supersede both also
+    set expires_at, so the order decides. row: a dict or sqlite3.Row with
+    those columns; a missing column reads as unset."""
+    row = row if isinstance(row, dict) else dict(row)
+    if row.get('superseded_by'):
+        return 'superseded'
+    if row.get('is_active', 1) == 0:
+        return 'retired'
+    expires = row.get('expires_at')
+    if expires is not None and str(expires) <= datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'):
+        return 'expired'
+    return 'active'
+
+
+def retired_note(context: Optional[str]) -> Optional[str]:
+    """The 'retired <date>: <reason>' part retire_entry appended to a
+    context: the last one, to the end of the context; None when there is
+    none or a 'restored <date>:' note follows it."""
+    found = list(_RETIRED_NOTE.finditer(context or ''))
+    if not found:
+        return None
+    start = found[-1].start()
+    if any(m.start() > start for m in _RESTORED_NOTE.finditer(context)):
+        return None
+    return context[start:].strip() or None
+
+
+def state_fields(row) -> Dict[str, Any]:
+    """The keys a search result carries when it also searched inactive
+    entries (SIMP-D1-183): 'state' (entry_state), plus 'superseded_by' for a
+    superseded row and 'retired_note' (retired_note, or None) for a retired one."""
+    row = row if isinstance(row, dict) else dict(row)
+    state = entry_state(row)
+    fields: Dict[str, Any] = {"state": state}
+    if state == 'superseded':
+        fields["superseded_by"] = row.get('superseded_by')
+    elif state == 'retired':
+        fields["retired_note"] = retired_note(row.get('context'))
+    return fields
 
 
 def scope_is_near(scope: Optional[str], current: Optional[str], cfg=None, named=()) -> bool:
