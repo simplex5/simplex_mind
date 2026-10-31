@@ -82,12 +82,14 @@ except ImportError:
 # Import memory_db functions
 try:
     from .memory_db import (
+        _resolve_on,
         get_entries_without_embeddings,
         store_embedding,
         get_connection
     )
 except ImportError:
     from memory_db import (
+        _resolve_on,
         get_entries_without_embeddings,
         store_embedding,
         get_connection
@@ -207,12 +209,13 @@ def generate_embedding(text: str, client=None) -> Dict[str, Any]:
     }
 
 
-def embed_entry(entry_id: int, client=None) -> Dict[str, Any]:
+def embed_entry(entry_id, client=None) -> Dict[str, Any]:
     """
     Generate and store embedding for a memory entry.
 
     Args:
-        entry_id: Memory entry ID
+        entry_id: Memory entry ID: a text id, or an id from before v7
+            (memory_db.resolve_id); entry_id in the result is the stored id
         client: Optional OpenAI client
 
     Returns:
@@ -221,12 +224,14 @@ def embed_entry(entry_id: int, client=None) -> Dict[str, Any]:
     # Fetch content directly — get_entry() would bump access_count and write
     # an access-log row, polluting usage analytics with embedding runs.
     conn = get_connection()
+    given, entry_id = entry_id, _resolve_on(conn, entry_id)
     row = conn.execute(
         'SELECT content FROM memory_entries WHERE id = ?', (entry_id,)
     ).fetchone()
     conn.close()
 
     if row is None:
+        entry_id = given
         return {"success": False, "error": f"Memory entry {entry_id} not found"}
 
     content = row['content'] or ''
@@ -430,7 +435,7 @@ def get_embedding_stats() -> Dict[str, Any]:
 def main():
     parser = argparse.ArgumentParser(description='Memory Embedding Generator')
     parser.add_argument('--all', action='store_true', help='Embed all entries without embeddings')
-    parser.add_argument('--id', type=int, help='Embed a specific entry by ID')
+    parser.add_argument('--id', help='Embed a specific entry by ID (SIMP-M-D1-012, or an id from before v7)')
     parser.add_argument('--content', help='Get embedding for arbitrary text (returns JSON)')
     parser.add_argument('--reindex', action='store_true', help='Re-embed all entries')
     parser.add_argument('--stats', action='store_true', help='Show embedding statistics')

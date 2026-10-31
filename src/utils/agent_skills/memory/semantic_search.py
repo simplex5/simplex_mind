@@ -44,10 +44,10 @@ load_dotenv_if_available()
 # Import from sibling modules
 try:
     from .embed_memory import generate_embedding, bytes_to_embedding
-    from .memory_db import get_connection, scope_predicate
+    from .memory_db import _resolve_on, get_connection, scope_predicate
 except ImportError:
     from embed_memory import generate_embedding, bytes_to_embedding
-    from memory_db import get_connection, scope_predicate
+    from memory_db import _resolve_on, get_connection, scope_predicate
 
 
 def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
@@ -207,7 +207,7 @@ def semantic_search(
 
 
 def find_similar(
-    entry_id: int,
+    entry_id,
     limit: int = 5,
     threshold: float = 0.6
 ) -> Dict[str, Any]:
@@ -215,7 +215,8 @@ def find_similar(
     Find entries similar to a specific entry.
 
     Args:
-        entry_id: Source entry ID
+        entry_id: Source entry ID: a text id, or an id from before v7
+            (memory_db.resolve_id); source_id in the result is the stored id
         limit: Maximum results
         threshold: Minimum similarity
 
@@ -226,10 +227,12 @@ def find_similar(
     cursor = conn.cursor()
 
     # Get source entry embedding
+    given, entry_id = entry_id, _resolve_on(conn, entry_id)
     cursor.execute('SELECT content, embedding FROM memory_entries WHERE id = ?', (entry_id,))
     row = cursor.fetchone()
 
     if not row:
+        entry_id = given
         conn.close()
         return {"success": False, "error": f"Entry {entry_id} not found"}
 
@@ -277,7 +280,7 @@ def main():
     parser.add_argument('--limit', type=int, default=10, help='Maximum results')
     parser.add_argument('--threshold', type=float, default=0.5,
                        help='Minimum similarity threshold (0-1)')
-    parser.add_argument('--similar-to', type=int, help='Find entries similar to this ID')
+    parser.add_argument('--similar-to', help='Find entries similar to this ID (SIMP-M-D1-012, or an id from before v7)')
     parser.add_argument('--all-projects', action='store_true',
                        help='Search across every project scope (default: active project + global)')
 

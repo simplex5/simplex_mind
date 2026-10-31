@@ -64,11 +64,11 @@ def test_default_row_skips_the_latest_row_that_showed_the_entry(miss_env, capsys
                  created_at="2026-10-15 18:45:00")
     rc, out = _run(capsys, str(eid), "--session", "sess-default-1")
     assert rc == 0
-    assert out == (f"OK miss #1 recorded: memory #{eid} should have been shown at prompt {before} "
+    assert out == (f"OK miss #1 recorded: memory {eid} should have been shown at prompt {before} "
                    f"(session sess-def, 2026-10-15 18:42:12): \"how does the navmesh bake treat walkable layers\"\n")
     assert miss_env.misses()[0]["recall_log_id"] == before
     rc, out = _run(capsys, str(eid), "--session", "sess-default-1")
-    assert rc == 0 and out == f"OK miss #1 already recorded for memory #{eid} in session sess-def\n"
+    assert rc == 0 and out == f"OK miss #1 already recorded for memory {eid} in session sess-def\n"
 
 
 def test_session_defaults_to_the_env_and_accepts_a_unique_prefix(miss_env, capsys, monkeypatch):
@@ -119,11 +119,63 @@ def test_unknown_entry_and_no_row_are_refused(miss_env, capsys):
     assert miss_env.misses() == []
 
 
+def _old_id(mem_db, eid, old_id):
+    con = mem_db.get_connection()
+    con.execute("UPDATE memory_entries SET old_id = ? WHERE id = ?", (old_id, eid))
+    con.commit()
+    con.close()
+
+
+def test_an_old_integer_id_names_the_memory_and_old_rows_resolve(miss_env, mem_db, capsys):
+    """SIMP-D1-180: `simplex memory miss 471` names the memory by its id from
+    before v7; a recall_log row logged then lists [471], a miss logged then
+    holds '471' (the hooks.db retype). Each resolves to the text id: the row
+    that showed it is skipped, the old miss is the one already recorded, and
+    --list shows the text id."""
+    eid = miss_env.add()
+    _old_id(mem_db, eid, 471)
+    before = miss_env.log("sess-old", "how does the navmesh bake treat walkable layers",
+                          created_at="2026-10-15 18:42:12")
+    miss_env.log("sess-old", "no, the navmesh rule we wrote down", injected=[471], created_at="2026-10-15 18:45:00")
+    assert recall_miss.shown_ids("sess-old") == {eid}
+    rc, out = _run(capsys, "#471", "--session", "sess-old")
+    assert rc == 0 and out.startswith(f"OK miss #1 recorded: memory {eid} should have been shown at prompt {before} ")
+    assert miss_env.misses()[0]["entry_id"] == eid
+    con = hook_state.get_connection()
+    con.execute("INSERT INTO recall_misses (session_id, recall_log_id, entry_id, detected_by) "
+                "VALUES ('sess-older', NULL, '471', 'manual')")
+    con.commit()
+    con.close()
+    again = recall_miss.record_miss(eid, "sess-older", None, "overlap-write")
+    assert again["existing"] is True and again["entry_id"] == "471"
+    rc, out = _run(capsys, "--list")
+    assert [line.split("  ")[1] for line in out.splitlines()[:2]] == [f"memory {eid}", f"memory {eid}"]
+
+
+def test_at_resolves_the_old_ids_of_a_reason_logged_before_v7(miss_env, mem_db, capsys):
+    eid = miss_env.add()
+    _old_id(mem_db, eid, 149)
+    session = "5a2dd641-old"
+    _history(miss_env, session, [("user", "the navmesh question", "2026-10-15T18:42:12Z")])
+    con = hook_state.get_connection()
+    con.execute("INSERT INTO hook_events (session_id, hook, check_name, outcome, reason, created_at) "
+                "VALUES (?, 'memory_recall', 'invocation', 'fired', ?, '2026-10-15 18:42:13')",
+                (session, f"#149 emb b=0.00 cov=0.06 c=0.75; #147 emb b=0.00; {eid} kw b=1.00"))
+    con.commit()
+    con.close()
+    other = miss_env.add("A second fact about blender plugin installs and wrong packages.")
+    rc, out = _run(capsys, other, "--session", session, "--at", "2026-10-15 18:42:12", "--json")
+    assert rc == 0, out
+    assert json.loads(json.loads(out)["recall_log"]["injected"]) == [eid, 147, eid]
+
+
 def test_parse_injected_reads_the_leading_ids_of_each_verdict():
     reason = "#149 emb b=0.00 cov=0.06 c=0.75; #147 emb b=0.00 cov=0.06 c=0.74"
     assert recall_miss.parse_injected(reason) == [149, 147]
     assert recall_miss.parse_injected("#12 kw b=1.00 cov=0.80 c=0.00 | signal=3 emb=skipped(signal=3)") == [12]
     assert recall_miss.parse_injected("no-match best=#5 kw b=0.10 cov=0.10 c=0.00 signal=4 emb=ran") == []
+    assert recall_miss.parse_injected("SIMP-M-D1-149 emb b=0.00; SIMP-M-D1-147 kw b=1.00") == ["SIMP-M-D1-149",
+                                                                                                "SIMP-M-D1-147"]
     assert recall_miss.parse_injected("short-or-command-prompt") == []
     assert recall_miss.parse_injected(None) == []
 
@@ -206,8 +258,8 @@ def test_list_prints_newest_first_with_a_count(miss_env, capsys):
     rc, out = _run(capsys, "--list")
     assert rc == 0
     assert out.splitlines() == [
-        f"#{b['id']}  memory #6  overlap-write  session bbbbbbbb  prompt -  2026-10-15 11:00:00",
-        f"#{a['id']}  memory #5  manual  session aaaaaaaa  prompt 12  2026-10-15 10:00:00",
+        f"#{b['id']}  memory 6  overlap-write  session bbbbbbbb  prompt -  2026-10-15 11:00:00",
+        f"#{a['id']}  memory 5  manual  session aaaaaaaa  prompt 12  2026-10-15 10:00:00",
         "2 miss(es)",
     ]
     rc, out = _run(capsys, "--list", "--json")

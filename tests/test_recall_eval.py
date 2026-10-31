@@ -317,6 +317,29 @@ def test_pool_names_the_systems_and_the_sweep_points(ev):
     assert list(swept["messages"][0]["shown"]) == names
 
 
+def test_pool_brings_copies_from_before_v7_to_v7_before_any_id_is_read(ev, mem_db):
+    """Fix round 1 (Important 2): copies taken before v7 are migrated once at
+    the start of the pool. Without that, the plain search's connection
+    migrated the --db copy partway through: the first message's recall
+    returned integer ids, its search text ids, filtered against the integer
+    pool down to nothing."""
+    from test_recall_battery import _as_v6
+    notree, tree = ev.tmp / "v6" / "notree.db", ev.tmp / "v6" / "tree.db"
+    old = _as_v6(mem_db, ev.notree, notree)
+    _as_v6(mem_db, ev.tree, tree)
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    out = ev.tmp / "pool-v6.json"
+    assert recall_eval.main(["pool", "--sample", str(sample), "--db", str(notree), "--tree-db", str(tree),
+                             "--out", str(out)]) == 0
+    row = json.loads(out.read_text(encoding="utf-8"))["messages"][0]
+    con = sqlite3.connect(notree)
+    stored = {r[0]: r[1] for r in con.execute("SELECT old_id, id FROM memory_entries")}
+    con.close()
+    navs = [stored[old[i]] for i in ev.ids.navs]
+    assert set(row["search"]) >= set(navs)
+    assert all(isinstance(i, str) and "-M-" in i for ids in [row["pool"], *row["shown"].values()] for i in ids)
+
+
 def test_pool_leaves_out_memories_written_after_the_message(ev):
     sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": NAV_PROMPT, "created_at": "2026-03-02 00:00:00",
                                                  "timestamp": "2026-03-02T00:00:00.000Z"}])
@@ -1398,10 +1421,11 @@ def test_lookups_count_each_route_and_leave_out_what_is_not_a_lookup(lk):
              {"today": [10], "tree:V1": [10]}, {"old": [10]}]
     _, _, pool, sample = lk.files(shown, skipped=("E002",))
     out = recall_eval.lookups(pool, sample)
-    # E001: 1 (--id), 2 and 3 (a shell loop), 4 (searched and cited), 7 (after a task notification).
+    # E001: 1 (--id), 2 and 3 (a shell loop), 7 (after a task notification), 4 (searched and cited): the reads
+    # in turn order, then the cited search hits.
     # Not 5 (cited only on the **DB:** line), 6 (searched, cited only in the next turn), 11 (cited, but another
     # call's result), 8 (the hook injected it for this prompt), 9 (written after the message). E002's turn holds 10.
-    assert out["per_message"] == [{"id": "E001", "looked_up": [1, 2, 3, 4, 7], "hook_skipped": False},
+    assert out["per_message"] == [{"id": "E001", "looked_up": [1, 2, 3, 7, 4], "hook_skipped": False},
                                   {"id": "E002", "looked_up": [10], "hook_skipped": True}]
     assert out["turn_not_found"] == ["E003"]
     assert out["recall_log_matched"] == 1 and out["left_out"] == {"injected": 1, "not_before": 1}
@@ -1421,6 +1445,45 @@ def test_lookups_count_each_route_and_leave_out_what_is_not_a_lookup(lk):
         ("today", "messages the hook sees", 1), ("tree:V1", "all messages", 2), ("tree:V1", "messages the hook sees", 1)]
     # 7 is in no system's list, so it is dated (and shown on the page) from the --db copy.
     assert out["memories"]["7"]["content"] == "Copy memory 7." and out["memories"]["1"]["content"] == "Pooled memory 1."
+
+
+def test_lookups_map_old_integer_ids_in_history_to_the_copys_text_ids(conv, tmp_path):
+    """SIMP-D1-180: a transcript and a recall_log row from before v7 name
+    memories by integer ids, later ones by text ids. On a --db copy at v7
+    each maps through old_id to the stored text id, so the look-ups count
+    against what the systems showed (text ids); an injected old id is still
+    left out."""
+    conv.session("s7")
+    e1 = conv.msg("s7", LOOKUP_PROMPT, T1)
+    conv.msg("s7", READ.format(1), T1, role="assistant", kind="tool_use", uuid="v1#toolu_v1")
+    conv.msg("s7", READ.format("alph-m-t9-002"), T1, role="assistant", kind="tool_use", uuid="v2#toolu_v2")
+    conv.msg("s7", '[tool_use: Bash] command: venv/bin/python src/utils/agent_skills/memory/hybrid_search.py '
+                   '--query "navmesh" | description: Search', T1, role="assistant", kind="tool_use", uuid="v3#toolu_v3")
+    conv.msg("s7", '[tool_result: Bash] {"results": [{"id": "ALPH-M-T9-004"}, {"id": 5}]}', T1,
+             kind="tool_result", uuid="v4#toolu_v3")
+    conv.msg("s7", "ALPH-M-T9-004 says the bake uses the walkable layer, and so does #5.", T1, role="assistant")
+    conv.msg("s7", READ.format(3), T1, role="assistant", kind="tool_use", uuid="v5#toolu_v5")
+    hook_state.log_recall("s7", LOOKUP_PROMPT, injected=[3], scope="alpha")
+    copy = tmp_path / "v7.db"
+    con = sqlite3.connect(copy)
+    con.execute("CREATE TABLE memory_entries (id TEXT PRIMARY KEY, type TEXT, importance INTEGER, scope TEXT, "
+                "created_at TEXT, content TEXT, old_id INTEGER UNIQUE)")
+    for n in range(1, 6):
+        con.execute("INSERT INTO memory_entries VALUES (?, 'fact', 7, 'alpha', ?, ?, ?)",
+                    (f"ALPH-M-T9-{n:03d}", OLD, f"Copy memory {n}.", None if n in (2, 4) else n))
+    con.commit()
+    con.close()
+    sample = {"messages": [{"id": "E001", "session_id": "s7", "uuid": e1, "timestamp": T1, "prompt": LOOKUP_PROMPT}]}
+    pool = {"db": {"path": copy.as_posix()}, "systems": SYSTEMS, "memories": {},
+            "messages": [{"id": "E001", "hook_skipped": False, "pool": ["ALPH-M-T9-001"],
+                          "shown": {"today": ["ALPH-M-T9-001", "ALPH-M-T9-005"], "old": ["ALPH-M-T9-003"]}}]}
+    out = recall_eval.lookups(pool, sample)
+    assert out["per_message"] == [{"id": "E001", "looked_up": ["ALPH-M-T9-001", "ALPH-M-T9-002", "ALPH-M-T9-004",
+                                                                "ALPH-M-T9-005"], "hook_skipped": False}]
+    assert out["left_out"]["injected"] == 1                     # 3, injected by the hook then
+    today = next(x for x in out["subsets"][0]["systems"] if x["name"] == "today")
+    assert (today["covered"], today["total"]) == (2, 4)
+    assert out["memories"]["ALPH-M-T9-005"]["content"] == "Copy memory 5."
 
 
 def test_a_turn_ends_at_slash_commands_and_compaction_not_at_harness_prompts(conv):
@@ -1451,7 +1514,7 @@ def test_a_turn_ends_at_slash_commands_and_compaction_not_at_harness_prompts(con
     conv.msg("s9", READ.format(4), T1, role="assistant", kind="tool_use", uuid="e4#toolu_e4")
     conv.msg("s9", COMPACTION, T1)                                                              # ends it too
     conv.msg("s9", READ.format(5), T1, role="assistant", kind="tool_use", uuid="e5#toolu_e5")
-    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, first)) == [1, 2] + list(range(100, 115))
+    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, first)) == [1] + list(range(100, 115)) + [2]   # turn order
     assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, second)) == []      # starts on a tool row
     assert recall_eval.turn_after(conv.con, "no-such-uuid") is None
     # What the user typed ends a turn: a prompt (a paste of their own too), a slash command, a `!` command.
@@ -1499,10 +1562,10 @@ def test_lookups_interval_from_ten_ids_and_the_report_section(lk, tmp_path, caps
     assert "| `today` | all messages | 2 | 0.50 (6 / 12) | [0.00, 1.00] |" in section
     assert "| `today` | messages the hook sees | 2 | 0.50 (6 / 12) | [0.00, 1.00] |" in section
     assert "| too few to compare |" not in section
-    assert "| E001 | #1, #2, #3, #4, #5, #6 |" in section and "| E002 | #2, #7, #8, #10, #11, #12 |" in section
+    assert "| E001 | 1, 2, 3, 4, 5, 6 |" in section and "| E002 | 7, 8, 10, 11, 12, 2 |" in section
     page = (out_dir / "recall-comparison.html").read_text(encoding="utf-8")
     data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
-    assert data["messages"][1]["looked_up"] == [2, 7, 8, 10, 11, 12]
+    assert data["messages"][1]["looked_up"] == [7, 8, 10, 11, 12, 2]
     assert data["memories"]["12"]["content"] == "Copy memory 12."      # looked up, not pooled: still shown
     assert data["lookups"]["caution"] == recall_eval.lookup_caution(out) and "memories" not in data["lookups"]
     assert "looked up by the agent" in page and 'id="lookups"' in page

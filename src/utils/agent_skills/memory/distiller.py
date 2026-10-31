@@ -285,7 +285,7 @@ def dup_hint(content: str):
     if not hits:
         return None
     best = hits[0]
-    return f"#{best['id']} ({int(best['coverage'] * 100)}% overlap): {best['snippet']}"
+    return f"{best['id']} ({int(best['coverage'] * 100)}% overlap): {best['snippet']}"
 
 
 def session_date(session_id: str):
@@ -409,13 +409,13 @@ def _file_approved(entry_id, content: str, scope: str) -> None:
     if _memory_tree is None or not entry_id:
         return
     try:
-        auto = _memory_tree.file_auto(int(entry_id), content, scope or "global")
+        auto = _memory_tree.file_auto(entry_id, content, scope or "global")
         if auto is not None:
             why = (f"{auto['score']:.2f}" if auto["score"] is not None else
                    f"no group scored {_memory_tree.SUGGEST_MIN_SCORE:.2f} or more")
-            print(f"FILED #{entry_id} under {auto['path']} (auto, {why})", file=sys.stderr)
+            print(f"FILED {entry_id} under {auto['path']} (auto, {why})", file=sys.stderr)
     except Exception as e:
-        print(f"WARN filing memory #{entry_id} in the tree failed: {e}", file=sys.stderr)
+        print(f"WARN filing memory {entry_id} in the tree failed: {e}", file=sys.stderr)
 
 
 def resolve(approve_ids: list, reject_ids: list) -> int:
@@ -449,8 +449,8 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
         c["applied_at"] = _now()
         c["memory_id"] = (res.get("entry") or {}).get("id") or res.get("id")
         state["applied"].append(c)
-        journal(f"APPROVE {cid} -> memory #{c['memory_id']}")
-        print(f"APPROVE {cid} -> memory #{c['memory_id']}")
+        journal(f"APPROVE {cid} -> memory {c['memory_id']}")
+        print(f"APPROVE {cid} -> memory {c['memory_id']}")
         _file_approved(c["memory_id"], c["content"], c["scope"])
     for cid in [c["id"] for c in state["pending"] if c["id"] in reject]:
         c = pending[cid]

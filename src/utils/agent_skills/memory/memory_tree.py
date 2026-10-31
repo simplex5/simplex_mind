@@ -305,7 +305,7 @@ def rebuild_keywords(node_id: int, conn=None, descendants: bool = False) -> Dict
             conn.close()
 
 
-def rebuild_for_entry(entry_id: int) -> Dict[str, Any]:
+def rebuild_for_entry(entry_id: str) -> Dict[str, Any]:
     """Rebuild the keywords of every node memory `entry_id` is linked under
     (memory_db calls it after a retire, restore, supersede or content edit,
     SIMP-L3-031 F1). A no-op without links or without the tree tables."""
@@ -587,18 +587,22 @@ def check_link(entry_scope: str, path: str, conn=None) -> Optional[str]:
             conn.close()
 
 
-def link(entry_id: int, path: str, source: str = "manual") -> Dict[str, Any]:
+def link(entry_id, path: str, source: str = "manual") -> Dict[str, Any]:
     """Hang memory `entry_id` under the node at `path`. The entry must exist
     and be active; scope rule (R8): the entry's scope equals the node's, or
     the entry is global. A duplicate link is a no-op success with
-    existing=True. Rebuilds the node's member keywords."""
+    existing=True. Rebuilds the node's member keywords. `entry_id` is a text
+    id or an id from before v7 (memory_db.resolve_id); entry_id in the
+    result is the stored text id."""
     if source not in LINK_SOURCES:
         return {"success": False, "error": f"invalid link source '{source}': one of {', '.join(LINK_SOURCES)}"}
     conn = memory_db.get_connection()
     try:
-        entry = conn.execute("SELECT id, scope, is_active FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+        given, entry_id = entry_id, memory_db._resolve_on(conn, entry_id)
+        entry = None if entry_id is None else conn.execute(
+            "SELECT id, scope, is_active FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
         if entry is None:
-            return {"success": False, "error": f"memory entry {entry_id} not found"}
+            return {"success": False, "error": f"memory entry {given} not found"}
         if not entry["is_active"]:
             return {"success": False, "error": f"memory entry {entry_id} is inactive (retired or superseded)"}
         error = check_link(entry["scope"], path, conn=conn)
@@ -610,18 +614,19 @@ def link(entry_id: int, path: str, source: str = "manual") -> Dict[str, Any]:
                            (entry_id, node["id"], source))
         if cur.rowcount == 0:
             return {"success": True, "existing": True, "entry_id": entry_id, "path": path,
-                    "message": f"memory #{entry_id} already under {path}"}
+                    "message": f"memory {entry_id} already under {path}"}
         rebuild_keywords(node["id"], conn=conn)
         conn.commit()
         return {"success": True, "existing": False, "entry_id": entry_id, "path": path, "source": source,
-                "message": f"memory #{entry_id} linked under {path}"}
+                "message": f"memory {entry_id} linked under {path}"}
     finally:
         conn.close()
 
 
-def link_many(pairs: List[Tuple[int, str]], source: str = "backfill") -> Dict[str, Any]:
+def link_many(pairs: List[Tuple[str, str]], source: str = "backfill") -> Dict[str, Any]:
     """Hang many (entry_id, path) pairs in one transaction (the backfill,
-    SIMP-L3-032). Each pair is checked as link() checks it; a refused pair is
+    SIMP-L3-032). Each id is resolved as link() resolves it (a draft file may
+    hold ids from before v7). Each pair is checked as link() checks it; a refused pair is
     reported and does not block the others; a duplicate is counted as
     existing. Each node that gained a link has its keywords rebuilt once, after
     every insert (link() rebuilds per link, which re-reads the whole scope)."""
@@ -632,10 +637,12 @@ def link_many(pairs: List[Tuple[int, str]], source: str = "backfill") -> Dict[st
         added, existing, refusals = 0, 0, []
         nodes: Dict[int, str] = {}
         touched = set()
-        for entry_id, path in pairs:
-            entry = conn.execute("SELECT id, scope, is_active FROM memory_entries WHERE id = ?",
-                                 (entry_id,)).fetchone()
+        for given, path in pairs:
+            entry_id = memory_db._resolve_on(conn, given)
+            entry = None if entry_id is None else conn.execute(
+                "SELECT id, scope, is_active FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
             if entry is None:
+                entry_id = given
                 error = f"memory entry {entry_id} not found"
             elif not entry["is_active"]:
                 error = f"memory entry {entry_id} is inactive (retired or superseded)"
@@ -666,8 +673,9 @@ def link_many(pairs: List[Tuple[int, str]], source: str = "backfill") -> Dict[st
         conn.close()
 
 
-def unlink(entry_id: int, path: str) -> Dict[str, Any]:
-    """Take memory `entry_id` out from under the node at `path`. Unlinking the
+def unlink(entry_id, path: str) -> Dict[str, Any]:
+    """Take memory `entry_id` (resolved as link() resolves it) out from
+    under the node at `path`. Unlinking the
     last link is allowed: an unfiled memory still reaches recall through the
     flat channel. Rebuilds the node's member keywords."""
     _, error = parse_path(path)
@@ -679,22 +687,25 @@ def unlink(entry_id: int, path: str) -> Dict[str, Any]:
         node = _get_node(conn, path)
         if node is None:
             return {"success": False, "error": f"no active node '{path}'"}
+        entry_id = memory_db._resolve_on(conn, entry_id) or entry_id
         cur = conn.execute("DELETE FROM memory_node_links WHERE entry_id = ? AND node_id = ?", (entry_id, node["id"]))
         if cur.rowcount == 0:
             conn.rollback()
-            return {"success": False, "error": f"memory #{entry_id} is not linked under {path}"}
+            return {"success": False, "error": f"memory {entry_id} is not linked under {path}"}
         rebuild_keywords(node["id"], conn=conn)
         conn.commit()
         return {"success": True, "entry_id": entry_id, "path": path,
-                "message": f"memory #{entry_id} unlinked from {path}"}
+                "message": f"memory {entry_id} unlinked from {path}"}
     finally:
         conn.close()
 
 
-def links_of(entry_id: int) -> List[str]:
-    """Paths of the active nodes memory `entry_id` hangs under."""
+def links_of(entry_id) -> List[str]:
+    """Paths of the active nodes memory `entry_id` (resolved as link()
+    resolves it) hangs under."""
     conn = memory_db.get_connection()
     try:
+        entry_id = memory_db._resolve_on(conn, entry_id) or entry_id
         return [r[0] for r in conn.execute(
             "SELECT n.path FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
             "WHERE l.entry_id = ? AND n.is_active = 1 ORDER BY n.path", (entry_id,))]
@@ -707,7 +718,7 @@ def links_of(entry_id: int) -> List[str]:
 def _members(conn, node_id: int) -> list:
     return [dict(r) for r in conn.execute(
         "SELECT e.id, e.type, e.importance, e.content FROM memory_node_links l "
-        "JOIN memory_entries e ON e.id = l.entry_id WHERE l.node_id = ? AND e.is_active = 1 ORDER BY e.id",
+        "JOIN memory_entries e ON e.id = l.entry_id WHERE l.node_id = ? AND e.is_active = 1 ORDER BY e.rowid",
         (node_id,))]
 
 
@@ -931,7 +942,7 @@ def tree_built() -> bool:
         conn.close()
 
 
-def file_auto(entry_id: int, content: str, scope: str,
+def file_auto(entry_id: str, content: str, scope: str,
               scopes: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """File a memory with no --path in the tree (SIMP-D1-147, R1/R3): under
     the best node below a scope root nearest_nodes() finds (SUGGEST_MIN_SCORE
@@ -968,16 +979,16 @@ def file_auto(entry_id: int, content: str, scope: str,
             if missing:
                 added = add_node(path, description=UNSORTED_DESCRIPTION, allow_similar=True)
                 if not added.get("success"):
-                    print(f"WARN auto-filing #{entry_id}: adding {path} failed: {added.get('error')}",
+                    print(f"WARN auto-filing {entry_id}: adding {path} failed: {added.get('error')}",
                           file=sys.stderr)
                     return None
         res = link(entry_id, path, source="write")
         if not res.get("success"):
-            print(f"WARN auto-filing #{entry_id} under {path} failed: {res.get('error')}", file=sys.stderr)
+            print(f"WARN auto-filing {entry_id} under {path} failed: {res.get('error')}", file=sys.stderr)
             return None
         return {"path": res["path"], "score": score}
     except Exception as e:
-        print(f"WARN auto-filing #{entry_id} failed: {e}", file=sys.stderr)
+        print(f"WARN auto-filing {entry_id} failed: {e}", file=sys.stderr)
         return None
 
 
@@ -1541,7 +1552,7 @@ def _saturate(parts) -> float:
     return 1.0 - rest
 
 
-def text_match(situation_weight: Dict[str, float], entries, cfg=None) -> Dict[int, Tuple[float, List[str]]]:
+def text_match(situation_weight: Dict[str, float], entries, cfg=None) -> Dict[str, Tuple[float, List[str]]]:
     """{entry_id: (text, matched terms)} (R24): the specificity-weighted share
     of the situation's terms found in each memory's content (terms_of), each
     term weighted by its situation weight x ln(1 + N / df) over `entries` (the
@@ -1674,7 +1685,7 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
     lit = sorted(({"path": p, "name": nodes[p]["name"], "own": round(own[p], 4), "strength": round(s, 4)}
                   for p, s in strength.items()), key=lambda n: (-n["strength"], n["path"]))
 
-    by_entry: Dict[int, List[str]] = {}
+    by_entry: Dict[str, List[str]] = {}
     for entry_id, path in links:
         by_entry.setdefault(entry_id, []).append(path)
     placed = {}
@@ -1684,7 +1695,7 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
                             "nodes": sorted_paths or paths}
 
     if entries is None:
-        entries = _linked_entries(sorted(by_entry))
+        entries = _linked_entries(list(by_entry))
     if cfg.text_mode == "prompt":
         from_prompt = prompt_terms(terms)
         text_weight = {t: w for t, w in situation_weight.items() if t in from_prompt}
@@ -1713,7 +1724,7 @@ def walk(terms, embedding=None, scope: Optional[str] = None, entries=None,
             "names": {p: n["name"] for p, n in nodes.items()}, "matched": matched}
 
 
-def _linked_entries(ids: List[int]) -> List[Dict[str, Any]]:
+def _linked_entries(ids: List[str]) -> List[Dict[str, Any]]:
     """Active memories among `ids` (id, importance, content), read-only."""
     if not ids:
         return []

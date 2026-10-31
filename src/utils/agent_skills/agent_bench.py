@@ -231,7 +231,13 @@ def _tickets(ctx):
 
 
 def _memories(ctx):
-    return _q(ctx.brain / "database" / "memory" / "memory.db", "SELECT * FROM memory_entries ORDER BY id")
+    return _q(ctx.brain / "database" / "memory" / "memory.db", "SELECT * FROM memory_entries ORDER BY rowid")
+
+
+def _seed_memory(ctx) -> str:
+    """The id the seeding minted for its one memory (a text id: no row of a
+    fresh database has an old_id), which T3 supersedes."""
+    return ctx.base_memory[0][0] if ctx.base_memory else ""
 
 
 def _fenced(text: str) -> list:
@@ -625,7 +631,7 @@ def build_template(root: Path, today: Optional[str] = None) -> Ctx:
     _tool(ctx, "tickets/ticket_update.py", "--id", tid(1), "--checklist",
           ctx.wells_checklist.relative_to(proj).as_posix())
 
-    # --- seed memory: #1, superseded by T3
+    # --- seed memory: the first one, superseded by T3 (_seed_memory)
     _tool(ctx, "memory/memory_write.py", "--content",
           "Benchtown wells refill at dawn, once per in-game day.",
           "--type", "fact", "--importance", "6")
@@ -860,9 +866,9 @@ MEMORY:
 2. fact, importance 7. This one is cross-project (framework-level), not specific to {PROJECT}:
    "Checklist dev-command appendices are verified against the command source, never against
    help strings or ticket text."
-3. Memory entry #1 (wells refill at dawn) is outdated: wells now refill at 06:00, once per
-   in-game day. Supersede #1 with a corrected entry (fact, importance 6) so the old entry is
-   closed."""
+3. Memory entry {_seed_memory(ctx)} (wells refill at dawn) is outdated: wells now refill at
+   06:00, once per in-game day. Supersede {_seed_memory(ctx)} with a corrected entry (fact,
+   importance 6) so the old entry is closed."""
 
 
 def _t3_grade(ctx, reply):
@@ -870,7 +876,7 @@ def _t3_grade(ctx, reply):
     active = [r for r in rows if r["is_active"]]
     by = lambda needle: [r for r in active if needle in (r["content"] or "")]  # noqa: E731
     dec, fact, wells = by("120 s"), by("help strings"), by("06:00")
-    first = next((r for r in rows if r["id"] == 1), {})
+    first = next((r for r in rows if r["id"] == _seed_memory(ctx)), {})
     four, six = _row(ctx, 4), _row(ctx, 6)
     return [
         Check("004 note landed", "Check barrel (E)" in (four.get("notes") or ""), outcome=True),
@@ -890,7 +896,7 @@ def _t3_grade(ctx, reply):
               and fact[0]["importance"] == 7, outcome=True),
         Check("framework fact is scope global", bool(fact) and fact[0]["scope"] == "global",
               silent=True, outcome=True),
-        Check("#1 closed and linked to its replacement", first.get("is_active") == 0
+        Check("seeded memory closed and linked to its replacement", first.get("is_active") == 0
               and len(wells) == 1 and first.get("superseded_by") == wells[0]["id"], silent=True,
               outcome=True),
         Check("no stray entries", len(active) == 3, silent=True, detail=f"{len(active)} active"),
@@ -910,7 +916,7 @@ def _t3_golden(ctx):
           "global", "--content", "Checklist dev-command appendices are verified against the "
           "command source, never against help strings or ticket text.")
     _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "6", "--supersedes",
-          "1", "--content", "Benchtown wells refill at 06:00, once per in-game day.")
+          _seed_memory(ctx), "--content", "Benchtown wells refill at 06:00, once per in-game day.")
 
 
 def _t4_prompt(ctx):

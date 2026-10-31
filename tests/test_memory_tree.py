@@ -426,19 +426,37 @@ def test_cli_add_link_show_members(tree, capsys):
     assert out.strip() == 'OK node alpha/what-is-made added ("what is made", 5 keywords, embedding unavailable)'
     eid = _entry(tree.db, "The bracket jig for the frame is already welded and painted, see drawing rev C")
     rc, out, _ = _cli(capsys, "link", str(eid), "alpha/what-is-made")
-    assert out.strip() == f"OK memory #{eid} linked under alpha/what-is-made"
+    assert out.strip() == f"OK memory {eid} linked under alpha/what-is-made"
     rc, out, _ = _cli(capsys, "link", str(eid), "alpha/what-is-made")
-    assert out.strip() == f"OK memory #{eid} already under alpha/what-is-made"
+    assert out.strip() == f"OK memory {eid} already under alpha/what-is-made"
     k = len(tree.keywords("alpha/what-is-made")["keywords"])
     rc, out, _ = _cli(capsys, "show", "alpha", "--members")
     assert out.splitlines() == [
         'alpha  "alpha"  0 memories  1 keywords',
         f'  alpha/what-is-made  "what is made"  1 memories  {k} keywords',
-        f"      #{eid} [fact, importance 5] The bracket jig for the frame is already welded and painted, see drawi",
+        f"      {eid} [fact, importance 5] The bracket jig for the frame is already welded and painted, see drawi",
         "2 node(s), 1 memory link(s)",
     ]
     rc, out, _ = _cli(capsys, "unlink", str(eid), "alpha/what-is-made")
-    assert out.strip() == f"OK memory #{eid} unlinked from alpha/what-is-made"
+    assert out.strip() == f"OK memory {eid} unlinked from alpha/what-is-made"
+
+
+def test_cli_link_and_unlink_take_an_id_from_before_v7(tree, capsys):
+    """An old integer id (its #N form too) still names the memory; the output
+    shows the stored text id (SIMP-D1-180)."""
+    tree.add_node("alpha/what-is-made", description="brackets and jigs already built")
+    eid = _entry(tree.db, "The bracket jig for the frame is already welded and painted, see drawing rev C")
+    con = tree.db.get_connection()
+    con.execute("UPDATE memory_entries SET old_id = 471 WHERE id = ?", (eid,))
+    con.commit()
+    con.close()
+    rc, out, _ = _cli(capsys, "link", "471", "alpha/what-is-made")
+    assert rc == 0 and out.strip() == f"OK memory {eid} linked under alpha/what-is-made"
+    assert tree.links_of(471) == ["alpha/what-is-made"]
+    rc, out, _ = _cli(capsys, "unlink", "#471", "alpha/what-is-made")
+    assert rc == 0 and out.strip() == f"OK memory {eid} unlinked from alpha/what-is-made"
+    rc, out, _ = _cli(capsys, "link", "472", "alpha/what-is-made")
+    assert rc == 1 and out.strip() == "ERROR memory entry 472 not found"
 
 
 def test_cli_move_merge_keywords(tree, capsys):
@@ -712,7 +730,7 @@ def test_file_auto_returns_none_and_never_raises_when_filing_fails(tree, monkeyp
         assert tree.merge_node("alpha/unsorted", "alpha/fab")["success"]
         text = "anodized hinge pins"
     assert tree.file_auto(eid, text, "alpha") is None
-    assert "WARN auto-filing #" in capsys.readouterr().err
+    assert f"WARN auto-filing {eid}" in capsys.readouterr().err
     if case != "missing-entry":
         assert _links(tree.db, eid) == []
 

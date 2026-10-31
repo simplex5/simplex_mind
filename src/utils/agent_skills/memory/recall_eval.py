@@ -545,11 +545,30 @@ def _run_copy(cases: list, db: str, label: str, sweep: bool, embed, shown: list,
         _progress(label, i, len(cases))
 
 
+def _ages(paths) -> dict:
+    """{id: rowid} over the memory.db copies in `paths`, the first copy that
+    holds an id wins: the order memories were written in (copies of one
+    database share it), by which ids are ordered; ids are never compared."""
+    out = {}
+    for path in paths:
+        con = _ro(Path(path))
+        try:
+            for i, rowid in con.execute("SELECT id, rowid FROM memory_entries"):
+                out.setdefault(i, rowid)
+        finally:
+            con.close()
+    return out
+
+
+def _oldest_first(ids, ages: dict) -> list:
+    return sorted(ids, key=lambda i: (ages.get(i, math.inf), str(i)))
+
+
 def memories(ids: list, db: Path, tree_dbs: list) -> dict:
     """{str(id): type, importance, scope, created_at, content} from the --db
     copy; an id it does not hold is read from the first --tree-db copy that
-    does, in the given order."""
-    out = {}
+    does, in the given order. Oldest written first."""
+    out, ages = {}, {}
     for path in (db, *tree_dbs):
         wanted = [i for i in ids if str(i) not in out]
         if not wanted:
@@ -559,13 +578,15 @@ def memories(ids: list, db: Path, tree_dbs: list) -> dict:
             con.row_factory = sqlite3.Row
             for start in range(0, len(wanted), 500):
                 chunk = wanted[start:start + 500]
-                for r in con.execute(f"SELECT id, type, importance, scope, created_at, content FROM memory_entries "
-                                     f"WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                # rowid AS seq: on an INTEGER PRIMARY KEY (a copy from before v7) rowid reads back as "id".
+                for r in con.execute(f"SELECT rowid AS seq, id, type, importance, scope, created_at, content FROM "
+                                     f"memory_entries WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                    ages[str(r["id"])] = r["seq"]
                     out[str(r["id"])] = {"type": r["type"], "importance": r["importance"], "scope": r["scope"],
                                          "created_at": r["created_at"], "content": r["content"]}
         finally:
             con.close()
-    return {k: out[k] for k in sorted(out, key=int)}
+    return {k: out[k] for k in sorted(out, key=ages.__getitem__)}
 
 
 def _file(path: Path) -> dict:
@@ -594,8 +615,11 @@ def cmd_pool(sample_path: Path, db: Path, trees: list, sweep: bool, out) -> int:
     for flag, path, wanted, given in checks:
         try:
             with memory_db.use_db(path):
+                # Once, before any id is read: else hybrid_search migrates a copy taken
+                # before v7 partway through the pool (recall_battery.bring_copy_to_current).
+                recall_battery.bring_copy_to_current()
                 has = holds_tree()
-        except (ValueError, sqlite3.Error) as e:
+        except (ValueError, RuntimeError, sqlite3.Error) as e:
             print(f"ERROR {flag}: {e}")
             return 1
         if has != wanted:
@@ -627,15 +651,16 @@ def cmd_pool(sample_path: Path, db: Path, trees: list, sweep: bool, out) -> int:
         print(f"ERROR {e}")
         return 1
     order = systems(sweep, [name for name, _ in trees])
+    ages = _ages([db, *(path for _, path in trees)])
     rows = []
     for m, s, found, reached in zip(messages, shown, search, reach):
         ordered = {name: s[name] for _, name, _, _ in order}
-        pooled = sorted(set(found).union(*ordered.values()))
+        pooled = _oldest_first(set(found).union(*ordered.values()), ages)
         rows.append({"id": m["id"], "hook_skipped": memory_recall.short_or_command(m["prompt"]), "shown": ordered,
                      "search": found, "pool": pooled,
                      "routed": {name: [i for i in pooled if i in reached[name]] for _, name, label, _ in order
                                 if label != "notree"}})
-    ids = sorted({i for r in rows for i in r["pool"]})
+    ids = _oldest_first({i for r in rows for i in r["pool"]}, ages)
     # tree_db: the bare copy, else the first (an older reader still finds one); tree_dbs: every copy by name.
     first = next((path for name, path in trees if not name), trees[0][1])
     data = {"version": 1, "kind": "recall-eval-pool", "created_at": _now_iso(),
@@ -1733,12 +1758,14 @@ MIN_LOOKUPS = 10               # under this many looked-up ids: no interval
 SUBSETS = ("all messages", "messages the hook sees")
 READ_CMD = re.compile(r"memory_read\.py|\bsimplex(?:\.exe)?\s+memory\s+read\b")
 SEARCH_CMD = re.compile(r"hybrid_search\.py|\bsimplex(?:\.exe)?\s+memory\s+search\b")
-ID_ARG = re.compile(r"--id(?:=|\s+)[\"']?(\d+|\$\{?\w+\}?)")
+# A memory id as history holds it: a text id since v7, an integer before it.
+TEXT_ID = r"[A-Za-z0-9]+-[Mm]-[A-Za-z0-9]+-\d+"
+ID_ARG = re.compile(r"--id(?:=|\s+)[\"']?(" + TEXT_ID + r"|\d+|\$\{?\w+\}?)")
 SHELL_LOOP = re.compile(r"\bfor\s+(\w+)\s+in\s+([^;\n]*?)\s*[;\n]\s*do\b")
 SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")    # $(seq 1 3) in a for list is not a literal
 SEGMENT_END = re.compile(r"\|\||&&|[;|\n]")
-RESULT_ID = re.compile(r'"id":\s*(\d+)')
-CITED = re.compile(r"(?<![\w#&/])#(\d+)\b")
+RESULT_ID = re.compile(r'"id":\s*(?:(\d+)|"(' + TEXT_ID + r')")')
+CITED = re.compile(r"(?<![\w#&/])#(\d+)\b|(?<![\w-])(" + TEXT_ID + r")(?![\w-])")
 DB_FOOTER = "**DB:**"          # the reply footer naming memories written that turn
 DESCRIPTION = " | description: "
 
@@ -1753,11 +1780,20 @@ def command_of(content: str):
     return rest.split(DESCRIPTION)[0]
 
 
+def _history_id(text: str):
+    """A memory id as a transcript wrote it: an old integer id from before
+    v7, or a text id (upper-cased, as stored); None for anything else."""
+    if text.isdigit():
+        return int(text)
+    return text.upper() if re.fullmatch(TEXT_ID, text) else None
+
+
 def read_ids(command: str, clipped: bool = False) -> list:
     """The memory ids a command fetches with memory_read.py --id N (or simplex
-    memory read --id N): a literal number, or a shell-loop variable whose for
-    list holds literal numbers. Anything else is skipped, and so is an id cut
-    off at the end of a row ingest clipped."""
+    memory read --id N): a literal id (a text id, or a number from before
+    v7), or a shell-loop variable whose for list holds literal ids. Anything
+    else is skipped, and so is an id cut off at the end of a row ingest
+    clipped."""
     text = command[:-3] if clipped and command.endswith("...") else command
     out = []
     for m in READ_CMD.finditer(text):
@@ -1766,15 +1802,15 @@ def read_ids(command: str, clipped: bool = False) -> list:
         if arg is None:
             continue
         value = arg.group(1)
-        if value.isdigit():
+        if _history_id(value) is not None:
             if not (clipped and arg.end() == len(text)):
-                out.append(int(value))
+                out.append(_history_id(value))
             continue
         var = value.strip("${}")
         loops = [lp for lp in SHELL_LOOP.finditer(text, 0, m.start()) if lp.group(1) == var]
         if loops:
-            words = SUBSTITUTION.sub(" ", loops[-1].group(2)).split()
-            out += [int(w.strip("\"'")) for w in words if w.strip("\"'").isdigit()]
+            words = [_history_id(w.strip("\"'")) for w in SUBSTITUTION.sub(" ", loops[-1].group(2)).split()]
+            out += [w for w in words if w is not None]
     return out
 
 
@@ -1827,23 +1863,26 @@ def _result_of(turn: list, i: int):
 
 
 def fetched_in_turn(turn: list) -> list:
-    """The memory ids the agent fetched in a turn, sorted: memory_read --id N,
-    and an id a memory search listed ("id": N) that an assistant text row of
-    the same turn cites as #N, not on a **DB:** footer line."""
-    reads, found, cited = set(), set(), set()
+    """The memory ids the agent fetched in a turn, as the transcript wrote
+    them (an integer from before v7, else a text id; lookups() maps them to
+    stored ids), each once: memory_read --id N in turn order, then each id a
+    memory search listed ("id": N) that an assistant text row of the same
+    turn cites (#N, or a text id bare), not on a **DB:** footer line, in the
+    order the search listed it."""
+    reads, found, cited = [], [], set()
     for i, (_, role, kind, content) in enumerate(turn):
         if kind == "tool_use":
             command = command_of(content)
             if command is None:
                 continue
-            reads.update(read_ids(command, clipped=content.endswith("...") and DESCRIPTION not in content))
+            reads += read_ids(command, clipped=content.endswith("...") and DESCRIPTION not in content)
             if SEARCH_CMD.search(command):
-                found.update(int(x) for x in RESULT_ID.findall(_result_of(turn, i) or ""))
+                found += [_history_id(n or t) for n, t in RESULT_ID.findall(_result_of(turn, i) or "")]
         elif role == "assistant" and kind == "text":
             for line in (content or "").splitlines():
                 if not line.lstrip().startswith(DB_FOOTER):
-                    cited.update(int(x) for x in CITED.findall(line))
-    return sorted(reads | (found & cited))
+                    cited.update(_history_id(n or t) for n, t in CITED.findall(line))
+    return list(dict.fromkeys(reads + [i for i in found if i in cited]))
 
 
 def _same_prompt(excerpt: str, prompt: str) -> bool:
@@ -1867,10 +1906,31 @@ def injected_for(hooks, session_id: str, prompt: str):
         if _same_prompt(excerpt, prompt):
             matched = True
             try:
-                ids.update(int(i) for i in json.loads(injected or "[]"))
+                ids.update(i for i in json.loads(injected or "[]")
+                           if isinstance(i, (int, str)) and not isinstance(i, bool))
             except (ValueError, TypeError):
                 pass
     return matched, ids
+
+
+def _stored_ids(path: Path, ids) -> dict:
+    """{id: the id the memory.db copy at `path` stores} for memory ids from
+    history (old integer ids from before v7, or text ids): memory_db's
+    resolver on a copy at v7 (old_id). An id maps to itself when the copy is
+    older, missing or unreadable, or the id does not resolve."""
+    out = {i: i for i in ids}
+    if not out or not Path(path).is_file():
+        return out
+    con = _ro(Path(path))
+    try:
+        if "old_id" in {r[1] for r in con.execute("PRAGMA table_info(memory_entries)")}:
+            for i in out:
+                out[i] = memory_db._resolve_on(con, i) or i
+    except sqlite3.Error:
+        return {i: i for i in out}
+    finally:
+        con.close()
+    return out
 
 
 def _copy_memories(path: Path, ids: list) -> dict:
@@ -1934,7 +1994,7 @@ def lookups(pool: dict, sample: dict) -> dict:
     if not out["available"]:
         return out
     by_id = {m["id"]: m for m in sample.get("messages") or []}
-    fetched = {}
+    raw = {}
     con = _ro(history)
     hooks = _ro(hooks_path) if out["hooks"] else None
     try:
@@ -1952,15 +2012,21 @@ def lookups(pool: dict, sample: dict) -> dict:
             matched, injected = injected_for(hooks, m.get("session_id"), m.get("prompt") or "") \
                 if hooks is not None else (False, set())
             out["recall_log_matched"] += int(matched)
-            ids = fetched_in_turn(turn)
-            out["left_out"]["injected"] += sum(1 for i in ids if i in injected)
-            fetched[r["id"]] = [i for i in ids if i not in injected]
+            raw[r["id"]] = (fetched_in_turn(turn), injected)
     finally:
         con.close()
         if hooks is not None:
             hooks.close()
+    # History from before v7 names memories by their old integer ids: each id as the copy stores it.
+    stored = _stored_ids(db_copy, [i for ids, injected in raw.values() for i in [*ids, *injected]])
+    fetched = {}
+    for mid, (ids, injected) in raw.items():
+        injected = {stored[i] for i in injected}
+        ids = list(dict.fromkeys(stored[i] for i in ids))
+        out["left_out"]["injected"] += sum(1 for i in ids if i in injected)
+        fetched[mid] = [i for i in ids if i not in injected]
     pooled = pool.get("memories") or {}
-    wanted = sorted({i for ids in fetched.values() for i in ids if str(i) not in pooled})
+    wanted = list(dict.fromkeys(i for ids in fetched.values() for i in ids if str(i) not in pooled))
     known = {**_copy_memories(db_copy, wanted), **pooled}
     per = []
     for r in rows:
@@ -2361,7 +2427,7 @@ def md_lookups(ctx: dict) -> list:
     if not lk["per_message"]:
         return out + ["No message has a looked-up memory."]
     return out + _table(["message", "looked-up ids"],
-                        [[e["id"], ", ".join(f"#{i}" for i in e["looked_up"])] for e in lk["per_message"]])
+                        [[e["id"], ", ".join(str(i) for i in e["looked_up"])] for e in lk["per_message"]])
 
 
 MD_SECTIONS = (md_verdict, md_provenance, md_headline, md_ranking, md_judges, md_metrics, md_sweep, md_scopes, md_agreement,
@@ -3162,7 +3228,7 @@ const sideTable = (labels, keys, rows) => {
       '<th>95% interval</th></tr>' + L.rows.map(r => '<tr><td><code>' + esc(r[0]) + '</code></td>' +
         r.slice(1).map(c => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') + '</table></div>';
     h += '<p>Messages with a looked-up memory: ' + (L.per_message.length ? L.per_message.map(e => esc(e.id) + ' (' +
-      e.looked_up.map(i => '#' + i).join(', ') + ')').join('; ') : 'none') + '.</p>';
+      e.looked_up.map(i => esc(i)).join(', ') + ')').join('; ') : 'none') + '.</p>';
   }
   document.getElementById('lookups').innerHTML = h;
 })();
@@ -3215,7 +3281,7 @@ const sideTable = (labels, keys, rows) => {
       const same = box.dataset.id === id && !box.classList.contains('hidden');
       box.dataset.id = id;
       box.classList.toggle('hidden', same);
-      box.textContent = '#' + id + ' (' + (mem.type || '?') + ', written ' + (mem.created_at || '?') + ', rated ' +
+      box.textContent = id + ' (' + (mem.type || '?') + ', written ' + (mem.created_at || '?') + ', rated ' +
         (r == null ? 'not rated' : r) + ')\n' + (mem.content || '');
     });
     return {m, el, text: (m.prompt + ' ' + m.turns.join(' ')).toLowerCase(), needed, missed: missed.length > 0};

@@ -435,7 +435,7 @@ def test_failed_auto_filing_on_a_built_tree_suggests_and_links_nothing(tree_env,
     r = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="global", log_to_file=False)
     assert r["success"] and "tree" not in r
     err = capsys.readouterr().err
-    assert "WARN auto-filing #" in err and "under global/tools failed: boom" in err
+    assert "WARN auto-filing SIMP-M-T9-" in err and "under global/tools failed: boom" in err
     assert "SUGGEST --path global/tools (0.75)" in err and "FILED" not in err
     assert _rows_links(tree_env) == []
 

@@ -477,14 +477,14 @@ def decide(prompt: str, pool: list, terms=None, scope: str = None, embed=None, c
 
 
 def _verdict(r: dict) -> str:
-    """One candidate's verdict; it starts with '#<id>' (recall_miss.parse_injected). A sorted
+    """One candidate's verdict; it starts with '<id>' (recall_miss.parse_injected). A sorted
     row: s the score, n the memory's strength (its node's, raised by its own words, SIMP-D1-173),
     lit its node's strength as the lit nodes line shows it, t its own-word share and ramp the
     factor its few own words put on the score."""
     if r["tier"] == "sorted":
-        return (f"#{r['entry']['id']} {r['match']} s={r['score']:.2f} n={r['strength']:.2f} "
+        return (f"{r['entry']['id']} {r['match']} s={r['score']:.2f} n={r['strength']:.2f} "
                 f"lit={r['node_strength']:.2f} t={r['text']:.2f} ramp={r['ramp']:.2f} @{r['node']} tier=sorted")
-    return (f"#{r['entry']['id']} {r['match']} b={r['bm25']:.2f} cov={r['cov']:.2f} c={r['cos']:.2f} "
+    return (f"{r['entry']['id']} {r['match']} b={r['bm25']:.2f} cov={r['cov']:.2f} c={r['cos']:.2f} "
             f"@{r['node'] or 'unfiled'} tier=unsorted")
 
 
@@ -677,7 +677,7 @@ def _hooks_db_rows(sql: str, params=()) -> list:
         raise HooksDbError(f"{type(e).__name__}: {e}") from e
 
 
-def _not_candidate_reason(entry_id: int, scope: str = 'auto', created_at: str = None) -> str:
+def _not_candidate_reason(entry_id: str, scope: str = 'auto', created_at: str = None) -> str:
     """Why an entry is not in candidates(set(), scope) as replay() filtered it,
     in the terms of its filters."""
     pred_sql, pred_params = memory_db.scope_predicate(scope)
@@ -802,16 +802,20 @@ def _evaluate(cfg=None) -> int:
         f"{scope_col} FROM recall_log "
         "WHERE id NOT IN (SELECT recall_log_id FROM recall_misses WHERE recall_log_id IS NOT NULL) "
         "ORDER BY created_at DESC, id DESC LIMIT ?", (EVAL_NOISE_ROWS,))
+    # A miss logged before v7 names its memory by the old integer id.
+    stored = _stored_ids([m["entry_id"] for m in misses])
+    for m in misses:
+        m["entry_id"] = stored[m["entry_id"]]
     lines, hit, miss, skipped = [], 0, 0, 0
     for m in misses:
         if m["created_at"] is None:   # no recall_log row behind the miss
             skipped += 1
-            lines.append(f"  SKIP  memory #{m['entry_id']}  (no prompt recorded)")
+            lines.append(f"  SKIP  memory {m['entry_id']}  (no prompt recorded)")
             continue
         scope, note = _row_scope(m["session_id"], m["created_at"], m["scope"])
         result = _replay_row(m, scope, cfg)
         note = _situation_note(result) + note
-        where = (f"memory #{m['entry_id']}  prompt {m['recall_log_id']}  session {(m['session_id'] or '')[:8]}  "
+        where = (f"memory {m['entry_id']}  prompt {m['recall_log_id']}  session {(m['session_id'] or '')[:8]}  "
                  f"{m['created_at']}  \"{_one_line(m['prompt_excerpt'], 60)}\"")
         rows = result["rows"]
         pos = next((i for i, r in enumerate(rows) if r["entry"]["id"] == m["entry_id"]), None)
@@ -839,9 +843,15 @@ def _evaluate(cfg=None) -> int:
         f"SELECT id, session_id, injected, created_at FROM recall_log WHERE session_id IN "
         f"({','.join('?' * len(sessions))})", sessions) if sessions else []
 
-    def _ids(text):
+    def _raw(text):
         value = _json_value(text)
-        return set(value) if isinstance(value, list) else set()
+        return value if isinstance(value, list) else []
+
+    # A row logged before v7 lists the old integer ids it injected.
+    stored = _stored_ids([eid for r in noise_rows + history for eid in _raw(r["injected"])])
+
+    def _ids(text):
+        return {stored[eid] for eid in _raw(text)}
 
     admitted_now = logged_then = 0
     new_admits, lost_admits = [], []
@@ -850,6 +860,7 @@ def _evaluate(cfg=None) -> int:
     replayed_before = {}
     for row in sorted(noise_rows, key=lambda r: (r["created_at"], r["id"])):
         logged = _ids(row["injected"])
+        logged_order = list(dict.fromkeys(stored[eid] for eid in _raw(row["injected"])))   # as logged
         shown_before = set()
         for h in history:
             if h["session_id"] == row["session_id"] and \
@@ -865,7 +876,7 @@ def _evaluate(cfg=None) -> int:
         new_admits += [(eid, row, note) for eid in now
                        if eid not in logged and eid not in shown_before and eid not in earlier]
         # Ruling R18: what the old recall injected that this one would not, for the user's review.
-        lost_admits += [(eid, row, note) for eid in sorted(logged)
+        lost_admits += [(eid, row, note) for eid in logged_order
                         if eid not in now and eid not in shown_before and eid not in earlier]
         earlier |= set(now)
     newest_first = {row["id"]: i for i, row in enumerate(noise_rows)}
@@ -877,9 +888,9 @@ def _evaluate(cfg=None) -> int:
     else:
         print("NOISE: 0 recent prompt(s) replayed")
     for eid, row, note in new_admits[:EVAL_NOISE_SHOWN]:
-        print(f"  +#{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"{note}")
+        print(f"  +{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"{note}")
     for eid, row, note in lost_admits[:EVAL_NOISE_SHOWN]:
-        print(f"  -#{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"{note}")
+        print(f"  -{eid} at prompt {row['id']}: \"{_one_line(row['prompt_excerpt'], 60)}\"{note}")
     return 0
 
 
@@ -888,7 +899,44 @@ def _decided_at(entry: dict) -> str:
     return str(entry.get("authored_at") or entry.get("created_at") or "")
 
 
-_SUPERSEDES = re.compile(r"supersedes #(\d+)")
+# The context marker supersede_entry writes: 'supersedes <TEXT-ID>' since v7,
+# 'supersedes #<old id>' in a row written before it.
+_SUPERSEDES = re.compile(r"supersedes (?:#(\d+)|([A-Z0-9]+-M-[A-Z0-9]+-\d+))")
+
+
+def _stored_ids(values) -> dict:
+    """{value: the stored text id} for ids read from stored history: hooks.db
+    rows and session state written before v7 hold old integer ids or their
+    string form, resolved through memory_db's old_id. A text id is already
+    the stored form; a value that does not resolve, or a memory.db that
+    cannot be read, maps to itself. Read-only, one connection."""
+    out = {v: v for v in values}
+    old = [v for v in out if not (isinstance(v, str) and "-M-" in v.upper())]
+    if not old:
+        return out
+    try:
+        con = _read_only()
+        try:
+            for v in old:
+                out[v] = memory_db._resolve_on(con, v) or v
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
+def _superseded_ids(context: str) -> list:
+    """The ids a context's supersedes markers name, as stored text ids; an old
+    '#N' that no longer resolves stays '#N'."""
+    found = _SUPERSEDES.findall(context or "")
+    stored = _stored_ids([int(old) for old, _ in found if old])
+    out = []
+    for old, text in found:
+        if not text:
+            text = stored[int(old)] if isinstance(stored[int(old)], str) else f"#{old}"
+        out.append(text)
+    return out
 
 
 ENTRY_SEPARATOR = "\n\n---\n\n"
@@ -900,18 +948,18 @@ def _render(entry: dict, label: str = "unfiled") -> str:
     content = (entry.get("content") or "").strip()
     if len(content) > ENTRY_CHARS:
         content = content[:ENTRY_CHARS - 3] + "..."
-    head = (f"#{entry['id']} [{entry.get('type')}, importance {entry.get('importance')}, "
+    head = (f"{entry['id']} [{entry.get('type')}, importance {entry.get('importance')}, "
             f"scope {entry.get('scope')}, recorded {_decided_at(entry)[:10]}]")
-    olds = _SUPERSEDES.findall(entry.get("context") or "")
+    olds = _superseded_ids(entry.get("context"))
     if olds:  # the older rule is retired — say so, or a stale memory of it may win
-        head += " (supersedes #" + ", #".join(olds) + " — the earlier entry is retired)"
+        head += " (supersedes " + ", ".join(olds) + " — the earlier entry is retired)"
     tickets = _tickets_in_tags(entry.get("tags"))
     path = f"path: {label}" + (f"  ({', '.join(tickets)})" if tickets else "")
     return f"{head}\n{path}\n{content}"
 
 
 def _marker(chosen: list) -> str:
-    """'[memory-recall: #530 memory tree, #88 unfiled]': each id with the last
+    """'[memory-recall: SIMP-M-D1-530 memory tree, SIMP-M-D1-088 unfiled]': each id with the last
     segment of the label its injected path line shows, a topic over
     MARKER_TOPIC_CHARS cut with '…' (SIMP-D1-175)."""
     parts = []
@@ -919,7 +967,7 @@ def _marker(chosen: list) -> str:
         topic = r["label"].rsplit(" > ", 1)[-1]
         if len(topic) > MARKER_TOPIC_CHARS:
             topic = topic[:MARKER_TOPIC_CHARS - 1] + "…"
-        parts.append(f"#{r['entry']['id']} {topic}")
+        parts.append(f"{r['entry']['id']} {topic}")
     return "[memory-recall: " + ", ".join(parts) + "]"
 
 
@@ -1016,11 +1064,13 @@ def main() -> int:
         return _done("skipped", "harness-prompt")
 
     state = hook_state.get_state("memory_recall", session_id, default={}) or {}
-    injected = set(state.get("injected", []))
+    injected = list(state.get("injected", []))
 
     try:
+        stored = _stored_ids(injected)   # a session begun before v7 holds old ids
+        injected = list(dict.fromkeys(stored[i] for i in injected))
         scope = memory_db._default_scope()   # what 'auto' resolves to, recorded with the decision
-        pool = candidates(injected, scope)
+        pool = candidates(set(injected), scope)
         terms = live_situation(prompt, data.get("transcript_path"), session_id, scope)
         result = decide(prompt, pool, terms, scope)
         chosen = [r for r in result["rows"] if r["admitted"]]
@@ -1045,7 +1095,7 @@ def main() -> int:
             "additionalContext": context,
         },
     }))
-    state["injected"] = sorted(injected | set(ids))
+    state["injected"] = list(dict.fromkeys(injected + ids))   # in the order shown
     hook_state.set_state("memory_recall", session_id, state)
     _touch(ids, session_id)
     return _done("fired", _reason(result))

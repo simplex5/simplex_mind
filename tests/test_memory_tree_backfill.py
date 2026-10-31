@@ -560,9 +560,9 @@ def test_apply_refuses_listing_every_problem_and_writes_nothing(bf):
         "node 5 (alpha/dup): path listed twice (also node 4)",
         "node 6 (alpha/paints): \"paints\" is too similar to sibling alpha/paint",
         "node 8 (alpha/fabrications): \"fabrications\" is too similar to sibling alpha/fabrication",
-        "node 9 (alpha/ids): memory #999 does not exist",
-        f"node 9 (alpha/ids): memory #{gone} is inactive (retired or superseded)",
-        f"node 10 (global/shared): memory #{a}: refused: the memory's scope is alpha, global/shared is in scope global",
+        "node 9 (alpha/ids): memory 999 does not exist",
+        f"node 9 (alpha/ids): memory {gone} is inactive (retired or superseded)",
+        f"node 10 (global/shared): memory {a}: refused: the memory's scope is alpha, global/shared is in scope global",
         "1 node(s) have no description: alpha/no-desc",
     ]
     for want in expected:
@@ -595,21 +595,61 @@ def test_a_broken_node_still_has_its_ids_checked(bf):
     errors = bf.apply(path)["errors"]
     expected = [
         "node 1 (alpha/Bad_Path): invalid path segment 'Bad_Path'",
-        "node 1 (alpha/Bad_Path): memory #999 does not exist",
-        f"node 1 (alpha/Bad_Path): memory #{gone} is inactive (retired or superseded)",
+        "node 1 (alpha/Bad_Path): memory 999 does not exist",
+        f"node 1 (alpha/Bad_Path): memory {gone} is inactive (retired or superseded)",
         "node 2 (global): a scope root is created implicitly",
-        f"node 2 (global): memory #{a}: refused: the memory's scope is alpha, global is in scope global",
+        f"node 2 (global): memory {a}: refused: the memory's scope is alpha, global is in scope global",
         "node 5 (global/ok): path listed twice (also node 4)",
-        f"node 5 (global/ok): memory #{a}: refused: the memory's scope is alpha, global/ok is in scope global",
+        f"node 5 (global/ok): memory {a}: refused: the memory's scope is alpha, global/ok is in scope global",
         "node 6 (alpha/no-keys) lacks name, description",
-        "node 6 (alpha/no-keys): memory #998 does not exist",
+        "node 6 (alpha/no-keys): memory 998 does not exist",
         "node 7 (Nope/x): unknown scope 'Nope'",
-        "node 7 (Nope/x): memory #997 does not exist",
+        "node 7 (Nope/x): memory 997 does not exist",
     ]
     for want in expected:
         assert any(e.startswith(want) for e in errors), (want, errors)
     assert len(errors) == len(expected), errors
     assert bf.backups == [] and _tree_state(bf) == before
+
+
+def test_a_draft_from_before_v7_applies_by_its_old_integer_ids(bf):
+    """SIMP-D1-180: a draft file written before v7 lists memories and its
+    max_entry_id as integers. Each id maps by old_id to the stored text id;
+    a memory with no old id (minted since) or a larger one was written after
+    the draft; an old id that no longer resolves is an unknown memory."""
+    a = _mem(bf, "alpha memory one")
+    b = _mem(bf, "alpha memory two")
+    c = _mem(bf, "alpha memory three")
+    late = _mem(bf, "written after the draft")
+    conn = bf.db.get_connection()
+    for eid, old in ((a, 5), (b, 6), (c, 9)):
+        conn.execute("UPDATE memory_entries SET old_id = ? WHERE id = ?", (old, eid))
+    conn.commit()
+    conn.close()
+    node = {"name": "", "description": "what alpha holds"}
+    path = _write(bf, {"version": 1, "max_entry_id": 6, "nodes": [dict(node, path="alpha/one", memories=[5])],
+                       "unplaced": [{"id": 6, "reason": "left out by hand"}]})
+    r = bf.apply(path)
+    assert r["success"], r
+    assert bf.tree.links_of(a) == ["alpha/one"]
+    assert r["unplaced"] == [{"id": b, "reason": "left out by hand"},
+                             {"id": c, "reason": "not in the draft file (written after the draft)"},
+                             {"id": late, "reason": "not in the draft file (written after the draft)"}]
+    bad = _write(bf, {"version": 1, "nodes": [dict(node, path="alpha/two", memories=[7])]}, name="bad.yaml")
+    assert bf.apply(bad)["errors"] == ["node 1 (alpha/two): memory 7 does not exist"]
+
+
+def test_a_dry_run_on_a_v6_database_names_migration_v7(bf):
+    """A dry run reads without migrating: a v6 memory.db still has integer
+    ids, which the text-id checks cannot read."""
+    db_path = bf.db.DB_PATH
+    conn = sqlite3.connect(db_path)
+    from _common import run_migrations
+    assert run_migrations(conn, bf.db.MIGRATIONS[:6]) == 6
+    conn.close()
+    path = _write(bf, {"version": 1, "nodes": []})
+    r = bf.apply(path, dry_run=True)
+    assert r["success"] is False and "must be at migration v7" in r["error"]
 
 
 def test_dry_run_on_a_database_below_v6_writes_nothing(bf, capsys):
@@ -762,9 +802,9 @@ def test_apply_lists_every_unplaced_memory_with_its_reason(bf, capsys):
     out = capsys.readouterr().out.splitlines()
     assert dropped == b and a in data["nodes"][0]["memories"]
     assert out[-4:] == ["placed 1 of 4 active memories",
-                        f"unplaced #{b}: not listed under any node",
-                        f"unplaced #{stray}: scope 'beta' is not a registered scope",
-                        f"unplaced #{late}: not in the draft file (written after the draft)"]
+                        f"unplaced {b}: not listed under any node",
+                        f"unplaced {stray}: scope 'beta' is not a registered scope",
+                        f"unplaced {late}: not in the draft file (written after the draft)"]
 
 
 def test_rerun_adds_nothing_and_keeps_the_nodes(bf, capsys):
@@ -820,7 +860,7 @@ def test_draft_cli_output(bf, capsys):
     assert memory_tree_cli.main(["draft", "--out", str(out_path), "--join", "0.9"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         f"OK draft written to {out_path}: 1 node(s), 1 of 2 active memories placed",
-        f"unplaced #{stray}: scope 'beta' is not a registered scope",
+        f"unplaced {stray}: scope 'beta' is not a registered scope",
         f"Next: name and describe every node, then simplex memory tree apply {out_path} --dry-run"]
     assert memory_tree_cli.main(["draft", "--out", str(out_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["active"] == 2

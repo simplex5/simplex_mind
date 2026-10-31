@@ -118,8 +118,8 @@ def _ctx(out):
 
 
 def _shown(out):
-    """The ids on the marker line '[memory-recall: #12 topic, #9 topic]', in order."""
-    return [int(part.split()[0].lstrip("#")) for part in out["systemMessage"][len("[memory-recall: "):-1].split(", ")]
+    """The ids on the marker line '[memory-recall: ALPH-M-T9-012 topic, ALPH-M-T9-009 topic]', in order."""
+    return [part.split()[0] for part in out["systemMessage"][len("[memory-recall: "):-1].split(", ")]
 
 
 # --- the walk -----------------------------------------------------------------
@@ -190,14 +190,14 @@ def test_a_memory_reached_only_through_the_turns_is_shown(env):
                        _record("user", "what about the baffles", "2026-10-15T18:00:00Z", "u1"),
                        _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
     out = env.run(PROMPT, "with-transcript", transcript_path=str(path))
-    assert out["systemMessage"] == f"[memory-recall: #{eid} internal baffles]"   # id + topic (SIMP-D1-175)
+    assert out["systemMessage"] == f"[memory-recall: {eid} internal baffles]"   # id + topic (SIMP-D1-175)
     ctx = _ctx(out)
     assert ctx.startswith(memory_recall.PREAMBLE) and "where it sits in the memory tree" in ctx
-    assert (f"#{eid} [fact, importance 9, scope alpha, recorded " in ctx
+    assert (f"{eid} [fact, importance 9, scope alpha, recorded " in ctx
             and "\npath: alpha > internal baffles  (ALPH-T9-067, ALPH-T9-070)\n" + BAFFLE_MEMORY in ctx)
     reasons = [r for (r,) in sqlite3.connect(env.tmp / "hooks.db").execute(
         "SELECT reason FROM hook_events WHERE hook = 'memory_recall' AND outcome = 'fired'")]
-    assert reasons[0].startswith(f"#{eid} tree s=") and "@alpha/internal-baffles tier=sorted" in reasons[0]
+    assert reasons[0].startswith(f"{eid} tree s=") and "@alpha/internal-baffles tier=sorted" in reasons[0]
 
 
 def test_recall_log_stores_weighted_situation_terms_and_lit_nodes(env):
@@ -221,7 +221,7 @@ def test_a_ticket_touched_this_session_is_in_play(env):
     assert env.run(PROMPT, "touched") is None                 # no ticket gate stamp: nothing in play
     hook_state.set_state("ticket_gate", "touched2", {"session_start": "2026-10-15 11:00:00"})
     out = env.run(PROMPT, "touched2")
-    assert out["systemMessage"] == f"[memory-recall: #{eid} internal baffles]"
+    assert out["systemMessage"] == f"[memory-recall: {eid} internal baffles]"
     terms = json.loads(env.recall_log()[-1]["situation_terms"])
     assert ["baffle", 0.5, "ticket:ALPH-T9-001"] in terms
 
@@ -230,7 +230,7 @@ def test_a_ticket_named_in_the_prompt_is_in_play(env):
     eid = _baffle_tree(env)
     env.ticket("ALPH-T9-002", BAFFLE_TURN, subject="internal-baffles")
     out = env.run(PROMPT + " under ALPH-T9-002", "named")
-    assert out["systemMessage"] == f"[memory-recall: #{eid} internal baffles]"
+    assert out["systemMessage"] == f"[memory-recall: {eid} internal baffles]"
     assert memory_tree.ticket_ids_in("see **ALPH-T9-002:** and SIMP-L3-033/piece, not UTF-8") == [
         "ALPH-T9-002", "SIMP-L3-033"]
     assert memory_tree.ticket_facts(["ALPH-T9-002", "ALPH-T9-404", "NOPE-X1-001"]) == [
@@ -245,7 +245,7 @@ def test_the_unsorted_tier_opens_only_when_no_sorted_memory_matches_strongly(env
     env.node("alpha/paint-shop", description="paint booth humidity and primer drying times")
     nav = env.add(NAV, path="alpha/unsorted" if filed else None)
     out = env.run(NAV_PROMPT, "open")
-    assert out["systemMessage"] == f"[memory-recall: #{nav} {'unsorted' if filed else 'unfiled'}]"
+    assert out["systemMessage"] == f"[memory-recall: {nav} {'unsorted' if filed else 'unfiled'}]"
     label = "alpha > unsorted" if filed else "unfiled"
     assert f"\npath: {label}\n{NAV}" in _ctx(out)
 
@@ -253,7 +253,7 @@ def test_the_unsorted_tier_opens_only_when_no_sorted_memory_matches_strongly(env
     strong = env.add("Navigation: agents snap to the navmesh after the bake.", importance=8,
                      path="alpha/navigation")
     out = env.run(NAV_PROMPT, "closed")
-    assert out["systemMessage"] == f"[memory-recall: #{strong} navigation]"
+    assert out["systemMessage"] == f"[memory-recall: {strong} navigation]"
     result = memory_recall.replay(NAV_PROMPT, scope="alpha")
     assert result["best_sorted"] >= memory_tree.UNSORTED_GATE and not result["unsorted_open"]
     row = next(r for r in result["rows"] if r["entry"]["id"] == nav)
@@ -321,9 +321,9 @@ def test_the_marker_names_two_sorted_memories_by_their_node_in_the_order_injecte
                        _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
     out = env.run(PROMPT, "two", transcript_path=str(path))
     ctx = _ctx(out)
-    shown = sorted((i for i in ids if f"#{i} [" in ctx), key=lambda i: ctx.index(f"#{i} ["))
+    shown = sorted((i for i in ids if f"{i} [" in ctx), key=lambda i: ctx.index(f"{i} ["))
     assert len(shown) == 2
-    assert out["systemMessage"] == f"[memory-recall: #{shown[0]} internal baffles, #{shown[1]} internal baffles]"
+    assert out["systemMessage"] == f"[memory-recall: {shown[0]} internal baffles, {shown[1]} internal baffles]"
     assert ctx.count("\npath: alpha > internal baffles\n") == 2   # the line and the injection agree
 
 
@@ -334,7 +334,7 @@ def test_the_marker_cuts_a_topic_over_40_characters(env):
     path = _transcript(env.tmp / "t.jsonl",
                        _record("assistant", [{"type": "text", "text": BAFFLE_TURN}], "2026-10-15T18:00:05Z", "a1"))
     out = env.run(PROMPT, "long", transcript_path=str(path))
-    assert out["systemMessage"] == f"[memory-recall: #{eid} {long_name[:39]}…]"
+    assert out["systemMessage"] == f"[memory-recall: {eid} {long_name[:39]}…]"
     assert f"\npath: alpha > {long_name}\n" in _ctx(out)          # the injection keeps the whole name
 
 
@@ -344,9 +344,9 @@ def test_marker_takes_the_last_segment_of_the_label_and_keeps_unfiled():
     forty, forty_one = "a" * 40, "b" * 41
     assert memory_recall._marker([row(530, "global > memory tree"), row(88, "unfiled"),
                                   row(7, "alpha > unsorted"), row(3, "alpha > cad > internal baffles")]) == (
-        "[memory-recall: #530 memory tree, #88 unfiled, #7 unsorted, #3 internal baffles]")
+        "[memory-recall: 530 memory tree, 88 unfiled, 7 unsorted, 3 internal baffles]")
     assert memory_recall._marker([row(1, f"global > {forty}"), row(2, f"global > {forty_one}")]) == (
-        f"[memory-recall: #1 {forty}, #2 {'b' * 39}…]")
+        f"[memory-recall: 1 {forty}, 2 {'b' * 39}…]")
 
 
 def test_the_path_leads_a_strongly_lit_node_with_weak_words_beats_a_weak_node_with_strong_words(env):
@@ -445,10 +445,10 @@ def test_eval_replays_old_plain_rows_and_stored_weighted_rows(env, monkeypatch, 
     recall_miss.record_miss(eid, "new", new, "manual")
     lines = _eval(monkeypatch, capsys)
     assert lines[0] == "MISSES: 2 case(s) — 1 hit, 1 miss, 0 skipped"
-    assert lines[1].startswith(f"  MISS  memory #{eid}  prompt {old}  ")
+    assert lines[1].startswith(f"  MISS  memory {eid}  prompt {old}  ")
     assert "(sorted, alpha > internal baffles; rank 1, " in lines[1] and "; below SHOW_FLOOR" in lines[1]
     assert lines[1].endswith("[situation: prompt only]")
-    assert lines[2].startswith(f"  HIT   memory #{eid}  prompt {new}  ")
+    assert lines[2].startswith(f"  HIT   memory {eid}  prompt {new}  ")
     assert lines[2].endswith("(sorted, alpha > internal baffles)")
 
 
@@ -459,7 +459,7 @@ def test_eval_counts_lost_admits(env, monkeypatch, capsys):
     lines = _eval(monkeypatch, capsys)
     assert lines[1] == ("NOISE: 1 recent prompt(s) replayed — 0 admitted now, 1 logged then, 0 new admit(s), "
                         "1 lost admit(s)")
-    assert lines[2] == f'  -#{other} at prompt {row}: "please summarize the quarterly budget spreadsheet totals"' \
+    assert lines[2] == f'  -{other} at prompt {row}: "please summarize the quarterly budget spreadsheet totals"' \
                        "  [situation: prompt only]"
 
 
@@ -470,7 +470,7 @@ def test_explain_prints_lit_nodes_tiers_and_paths(env, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "[situation: prompt only]" in out
     assert "lit nodes: alpha/internal-baffles 1.00 (own " in out
-    assert f"#{eid} tree s=" in out.split("REJECTED")[0] and "path: alpha > internal baffles" in out
+    assert f"{eid} tree s=" in out.split("REJECTED")[0] and "path: alpha > internal baffles" in out
     assert "unsorted tier: closed" in out
 
 
@@ -646,7 +646,7 @@ def test_eval_counts_a_new_admit_once_per_session(env, monkeypatch, capsys):
     lines = _eval(monkeypatch, capsys)
     assert lines[1] == ("NOISE: 2 recent prompt(s) replayed — 2 admitted now, 0 logged then, 1 new admit(s), "
                         "0 lost admit(s)")
-    assert lines[2].startswith(f"  +#{eid} at prompt 1: ")
+    assert lines[2].startswith(f"  +{eid} at prompt 1: ")
 
 
 def test_one_name_word_lights_a_node_below_a_two_term_match(env):

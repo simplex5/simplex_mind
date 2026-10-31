@@ -29,7 +29,8 @@ from .memory_db import (
     add_daily_log,
     get_daily_log,
     store_embedding,
-    get_entries_without_embeddings
+    get_entries_without_embeddings,
+    resolve_id
 )
 
 from .memory_read import (
@@ -61,6 +62,7 @@ __all__ = [
     'get_daily_log',
     'store_embedding',
     'get_entries_without_embeddings',
+    'resolve_id',
     # Read operations
     'read_memory_file',
     'read_daily_log',
