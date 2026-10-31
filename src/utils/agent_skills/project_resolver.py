@@ -10,6 +10,8 @@ Functions:
                                     the current simplex_mind git branch, or None
     get_project(name)            -> config for a specific project
     get_ticket_db_path(target)   -> Path to <project_path>/database/tickets.db
+    get_memory_db_path(scope)    -> Path to the scope's memory store (SIMP-D1-180)
+    get_memory_scopes_dir()      -> folder of the stores of unregistered scopes
     get_all_projects()           -> list of all project configs
     get_machine_id()             -> this machine's ticket-ID segment (e.g. "L1")
                                     from the top-level `machine:` key
@@ -405,6 +407,45 @@ def get_ticket_db_path(target: Optional[str] = None) -> Path:
 
     # Last resort: simplex_mind brain DB
     return _REPO_ROOT / "database" / "tickets.db"
+
+
+def get_memory_scopes_dir() -> Path:
+    """The folder holding the memory store of every scope that is no project
+    registered on this machine: <brain>/database/memory/scopes/ (SIMP-D1-180).
+    Creates nothing."""
+    return _REPO_ROOT / "database" / "memory" / "scopes"
+
+
+def get_memory_db_path(scope: str) -> Path:
+    """
+    The memory store file of one scope (SIMP-D1-180), beside the project's
+    tickets.db. Returns a path and creates nothing.
+
+        'you'                          -> <brain>/database/memory/you.db
+        'simplex_mind'                 -> <brain>/database/memory.db (its path
+                                          from projects.yaml when registered there)
+        a project in projects.yaml     -> <project path>/database/memory.db
+        any other scope                -> <brain>/database/memory/scopes/<scope>.db
+
+    Raises ValueError for an empty scope, and for an unregistered one that
+    cannot name a file (the project-name pattern: letters, digits, '_', '.',
+    '-', starting with a letter or digit).
+    """
+    if not isinstance(scope, str) or not scope.strip():
+        raise ValueError(f"no memory store for scope {scope!r}: a scope name is required")
+    scope = scope.strip()
+    if scope == "you":
+        return _REPO_ROOT / "database" / "memory" / "you.db"
+    projects = load_projects()
+    if scope in projects:
+        return Path(projects[scope]["path"]) / "database" / "memory.db"
+    if scope == "simplex_mind":
+        # _REPO_ROOT read now, not _SIMPLEX_MIND_ENTRY's copy of it from import time.
+        return _REPO_ROOT / "database" / "memory.db"
+    if not _PROJECT_NAME_RE.fullmatch(scope):
+        raise ValueError(f"scope {scope!r} cannot name a memory store file: letters, digits, '_', '.' "
+                         f"and '-', starting with a letter or digit")
+    return get_memory_scopes_dir() / f"{scope}.db"
 
 
 def get_ticket_prefix(target: Optional[str] = None) -> str:

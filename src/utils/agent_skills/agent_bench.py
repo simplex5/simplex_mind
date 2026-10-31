@@ -16,7 +16,7 @@ real tickets and memory. Each run therefore gets its own sandbox:
 
 The child `claude -p` runs with cwd = <run>/brain, hooks disabled, user settings
 and MCP servers not loaded, and the agent's frontmatter rewritten to the config
-under test. A leak guard snapshots the real memory.db and every registered
+under test. A leak guard snapshots the real memory stores and every registered
 tickets.db before the matrix and aborts the bench if any of them changes.
 
 Usage:
@@ -230,8 +230,35 @@ def _tickets(ctx):
     return {r["id"]: r for r in _q(ctx.proj / "database" / "tickets.db", "SELECT * FROM tickets")}
 
 
+# Run in the SANDBOX's interpreter path, so its own memory_db and projects.yaml
+# decide where each store lives (one file per scope, SIMP-D1-180). Every store
+# is read once; rows come in filing order (rowid in one file, created_at then
+# store order across files); blobs are dropped (JSON).
+_MEMORY_ROWS = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import memory_db
+seen, files = set(), []
+for scope, path in memory_db.stores():
+    if path not in seen:
+        seen.add(path)
+        files.append(list(memory_db.read_scopes([scope], "SELECT rowid AS _rowid, * FROM memory_entries ORDER BY rowid")))
+rows = [(index, dict(r)) for index, file_rows in enumerate(files) for r in file_rows]
+if len(files) > 1:
+    rows.sort(key=lambda item: (item[1]["created_at"] or "", item[0], item[1]["_rowid"]))
+out = []
+for _, row in rows:
+    row.pop("_rowid")
+    out.append({k: (None if isinstance(v, bytes) else v) for k, v in row.items()})
+print(json.dumps(out))
+"""
+
+
 def _memories(ctx):
-    return _q(ctx.brain / "database" / "memory" / "memory.db", "SELECT * FROM memory_entries ORDER BY rowid")
+    """Every memory row of the sandbox, through the sandbox copy's store API."""
+    res = _run([sys.executable, "-c", _MEMORY_ROWS, str(ctx.brain / "src" / "utils" / "agent_skills" / "memory")],
+               ctx.brain, env=_tool_env())
+    return json.loads(res.stdout)
 
 
 def _seed_memory(ctx) -> str:
@@ -1403,11 +1430,17 @@ def _fingerprint(db: Path):
         con.close()
 
 
-def leak_targets() -> list:
-    """The real memory.db, the brain tickets.db, and every tickets.db the real
-    projects.yaml registers — resolved from the MAIN checkout, never a worktree."""
+def _leak_candidates() -> list:
+    """Every real database the guard watches, existing or not, resolved from
+    the MAIN checkout, never a worktree: the combined memory.db and the split
+    memory stores (the brain's database/memory.db, database/memory/you.db and
+    every database/memory/scopes/*.db there is now, SIMP-D1-180), the brain
+    tickets.db, and every memory.db and tickets.db the real projects.yaml
+    registers. A store that does not exist yet is watched for appearing."""
     root = main_checkout()
-    paths = {root / "database" / "memory" / "memory.db", root / "database" / "tickets.db"}
+    paths = {root / "database" / "memory" / "memory.db", root / "database" / "tickets.db",
+             root / "database" / "memory.db", root / "database" / "memory" / "you.db"}
+    paths.update((root / "database" / "memory" / "scopes").glob("*.db"))
     yaml_path = root / "projects.yaml"
     if yaml_path.exists():
         import yaml
@@ -1415,11 +1448,28 @@ def leak_targets() -> list:
         for cfg in (data.get("projects") or {}).values():
             if isinstance(cfg, dict) and cfg.get("path"):
                 paths.add(Path(cfg["path"]).expanduser() / "database" / "tickets.db")
-    return sorted(p for p in paths if p.exists())
+                paths.add(Path(cfg["path"]).expanduser() / "database" / "memory.db")
+    return sorted(paths)
+
+
+def leak_targets() -> list:
+    """The watched databases that exist now (_leak_candidates): the bench
+    refuses to spend when there is none."""
+    return [p for p in _leak_candidates() if p.exists()]
 
 
 def leak_snapshot(targets: Optional[list] = None) -> dict:
-    return {str(p): _fingerprint(p) for p in (leak_targets() if targets is None else targets)}
+    """{path: fingerprint} of `targets`, or by default of every candidate,
+    a missing one as None, so a store created during the run (a new
+    scopes/*.db included: the candidates are taken again each time) shows as
+    a change."""
+    return {str(p): _fingerprint(p) for p in (_leak_candidates() if targets is None else targets)}
+
+
+def leak_changes(before: dict, after: dict) -> list:
+    """The paths whose fingerprint differs between two snapshots, a database
+    that appeared or vanished included."""
+    return sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
 
 
 def _report(results: list, agent: str, configs: list, out: Path, notes: list) -> str:
@@ -1564,8 +1614,8 @@ def main(argv=None) -> int:
         print(f"ERROR leak guard has nothing to watch: no memory.db or tickets.db under "
               f"{main_checkout()}. Refusing to spend without it.", file=sys.stderr)
         return 2
-    print(f"leak guard watching {len(targets)} real DBs")
-    before = leak_snapshot(targets)
+    print(f"leak guard watching {len(targets)} real DBs, and every memory store that appears")
+    before = leak_snapshot()
     results, spent, notes = [], 0.0, []
     # Reps outermost: a budget stop leaves every config with comparable coverage.
     plan = [(rep, cfg, task) for rep in range(1, args.reps + 1) for cfg in configs for task in tasks]
@@ -1584,9 +1634,8 @@ def main(argv=None) -> int:
         results.append(r)
         print(f"  score {r.score:.0%}  ${r.cost:.3f}  {r.duration_s}s"
               + (f"  ERROR {r.error}" if r.error else ""), flush=True)
-        after = leak_snapshot(targets)
-        if after != before:
-            changed = [p for p, v in after.items() if before.get(p) != v]
+        changed = leak_changes(before, leak_snapshot())
+        if changed:
             print(f"LEAK real database changed during {cfg} {task.id}: {changed} — bench aborted. "
                   "(A concurrent real session writing tickets or memory also trips this; "
                   "reads do not. Rerun with no other session writing.)", file=sys.stderr)

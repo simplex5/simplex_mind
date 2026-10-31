@@ -1,3 +1,36 @@
+import pytest
+
+
+@pytest.fixture(params=["combined", "split"])
+def mem_db(request, tmp_path, monkeypatch):
+    """memory_db on a temp file (combined layout), or on a temp folder with
+    one store per scope (split layout, SIMP-D1-180): every public function
+    must behave the same in both."""
+    from memory import memory_db
+    path = tmp_path / "memory.db"
+    if request.param == "split":
+        path = tmp_path / "stores"
+        path.mkdir()
+    monkeypatch.setattr(memory_db, "DB_PATH", path)
+    monkeypatch.setattr(memory_db, "_schema_ready", set())
+    return memory_db
+
+
+@pytest.fixture
+def one_file_db(tmp_path, monkeypatch):
+    """memory_db on one temp file: for checks of the file itself (schema,
+    migrations) and of modules not yet on the stores."""
+    from memory import memory_db
+    monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "memory.db")
+    monkeypatch.setattr(memory_db, "_schema_ready", set())
+    return memory_db
+
+
+def _entry_conn(mem_db, eid):
+    """A connection to the store holding entry `eid`."""
+    return mem_db.get_connection(mem_db.locate_entry(eid)["scope"])
+
+
 def test_add_and_get_entry(mem_db):
     r = mem_db.add_entry("The sky is blue", entry_type="fact", importance=7)
     assert r["success"]
@@ -63,7 +96,7 @@ def test_search_percent_matches_literally(mem_db):
 
 
 def _set_fake_embedding(mem_db, eid):
-    conn = mem_db.get_connection()
+    conn = _entry_conn(mem_db, eid)
     conn.execute(
         "UPDATE memory_entries SET embedding = ?, embedding_model = ? WHERE id = ?",
         (b"\x00\x01\x02", "test-model", eid))
@@ -72,7 +105,7 @@ def _set_fake_embedding(mem_db, eid):
 
 
 def _raw_embedding(mem_db, eid):
-    conn = mem_db.get_connection()
+    conn = _entry_conn(mem_db, eid)
     row = conn.execute(
         "SELECT embedding, embedding_model FROM memory_entries WHERE id = ?",
         (eid,)).fetchone()
@@ -133,29 +166,29 @@ def test_scope_isolation_in_list_and_recent(mem_db):
     assert {e["content"] for e in recent["entries"]} == {"user fact"}
 
 
-def test_scope_weight_current_you_other(mem_db, fake_projects, on_branch):
+def test_scope_weight_current_you_other(one_file_db, fake_projects, on_branch):
     from memory import memory_tree
-    assert mem_db.scope_weight("alpha", "alpha") == 1.0
-    assert mem_db.scope_weight("you", "alpha") == memory_tree.ROOT_YOU == 0.7
-    assert mem_db.scope_weight("simplex_mind", "alpha") == memory_tree.ROOT_OTHER == 0.6
-    assert mem_db.scope_weight("beta", "simplex_mind") == 0.6
-    assert mem_db.scope_weight("simplex_mind", "global") == 1.0          # 'global' reads as simplex_mind
-    assert mem_db.scope_weight("beta", "*") == 1.0                       # every scope unweighted
+    assert one_file_db.scope_weight("alpha", "alpha") == 1.0
+    assert one_file_db.scope_weight("you", "alpha") == memory_tree.ROOT_YOU == 0.7
+    assert one_file_db.scope_weight("simplex_mind", "alpha") == memory_tree.ROOT_OTHER == 0.6
+    assert one_file_db.scope_weight("beta", "simplex_mind") == 0.6
+    assert one_file_db.scope_weight("simplex_mind", "global") == 1.0          # 'global' reads as simplex_mind
+    assert one_file_db.scope_weight("beta", "*") == 1.0                       # every scope unweighted
     cfg = memory_tree.RecallConfig(root_you=0.5, root_other=0.2)
-    assert (mem_db.scope_weight("you", "alpha", cfg), mem_db.scope_weight("beta", "alpha", cfg)) == (0.5, 0.2)
+    assert (one_file_db.scope_weight("you", "alpha", cfg), one_file_db.scope_weight("beta", "alpha", cfg)) == (0.5, 0.2)
     on_branch("alpha-branch")
-    assert mem_db.scope_weight("alpha", "auto") == 1.0 and mem_db.scope_weight("simplex_mind", None) == 0.6
+    assert one_file_db.scope_weight("alpha", "auto") == 1.0 and one_file_db.scope_weight("simplex_mind", None) == 0.6
 
 
-def test_scope_weight_of_a_named_scope_is_full_while_name_boost_is_on(mem_db):
+def test_scope_weight_of_a_named_scope_is_full_while_name_boost_is_on(one_file_db):
     """User ruling 2026-10-31 (SIMP-D1-180): a project the user names counts as the current one."""
     from memory import memory_tree
-    assert mem_db.scope_weight("beta", "alpha", named=("beta",)) == 1.0
-    assert mem_db.scope_weight("gamma", "alpha", named=("beta",)) == memory_tree.ROOT_OTHER
-    assert mem_db.scope_weight("you", "alpha", named=("you",)) == memory_tree.ROOT_YOU   # you is never named
+    assert one_file_db.scope_weight("beta", "alpha", named=("beta",)) == 1.0
+    assert one_file_db.scope_weight("gamma", "alpha", named=("beta",)) == memory_tree.ROOT_OTHER
+    assert one_file_db.scope_weight("you", "alpha", named=("you",)) == memory_tree.ROOT_YOU   # you is never named
     off = memory_tree.RecallConfig(name_boost=False)
-    assert mem_db.scope_weight("beta", "alpha", off, named=("beta",)) == memory_tree.ROOT_OTHER
-    assert mem_db.scope_weight("beta", "*", off, named=()) == 1.0
+    assert one_file_db.scope_weight("beta", "alpha", off, named=("beta",)) == memory_tree.ROOT_OTHER
+    assert one_file_db.scope_weight("beta", "*", off, named=()) == 1.0
 
 
 def test_expired_entry_invisible_everywhere(mem_db):
@@ -214,30 +247,30 @@ def test_migration_backfills_scope_from_tags(tmp_path, monkeypatch):
     assert rows == {"tagged entry": "alpha", "untagged entry": "simplex_mind"}   # global, then v8
 
 
-def test_bm25_corpus_respects_scope(mem_db):
+def test_bm25_corpus_respects_scope(one_file_db):
     from memory import hybrid_search as hs
-    mem_db.add_entry("quantum widget alpha", scope="alpha")
-    mem_db.add_entry("quantum widget beta", scope="beta")
-    mem_db.add_entry("quantum widget you", scope="you")
+    one_file_db.add_entry("quantum widget alpha", scope="alpha")
+    one_file_db.add_entry("quantum widget beta", scope="beta")
+    one_file_db.add_entry("quantum widget you", scope="you")
     contents = {e["content"] for e in hs.get_all_entries_for_bm25(project_scope="alpha")}
     assert contents == {"quantum widget alpha", "quantum widget you"}
 
 
 # --- frozen migration SQL (SIMP-D2-040) ---
 
-def test_shipped_migrations_are_frozen_literals(mem_db):
+def test_shipped_migrations_are_frozen_literals(one_file_db):
     """Shipped migration DDL must never be built from mutable constants —
     editing VALID_TYPES once silently rewrote migration 1 and forced
     migration 2 to exist. Pin the source AND the produced schema."""
     import inspect
-    for fn in (mem_db._migration_1_base_schema, mem_db._migrate_type_constraint):
+    for fn in (one_file_db._migration_1_base_schema, one_file_db._migrate_type_constraint):
         src = inspect.getsource(fn)
         assert "join(VALID_TYPES)" not in src   # the exact interpolation that shipped
         assert "f'''" not in src and 'f"""' not in src  # no f-string DDL at all
 
 
-def test_fresh_schema_type_check_is_byte_pinned(mem_db):
-    conn = mem_db.get_connection()
+def test_fresh_schema_type_check_is_byte_pinned(one_file_db):
+    conn = one_file_db.get_connection()
     (sql,) = conn.execute(
         "SELECT sql FROM sqlite_master WHERE name='memory_entries'").fetchone()
     conn.close()
@@ -320,10 +353,10 @@ def test_legacy_db_access_log_fk_survives_migrations(tmp_path, monkeypatch):
     assert fk_violations == []
 
 
-def test_access_log_repair_is_noop_on_healthy_db(mem_db):
-    conn = mem_db.get_connection()
+def test_access_log_repair_is_noop_on_healthy_db(one_file_db):
+    conn = one_file_db.get_connection()
     before = _access_log_state(conn)
-    mem_db._migration_5_repair_access_log_fk(conn)
+    one_file_db._migration_5_repair_access_log_fk(conn)
     after = _access_log_state(conn)
     conn.close()
     assert before == after
@@ -333,21 +366,21 @@ def test_access_log_repair_is_noop_on_healthy_db(mem_db):
 # --- supersede / retire / authored_at (SIMP-D2-093, MemPalace adoption B+F) ---
 
 def _raw(mem_db, eid):
-    conn = mem_db.get_connection()
+    conn = _entry_conn(mem_db, eid)
     row = conn.execute("SELECT * FROM memory_entries WHERE id = ?", (eid,)).fetchone()
     conn.close()
     return dict(row)
 
 
-def test_migration_4_adds_columns_and_backfills_authored_at(mem_db):
-    conn = mem_db.get_connection()
+def test_migration_4_adds_columns_and_backfills_authored_at(one_file_db):
+    conn = one_file_db.get_connection()
     cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_entries)").fetchall()}
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
     assert {"superseded_by", "authored_at"} <= cols
     assert version >= 4
-    eid = mem_db.add_entry("dated by filing", scope="simplex_mind")["entry"]["id"]
-    row = _raw(mem_db, eid)
+    eid = one_file_db.add_entry("dated by filing", scope="simplex_mind")["entry"]["id"]
+    row = _raw(one_file_db, eid)
     assert row["authored_at"] == row["created_at"]
 
 
@@ -435,10 +468,10 @@ def test_get_recent_uses_authored_at(mem_db):
     assert recent == {"fresh decision"}
 
 
-def test_describe_chain_text(mem_db):
+def test_describe_chain_text(one_file_db):
     from memory import memory_read
-    a = mem_db.add_entry("v1 rule", scope="simplex_mind")["entry"]["id"]
-    b = mem_db.supersede_entry(a, content="v2 rule", scope="simplex_mind")["entry"]["id"]
+    a = one_file_db.add_entry("v1 rule", scope="simplex_mind")["entry"]["id"]
+    b = one_file_db.supersede_entry(a, content="v2 rule", scope="simplex_mind")["entry"]["id"]
     text = memory_read.describe_entry(b)
     assert text.startswith(f"{b} [") and "v2 rule" in text
     assert f"supersedes {a} (authored" in text and "v1 rule" in text
@@ -563,9 +596,9 @@ def test_migration_6_keeps_every_entry(tmp_path, monkeypatch):
         conn.close()
 
 
-def test_migration_6_is_frozen_literal_sql(mem_db):
+def test_migration_6_is_frozen_literal_sql(one_file_db):
     import inspect
-    src = inspect.getsource(mem_db._migration_6_memory_tree)
+    src = inspect.getsource(one_file_db._migration_6_memory_tree)
     assert "f'''" not in src and 'f"""' not in src and "format(" not in src
     body = src.split('"""')[2]   # the code after the docstring
     for verb in ("ALTER", "UPDATE", "DELETE", "DROP", "INSERT"):   # it only adds tables and indexes

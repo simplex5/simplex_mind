@@ -207,6 +207,20 @@ def test_migration_7_frozen_literal_sql():
     assert 'f"' not in src and "f'" not in src
 
 
+@pytest.fixture(params=["combined", "split"])
+def mem_db(request, tmp_path, monkeypatch):
+    """memory_db on a temp file, or on a temp folder of one store per scope
+    (split layout, SIMP-D1-180): ids mint the same way in both, each store
+    with its own counter."""
+    path = tmp_path / "memory.db"
+    if request.param == "split":
+        path = tmp_path / "stores"
+        path.mkdir()
+    monkeypatch.setattr(memory_db, "DB_PATH", path)
+    monkeypatch.setattr(memory_db, "_schema_ready", set())
+    return memory_db
+
+
 # --- prefix rules ---
 
 def test_prefix_rules(fake_projects):
@@ -238,7 +252,7 @@ def test_new_entries_mint_by_scope(mem_db, fake_projects):
 
 
 def test_minting_continues_past_999(mem_db):
-    conn = mem_db.get_connection()
+    conn = mem_db.get_connection("simplex_mind", create=True)
     conn.execute("INSERT INTO memory_counter (prefix, next_num) VALUES ('SIMP', 999)")
     conn.commit()
     conn.close()
@@ -248,12 +262,12 @@ def test_minting_continues_past_999(mem_db):
 
 def test_no_machine_id_raises_the_guidance_and_writes_nothing(mem_db, monkeypatch):
     monkeypatch.setattr(project_resolver, "_machine_cache", None)
-    conn = mem_db.get_connection()   # an empty file migrates with no machine id
+    conn = mem_db.get_connection("simplex_mind", create=True)   # an empty file migrates with no machine id
     assert conn.execute("PRAGMA user_version").fetchone()[0] == mem_db.MIGRATIONS[-1][0]
     conn.close()
     with pytest.raises(RuntimeError, match="machine: <ID>` key to projects.yaml"):
         mem_db.add_entry("needs a machine", scope="global")
-    conn = mem_db.get_connection()
+    conn = mem_db.get_connection("simplex_mind")
     assert conn.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM memory_counter").fetchone()[0] == 0
     conn.close()
@@ -270,12 +284,35 @@ def test_no_machine_id_leaves_a_v6_file_with_rows_unmigrated(v6, monkeypatch):
 
 # --- one resolver ---
 
+MIGRATED = [(470, "global", None, "the port is 8080"), (471, "global", None, "X is broken on Windows"),
+            (472, "alpha", None, "alpha keeps its jigs in bay two")]
+
+
 @pytest.fixture
-def migrated(tmp_path, monkeypatch, fake_projects):
+def migrated_one_file(tmp_path, monkeypatch, fake_projects):
     path = tmp_path / "old.db"
-    _v6_file(path, [(470, "global", None, "the port is 8080"), (471, "global", None, "X is broken on Windows"),
-                    (472, "alpha", None, "alpha keeps its jigs in bay two")])
+    _v6_file(path, MIGRATED)
     _open(monkeypatch, path).close()
+    return memory_db
+
+
+@pytest.fixture(params=["combined", "split"])
+def migrated(request, tmp_path, monkeypatch, fake_projects):
+    """The three pre-v7 rows in one file, or in two stores (split layout,
+    SIMP-D1-180): simplex_mind.db with 470 and 471, alpha.db with 472. Each
+    store mints its own ids, so both give the same text ids, and an old
+    integer id is found in whichever store holds it."""
+    if request.param == "combined":
+        path = tmp_path / "old.db"
+        _v6_file(path, MIGRATED)
+        _open(monkeypatch, path).close()
+        return memory_db
+    folder = tmp_path / "stores"
+    folder.mkdir()
+    _v6_file(folder / "simplex_mind.db", MIGRATED[:2])
+    _v6_file(folder / "alpha.db", MIGRATED[2:])
+    monkeypatch.setattr(memory_db, "DB_PATH", folder)
+    monkeypatch.setattr(memory_db, "_schema_ready", set())
     return memory_db
 
 
@@ -318,7 +355,7 @@ def test_unresolvable_ids_fail_naming_the_value(migrated):
             assert r == {"success": False, "error": f"Memory entry {value} not found"}
 
 
-def test_clis_take_both_forms(migrated, capsys, monkeypatch):
+def test_clis_take_both_forms(migrated_one_file, capsys, monkeypatch):
     assert memory_retire.main(["471", "--reason", "fixed"]) == 0
     assert capsys.readouterr().out == "OK retired SIMP-M-T9-002: fixed\n"
     assert memory_restore.main(["simp-m-t9-002", "--reason", "back"]) == 0
@@ -331,8 +368,8 @@ def test_clis_take_both_forms(migrated, capsys, monkeypatch):
     assert out.startswith("OK Success") and '"id": "SIMP-M-T9-001"' in out
 
 
-def test_chain_view_shows_text_ids_and_the_old_number(migrated):
-    new = migrated.supersede_entry(471, content="X was fixed on Windows", scope="global")["entry"]["id"]
+def test_chain_view_shows_text_ids_and_the_old_number(migrated_one_file):
+    new = migrated_one_file.supersede_entry(471, content="X was fixed on Windows", scope="global")["entry"]["id"]
     text = memory_read.describe_entry("#471")
     assert text.startswith("SIMP-M-T9-002 (was #471) [fact, importance 6, scope simplex_mind, authored 2026-01-02, "
                            "retired]")
@@ -343,7 +380,7 @@ def test_chain_view_shows_text_ids_and_the_old_number(migrated):
     assert memory_read.describe_entry(404) == "ERROR Memory entry 404 not found"
 
 
-def test_memory_write_supersedes_an_old_id(migrated, monkeypatch, capsys):
+def test_memory_write_supersedes_an_old_id(migrated_one_file, monkeypatch, capsys):
     from memory import memory_write
     monkeypatch.setattr(memory_write, "_memory_tree", None)
     monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "simplex_mind",
@@ -386,7 +423,7 @@ def test_live_default_path_is_backed_up_before_v7(tmp_path, monkeypatch, capsys)
 def test_no_backup_for_an_empty_live_file_another_path_or_a_copy(tmp_path, monkeypatch, capsys):
     live, backups = _live_layout(tmp_path, monkeypatch)
     _v6_file(live, [])
-    memory_db.get_connection().close()                       # live but empty
+    assert memory_db.layout() == memory_db.SPLIT             # live but empty: not the combined file (SIMP-D1-180)
     other = tmp_path / "elsewhere.db"
     _v6_file(other, [(1, "global", None, "a fact elsewhere")])
     _open(monkeypatch, other).close()                        # rows, but not the live default path

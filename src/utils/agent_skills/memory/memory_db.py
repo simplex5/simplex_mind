@@ -4,7 +4,10 @@ Purpose: SQLite CRUD operations for persistent memory entries with embedding sup
 
 Architecture:
 - Markdown files for human-readable memory (MEMORY.md, daily logs)
-- SQLite for structured storage and vector search
+- SQLite for structured storage and vector search: one store file per scope
+  (project_resolver.get_memory_db_path), or one combined file holding every
+  scope (the live memory.db until it is split, fixtures, copies); layout()
+  says which (SIMP-D1-180)
 - Embeddings stored as BLOBs for semantic search
 
 Usage:
@@ -31,6 +34,7 @@ import sqlite3
 import argparse
 import hashlib
 import re
+import subprocess
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -99,16 +103,22 @@ def _migrate_type_constraint(conn):
     conn.commit()
 
 
-# Schema/migration only needs to run once per process — the DB path is fixed
-# and every connection targets the same file.
-_schema_ready = False
+# Schema/migration runs once per file per process (SIMP-D1-180): the resolved
+# path of every file migrated so far. A value that is not a set (False or True
+# left by an older caller or a test's monkeypatch) reads as an empty set.
+_schema_ready: set = set()
 
 
-def get_connection():
-    """Get database connection, applying versioned migrations if needed."""
+def _open(path: Path):
+    """A connection to one memory file, its migrations applied once per file
+    per process (again when the file did not exist before this open)."""
     global _schema_ready
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
+    if not isinstance(_schema_ready, set):
+        _schema_ready = set()
+    path = Path(path)
+    existed = path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
     # WAL: the protocol_gate hook reads this DB on every prompt while the live
@@ -118,12 +128,354 @@ def get_connection():
     # conversation_db has run WAL on this disk since day one. (SIMP-D2-035)
     conn.execute("PRAGMA journal_mode=WAL")
 
-    if _schema_ready:
+    key = str(path.resolve())
+    if existed and key in _schema_ready:
         return conn
 
     run_migrations(conn, MIGRATIONS)
-    _schema_ready = True
+    _schema_ready.add(key)
     return conn
+
+
+def get_connection(scope: Optional[str] = None, create: bool = False):
+    """A connection to the memory store of `scope`, migrations applied once
+    per file (SIMP-D1-180).
+
+    Combined layout (layout()): every scope, and no scope, opens the one file
+    DB_PATH, created when missing, as before the split.
+    Split layout: `scope` is required (RuntimeError without one, so a caller
+    not yet moved onto the stores fails loudly instead of reading the wrong
+    file). A store that does not exist yet raises FileNotFoundError unless
+    `create` (the write paths pass it): its folder is made then, except a
+    registered project's own folder, which must exist."""
+    if layout() == COMBINED:
+        return _open(Path(DB_PATH))
+    if scope is None:
+        raise RuntimeError("memory is split into one store per scope: get_connection needs a scope "
+                           "(memory_db.stores() lists them, read_scopes() reads several)")
+    path = store_path(scope)
+    if not path.is_file():
+        if not create:
+            raise FileNotFoundError(f"no memory store for scope '{scope}' at {path}")
+        _check_store_folder(scope, path)
+        conn = _open(path)
+        _warn_if_not_ignored(path)
+        return conn
+    return _open(path)
+
+
+def _warn_if_not_ignored(path: Path) -> None:
+    """After a write created a store file: one WARN line on stderr when the
+    file sits in a git repository that does not ignore it (git check-ignore),
+    so a 'git add -A' there would commit its memories. The write goes on;
+    nothing in the repository is changed. Silent outside a repository, when
+    git is missing or on any error."""
+    try:
+        cwd = str(Path(path).parent)
+        ignored = subprocess.run(["git", "check-ignore", "-q", Path(path).name], cwd=cwd, capture_output=True,
+                                 timeout=5)
+        if ignored.returncode != 1:          # 0: ignored; 128: no repository (or git failed)
+            return
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=5)
+        repo = top.stdout.strip() if top.returncode == 0 else cwd
+        print(f"WARN memory store {path} is not git-ignored in the repository {repo}: a 'git add -A' there "
+              f"would commit its memories (add it to that repository's .gitignore)", file=sys.stderr)
+    except Exception:
+        pass
+
+
+# --- stores: one memory file per scope (SIMP-D1-180) ---
+
+COMBINED = "combined"   # one file holds every scope: the live memory.db until piece 4 splits it, fixtures, copies
+SPLIT = "split"         # one file per scope (project_resolver.get_memory_db_path, or <folder>/<scope>.db)
+
+
+def layout() -> str:
+    """COMBINED or SPLIT. DB_PATH a folder (use_db(folder)): split, every
+    store at <folder>/<scope>.db. DB_PATH the live default
+    MEMORY_DIR / "memory.db": combined while that file exists, split (the
+    resolver's paths) once it is gone. Any other DB_PATH (use_db(file), a
+    test's file): combined on it."""
+    path = Path(DB_PATH)
+    if path.is_dir():
+        return SPLIT
+    if path.resolve() == (MEMORY_DIR / "memory.db").resolve() and not _holds_memories(path):
+        return SPLIT
+    return COMBINED
+
+
+# Resolved paths of live combined files seen holding memories (they stay combined).
+_combined_seen: set = set()
+
+
+def _holds_memories(path: Path) -> bool:
+    """True when the live combined file is a real memory database: a
+    memory_entries table with at least one row. A missing, empty (0 bytes)
+    or table-less file, or one with no row, is not (SIMP-D1-180: a stray
+    sqlite3.connect on the absent file must not turn the split layout back to
+    combined). Read-only, never creates the file. A file that cannot be read
+    (locked, not a database) counts as one, so its error shows on open
+    instead of the memories silently moving. A positive answer is kept for
+    the process while the file is there."""
+    key = str(Path(path).resolve())
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    if key in _combined_seen:
+        return True
+    try:
+        conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'"
+                            ).fetchone() is None:
+                return False
+            held = conn.execute("SELECT 1 FROM memory_entries LIMIT 1").fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        held = True
+    if held:
+        _combined_seen.add(key)
+    return held
+
+
+def _store_folder() -> Optional[Path]:
+    """The folder of use_db(folder), None for the live stores."""
+    path = Path(DB_PATH)
+    return path if path.is_dir() else None
+
+
+def _store_scope(scope) -> str:
+    """A scope as a store name: 'global' (the name before migration 8) is
+    simplex_mind's store; None, '', 'auto' and '*' name no store."""
+    if not isinstance(scope, str) or scope.strip() in ('', 'auto', '*'):
+        raise ValueError(f"no memory store for scope {scope!r}: a scope name is required")
+    scope = scope.strip()
+    return BRAIN_SCOPE if scope == 'global' else scope
+
+
+def store_path(scope: str) -> Path:
+    """The file of `scope`'s memory store in the current layout: DB_PATH
+    combined; <folder>/<scope>.db under use_db(folder); else
+    project_resolver.get_memory_db_path. Creates nothing. ValueError for no
+    scope, '*', 'auto', or a name that cannot be a file."""
+    scope = _store_scope(scope)
+    if layout() == COMBINED:
+        return Path(DB_PATH)
+    folder = _store_folder()
+    if folder is not None:
+        if not _resolver()._PROJECT_NAME_RE.fullmatch(scope):
+            raise ValueError(f"scope {scope!r} cannot name a memory store file")
+        return folder / f"{scope}.db"
+    return _resolver().get_memory_db_path(scope)
+
+
+def node_store(path: str) -> Path:
+    """The store file holding the tree node at `path`: its root segment is its scope."""
+    return store_path((path or "").strip().strip("/").split("/")[0])
+
+
+def _registered_project(scope: str) -> bool:
+    """True for a project registered in projects.yaml other than the brain."""
+    return scope not in (BRAIN_SCOPE, YOU_SCOPE) and scope in _resolver().load_projects()
+
+
+def _check_store_folder(scope: str, path: Path) -> None:
+    """Before a store is created: a registered project's folder (the parent of
+    its database/ folder) must exist; a store is never created for a project
+    whose folder is missing (another machine's path, a deleted folder)."""
+    if _store_folder() is None and _registered_project(scope) and not path.parent.parent.is_dir():
+        raise FileNotFoundError(f"the folder of project '{scope}' ({path.parent.parent}) does not exist; "
+                                f"its memory store is not created")
+
+
+def _scope_order(names) -> List[str]:
+    """'you', 'simplex_mind', the registered projects in projects.yaml order,
+    then every other scope by name."""
+    names = list(dict.fromkeys(names))
+    registered = [p for p in _resolver().load_projects() if p not in (YOU_SCOPE, BRAIN_SCOPE)]
+    head = [s for s in [YOU_SCOPE, BRAIN_SCOPE] + registered if s in names]
+    return head + sorted(s for s in names if s not in head)
+
+
+def stores(existing_only: bool = True) -> List[tuple]:
+    """Every store to read, as (scope, path), you first, then simplex_mind,
+    the registered projects and the rest by name.
+
+    Combined: one entry per scope present in the file (its memories and tree
+    nodes), all with the same path; [] when the file does not exist. Use
+    store_files() to open each file once.
+    Split: 'you', 'simplex_mind', every registered project and every other
+    store file found (under use_db(folder) the folder's *.db, else
+    project_resolver.get_memory_scopes_dir()). A registered project whose
+    folder is missing is skipped. existing_only: only stores whose file
+    exists; otherwise also the ones a write would create."""
+    if layout() == COMBINED:
+        path = Path(DB_PATH)
+        if not path.is_file():
+            return []
+        conn = _open(path)
+        try:
+            names = [r[0] for r in conn.execute(
+                "SELECT scope FROM memory_entries UNION SELECT scope FROM memory_nodes").fetchall() if r[0]]
+        finally:
+            conn.close()
+        return [(name, path) for name in _scope_order(names)]
+    folder = _store_folder()
+    found = []
+    for name in _scope_order([YOU_SCOPE, BRAIN_SCOPE] + list(_resolver().load_projects())):
+        try:
+            path = store_path(name)
+        except ValueError:
+            continue
+        if folder is None and _registered_project(name) and not path.parent.parent.is_dir():
+            continue
+        if existing_only and not path.is_file():
+            continue
+        found.append((name, path))
+    names = {name for name, _ in found}
+    extra = folder if folder is not None else _resolver().get_memory_scopes_dir()
+    if extra.is_dir():
+        for path in sorted(extra.glob("*.db")):
+            if path.stem not in names and path.is_file():
+                found.append((path.stem, path))
+                names.add(path.stem)
+    return found
+
+
+def store_files(existing_only: bool = True) -> List[Path]:
+    """The distinct store files, in stores() order: open each once. Combined:
+    [DB_PATH] (when it exists, with existing_only)."""
+    if layout() == COMBINED:
+        path = Path(DB_PATH)
+        return [path] if path.is_file() or not existing_only else []
+    files: List[Path] = []
+    for _, path in stores(existing_only):
+        if path not in files:
+            files.append(path)
+    return files
+
+
+def _read_files(scopes=None) -> List[Path]:
+    """The files a read of `scopes` (scope names; None or a '*' among them:
+    every store; 'auto' the session's scope) opens. Combined: [DB_PATH],
+    opened (and created when missing) as before the split. Split: the
+    existing stores of those scopes, each once."""
+    if layout() == COMBINED:
+        return [Path(DB_PATH)]
+    if scopes is None:
+        return store_files()
+    scopes = [_session_scope(s) if s in (None, 'auto') else s for s in scopes]
+    if '*' in scopes:
+        return store_files()
+    files: List[Path] = []
+    for scope in scopes:
+        try:
+            path = store_path(scope)
+        except ValueError:
+            continue
+        if path.is_file() and path not in files:
+            files.append(path)
+    return files
+
+
+def _rows_per_file(scopes, sql: str, params=()) -> List[tuple]:
+    """[(path, rows)] of `sql` run on each file _read_files(scopes) gives;
+    every connection is closed before this returns."""
+    out = []
+    for path in _read_files(scopes):
+        conn = _open(path)
+        try:
+            out.append((path, conn.execute(sql, tuple(params)).fetchall()))
+        finally:
+            conn.close()
+    return out
+
+
+def read_scopes(scopes, sql: str, params=()):
+    """Yield every row `sql` returns from the store of each scope in `scopes`
+    (an iterable of scope names, e.g. visible_scopes(...); None: every
+    store), each store file read once. The caller's SQL carries its own
+    filter (scope_predicate applies per file). A store that does not exist
+    yields nothing. Rows are sqlite3.Row; each connection is closed before
+    its rows are yielded."""
+    for _, rows in _rows_per_file(scopes, sql, params):
+        yield from rows
+
+
+def _scope_of_prefix(prefix: str) -> Optional[str]:
+    """The scope a memory id's first segment points to: SIMP simplex_mind,
+    USER you, a registered project's ticket prefix that project; None for
+    any other (an unregistered scope, an X-suffixed prefix)."""
+    prefix = (prefix or "").upper()
+    if prefix == "SIMP":
+        return BRAIN_SCOPE
+    if prefix == "USER":
+        return YOU_SCOPE
+    return _resolver().infer_project_from_prefix(prefix + "-")
+
+
+def _candidate_files(value) -> List[Path]:
+    """Split layout: the store files to look for an id in, the store its
+    prefix points to first (a text id), then every other store. An integer
+    id (before v7) is looked for in every store."""
+    files = store_files()
+    text = value.strip().lstrip("#").strip() if isinstance(value, str) else ""
+    if "-M-" in text.upper():
+        scope = _scope_of_prefix(text.split("-", 1)[0])
+        if scope:
+            try:
+                first = store_path(scope)
+            except ValueError:
+                first = None
+            if first in files:
+                files.remove(first)
+                files.insert(0, first)
+    return files
+
+
+def _open_entry(value):
+    """(conn, text id, store path) for the memory `value` names (any form
+    resolve_id accepts), the connection open on the store that holds it.
+    Combined: the one file's connection, the id None when there is no such
+    row. Split: (None, None, None) when no store holds it."""
+    if layout() == COMBINED:
+        conn = get_connection()
+        try:
+            return conn, _resolve_on(conn, value), Path(DB_PATH)
+        except Exception:
+            conn.close()
+            raise
+    for path in _candidate_files(value):
+        conn = _open(path)
+        try:
+            entry_id = _resolve_on(conn, value)
+        except Exception:
+            conn.close()
+            raise
+        if entry_id is not None:
+            return conn, entry_id, path
+        conn.close()
+    return None, None, None
+
+
+def locate_entry(value) -> Optional[Dict[str, Any]]:
+    """{"id", "scope", "store"} of the memory `value` names (any form
+    resolve_id accepts), found in its store: the one its prefix points to
+    first, then every other. None when no store holds it."""
+    conn, entry_id, path = _open_entry(value)
+    try:
+        if entry_id is None:
+            return None
+        row = conn.execute("SELECT scope FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
+        return {"id": entry_id, "scope": row[0], "store": Path(path)}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _same_file(a, b) -> bool:
+    return Path(a).resolve() == Path(b).resolve()
 
 
 # The copy use_db() has swapped in, None on the live database (SIMP-D1-098).
@@ -149,28 +501,71 @@ def copy_in_use() -> Optional[Path]:
     return _copy_path
 
 
+def _live_store_paths() -> List[Path]:
+    """Every file that is or would be a live memory store: the old combined
+    MEMORY_DIR/memory.db, the store of 'you', 'simplex_mind' and each
+    registered project at the resolver's path (existing or not), and each
+    file under the scopes/ folder."""
+    resolver = _resolver()
+    paths = [MEMORY_DIR / "memory.db"]
+    for scope in [YOU_SCOPE, BRAIN_SCOPE] + list(resolver.load_projects()):
+        try:
+            paths.append(resolver.get_memory_db_path(scope))
+        except ValueError:
+            continue
+    for folder in (resolver.get_memory_scopes_dir(), MEMORY_DIR / "scopes"):
+        if folder.is_dir():
+            paths.extend(sorted(folder.glob("*.db")))
+    return paths
+
+
+def _live_store_folders() -> List[Path]:
+    """Folders that hold live memory stores: database/memory/ (the combined
+    file, you.db), database/ (simplex_mind's store), the scopes/ folder, and
+    each registered project's database/ folder."""
+    resolver = _resolver()
+    folders = [MEMORY_DIR, MEMORY_DIR.parent, MEMORY_DIR / "scopes", resolver.get_memory_scopes_dir()]
+    for scope in [YOU_SCOPE, BRAIN_SCOPE] + list(resolver.load_projects()):
+        try:
+            folders.append(resolver.get_memory_db_path(scope).parent)
+        except ValueError:
+            continue
+    return folders
+
+
 @contextmanager
 def use_db(path):
     """While open, every reader and writer of memory.db in the process uses
-    `path`, a copy of it (SIMP-D1-098). DB_PATH is swapped on every loaded
+    `path`, a copy of it (SIMP-D1-098). A file is the combined layout on that
+    file; a folder is the split layout inside it, every store at
+    <folder>/<scope>.db (SIMP-D1-180). DB_PATH is swapped on every loaded
     memory_db module object and _schema_ready reset so the copy gets its
     migrations; both are restored on exit, also on an exception. Refuses, with
-    a ValueError, the live database and a path that does not exist: a copy is
-    made first, never created empty."""
+    a ValueError, the live database, a folder of live stores and a path that
+    does not exist: a copy is made first, never created empty."""
     path = Path(path)
     mods = _loaded_modules()
     for mod in mods:
         live = Path(mod.DB_PATH)
         if path.resolve() == live.resolve():
             raise ValueError(f"{path} is the live memory database ({live}); use_db needs a copy")
-    if not path.is_file():
+    stores_live = [Path(p).resolve() for p in _live_store_paths()]
+    if path.is_dir():
+        here = path.resolve()
+        for live in [Path(f).resolve() for f in _live_store_folders()] + [p.parent for p in stores_live]:
+            if live == here or here in live.parents:
+                raise ValueError(f"{path} is or holds a folder of live memory stores ({live}); "
+                                 f"use_db needs a folder of copies")
+    elif path.resolve() in stores_live:
+        raise ValueError(f"{path} is a live memory store; use_db needs a copy")
+    elif not path.is_file():
         raise ValueError(f"no database file at {path}; make the copy first, use_db never creates one "
                          f"(the live database is {Path(DB_PATH)})")
     saved = [(mod, mod.DB_PATH, mod._schema_ready, mod._copy_path) for mod in mods]
     try:
         for mod in mods:
             mod.DB_PATH = path
-            mod._schema_ready = False
+            mod._schema_ready = set()
             mod._copy_path = path
         yield path
     finally:
@@ -798,7 +1193,11 @@ def memory_prefix(scope: Optional[str], tags=None) -> str:
     projects.yaml gives its ticket prefix; any other scope gives itself
     upper-cased with everything but A-Z and 0-9 removed, MEM when nothing is
     left. Registration is read from projects.yaml itself (load_projects), so
-    an unregistered name never falls back to the brain's SIMP."""
+    an unregistered name never falls back to the brain's SIMP. An
+    unregistered scope whose prefix equals SIMP, USER or the ticket prefix of
+    a project registered on this machine gets an X added until it differs
+    ('simp' -> SIMPX): ids minted in its own store cannot then collide with
+    another store's (SIMP-D1-180)."""
     scope = (scope or "global").strip()
     if scope == "you":
         return "USER"
@@ -806,13 +1205,20 @@ def memory_prefix(scope: Optional[str], tags=None) -> str:
         return "SIMP"
     if scope == "global":
         return "USER" if "kind:you" in _tag_list(tags) else "SIMP"
-    proj = _resolver().load_projects().get(scope)
+
+    def clean(text):
+        return "".join(ch for ch in str(text or "").upper() if ch.isascii() and ch.isalnum())
+    projects = _resolver().load_projects()
+    proj = projects.get(scope)
     if proj:
-        prefix = "".join(ch for ch in str(proj.get("ticket_prefix") or "").upper() if ch.isascii() and ch.isalnum())
+        prefix = clean(proj.get("ticket_prefix"))
         if prefix:
             return prefix
-    prefix = "".join(ch for ch in scope.upper() if "A" <= ch <= "Z" or "0" <= ch <= "9")
-    return prefix or "MEM"
+    prefix = "".join(ch for ch in scope.upper() if "A" <= ch <= "Z" or "0" <= ch <= "9") or "MEM"
+    taken = {"SIMP", "USER"} | {clean(p.get("ticket_prefix")) for name, p in projects.items() if name != scope}
+    while prefix in taken:
+        prefix += "X"
+    return prefix
 
 
 def _mint_id(conn, prefix: str) -> str:
@@ -855,12 +1261,13 @@ def resolve_id(value) -> Optional[str]:
     """The stored text id an id given by a person or a caller names: a text id
     in any letter case returns the stored id when the row exists; 471, "471"
     and "#471" return the id of the row whose old_id is 471 (an id from
-    before v7). Anything else, or no such row, returns None."""
-    conn = get_connection()
-    try:
-        return _resolve_on(conn, value)
-    finally:
+    before v7). Anything else, or no such row, returns None. Split layout:
+    the store the id's prefix points to is searched first, then every other
+    store; an old integer id in every store."""
+    conn, entry_id, _ = _open_entry(value)
+    if conn is not None:
         conn.close()
+    return entry_id
 
 
 def normalize_datetime(value: Optional[str]) -> Optional[str]:
@@ -1093,17 +1500,72 @@ def add_entry(
                the same instant as created_at. Any shape normalize_datetime
                accepts.
 
+    The entry is written in its scope's store (SIMP-D1-180), created when it
+    does not exist yet; a registered project whose folder is missing is
+    refused.
+
     Returns:
         dict with success status and entry data
     """
-    conn = get_connection()
+    fields = dict(content=content, entry_type=entry_type, source=source, confidence=confidence,
+                  importance=importance, tags=tags, context=context, expires_at=expires_at, scope=scope,
+                  provenance=provenance, authored_at=authored_at)
+    conn, error = _store_for_insert(fields)
+    if error:
+        return error
     try:
-        return _insert_entry(conn, content=content, entry_type=entry_type, source=source,
-                             confidence=confidence, importance=importance, tags=tags,
-                             context=context, expires_at=expires_at, scope=scope,
-                             provenance=provenance, authored_at=authored_at, commit=True)
+        return _insert_entry(conn, commit=True, **fields)
     finally:
         conn.close()
+
+
+def _target_scope(scope, tags) -> Optional[str]:
+    """The scope an entry is stored in: resolve_scope, then 'global' as
+    migration 8 sorts it. None for a value that is no scope."""
+    scope = resolve_scope(scope)
+    if not isinstance(scope, str) or not scope.strip():
+        return None
+    scope = scope.strip()
+    return _split_global(tags) if scope == 'global' else scope
+
+
+def _store_for_insert(fields: Dict[str, Any]):
+    """(connection, None) on the store the new entry belongs in, or (None,
+    error dict) when the entry is refused before any store is opened. The
+    combined layout opens its one file as before (_insert_entry then reports
+    any invalid field)."""
+    if layout() == COMBINED:
+        return get_connection(), None
+    error = _invalid_fields(fields.get('entry_type', 'fact'), fields.get('source', 'session'),
+                            fields.get('importance', 5), fields.get('confidence', 1.0), fields.get('authored_at'))
+    if error:
+        return None, error
+    scope = _target_scope(fields.get('scope'), fields.get('tags'))
+    if scope is None:
+        return None, {"success": False,
+                      "error": f"Invalid scope {fields.get('scope')!r} — a project name, 'simplex_mind' or 'you'"}
+    try:
+        return get_connection(scope, create=True), None
+    except (ValueError, FileNotFoundError) as e:
+        return None, {"success": False, "error": str(e)}
+
+
+def _invalid_fields(entry_type, source, importance, confidence, authored_at) -> Optional[Dict[str, Any]]:
+    """The error dict _insert_entry returns for an invalid field, else None."""
+    if entry_type not in VALID_TYPES:
+        hint = " ('note' entries are log-only — use memory_write.py)" if entry_type == 'note' else ""
+        return {"success": False, "error": f"Invalid type. Must be one of: {VALID_TYPES}{hint}"}
+    if source not in VALID_SOURCES:
+        return {"success": False, "error": f"Invalid source. Must be one of: {VALID_SOURCES}"}
+    if not isinstance(importance, int) or not 1 <= importance <= 10:
+        return {"success": False, "error": f"Invalid importance {importance!r} — must be an integer 1-10"}
+    if not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+        return {"success": False, "error": f"Invalid confidence {confidence!r} — must be a number 0-1"}
+    try:
+        normalize_datetime(authored_at)
+    except ValueError as e:
+        return {"success": False, "error": f"Invalid authored_at: {e}"}
+    return None
 
 
 def _insert_entry(conn, content: str, entry_type: str = 'fact', source: str = 'session',
@@ -1114,23 +1576,10 @@ def _insert_entry(conn, content: str, entry_type: str = 'fact', source: str = 's
     """Validate + insert on an open connection. add_entry() wraps it with its
     own connection; supersede_entry() reuses it inside one transaction so the
     insert and the close of the old row commit or roll back together."""
-    if entry_type not in VALID_TYPES:
-        hint = " ('note' entries are log-only — use memory_write.py)" if entry_type == 'note' else ""
-        return {"success": False, "error": f"Invalid type. Must be one of: {VALID_TYPES}{hint}"}
-
-    if source not in VALID_SOURCES:
-        return {"success": False, "error": f"Invalid source. Must be one of: {VALID_SOURCES}"}
-
-    if not isinstance(importance, int) or not 1 <= importance <= 10:
-        return {"success": False, "error": f"Invalid importance {importance!r} — must be an integer 1-10"}
-
-    if not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
-        return {"success": False, "error": f"Invalid confidence {confidence!r} — must be a number 0-1"}
-
-    try:
-        authored_at = normalize_datetime(authored_at)
-    except ValueError as e:
-        return {"success": False, "error": f"Invalid authored_at: {e}"}
+    error = _invalid_fields(entry_type, source, importance, confidence, authored_at)
+    if error:
+        return error
+    authored_at = normalize_datetime(authored_at)
 
     content_hash = compute_content_hash(content)
     cursor = conn.cursor()
@@ -1191,37 +1640,61 @@ def resolve_scope(scope: Optional[str]) -> Optional[str]:
     return scope
 
 
-def _refresh_tree_keywords(entry_id: str) -> None:
+def _memory_tree():
+    try:
+        from . import memory_tree
+    except ImportError:
+        import memory_tree
+    return memory_tree
+
+
+def _refresh_tree_keywords(entry_id: str, store: Optional[Path] = None) -> None:
     """Rebuild the keywords of every memory-tree node the entry hangs under
     (SIMP-L3-031 F1): retiring, restoring, superseding or editing an entry
     changes which terms its nodes draw from it. Called after the change has
     committed. Lazy import (memory_tree imports this module); a no-op when the
     entry has no links or the tree tables do not exist; never raises, so the
-    caller's result never changes."""
+    caller's result never changes. Split layout: on `store`, the file that
+    holds the entry and its scope's tree."""
     try:
+        if layout() == COMBINED or store is None:
+            _memory_tree().rebuild_for_entry(entry_id)
+            return
+        conn = _open(store)
         try:
-            from . import memory_tree
-        except ImportError:
-            import memory_tree
-        memory_tree.rebuild_for_entry(entry_id)
+            _rebuild_on(conn, [n['id'] for n in _linked_nodes(conn, entry_id)])
+            conn.commit()
+        finally:
+            conn.close()
     except Exception:
         pass
 
 
-def _refresh_tree_nodes(node_ids: List[int]) -> None:
+def _refresh_tree_nodes(node_ids: List[int], store: Optional[Path] = None) -> None:
     """Rebuild the keywords of these memory-tree nodes (a hard delete has
     already removed the entry's links, so the entry no longer leads to them).
-    Same lazy import, never raises."""
+    Same lazy import, never raises; split layout: the nodes of `store`."""
     if not node_ids:
         return
     try:
+        if layout() == COMBINED or store is None:
+            _memory_tree().rebuild_nodes(node_ids)
+            return
+        conn = _open(store)
         try:
-            from . import memory_tree
-        except ImportError:
-            import memory_tree
-        memory_tree.rebuild_nodes(node_ids)
+            _rebuild_on(conn, node_ids)
+            conn.commit()
+        finally:
+            conn.close()
     except Exception:
         pass
+
+
+def _rebuild_on(conn, node_ids) -> None:
+    """memory_tree.rebuild_keywords for each node, on an open connection; the caller commits."""
+    tree = _memory_tree()
+    for node_id in sorted(set(node_ids)):
+        tree.rebuild_keywords(node_id, conn=conn)
 
 
 def _linked_nodes(conn, entry_id: str, active_only: bool = False) -> list:
@@ -1248,14 +1721,21 @@ def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
     pointer (a text id names its scope, so the pointer can be followed when
     scopes live in separate files), and the message names both scopes.
     Refused when old_id is missing, inactive or already superseded. A
-    refusal writes nothing."""
-    conn = get_connection()
+    refusal writes nothing.
+
+    When the two scopes have separate stores (split layout) two files cannot
+    share a transaction: the successor is written and committed in its store
+    first, then the predecessor is closed in its own. If that second step
+    fails, the successor stays, the error names both ids and nothing is
+    deleted."""
+    given = old_id
+    conn, old_id, old_store = _open_entry(given)
+    if old_id is None:
+        if conn is not None:
+            conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
     try:
         cursor = conn.cursor()
-        given = old_id
-        old_id = _resolve_on(conn, given)
-        if old_id is None:
-            return {"success": False, "error": f"Memory entry {given} not found"}
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (old_id,))
         old = cursor.fetchone()
         if not old:
@@ -1278,6 +1758,15 @@ def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
         ctx = new_entry.get('context')
         new_entry['context'] = f"{ctx}; {marker}" if ctx else marker
 
+        if layout() == SPLIT:
+            target = _target_scope(new_scope, new_entry.get('tags'))
+            try:
+                new_store = store_path(target) if target else old_store
+            except ValueError as e:
+                return {"success": False, "error": str(e)}
+            if not _same_file(new_store, old_store):
+                return _supersede_across(conn, old_id, old_scope, Path(old_store), new_scope, new_entry)
+
         conn.execute("BEGIN IMMEDIATE")
         res = _insert_entry(conn, commit=False, **new_entry)
         if not res.get('success'):
@@ -1294,15 +1783,60 @@ def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
                        (old_id, 'update'))
         conn.commit()
         res['superseded'] = old_id
-        if new_scope == old_scope:
-            res['message'] = f"Memory entry created with ID {new_id}, superseding {old_id}"
-        else:
-            res['message'] = (f"Memory entry created with ID {new_id}, superseding {old_id} (scope {old_scope}) "
-                              f"by {new_id} (scope {new_scope})")
-        _refresh_tree_keywords(old_id)
+        res['message'] = _supersede_message(new_id, old_id, old_scope, new_scope)
+        _refresh_tree_keywords(old_id, old_store)
         return res
     finally:
         conn.close()
+
+
+def _supersede_message(new_id: str, old_id: str, old_scope, new_scope) -> str:
+    if new_scope == old_scope:
+        return f"Memory entry created with ID {new_id}, superseding {old_id}"
+    return (f"Memory entry created with ID {new_id}, superseding {old_id} (scope {old_scope}) "
+            f"by {new_id} (scope {new_scope})")
+
+
+def _supersede_across(conn, old_id: str, old_scope, old_store: Path, new_scope, new_entry) -> Dict[str, Any]:
+    """supersede_entry between two stores: the successor is written and
+    committed in its store, then the predecessor, still active and not
+    superseded, is closed in its own store on `conn`."""
+    fields = dict(new_entry)
+    target, error = _store_for_insert(fields)
+    if error:
+        return error
+    try:
+        target.execute("BEGIN IMMEDIATE")
+        res = _insert_entry(target, commit=False, **fields)
+        if not res.get('success'):
+            target.rollback()
+            return res
+        target.commit()
+    finally:
+        target.close()
+    new_id = res['entry']['id']
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute('''
+            UPDATE memory_entries
+            SET is_active = 0, expires_at = CURRENT_TIMESTAMP, superseded_by = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND is_active = 1 AND superseded_by IS NULL
+        ''', (new_id, old_id))
+        if cur.rowcount != 1:
+            raise RuntimeError(f"{old_id} was retired or superseded meanwhile")
+        conn.execute('INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, ?)', (old_id, 'update'))
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"success": False, "entry": res['entry'], "superseded": None,
+                "error": (f"Memory entry {new_id} was written in scope {new_scope}, but closing {old_id} "
+                          f"(scope {old_scope}, {old_store}) failed: {e}. {new_id} stays and nothing was "
+                          f"deleted; {old_id} is still active")}
+    res['superseded'] = old_id
+    res['message'] = _supersede_message(new_id, old_id, old_scope, new_scope)
+    _refresh_tree_keywords(old_id, old_store)
+    return res
 
 
 def retire_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
@@ -1313,13 +1847,14 @@ def retire_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
     reason = (reason or "").strip()
     if not reason:
         return {"success": False, "error": "A --reason is required to retire an entry"}
-    conn = get_connection()
+    given = entry_id
+    conn, entry_id, store = _open_entry(given)
+    if entry_id is None:
+        if conn is not None:
+            conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
     try:
         cursor = conn.cursor()
-        given = entry_id
-        entry_id = _resolve_on(conn, given)
-        if entry_id is None:
-            return {"success": False, "error": f"Memory entry {given} not found"}
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
         row = cursor.fetchone()
         if not row:
@@ -1342,7 +1877,7 @@ def retire_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
         result = {"success": True, "entry": row_to_dict(cursor.fetchone()),
                   "message": f"Memory entry {entry_id} retired: {reason}"}
-        _refresh_tree_keywords(entry_id)
+        _refresh_tree_keywords(entry_id, store)
         return result
     finally:
         conn.close()
@@ -1358,13 +1893,14 @@ def restore_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
     reason = (reason or "").strip()
     if not reason:
         return {"success": False, "error": "A --reason is required to restore an entry"}
-    conn = get_connection()
+    given = entry_id
+    conn, entry_id, store = _open_entry(given)
+    if entry_id is None:
+        if conn is not None:
+            conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
     try:
         cursor = conn.cursor()
-        given = entry_id
-        entry_id = _resolve_on(conn, given)
-        if entry_id is None:
-            return {"success": False, "error": f"Memory entry {given} not found"}
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
         row = cursor.fetchone()
         if not row:
@@ -1392,7 +1928,7 @@ def restore_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
         cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
         result = {"success": True, "entry": row_to_dict(cursor.fetchone()),
                   "message": f"Memory entry {entry_id} restored: {reason}"}
-        _refresh_tree_keywords(entry_id)
+        _refresh_tree_keywords(entry_id, store)
         return result
     finally:
         conn.close()
@@ -1434,73 +1970,91 @@ def find_similar_entries(content: str, min_coverage: float = 0.6, limit: int = 3
         q = set(content_tokens(content or ""))
         if len(q) < DUP_MIN_TOKENS:
             return []
-        conn = get_connection()
-        try:
-            rows = conn.execute(
-                "SELECT rowid, id, content, scope FROM memory_entries WHERE is_active = 1").fetchall()
-        finally:
-            conn.close()
+        per_file = _rows_per_file(
+            None, "SELECT rowid, id, content, scope, created_at FROM memory_entries WHERE is_active = 1")
+        many = len(per_file) > 1
         hits = []
-        for r in rows:
-            cov = len(q & set(tokenize(r["content"] or ""))) / len(q)
-            if cov >= min_coverage:
-                hits.append((r["rowid"], {"id": r["id"], "coverage": round(cov, 3), "scope": r["scope"] or BRAIN_SCOPE,
-                                          "snippet": _snippet(r["content"]),
-                                          "signal_tokens": len(q)}))
-        # Ties go to the older entry: rowid order is filing order (SIMP-D1-180).
+        for index, (_, rows) in enumerate(per_file):
+            for r in rows:
+                cov = len(q & set(tokenize(r["content"] or ""))) / len(q)
+                if cov >= min_coverage:
+                    # Ties go to the older entry: rowid order is filing order in
+                    # one file; across stores created_at decides (SIMP-D1-180).
+                    order = ((r["created_at"] or "") if many else "", index, r["rowid"])
+                    hits.append((order, {"id": r["id"], "coverage": round(cov, 3),
+                                         "scope": r["scope"] or BRAIN_SCOPE, "snippet": _snippet(r["content"]),
+                                         "signal_tokens": len(q)}))
         hits.sort(key=lambda h: (-h[1]["coverage"], h[0]))
         return [h for _, h in hits][:limit]
     except Exception:
         return []
 
 
+def _row_of(entry_id) -> Optional[Dict[str, Any]]:
+    """The raw row (a dict) of the memory `entry_id` names, from its store; None when none holds it."""
+    conn, found, _ = _open_entry(entry_id)
+    try:
+        if found is None:
+            return None
+        return dict(conn.execute('SELECT * FROM memory_entries WHERE id = ?', (found,)).fetchone())
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _predecessor_of(entry_id: str) -> Optional[Dict[str, Any]]:
+    """The row whose superseded_by is `entry_id`, from any store (the first
+    store holding one, the first such row by filing order in it)."""
+    for _, rows in _rows_per_file(None, 'SELECT * FROM memory_entries WHERE superseded_by = ? ORDER BY rowid LIMIT 1',
+                                  (entry_id,)):
+        if rows:
+            return dict(rows[0])
+    return None
+
+
 def entry_chain(entry_id: Union[str, int]) -> Dict[str, Any]:
     """The supersede lineage around one entry: predecessors (entries whose
     superseded_by leads here, oldest first) and successors (following this
-    entry's superseded_by links, nearest first)."""
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        given = entry_id
-        entry_id = _resolve_on(conn, given)
-        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
-        row = cursor.fetchone()
-        if not row:
-            return {"success": False, "error": f"Memory entry {given} not found"}
-        entry = row_to_dict(row)
-        seen = {entry_id}
-        predecessors = []
-        cur = entry_id
-        while True:
-            cursor.execute('SELECT * FROM memory_entries WHERE superseded_by = ? ORDER BY rowid LIMIT 1', (cur,))
-            prev = cursor.fetchone()
-            if not prev or prev['id'] in seen:
-                break
-            seen.add(prev['id'])
-            predecessors.insert(0, row_to_dict(prev))
-            cur = prev['id']
-        successors = []
-        nxt = entry.get('superseded_by')
-        while nxt and nxt not in seen:
-            cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (nxt,))
-            s = cursor.fetchone()
-            if not s:
-                break
-            seen.add(nxt)
-            successors.append(row_to_dict(s))
-            nxt = s['superseded_by']
-        return {"success": True, "entry": entry, "predecessors": predecessors, "successors": successors}
-    finally:
-        conn.close()
+    entry's superseded_by links, nearest first). The pointers are followed
+    across stores (SIMP-D1-180)."""
+    given = entry_id
+    row = _row_of(given)
+    if not row:
+        return {"success": False, "error": f"Memory entry {given} not found"}
+    entry = row_to_dict(row)
+    entry_id = row['id']
+    seen = {entry_id}
+    predecessors = []
+    cur = entry_id
+    while True:
+        prev = _predecessor_of(cur)
+        if not prev or prev['id'] in seen:
+            break
+        seen.add(prev['id'])
+        predecessors.insert(0, row_to_dict(prev))
+        cur = prev['id']
+    successors = []
+    nxt = entry.get('superseded_by')
+    while nxt and nxt not in seen:
+        s = _row_of(nxt)
+        if not s:
+            break
+        seen.add(nxt)
+        successors.append(row_to_dict(s))
+        nxt = s['superseded_by']
+    return {"success": True, "entry": entry, "predecessors": predecessors, "successors": successors}
 
 
 def get_entry(entry_id: Union[str, int]) -> Dict[str, Any]:
     """Get a single memory entry by ID (any form resolve_id accepts) and record access."""
-    conn = get_connection()
+    given = entry_id
+    conn, entry_id, _ = _open_entry(given)
+    if entry_id is None:
+        if conn is not None:
+            conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
     cursor = conn.cursor()
 
-    given = entry_id
-    entry_id = _resolve_on(conn, given)
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
     entry = row_to_dict(cursor.fetchone())
 
@@ -1553,52 +2107,60 @@ def list_entries(
     Returns:
         dict with entries array
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
     conditions = []
     params = []
 
     if entry_type:
         if entry_type not in VALID_TYPES:
-            conn.close()
             return {"success": False, "error": f"Invalid type. Must be one of: {VALID_TYPES}"}
         conditions.append('type = ?')
         params.append(entry_type)
 
     if source:
         if source not in VALID_SOURCES:
-            conn.close()
             return {"success": False, "error": f"Invalid source. Must be one of: {VALID_SOURCES}"}
         conditions.append('source = ?')
         params.append(source)
 
+    scopes = None
     if active_only:
         pred_sql, pred_params = scope_predicate(project_scope)
         conditions.append(pred_sql)
         params.extend(pred_params)
+        scopes = visible_scopes(project_scope)
 
     conditions.append('importance >= ?')
     params.append(min_importance)
 
     where_clause = ' AND '.join(conditions) if conditions else '1=1'
 
-    cursor.execute(f'''
+    # Each store gives its first offset + limit rows; the merge keeps the
+    # order a single file's ORDER BY gives (SIMP-D1-180).
+    per_file = _rows_per_file(scopes, f'''
         SELECT * FROM memory_entries
         WHERE {where_clause}
         ORDER BY importance DESC, created_at DESC
-        LIMIT ? OFFSET ?
-    ''', params + [limit, offset])
-
-    entries = [row_to_dict(row) for row in cursor.fetchall()]
+        LIMIT ?
+    ''', params + [-1 if limit < 0 else limit + max(offset, 0)])
+    rows = _merged(per_file, lambda r: (r['importance'], r['created_at'] or ''))
+    rows = rows[max(offset, 0):] if limit < 0 else rows[max(offset, 0):max(offset, 0) + limit]
+    entries = [row_to_dict(row) for row in rows]
 
     # Get total count
-    cursor.execute(f'SELECT COUNT(*) as count FROM memory_entries WHERE {where_clause}', params)
-    total = cursor.fetchone()['count']
-
-    conn.close()
+    total = sum(rows[0]['count'] for _, rows in _rows_per_file(
+        scopes, f'SELECT COUNT(*) as count FROM memory_entries WHERE {where_clause}', params))
 
     return {"success": True, "entries": entries, "total": total, "limit": limit, "offset": offset}
+
+
+def _merged(per_file, key, reverse: bool = True) -> list:
+    """The rows of every file in one list ordered by `key` (descending by
+    default). The sort is stable, so one file's rows keep the order its SQL
+    gave them: a single store reads exactly as before the split."""
+    rows = [row for _, file_rows in per_file for row in file_rows]
+    if len(per_file) > 1:
+        rows.sort(key=key, reverse=reverse)
+    return rows
 
 
 def search_entries(
@@ -1620,9 +2182,6 @@ def search_entries(
     Returns:
         dict with matching entries
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
     # Simple LIKE search (for basic text matching). Escape LIKE wildcards so
     # snake_case and %-containing queries match literally — unescaped, '_' is
     # any-one-char and '%' any-run, so "memory_write" also matched
@@ -1631,9 +2190,10 @@ def search_entries(
     search_pattern = f'%{escaped}%'
 
     pred_sql, pred_params = scope_predicate(project_scope)
+    scopes = visible_scopes(project_scope)
 
     if entry_type:
-        cursor.execute(f'''
+        per_file = _rows_per_file(scopes, f'''
             SELECT * FROM memory_entries
             WHERE {pred_sql}
             AND type = ?
@@ -1642,7 +2202,7 @@ def search_entries(
             LIMIT ?
         ''', (*pred_params, entry_type, search_pattern, search_pattern, search_pattern, limit))
     else:
-        cursor.execute(f'''
+        per_file = _rows_per_file(scopes, f'''
             SELECT * FROM memory_entries
             WHERE {pred_sql}
             AND (content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR context LIKE ? ESCAPE '\\')
@@ -1650,16 +2210,25 @@ def search_entries(
             LIMIT ?
         ''', (*pred_params, search_pattern, search_pattern, search_pattern, limit))
 
-    entries = [row_to_dict(row) for row in cursor.fetchall()]
+    rows = _merged(per_file, lambda r: (r['importance'], r['created_at'] or ''))
+    if limit >= 0:
+        rows = rows[:limit]
+    entries = [row_to_dict(row) for row in rows]
 
-    # Log the search once (not one row per hit — that just bloats the log)
-    cursor.execute(
-        'INSERT INTO memory_access_log (memory_id, access_type, query) VALUES (?, ?, ?)',
-        (entries[0]['id'] if entries else None, 'search', query)
-    )
-
-    conn.commit()
-    conn.close()
+    # Log the search once (not one row per hit — that just bloats the log),
+    # in the store of the first hit; with none, in the first store read.
+    log_in = next((path for path, file_rows in per_file if entries and any(
+        r['id'] == entries[0]['id'] for r in file_rows)), per_file[0][0] if per_file else None)
+    if log_in is not None:
+        conn = _open(log_in)
+        try:
+            conn.execute(
+                'INSERT INTO memory_access_log (memory_id, access_type, query) VALUES (?, ?, ?)',
+                (entries[0]['id'] if entries else None, 'search', query)
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
     return {"success": True, "entries": entries, "query": query, "count": len(entries)}
 
@@ -1672,17 +2241,29 @@ def update_entry(entry_id: Union[str, int], **kwargs) -> Dict[str, Any]:
         entry_id: Entry ID to update
         **kwargs: Fields to update
 
+    A scope change whose new scope has another store (split layout,
+    SIMP-D1-180) moves the row there: inserted in the new store, then
+    deleted from the old one, in that order, with its id, tags, access log
+    rows and its links under nodes of the new scope's tree; links into the
+    old scope's tree are dropped and, on a built tree, the row is filed under
+    '<new scope>/unsorted'. The result's "moved" says so. The scope rule is
+    checked first, as in one file: an entry still under an active node of
+    another scope is refused.
+
     Returns:
         dict with updated entry
     """
     allowed_fields = ['content', 'type', 'source', 'confidence', 'importance', 'tags', 'context',
                       'expires_at', 'is_active', 'scope', 'provenance']
 
-    conn = get_connection()
+    given = entry_id
+    conn, entry_id, store = _open_entry(given)
+    if entry_id is None:
+        if conn is not None:
+            conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
     cursor = conn.cursor()
 
-    given = entry_id
-    entry_id = _resolve_on(conn, given)
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
     current = cursor.fetchone()
     if not current:
@@ -1707,6 +2288,7 @@ def update_entry(entry_id: Union[str, int], **kwargs) -> Dict[str, Any]:
 
     updates = []
     values = []
+    changes: Dict[str, Any] = {}
 
     for field, value in kwargs.items():
         if field in allowed_fields:
@@ -1722,17 +2304,33 @@ def update_entry(entry_id: Union[str, int], **kwargs) -> Dict[str, Any]:
                 # Update content hash too
                 updates.append('content_hash = ?')
                 values.append(compute_content_hash(value))
+                changes['content_hash'] = compute_content_hash(value)
                 # The stored vector still describes the OLD text — clear it so
                 # semantic search can't rank new content by the old meaning;
                 # the next embed pass recomputes it. (SIMP-D2-034)
                 updates.append('embedding = NULL')
                 updates.append('embedding_model = NULL')
+                changes['embedding'] = None
+                changes['embedding_model'] = None
             updates.append(f'{field} = ?')
             values.append(value)
+            changes[field] = value
 
     if not updates:
         conn.close()
         return {"success": False, "error": "No valid fields to update"}
+
+    if 'scope' in kwargs and layout() == SPLIT:
+        try:
+            target = store_path(new_scope)
+        except ValueError as e:
+            conn.close()
+            return {"success": False, "error": str(e)}
+        if not _same_file(target, store):
+            try:
+                return _move_entry(conn, store, dict(current), changes, new_scope, target)
+            finally:
+                conn.close()
 
     updates.append('updated_at = CURRENT_TIMESTAMP')
     values.append(entry_id)
@@ -1754,9 +2352,110 @@ def update_entry(entry_id: Union[str, int], **kwargs) -> Dict[str, Any]:
     conn.close()
 
     if 'content' in kwargs or 'is_active' in kwargs or 'scope' in kwargs:
-        _refresh_tree_keywords(entry_id)
+        _refresh_tree_keywords(entry_id, store)
 
     return {"success": True, "entry": entry, "message": f"Memory entry {entry_id} updated"}
+
+
+def _tree_built_anywhere() -> bool:
+    """memory_tree.tree_built over every store: an active node below a scope
+    root in any of them, and no first build half done."""
+    try:
+        if _memory_tree().build_in_progress():
+            return False
+    except Exception:
+        return False
+    return any(rows for _, rows in _rows_per_file(
+        None, "SELECT 1 FROM memory_nodes WHERE is_active = 1 AND parent_path IS NOT NULL LIMIT 1"))
+
+
+def _move_entry(conn, store: Path, row: Dict[str, Any], changes: Dict[str, Any], new_scope: str,
+                target: Path) -> Dict[str, Any]:
+    """update_entry's scope change between two stores (SIMP-D1-180): the row,
+    with `changes` applied, its access log rows and its links under nodes of
+    `new_scope` (found by path in the target store) are inserted in `target`,
+    then deleted from `store` (`conn`). Links into other scopes' trees are
+    dropped (the old scope's nodes rebuild their keywords); an active row
+    left with no link is filed under '<new scope>/unsorted' when the tree is
+    built and the scope registered, as memory_tree.file_auto files."""
+    entry_id = row['id']
+    old_scope = row['scope']
+    moved = dict(row)
+    moved.update(changes)
+    moved['updated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    links = [dict(r) for r in conn.execute(
+        "SELECT l.node_id, l.source, l.created_at, n.path, n.scope FROM memory_node_links l "
+        "JOIN memory_nodes n ON n.id = l.node_id WHERE l.entry_id = ? ORDER BY n.path", (entry_id,)).fetchall()]
+    log = conn.execute("SELECT access_type, query, accessed_at, session_id FROM memory_access_log "
+                       "WHERE memory_id = ? ORDER BY id", (entry_id,)).fetchall()
+    try:
+        dest = get_connection(new_scope, create=True)
+    except (ValueError, FileNotFoundError) as e:
+        return {"success": False, "error": str(e)}
+    carried, dropped, filed = [], [], None
+    try:
+        dest.execute("BEGIN IMMEDIATE")
+        if dest.execute("SELECT 1 FROM memory_entries WHERE id = ? OR content_hash = ?",
+                        (entry_id, moved.get('content_hash'))).fetchone() is not None:
+            dest.rollback()
+            return {"success": False,
+                    "error": f"Refused: the store of scope '{new_scope}' ({target}) already holds {entry_id} "
+                             f"or the same content; nothing was moved"}
+        cols = list(moved)
+        dest.execute(f"INSERT INTO memory_entries ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                     [moved[c] for c in cols])
+        dest.executemany("INSERT INTO memory_access_log (memory_id, access_type, query, accessed_at, session_id) "
+                         "VALUES (?, ?, ?, ?, ?)", [(entry_id, *tuple(r)) for r in log])
+        dest.execute("INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, 'update')", (entry_id,))
+        touched = set()
+        for link in links:
+            node = None
+            if link['scope'] == new_scope:
+                node = dest.execute("SELECT id FROM memory_nodes WHERE path = ?", (link['path'],)).fetchone()
+            if node is None:
+                dropped.append(link['path'])
+                continue
+            dest.execute("INSERT OR IGNORE INTO memory_node_links (entry_id, node_id, source, created_at) "
+                         "VALUES (?, ?, ?, ?)", (entry_id, node[0], link['source'], link['created_at']))
+            carried.append(link['path'])
+            touched.add(node[0])
+        if (moved.get('is_active') and not carried and new_scope in _memory_tree().known_scopes()
+                and _tree_built_anywhere()):
+            node_id, added = _v8_ensure_unsorted(dest, new_scope)
+            touched.update(added)
+            if node_id is not None:
+                dest.execute("INSERT OR IGNORE INTO memory_node_links (entry_id, node_id, source) "
+                             "VALUES (?, ?, 'write')", (entry_id, node_id))
+                touched.add(node_id)
+                filed = f"{new_scope}/unsorted"
+        _rebuild_on(dest, touched)
+        dest.commit()
+    except Exception:
+        dest.rollback()
+        raise
+    finally:
+        dest.close()
+
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM memory_node_links WHERE entry_id = ?", (entry_id,))
+        conn.execute("DELETE FROM memory_access_log WHERE memory_id = ?", (entry_id,))
+        conn.execute("DELETE FROM memory_entries WHERE id = ?", (entry_id,))
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"success": False,
+                "error": (f"Memory entry {entry_id} was copied to the store of scope '{new_scope}' ({target}), "
+                          f"but deleting it from scope '{old_scope}' ({store}) failed: {e}. It is in both "
+                          f"stores now; nothing was deleted")}
+    _refresh_tree_nodes([link['node_id'] for link in links], store)
+
+    entry = _row_of(entry_id)
+    return {"success": True, "entry": row_to_dict(entry) if entry else None,
+            "moved": {"from": old_scope, "to": new_scope, "store": str(target), "links": carried,
+                      "dropped_links": dropped, "filed": filed},
+            "message": (f"Memory entry {entry_id} updated and moved from scope '{old_scope}' to '{new_scope}' "
+                        f"({target})")}
 
 
 def delete_entry(entry_id: Union[str, int], soft_delete: bool = True) -> Dict[str, Any]:
@@ -1770,11 +2469,14 @@ def delete_entry(entry_id: Union[str, int], soft_delete: bool = True) -> Dict[st
     Returns:
         dict with success status
     """
-    conn = get_connection()
+    given = entry_id
+    conn, entry_id, store = _open_entry(given)
+    if entry_id is None:
+        if conn is not None:
+            conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
     cursor = conn.cursor()
 
-    given = entry_id
-    entry_id = _resolve_on(conn, given)
     cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
     if not cursor.fetchone():
         conn.close()
@@ -1798,9 +2500,9 @@ def delete_entry(entry_id: Union[str, int], soft_delete: bool = True) -> Dict[st
     conn.close()
 
     if soft_delete:
-        _refresh_tree_keywords(entry_id)
+        _refresh_tree_keywords(entry_id, store)
     else:
-        _refresh_tree_nodes(nodes)
+        _refresh_tree_nodes(nodes, store)
 
     return {"success": True, "message": message}
 
@@ -1808,86 +2510,68 @@ def delete_entry(entry_id: Union[str, int], soft_delete: bool = True) -> Dict[st
 def get_recent(hours: int = 24, entry_type: Optional[str] = None,
                project_scope: str = 'auto') -> Dict[str, Any]:
     """Get memory entries from the last N hours (scoped — SIMP-D2-037)."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
     # created_at is written by CURRENT_TIMESTAMP: UTC, 'YYYY-MM-DD HH:MM:SS'.
     # The cutoff must use the same clock and format for string comparison.
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')
 
     pred_sql, pred_params = scope_predicate(project_scope)
+    scopes = visible_scopes(project_scope)
 
     # Recency means when the fact was decided, not when it was filed
     # (SIMP-D2-093): a distiller approval of an old session must not look new.
     if entry_type:
-        cursor.execute(f'''
+        per_file = _rows_per_file(scopes, f'''
             SELECT * FROM memory_entries
             WHERE {pred_sql} AND type = ? AND COALESCE(authored_at, created_at) >= ?
             ORDER BY COALESCE(authored_at, created_at) DESC
         ''', (*pred_params, entry_type, cutoff))
     else:
-        cursor.execute(f'''
+        per_file = _rows_per_file(scopes, f'''
             SELECT * FROM memory_entries
             WHERE {pred_sql} AND COALESCE(authored_at, created_at) >= ?
             ORDER BY COALESCE(authored_at, created_at) DESC
         ''', (*pred_params, cutoff))
 
-    entries = [row_to_dict(row) for row in cursor.fetchall()]
-
-    conn.close()
+    entries = [row_to_dict(row) for row in _merged(
+        per_file, lambda r: r['authored_at'] or r['created_at'] or '')]
 
     return {"success": True, "entries": entries, "count": len(entries), "hours": hours}
 
 
 def get_stats() -> Dict[str, Any]:
-    """Get memory statistics."""
-    conn = get_connection()
-    cursor = conn.cursor()
+    """Get memory statistics, summed over every store."""
+    def total(sql):
+        return sum(rows[0][0] for _, rows in _rows_per_file(None, sql))
 
-    # Count by type
-    cursor.execute('''
-        SELECT type, COUNT(*) as count
-        FROM memory_entries
-        WHERE is_active = 1
-        GROUP BY type
-    ''')
-    by_type = {row['type']: row['count'] for row in cursor.fetchall()}
+    def counts(sql):
+        out: Dict[str, int] = {}
+        for _, rows in _rows_per_file(None, sql):
+            for row in rows:
+                out[row[0]] = out.get(row[0], 0) + row[1]
+        return out
 
-    # Count by source
-    cursor.execute('''
-        SELECT source, COUNT(*) as count
-        FROM memory_entries
-        WHERE is_active = 1
-        GROUP BY source
-    ''')
-    by_source = {row['source']: row['count'] for row in cursor.fetchall()}
+    # Count by type, by source
+    by_type = counts('SELECT type, COUNT(*) as count FROM memory_entries WHERE is_active = 1 GROUP BY type')
+    by_source = counts('SELECT source, COUNT(*) as count FROM memory_entries WHERE is_active = 1 GROUP BY source')
 
     # Total counts
-    cursor.execute('SELECT COUNT(*) as total FROM memory_entries WHERE is_active = 1')
-    total_active = cursor.fetchone()['total']
-
-    cursor.execute('SELECT COUNT(*) as total FROM memory_entries WHERE is_active = 0')
-    total_inactive = cursor.fetchone()['total']
+    total_active = total('SELECT COUNT(*) as total FROM memory_entries WHERE is_active = 1')
+    total_inactive = total('SELECT COUNT(*) as total FROM memory_entries WHERE is_active = 0')
 
     # Entries with embeddings
-    cursor.execute('SELECT COUNT(*) as count FROM memory_entries WHERE embedding IS NOT NULL AND is_active = 1')
-    with_embeddings = cursor.fetchone()['count']
+    with_embeddings = total('SELECT COUNT(*) as count FROM memory_entries WHERE embedding IS NOT NULL AND is_active = 1')
 
     # Most accessed
-    cursor.execute('''
+    most_accessed = [row_to_dict(row) for row in _merged(_rows_per_file(None, '''
         SELECT id, content, access_count
         FROM memory_entries
         WHERE is_active = 1
         ORDER BY access_count DESC
         LIMIT 5
-    ''')
-    most_accessed = [row_to_dict(row) for row in cursor.fetchall()]
+    '''), lambda r: r['access_count'] or 0)[:5]]
 
-    # Daily log count
-    cursor.execute('SELECT COUNT(*) as count FROM daily_logs')
-    daily_log_count = cursor.fetchone()['count']
-
-    conn.close()
+    # Daily log count: the logs live in simplex_mind's store
+    daily_log_count = sum(rows[0][0] for _, rows in _rows_per_file([BRAIN_SCOPE], 'SELECT COUNT(*) FROM daily_logs'))
 
     return {
         "success": True,
@@ -1905,7 +2589,7 @@ def get_stats() -> Dict[str, Any]:
 
 def add_daily_log(date: str, summary: str, raw_log: str, key_events: Optional[List[str]] = None) -> Dict[str, Any]:
     """
-    Add or update a daily log entry.
+    Add or update a daily log entry, in simplex_mind's store.
 
     Args:
         date: Date string (YYYY-MM-DD)
@@ -1916,7 +2600,7 @@ def add_daily_log(date: str, summary: str, raw_log: str, key_events: Optional[Li
     Returns:
         dict with success status
     """
-    conn = get_connection()
+    conn = get_connection(BRAIN_SCOPE, create=True)
     cursor = conn.cursor()
 
     key_events_json = json.dumps(key_events) if key_events else None
@@ -1944,14 +2628,10 @@ def add_daily_log(date: str, summary: str, raw_log: str, key_events: Optional[Li
 
 
 def get_daily_log(date: str) -> Dict[str, Any]:
-    """Get a daily log by date."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute('SELECT * FROM daily_logs WHERE date = ?', (date,))
-    log = row_to_dict(cursor.fetchone())
-
-    conn.close()
+    """Get a daily log by date (simplex_mind's store)."""
+    log = None
+    for _, rows in _rows_per_file([BRAIN_SCOPE], 'SELECT * FROM daily_logs WHERE date = ?', (date,)):
+        log = log or row_to_dict(rows[0] if rows else None)
 
     if not log:
         return {"success": False, "error": f"No daily log found for {date}"}
@@ -1972,14 +2652,13 @@ def store_embedding(entry_id: Union[str, int], embedding: bytes, model: str = 't
     Returns:
         dict with success status
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
     given = entry_id
-    entry_id = _resolve_on(conn, given)
+    conn, entry_id, _ = _open_entry(given)
     if entry_id is None:
-        conn.close()
+        if conn is not None:
+            conn.close()
         return {"success": False, "error": f"Memory entry {given} not found"}
+    cursor = conn.cursor()
 
     cursor.execute('''
         UPDATE memory_entries
@@ -1994,21 +2673,18 @@ def store_embedding(entry_id: Union[str, int], embedding: bytes, model: str = 't
 
 
 def get_entries_without_embeddings(limit: int = 50) -> Dict[str, Any]:
-    """Get entries that don't have embeddings yet."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute('''
-        SELECT id, content, type
+    """Get entries that don't have embeddings yet, from every store."""
+    per_file = _rows_per_file(None, '''
+        SELECT id, content, type, importance, created_at
         FROM memory_entries
         WHERE embedding IS NULL AND is_active = 1
         ORDER BY importance DESC, created_at DESC
         LIMIT ?
     ''', (limit,))
-
-    entries = [row_to_dict(row) for row in cursor.fetchall()]
-
-    conn.close()
+    rows = _merged(per_file, lambda r: (r['importance'], r['created_at'] or ''))
+    if limit >= 0:
+        rows = rows[:limit]
+    entries = [{"id": r["id"], "content": r["content"], "type": r["type"]} for r in rows]
 
     return {"success": True, "entries": entries, "count": len(entries)}
 
