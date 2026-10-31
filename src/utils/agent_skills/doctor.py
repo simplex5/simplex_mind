@@ -48,6 +48,7 @@ except ImportError:
     import project_resolver
 
 OK, WARN, FAIL = "ok", "warn", "fail"
+INFO = "info"        # worth knowing, nothing to do: never counted as a warning or a failure
 HOUSE_IDENTITY = ("simplex5", "dev@simplex5.com")
 
 
@@ -287,6 +288,54 @@ def _check_store(scope: str, path: Path) -> dict:
         result = _result(name, OK, detail)
     result.update(entries=n, last=last)
     return result
+
+
+SPLIT_WORK_DAYS = 7    # a simplex memory split work folder older than this is reported
+
+
+def _size(path: Path) -> int:
+    """Bytes of a file, or of every file under a folder."""
+    if path.is_file():
+        return path.stat().st_size
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+
+
+def _human(size: int) -> str:
+    if size < 1024:
+        return f"{size} bytes"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KiB"
+    return f"{size / (1024 * 1024):.1f} MiB"
+
+
+def check_memory_split_leftovers(root: Path) -> list:
+    """What simplex memory split leaves (SIMP-D1-180, piece 4), as INFO: each
+    database/memory/split-work/<UTC> folder older than SPLIT_WORK_DAYS days
+    (by its name, else its modification time) with its size, and each file in
+    database/memory/archive/ (the archived combined file, kept by design).
+    [] when there is neither."""
+    from datetime import datetime, timedelta, timezone
+    memory = root / "database" / "memory"
+    out = []
+    work = memory / "split-work"
+    if work.is_dir():
+        cutoff = datetime.now(timezone.utc) - timedelta(days=SPLIT_WORK_DAYS)
+        for folder in sorted(p for p in work.iterdir() if p.is_dir()):
+            try:
+                made = datetime.strptime(folder.name[:16], "%Y%m%d-%H%M%SZ").replace(tzinfo=timezone.utc)
+            except ValueError:
+                made = datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc)
+            if made < cutoff:
+                out.append(_result("memory split work", INFO,
+                                   f"{folder} ({_human(_size(folder))}), left by simplex memory split on "
+                                   f"{made:%Y-%m-%d}",
+                                   "nothing needs it once the split is checked; delete the folder when you like"))
+    archive = memory / "archive"
+    if archive.is_dir():
+        for path in sorted(p for p in archive.iterdir() if p.is_file() and p.name.endswith("-memory.db")):
+            out.append(_result("memory archive", INFO,
+                               f"{path} ({_human(_size(path))}): archived combined memory file, kept by design"))
+    return out
 
 
 def check_conversation_db(root: Path) -> dict:
@@ -1294,6 +1343,7 @@ CHECKS = [
     check_ticket_dbs,
     check_closure_guard,
     check_memory_db,
+    check_memory_split_leftovers,
     check_conversation_db,
     check_ingest_discovery,
     check_ingest_freshness,
@@ -1334,7 +1384,7 @@ def run_checks(root: Path = REPO_ROOT) -> list:
     return results
 
 
-LABELS = {OK: "[ OK ]", WARN: "[WARN]", FAIL: "[FAIL]"}
+LABELS = {OK: "[ OK ]", WARN: "[WARN]", FAIL: "[FAIL]", INFO: "[INFO]"}
 
 
 def main() -> int:

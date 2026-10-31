@@ -728,7 +728,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 30   # SIMP-D2-197 removed the two subconscious checks
+    assert len(doctor.CHECKS) == 31   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's
 
 
 def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):
