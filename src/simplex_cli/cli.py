@@ -61,6 +61,7 @@ COMMANDS = {
     ("memory", "battery"): ("memory.recall_battery", []),
     ("memory", "eval"): ("memory.recall_eval", []),
     ("memory", "split"): ("memory.memory_split", []),
+    ("hooks", "timing"): ("memory.hook_timing", []),
     ("history", "ingest"): ("conversation.conversation_ingest", []),
     ("history", "search"): ("conversation.conversation_read", ["--action", "search"]),
     ("history", "stats"): ("conversation.conversation_read", ["--action", "stats"]),

@@ -887,6 +887,30 @@ def run_after_check(archived: Path, merged=None) -> dict:
 
 # --- the command ----------------------------------------------------------------
 
+def copy_split_check(source: Path, work: Path) -> dict:
+    """Steps 3 to 5 on a copy, for a comparison of recall before and after the
+    split (SIMP-D1-188): `source`, a memory.db copy, copied into `work` and
+    migrated (copy_live), split into <work>/stores (split_copy) and checked
+    (check_split). No backup, no merge into a commit_db project's tracked
+    store (that reads a live store), nothing installed or archived. Returns
+    {"copy", "stores", "split", "table", "failure"}; raises ValueError for a
+    source that is a live store or a `work` that exists or takes a live
+    store's place, SplitStop as the steps do."""
+    source, work = Path(source), Path(work)
+    refused = memory_db.live_store_refusal(source)
+    if refused:
+        raise ValueError(f"{source} {refused}; the split runs on a copy")
+    refused = memory_db.live_store_refusal(work)
+    if refused or work.exists():
+        raise ValueError(f"{work} {refused or 'already exists'}; the split goes to a new folder")
+    work.mkdir(parents=True)
+    copy, _ = copy_live(source, work)
+    split = split_copy(copy, work / "stores")
+    checked = check_split(copy, work / "stores", split)
+    return {"copy": copy, "stores": work / "stores", "split": split, "table": checked["table"],
+            "failure": checked["failure"]}
+
+
 def run(apply: bool, say=print) -> dict:
     """Steps 1 to 9 (1 to 6 without `apply`). Returns the outcome dict the
     command prints; `say` receives each progress line."""
