@@ -273,11 +273,15 @@ function ChainRows({ label, entries, onOpen }: { label: string; entries: MemoryE
  * Correct (`onCorrect`), Fix it (the inline editor; `onFix` answers the brain's refusal or null) and
  * Wrong (Archive with its reason dialog, WRONG_REASON when none is given).
  */
-function MemoryDetailCard({ id, onOpen, onArchive, onRestore, onCorrect, onFix }: {
+function MemoryDetailCard({ id, onOpen, onArchive, onRestore, onCorrect, onFix, onResolved }: {
   id: string; onOpen: (id: string) => void; onArchive: (id: string, reason: string) => Promise<void>; onRestore: (id: string, reason: string) => Promise<void>;
   onCorrect: (id: string) => Promise<void>; onFix: (id: string, text: string) => Promise<string | null>;
+  /** The URL named the entry another way than its stored id (an old `#471`, another letter case): the stored id. */
+  onResolved: (stored: string) => void;
 }) {
   const { data, error } = useGet<MemoryDetail>("/api/memory/" + encodeURIComponent(id));
+  const stored = data?.entry.id;
+  React.useEffect(() => { if (stored && stored !== id) onResolved(stored); }, [stored, id, onResolved]);
   const [editing, setEditing] = React.useState(false);
   const [wrong, setWrong] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -388,6 +392,9 @@ export function MemoryScreen() {
     openItem("id", entry, { follow });
   };
   const followEntry = (entry: string) => openEntry(entry, true);
+  // an old `?id=%23471` (or another letter case) becomes the stored id in this same history entry, so
+  // the crumb names it and its row is highlighted as for a link with the text id
+  const resolved = React.useCallback((stored: string) => setQuery({ id: stored }), []);
   const { pages, entries, loaded, loadMore, reload } = useMemoryPages(q, scope, query, archived);
   const reloadRef = React.useRef(reload);
   reloadRef.current = reload;
@@ -544,7 +551,7 @@ export function MemoryScreen() {
             : candidate !== null ? (pendingCandidate
               ? <CandidateCard key={candidate} item={pendingCandidate} onApprove={approve} onReject={reject} />
               : <DashedNote testId={review.data ? "candidate-gone" : "loading"}>{review.data ? "Candidate " + candidate + " is no longer pending" : "Loading…"}</DashedNote>)
-            : <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} onCorrect={correct} onFix={fix} />}
+            : <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} onCorrect={correct} onFix={fix} onResolved={resolved} />}
         </div>
       </div>
       <NewMemoryDialog open={writing} scopes={writeScopes} defaultScope={scope !== ALL_SCOPES && scope !== OLD_GLOBAL ? scope : BRAIN_PROJECT} floor={review.data?.recall_limits?.min_importance ?? null}

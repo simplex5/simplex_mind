@@ -252,18 +252,22 @@ OLD_ID_BATCH = 500   # whole numbers per query, under SQLite's bound-parameter l
 
 def old_id_rows(numbers) -> list:
     """(id, old_id) of every stored row whose old_id is one of `numbers`, from every memory file, each
-    opened read-only; a store with no old_id column (never migrated to text ids) has none."""
+    opened read-only. A store with no old_id column (never migrated to text ids) has none; any other
+    error (a store busy past the timeout, an unreadable file) raises, and the route answers 500 with it:
+    leaving that store out would mark another computer's memory, or leave a mark that Undo said it took
+    out (review F7)."""
     numbers = sorted(set(numbers))
     rows: list = []
     for path in memory_db().store_files():
         conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
         try:
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(memory_entries)")}
+            if "old_id" not in columns:
+                continue
             for start in range(0, len(numbers), OLD_ID_BATCH):
                 part = numbers[start:start + OLD_ID_BATCH]
                 rows.extend(tuple(r) for r in conn.execute(
                     f"SELECT id, old_id FROM memory_entries WHERE old_id IN ({', '.join('?' * len(part))})", part))
-        except sqlite3.OperationalError:
-            pass
         finally:
             conn.close()
     return rows

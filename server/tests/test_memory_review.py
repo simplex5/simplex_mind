@@ -24,6 +24,7 @@ import pytest
 from server import app as server_app
 from server import memory_reviewed
 from server.routes import common
+from server.routes import memory as memory_routes
 
 
 @dataclass
@@ -386,6 +387,55 @@ def test_an_old_number_with_no_row_of_this_computer_marks_the_other_computers(wo
     assert ("memory", other) not in keys(review(live))
     assert send(live, "DELETE", f"/api/memory/{other}/reviewed")[0] == 200
     assert json.loads(reviewed_file(live).read_text()) == []
+
+
+class _BusyOnOldIds:
+    """A connection whose old_id query fails as a store busy past its timeout does."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, *args):
+        if "old_id IN" in sql:
+            raise sqlite3.OperationalError("database is locked")
+        return self.conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+
+class BusySqlite:
+    """sqlite3 as routes/memory.py sees it, with every store busy for the old_id query (review F7)."""
+    OperationalError = sqlite3.OperationalError
+    Row = sqlite3.Row
+
+    @staticmethod
+    def connect(*args, **kwargs):
+        return _BusyOnOldIds(sqlite3.connect(*args, **kwargs))
+
+
+def test_a_store_busy_past_its_timeout_is_a_500_never_a_mark_on_the_wrong_memory(world, live, monkeypatch):
+    own = world.ids["session"]
+    set_old_id(world.mdb, own, 471)
+    live.data_dir.mkdir(parents=True, exist_ok=True)
+    reviewed_file(live).write_text("[471]\n")
+    monkeypatch.setattr(memory_routes, "sqlite3", BusySqlite)
+    status, body = get(live, "/api/memory/review")
+    assert status == 500 and "database is locked" in body["error"], body
+    status, body = send(live, "DELETE", f"/api/memory/{own}/reviewed")
+    assert status == 500 and "database is locked" in body["error"], body
+    assert reviewed_file(live).read_text() == "[471]\n"     # nothing said "reviewed: false" while the mark stayed
+
+
+def test_a_store_with_no_old_id_column_has_no_old_numbers(tmp_path, monkeypatch, world):
+    # a store never migrated to text ids: skipped, not an error
+    old = tmp_path / "old.db"
+    con = sqlite3.connect(old)
+    con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(world.mdb, "store_files", lambda: [old])
+    assert memory_routes.old_id_rows([471]) == []
 
 
 def test_marked_prefers_this_machines_rows_and_falls_back_to_any():

@@ -29,7 +29,7 @@ function mem(n: number, over: Partial<MemoryEntryFull> = {}): MemoryEntryFull {
 }
 
 /** What the server's resolve_id makes of the id entry 2 had before the text ids (SIMP-D1-180). */
-const OLD_IDS: Record<string, string> = { "471": M(2), "#471": M(2) };
+const OLD_IDS: Record<string, string> = { "471": M(2), "#471": M(2), [M(1).toLowerCase()]: M(1) };
 
 /** 1, 2 active; 3 superseded by 4, which is active; 6 archived with a reason. */
 function fakeBrain() {
@@ -176,6 +176,20 @@ describe("An old id in the URL (SIMP-D1-180)", () => {
     expect(calls.map((c) => c.path)).toContain("/api/memory/%23471");
     expect(within(detail).getByText(M(2) + " · fact")).toBeTruthy();
     expect(detail.textContent).not.toContain("#");
+    // the URL takes the stored id in the same history entry: the crumb names it, its row is highlighted
+    await waitFor(() => expect(window.location.search).toBe("?id=" + M(2)));
+    expect(screen.getByTestId("topbar-line").textContent).toBe('READY. LOAD "Memory/' + M(2) + '",8,1');
+    expect((await screen.findByTestId("memory-row-" + M(2))).style.borderLeft).toContain("var(--accent)");
+    expect(screen.getByTestId("memory-row-" + M(1)).style.borderLeft).not.toContain("var(--accent)");
+  });
+
+  it("an id in another letter case is shown, and highlighted, as the stored id", async () => {
+    fakeBrain();
+    window.history.replaceState(null, "", "/memory?id=" + M(1).toLowerCase());
+    render(<App />);
+    await waitFor(() => expect(window.location.search).toBe("?id=" + M(1)));
+    expect(screen.getByTestId("topbar-line").textContent).toBe('READY. LOAD "Memory/' + M(1) + '",8,1');
+    expect((await screen.findByTestId("memory-row-" + M(1))).style.borderLeft).toContain("var(--accent)");
   });
 });
 
