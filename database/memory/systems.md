@@ -182,8 +182,8 @@ Before this, tool calls were dropped and history could not answer "what command 
 Extended 2026-09-05 (SIMP-D2-072): **memory recall hook** (`memory/memory_recall.py`,
 UserPromptSubmit) — the read half of memory.db made automatic after telemetry showed 299
 entries written and 5 ever read: per prompt, BM25 + stored-embedding cosine against the
-active project's + global entries (importance ≥ 6), ≤ 2 injected once per session each with a
-`[memory-recall: #id]` marker (`[memory-recall: #id topic]` since SIMP-D1-175: each id with the last segment of its tree path), access bookkeeping written back so pruning finally has data. Since 2026-09-08 (SIMP-D2-020) both this hook and the subconscious recall hook skip background-task completion notices - a finished subagent's report arrives as a user-turn message in the `<task-notification>` envelope (`hook_state.is_task_notification`), and one measured session had 6 real prompts against 25 fires of each hook, the tail hours after the last prompt; the skip is logged as outcome `skipped`, reason `task-notification`. Precision floor added the same day (SIMP-D2-077) after a
+entries of every scope (importance ≥ 6, weighted by scope since SIMP-D1-180), ≤ 2 injected once per session each with a
+`[memory-recall: #id]` marker (`[memory-recall: SIMP-M-D1-530 topic]`: each id with the last segment of its tree path, SIMP-D1-175; text ids since SIMP-D1-180), access bookkeeping written back so pruning finally has data. Since 2026-09-08 (SIMP-D2-020) both this hook and the subconscious recall hook skip background-task completion notices - a finished subagent's report arrives as a user-turn message in the `<task-notification>` envelope (`hook_state.is_task_notification`), and one measured session had 6 real prompts against 25 fires of each hook, the tail hours after the last prompt; the skip is logged as outcome `skipped`, reason `task-notification`. Precision floor added the same day (SIMP-D2-077) after a
 replay of real prompts showed stopword-only overlap injecting unrelated entries: stopwords
 dropped, ≥ 2 shared content tokens and ≥ 25% coverage required before any keyword score.
 Extended 2026-09-06 (SIMP-D2-092): the floor counts only signal tokens (a static `BRAIN_NOISE`
@@ -294,8 +294,8 @@ read-only hook broke on the new column until a writer ran). **Duplicate guard:**
 `memory write` scores the best existing active entry by coverage (share of the new entry's
 content words already in it, absolute — the SIMP-D2-083 lesson) via
 `memory_db.find_similar_entries`, shared with the distiller's hint; ≥ 0.85 with ≥ 6 words on
-an entry the new one can see (same scope or global) REFUSES with the exits supersede accepts
-(`--supersedes`, `--supersedes --scope global`, `--allow-duplicate`), 0.6–0.85 or another
+an entry the new one can see (same scope or `you`) REFUSES with the exits supersede accepts
+(`--supersedes`, `--supersedes --scope you`, `--allow-duplicate`), 0.6–0.85 or another
 project's pool WARNS; the DB write runs before the daily-log line so a refusal leaves no
 trace; verdicts in hooks.db `memory_write/dup`. **Preference detector** (the only adopted
 item with a runtime token cost, ~80 tokens per matching prompt): protocol_gate check 9
@@ -527,3 +527,11 @@ engine, the hook, `simplex subconscious index|audit`, the cron line and
 removed; every piece's text stays in `subconscious/archive/`, and the machine-local leftovers
 (`subconscious_index.json`, `subconscious_audit_state.json`, `subconscious_keywords.json`,
 `logs/subconscious_audit*.log`) are read by nothing.
+
+**Per-project memory stores** (SIMP-D1-180, 2026-10-31): each project's memories in
+`<project>/database/memory.db`, simplex_mind's in `database/memory.db`, the user's working rules in
+`database/memory/you.db`; text memory ids `<PREFIX>-M-<MACHINE>-NNN` with old numbers still
+resolving; recall over every scope weighted current 1.0, you 0.7, other projects 0.6, and a
+project named in the prompt or the last three turns at 1.0; `simplex memory split` converts a
+computer once; `commit_db: true` projects commit their databases with a merge driver
+(`simplex project db setup|pull|status`).

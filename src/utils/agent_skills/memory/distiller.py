@@ -21,7 +21,7 @@ Flow per session:
     5. review — `--review` lists, `--approve <id…>` / `--reject <id…>` resolve
        (validated together, applied atomically, autotune-style). Approved
        entries are written via memory_db.add_entry with provenance='distiller'
-       and scope = the project whose branch the session ran on (else global).
+       and scope = the project whose branch the session ran on (else simplex_mind).
 
 Review rules given to the model (the Hermes review-prompt rules, SIMP-D2-046):
     declarative facts, not instructions; nothing that is stale in a week
@@ -259,7 +259,7 @@ def scope_for_branch(branch: str) -> str:
     for cfg in project_resolver.load_projects().values():
         if cfg.get("branch") and cfg["branch"] == branch:
             return cfg["name"]
-    return "global"
+    return "simplex_mind"
 
 
 def dup_hint(content: str):
@@ -285,7 +285,7 @@ def dup_hint(content: str):
     if not hits:
         return None
     best = hits[0]
-    return f"#{best['id']} ({int(best['coverage'] * 100)}% overlap): {best['snippet']}"
+    return f"{best['id']} ({int(best['coverage'] * 100)}% overlap): {best['snippet']}"
 
 
 def session_date(session_id: str):
@@ -409,13 +409,13 @@ def _file_approved(entry_id, content: str, scope: str) -> None:
     if _memory_tree is None or not entry_id:
         return
     try:
-        auto = _memory_tree.file_auto(int(entry_id), content, scope or "global")
+        auto = _memory_tree.file_auto(entry_id, content, scope or "simplex_mind")
         if auto is not None:
             why = (f"{auto['score']:.2f}" if auto["score"] is not None else
                    f"no group scored {_memory_tree.SUGGEST_MIN_SCORE:.2f} or more")
-            print(f"FILED #{entry_id} under {auto['path']} (auto, {why})", file=sys.stderr)
+            print(f"FILED {entry_id} under {auto['path']} (auto, {why})", file=sys.stderr)
     except Exception as e:
-        print(f"WARN filing memory #{entry_id} in the tree failed: {e}", file=sys.stderr)
+        print(f"WARN filing memory {entry_id} in the tree failed: {e}", file=sys.stderr)
 
 
 def resolve(approve_ids: list, reject_ids: list) -> int:
@@ -433,7 +433,7 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
     for cid in [c["id"] for c in state["pending"] if c["id"] in approve]:
         c = pending[cid]
         tags = list(c.get("tags") or []) + ["distiller", f"session:{c['session_id'][:8]}"]
-        if c["scope"] != "global":
+        if c["scope"] not in ("global", "simplex_mind", "you"):   # brain and you: no project tag
             tags.append(f"project:{c['scope']}")
         # The fact was decided in the session, not at approval time: date it
         # by the session's first message so digest/recall recency is honest
@@ -449,8 +449,8 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
         c["applied_at"] = _now()
         c["memory_id"] = (res.get("entry") or {}).get("id") or res.get("id")
         state["applied"].append(c)
-        journal(f"APPROVE {cid} -> memory #{c['memory_id']}")
-        print(f"APPROVE {cid} -> memory #{c['memory_id']}")
+        journal(f"APPROVE {cid} -> memory {c['memory_id']}")
+        print(f"APPROVE {cid} -> memory {c['memory_id']}")
         _file_approved(c["memory_id"], c["content"], c["scope"])
     for cid in [c["id"] for c in state["pending"] if c["id"] in reject]:
         c = pending[cid]

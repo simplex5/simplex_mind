@@ -1,5 +1,5 @@
 """memory_recall UserPromptSubmit hook (SIMP-D2-072): inject matching
-memory.db entries once per session, scoped to the active project + global,
+memory.db entries once per session, every scope ranked current > you > other,
 importance-floored, keyword-only when no embedder, access-tracked, fail-open."""
 import contextlib
 import io
@@ -64,14 +64,14 @@ def test_matching_entry_is_injected_with_marker_and_access_tracking(recall_env):
     recall_env.add("Blender MCP PyPI name collision installs the wrong project.")
     rc, out = recall_env.run(PROMPT)
     assert rc == 0 and out is not None
-    assert out["systemMessage"] == f"[memory-recall: #{eid} unfiled]"
+    assert out["systemMessage"] == f"[memory-recall: {eid} unfiled]"
     ctx = out["hookSpecificOutput"]["additionalContext"]
-    assert "<memory-recall>" in ctx and f"#{eid} [fact, importance 7, scope alpha" in ctx
+    assert "<memory-recall>" in ctx and f"{eid} [fact, importance 7, scope alpha" in ctx
     assert "Blender" not in ctx
     e = recall_env.mem_db.get_connection().execute(
         "SELECT access_count, last_accessed FROM memory_entries WHERE id = ?", (eid,)).fetchone()
     assert e[0] == 1 and e[1] is not None
-    assert any(o == "fired" and r.startswith(f"#{eid} kw ") for o, r in recall_env.events())
+    assert any(o == "fired" and r.startswith(f"{eid} kw ") for o, r in recall_env.events())
 
 
 def test_injected_once_per_session_then_silent(recall_env):
@@ -98,14 +98,19 @@ def test_short_and_slash_prompts_are_skipped(recall_env):
     assert ("skipped", "short-or-command-prompt") in recall_env.events()
 
 
-def test_low_importance_and_other_project_entries_are_excluded(recall_env):
+def test_low_importance_entries_are_excluded_and_every_scope_ranks_by_priority(recall_env):
+    """The pool spans every scope (SIMP-D1-180): another project's memory is shown when nothing nearer
+    matches, and behind 'you' and the current project's on an equal match (current > you > other)."""
     recall_env.add("Unity NavMeshAgent enable-snap is async during validate (low).", importance=4)
-    recall_env.add("Unity NavMeshAgent enable-snap is async during validate (beta).", scope="beta")
     rc, out = recall_env.run(PROMPT)
     assert out is None
-    gid = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (global).", scope="global")
+    beta = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (beta).", scope="beta")
+    rc, out = recall_env.run(PROMPT, "b")
+    assert out["systemMessage"] == f"[memory-recall: {beta} unfiled]"
+    you = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (user).", scope="you")
+    alpha = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (alpha).")
     rc, out = recall_env.run(PROMPT, "g")
-    assert out["systemMessage"] == f"[memory-recall: #{gid} unfiled]"
+    assert out["systemMessage"] == f"[memory-recall: {alpha} unfiled, {you} unfiled, {beta} unfiled]"
 
 
 def test_long_entries_are_capped_and_stop_at_max_chars(recall_env):
@@ -117,10 +122,10 @@ def test_long_entries_are_capped_and_stop_at_max_chars(recall_env):
     ctx = out["hookSpecificOutput"]["additionalContext"]
     # In the order the context shows them, which is rank order. The entries tie, and a tie goes to
     # the later authored_at (seconds), so on a slow runner entry 4 can lead (CI, SIMP-L3-033 F8).
-    shown = sorted((i for i in ids if f"#{i} [" in ctx), key=lambda i: ctx.index(f"#{i} ["))
+    shown = sorted((i for i in ids if f"{i} [" in ctx), key=lambda i: ctx.index(f"{i} ["))
     assert len(shown) == 2          # each entry is ~1,550 characters: a third would pass 4,000
     assert "..." in ctx and len(ctx) - len(memory_recall.PREAMBLE) < memory_recall.MAX_CHARS + 50
-    assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"#{i} unfiled" for i in shown) + "]"
+    assert out["systemMessage"] == "[memory-recall: " + ", ".join(f"{i} unfiled" for i in shown) + "]"
 
 
 def test_at_most_max_entries_short_entries(recall_env):
@@ -128,7 +133,7 @@ def test_at_most_max_entries_short_entries(recall_env):
     rc, out = recall_env.run(PROMPT)
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert memory_recall.MAX_ENTRIES == 4
-    assert len([i for i in ids if f"#{i} [" in ctx]) == memory_recall.MAX_ENTRIES
+    assert len([i for i in ids if f"{i} [" in ctx]) == memory_recall.MAX_ENTRIES
 
 
 def test_semantic_rescue_when_keywords_miss(recall_env, monkeypatch):
@@ -142,7 +147,7 @@ def test_semantic_rescue_when_keywords_miss(recall_env, monkeypatch):
     con.close()
     monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda prompt: [0.95, 0.05, 0.0])
     rc, out = recall_env.run("when should stale entries get dropped from the store during releases")
-    assert out is not None and f"#{eid}" in out["systemMessage"]
+    assert out is not None and f"{eid}" in out["systemMessage"]
 
 
 def test_broken_memory_db_degrades_visibly_once(recall_env, monkeypatch):
@@ -175,7 +180,7 @@ def test_single_rare_token_is_not_enough(recall_env):
 def test_real_overlap_still_fires(recall_env):
     eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
     rc, out = recall_env.run("why do agents re-snap after enable when the navmesh bake changes the walkable layer")
-    assert out is not None and f"#{eid}" in out["systemMessage"]
+    assert out is not None and f"{eid}" in out["systemMessage"]
 
 
 # ── noise vocabulary, cosine floor, observability, explain (SIMP-D2-092) ─────
@@ -212,7 +217,7 @@ def test_pool_frequency_noise_removes_tokens_common_to_the_pool(recall_env):
     for i in range(4):
         recall_env.add(f"Campfire lore note {i}: the village elder tells a story at dusk.")
     rc, out = recall_env.run(prompt, "small-pool")
-    assert out is not None and f"#{eid}" in out["systemMessage"]  # 5 entries: 'campfire' still counts
+    assert out is not None and f"{eid}" in out["systemMessage"]  # 5 entries: 'campfire' still counts
     for i in range(4, 24):
         recall_env.add(f"Campfire lore note {i}: the village elder tells a story at dusk.")
     rc, out = recall_env.run(prompt, "big-pool")
@@ -234,8 +239,8 @@ def test_cosine_below_floor_is_not_admitted_without_shared_tokens(recall_env, mo
     assert recall_env.run(prompt, "low")[1] is None
     monkeypatch.setattr(memory_recall, "_prompt_embedding", lambda p: _unit(0.72))
     rc, out = recall_env.run(prompt, "high")
-    assert out is not None and f"#{eid}" in out["systemMessage"]
-    assert any(r.startswith(f"#{eid} emb ") for _, r in recall_env.events())
+    assert out is not None and f"{eid}" in out["systemMessage"]
+    assert any(r.startswith(f"{eid} emb ") for _, r in recall_env.events())
 
 
 def test_embedding_skipped_below_min_signal_tokens(recall_env, monkeypatch):
@@ -277,14 +282,14 @@ def test_fired_reason_names_path_and_scores(recall_env):
     eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
     recall_env.run("why do agents re-snap after enable when the navmesh bake changes the walkable layer")
     reasons = [r for o, r in recall_env.events() if o == "fired"]
-    assert len(reasons) == 1 and reasons[0].startswith(f"#{eid} kw b=1.00 cov="), reasons
+    assert len(reasons) == 1 and reasons[0].startswith(f"{eid} kw b=1.00 cov="), reasons
 
 
 def test_no_match_reason_names_the_best_rejected_candidate(recall_env):
     eid = recall_env.add("The navmesh bake uses the walkable layer only; agents re-snap after enable.")
     recall_env.run("please tell me a joke about a navmesh and nothing else")
     reasons = [r for o, r in recall_env.events() if o == "skipped"]
-    assert reasons and reasons[0].startswith(f"no-match best=#{eid} "), reasons
+    assert reasons and reasons[0].startswith(f"no-match best={eid} "), reasons
     assert "cov=" in reasons[0] and "signal=" in reasons[0]
 
 
@@ -296,7 +301,7 @@ def test_explain_mode_prints_verdicts_and_writes_nothing(recall_env, monkeypatch
     assert memory_recall.main() == 0
     out = capsys.readouterr().out
     assert "signal tokens:" in out and "ADMITTED" in out and "REJECTED" in out
-    assert f"#{eid}" in out.split("REJECTED")[0] and f"#{other}" in out.split("REJECTED")[1]
+    assert f"{eid}" in out.split("REJECTED")[0] and f"{other}" in out.split("REJECTED")[1]
     assert "emb=" in out  # says whether the embedding ran (keyword-only here)
     try:
         assert recall_env.events() == []  # no hook_events row...
@@ -320,6 +325,42 @@ def test_superseding_entry_is_annotated_and_dated_by_authorship(recall_env):
     assert "recorded 2020-01-01" in ctx
 
 
+def _set_old_id(recall_env, eid, old_id):
+    """Give a row the integer id it would have carried before v7."""
+    con = recall_env.mem_db.get_connection()
+    con.execute("UPDATE memory_entries SET old_id = ? WHERE id = ?", (old_id, eid))
+    con.commit()
+    con.close()
+
+
+def test_both_supersedes_markers_name_the_stored_text_id(recall_env):
+    """The v7 marker 'supersedes <TEXT-ID>' and a row's older 'supersedes #N'
+    both show the earlier entry's text id; an old N that no longer resolves
+    stays #N (SIMP-D1-180)."""
+    first = recall_env.add("The navmesh bake once used every layer for the agents.")
+    second = recall_env.add("The navmesh bake once used the default layer for the agents.")
+    _set_old_id(recall_env, second, 5)
+    newer = recall_env.mem_db.add_entry(
+        "unity navmesh agent snap after enabling during validate is async",
+        importance=8, scope="alpha", context=f"supersedes {first}; supersedes #5; supersedes #6")
+    assert newer["success"], newer
+    rc, out = recall_env.run(PROMPT)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert f"(supersedes {first}, {second}, #6 — the earlier entry is retired)" in ctx
+
+
+def test_a_session_begun_before_v7_does_not_get_an_entry_twice(recall_env):
+    """The hook's injected state of a session that spans the migration holds
+    the old integer id: it still counts as shown (SIMP-D1-180)."""
+    eid = recall_env.add("unity navmesh agent snap after enabling during validate is async")
+    _set_old_id(recall_env, eid, 471)
+    hook_state.set_state("memory_recall", "s1", {"injected": [471]})
+    rc, out = recall_env.run(PROMPT)
+    assert rc == 0 and out is None
+    rc, out = recall_env.run(PROMPT, session_id="s2")
+    assert out["systemMessage"] == f"[memory-recall: {eid} unfiled]"
+
+
 def test_equal_scores_rank_the_newer_authored_entry_first(recall_env):
     older = recall_env.mem_db.add_entry(
         "unity navmesh agent snap enabling validate behaviour old",
@@ -329,7 +370,7 @@ def test_equal_scores_rank_the_newer_authored_entry_first(recall_env):
         importance=7, scope="alpha")["entry"]["id"]
     rc, out = recall_env.run(PROMPT)
     ctx = out["hookSpecificOutput"]["additionalContext"]
-    assert ctx.index(f"#{newer} ") < ctx.index(f"#{older} ")
+    assert ctx.index(f"{newer} ") < ctx.index(f"{older} ")
 
 
 def test_recall_survives_a_pre_v4_memory_db(recall_env):
@@ -351,7 +392,7 @@ def test_recall_survives_a_pre_v4_memory_db(recall_env):
     assert "authored_at" not in cols
     rc, out = recall_env.run(PROMPT)
     assert rc == 0 and out is not None
-    assert "[memory-recall: #" in out["systemMessage"]
+    assert out["systemMessage"] == "[memory-recall: 1 unfiled]"   # an id from before v7, shown as stored
     assert "degraded" not in out["systemMessage"]
 
 
@@ -363,7 +404,7 @@ def test_task_notification_is_skipped_and_logged(recall_env):
     assert recall_env.run(note)[1] is None
     assert ("skipped", "task-notification") in recall_env.events()
     rc, out = recall_env.run(PROMPT)
-    assert out is not None and f"#{eid}" in out["systemMessage"]
+    assert out is not None and f"{eid}" in out["systemMessage"]
 
 
 # --- SIMP-D2-133: stale progress notes and harness-sent prompts ---
@@ -376,7 +417,7 @@ def test_old_event_entries_are_not_recalled(recall_env):
         entry_type="event", importance=8, scope="alpha", authored_at="2020-01-01")["entry"]["id"]
     rc, out = recall_env.run(PROMPT)
     assert out is None
-    assert not any(f"#{old}" in (r or "") for o, r in recall_env.events() if o == "fired")
+    assert not any(f"{old}" in (r or "") for o, r in recall_env.events() if o == "fired")
 
 
 def test_recent_event_entries_are_still_recalled(recall_env):
@@ -384,7 +425,7 @@ def test_recent_event_entries_are_still_recalled(recall_env):
     eid = recall_env.add("unity navmesh agent snap after enabling during validate is async",
                          entry_type="event")
     rc, out = recall_env.run(PROMPT)
-    assert out is not None and f"#{eid}" in out["systemMessage"]
+    assert out is not None and f"{eid}" in out["systemMessage"]
 
 
 def test_old_non_event_entries_are_unaffected_by_the_event_age_limit(recall_env):
@@ -392,7 +433,7 @@ def test_old_non_event_entries_are_unaffected_by_the_event_age_limit(recall_env)
         "unity navmesh agent snap after enabling during validate is async",
         entry_type="decision", importance=8, scope="alpha", authored_at="2020-01-01")["entry"]["id"]
     rc, out = recall_env.run(PROMPT)
-    assert out is not None and f"#{eid}" in out["systemMessage"]
+    assert out is not None and f"{eid}" in out["systemMessage"]
 
 
 def test_usage_limit_resume_notice_is_skipped_and_logged(recall_env):
@@ -504,14 +545,56 @@ def test_eval_hit_miss_not_a_candidate_and_skip(recall_env, monkeypatch, capsys)
     out = _eval(monkeypatch, capsys)
     lines = out.splitlines()
     assert lines[0] == "MISSES: 4 case(s) — 1 hit, 2 miss, 1 skipped"
-    assert lines[1].startswith(f"  HIT   memory #{hit}  prompt ") and "session sess-aaa" in lines[1]
+    assert lines[1].startswith(f"  HIT   memory {hit}  prompt ") and "session sess-aaa" in lines[1]
     assert lines[1].endswith(f'"{NAV_PROMPT[:60]}"  (unsorted, unfiled)  [situation: prompt only]')
-    assert lines[2].startswith(f"  MISS  memory #{other}  prompt {miss_log}  session sess-bbb")
-    assert "(unsorted, unfiled; rank 2, #%d none b=0.00" % other in lines[2]
-    assert lines[3].startswith(f"  MISS  memory #{low}  ")
+    assert lines[2].startswith(f"  MISS  memory {other}  prompt {miss_log}  session sess-bbb")
+    assert "(unsorted, unfiled; rank 2, %s none b=0.00" % other in lines[2]
+    assert lines[3].startswith(f"  MISS  memory {low}  ")
     assert lines[3].endswith("(not a candidate: importance 4 below MIN_IMPORTANCE 6)  [situation: prompt only]")
-    assert lines[4] == f"  SKIP  memory #{hit}  (no prompt recorded)"
+    assert lines[4] == f"  SKIP  memory {hit}  (no prompt recorded)"
     assert lines[5] == "NOISE: 0 recent prompt(s) replayed"
+
+
+def test_eval_resolves_old_integer_ids_in_hooks_db_rows(recall_env, monkeypatch, capsys):
+    """A miss and a recall_log row logged before v7 name the memory by its old
+    integer id (the miss as the text '471' the hooks.db retype left, the log
+    as a JSON integer): --eval resolves both to the stored text id; an old id
+    that no longer resolves is reported as not in memory.db (SIMP-D1-180)."""
+    eid = recall_env.add(NAV)
+    _set_old_id(recall_env, eid, 471)
+    shown = hook_state.log_recall("sess-old", NAV_PROMPT, None, [], [471], "alpha")
+    log_id = hook_state.log_recall("sess-miss", NAV_PROMPT, None, [], [], "alpha")
+    con = hook_state.get_connection()
+    con.execute("INSERT INTO recall_misses (session_id, recall_log_id, entry_id, detected_by) "
+                "VALUES ('sess-miss', ?, '471', 'manual')", (log_id,))
+    con.execute("INSERT INTO recall_misses (session_id, recall_log_id, entry_id, detected_by) "
+                "VALUES ('sess-miss', ?, '999', 'manual')", (log_id,))
+    con.commit()
+    con.close()
+    lines = _eval(monkeypatch, capsys).splitlines()
+    assert lines[0] == "MISSES: 2 case(s) — 1 hit, 1 miss, 0 skipped"
+    assert lines[1].startswith(f"  HIT   memory {eid}  prompt {log_id}  ")
+    assert lines[2].startswith(f"  MISS  memory 999  prompt {log_id}  ") and "(not a candidate: not in memory.db)" in lines[2]
+    # The old row's [471] is the entry the replay admits now: logged then, not lost, not new.
+    assert lines[3] == ("NOISE: 1 recent prompt(s) replayed — 1 admitted now, 1 logged then, 0 new admit(s), "
+                        "0 lost admit(s)")
+    assert shown and len(lines) == 4
+
+
+def test_eval_lists_an_old_id_that_no_longer_resolves_as_lost_not_a_crash(recall_env, monkeypatch, capsys):
+    """Fix round 1 (Important 1): a recall_log row from before v7 lists 471
+    (resolves) and 999 (hard-deleted since). The lost admits came from
+    sorted() over a set mixing a text id and an integer: a TypeError
+    traceback. They now keep the order the row logged them in."""
+    eid = recall_env.add(NAV)
+    _set_old_id(recall_env, eid, 471)
+    row = hook_state.log_recall("lost", "please summarize the quarterly budget spreadsheet totals", None, [],
+                                [471, 999], "alpha")
+    lines = _eval(monkeypatch, capsys).splitlines()
+    assert lines[1] == ("NOISE: 1 recent prompt(s) replayed — 0 admitted now, 2 logged then, 0 new admit(s), "
+                        "2 lost admit(s)")
+    prompt = '"please summarize the quarterly budget spreadsheet totals"  [situation: prompt only]'
+    assert lines[2:] == [f"  -{eid} at prompt {row}: {prompt}", f"  -999 at prompt {row}: {prompt}"]
 
 
 def test_eval_noise_sample_counts_new_admits(recall_env, monkeypatch, capsys):
@@ -524,7 +607,7 @@ def test_eval_noise_sample_counts_new_admits(recall_env, monkeypatch, capsys):
     assert lines[0] == "MISSES: 0 case(s)"
     assert lines[1] == ("NOISE: 3 recent prompt(s) replayed — 2 admitted now, 1 logged then, 1 new admit(s), "
                         "0 lost admit(s)")
-    assert lines[2] == f'  +#{eid} at prompt {later}: "{NAV_PROMPT[:60]}"  [situation: prompt only]'
+    assert lines[2] == f'  +{eid} at prompt {later}: "{NAV_PROMPT[:60]}"  [situation: prompt only]'
     assert len(lines) == 3
 
 
@@ -571,17 +654,17 @@ def test_hook_records_the_scope_it_decided_in(recall_env, on_branch):
     on_branch("master")
     recall_env.run(NAV_PROMPT, "on-master")
     assert [(r["session_id"], r["scope"]) for r in recall_env.recall_log()] == \
-        [("on-alpha", "alpha"), ("on-master", "global")]
+        [("on-alpha", "alpha"), ("on-master", "simplex_mind")]
 
 
 def test_eval_replays_a_project_miss_in_its_scope_from_another_branch(recall_env, on_branch,
                                                                        monkeypatch, capsys):
     eid = recall_env.add(NAV)                       # scope alpha
     _seed_miss(recall_env, eid, NAV_PROMPT, "sess-proj")
-    on_branch("master")                             # the current pool is global only
+    on_branch("master")                             # the current scope is simplex_mind
     lines = _eval(monkeypatch, capsys).splitlines()
     assert lines[0] == "MISSES: 1 case(s) — 1 hit, 0 miss, 0 skipped"
-    assert lines[1].startswith(f"  HIT   memory #{eid}  ") and "[scope" not in lines[1]
+    assert lines[1].startswith(f"  HIT   memory {eid}  ") and "[scope" not in lines[1]
 
 
 def _conversation(session, branch, ts="2026-10-15T18:42:12.000Z"):
@@ -615,7 +698,7 @@ def test_eval_derives_a_missing_scope_from_the_sessions_branch(recall_env, on_br
     _unscoped_miss(eid, "sess-old")
     on_branch("master")
     lines = _eval(monkeypatch, capsys).splitlines()
-    assert lines[1].startswith(f"  HIT   memory #{eid}  ") and "[scope" not in lines[1]
+    assert lines[1].startswith(f"  HIT   memory {eid}  ") and "[scope" not in lines[1]
 
 
 def test_eval_falls_back_to_the_current_pool_and_says_so(recall_env, on_branch, monkeypatch, capsys):
@@ -627,9 +710,10 @@ def test_eval_falls_back_to_the_current_pool_and_says_so(recall_env, on_branch, 
     _unscoped_miss(eid, "sess-nohistory")
     on_branch("master")
     lines = _eval(monkeypatch, capsys).splitlines()
-    assert lines[1].startswith(f"  MISS  memory #{eid}  ")
-    assert lines[1].endswith("(not a candidate: scope alpha not visible in scope global)"
-                             "  [situation: prompt only]  [scope not recorded: replayed against the current pool]")
+    # the pool spans every scope since SIMP-D1-180: alpha's memory is a candidate from master too
+    assert lines[1].startswith(f"  HIT   memory {eid}  ")
+    assert lines[1].endswith("(unsorted, unfiled)  [situation: prompt only]  "
+                             "[scope not recorded: replayed against the current pool]")
 
 
 def test_eval_leaves_out_entries_created_after_the_prompt(recall_env, monkeypatch, capsys):
@@ -645,7 +729,7 @@ def test_eval_leaves_out_entries_created_after_the_prompt(recall_env, monkeypatc
     from memory import recall_miss
     recall_miss.record_miss(eid, "past", log_id, "manual")
     lines = _eval(monkeypatch, capsys).splitlines()
-    assert lines[1].startswith(f"  MISS  memory #{eid}  prompt {log_id}  ")
+    assert lines[1].startswith(f"  MISS  memory {eid}  prompt {log_id}  ")
     assert "(not a candidate: created " in lines[1] and ", after the prompt)" in lines[1]
 
 
@@ -686,3 +770,99 @@ def test_eval_names_memory_db_when_memory_db_fails(recall_env, monkeypatch, caps
     monkeypatch.setattr(sys, "argv", ["memory_recall.py", "--explain", "--eval"])
     assert memory_recall.main() == 1
     assert capsys.readouterr().out.startswith("ERROR memory.db could not be read: OperationalError")
+
+
+def test_the_unsorted_tier_weighs_each_candidate_by_its_scope(recall_env):
+    """SIMP-D1-180: an equal match scores x1.0 in the current project, x root_you in 'you' and
+    x root_other in any other project (simplex_mind included), the factor its tree root gets."""
+    from memory import memory_tree
+    ids = {scope: recall_env.add(f"Unity NavMeshAgent enable-snap is async during validate ({tag}).", scope=scope)
+           for scope, tag in (("alpha", "a"), ("you", "u"), ("beta", "b"), ("simplex_mind", "s"))}
+    pool = memory_recall.candidates(set(), memory_recall.POOL_SCOPE)
+    assert {e["id"] for e in pool} == set(ids.values())
+    rows = {r["entry"]["id"]: r for r in memory_recall.decide(PROMPT, pool, None, "alpha")["rows"]}
+    raw = rows[ids["alpha"]]["score"]
+    assert raw > 0 and {rows[i]["bm25"] for i in ids.values()} == {rows[ids["alpha"]]["bm25"]}   # equal matches
+    assert rows[ids["you"]]["score"] == pytest.approx(raw * memory_tree.ROOT_YOU)
+    assert rows[ids["beta"]]["score"] == pytest.approx(raw * memory_tree.ROOT_OTHER)
+    assert rows[ids["simplex_mind"]]["score"] == pytest.approx(raw * memory_tree.ROOT_OTHER)
+    # from develop the brain is the current scope and alpha another project
+    rows = {r["entry"]["id"]: r for r in memory_recall.decide(PROMPT, pool, None, "simplex_mind")["rows"]}
+    assert rows[ids["simplex_mind"]]["score"] == pytest.approx(raw)
+    assert rows[ids["alpha"]]["score"] == pytest.approx(raw * memory_tree.ROOT_OTHER)
+    # analyse() on its own (no scope) weighs nothing
+    flat = {r["entry"]["id"]: r["score"] for r in memory_recall.analyse(PROMPT, pool)["rows"]}
+    assert all(score == pytest.approx(raw) for score in flat.values())
+
+
+def test_a_named_project_weighs_like_the_current_one_in_the_unsorted_tier(recall_env):
+    """User ruling 2026-10-31 (SIMP-D1-180): naming a project in the prompt (or the last turns) lifts its
+    memories to the current project's weight; unnamed, it weighs root_other."""
+    from memory import memory_tree
+    memory_tree.add_node("simplex_mind/tools", description="torque wrench")   # simplex_mind gets a root
+    alpha = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (a).")
+    brain = recall_env.add("Unity NavMeshAgent enable-snap is async during validate (s).", scope="simplex_mind")
+    pool = memory_recall.candidates(set(), memory_recall.POOL_SCOPE)
+
+    def scores(prompt, **kw):
+        rows = {r["entry"]["id"]: r for r in memory_recall.decide(prompt, pool, None, "alpha", **kw)["rows"]}
+        return rows[alpha]["score"], rows[brain]["score"]
+    current, other = scores(PROMPT)
+    assert other == pytest.approx(current * memory_tree.ROOT_OTHER)
+    current, named = scores(PROMPT + " in simplex mind")                       # named in the prompt itself
+    assert named == pytest.approx(current)
+    current, named = scores(PROMPT, named=("simplex_mind",))                  # named in a turn (the hook's)
+    assert named == pytest.approx(current)
+    off = memory_tree.RecallConfig(name_boost=False)
+    current, other = scores(PROMPT + " in simplex mind", cfg=off)
+    assert other == pytest.approx(current * memory_tree.ROOT_OTHER)
+
+
+def test_the_hook_reads_named_scopes_from_the_prompt_and_its_last_turns(recall_env, monkeypatch):
+    seen = {}
+    real = memory_recall.decide
+
+    def spy(prompt, pool, terms=None, scope=None, embed=None, cfg=None, named=None):
+        seen["named"] = named
+        return real(prompt, pool, terms, scope, embed, cfg, named)
+    monkeypatch.setattr(memory_recall, "decide", spy)
+    monkeypatch.setattr(memory_recall, "_live_turns", lambda prompt, path, cfg=None: ["see ALPH-T9-001 first"])
+    recall_env.add("Unity NavMeshAgent enable-snap is async during validate.")
+    recall_env.run(PROMPT)
+    assert seen.get("named") == ("alpha",), recall_env.events()
+
+
+def _flat(content, scope, eid, embedding=None):
+    from memory import embed_memory
+    return {"id": eid, "type": "fact", "content": content, "importance": 7, "scope": scope,
+            "created_at": "2026-01-01 00:00:00",
+            "embedding": embed_memory.embedding_to_bytes(embedding) if embedding else None}
+
+
+def test_a_far_memory_takes_only_the_combined_path_on_its_weighted_score(fake_projects):
+    """Review fix 4: a memory of another, unnamed project is admitted in the unsorted tier only through
+    the combined path on its weighted score; the kw and emb shortcuts stay for alpha, named scopes and you."""
+    from memory import memory_tree
+    full = "Unity NavMeshAgent enable-snap is async during validate when enabling the agent."
+    part = "Unity navmesh agent snap notes."
+    pool = [_flat(full, "alpha", "A1"), _flat(part, "beta", "B2"), _flat(part, "you", "U2")]
+    rows = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool, embed=lambda p: None,
+                                                                scope="alpha")["rows"]}
+    b = rows["B2"]["bm25"]
+    assert memory_recall.MIN_BM25 <= b and b * memory_tree.ROOT_OTHER < memory_recall.MIN_COMBINED   # kw once
+    assert (rows["A1"]["path"], rows["U2"]["path"], rows["B2"]["path"]) == ("kw", "kw", "none")
+    named = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool, embed=lambda p: None, scope="alpha",
+                                                                 named=("beta",))["rows"]}
+    assert named["B2"]["path"] == "kw"                                         # named: near again
+    # equal full matches: the far one still gets in through the combined path (0.6 x 1.0 >= 0.45)
+    pool2 = [_flat(full, "alpha", "A1"), _flat(full + " (b)", "beta", "B1")]
+    rows2 = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool2, embed=lambda p: None,
+                                                                 scope="alpha")["rows"]}
+    assert (rows2["A1"]["path"], rows2["B1"]["path"]) == ("kw", "combined")
+    # the cosine rescue: words shared with nothing, the meaning alone; only the near memory takes it
+    vec = [1.0, 0.0, 0.0]
+    pool3 = [_flat("Something else entirely here.", "beta", "B3", vec),
+             _flat("Something different entirely here.", "you", "U3", vec)]
+    rows3 = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool3, embed=lambda p: vec,
+                                                                 scope="alpha")["rows"]}
+    assert rows3["U3"]["path"] == "emb" and rows3["B3"]["path"] == "none" and rows3["B3"]["cos"] >= 0.99

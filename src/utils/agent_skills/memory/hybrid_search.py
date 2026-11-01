@@ -13,6 +13,7 @@ Usage:
     python src/utils/agent_skills/memory/hybrid_search.py --query "meeting" --bm25-weight 0.5
     python src/utils/agent_skills/memory/hybrid_search.py --query "learned" --semantic-only
     python src/utils/agent_skills/memory/hybrid_search.py --query "API key" --keyword-only
+    python src/utils/agent_skills/memory/hybrid_search.py --query "old rule" --include-retired
 
 Dependencies:
     - fastembed (local, preferred) or openai (fallback) — for the semantic half
@@ -45,11 +46,11 @@ load_dotenv_if_available()
 
 # Import from sibling modules
 try:
-    from .semantic_search import semantic_search
-    from .memory_db import get_connection, scope_predicate
+    from .semantic_search import scope_weigher, semantic_search
+    from .memory_db import layout, read_scopes, scope_predicate, state_fields, visible_scopes, SPLIT
 except ImportError:
-    from semantic_search import semantic_search
-    from memory_db import get_connection, scope_predicate
+    from semantic_search import scope_weigher, semantic_search
+    from memory_db import layout, read_scopes, scope_predicate, state_fields, visible_scopes, SPLIT
 
 # Try to import rank_bm25, fall back to simple implementation
 try:
@@ -93,22 +94,22 @@ def simple_bm25_score(query_tokens: List[str], doc_tokens: List[str],
     return score
 
 
-def get_all_entries_for_bm25(project_scope: str = 'auto') -> List[Dict[str, Any]]:
-    """Get active entries for BM25 indexing — scoped to the active project +
-    global by default; the shared predicate also enforces expiry (SIMP-D2-037)."""
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    pred_sql, pred_params = scope_predicate(project_scope)
-    cursor.execute(f'''
-        SELECT id, type, content, source, importance, tags, created_at
+def get_all_entries_for_bm25(project_scope: str = 'auto', include_retired: bool = False) -> List[Dict[str, Any]]:
+    """Get the entries for BM25 indexing (active ones, unless include_retired) — scoped by the shared predicate
+    (the session's scope + 'you' by default, '*' every scope), which also
+    enforces expiry (SIMP-D2-037). include_retired: also replaced, retired
+    and expired entries (scope_predicate's include_inactive, SIMP-D1-183)."""
+    pred_sql, pred_params = scope_predicate(project_scope, include_inactive=include_retired)
+    scopes = visible_scopes(project_scope)          # their stores, each once (SIMP-D1-180)
+    entries = [dict(row) for row in read_scopes(None if scopes is None else list(scopes), f'''
+        SELECT id, type, content, source, importance, tags, created_at, scope,
+               is_active, expires_at, superseded_by, context
         FROM memory_entries
         WHERE {pred_sql}
         ORDER BY importance DESC
-    ''', pred_params)
-
-    entries = [dict(row) for row in cursor.fetchall()]
-    conn.close()
+    ''', pred_params)]
+    if layout() == SPLIT:
+        entries.sort(key=lambda e: -(e['importance'] or 0))   # across stores; stable within one
     return entries
 
 
@@ -191,7 +192,8 @@ def hybrid_search(
     min_score: float = 0.1,
     semantic_only: bool = False,
     keyword_only: bool = False,
-    project_scope: str = 'auto'
+    project_scope: str = 'auto',
+    include_retired: bool = False
 ) -> Dict[str, Any]:
     """
     Perform hybrid BM25 + semantic search.
@@ -205,11 +207,19 @@ def hybrid_search(
         min_score: Minimum combined score
         semantic_only: Only use semantic search
         keyword_only: Only use keyword search
-        project_scope: see memory_db.scope_predicate() — 'auto' scopes to the
-                       active project + global; '*' = --all-projects (SIMP-D2-037)
+        project_scope: every scope is searched (SIMP-D1-180): 'auto' (the
+                       session's scope) or a scope name multiplies each
+                       result's score by memory_db.scope_weight against it
+                       (a scope the query names at 1.0) before ranking; '*' = --all-projects, unweighted.
+                       min_score reads the unweighted score.
+        include_retired: also search replaced, retired and expired memories
+                       (SIMP-D1-183), ranked like any other; each result then
+                       carries memory_db.state_fields ('state', and
+                       'superseded_by' or 'retired_note'). Off, the output has
+                       no 'state' key.
 
     Returns:
-        dict with combined results
+        dict with combined results, each with its scope
     """
     results = {
         "success": True,
@@ -219,8 +229,12 @@ def hybrid_search(
         "results": []
     }
 
-    # Get entries for BM25
-    all_entries = get_all_entries_for_bm25(project_scope=project_scope)
+    # Get entries for BM25: every scope, weighed by scope (SIMP-D1-180)
+    read_scope, weigh = scope_weigher(project_scope, query)
+    all_entries = get_all_entries_for_bm25(project_scope=read_scope, include_retired=include_retired)
+
+    def state(entry) -> Dict[str, Any]:
+        return state_fields(entry) if include_retired else {}
 
     # Filter by type if specified
     if entry_type:
@@ -233,42 +247,49 @@ def hybrid_search(
     # Keyword-only search
     if keyword_only:
         results["method"] = "keyword_only"
-        bm25_results = bm25_search(query, all_entries, limit=limit)
-        results["results"] = [{
+        results["results"] = sorted(({
             "id": r["id"],
             "type": r["type"],
             "content": r["content"],
-            "score": r["bm25_score"],
+            "score": round(r["bm25_score"] * weigh(r["scope"]), 4),
             "bm25_score": r["bm25_score"],
-            "semantic_score": None
-        } for r in bm25_results]
+            "semantic_score": None,
+            "scope": r["scope"],
+            **state(r)
+        } for r in bm25_search(query, all_entries, limit=len(all_entries))),
+            key=lambda r: r["score"], reverse=True)[:limit]
         return results
 
     # Semantic-only search
     if semantic_only:
         results["method"] = "semantic_only"
         sem_results = semantic_search(query, entry_type=entry_type, limit=limit, threshold=0.3,
-                                      project_scope=project_scope)
+                                      project_scope=project_scope, include_retired=include_retired)
         if sem_results.get("success"):
             results["results"] = [{
                 "id": r["id"],
                 "type": r["type"],
                 "content": r["content"],
-                "score": r["similarity"],
+                "score": r["score"],
                 "bm25_score": None,
-                "semantic_score": r["similarity"]
+                "semantic_score": r["similarity"],
+                "scope": r["scope"],
+                **{k: r[k] for k in ("state", "superseded_by", "retired_note") if k in r}
             } for r in sem_results.get("results", [])]
         return results
 
     # Full hybrid search
-    # Step 1: BM25 search (get more candidates than needed)
-    bm25_results = bm25_search(query, all_entries, limit=limit * 3)
+    # Step 1: BM25 search: every match, so the scope weighting below ranks
+    # them all (a cut by the unweighted score first could drop the current
+    # project's hit behind other projects', SIMP-D1-180)
+    bm25_results = bm25_search(query, all_entries, limit=len(all_entries))
     bm25_scores = {r["id"]: r["bm25_score"] for r in bm25_results}
 
     # Step 2: Semantic search on candidates. If the backend is unavailable,
     # degrade to keyword-only — but say so instead of pretending it's hybrid.
-    sem_results = semantic_search(query, entry_type=entry_type, limit=limit * 3, threshold=0.2,
-                                  project_scope=project_scope)
+    sem_results = semantic_search(query, entry_type=entry_type, limit=len(all_entries), threshold=0.2,
+                                  project_scope='*',   # unweighted: the combined score is weighed below
+                                  include_retired=include_retired)
     semantic_scores = {}
     if sem_results.get("success"):
         semantic_scores = {r["id"]: r["similarity"] for r in sem_results.get("results", [])}
@@ -295,13 +316,15 @@ def hybrid_search(
                     "id": entry_id,
                     "type": entry_data["type"],
                     "content": entry_data["content"],
-                    "score": round(combined_score, 4),
+                    "score": round(combined_score * weigh(entry_data["scope"]), 4),
                     "bm25_score": round(bm25, 4) if bm25 > 0 else None,
                     "semantic_score": round(semantic, 4) if semantic > 0 else None,
-                    "importance": entry_data.get("importance")
+                    "importance": entry_data.get("importance"),
+                    "scope": entry_data["scope"],
+                    **state(entry_data)
                 })
 
-    # Sort by combined score
+    # Sort by the scope-weighted combined score
     combined.sort(key=lambda x: x["score"], reverse=True)
 
     results["results"] = combined[:limit]
@@ -327,7 +350,10 @@ def main():
     parser.add_argument('--keyword-only', action='store_true',
                        help='Only use keyword/BM25 search')
     parser.add_argument('--all-projects', action='store_true',
-                       help='Search across every project scope (default: active project + global)')
+                       help='Rank every scope unweighted (default: every scope, the active '
+                            "project's first, then 'you', then the others)")
+    parser.add_argument('--include-retired', action='store_true',
+                       help='also search replaced, retired and expired memories; each result says which')
 
     args = parser.parse_args()
 
@@ -347,12 +373,15 @@ def main():
         min_score=args.min_score,
         semantic_only=args.semantic_only,
         keyword_only=args.keyword_only,
-        project_scope='*' if args.all_projects else 'auto'
+        project_scope='*' if args.all_projects else 'auto',
+        include_retired=args.include_retired
     )
 
     if result.get('success'):
         count = len(result.get('results', []))
-        print(f"OK Found {count} results using {result.get('method', 'hybrid')} search")
+        stale = sum(1 for r in result.get('results', []) if r.get('state', 'active') != 'active')
+        note = f" ({stale} not current)" if args.include_retired and stale else ""
+        print(f"OK Found {count} results using {result.get('method', 'hybrid')} search{note}")
     else:
         print(f"ERROR {result.get('error')}")
         sys.exit(1)

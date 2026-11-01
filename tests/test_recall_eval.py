@@ -1,7 +1,7 @@
 """The recall evaluation (SIMP-D1-155 piece 1): `simplex memory eval sample | pool`.
 Every test builds its own conversation_history.db, hooks.db and memory.db in a
 temp folder (conftest points the modules there); a fake projects.yaml gives the
-scopes 'global' and 'alpha'. Embeddings are stubbed, so no model is loaded,
+scopes 'simplex_mind', 'you' and 'alpha'. Embeddings are stubbed, so no model is loaded,
 and conversation_ingest's transcript-folder discovery is stubbed, so nothing
 under the home folder is read."""
 import json
@@ -104,9 +104,9 @@ def test_sample_skips_what_the_hooks_skip_and_keeps_short_messages(conv, capsys)
     out, data = _sample(conv)
     assert [m["uuid"] for m in data["messages"]] == kept
     assert [m["prompt"] for m in data["messages"]][0] == "continue"
-    assert data["candidates"] == {"global": 4}
+    assert data["candidates"] == {"simplex_mind": 4}
     assert data["kind"] == "recall-eval-sample" and data["version"] == 1 and data["since"] == SINCE
-    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 4 messages (global 4)"
+    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 4 messages (simplex_mind 4)"
 
 
 def test_sample_keeps_the_earliest_of_an_exact_duplicate(conv):
@@ -139,7 +139,7 @@ def test_sample_is_deterministic_for_a_seed(conv):
                              str(conv.root / "one.json")]) == 1   # an existing --out is refused
 
 
-def test_sample_resolves_scope_from_stamp_folder_branch_then_global(conv):
+def test_sample_resolves_scope_from_stamp_folder_branch_then_simplex_mind(conv):
     conv.session("stamped", branch="develop", stamp="alpha")
     conv.session("unregistered-stamp", branch="develop", stamp="gone-project")
     conv.session("in-folder", branch="feature/x", folder_key=conv.folder_key)
@@ -159,9 +159,9 @@ def test_sample_resolves_scope_from_stamp_folder_branch_then_global(conv):
     }
     _, data = _sample(conv)
     scope = {m["uuid"]: m["scope"] for m in data["messages"]}
-    assert scope == {ids["stamped"]: "alpha", ids["unregistered-stamp"]: "global", ids["in-folder"]: "alpha",
-                     ids["other-folder"]: "global", ids["branch"]: "alpha", ids["brain"]: "global"}
-    assert data["candidates"] == {"alpha": 3, "global": 3}
+    assert scope == {ids["stamped"]: "alpha", ids["unregistered-stamp"]: "simplex_mind", ids["in-folder"]: "alpha",
+                     ids["other-folder"]: "simplex_mind", ids["branch"]: "alpha", ids["brain"]: "simplex_mind"}
+    assert data["candidates"] == {"alpha": 3, "simplex_mind": 3}
 
 
 def test_sample_stratifies_by_scope(conv, capsys):
@@ -171,13 +171,13 @@ def test_sample_stratifies_by_scope(conv, capsys):
         conv.msg("g", f"global message {i}", f"2026-10-02T10:{i:02d}:00.000Z")
     for i in range(5):
         conv.msg("a", f"alpha message {i}", f"2026-10-03T10:{i:02d}:00.000Z")
-    # alpha: min(5, max(10, round(20 x 5/55))) = 5; global: max(10, 18) = 18; 23 > 20: trimmed from global
+    # alpha: min(5, max(10, round(20 x 5/55))) = 5; simplex_mind: max(10, 18) = 18; 23 > 20: trimmed from it
     out, data = _sample(conv, n=20)
     counts = {}
     for m in data["messages"]:
         counts[m["scope"]] = counts.get(m["scope"], 0) + 1
-    assert counts == {"alpha": 5, "global": 15}
-    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 20 messages (global 15, alpha 5)"
+    assert counts == {"alpha": 5, "simplex_mind": 15}
+    assert capsys.readouterr().out.strip() == f"OK sample written to {out}: 20 messages (simplex_mind 15, alpha 5)"
 
 
 def test_quotas_trim_and_top_up():
@@ -230,7 +230,7 @@ def ev(tmp_path, monkeypatch, mem_db, fake_projects, on_branch):
         return eid
 
     ids = types.SimpleNamespace(navs=[add(t) for t in NAVS], filler=[add(t) for t in FILLER])
-    ids.glob = add("The release checklist cadence is weekly on Fridays.", scope="global")
+    ids.glob = add("The release checklist cadence is weekly on Fridays.", scope="simplex_mind")
     ids.late = add("Agents re-snap after enable whenever the navmesh bake changes the walkable layer.", when=LATER)
     live = Path(mem_db.DB_PATH)
     notree = tmp_path / "copies" / "notree.db"
@@ -317,6 +317,29 @@ def test_pool_names_the_systems_and_the_sweep_points(ev):
     assert list(swept["messages"][0]["shown"]) == names
 
 
+def test_pool_brings_copies_from_before_v7_to_v7_before_any_id_is_read(ev, mem_db):
+    """Fix round 1 (Important 2): copies taken before v7 are migrated once at
+    the start of the pool. Without that, the plain search's connection
+    migrated the --db copy partway through: the first message's recall
+    returned integer ids, its search text ids, filtered against the integer
+    pool down to nothing."""
+    from test_recall_battery import _as_v6
+    notree, tree = ev.tmp / "v6" / "notree.db", ev.tmp / "v6" / "tree.db"
+    old = _as_v6(mem_db, ev.notree, notree)
+    _as_v6(mem_db, ev.tree, tree)
+    sample = ev.sample([{"prompt": NAV_PROMPT}])
+    out = ev.tmp / "pool-v6.json"
+    assert recall_eval.main(["pool", "--sample", str(sample), "--db", str(notree), "--tree-db", str(tree),
+                             "--out", str(out)]) == 0
+    row = json.loads(out.read_text(encoding="utf-8"))["messages"][0]
+    con = sqlite3.connect(notree)
+    stored = {r[0]: r[1] for r in con.execute("SELECT old_id, id FROM memory_entries")}
+    con.close()
+    navs = [stored[old[i]] for i in ev.ids.navs]
+    assert set(row["search"]) >= set(navs)
+    assert all(isinstance(i, str) and "-M-" in i for ids in [row["pool"], *row["shown"].values()] for i in ids)
+
+
 def test_pool_leaves_out_memories_written_after_the_message(ev):
     sample = ev.sample([{"prompt": NAV_PROMPT}, {"prompt": NAV_PROMPT, "created_at": "2026-03-02 00:00:00",
                                                  "timestamp": "2026-03-02T00:00:00.000Z"}])
@@ -342,7 +365,8 @@ def test_pool_union_and_the_memories_block(ev):
     nav, glob, _ = data["messages"]
     assert data["messages"][0]["shown"]["old"] and set(nav["shown"]["old"]) <= set(ev.ids.navs)
     assert nav["shown"]["tree:V4"] and set(nav["shown"]["tree:V4"]) <= set(ev.ids.navs)
-    assert set(glob["pool"]) <= {ev.ids.glob} and ev.ids.glob in glob["search"]   # global scope: no alpha memory
+    # the case's scope 'global' reads as simplex_mind; the search spans every scope, its own memory first
+    assert glob["search"][0] == ev.ids.glob
     pooled = sorted({i for r in data["messages"] for i in r["pool"]})
     assert list(data["memories"]) == [str(i) for i in pooled]
     entry = data["memories"][str(ev.ids.navs[0])]
@@ -1398,10 +1422,11 @@ def test_lookups_count_each_route_and_leave_out_what_is_not_a_lookup(lk):
              {"today": [10], "tree:V1": [10]}, {"old": [10]}]
     _, _, pool, sample = lk.files(shown, skipped=("E002",))
     out = recall_eval.lookups(pool, sample)
-    # E001: 1 (--id), 2 and 3 (a shell loop), 4 (searched and cited), 7 (after a task notification).
+    # E001: 1 (--id), 2 and 3 (a shell loop), 7 (after a task notification), 4 (searched and cited): the reads
+    # in turn order, then the cited search hits.
     # Not 5 (cited only on the **DB:** line), 6 (searched, cited only in the next turn), 11 (cited, but another
     # call's result), 8 (the hook injected it for this prompt), 9 (written after the message). E002's turn holds 10.
-    assert out["per_message"] == [{"id": "E001", "looked_up": [1, 2, 3, 4, 7], "hook_skipped": False},
+    assert out["per_message"] == [{"id": "E001", "looked_up": [1, 2, 3, 7, 4], "hook_skipped": False},
                                   {"id": "E002", "looked_up": [10], "hook_skipped": True}]
     assert out["turn_not_found"] == ["E003"]
     assert out["recall_log_matched"] == 1 and out["left_out"] == {"injected": 1, "not_before": 1}
@@ -1421,6 +1446,45 @@ def test_lookups_count_each_route_and_leave_out_what_is_not_a_lookup(lk):
         ("today", "messages the hook sees", 1), ("tree:V1", "all messages", 2), ("tree:V1", "messages the hook sees", 1)]
     # 7 is in no system's list, so it is dated (and shown on the page) from the --db copy.
     assert out["memories"]["7"]["content"] == "Copy memory 7." and out["memories"]["1"]["content"] == "Pooled memory 1."
+
+
+def test_lookups_map_old_integer_ids_in_history_to_the_copys_text_ids(conv, tmp_path):
+    """SIMP-D1-180: a transcript and a recall_log row from before v7 name
+    memories by integer ids, later ones by text ids. On a --db copy at v7
+    each maps through old_id to the stored text id, so the look-ups count
+    against what the systems showed (text ids); an injected old id is still
+    left out."""
+    conv.session("s7")
+    e1 = conv.msg("s7", LOOKUP_PROMPT, T1)
+    conv.msg("s7", READ.format(1), T1, role="assistant", kind="tool_use", uuid="v1#toolu_v1")
+    conv.msg("s7", READ.format("alph-m-t9-002"), T1, role="assistant", kind="tool_use", uuid="v2#toolu_v2")
+    conv.msg("s7", '[tool_use: Bash] command: venv/bin/python src/utils/agent_skills/memory/hybrid_search.py '
+                   '--query "navmesh" | description: Search', T1, role="assistant", kind="tool_use", uuid="v3#toolu_v3")
+    conv.msg("s7", '[tool_result: Bash] {"results": [{"id": "ALPH-M-T9-004"}, {"id": 5}]}', T1,
+             kind="tool_result", uuid="v4#toolu_v3")
+    conv.msg("s7", "ALPH-M-T9-004 says the bake uses the walkable layer, and so does #5.", T1, role="assistant")
+    conv.msg("s7", READ.format(3), T1, role="assistant", kind="tool_use", uuid="v5#toolu_v5")
+    hook_state.log_recall("s7", LOOKUP_PROMPT, injected=[3], scope="alpha")
+    copy = tmp_path / "v7.db"
+    con = sqlite3.connect(copy)
+    con.execute("CREATE TABLE memory_entries (id TEXT PRIMARY KEY, type TEXT, importance INTEGER, scope TEXT, "
+                "created_at TEXT, content TEXT, old_id INTEGER UNIQUE)")
+    for n in range(1, 6):
+        con.execute("INSERT INTO memory_entries VALUES (?, 'fact', 7, 'alpha', ?, ?, ?)",
+                    (f"ALPH-M-T9-{n:03d}", OLD, f"Copy memory {n}.", None if n in (2, 4) else n))
+    con.commit()
+    con.close()
+    sample = {"messages": [{"id": "E001", "session_id": "s7", "uuid": e1, "timestamp": T1, "prompt": LOOKUP_PROMPT}]}
+    pool = {"db": {"path": copy.as_posix()}, "systems": SYSTEMS, "memories": {},
+            "messages": [{"id": "E001", "hook_skipped": False, "pool": ["ALPH-M-T9-001"],
+                          "shown": {"today": ["ALPH-M-T9-001", "ALPH-M-T9-005"], "old": ["ALPH-M-T9-003"]}}]}
+    out = recall_eval.lookups(pool, sample)
+    assert out["per_message"] == [{"id": "E001", "looked_up": ["ALPH-M-T9-001", "ALPH-M-T9-002", "ALPH-M-T9-004",
+                                                                "ALPH-M-T9-005"], "hook_skipped": False}]
+    assert out["left_out"]["injected"] == 1                     # 3, injected by the hook then
+    today = next(x for x in out["subsets"][0]["systems"] if x["name"] == "today")
+    assert (today["covered"], today["total"]) == (2, 4)
+    assert out["memories"]["ALPH-M-T9-005"]["content"] == "Copy memory 5."
 
 
 def test_a_turn_ends_at_slash_commands_and_compaction_not_at_harness_prompts(conv):
@@ -1451,7 +1515,7 @@ def test_a_turn_ends_at_slash_commands_and_compaction_not_at_harness_prompts(con
     conv.msg("s9", READ.format(4), T1, role="assistant", kind="tool_use", uuid="e4#toolu_e4")
     conv.msg("s9", COMPACTION, T1)                                                              # ends it too
     conv.msg("s9", READ.format(5), T1, role="assistant", kind="tool_use", uuid="e5#toolu_e5")
-    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, first)) == [1, 2] + list(range(100, 115))
+    assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, first)) == [1] + list(range(100, 115)) + [2]   # turn order
     assert recall_eval.fetched_in_turn(recall_eval.turn_after(conv.con, second)) == []      # starts on a tool row
     assert recall_eval.turn_after(conv.con, "no-such-uuid") is None
     # What the user typed ends a turn: a prompt (a paste of their own too), a slash command, a `!` command.
@@ -1499,10 +1563,10 @@ def test_lookups_interval_from_ten_ids_and_the_report_section(lk, tmp_path, caps
     assert "| `today` | all messages | 2 | 0.50 (6 / 12) | [0.00, 1.00] |" in section
     assert "| `today` | messages the hook sees | 2 | 0.50 (6 / 12) | [0.00, 1.00] |" in section
     assert "| too few to compare |" not in section
-    assert "| E001 | #1, #2, #3, #4, #5, #6 |" in section and "| E002 | #2, #7, #8, #10, #11, #12 |" in section
+    assert "| E001 | 1, 2, 3, 4, 5, 6 |" in section and "| E002 | 7, 8, 10, 11, 12, 2 |" in section
     page = (out_dir / "recall-comparison.html").read_text(encoding="utf-8")
     data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
-    assert data["messages"][1]["looked_up"] == [2, 7, 8, 10, 11, 12]
+    assert data["messages"][1]["looked_up"] == [7, 8, 10, 11, 12, 2]
     assert data["memories"]["12"]["content"] == "Copy memory 12."      # looked up, not pooled: still shown
     assert data["lookups"]["caution"] == recall_eval.lookup_caution(out) and "memories" not in data["lookups"]
     assert "looked up by the agent" in page and 'id="lookups"' in page
@@ -1710,7 +1774,7 @@ def test_sample_takes_the_scope_the_hook_logged(conv):
     hook_state.log_recall("other", "a prompt the hook never logged", scope="alpha")      # another session
     _, data = _sample(conv)
     scope = {m["uuid"]: m["scope"] for m in data["messages"]}
-    assert scope == {logged: "alpha", plain: "global", unscoped: "global", stamped: "global"}
+    assert scope == {logged: "alpha", plain: "simplex_mind", unscoped: "simplex_mind", stamped: "global"}
 
 
 def test_the_second_signal_says_what_it_cannot_show(lk):
@@ -1861,7 +1925,8 @@ def test_the_best_pick_is_made_per_tree_family(tmp_path, capsys):
     page, data = _page_data(out)
     assert data["best_lines"] == printed[2:6] and data["best_sweep"] == printed[3]
     assert data["analysis"]["best_by_family"]["tree.addr:"]["best"] == "tree.addr:V2"
-    assert "/^tree(\\.[a-z0-9]+)?:/.test(n)" in page and "D.best_lines" in page
+    # The page's tree-system test: tree:, tree.NAME: and, in a merged pool, <side>:tree: (SIMP-D1-188).
+    assert "TREE = /^([a-z0-9-]+:)?tree(\\.[a-z0-9]+)?:/" in page and "TREE.test(n)" in page and "D.best_lines" in page
 
 
 def test_the_provenance_names_every_tree_copy_and_its_family(tmp_path, capsys):
@@ -2682,3 +2747,401 @@ def test_the_verdict_system_is_marked_in_every_judge_ranking_and_no_line_says_be
     assert data["verdict"]["winner"] is None
     assert not any(r["verdict"] for e in data["analyses"] for r in e["analysis"]["ranking"]["all"]["rows"])
     assert "(verdict)" not in (none / "recall-eval.md").read_text(encoding="utf-8")
+
+
+def test_page_data_takes_a_pool_from_before_text_ids_with_lookups_from_a_v7_copy(monkeypatch):
+    """F9: a pool written before v7 names memories by integer, the lookups of a v7 copy by text id; the
+    page's memory list mixes both and must still sort (it raised TypeError)."""
+    for name in ("lookup_caution", "lookup_summary"):
+        monkeypatch.setattr(recall_eval, name, lambda lk: "")
+    monkeypatch.setattr(recall_eval, "lookup_rows", lambda lk: [])
+    ctx = {"analysis": {"systems": [], "agreement": None}, "provenance": {},
+           "lookups": {"per_message": [{"id": "m1", "looked_up": ["SIMP-M-T9-004"]}],
+                       "memories": {"SIMP-M-T9-004": {"type": "fact", "content": "a v7 memory"}}}}
+    pool = {"messages": [{"id": "m1", "pool": [471, 12], "shown": {}}],
+            "memories": {"471": {"type": "fact", "content": "an old memory"}}}
+    data = recall_eval.page_data(ctx, pool, {"messages": []}, {"messages": []})
+    assert sorted(data["memories"]) == ["12", "471", "SIMP-M-T9-004"]
+    assert data["memories"]["471"]["content"] == "an old memory"
+
+
+# --- merge and report --reference (SIMP-D1-188) -----------------------------
+# Today's recall pooled by one code on a copy from before v7 (integer ids) and
+# the memory split's by another on that copy migrated (text ids): merge makes
+# one pool of them, every id as the id-map copy stores it.
+
+SIDE_SYSTEMS = [{"name": "today", "db": "notree", "variant": "V4", "floor": 0.9},
+                {"name": "tree:V6", "db": "tree", "variant": "V6", "floor": 0.55},
+                {"name": "tree:V6@0.50", "db": "tree", "variant": "V6", "floor": 0.5}]
+
+
+def _text(n):
+    return f"ALPH-M-T9-{n:03d}"
+
+
+def _id_map(tmp_path, old_ids=(1, 2, 3, 4, 5), extra=(), name="idmap.db"):
+    """A v7 copy: text ids ALPH-M-T9-001 ... with old_id 1 ... (rowid order = the
+    numbers), and `extra` text ids that have no old id."""
+    copy = tmp_path / name
+    con = sqlite3.connect(copy)
+    con.execute("CREATE TABLE memory_entries (id TEXT PRIMARY KEY, type TEXT, importance INTEGER, scope TEXT, "
+                "created_at TEXT, content TEXT, old_id INTEGER UNIQUE)")
+    for n in old_ids:
+        con.execute("INSERT INTO memory_entries VALUES (?, 'fact', 7, 'alpha', ?, ?, ?)",
+                    (_text(n), OLD, f"Copy memory {n}.", n))
+    for i in extra:
+        con.execute("INSERT INTO memory_entries VALUES (?, 'fact', 7, 'alpha', ?, ?, NULL)", (i, OLD, f"Copy {i}."))
+    con.commit()
+    con.close()
+    return copy
+
+
+def _side_pool(tmp_path, name, sample, rows, ids=lambda i: i, content="Old memory", systems=SIDE_SYSTEMS,
+               db="notree.db"):
+    """A pool on `sample` with `rows` [(id, hook_skipped, pool, search, {system: shown}, {system: routed})],
+    every memory id passed through `ids`."""
+    path = tmp_path / "eval" / name
+    msgs = [{"id": mid, "hook_skipped": skipped, "shown": {s["name"]: [ids(i) for i in shown.get(s["name"], [])]
+                                                           for s in systems},
+             "search": [ids(i) for i in search], "pool": [ids(i) for i in pooled],
+             "routed": {s["name"]: [ids(i) for i in routed.get(s["name"], [])] for s in systems if s["db"] != "notree"}}
+            for mid, skipped, pooled, search, shown, routed in rows]
+    every = sorted({i for _, _, pooled, _, _, _ in rows for i in pooled})
+    path.write_text(json.dumps({
+        "version": 1, "kind": "recall-eval-pool", "created_at": "x",
+        "sample": {"path": sample.resolve().as_posix(), "sha256": recall_battery._sha256(sample)},
+        "db": {"path": db, "sha256": name}, "tree_db": {"path": f"tree-{name}", "sha256": "t" + name},
+        "tree_dbs": {"": {"path": f"tree-{name}", "sha256": "t" + name}}, "sweep": True, "systems": systems,
+        "harness_written": [], "messages": msgs,
+        "memories": {str(ids(i)): {"type": "fact", "importance": 7, "scope": "alpha", "created_at": OLD,
+                                   "content": f"{content} {i}."} for i in every}}), encoding="utf-8")
+    return path
+
+
+OLD_ROWS = [("E001", False, [1, 2, 3], [3, 2], {"today": [1, 2], "tree:V6": [2], "tree:V6@0.50": [2, 3]},
+             {"tree:V6": [2, 3], "tree:V6@0.50": [2, 3]}),
+            ("E002", True, [4], [4], {}, {})]
+NEW_ROWS = [("E001", False, [2, 5, 1], [5, 1], {"today": [1], "tree:V6": [2, 5], "tree:V6@0.50": [2, 5, 1]},
+             {"tree:V6": [2, 5], "tree:V6@0.50": [2, 5]}),
+            ("E002", True, [4], [4], {}, {})]
+
+
+def _merge_files(tmp_path, old_rows=OLD_ROWS, new_rows=NEW_ROWS, prompts=None):
+    sample, _ = _eval_files(tmp_path, fixture=[("E001", "alpha", False, [], {}, {}), ("E002", "alpha", True, [], {}, {})],
+                            prompts=prompts)
+    old = _side_pool(tmp_path, "old.json", sample, old_rows)
+    new = _side_pool(tmp_path, "new.json", sample, new_rows, ids=_text, content="New memory", db="new.db")
+    return sample, old, new, _id_map(tmp_path)
+
+
+def _merge(old, new, id_map, out, *extra):
+    return recall_eval.main(["merge", "--pool", f"old={old}", "--pool", f"new={new}", "--id-map", str(id_map),
+                             "--out", str(out), *extra])
+
+
+def test_merge_maps_old_ids_renames_the_systems_and_pools_a_shared_memory_once(tmp_path, capsys):
+    _, old, new, id_map = _merge_files(tmp_path)
+    out = tmp_path / "eval" / "merged.json"
+    assert _merge(old, new, id_map, out) == 0
+    assert capsys.readouterr().out.startswith(f"OK merged pool written to {out}: 2 messages, 6 systems from 2 pools "
+                                              f"(old, new), 5 pooled memories, 5 memory-message pairs to rate "
+                                              f"against 8 in the pools apart")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["kind"] == "recall-eval-pool" and data["merged"] is True and data["version"] == 1
+    assert [s["name"] for s in data["systems"]] == ["old:today", "old:tree:V6", "old:tree:V6@0.50",
+                                                    "new:today", "new:tree:V6", "new:tree:V6@0.50"]
+    assert data["systems"][1] == {"name": "old:tree:V6", "db": "tree", "variant": "V6", "floor": 0.55, "side": "old"}
+    assert data["systems"][5]["side"] == "new"
+    e1 = data["messages"][0]
+    assert e1["shown"]["old:today"] == [_text(1), _text(2)] and e1["shown"]["new:tree:V6"] == [_text(2), _text(5)]
+    assert e1["routed"]["old:tree:V6"] == [_text(2), _text(3)] and "old:today" not in e1["routed"]
+    # One entry per memory, oldest written first in the id-map copy: 1, 2, 3 (old) and 2, 5, 1 (new).
+    assert e1["pool"] == [_text(1), _text(2), _text(3), _text(5)]
+    assert e1["search"] == [_text(3), _text(2), _text(5), _text(1)]          # the old side's first
+    assert data["messages"][1] == {"id": "E002", "hook_skipped": True, "shown": {
+        "old:today": [], "old:tree:V6": [], "old:tree:V6@0.50": [], "new:today": [], "new:tree:V6": [],
+        "new:tree:V6@0.50": []}, "search": [_text(4)], "pool": [_text(4)], "routed": {
+        "old:tree:V6": [], "old:tree:V6@0.50": [], "new:tree:V6": [], "new:tree:V6@0.50": []}}
+    # Each memory as the newest side holds it; one the old side alone pooled keeps the old side's entry.
+    assert list(data["memories"]) == [_text(n) for n in (1, 2, 3, 4, 5)]
+    assert data["memories"][_text(2)]["content"] == "New memory 2." and data["memories"][_text(3)]["content"] == \
+        "Old memory 3."
+    assert data["sides"]["old"]["pool"] == {"path": old.resolve().as_posix(), "sha256": recall_battery._sha256(old)}
+    assert data["sides"]["old"]["db"] == {"path": "notree.db", "sha256": "old.json"}
+    assert data["db"] == {"path": "new.db", "sha256": "new.json"} and data["tree_dbs"] == data["sides"]["new"]["tree_dbs"]
+    assert data["sample"] == json.loads(old.read_text(encoding="utf-8"))["sample"]
+    # The judge loads it like any pool, and rates a memory both sides showed once.
+    assert recall_eval.load_pool(out)[2] is None
+    text, labels = recall_eval.judge_prompt({"id": "E001", "prompt": "p", "turns": []}, e1["pool"], data["memories"])
+    assert sorted(labels.values()) == sorted(e1["pool"]) and text.count("New memory 2.") == 1
+    capsys.readouterr()
+    assert recall_eval.main(["judge", "--pool", str(out), "--model", "claude-opus-5-5", "--effort", "low",
+                             "--out", str(tmp_path / "eval" / "judged-merged.json"), "--dry-run"]) == 0
+    assert not (tmp_path / "eval" / "judged-merged.json").exists()
+    # Byte-identical for the same inputs, apart from created_at.
+    again = tmp_path / "eval" / "merged-2.json"
+    assert _merge(old, new, id_map, again) == 0
+    strip = lambda p: re.sub(r'"created_at": "[^"]*Z"', "", p.read_text(encoding="utf-8"), count=1)  # noqa: E731
+    assert strip(again) == strip(out)
+
+
+def test_merge_takes_three_sides_the_last_the_newest(tmp_path, capsys):
+    sample, old, new, id_map = _merge_files(tmp_path)
+    split = _side_pool(tmp_path, "split.json", sample, NEW_ROWS, ids=_text, content="Split memory", db="split")
+    out = tmp_path / "eval" / "merged.json"
+    assert recall_eval.main(["merge", "--pool", f"old={old}", "--pool", f"new={new}", "--pool", f"new-split={split}",
+                             "--id-map", str(id_map), "--out", str(out)]) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert [s["name"] for s in data["systems"]][-1] == "new-split:tree:V6@0.50"
+    assert data["memories"][_text(2)]["content"] == "Split memory 2." and data["db"]["path"] == "split"
+    assert list(data["sides"]) == ["old", "new", "new-split"]
+
+
+def test_merge_refuses_other_samples_messages_skips_and_bad_pools(tmp_path, capsys):
+    sample, old, new, id_map = _merge_files(tmp_path)
+    out = tmp_path / "eval" / "merged.json"
+    # Another sample.
+    other = tmp_path / "other"
+    other.mkdir()
+    sample2, _ = _eval_files(other, fixture=[("E001", "alpha", False, [], {}, {}), ("E002", "alpha", True, [], {}, {})],
+                             prompts={"E001": "another message about the walkable layer bake"})
+    new2 = _side_pool(other, "new.json", sample2, NEW_ROWS, ids=_text)
+    capsys.readouterr()
+    assert _merge(old, new2, id_map, out) == 1
+    assert capsys.readouterr().out.strip() == ("ERROR --pool new was built on another sample than --pool old "
+                                               "(sample sha256 differs)")
+    # Other messages, or the same in another order.
+    swapped = _side_pool(tmp_path, "swapped.json", sample, list(reversed(NEW_ROWS)), ids=_text)
+    assert _merge(old, swapped, id_map, out) == 1
+    assert capsys.readouterr().out.strip() == ("ERROR --pool new holds other messages than --pool old: 2 against 2, "
+                                               "the first difference at position 1; the same messages in the same "
+                                               "order are merged")
+    # A message one side's hook skips and the other's does not.
+    unskipped = _side_pool(tmp_path, "unskipped.json", sample, [NEW_ROWS[0], ("E002", False, [4], [4], {}, {})],
+                           ids=_text)
+    assert _merge(old, unskipped, id_map, out) == 1
+    assert capsys.readouterr().out.strip() == "ERROR message E002: the hook skips it in --pool old and not in --pool new"
+    # An --out that exists, or is the live memory store.
+    out.write_text("{}", encoding="utf-8")
+    assert _merge(old, new, id_map, out) == 1
+    assert capsys.readouterr().out.strip() == f"ERROR {out} already exists; a pool never overwrites"
+    out.unlink()
+    live = Path(recall_eval.memory_db.MEMORY_DIR) / "memory.db"
+    assert _merge(old, new, id_map, live) == 1
+    assert "is the live memory database" in capsys.readouterr().out and not live.exists()
+    # An id-map copy from before v7.
+    v6 = tmp_path / "v6.db"
+    con = sqlite3.connect(v6)
+    con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT)")
+    con.close()
+    assert _merge(old, new, v6, out) == 1
+    assert capsys.readouterr().out.strip() == (f"ERROR --id-map {v6} is a copy from before v7 (no old_id column): "
+                                               f"give a copy at v7 or later")
+    # Bad --pool values are usage errors.
+    assert recall_eval.main(["merge", "--pool", f"old={old}", "--id-map", str(id_map)]) == 2
+    assert "2 or 3 pools are merged, 1 given" in capsys.readouterr().err
+    assert recall_eval.main(["merge", "--pool", f"tree={old}", "--pool", f"new={new}", "--id-map", str(id_map)]) == 2
+    assert "LABEL [a-z0-9-]+ and not 'tree'" in capsys.readouterr().err
+    assert recall_eval.main(["merge", "--pool", f"new={old}", "--pool", f"new={new}", "--id-map", str(id_map)]) == 2
+    assert "the label new is given twice" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_merge_refuses_an_id_the_id_map_copy_does_not_hold_and_writes_nothing(tmp_path, capsys):
+    sample, old, _, _ = _merge_files(tmp_path)
+    rows = [("E001", False, [1, 2] + list(range(20, 32)), [], {"today": [1]}, {}), ("E002", True, [4], [4], {}, {})]
+    new = _side_pool(tmp_path, "new.json", sample, rows, ids=_text)
+    id_map = _id_map(tmp_path, old_ids=(1, 2, 3, 4), name="idmap-short.db")
+    out = tmp_path / "eval" / "merged.json"
+    capsys.readouterr()
+    assert _merge(old, new, id_map, out) == 1
+    msg = capsys.readouterr().out.strip()
+    # Old integer 5 is not in the copy (no old_id 5); text ids 20-31 and the old side's 1-4 resolve or not.
+    missing = [_text(n) for n in range(20, 32)]
+    assert msg.startswith("ERROR 12 memory ids the pools name do not resolve to a memory the --id-map copy holds: ")
+    assert msg == ("ERROR 12 memory ids the pools name do not resolve to a memory the --id-map copy holds: "
+                   + ", ".join(missing[:10]) + " ...; nothing written")
+    assert not out.exists()
+
+
+def test_report_reference_defaults_to_today_then_old_tree_v6_else_refuses(tmp_path, capsys):
+    with_today = [{"name": "old", "floor": None}, {"name": "today", "floor": 0.9}, {"name": "old:tree:V6", "floor": 0.55}]
+    assert recall_eval.reference_of(with_today) == ("today", None)
+    merged = [{"name": "old:today"}, {"name": "old:tree:V6"}, {"name": "old:tree:V6@0.50"}, {"name": "new:tree:V6"}]
+    assert recall_eval.reference_of(merged) == ("old:tree:V6", None)
+    assert recall_eval.reference_of(merged, "new:tree:V6") == ("new:tree:V6", None)
+    assert recall_eval.reference_of(merged, "old:tree:V6@0.50") == (
+        None, "--reference old:tree:V6@0.50: the pool has no such system at its own floor; one of old:today, "
+              "old:tree:V6, new:tree:V6")
+    assert recall_eval.reference_of([{"name": "new:today"}, {"name": "new:tree:V6"}]) == (
+        None, "the pool has neither today nor old:tree:V6: name the system every other is compared against with "
+              "--reference SYSTEM, one of new:today, new:tree:V6")
+    # The command refuses before writing anything.
+    _, pool = _eval_files(tmp_path)
+    judged = _judged_file(tmp_path, pool)
+    out = tmp_path / "out"
+    capsys.readouterr()
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--reference", "nothing"]) == 1
+    assert capsys.readouterr().out.startswith("ERROR --reference nothing: the pool has no such system")
+    assert not out.exists()
+    # --reference names the system every difference is taken against.
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "x", "--reference", "old"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[1].startswith("old: precision ")
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert "`old` against each tree system at its own floor" in md and "| `today` |" not in md.split("## Headline")[1].split("##")[0]
+    page, data = _page_data(out)
+    assert data["analysis"]["reference"] == "old" and "today" in data["analysis"]["diff"] and \
+        "old" not in data["analysis"]["diff"]
+
+
+def _merged_report_files(tmp_path, k=4):
+    """A merged pool of `k` x 5 messages and its judged file: the old side
+    shows 1 and 2, the new side 2 and 5, from pools {1, 2, 3} and {2, 5}."""
+    ids = [f"E{i:03d}" for i in range(1, 5 * k + 1)]
+    sample, _ = _eval_files(tmp_path, fixture=[(m, "alpha", False, [], {}, {}) for m in ids])
+    old_rows = [(m, False, [1, 2, 3], [1], {"today": [1], "tree:V6": [1, 2], "tree:V6@0.50": [1, 2, 3]},
+                 {"tree:V6": [1, 2], "tree:V6@0.50": [1, 2, 3]}) for m in ids]
+    new_rows = [(m, False, [2, 5], [5], {"today": [5], "tree:V6": [2, 5], "tree:V6@0.50": [2, 5]},
+                 {"tree:V6": [2, 5], "tree:V6@0.50": [2, 5]}) for m in ids]
+    old = _side_pool(tmp_path, "old.json", sample, old_rows)
+    new = _side_pool(tmp_path, "new.json", sample, new_rows, ids=_text, content="New memory", db="new.db")
+    out = tmp_path / "eval" / "merged.json"
+    assert _merge(old, new, _id_map(tmp_path), out) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    ratings = {_text(1): 0, _text(2): 2, _text(3): 1, _text(5): 2}
+    judged = tmp_path / "eval" / "judged.json"
+    judged.write_text(json.dumps({
+        "version": 1, "kind": "recall-eval-judged",
+        "pool": {"path": out.resolve().as_posix(), "sha256": recall_battery._sha256(out)},
+        "model": "claude-opus-5-5", "effort": "low", "spent_usd": 0.1, "calls": len(ids),
+        "messages": [{"id": r["id"], "status": "ok", "labels": {}, "ratings": {str(i): ratings[i] for i in r["pool"]},
+                      "reason": "", "cost_usd": 0.01} for r in data["messages"]]}), encoding="utf-8")
+    return out, judged
+
+
+def test_a_merged_pool_reports_each_side_as_its_own_tree_family_against_the_old_tree_v6(tmp_path, capsys):
+    pool, judged = _merged_report_files(tmp_path)
+    out = tmp_path / "report"
+    capsys.readouterr()
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "old:=the old side's tree", "--tree-note", "new:=the new side's"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[1].startswith("old:tree:V6: precision 0.50 [0.50, 0.50] (n=20), recall 0.33")
+    assert printed[2].startswith("best old:tree system by F1: old:tree:V6: ")
+    assert printed[3].startswith("Best sweep point of old:tree: ")
+    assert printed[4].startswith("best new:tree system by F1: new:tree:V6: precision 1.00")
+    assert "against old:tree:V6: " in printed[5]
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
+    assert "`old:tree:V6` against each tree system at its own floor" in head
+    assert "| `old:tree:V6` |" in head and "| `new:tree:V6` |" in head and "`old:today`" not in head
+    sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
+    assert "### `old:tree:V6`" in sweep and "### `new:tree:V6`" in sweep and "### `old:today`" in sweep
+    assert "paired difference from `old:tree:V6`" in sweep
+    assert "| tree copy, systems old:tree: | tree-old.json (sha256 told.json); the old side's tree |" in md
+    assert "| tree copy, systems new:tree: | tree-new.json (sha256 tnew.json); the new side's |" in md
+    _, data = _page_data(out)
+    a = data["analysis"]
+    assert a["reference"] == "old:tree:V6" and set(a["best_by_family"]) == {"old:tree:", "new:tree:"}
+    assert a["routed"] == ["old:tree:V6", "old:tree:V6@0.50", "new:tree:V6", "new:tree:V6@0.50"]
+    assert a["diff"]["new:tree:V6"]["needed_hit"]["point"] == 0.0 and "old:tree:V6" not in a["diff"]
+    assert a["diff"]["new:tree:V6"]["noise"]["point"] == -1.0       # old shows memory 1 (rated 0), new none
+    assert "route_recall" in a["diff"]["new:tree:V6"]                # the reference routes, so route recall compares
+    rows = {r["name"]: r for r in a["ranking"]["all"]["rows"]}
+    assert rows["old:tree:V6"]["mark"] == recall_eval.REFERENCE_MARK and rows["new:tree:V6"]["mark"] is not None
+    assert a["ranking"]["systems"][:2] == ["old:today", "new:today"]
+
+
+def _unmerged_outputs(tmp_path, capsys, which):
+    """The report of an unmerged fixture pool, as the code before SIMP-D1-188
+    wrote it (md, stdout after its first line, the page's data), tmp paths
+    replaced by <TMP> and sha256 digests (of files that hold tmp paths) by
+    <SHA>, the data's new `reference` keys dropped."""
+    if which == "one":
+        fixture = _scaled_of(ROUTE_FIXTURE, 5)
+        routed = {mid: ROUTED[ROUTE_FIXTURE[(int(mid[1:]) - 1) % 2][0]] for mid, *_ in fixture}
+        _, pool = _eval_files(tmp_path, fixture=fixture, routed=routed)
+        judged = _judged_file(tmp_path, pool, fixture=fixture)
+        check = _judged_file(tmp_path, pool, fixture=fixture, name="check.json", model="claude-sonnet-5",
+                             effort="high", flip={("E001", 2): 0})
+        out = tmp_path / "out"
+        capsys.readouterr()
+        assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--check", str(check),
+                                 "--out-dir", str(out), "--tree-note", "x"]) == 0
+    else:
+        pool, files = _three_judges(tmp_path)
+        out = tmp_path / "out"
+        capsys.readouterr()
+        assert _report_of(pool, files, out) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[0] == f"OK report written to {out}: recall-eval.md, recall-comparison.html"
+
+    def norm(text):
+        for form in (tmp_path.resolve().as_posix(), tmp_path.as_posix(), str(tmp_path.resolve()), str(tmp_path)):
+            text = text.replace(form, "<TMP>")
+        return re.sub(r"\b[0-9a-f]{64}\b", "<SHA>", text)
+    md = norm((out / "recall-eval.md").read_text(encoding="utf-8"))
+    _, data = _page_data(out)
+    data = json.loads(norm(json.dumps(data, ensure_ascii=False)))
+    for a in [data.get("analysis")] + [j["analysis"] for j in data.get("analyses") or []]:
+        if a is not None:
+            assert a.pop("reference") == "today"
+    return md, norm("\n".join(printed[1:])), json.dumps(data, ensure_ascii=False)
+
+
+# sha256 of _unmerged_outputs as the code before SIMP-D1-188 (62d3804) wrote them: (md, stdout, page data).
+UNMERGED_REPORTS = {
+    "one": ("69bb4f72c1933a697b02346a1dc1e8310da96772418e6d5f23040efd5c0521a2",
+            "bab3ad1f8cfea77d2e658d69888f4e48c9d58aa205c281001160a5726632447e",
+            "106d43ba1dd4bfe5dac772cc921afa4dec8e47c2157a4e7a4035ea265119fb36"),
+    "three": ("aa36f483bd7c6ae110b59574aacddca7e08b74a924d0e08308e55c497158bb64",
+              "bd13d1343bd9f30e90c2b5429b3703f53dd30478a90186aa67d9a302930b8592",
+              "a03219c4f07828fa42adb827701a9c0c49c78090c1b8c1ddea55276a53f496b3"),
+}
+
+
+@pytest.mark.parametrize("which", sorted(UNMERGED_REPORTS))
+def test_an_unmerged_pool_reports_as_before(tmp_path, capsys, which):
+    """SIMP-D1-188: --reference and the side-prefixed families leave an unmerged
+    pool's markdown, printed lines and page data byte for byte as they were
+    (one judge with a check and route recall; three judges); the page data
+    gains only analysis.reference."""
+    import hashlib
+    got = tuple(hashlib.sha256(t.encode("utf-8")).hexdigest() for t in _unmerged_outputs(tmp_path, capsys, which))
+    assert got == UNMERGED_REPORTS[which]
+
+
+BARE_TODAY = re.compile(r"(?<![\w:])today\b")      # "today" naming a system, not "old:today"
+
+
+def test_a_merged_report_names_the_chosen_reference_wherever_it_means_the_reference(tmp_path, capsys):
+    """Ruling on SIMP-D1-188 piece 1: the marks, the verdict, the ranking intro, the
+    headline and sweep texts and the title name the reference the report compares
+    against (old:tree:V6 here), never the literal today."""
+    pool, judged = _merged_report_files(tmp_path)
+    out = tmp_path / "report"
+    assert recall_eval.main(["report", "--pool", str(pool), "--judged", str(judged), "--out-dir", str(out),
+                             "--tree-note", "old:=x", "--tree-note", "new:=y"]) == 0
+    md = (out / "recall-eval.md").read_text(encoding="utf-8")
+    assert md.startswith("# Recall evaluation: old:tree:V6 against every other system\n")
+    verdict = md[md.index("## Verdict"):md.index("## Provenance")]
+    assert "better than old:tree:V6's" in verdict
+    assert "**No system found needed memories more often than old:tree:V6 under every judge.**" in verdict
+    ranking = md[md.index("## Overall ranking"):md.index("## Every system")]
+    assert "(finds less than old:tree:V6)" in ranking and "(no better than old:tree:V6)" in ranking
+    assert "marked \"finds less than old:tree:V6\"" in ranking and "with old:tree:V6 among them as the reference" in ranking
+    head = md[md.index("## Headline"):md.index("## Overall ranking")]
+    sweep = md[md.index("## Floor sweep"):md.index("## Per scope")]
+    for text in (verdict, head, sweep, ranking.replace("Systems ranked: old, today,", "")):
+        assert not BARE_TODAY.search(text), BARE_TODAY.search(text)
+    _, data = _page_data(out)
+    rows = {r["name"]: r["mark"] for r in data["analysis"]["ranking"]["all"]["rows"]}
+    assert rows["old:today"] == "finds less than old:tree:V6" and rows["new:tree:V6"] == "no better than old:tree:V6"
+    assert data["verdict"]["headline"] == "No system found needed memories more often than old:tree:V6 under every judge."
+    page = (out / "recall-comparison.html").read_text(encoding="utf-8")
+    assert "Headline: <span class=\"refname\">today</span>" in page and "e.textContent = REF" in page
+    assert "'system, the difference from ' + REF" in page and "'; against ' + REF" in page
+    assert "against today" not in page and "difference from today<" not in page

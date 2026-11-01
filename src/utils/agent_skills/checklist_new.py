@@ -79,7 +79,7 @@ code (a different branch runs different code; verify after the merge, not before
      <N> as a redirect (SIMP-D2-096). Every step runs alone in a fresh terminal (rule 14): its
      block's first line goes to the repo, activates the venv and sets every variable it uses;
      never set a variable once above the steps. Write rm -rf "${{D:?}}", never a bare $D. Save a
-     minted value to a file in $D in the step that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \\([0-9]*\\).*/\\1/p'); echo "$N" > "$D/N"; echo "N=$N"
+     minted value to a file in $D in the step that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \\([A-Z0-9-]*\\).*/\\1/p'); echo "$N" > "$D/N"; echo "N=$N"
      and read it back in a later step's own first line: N=$(cat "$D/N"). The "write it here: ____"
      blank is the reviewer's record. -->
 

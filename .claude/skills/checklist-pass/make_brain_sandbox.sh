@@ -6,6 +6,11 @@
 # Cut off from live data on purpose: no ANTHROPIC_API_KEY, no SIMPLEX_PROJECT, no active_project in the copy's
 # config, and the copy's simplex_dashboard entry points at a folder that does not exist with the runner port
 # closed, so `simplex checklist marks` in a sandbox fails instead of marking the user's live checklists.
+# Every memory store is copied (SIMP-D1-180: the combined file, database/memory.db, database/memory/you.db,
+# database/memory/scopes/*.db), and every other project's path: in the copy's projects.yaml is repointed to
+# <root>/sb<K>/projects/<name>, which holds copies of that project's database/memory.db and tickets.db and its
+# ref file (a registered simplex_mind points at the copy itself): no step can reach a live store, and a sandbox
+# whose projects.yaml still names a path outside it is removed.
 # macOS/Linux (bash, venv/bin); on Windows adapt the venv paths.
 set -euo pipefail
 K="${1:?usage: make_brain_sandbox.sh <K> <root>}"; ROOT="${2:?usage: make_brain_sandbox.sh <K> <root>}"
@@ -20,31 +25,53 @@ SB="$ROOT/sb$K"; BR="$SB/brain"
 rm -rf "$SB"; mkdir -p "$SB"
 rsync -a --exclude venv --exclude database/backups --exclude .work --exclude design --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.bak' "$LIVE/" "$BR/"
 "$LPY" - "$LIVE" "$BR" "$SB" <<'PY'
-import json, re, sqlite3, sys, pathlib
+import json, re, shutil, sqlite3, sys, pathlib
 lb, sb, box = map(pathlib.Path, sys.argv[1:])
-for rel in ("database/tickets.db", "database/hooks.db", "database/memory/memory.db", "database/conversation_history.db"):
-    src, dst = lb/rel, sb/rel
-    if not src.exists(): continue
+def copy_db(src, dst):
+    if not src.is_file(): return
     dst.parent.mkdir(parents=True, exist_ok=True)
-    s = sqlite3.connect(f"file:{src}?mode=ro", uri=True); d = sqlite3.connect(dst); s.backup(d); d.close(); s.close()
+    s = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True); d = sqlite3.connect(dst); s.backup(d); d.close(); s.close()
+stores = ["database/tickets.db", "database/hooks.db", "database/conversation_history.db",
+          "database/memory/memory.db", "database/memory.db", "database/memory/you.db"]   # the combined file and the brain's stores
+stores += sorted(p.relative_to(lb).as_posix() for p in (lb / "database/memory/scopes").glob("*.db"))
+for rel in stores:
+    copy_db(lb/rel, sb/rel)
+# every registered project, read with the live brain's own resolver: its sandbox folder gets copies of its stores
+sys.path.insert(0, str(lb / "src/utils/agent_skills")); import project_resolver
+projects = project_resolver.load_projects()
+def home(name):
+    if name == "simplex_dashboard": return box / "no-dashboard"   # a folder that does not exist: the runner is cut off
+    if name == "simplex_mind": return sb                           # the copy itself
+    return box / "projects" / name
+for name, proj in projects.items():
+    if name in ("simplex_dashboard", "simplex_mind"): continue
+    live, dest = pathlib.Path(proj["path"]), home(name)
+    (dest / "database").mkdir(parents=True, exist_ok=True)
+    for rel in ("database/memory.db", "database/tickets.db"):
+        copy_db(live/rel, dest/rel)
+    ref = live / (proj.get("ref_file") or "CLAUDE.md.ref")
+    if ref.is_file(): shutil.copyfile(ref, dest / ref.name)
 # no project setting in the copy: an untargeted write must not route to a live project's tickets.db
 cfg = sb / "database" / "config.json"
 if cfg.exists():
     data = json.loads(cfg.read_text(encoding="utf-8"))
     if isinstance(data, dict) and data.pop("active_project", None) is not None:
         cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-# the copy's runner entry points nowhere: marks from a sandbox never reach the user's live runner
+# every path: in the copy points into the sandbox; the runner entry points nowhere, so marks from a sandbox never
+# reach the user's live runner
 yml = sb / "projects.yaml"
 if yml.exists():
-    lines, out, inside, seen, cut = yml.read_text(encoding="utf-8").split("\n"), [], False, False, False
+    lines, out, inside, seen, cut = yml.read_text(encoding="utf-8").split("\n"), [], None, False, False
     for line in lines:
         m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
         if m:
-            inside = m.group(1) == "simplex_dashboard"
-            seen = seen or inside
+            inside = m.group(1)
+            seen = seen or inside == "simplex_dashboard"
+        elif re.match(r"^\S", line):
+            inside = None
         elif inside and re.match(r"^\s+path:", line):
-            line = re.sub(r"(path:\s*).*$", lambda g: g.group(1) + str(box / "no-dashboard"), line)
-            cut = True
+            line = re.sub(r"(path:\s*).*$", lambda g: g.group(1) + home(inside).as_posix(), line)
+            cut = cut or inside == "simplex_dashboard"
         out.append(line)
     yml.write_text("\n".join(out), encoding="utf-8")
     if seen and not cut:   # a sandbox that could still reach the live runner is not made
@@ -74,8 +101,22 @@ D="$(cd "$BR" && env -u SIMPLEX_PROJECT "$BR/venv/bin/python" -c 'import sys; sy
 if [ "$D" != "-" ] && [ "$D" != "$SB/no-dashboard" ]; then
   rm -rf "$SB"; echo "ERROR the copy's simplex_dashboard entry still points at $D; sandbox removed" >&2; exit 1
 fi
+# Fail closed for every store: each project path and each memory store the copy's resolver names lies inside the
+# sandbox (a projects.yaml shape the line edit did not recognise keeps a live path), or the sandbox is removed.
+O="$(cd "$BR" && env -u SIMPLEX_PROJECT "$BR/venv/bin/python" - "$SB" <<'PY'
+import os, sys
+sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r
+box = os.path.realpath(sys.argv[1]) + os.sep
+names = ["you", "simplex_mind"] + list(r.load_projects())
+paths = [p["path"] for p in r.load_projects().values()] + [str(r.get_memory_db_path(n)) for n in names]
+print(" ".join(p for p in paths if not os.path.realpath(p).startswith(box)))
+PY
+)"
+if [ -n "$O" ]; then
+  rm -rf "$SB"; echo "ERROR the copy's projects.yaml still names paths outside the sandbox: $O; sandbox removed" >&2; exit 1
+fi
 # Branch mode: on a registered project's brain branch, untargeted ticket and memory writes in the copy route to
-# that project's live folder. Say so; copy the project in and repoint it before any write step (verifier brief).
+# that project's sandbox folder (its copies, not its live folder).
 P="$(cd "$BR" && env -u SIMPLEX_PROJECT "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; a = r.get_active_project(); print(a["name"] if a else "")' 2>/dev/null || true)"
-[ -n "$P" ] && echo "WARN the copy is on project $P's branch: untargeted writes reach $P's live folder; copy it into $SB and repoint its path: line first" >&2
+[ -n "$P" ] && echo "NOTE the copy is on project $P's branch: untargeted writes go to its sandbox folder $SB/projects/$P" >&2
 echo "sandbox $K ready: $SB"

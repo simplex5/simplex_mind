@@ -62,7 +62,7 @@ def bare_memory_db(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "memory_db", bare)
     spec.loader.exec_module(bare)
     monkeypatch.setattr(bare, "DB_PATH", tmp_path / "bare-live.db")
-    monkeypatch.setattr(bare, "_schema_ready", True)
+    monkeypatch.setattr(bare, "_schema_ready", {"bare-ready"})
     assert bare is not memory_db
     yield bare
     for name in set(sys.modules) - loaded - {"memory_db"}:
@@ -73,13 +73,15 @@ def bare_memory_db(monkeypatch, tmp_path):
 
 def test_use_db_swaps_and_restores_both_module_objects(tree_env, bare_memory_db):
     db, live, copy = tree_env["db"], tree_env["live"], tree_env["copy"]
-    db._schema_ready = True
+    ready = {"ready"}
+    db._schema_ready = ready
+    bare_ready = bare_memory_db._schema_ready
     bare_live = bare_memory_db.DB_PATH
     with db.use_db(copy) as active:
         assert active == copy
         for mod in (db, bare_memory_db):
             assert mod.DB_PATH == copy
-            assert mod._schema_ready is False
+            assert mod._schema_ready == set()      # per-file migrations reset (SIMP-D1-180)
             assert mod.copy_in_use() == copy
         # a write through either module lands in the copy
         conn = bare_memory_db.get_connection()
@@ -89,7 +91,7 @@ def test_use_db_swaps_and_restores_both_module_objects(tree_env, bare_memory_db)
         finally:
             conn.close()
     assert db.DB_PATH == live and bare_memory_db.DB_PATH == bare_live
-    assert db._schema_ready is True and bare_memory_db._schema_ready is True
+    assert db._schema_ready is ready and bare_memory_db._schema_ready is bare_ready
     assert db.copy_in_use() is None and bare_memory_db.copy_in_use() is None
     assert _count(copy, "SELECT MAX(importance) FROM memory_entries") == 9
     assert _count(live, "SELECT MAX(importance) FROM memory_entries") == 5

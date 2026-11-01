@@ -135,14 +135,25 @@ def _init_databases():
     database_dir = ROOT / "database" / "memory"
     database_dir.mkdir(parents=True, exist_ok=True)
 
-    mem_db = database_dir / "memory.db"
-    if not mem_db.exists():
-        from memory.memory_db import get_connection
-        conn = get_connection()
-        conn.close()
-        print("  create database/memory/memory.db")
-    else:
+    # Memory: a machine that still has the combined database/memory/memory.db
+    # (holding memories: memory_db.layout(), so a stray empty file does not
+    # count) keeps it; a new machine starts with one store per scope
+    # (SIMP-D1-180) and gets simplex_mind's store, database/memory.db. Every
+    # other store is made by its first write.
+    from memory import memory_db
+    if memory_db.layout() == memory_db.COMBINED:
         print("  skip   database/memory/memory.db")
+    else:
+        store = memory_db.store_path(memory_db.BRAIN_SCOPE)
+        try:
+            shown = store.relative_to(ROOT).as_posix()
+        except ValueError:
+            shown = str(store)
+        if store.exists():
+            print(f"  skip   {shown}")
+        else:
+            memory_db.get_connection(memory_db.BRAIN_SCOPE, create=True).close()
+            print(f"  create {shown}")
 
     # Per-project ticket DBs are created via project_resolver routing.
     # For simplex_mind's own brain ticket DB:

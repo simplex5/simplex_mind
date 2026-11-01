@@ -33,7 +33,7 @@ def world(mem_db, tmp_path, monkeypatch):
 
 
 def _add(db, content, entry_type="event", **kw):
-    kw.setdefault("scope", "global")
+    kw.setdefault("scope", "simplex_mind")
     res = db.add_entry(content, entry_type=entry_type, **kw)
     assert res.get("success"), res
     return res["entry"]["id"]
@@ -96,15 +96,28 @@ def test_duplicate_proposes_the_older_visible_twin(world):
     older = _add(world.db, base, entry_type="fact")
     newer = _add(world.db, base + " (re-verified)", entry_type="fact")
     got = _mine()
-    assert got[older]["rule"] == "duplicate-of" and f"#{newer}" in got[older]["reason"]
+    assert got[older]["rule"] == "duplicate-of" and f"{newer}" in got[older]["reason"]
     assert newer not in got
 
 
-def test_duplicate_in_a_narrower_scope_does_not_hide_a_global_fact(world):
+def test_duplicate_in_a_narrower_scope_does_not_hide_a_brain_fact(world):
     base = "the statusline script lives outside the repo in the user claude directory and never gets committed"
-    older = _add(world.db, base, entry_type="fact", scope="global")
+    older = _add(world.db, base, entry_type="fact", scope="simplex_mind")
     _add(world.db, base + " (re-verified)", entry_type="fact", scope="alpha")
     assert older not in _mine()
+
+
+def test_duplicate_rule_compares_within_the_scope_plus_you(world):
+    """SIMP-D1-180: a newer twin in 'you' covers a project's entry (you is seen from every scope);
+    a newer twin in simplex_mind, another project now, does not."""
+    base = "the user reads a table of ids before any prose summary and replies by id"
+    by_you = _add(world.db, base, entry_type="fact", scope="alpha")
+    _add(world.db, base + " (re-verified)", entry_type="fact", scope="you")
+    other = "the release checklist cadence is weekly on fridays and the calendar follows it"
+    by_brain = _add(world.db, other, entry_type="fact", scope="alpha")
+    _add(world.db, other + " (re-verified)", entry_type="fact", scope="simplex_mind")
+    got = _mine()
+    assert got[by_you]["rule"] == "duplicate-of" and by_brain not in got
 
 
 # ── queue mechanics ─────────────────────────────────────────────────────────
@@ -159,7 +172,7 @@ def test_approve_retires_with_rule_in_reason_and_reject_is_remembered(world, cap
                   "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round")
     assert sweep.main(["--approve", str(a), "--reject", str(b)]) == 0
     out = capsys.readouterr().out
-    assert f"APPROVE #{a}" in out and f"REJECT #{b}" in out
+    assert f"APPROVE {a}" in out and f"REJECT {b}" in out
     row = world.db.entry_chain(a)["entry"]
     assert row["is_active"] == 0 and "closed-ticket:" in row["context"] and "weekly sweep" in row["context"]
     assert world.db.entry_chain(b)["entry"]["is_active"] == 1
@@ -168,6 +181,54 @@ def test_approve_retires_with_rule_in_reason_and_reject_is_remembered(world, cap
     assert [c["id"] for c in state["rejected"]] == [b]
     assert state["applied"][0]["retire_result"] == "retired"
     assert sweep.STATE_PATH.parent.joinpath("logs", "memory_sweep.log").read_text(encoding="utf-8").count("\n") >= 3
+
+
+def _set_old_id(db, eid, old_id):
+    con = db.get_connection()
+    con.execute("UPDATE memory_entries SET old_id = ? WHERE id = ?", (old_id, eid))
+    con.commit()
+    con.close()
+
+
+def test_approve_and_reject_take_a_text_id_or_an_old_integer_id(world, capsys):
+    """SIMP-D1-180: a text id in any case, an id from before v7 (471, #471)."""
+    a, b, c = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round",
+                     "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round",
+                     "Merge pending for the sprocket batch (ZZ-T9-001), awaiting the review round")
+    _set_old_id(world.db, b, 471)
+    _set_old_id(world.db, c, 472)
+    assert sweep.main(["--approve", f"#{a.lower()}", "#471", "--reject", "472"]) == 0   # F5: #<text id> too
+    out = capsys.readouterr().out
+    assert f"APPROVE {a} " in out and f"APPROVE {b} " in out and f"REJECT {c} " in out
+    assert not world.db.entry_chain(b)["entry"]["is_active"] and world.db.entry_chain(c)["entry"]["is_active"]
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert state["pending"] == [] and [x["id"] for x in state["rejected"]] == [c]
+    assert [x["id"] for x in state["applied"]] == [a, b]
+
+
+def test_a_queue_written_before_v7_is_read_by_its_old_ids(world, capsys):
+    """The state file of a sweep run before v7 holds integer ids, pending and
+    rejected: they resolve to the stored text ids, a rejection still holds,
+    and an old id that no longer resolves leaves the queue as GONE."""
+    world.tickets["ZZ-T9-001"] = ("done", "2026-08-01")
+    a = _add(world.db, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round")
+    b = _add(world.db, "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round")
+    _set_old_id(world.db, a, 12)
+    _set_old_id(world.db, b, 13)
+    queued = dict(rule="closed-ticket", reason="cites ZZ-T9-001 (done 2026-08-01); reads as pending",
+                  snippet="Merge pending", type="event", importance=5, authored="2026-10-01", scope="simplex_mind")
+    sweep.save_state({"pending": [dict(queued, id=12), dict(queued, id=99)],
+                      "rejected": [dict(queued, id=13)], "applied": []})
+    assert sweep.run() == 0
+    out = capsys.readouterr().out
+    assert "DROPPED 1 pending candidate(s) already inactive" in out     # 99 resolves to no row
+    assert "QUEUE" not in out                                # b's rejection holds, a is already pending
+    assert sweep.main(["--approve", "all"]) == 0
+    out = capsys.readouterr().out
+    assert f"APPROVE {a} " in out and "ERROR" not in out
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert state["pending"] == [] and [x["id"] for x in state["applied"]] == [a]
+    assert [x["id"] for x in state["rejected"]] == [b]
 
 
 def test_bad_ids_leave_state_and_db_untouched(world, capsys):
@@ -191,7 +252,7 @@ def test_approve_all_reports_hand_retired_id_as_gone_not_fatal(world, capsys):
     world.db.retire_entry(a, "by hand between sweep and review")
     assert sweep.main(["--approve", "all"]) == 0
     out = capsys.readouterr().out
-    assert f"GONE #{a}" in out and f"APPROVE #{b}" in out and "SKIP" not in out
+    assert f"GONE {a}" in out and f"APPROVE {b}" in out and "SKIP" not in out
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert state["pending"] == [] and [c["id"] for c in state["applied"]] == [b]
 
@@ -210,7 +271,7 @@ def test_race_between_refresh_and_retire_is_skipped_not_fatal(world, capsys, mon
     monkeypatch.setattr(sweep.memory_db, "retire_entry", racy)
     assert sweep.main(["--approve", "all"]) == 0
     out = capsys.readouterr().out
-    assert f"SKIP #{a}" in out and f"APPROVE #{b}" in out
+    assert f"SKIP {a}" in out and f"APPROVE {b}" in out
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert state["pending"] == [] and len(state["applied"]) == 2
 
@@ -223,7 +284,7 @@ def test_review_drops_superseded_id_and_saves_state(world, capsys):
     a, b = _queue(world, "Merge pending for the widget batch (ZZ-T9-001), awaiting the review round",
                   "Merge pending for the gadget batch (ZZ-T9-001), awaiting the review round")
     res = world.db.supersede_entry(a, content="Widget batch merged 2026-09-01 (ZZ-T9-001)",
-                                   entry_type="event", scope="global")
+                                   entry_type="event", scope="simplex_mind")
     assert res.get("success"), res
     capsys.readouterr()                                      # discard the queueing run's output
     assert sweep.main(["--review"]) == 0
@@ -241,11 +302,11 @@ def test_reject_of_gone_id_is_not_an_error(world, capsys):
     world.db.retire_entry(a, "by hand")
     assert sweep.main(["--reject", str(a)]) == 0
     out = capsys.readouterr().out
-    assert f"GONE #{a}" in out and "ERROR" not in out
+    assert f"GONE {a}" in out and "ERROR" not in out
     state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
     assert state["pending"] == [] and state["rejected"] == []
     assert sweep.main(["--approve", "9999"]) == 1            # never-queued ids are still errors
-    assert "not in pending queue: #9999" in capsys.readouterr().out
+    assert "not in pending queue: 9999" in capsys.readouterr().out
 
 
 def test_review_prints_flat_table(world, capsys):

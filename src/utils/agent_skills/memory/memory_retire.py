@@ -34,7 +34,7 @@ except ImportError:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Retire a memory.db entry (close it without a successor)")
-    ap.add_argument("id", type=int, help="memory entry id")
+    ap.add_argument("id", help="memory entry id: a text id (SIMP-M-D1-012) or an id from before v7 (471, #471)")
     ap.add_argument("--reason", required=True,
                     help="why it no longer holds — stored on the row as 'retired <date>: <reason>'")
     ap.add_argument("--json", action="store_true", help="print the result as JSON (last line)")
@@ -42,7 +42,7 @@ def main(argv=None) -> int:
 
     result = retire_entry(args.id, args.reason)
     if result.get("success"):
-        print(f"OK retired #{args.id}: {args.reason.strip()}")
+        print(f"OK retired {result['entry']['id']}: {args.reason.strip()}")
     else:
         print(f"ERROR {result.get('error')}")
     if args.json:

@@ -27,7 +27,7 @@ The SessionStart digest and `doctor.py` classify the checkout (`doctor.classify_
 | **Lost config** | no config, but `projects.yaml` or recorded tickets/memory exist | Run `python3 src/utils/agent_skills/init.py --mark-onboarded`; do **not** re-onboard |
 
 Empty database files do **not** count as an established machine: the session hooks create
-`hooks.db`, `tickets.db` and `memory.db` the moment Claude Code opens a fresh clone
+`hooks.db`, `tickets.db` and the simplex_mind memory store `database/memory.db` the moment Claude Code opens a fresh clone
 (SIMP-L3-002: that used to misread a brand-new Mac as "lost config").
 
 ---
@@ -90,7 +90,7 @@ It prints nine numbered steps:
 | 3 | venv | `venv/` + `requirements.txt` + `requirements-dev.txt` + editable install (`simplex` CLI); the interpreter is `venv/bin/python`, on Windows `venv/Scripts/python.exe` |
 | 4 | projects.yaml | local, gitignored: `machine: <ID>` and `projects: {}` |
 | 5 | git identity | repo-local `simplex5 <dev@simplex5.com>` unless this repo already has one (`--git-name/--git-email`); the global identity is never touched |
-| 6 | databases | `init.py`: `memory.db`, `tickets.db`, `conversation_history.db`, `logs/` |
+| 6 | databases | `init.py`: `database/memory.db` (simplex_mind's memory store), `tickets.db`, `conversation_history.db`, `logs/` |
 | 7 | embedding model | loads the memory system's embedding model once through `memory/embed_memory.py`, so the first run downloads it (about 130 MB, needs internet) here rather than in the first memory-recall hook; a failure is a `WARN` and setup continues |
 | 8 | scheduled jobs | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched. On Windows `scripts/setup_windows_tasks.ps1` registers per-user Task Scheduler tasks |
 | 9 | verify | marks onboarding complete, then runs `doctor.py` |
@@ -239,6 +239,8 @@ database. Do not create a SIMP ticket for it.
 
 **Step 6 — Seed memory** with name, description, goals and stack via `memory_write.py --scope my-project`.
 Systems the project ships go in its `simplex-systems.md`, which the digest reads while the project is active.
+
+**A computer that already has memories in the combined file** (before SIMP-D1-180): run `simplex memory split` once to see the plan, then `simplex memory split --apply`; run `simplex memory split` before pulling a commit_db project on that computer. When that project's store has already arrived through a pull, the split merges this computer's memories of that project into it (the table says `merged`). A project with `commit_db: true`: after cloning it, run `simplex project db setup <name> --apply` on this computer.
 
 **Step 7 — Fill in the ref file** (`<project>/CLAUDE.md.ref`, or the name `--ref-file` gave; step 3 wrote a
 template; `ref_file` names it).

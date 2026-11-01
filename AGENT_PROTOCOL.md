@@ -311,18 +311,18 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 ```
 (`--type note` is accepted but is daily-log-only — never persisted to memory.db.)
 
-Entries are auto-scoped to the active project; a cross-project or framework fact written on a
-project branch must pass `--scope global`, or sessions on master/develop never recall it
-(SIMP-D2-037).
+Every memory has a scope (SIMP-D1-180): a write takes the session's scope, the active project,
+else `simplex_mind`. Pass `--scope you` for a rule about how the user works (true everywhere) and
+`--scope simplex_mind` for brain development; `--scope global` is refused.
 
 **Supersede, retire, restore (SIMP-D2-093/103):** `--supersedes <ID>` replaces an earlier entry
-and closes it in the same transaction (`is_active = 0`, `superseded_by` link; same scope or
-widening to global only); `simplex memory retire <ID> --reason "..."` closes an entry that
+and closes it in the same transaction (`is_active = 0`, `superseded_by` link; with no `--scope`
+the new entry takes the old one's scope, with `--scope` the link points across); `simplex memory retire <ID> --reason "..."` closes an entry that
 stopped being true; `simplex memory restore <ID> --reason "..."` reverses either. Nothing is
 deleted — `memory_read.py --id <ID>` shows the chain. `--authored <DATE>` dates a fact by when
 it was decided. **Near-duplicate guard (SIMP-D2-094):** a plain write whose content is ≥ 0.85
 covered by an existing visible entry is refused and the message names the exits
-(`--supersedes <ID>`, `--supersedes <ID> --scope global`, `--allow-duplicate`); 0.6–0.85 warns.
+(`--supersedes <ID>`, `--supersedes <ID> --scope you`, `--allow-duplicate`); 0.6–0.85 warns.
 **Weekly retire sweep (SIMP-D2-102):** `memory_sweep.py` queues retire candidates from
 deterministic rules; the session renders them as the MANDATORY proposal table (CLAUDE.md /
 AGENTS.md Memory Protocol) and only `--approve` retires.

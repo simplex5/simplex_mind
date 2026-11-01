@@ -242,6 +242,9 @@ simplex ticket list --status open  # any ticket/memory/history tool flag works
 simplex ticket list --next 10      # the 10 open bugs to work next: critical > high > medium > low, oldest first
 simplex ticket merge <CHILD> --into <PARENT> --dry-run   # fold a ticket into the one it belongs to (--undo reverses)
 simplex memory search --query "..."
+simplex memory search --query "..." --include-retired   # also replaced, retired and expired memories, each result labelled with its state (SIMP-D1-183)
+simplex memory split               # converts the one combined memory file into one store per project (dry run: backup, copy, split, every check); --apply installs and archives the old file; run once per computer (SIMP-D1-180)
+simplex project db setup <name>    # a commit_db project: shows the .gitignore, .gitattributes, merge-driver and hook changes; --apply makes them (this computer); db pull <name> [--commit] is the safe pull; db status shows the state
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
 simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   # registers a project the project-layer way: projects.yaml entry with no branch, its ref file, simplex-systems.md and ticket database in its own folder when missing; never a brain branch or a commit (SIMP-D1-139)
@@ -258,7 +261,7 @@ simplex memory restore 180 --reason "..."   # reverse a retirement (nothing is e
 simplex memory explain "<prompt>"   # replay the memory-recall decision read-only
 simplex office up --open           # agent office: a page showing what the running subagents are doing (down / status; nothing starts it on its own)
 simplex memory explain --eval      # replay every logged recall miss: would recall show it now (HIT/MISS), plus a noise sample
-simplex memory miss 163            # log that memory #163 should have been shown (--prompt-id N / --at "<UTC>"; --list)
+simplex memory miss SIMP-M-D1-163   # log that this memory should have been shown (--prompt-id N / --at "<UTC>"; --list)
 simplex memory tree show cad --members   # the memory tree: context nodes, their keywords, the memories under them (add/move/merge/link/unlink/keywords)
 simplex memory tree maintain       # the weekly tree upkeep now: files unplaced memories, grows groups out of unsorted, builds the first tree when there is none (the memory sweep runs it every week)
 simplex memory battery run --file <yaml> --db <snapshot> --sweep   # recall scoring battery: labelled cases under scoring variants V0-V6 on a memory.db copy (snapshot | check | run); read-only on the live databases, no spend
@@ -458,10 +461,10 @@ python3 src/utils/agent_skills/memory/memory_read.py --format markdown
 
 **Automatic recall (SIMP-D2-072):** the `memory_recall.py` UserPromptSubmit hook injects up
 to four memory.db entries (about 4,000 characters) chosen by walking the memory tree with the
-keywords of the prompt, the last three turns and the tickets in play (active project + global,
+keywords of the prompt, the last three turns and the tickets in play (every scope: the session's project at full weight, `you` at 0.7, other projects at 0.6, and a project the prompt or the last three turns name, by name or by one of its ticket ids, at full weight;
 importance ≥ 6, once per session each); each names its tree path and ticket ids, and memories
 not yet sorted into the tree are matched by words and meaning only when no sorted memory
-matches well (SIMP-L3-033) with a `[memory-recall: #id topic]` marker. Treat injected entries as
+matches well (SIMP-L3-033) with a `[memory-recall: <id> topic]` marker. Treat injected entries as
 recorded background, verify anything time-sensitive, and still search explicitly when a
 prompt depends on past decisions the hook did not surface. The hook skips background-task
 completion notices - a finished subagent's report wrapped
@@ -489,12 +492,15 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 (`--type note` is accepted but is daily-log-only — it is NOT persisted to memory.db and
 will never be recalled. Use a real type for anything that must survive.)
 
-**Scope (SIMP-D2-037) — read before writing from a project branch:** entries are
-auto-scoped to the active project (`scope` column + `project:<name>` tag); sessions on
-other branches will NOT recall them. A framework-level or cross-project fact written
-while a project is active MUST pass `--scope global`, or it silently becomes invisible
-on master/develop. Recall widens with `--all-projects` on `hybrid_search.py` and
-`memory_read.py`.
+**Scopes and stores (SIMP-D1-180):** every memory has a scope: a project's name, `simplex_mind`
+(brain development, a project like any other) or `you` (rules about how the user works, true
+everywhere). A write takes the session's scope: the active project, else `simplex_mind`;
+`--scope you` or `--scope <project>` names another; `--scope global` is refused. Each scope lives in
+its own SQLite store: a project's at `<project>/database/memory.db` beside its tickets.db,
+`simplex_mind`'s at `database/memory.db`, `you` at `database/memory/you.db`. Until
+`simplex memory split --apply` has run on a computer, its memories stay in the one combined file
+`database/memory/memory.db`, and every tool reads that. Listings (`memory_read.py`, the digest,
+MEMORY.md) show the session's scope plus `you`; recall and search read every scope.
 
 **Write with ticket cross-reference:**
 ```bash
@@ -508,7 +514,7 @@ abstraction keywords. **Filing is automatic (SIMP-D1-147, user decision 2026-10-
 and no agent sorts memories.** On a built tree every write is filed as it is made: under the best
 node below a scope root that scores at least 0.60, else under `<scope>/unsorted`, printing
 `FILED under <path> (auto, …)`; `memory_write.py --path <node>` overrides it (repeatable, checked
-before the write). A memory links only under its own scope's nodes, or anywhere when global. The
+before the write). A memory links only under its own scope's nodes. The
 weekly memory sweep runs the upkeep (`simplex memory tree maintain` runs it now): it files any
 memory still unplaced, turns groups of 3 or more alike memories in `unsorted` into new nodes, and
 builds a machine's first tree on its own: `memory_tree.TREE_BUILD_READY` is set (SIMP-D1-172), and
@@ -522,19 +528,21 @@ the live one; `simplex memory battery` replays frozen labelled cases under named
 
 **Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
 entry is written with `--supersedes <ID>` — the old row is closed in the same transaction
-(`is_active = 0`, `superseded_by` link; same scope or widening to global only). A fact that
+(`is_active = 0`, `superseded_by` link). With no `--scope` the new entry takes the old one's scope; with `--scope` it can move to another scope, and the link still points across, except out of a
+`commit_db` project's store into a store that is not synced (refused: it would vanish on the other
+computer; write the new fact in the project's scope). A fact that
 simply stopped being true is closed with `simplex memory retire <ID> --reason "..."`;
 `simplex memory restore <ID> --reason "..."` reverses either. Nothing is ever deleted;
-`memory_read.py --id <ID>` shows the chain. Every plain write is scored against the existing
+`memory_read.py --id <ID>` shows the chain. Ids are text, `<PREFIX>-M-<MACHINE>-NNN` (`TBOT-M-D1-012`; `USER-M-..` for `you`, `SIMP-M-..` for simplex_mind), shown without `#`; an old number (`471`, `#471`) still resolves on the computer that wrote it. Every plain write is scored against the existing
 active entries first: ≥ 0.85 coverage on an entry the new one can see is REFUSED and the
-message names the only exits (`--supersedes <ID>`, `--supersedes <ID> --scope global`,
+message names the only exits (`--supersedes <ID>`, `--supersedes <ID> --scope you`,
 `--allow-duplicate`); 0.6–0.85 warns and proceeds. `--authored <DATE>` dates a fact by when it
 was decided rather than when it was filed.
 
 **Search memory:**
 ```bash
 python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
-python3 src/utils/agent_skills/memory/memory_read.py --id 217     # one entry with its supersede chain
+python3 src/utils/agent_skills/memory/memory_read.py --id SIMP-M-D1-217   # one entry with its supersede chain (an old 217 also works)
 ```
 
 **Sync MEMORY.md from database:**
@@ -596,6 +604,18 @@ Reply with ids to flip, or "run it".
 - `rec` is `keep` or `retire`; `why` ≤ 8 words. Start from the tool's `default_rec` /
   `default_why` and override after reading the entry — the override is what `why` explains.
 - Rows sort `keep` first, then rule rank (closed-ticket, duplicate-of, stale-event), then id.
+
+**Projects that commit their databases (SIMP-D1-180):** a projects.yaml entry with
+`commit_db: true` keeps its `database/tickets.db` and `database/memory.db` in its own git repo.
+`simplex project db setup <name>` shows the changes, `--apply` makes them on this computer
+(.gitignore, .gitattributes `merge=simplex-db`, the merge driver, a pre-commit checkpoint, a
+post-commit index realign, post-merge integrity checks); run it again on each computer after
+cloning. The merge driver combines both computers' rows by id on pull: no edit is lost, both
+computers end the same, and on any failure git keeps this computer's copy and reports a conflict.
+Pull with `simplex project db pull <name>` (it refuses while a database has unflushed or
+uncommitted changes; `--commit` commits just the two databases first). A commit of only the
+databases needs `git add database/tickets.db database/memory.db` first. Only the user switches a
+project on and pushes.
 
 **Direct MEMORY.md edits** (for curated, human-readable notes):
 - Use Read + Edit tools on `database/memory/MEMORY.md`.
@@ -1044,7 +1064,7 @@ Rules:
 - Always include **Branch**, **Commit**, and **Ticket** lines, even when the answer is "nothing done".
 - Always include **DB** line. If the turn contained a user decision, correction, or
   preference, or a new/changed system, the DB line MUST cite the memory id written this turn
-  (e.g. `wrote memory #75`). `no db write` is only valid when none of those occurred — filling
+  (e.g. `wrote memory SIMP-M-D1-075`). `no db write` is only valid when none of those occurred — filling
   it in truthfully does not discharge the obligation to write the memory.
 - **Notes** is optional — only include if something actionable or surprising.
 - Always include **Commands:** as a persistent cheatsheet.
@@ -1155,8 +1175,10 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── office/                            ← agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)
 ├── testing/                           ← manual-test checklists by day (develop only; stripped from master by merge-master)
 ├── database/
+│   ├── memory.db                      ← simplex_mind's own memory store (each project's is <project>/database/memory.db)
 │   ├── memory/
-│   │   ├── memory.db                  ← structured memory (SQLite)
+│   │   ├── memory.db                  ← the combined memory file until `simplex memory split --apply` (then archive/)
+│   │   ├── you.db                     ← the user's working rules (scope you)
 │   │   ├── MEMORY.md                  ← curated persistent memory
 │   │   ├── systems.md                 ← system inventory
 │   │   └── logs/                      ← daily logs (YYYY-MM-DD.md)
@@ -1168,7 +1190,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
 └── src/utils/agent_skills/
-    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py, memory_retire/restore/sweep.py, memory_tree*.py, recall_battery.py, recall_eval.py)
+    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py, memory_retire/restore/sweep.py, memory_tree*.py, recall_battery.py, recall_eval.py, memory_split.py)
     ├── tickets/                       ← ticket tools (incl. ticket_merge.py, pretooluse_gate.py ticket-gate hook; closure guard, findings and merge live in ticket_db.py)
     ├── conversation/                  ← conversation history tools (incl. conversation_purge)
     ├── git_commit.py                  ← git operations
@@ -1184,6 +1206,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
     ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
+    ├── project_db_git.py              ← merge driver and simplex project db setup/pull/status for commit_db projects
     ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)
     ├── local_ci.py                    ← simplex ci: local CI per machine in a fresh clone, posted as GitHub commit status local-ci/<os>; merge-master reads it
     ├── init.py                        ← project bootstrapper (--mark-onboarded)

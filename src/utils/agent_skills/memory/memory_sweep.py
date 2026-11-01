@@ -20,7 +20,7 @@ Rules (rank order; one candidate per entry, the first rule that matches):
                     NOT closed — no proposal.
     duplicate-of    a NEWER active entry covers >= DUP_COVERAGE of this one's
                     content tokens (memory_db.find_similar_entries) and is
-                    visible wherever this one is (same scope, or global).
+                    visible wherever this one is (same scope, or 'you').
                     The OLDER entry is proposed.
     stale-event     type event, COALESCE(authored_at, created_at) older than
                     STALE_EVENT_DAYS, importance <= STALE_EVENT_MAX_IMPORTANCE
@@ -154,19 +154,27 @@ def _authored(row: dict) -> str:
 def load_pool() -> list:
     """Every entry a rule may look at: active, no validity end, not
     superseded, not a never-proposed type. Any scope (the sweep is a
-    machine-wide chore, not a project view)."""
-    conn = memory_db.get_connection()
-    try:
-        placeholders = ",".join("?" * len(NEVER_PROPOSED_TYPES))
-        rows = conn.execute(
-            "SELECT id, type, content, importance, tags, scope, context, created_at, authored_at "
-            "FROM memory_entries "
-            "WHERE is_active = 1 AND expires_at IS NULL AND superseded_by IS NULL "
-            f"AND type NOT IN ({placeholders}) ORDER BY id",
-            NEVER_PROPOSED_TYPES).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+    machine-wide chore, not a project view): every store, oldest written
+    first (created_at; a file's own rowid order within one time)."""
+    placeholders = ",".join("?" * len(NEVER_PROPOSED_TYPES))
+    rows = [dict(r) for r in memory_db.read_scopes(
+        None,
+        "SELECT id, type, content, importance, tags, scope, context, created_at, authored_at "
+        "FROM memory_entries "
+        "WHERE is_active = 1 AND expires_at IS NULL AND superseded_by IS NULL "
+        f"AND type NOT IN ({placeholders}) ORDER BY created_at, rowid",
+        NEVER_PROPOSED_TYPES)]
+    rows.sort(key=lambda r: str(r["created_at"] or ""))   # across stores; stable within one
+    return rows
+
+
+def _rowids() -> dict:
+    """id -> its place in the order entries were written in (created_at,
+    then the file's rowid: rowid is per store since SIMP-D1-180). Ids
+    themselves are never compared."""
+    rows = sorted(((str(r[1] or ""), n, r[0]) for n, r in enumerate(memory_db.read_scopes(
+        None, "SELECT id, created_at FROM memory_entries ORDER BY created_at, rowid"))))
+    return {entry_id: place for place, (_, _, entry_id) in enumerate(rows)}
 
 
 def cited_tickets(row: dict) -> list:
@@ -232,18 +240,20 @@ def rule_closed_ticket(row: dict, lookup=None) -> str:
     return f"cites {', '.join(closed)}; reads as pending"
 
 
-def rule_duplicate_of(row: dict, by_id: dict) -> str:
-    """Reason string when a NEWER active entry covers this one, '' otherwise."""
+def rule_duplicate_of(row: dict, by_id: dict, order: dict = None) -> str:
+    """Reason string when a NEWER active entry covers this one, '' otherwise.
+    Newer = written later: `order` maps id -> rowid (None = read it)."""
+    order = _rowids() if order is None else order
     hits = memory_db.find_similar_entries(row.get("content") or "", min_coverage=DUP_COVERAGE, limit=5)
-    my_scope = row.get("scope") or "global"
+    seen = memory_db.visible_scopes(row.get("scope") or memory_db.BRAIN_SCOPE)
     for h in hits:
-        if h["id"] <= row["id"]:
+        if order.get(h["id"], -1) <= order.get(row["id"], -1):
             continue                      # older or itself — the older one is the candidate
-        if h["scope"] not in (my_scope, "global"):
+        if seen is not None and h["scope"] not in seen:
             continue                      # the twin is invisible where this one is seen
         newer = by_id.get(h["id"])
         when = f" ({_authored(newer)})" if newer else ""
-        return f"{int(round(h['coverage'] * 100))}% covered by #{h['id']}{when}"
+        return f"{int(round(h['coverage'] * 100))}% covered by {h['id']}{when}"
     return ""
 
 
@@ -266,7 +276,7 @@ def _candidate(row: dict, rule: str, reason: str) -> dict:
         "id": row["id"], "rule": rule, "reason": reason,
         "snippet": memory_db._snippet(row.get("content")),
         "type": row.get("type"), "importance": row.get("importance"),
-        "authored": _authored(row), "scope": row.get("scope") or "global",
+        "authored": _authored(row), "scope": row.get("scope") or memory_db.BRAIN_SCOPE,
     }
 
 
@@ -277,6 +287,7 @@ def mine_candidates(state: dict, now: datetime = None):
     now = now or datetime.now(timezone.utc)
     pool = load_pool()
     by_id = {r["id"]: r for r in pool}
+    order = _rowids()
     rejected = {(c["id"], c["rule"]) for c in state.get("rejected", [])}
     pending_ids = {c["id"] for c in state.get("pending", [])}
     buckets = {rule: [] for rule in RULES}
@@ -289,7 +300,7 @@ def mine_candidates(state: dict, now: datetime = None):
             if rule == "closed-ticket":
                 reason = rule_closed_ticket(row)
             elif rule == "duplicate-of":
-                reason = rule_duplicate_of(row, by_id)
+                reason = rule_duplicate_of(row, by_id, order)
             else:
                 reason = rule_stale_event(row, now)
             if reason:
@@ -297,24 +308,28 @@ def mine_candidates(state: dict, now: datetime = None):
                 break
     ranked = []
     for rule in RULES:
-        ranked.extend(sorted(buckets[rule], key=lambda c: (c["authored"], c["id"])))
+        # Stable: equal dates keep the pool's order, oldest written first.
+        ranked.extend(sorted(buckets[rule], key=lambda c: c["authored"]))
     room = max(0, MAX_PENDING - len(state.get("pending", [])))
     return ranked[:room], len(pool)
 
 
 def refresh_pending(state: dict) -> int:
     """Drop pending items whose entry is no longer active (retired or
-    superseded by hand since the last run). Returns the number dropped."""
+    superseded by hand since the last run). Returns the number dropped.
+    First every pending and rejected id is made the stored text id: a queue
+    written before v7 holds old integer ids (memory_db's resolver); one that
+    no longer resolves is kept as text, and a pending one is dropped."""
+    if not state.get("pending") and not state.get("rejected"):
+        return 0
+    for c in state.get("pending", []) + state.get("rejected", []):
+        c["id"] = memory_db.resolve_id(c["id"]) or str(c["id"])
     if not state.get("pending"):
         return 0
-    conn = memory_db.get_connection()
-    try:
-        ids = [c["id"] for c in state["pending"]]
-        placeholders = ",".join("?" * len(ids))
-        live = {r[0] for r in conn.execute(
-            f"SELECT id FROM memory_entries WHERE is_active = 1 AND id IN ({placeholders})", ids)}
-    finally:
-        conn.close()
+    ids = [c["id"] for c in state["pending"]]
+    placeholders = ",".join("?" * len(ids))
+    live = {r[0] for r in memory_db.read_scopes(
+        None, f"SELECT id FROM memory_entries WHERE is_active = 1 AND id IN ({placeholders})", ids)}
     kept = [c for c in state["pending"] if c["id"] in live]
     dropped = len(state["pending"]) - len(kept)
     state["pending"] = kept
@@ -347,7 +362,7 @@ def run(dry_run: bool = False) -> int:
     queued, n = mine_candidates(state)
     for c in queued:
         c["queued_at"] = _now()
-        print(f"QUEUE #{c['id']} {c['rule']}: {c['reason']}  [{c['type']}, imp {c['importance']}, {c['authored']}]")
+        print(f"QUEUE {c['id']} {c['rule']}: {c['reason']}  [{c['type']}, imp {c['importance']}, {c['authored']}]")
     summary = (f"scanned {n} active entries: {len(queued)} queued for review, "
                f"{len(state['pending'])} already pending")
     print(summary)
@@ -356,7 +371,7 @@ def run(dry_run: bool = False) -> int:
         print("DRY RUN — nothing written.")
         return 0
     for c in queued:
-        journal(f"QUEUE #{c['id']} {c['rule']}: {c['reason']}")
+        journal(f"QUEUE {c['id']} {c['rule']}: {c['reason']}")
     state["pending"].extend(queued)
     state["last_run"] = _now()
     state["last_run_summary"] = summary
@@ -394,19 +409,16 @@ def _full_content(ids: list) -> dict:
     counts for every review)."""
     if not ids:
         return {}
-    conn = memory_db.get_connection()
-    try:
-        placeholders = ",".join("?" * len(ids))
-        rows = conn.execute(
-            f"SELECT id, content FROM memory_entries WHERE id IN ({placeholders})", ids).fetchall()
-        return {r[0]: r[1] for r in rows}
-    finally:
-        conn.close()
+    placeholders = ",".join("?" * len(ids))
+    return {r[0]: r[1] for r in memory_db.read_scopes(
+        None, f"SELECT id, content FROM memory_entries WHERE id IN ({placeholders})", ids)}
 
 
 def _sorted_pending(pending: list) -> list:
+    """By rule rank, then oldest written first (rowid)."""
     rank = {r: i for i, r in enumerate(RULES)}
-    return sorted(pending, key=lambda c: (rank.get(c["rule"], len(RULES)), c["id"]))
+    order = _rowids() if pending else {}
+    return sorted(pending, key=lambda c: (rank.get(c["rule"], len(RULES)), order.get(c["id"], -1)))
 
 
 def _table(rows: list, headers: list) -> str:
@@ -460,18 +472,30 @@ def review(as_json: bool = False) -> int:
     return 0
 
 
-def _parse_ids(specs: list, pending_ids: set):
-    """('all' | ids) -> set of ints; unparseable tokens are returned as errors."""
-    wanted, errors = set(), []
+_ID_TOKEN = re.compile(r"#?\d+|[A-Z0-9]+-M-[A-Z0-9]+-\d+", re.IGNORECASE)
+
+
+def _parse_ids(specs: list, pending_ids: list):
+    """('all' | ids) -> the stored text ids, in the order named ('all' = the
+    queue's order); a leading # is dropped (#SIMP-M-D1-012, #471); an old
+    integer id (471, #471) is resolved through memory_db, one that does not
+    resolve stays as typed (it is then not in the queue). Tokens that are no
+    id form are returned as errors."""
+    wanted, errors = [], []
+    if not specs:
+        return wanted, errors
     for spec in specs or []:
         s = str(spec).strip()
+        if s.startswith("#"):
+            s = s[1:].strip()      # #471 and #SIMP-M-D1-012 alike (F5)
         if s.lower() == "all":
-            wanted |= pending_ids
-            continue
-        try:
-            wanted.add(int(s.lstrip("#")))
-        except ValueError:
+            found = list(pending_ids)
+        elif _ID_TOKEN.fullmatch(s):
+            found = [memory_db.resolve_id(s) or s]
+        else:
             errors.append(f"ERROR: not an id: {s}")
+            continue
+        wanted += [i for i in found if i not in wanted]
     return wanted, errors
 
 
@@ -487,28 +511,28 @@ def resolve_many(approve_specs: list, reject_specs: list) -> int:
     (superseded, retired) are dropped from the queue first and reported as
     GONE — naming one is not an error, it is the queue catching up."""
     state = load_state()
-    was_pending = {c["id"] for c in state.get("pending", [])}
-    refresh_pending(state)
+    before = list(state.get("pending", []))
+    refresh_pending(state)          # makes every queued id a stored text id first
     pending = {c["id"]: c for c in state.get("pending", [])}
-    gone = was_pending - set(pending)
-    approve, errors = _parse_ids(approve_specs, set(pending))
-    reject, more = _parse_ids(reject_specs, set(pending))
+    gone = [c["id"] for c in before if c["id"] not in pending]
+    approve, errors = _parse_ids(approve_specs, list(pending))
+    reject, more = _parse_ids(reject_specs, list(pending))
     errors += more
-    for i in sorted(approve & reject):
-        errors.append(f"ERROR: named in both --approve and --reject: #{i}")
-    for i in sorted((approve | reject) - set(pending) - gone):
-        errors.append(f"ERROR: not in pending queue: #{i}")
+    for i in [i for i in approve if i in reject]:
+        errors.append(f"ERROR: named in both --approve and --reject: {i}")
+    for i in [i for i in approve + [r for r in reject if r not in approve] if i not in pending and i not in gone]:
+        errors.append(f"ERROR: not in pending queue: {i}")
     if errors:
         for line in errors:
             print(line)
         print("Nothing applied — fix the id list and rerun.")
         return 1
-    for i in sorted(gone):
-        line = f"GONE #{i} already inactive (superseded or retired by hand) — dropped from the queue"
+    for i in gone:
+        line = f"GONE {i} already inactive (superseded or retired by hand) — dropped from the queue"
         journal(line)
         print(line)
-    approve -= gone
-    reject -= gone
+    approve = {i for i in approve if i not in gone}
+    reject = {i for i in reject if i not in gone}
 
     today = _today()
     for cid in [c["id"] for c in state["pending"] if c["id"] in approve]:
@@ -519,14 +543,14 @@ def resolve_many(approve_specs: list, reject_specs: list) -> int:
         c["retire_result"] = "retired" if res.get("success") else f"skipped: {res.get('error')}"
         state["applied"].append(c)
         verdict = "APPROVE" if res.get("success") else "SKIP"
-        line = f"{verdict} #{cid} {c['rule']}: {c['reason']}" + ("" if res.get("success") else f" — {res.get('error')}")
+        line = f"{verdict} {cid} {c['rule']}: {c['reason']}" + ("" if res.get("success") else f" — {res.get('error')}")
         journal(line)
         print(line)
     for cid in [c["id"] for c in state["pending"] if c["id"] in reject]:
         c = pending[cid]
         c["rejected_at"] = _now()
         state["rejected"].append(c)
-        line = f"REJECT #{cid} {c['rule']}: {c['reason']}"
+        line = f"REJECT {cid} {c['rule']}: {c['reason']}"
         journal(line)
         print(line)
     state["pending"] = [c for c in state["pending"] if c["id"] not in approve | reject]

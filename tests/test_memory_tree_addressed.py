@@ -5,7 +5,7 @@ subject / ticket) on a copy of memory.db, for the recall benchmark. Rulings
 looked up where its prefix routes and a ticket not found still gets a node
 (R2); the path sits under the memory's own scope (R3); a copy that already
 holds a tree is refused (R4). Every test runs on a temp memory.db ("live")
-and its copy, a fake projects.yaml (scopes 'global', 'alpha'), fixture ticket
+and its copy, a fake projects.yaml (scopes 'simplex_mind', 'you', 'alpha'), fixture ticket
 DBs and a stubbed embedding backend: no model is loaded."""
 import sqlite3
 from pathlib import Path
@@ -154,23 +154,23 @@ def test_a_memory_with_two_tickets_links_under_both(addr):
 def test_a_memory_with_no_ticket_goes_to_unsorted(addr):
     from memory import memory_tree
     m = _mem(addr, "a stray thought with no ticket", tags=["project:alpha"])
-    g = _mem(addr, "a global thought", scope="global")
+    g = _mem(addr, "a global thought", scope="simplex_mind")
     copy, result = _build(addr)
     assert _links(copy, m) == ["alpha/unsorted"]
-    assert _links(copy, g) == ["global/unsorted"]
+    assert _links(copy, g) == ["simplex_mind/unsorted"]
     assert _nodes(copy)["alpha/unsorted"]["description"] == memory_tree.UNSORTED_DESCRIPTION
     assert (result["ticketed"], result["unsorted"]) == (0, 2)
     assert result["scopes"] == {"alpha": {"nodes": 1, "memories": 1, "unsorted": 1},
-                                "global": {"nodes": 1, "memories": 1, "unsorted": 1}}
+                                "simplex_mind": {"nodes": 1, "memories": 1, "unsorted": 1}}
 
 
 def test_ticket_routes_by_its_prefix_and_the_path_by_the_memory_scope(addr):
     _ticket(addr, "alpha", "ALPH-T9-001", "Chase stalls", subject="mob-combat")
     _ticket(addr, "simplex_mind", "SIMP-T9-010", "Tree design", subject="memory-tree")
-    g = _mem(addr, "a global note about the chase", scope="global", tags=["ALPH-T9-001"])
+    g = _mem(addr, "a global note about the chase", scope="simplex_mind", tags=["ALPH-T9-001"])
     a = _mem(addr, "an alpha note about the brain tree", tags=["SIMP-T9-010"])
     copy, result = _build(addr)
-    assert _links(copy, g) == ["global/mob-combat/alph-t9-001"]
+    assert _links(copy, g) == ["simplex_mind/mob-combat/alph-t9-001"]
     assert _links(copy, a) == ["alpha/memory-tree/simp-t9-010"]
     assert result["not_found"] == []
 
@@ -349,13 +349,13 @@ def test_cli_prints_the_summary(addr, capsys):
     _mem(addr, "the chase stalls", tags=["ALPH-T9-001"])
     _mem(addr, "never minted", tags=["ALPH-T9-099"])
     _mem(addr, "no ticket here")
-    _mem(addr, "a global thought", scope="global")
+    _mem(addr, "a global thought", scope="simplex_mind")
     copy = _copy(addr)
     assert memory_tree_cli.main(["address", "--db", str(copy)]) == 0
     assert capsys.readouterr().out.splitlines() == [
         f"OK addressed tree built on {copy}: 5 nodes, 2 memories under a ticket node, 2 under unsorted",
         "  alpha: 4 nodes, 3 memories (1 unsorted)",
-        "  global: 1 nodes, 1 memories (1 unsorted)",
+        "  simplex_mind: 1 nodes, 1 memories (1 unsorted)",
         "WARN 1 ticket ids not found: ALPH-T9-099",
     ]
 

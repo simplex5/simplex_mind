@@ -31,6 +31,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 sys_path_entry = str(Path(__file__).parent)
 if sys_path_entry not in sys.path:
@@ -47,6 +48,7 @@ except ImportError:
     import project_resolver
 
 OK, WARN, FAIL = "ok", "warn", "fail"
+INFO = "info"        # worth knowing, nothing to do: never counted as a warning or a failure
 HOUSE_IDENTITY = ("simplex5", "dev@simplex5.com")
 
 
@@ -64,15 +66,95 @@ def classify_onboarding(root: Path = REPO_ROOT) -> str:
     # create empty memory.db/tickets.db (and the Stop hook fills
     # conversation_history.db) before anyone checks, so a fresh clone opened in
     # Claude Code looked established (SIMP-L3-002). Only recorded work counts.
+    # Memories count in the combined file and in every store of the split
+    # layout (SIMP-D1-180), where a fresh clone starts.
     evidence = [
         (root / "database" / "memory" / "memory.db", "memory_entries"),
         (root / "database" / "tickets.db", "tickets"),
-    ]
+    ] + [(path, "memory_entries") for _, path in _split_stores(root)]
     return "lost_config" if any(_has_rows(db, t) for db, t in evidence) else "fresh_clone"
 
 
+def _combined_memory(root: Path) -> Optional[Path]:
+    """<root>/database/memory/memory.db while it is the combined memory file:
+    memory_db's layout rule (it holds memory rows, or cannot be read so its
+    error shows); None otherwise (missing, empty or no rows: the split
+    layout, SIMP-D1-180)."""
+    from memory import memory_db
+    old = root / "database" / "memory" / "memory.db"
+    return old if memory_db._holds_memories(old) else None
+
+
+def _split_stores(root: Path) -> list:
+    """[(scope, path)] of the split layout's memory stores under `root` that
+    exist (SIMP-D1-180): 'you', 'simplex_mind', each project <root>/projects.yaml
+    registers and every file in the scopes folder, at
+    project_resolver.get_memory_db_path's paths (the brain's own taken
+    relative to `root`, so a test's root reads its own); each file once."""
+    resolver_root = Path(project_resolver._REPO_ROOT)
+
+    def at_root(path) -> Path:
+        try:
+            return root / Path(path).relative_to(resolver_root)
+        except ValueError:
+            return Path(path)
+
+    from memory import memory_db
+    names = ["you", "simplex_mind"] + [p["name"] for p in _root_projects(root)
+                                       if p["name"] not in ("you", "simplex_mind")]
+    found, seen = [], set()      # a store whose folder cannot be entered is listed: its check says why (F31)
+    for name in names:
+        try:
+            path = at_root(project_resolver.get_memory_db_path(name))
+        except ValueError:
+            continue
+        if memory_db._store_exists(path) and path not in seen:
+            found.append((name, path))
+            seen.add(path)
+    scopes_dir = at_root(project_resolver.get_memory_scopes_dir())
+    try:
+        extra = sorted(scopes_dir.glob("*.db")) if scopes_dir.is_dir() else []
+    except OSError:
+        extra = []
+    if extra:
+        for path in extra:
+            if memory_db._store_exists(path) and path not in seen:
+                found.append((path.stem, path))
+                seen.add(path)
+    return found
+
+
+def stray_combined(root: Path) -> Optional[str]:
+    """The problem text when <root>/database/memory/memory.db holds memories
+    while stores that only `simplex memory split` writes hold some too (the
+    'you' and simplex_mind stores, the scopes folder, a project that is not
+    commit_db; a commit_db project's store can arrive through git before this
+    computer splits): code from before the split (an older brain branch)
+    made the combined file again, and while it holds rows every tool reads it
+    alone (review minor 6, SIMP-D1-180). None otherwise."""
+    combined = _combined_memory(root)
+    if combined is None:
+        return None
+    synced = {p["name"] for p in _root_projects(root) if project_resolver.flag_on(p.get("commit_db"))}
+    held = [(scope, path) for scope, path in _split_stores(root)
+            if scope not in synced and path != combined and _has_rows(path, "memory_entries")]
+    if not held:
+        return None
+    return (f"{combined} holds memories again although memory is split ({', '.join(s for s, _ in held)} "
+            f"store(s) hold memories too, e.g. {held[0][1]}): every tool reads only that file while it has rows, "
+            f"so the stores' memories are out of recall and new writes land in it (code from before the split, "
+            f"such as an older brain branch, made it)")
+
+
+STRAY_COMBINED_FIX = ("move it out of the way: mv database/memory/memory.db database/memory/archive/stray-memory.db "
+                      "(nothing is deleted), then write again any memory in it that the stores lack")
+
+
 def _has_rows(db_path: Path, table: str) -> bool:
-    if not db_path.exists():
+    try:
+        if not db_path.exists():
+            return False
+    except OSError:          # its folder cannot be entered: no evidence either way
         return False
     try:
         return _count_ro(db_path, f"SELECT EXISTS(SELECT 1 FROM {table})")[0] == 1
@@ -170,15 +252,151 @@ def check_ticket_dbs(root: Path) -> dict:
     return _result("tickets", OK, "; ".join(parts))
 
 
-def check_memory_db(root: Path) -> dict:
-    db = root / "database" / "memory" / "memory.db"
-    if not db.exists():
-        return _result("memory", FAIL, "memory.db missing", "run: python3 src/utils/agent_skills/init.py")
-    try:
-        n, last = _count_ro(db, "SELECT COUNT(*), MAX(created_at) FROM memory_entries")
+def check_memory_db(root: Path):
+    """The combined memory.db while it holds memories: one result, as before
+    the split. The split layout (SIMP-D1-180): a "memory" result (FAIL when
+    the simplex_mind store is missing, which init.py creates), then one
+    "memory store <scope>" result per store file: its schema version, its
+    integrity_check and foreign_key_check, its entries."""
+    db = _combined_memory(root)
+    if db is not None:
+        try:
+            n, last = _count_ro(db, "SELECT COUNT(*), MAX(created_at) FROM memory_entries")
+        except sqlite3.Error as e:
+            return _result("memory", FAIL, f"unreadable ({e})", "restore from simplex backup")
+        stray = stray_combined(root)
+        if stray:
+            return _result("memory", FAIL, f"{n} entries in the combined file: {stray}", STRAY_COMBINED_FIX)
         return _result("memory", OK, f"{n} entries, last write {str(last)[:10] if last else 'never'}")
+    stores = _split_stores(root)
+    results = [_check_store(scope, path) for scope, path in stores]
+    total = sum(r.pop("entries", 0) or 0 for r in results)
+    last = max((x for x in (r.pop("last", None) for r in results) if x), default=None)
+    if "simplex_mind" not in [scope for scope, _ in stores]:
+        head = _result("memory", FAIL, "the simplex_mind store is missing (memory is one store per scope)",
+                       "run: python3 src/utils/agent_skills/init.py")
+    else:
+        head = _result("memory", OK, f"{total} entries in {len(stores)} store(s), last write "
+                                     f"{str(last)[:10] if last else 'never'}")
+    return [head] + results
+
+
+def _check_store(scope: str, path: Path) -> dict:
+    """One store file: schema version against memory_db's migrations,
+    integrity_check, foreign_key_check, its entries (keys entries and last
+    for check_memory_db's total, taken out before the result is shown)."""
+    from memory import memory_db
+    name = f"memory store {scope}"
+    current = memory_db.MIGRATIONS[-1][0]
+    try:
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            (version,) = con.execute("PRAGMA user_version").fetchone()
+            (integrity,) = con.execute("PRAGMA integrity_check").fetchone()
+            fk_rows = con.execute("PRAGMA foreign_key_check").fetchall()
+            n, last = con.execute("SELECT COUNT(*), MAX(created_at) FROM memory_entries").fetchone()
+        finally:
+            con.close()
     except sqlite3.Error as e:
-        return _result("memory", FAIL, f"unreadable ({e})", "restore from simplex backup")
+        return _result(name, FAIL, f"{path}: unreadable ({e})", "restore from simplex backup")
+    problems = []
+    if integrity != "ok":
+        problems.append(f"integrity_check says {integrity!r}")
+    if fk_rows:
+        problems.append(f"{len(fk_rows)} foreign-key violation(s)")
+    if version > current:
+        problems.append(f"schema v{version} is newer than this code's v{current}")
+    if problems:
+        return _result(name, FAIL, f"{path}: " + "; ".join(problems),
+                       "restore from simplex backup, or update this checkout")
+    detail = f"{n} entries, schema v{version}, integrity and foreign keys clean"
+    if version < current:
+        result = _result(name, WARN, f"{detail}; behind v{current}",
+                         "it migrates on its next open (any simplex memory command)")
+    else:
+        result = _result(name, OK, detail)
+    result.update(entries=n, last=last)
+    return result
+
+
+SPLIT_WORK_DAYS = 7    # a simplex memory split work folder older than this is reported
+
+
+def _size(path: Path) -> int:
+    """Bytes of a file, or of every file under a folder."""
+    if path.is_file():
+        return path.stat().st_size
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+
+
+def _human(size: int) -> str:
+    if size < 1024:
+        return f"{size} bytes"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KiB"
+    return f"{size / (1024 * 1024):.1f} MiB"
+
+
+def check_memory_split_leftovers(root: Path) -> list:
+    """What simplex memory split leaves (SIMP-D1-180, piece 4), as INFO: each
+    database/memory/split-work/<UTC> folder older than SPLIT_WORK_DAYS days
+    (by its name, else its modification time) with its size, and each file in
+    database/memory/archive/ (the archived combined file, kept by design).
+    [] when there is neither."""
+    from datetime import datetime, timedelta, timezone
+    memory = root / "database" / "memory"
+    out = []
+    work = memory / "split-work"
+    if work.is_dir():
+        cutoff = datetime.now(timezone.utc) - timedelta(days=SPLIT_WORK_DAYS)
+        for folder in sorted(p for p in work.iterdir() if p.is_dir()):
+            try:
+                made = datetime.strptime(folder.name[:16], "%Y%m%d-%H%M%SZ").replace(tzinfo=timezone.utc)
+            except ValueError:
+                made = datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc)
+            if made < cutoff:
+                out.append(_result("memory split work", INFO,
+                                   f"{folder} ({_human(_size(folder))}), left by simplex memory split on "
+                                   f"{made:%Y-%m-%d}",
+                                   "nothing needs it once the split is checked; delete the folder when you like"))
+    archive = memory / "archive"
+    if archive.is_dir():
+        for path in sorted(p for p in archive.iterdir() if p.is_file() and p.name.endswith("-memory.db")):
+            out.append(_result("memory archive", INFO,
+                               f"{path} ({_human(_size(path))}): archived combined memory file, kept by design"))
+    return out
+
+
+def check_memory_ids(root: Path) -> list:
+    """A memory id active in two stores of the split layout (SIMP-D1-180,
+    ruling #695): it can follow a merge where one computer moved a memory to
+    another store while the other edited it. WARN per id, naming both stores;
+    OK with two stores or more and none; [] with fewer (or the combined
+    file). A store that cannot be read is left to its own check."""
+    if _combined_memory(root) is not None:
+        return []
+    stores = _split_stores(root)
+    if len(stores) < 2:
+        return []
+    where = {}
+    for scope, path in stores:
+        try:
+            con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+            try:
+                ids = [r[0] for r in con.execute("SELECT id FROM memory_entries WHERE is_active = 1")]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        for entry_id in ids:
+            where.setdefault(entry_id, []).append(f"{scope} ({path})")
+    twice = sorted((i, s) for i, s in where.items() if len(s) > 1)
+    if not twice:
+        return [_result("memory ids", OK, f"no memory id active in two of {len(stores)} stores")]
+    return [_result("memory ids", WARN, f"{entry_id} is active in {' and '.join(found)}",
+                    "the two rows came from a merge: compare them, keep the right one active and close the "
+                    f"other in its store (simplex memory read --id {entry_id} shows one of them only)")
+            for entry_id, found in twice]
 
 
 def check_conversation_db(root: Path) -> dict:
@@ -486,7 +704,7 @@ def _root_projects(root: Path) -> list:
         projects.append({"name": name, "path": str(Path(str(cfg.get("path", ""))).expanduser()),
                          "ticket_prefix": cfg.get("ticket_prefix", name.upper()[:4]),
                          "ref_file": cfg.get("ref_file"), "branch": cfg.get("branch"),
-                         "manifest": cfg.get("manifest")})
+                         "manifest": cfg.get("manifest"), "commit_db": cfg.get("commit_db", False)})
     return projects
 
 
@@ -834,6 +1052,43 @@ def check_project_repos(root: Path) -> dict:
     return _result(name, OK, f"{checked} project repo(s) with a remote: nothing unpushed")
 
 
+def check_project_db_git(root: Path) -> list:
+    """Each `commit_db: true` project (SIMP-D1-180) whose merge driver or
+    hooks are missing on this computer (the second computer after cloning):
+    WARN with the setup command. OK when every one is wired; [] when no
+    project commits its databases."""
+    try:
+        from . import project_db_git
+    except ImportError:
+        import project_db_git
+    projects = [p for p in _root_projects(root)
+                if p["name"] != "simplex_mind" and project_resolver.flag_on(p.get("commit_db"))]
+    if not projects:
+        return []
+    out = []
+    for project in projects:
+        state = project_db_git.local_state(project)
+        command = project_db_git.setup_command(project["name"])
+        if state["repo"]:
+            # The setup refuses a missing folder or one that is no git repo: the repo comes first.
+            path = project["path"]
+            if Path(path).is_dir() and any(Path(path).iterdir()):   # git will not clone into a folder with files
+                remedy = (f"git cannot clone into a folder that is not empty: move {path} aside, clone the "
+                          f"project's repo to {path}, copy back what the clone lacks, then {command}")
+            else:
+                remedy = f"clone the project's repo to {path} (or correct its path in projects.yaml), then {command}"
+            out.append(_result("project databases", WARN, f"{project['name']}: {state['repo']}", remedy))
+            continue
+        problems = project_db_git.local_problems(state)
+        if problems:
+            out.append(_result("project databases", WARN,
+                               f"{project['name']}: on this computer " + "; ".join(problems), command))
+    if not out:
+        out.append(_result("project databases", OK, f"{_cut([p['name'] for p in projects], 5)}: merge driver and "
+                                                     f"hooks set on this computer"))
+    return out
+
+
 def _local_mcp_servers(root: Path) -> list:
     """The MCP servers in ~/.claude.json's local scope for the brain folder.
     Raises OSError or ValueError when the file exists but cannot be read."""
@@ -941,7 +1196,9 @@ def check_memory_tree(root: Path) -> dict:
     recorded an error. Read-only; a missing memory.db is check_memory_db's."""
     name = "memory tree"
     from memory import memory_tree
-    status = memory_tree.tree_status(root / "database" / "memory" / "memory.db")
+    # The combined file when there is one, and every store of the split layout (SIMP-D1-180).
+    old = root / "database" / "memory" / "memory.db"
+    status = memory_tree.tree_status(([old] if old.exists() else []) + [p for _, p in _split_stores(root)])
     if not status["success"]:
         return _result(name, WARN, f"unreadable ({status['error']})", "restore from simplex backup")
     if not status["exists"]:
@@ -967,7 +1224,8 @@ def check_memory_tree(root: Path) -> dict:
               f"{status['unsorted']} in unsorted, last upkeep {last}")
     # A memory of a scope projects.yaml no longer registers cannot be filed:
     # reported, never warned about (SIMP-D1-147).
-    known = {"global"} | {p["name"] for p in _root_projects(root)}
+    # 'you' and 'simplex_mind' since SIMP-D1-180; 'global' in a file no writer has opened since (pre-v8).
+    known = {"simplex_mind", "you", "global"} | {p["name"] for p in _root_projects(root)}
     unregistered = {s: n for s, n in status["unplaced_scopes"].items() if s not in known}
     if unregistered:
         detail += (f"; {sum(unregistered.values())} in unregistered scope(s) {', '.join(sorted(unregistered))} "
@@ -1183,6 +1441,8 @@ CHECKS = [
     check_ticket_dbs,
     check_closure_guard,
     check_memory_db,
+    check_memory_split_leftovers,
+    check_memory_ids,
     check_conversation_db,
     check_ingest_discovery,
     check_ingest_freshness,
@@ -1207,6 +1467,7 @@ CHECKS = [
     check_statusline,
     check_memory_tree,
     check_project_repos,
+    check_project_db_git,
     check_master_develop_only,
 ]
 
@@ -1215,14 +1476,15 @@ def run_checks(root: Path = REPO_ROOT) -> list:
     results = []
     for check in CHECKS:
         try:
-            results.append(check(root))
+            found = check(root)
+            results.extend(found if isinstance(found, list) else [found])   # a check may give one result per file
         except Exception as e:  # a crashing check is itself a finding, never a silent skip
             results.append(_result(check.__name__.replace("check_", ""), FAIL,
                                    f"check crashed ({type(e).__name__}: {e})", "report this as a doctor bug"))
     return results
 
 
-LABELS = {OK: "[ OK ]", WARN: "[WARN]", FAIL: "[FAIL]"}
+LABELS = {OK: "[ OK ]", WARN: "[WARN]", FAIL: "[FAIL]", INFO: "[INFO]"}
 
 
 def main() -> int:

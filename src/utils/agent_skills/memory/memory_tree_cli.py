@@ -59,7 +59,7 @@ def _show_lines(node: dict, members: bool) -> list:
     if members:
         for m in node.get("members", []):
             head = " ".join((m["content"] or "").split())[:MEMBER_CHARS]
-            lines.append(f"{indent}    #{m['id']} [{m['type']}, importance {m['importance']}] {head}")
+            lines.append(f"{indent}    {m['id']} [{m['type']}, importance {m['importance']}] {head}")
     for child in node["children"]:
         lines.extend(_show_lines(child, members))
     return lines
@@ -93,7 +93,7 @@ def _keywords(args) -> int:
 
 
 def _unplaced_lines(result: dict) -> list:
-    return [f"unplaced #{u['id']}: {u['reason']}" for u in result["unplaced"]]
+    return [f"unplaced {u['id']}: {u['reason']}" for u in result["unplaced"]]
 
 
 def _draft(args) -> int:
@@ -169,10 +169,10 @@ def _address(args) -> int:
     if result["not_found"]:
         print(f"WARN {len(result['not_found'])} ticket ids not found: {', '.join(result['not_found'][:10])}")
     if result["refusals"]:
-        refused = ["#{} {}: {}".format(r["entry_id"], r["path"], r["error"]) for r in result["refusals"][:10]]
+        refused = ["{} {}: {}".format(r["entry_id"], r["path"], r["error"]) for r in result["refusals"][:10]]
         print(f"WARN {len(result['refusals'])} link(s) refused: {'; '.join(refused)}")
     for item in result["unplaced"]:
-        print(f"unplaced #{item['id']}: {item['reason']}")
+        print(f"unplaced {item['id']}: {item['reason']}")
     return 0
 
 
@@ -220,7 +220,7 @@ def main(argv=None) -> int:
                                              "memories under them (SIMP-L3-028)")
     sub = ap.add_subparsers(dest="command")
     p = sub.add_parser("show", parents=[common, on_copy], help="the nodes, indented by level")
-    p.add_argument("path", nargs="?", help="a node or scope root (default: the current scope and global)")
+    p.add_argument("path", nargs="?", help="a node or scope root (default: the current scope and you)")
     p.add_argument("--members", action="store_true", help="list the memories under each node")
     p = sub.add_parser("add", parents=[common], help="add a context node")
     p.add_argument("path")
@@ -235,7 +235,7 @@ def main(argv=None) -> int:
     p.add_argument("dst")
     for name, verb in (("link", "hang a memory under a node"), ("unlink", "take a memory from under a node")):
         p = sub.add_parser(name, parents=[common], help=verb)
-        p.add_argument("entry_id", type=int)
+        p.add_argument("entry_id", help="a memory id (SIMP-M-D1-012, or an id from before v7: 12)")
         p.add_argument("path")
     p = sub.add_parser("keywords", parents=[common, on_copy], help="a node's terms, highest weight first")
     p.add_argument("path")

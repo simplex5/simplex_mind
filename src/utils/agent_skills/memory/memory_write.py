@@ -44,11 +44,11 @@ LOGS_DIR = MEMORY_DIR / "logs"
 
 # Import memory_db functions
 try:
-    from .memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope,
+    from .memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope, visible_scopes,
                             add_daily_log as db_add_daily_log)
 except ImportError:
     try:
-        from memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope,
+        from memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope, visible_scopes,
                                add_daily_log as db_add_daily_log)
     except ImportError:
         def add_entry(**kwargs):
@@ -58,7 +58,9 @@ except ImportError:
         def find_similar_entries(content, min_coverage=0.6, limit=3):
             return []
         def resolve_scope(scope):
-            return scope or 'global'
+            return scope or BRAIN_SCOPE
+        def visible_scopes(scope):
+            return (scope,) if scope == YOU_SCOPE else (scope, YOU_SCOPE)
         def db_add_daily_log(**kwargs):
             return {"success": False, "error": "memory_db not available"}
 
@@ -86,13 +88,28 @@ except ImportError:
     except ImportError:
         _memory_tree = None
 
+BRAIN_SCOPE = 'simplex_mind'   # memory_db's: the scope with no project active (SIMP-D1-180)
+YOU_SCOPE = 'you'
+# --scope global is refused since the scope split (SIMP-D1-180): one line naming the two choices.
+GLOBAL_REFUSED = ("--scope global no longer exists: use --scope you (a rule about how the user works, "
+                  "true everywhere) or --scope simplex_mind (brain development)")
+
+
+def _sees(scope: Optional[str], other: str) -> bool:
+    """True when an entry of scope `other` is visible to a write in `scope`
+    (memory_db.visible_scopes: its own scope plus 'you'; 'you' alone for a
+    'you' write)."""
+    seen = visible_scopes(resolve_scope(scope) or BRAIN_SCOPE)
+    return seen is None or other in seen
+
+
 # Near-duplicate guard (SIMP-D2-094; MemPalace check_duplicate adopted).
 # Coverage = share of the new entry's content tokens already present in one
 # existing active entry (absolute, SIMP-D2-083). Bands:
 #   >= DUP_REFUSE_COVERAGE with >= DUP_REFUSE_MIN_TOKENS tokens and the hit
-#     VISIBLE to the new entry (same scope, or global) -> refuse, print the
+#     VISIBLE to the new entry (same scope, or 'you') -> refuse, print the
 #     exits memory_db.supersede_entry accepts (--supersedes / --allow-duplicate)
-#   same band but the hit lives in another project -> WARN, write proceeds
+#   same band but the hit lives in a scope the write does not see -> WARN, write proceeds
 #   >= DUP_WARN_COVERAGE -> WARN, write proceeds
 # Every outcome is logged to hooks.db (memory_write / dup) for retuning.
 DUP_REFUSE_COVERAGE = 0.85
@@ -117,21 +134,21 @@ def check_duplicate(content: str, scope: Optional[str], allow_duplicate: bool = 
         _log_dup("clean")
         return {"refuse": False, "error": None, "warning": None, "hit": None}
     hit = hits[0]
-    new_scope = resolve_scope(scope) or 'global'
-    visible = hit["scope"] == new_scope or hit["scope"] == "global"
+    new_scope = resolve_scope(scope) or BRAIN_SCOPE
+    visible = _sees(new_scope, hit["scope"])
     pct = int(hit["coverage"] * 100)
-    reason = f"#{hit['id']} cov={hit['coverage']:.2f} scope={hit['scope']} new_scope={new_scope}"
+    reason = f"{hit['id']} cov={hit['coverage']:.2f} scope={hit['scope']} new_scope={new_scope}"
     strong = hit["coverage"] >= DUP_REFUSE_COVERAGE and hit["signal_tokens"] >= DUP_REFUSE_MIN_TOKENS
     if strong and visible and not allow_duplicate:
         replace = (f"--supersedes {hit['id']}" if hit["scope"] == new_scope
-                   else f"--supersedes {hit['id']} --scope global")
-        error = (f"Refused: near-duplicate of #{hit['id']} ({pct}% of this entry's words are already "
+                   else f"--supersedes {hit['id']} --scope {hit['scope']}")
+        error = (f"Refused: near-duplicate of {hit['id']} ({pct}% of this entry's words are already "
                  f"in it, scope {hit['scope']}): \"{hit['snippet']}\" — if this replaces it, rerun with "
                  f"{replace}; if both should exist, rerun with --allow-duplicate.")
         _log_dup("refused", reason)
         return {"refuse": True, "error": error, "warning": None, "hit": hit}
-    where = f"scope {hit['scope']}" + ("" if visible else " — another project's pool, not consolidated")
-    warning = (f"WARN near-duplicate of #{hit['id']} ({pct}% overlap, {where}): \"{hit['snippet']}\" "
+    where = f"scope {hit['scope']}" + ("" if visible else " — a scope this write does not see, not consolidated")
+    warning = (f"WARN near-duplicate of {hit['id']} ({pct}% overlap, {where}): \"{hit['snippet']}\" "
                f"— consider --supersedes {hit['id']} or `simplex memory retire {hit['id']} --reason ...`")
     _log_dup("warned", reason + (" allow_duplicate" if allow_duplicate and strong and visible else ""))
     return {"refuse": False, "error": None, "warning": warning, "hit": hit}
@@ -151,7 +168,7 @@ def check_paths(paths: List[str], content: str, scope: Optional[str]) -> Optiona
     the write's scope. None when every path is good. The message lists up to
     3 nearest nodes the write may link under, or 'none'; check_link's own
     leading 'refused: ' is dropped, the message already starts with it."""
-    write_scope = resolve_scope(scope) or 'global'
+    write_scope = resolve_scope(scope) or BRAIN_SCOPE
     for path in paths:
         if _memory_tree is None:
             return f"Refused: --path {path}: the memory tree is unavailable"
@@ -165,10 +182,11 @@ def check_paths(paths: List[str], content: str, scope: Optional[str]) -> Optiona
     return None
 
 
-def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[str],
-               inherit_from: Optional[int] = None) -> Dict[str, Any]:
+def file_entry(entry_id: str, content: str, scope: Optional[str], paths: List[str],
+               inherit_from: Optional[str] = None) -> Dict[str, Any]:
     """After a successful write: link the new entry under every --path (source
-    'write') and under every node the superseded entry hung under; without
+    'write') and under every node of its own scope the superseded entry hung
+    under (a predecessor in another scope lends none: SIMP-D1-180); without
     either, file it with memory_tree.file_auto (SIMP-D1-147) and print one
     FILED line to stderr. 'auto' is file_auto's dict, or None: an empty tree
     links nothing and prints nothing; a failed filing on a built tree prints
@@ -183,18 +201,18 @@ def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[st
                 out["linked"].append(res["path"])
             else:
                 print(f"WARN link under {path} failed: {res.get('error')}", file=sys.stderr)
+        write_scope = resolve_scope(scope) or BRAIN_SCOPE
         if inherit_from is not None:
             for path in _memory_tree.links_of(inherit_from):
-                if path in out["linked"]:
+                if path in out["linked"] or path.split("/")[0] != write_scope:
                     continue
                 res = _memory_tree.link(entry_id, path, source="write")
                 if res.get("success"):
                     out["inherited"].append(path)
                 else:
-                    print(f"WARN link under {path} (from #{inherit_from}) failed: {res.get('error')}",
+                    print(f"WARN link under {path} (from {inherit_from}) failed: {res.get('error')}",
                           file=sys.stderr)
         if not out["linked"] and not out["inherited"]:
-            write_scope = resolve_scope(scope) or 'global'
             out["auto"] = _memory_tree.file_auto(entry_id, content, write_scope)
             auto = out["auto"]
             if auto is not None:
@@ -208,35 +226,52 @@ def file_entry(entry_id: int, content: str, scope: Optional[str], paths: List[st
         print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
     return out
 
-def _entry_state(entry_id: int):
-    """(is_active, scope) of an entry, or None when it is not there."""
+def _predecessor_scope(given) -> Optional[str]:
+    """The scope of the entry `given` names (any form memory_db.resolve_id
+    takes), or None when it is not there or cannot be read."""
     try:
-        from .memory_db import get_connection
+        try:
+            from .memory_db import resolve_id
+        except ImportError:
+            from memory_db import resolve_id
+        stored = resolve_id(given)
+        state = _entry_state(stored) if stored else None
+        return state[1] if state else None
+    except Exception:
+        return None
+
+
+def _entry_state(entry_id: str):
+    """(is_active, scope) of an entry, or None when it is not there: read in
+    the store that holds it (SIMP-D1-180)."""
+    try:
+        from .memory_db import locate_entry, read_scopes
     except ImportError:
-        from memory_db import get_connection
-    conn = get_connection()
-    try:
-        row = conn.execute("SELECT is_active, scope FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
-    finally:
-        conn.close()
-    return (bool(row["is_active"]), row["scope"] or 'global') if row else None
+        from memory_db import locate_entry, read_scopes
+    loc = locate_entry(entry_id)
+    if loc is None:
+        return None
+    rows = list(read_scopes([loc["scope"] or BRAIN_SCOPE],
+                            "SELECT is_active, scope FROM memory_entries WHERE id = ?", (loc["id"],)))
+    row = rows[0] if rows else None
+    return (bool(row["is_active"]), row["scope"] or BRAIN_SCOPE) if row else None
 
 
-def link_existing(entry_id: int, paths: List[str], scope: Optional[str] = None) -> Dict[str, Any]:
+def link_existing(entry_id: str, paths: List[str], scope: Optional[str] = None) -> Dict[str, Any]:
     """--path on a write that resolved to an identical entry already on file:
     link that entry under each path (source 'write'). An identical entry that
-    is retired, or outside the write's scope (neither the same scope nor
-    global), is linked nowhere: each path is reported under 'not_linked' with
+    is retired, or in another scope than the write's (a memory links under
+    its own scope's nodes only, SIMP-D1-180), is linked nowhere: each path is reported under 'not_linked' with
     the reason (SIMP-L3-031 F9). A link refusal is a WARN on stderr. Never
     raises."""
     out = {"linked": [], "not_linked": []}
     try:
         state = _entry_state(entry_id)
-        write_scope = resolve_scope(scope) or 'global'
+        write_scope = resolve_scope(scope) or BRAIN_SCOPE
         reason = None
         if state is not None and not state[0]:
             reason = "retired"
-        elif state is not None and state[1] not in (write_scope, 'global'):
+        elif state is not None and state[1] != write_scope:
             reason = f"in scope {state[1]}"
         if reason:
             out["not_linked"] = [{"path": p, "reason": reason} for p in paths]
@@ -247,33 +282,29 @@ def link_existing(entry_id: int, paths: List[str], scope: Optional[str] = None) 
             if res.get("success"):
                 linked.append(res["path"])
             else:
-                print(f"WARN link of existing #{entry_id} under {path} failed: {res.get('error')}",
+                print(f"WARN link of existing {entry_id} under {path} failed: {res.get('error')}",
                       file=sys.stderr)
     except Exception as e:
         print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
     return out
 
 
-def _created_since(ids: List[int], since: str) -> set:
-    """The ids among `ids` whose created_at is at or after `since`."""
+def _created_since(ids: List[str], since: str) -> set:
+    """The ids among `ids` whose created_at is at or after `since`, over every store."""
     try:
-        from .memory_db import get_connection
+        from .memory_db import read_scopes
     except ImportError:
-        from memory_db import get_connection
-    conn = get_connection()
-    try:
-        marks = ",".join("?" * len(ids))
-        return {r[0] for r in conn.execute(
-            f"SELECT id FROM memory_entries WHERE id IN ({marks}) AND created_at >= ?", [*ids, since])}
-    finally:
-        conn.close()
+        from memory_db import read_scopes
+    marks = ",".join("?" * len(ids))
+    return {r[0] for r in read_scopes(
+        None, f"SELECT id FROM memory_entries WHERE id IN ({marks}) AND created_at >= ?", [*ids, since])}
 
 
-def detect_recall_misses(content: str, scope: Optional[str], written_id: Optional[int] = None) -> List[int]:
+def detect_recall_misses(content: str, scope: Optional[str], written_id: Optional[str] = None) -> List[str]:
     """Automatic recall-miss detection (SIMP-L3-030, ruling R1): a write that
     re-records a fact already on file, which recall did not show this session,
     is a miss. Overlap = find_similar_entries at >= DUP_WARN_COVERAGE, visible to
-    the write (same scope or global, as check_duplicate rules), the entry just
+    the write (its scope plus 'you', as check_duplicate rules), the entry just
     written excluded, and so is any entry created at or after the session's
     start stamp. Shown = the memory_recall hook state plus every recall_log
     row of the session. Needs CLAUDE_CODE_SESSION_ID. Fully fail-open: returns
@@ -283,12 +314,12 @@ def detect_recall_misses(content: str, scope: Optional[str], written_id: Optiona
         if not raw or _recall_miss is None:
             return []
         session_id = _recall_miss.sanitize_session_id(raw)
-        new_scope = resolve_scope(scope) or 'global'
+        new_scope = resolve_scope(scope) or BRAIN_SCOPE
         # Every hit, filtered, THEN capped: cutting first let close matches in
         # another project's scope push a real miss out unlogged.
         hits = find_similar_entries(content, min_coverage=DUP_WARN_COVERAGE, limit=None)
         hits = [h for h in hits if h["id"] != written_id
-                and (h["scope"] == new_scope or h["scope"] == "global")]
+                and _sees(new_scope, h["scope"])]
         if not hits:
             return []
         # An entry filed during this session is not a miss: recall never had a
@@ -309,7 +340,7 @@ def detect_recall_misses(content: str, scope: Optional[str], written_id: Optiona
             miss = _recall_miss.record_miss(h["id"], session_id, log_id, "overlap-write")
             if not miss.get("existing"):
                 logged.append(h["id"])
-                print(f"NOTE recall miss logged: memory #{h['id']} was already on file but not shown "
+                print(f"NOTE recall miss logged: memory {h['id']} was already on file but not shown "
                       f"this session (simplex memory miss --list)", file=sys.stderr)
         return logged
     except Exception:
@@ -433,7 +464,7 @@ def write_to_memory(
     log_to_file: bool = True,
     add_to_db: bool = True,
     scope: Optional[str] = None,
-    supersedes: Optional[int] = None,
+    supersedes: Optional[str] = None,
     authored_at: Optional[str] = None,
     allow_duplicate: bool = False,
     paths: Optional[List[str]] = None
@@ -450,12 +481,16 @@ def write_to_memory(
         context: Optional context
         log_to_file: Whether to append to daily log
         add_to_db: Whether to add to SQLite
-        scope: None = auto (active project, else 'global'); pass 'global'
-               explicitly for a cross-project fact written mid-project
-               (SIMP-D2-037)
-        supersedes: id of the entry this one replaces (SIMP-D2-093) — the old
-               row is closed in the same transaction; scope rules in
-               memory_db.supersede_entry(); a refusal writes nothing
+        scope: None = auto (active project, else 'simplex_mind'); a
+               project name, 'simplex_mind' or 'you' (a rule about how the
+               user works, true everywhere; SIMP-D2-037, SIMP-D1-180).
+               'global' is refused (GLOBAL_REFUSED), nothing written
+        supersedes: id of the entry this one replaces (SIMP-D2-093), a text id
+               or an id from before v7 (memory_db.resolve_id) — the old
+               row is closed in the same transaction and points at the new one,
+               in another scope too (memory_db.supersede_entry); with no
+               `scope` the new entry is written in the old one's scope; a
+               refusal writes nothing
         authored_at: when the fact was decided, if not now (SIMP-D2-093)
         paths: memory-tree nodes to file the entry under (SIMP-L3-031) — every
                one checked before the write, a bad one refuses it
@@ -470,9 +505,16 @@ def write_to_memory(
     }
 
     paths = list(paths or [])
+    if scope is not None and scope.strip() == 'global':
+        results.update(success=False, error=GLOBAL_REFUSED)
+        return results
     if paths and not add_to_db:
         results.update(success=False, error="--path files a memory.db entry; it cannot go with --log-only")
         return results
+    if supersedes is not None and scope is None and add_to_db:
+        # No --scope: the successor stays in the predecessor's scope (review fix 2, SIMP-D1-180),
+        # for its --path checks and filing as for the write.
+        scope = _predecessor_scope(supersedes) or scope
 
     def _db_write():
         if paths:
@@ -489,7 +531,7 @@ def write_to_memory(
                       context=context, scope=scope, authored_at=authored_at)
         if supersedes is not None:
             # Consolidating on purpose — the near-duplicate IS the old entry.
-            db_result = supersede_entry(int(supersedes), **fields)
+            db_result = supersede_entry(supersedes, **fields)
         else:
             verdict = check_duplicate(content, scope, allow_duplicate=allow_duplicate)
             if verdict["warning"]:
@@ -510,7 +552,7 @@ def write_to_memory(
             results["message"] = db_result['message']
         if db_result.get('success') and db_result.get('entry'):
             tree = file_entry(db_result["entry"]["id"], content, scope, paths,
-                              inherit_from=int(supersedes) if supersedes is not None else None)
+                              inherit_from=db_result.get("superseded"))
             if any(tree.values()):   # no nodes: the result stays exactly as before the tree
                 results["tree"] = tree
         elif paths and db_result.get('existing_id'):
@@ -691,13 +733,15 @@ def main():
     parser.add_argument('--importance', type=int, default=5, help='Importance level 1-10')
     parser.add_argument('--tags', help='Comma-separated tags')
     parser.add_argument('--context', help='Context about when/why this was learned')
-    parser.add_argument('--scope', help="Recall scope: a project name or 'global'. "
-                        "Default: the active project (else global). Use --scope global "
-                        "for a cross-project fact written during a project session.")
-    parser.add_argument('--supersedes', type=int, metavar='ID',
+    parser.add_argument('--scope', help="Recall scope: a project name, 'you' (a rule about how the user "
+                        "works, true everywhere) or 'simplex_mind' (brain development). Default: the "
+                        "active project (else simplex_mind).")
+    parser.add_argument('--supersedes', metavar='ID',
                         help='Replace memory entry ID with this one (SIMP-D2-093): the old row is '
-                             'closed in the same transaction and linked to the new one. Same scope '
-                             'or widening to global only; a refusal writes nothing.')
+                             'closed in the same transaction and linked to the new one, also when it '
+                             'is in another scope. Without --scope the new entry is written in the old '
+                             "one's scope. A refusal writes nothing. ID is a text id "
+                             '(SIMP-M-D1-012) or an id from before v7 (471, #471).')
     parser.add_argument('--authored', metavar='DATE',
                         help='When the fact was decided, if not now (YYYY-MM-DD or '
                              'YYYY-MM-DD HH:MM:SS UTC) — recency in digest/recall follows this date.')
@@ -799,13 +843,14 @@ def main():
             tree = result.get('tree') or {}
             for path in tree.get('linked', []):
                 print(f"OK linked under {path}")
+            superseded = (result.get('db_result') or {}).get('superseded') or args.supersedes
             for path in tree.get('inherited', []):
-                print(f"OK linked under {path} (from #{args.supersedes})")
+                print(f"OK linked under {path} (from {superseded})")
             existing = ((result.get('db_result') or {}).get('existing_id'))
             for path in tree.get('linked_existing', []):
-                print(f"OK linked existing #{existing} under {path}")
+                print(f"OK linked existing {existing} under {path}")
             for miss in tree.get('not_linked', []):
-                print(f"NOT linked under {miss['path']}: identical memory #{existing} is {miss['reason']}")
+                print(f"NOT linked under {miss['path']}: identical memory {existing} is {miss['reason']}")
                 if miss['reason'] == 'retired':
                     print(f'restore it with: simplex memory restore {existing} --reason "..."')
         cli_finish(result, ok=result.get('message') or 'Memory written successfully')

@@ -293,7 +293,22 @@ def test_checklist_new_compiles_without_warnings():
     assert [str(w.message) for w in caught] == []
     # ...and the sed example in the author note renders as typed: its \1 had become chr(1)
     assert chr(1) not in checklist_new.TEMPLATE
-    assert r"ID \([0-9]*\).*/\1/p'" in checklist_new.TEMPLATE
+    assert r"ID \([A-Z0-9-]*\).*/\1/p'" in checklist_new.TEMPLATE
+
+
+def test_the_documented_capture_takes_a_text_memory_id(mem_db, monkeypatch, capsys):
+    """SIMP-D1-180: the author note's sed capture, run on what memory_write
+    prints, captures the text id (the old [0-9]* captured nothing)."""
+    import re
+    from memory import memory_write
+    sed = re.search(r"sed -n 's/(.*?)/\\1/p'", checklist_new.TEMPLATE).group(1)
+    pattern = re.compile(sed.replace(r"\(", "(").replace(r"\)", ")"))
+    first = mem_db.add_entry("The bench clamp has soft jaws.", scope="simplex_mind")["entry"]["id"]
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "simplex_mind", "--content",
+                                     "The bench clamp has soft jaws of cork.", "--supersedes", first])
+    memory_write.main()
+    line = capsys.readouterr().out.splitlines()[0]
+    assert pattern.match(line).group(1) == mem_db.entry_chain(first)["entry"]["superseded_by"]
 
 
 

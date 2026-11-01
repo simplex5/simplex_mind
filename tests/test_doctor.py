@@ -728,7 +728,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 30   # SIMP-D2-197 removed the two subconscious checks
+    assert len(doctor.CHECKS) == 33   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks
 
 
 def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):
@@ -1615,6 +1615,21 @@ def test_memory_tree_check_names_unregistered_scopes_without_warning(fake_repo):
     assert res["level"] == doctor.WARN
     assert res["detail"].endswith("3 in unregistered scope(s) beta, gamma (not in projects.yaml): not filed")
     assert res["remedy"].startswith("1 unplaced: ")
+
+
+def test_memory_tree_check_knows_the_you_and_simplex_mind_scopes(fake_repo):
+    """SIMP-D1-180: unplaced memories of 'you' and 'simplex_mind' are filable (the upkeep files them),
+    so they warn instead of being named as unregistered scopes."""
+    root = fake_repo()
+    (root / "projects.yaml").write_text("machine: T9\nprojects:\n  alpha:\n    path: /tmp/alpha\n",
+                                        encoding="utf-8")
+    _memory_db(root, 6, memories=4, nodes=("simplex_mind", "simplex_mind/tools"),
+               links=((1, "simplex_mind/tools"),), scopes=["simplex_mind", "you", "simplex_mind", "beta"])
+    _upkeep(root)
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"].endswith("1 in unregistered scope(s) beta (not in projects.yaml): not filed")
+    assert res["remedy"].startswith("2 unplaced: ")
 
 
 def test_memory_tree_check_warns_while_the_first_build_is_incomplete(fake_repo):
