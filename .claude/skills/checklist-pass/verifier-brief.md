@@ -35,10 +35,11 @@ with a tool found through your own shell profile, failed as written (report it `
 Hard rules (a slip here changes the user's real data or GitHub):
 - Never run anything under the live `<BRAIN>` that writes, and never its venv's
   `simplex`. Reading live files (checklists, code, `git log`) is fine.
-- `$BR/projects.yaml` still points every project except `simplex_dashboard` at its live folder. A step that would write into a project folder
-  (tickets, `.work/`, `testing/`, files) first gets that project copied: `rsync -a --exclude .work --exclude
-  node_modules --exclude venv ~/projects/<p>/ $SB/<p>/`, then `sed -i` its `path:` line in `$BR/projects.yaml` to
-  `$SB/<p>`. If the project is large (over about 300 MB), leave the step for the user instead.
+- `$BR/projects.yaml` points every project at a folder in the sandbox that holds only its memory store,
+  tickets.db and ref file. A step that needs more of a project (`.work/`, `testing/`, `simplex.yaml`, code)
+  first copies it in: `rsync -a --exclude .work --exclude node_modules --exclude venv ~/projects/<p>/ <the
+  project's sandbox folder>/` (the folder its `path:` names). If the project is large (over about 300 MB),
+  leave the step for the user instead.
 - Git: inside `$BR` local commands (status, log, diff, branch, checkout, commit) are fine. **Never `git push`,
   `pull` or `fetch` anywhere**: the copy's remote is the real GitHub repo.
 - Live read-only checks of the user's machine are fine where the step is about it (for example

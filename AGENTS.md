@@ -229,7 +229,9 @@ python3 src/utils/agent_skills/memory/memory_write.py \
 
 **Supersede, retire, duplicate guard (SIMP-D2-093/094):** a fact that replaces an earlier
 entry is written with `--supersedes <ID>` — the old row is closed in the same transaction
-(`is_active = 0`, `superseded_by` link). With no `--scope` the new entry takes the old one's scope; with `--scope` it can move to another scope, and the link still points across. A fact that
+(`is_active = 0`, `superseded_by` link). With no `--scope` the new entry takes the old one's scope; with `--scope` it can move to another scope, and the link still points across, except out of a
+`commit_db` project's store into a store that is not synced (refused: it would vanish on the other
+computer; write the new fact in the project's scope). A fact that
 simply stopped being true is closed with `simplex memory retire <ID> --reason "..."`
 (`memory/memory_retire.py`); `simplex memory restore <ID> --reason "..."` reverses either.
 Nothing is ever deleted; `memory_read.py --id <ID>` shows the chain. Ids are text, `<PREFIX>-M-<MACHINE>-NNN` (`TBOT-M-D1-012`; `USER-M-..` for `you`, `SIMP-M-..` for simplex_mind), shown without `#`; an old number (`471`, `#471`) still resolves on the computer that wrote it. Every plain write is

@@ -51,7 +51,7 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." --type <fa
 (`note` is accepted but is daily-log-only: it never reaches memory.db. Use it only when the orchestrator says so.)
 Add `--ticket <ID>` when the orchestrator supplies a cross-reference.
 
-Entries are auto-scoped to the active project (a `project:<name>` tag plus a `scope` column — SIMP-D2-037); sessions on other branches will not recall them. Add `--scope global` only when the orchestrator explicitly marks the fact as cross-project or framework-level. If the content is clearly not project-local but the prompt names no scope, report the ambiguity instead of choosing.
+Entries take the session's scope: the active project, else `simplex_mind` (a `scope` column plus a `project:<name>` tag — SIMP-D1-180). Add `--scope you` only when the orchestrator marks the fact as a rule about how the user works (true everywhere), and `--scope simplex_mind` only when it marks it as brain development; `--scope global` is refused. If the content is clearly not project-local but the prompt names no scope, report the ambiguity instead of choosing.
 
 ## Rules
 

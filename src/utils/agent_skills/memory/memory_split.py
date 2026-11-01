@@ -7,7 +7,8 @@ Purpose: `simplex memory split`, the one command that converts
 
 Steps, in order (each stops the run with a named reason):
   1. Refuse: the layout is already split; a target store already holds
-     memory rows; a registered project that has memories has no folder; a
+     memory rows (except a commit_db project's tracked store, which step 5
+     merges into); a registered project that has memories has no folder; a
      scope that cannot name a store file; the old file fails integrity_check.
   2. Back up every persistent database (backup_db, as `simplex backup`).
   3. Copy the old file with the sqlite3 backup API to
@@ -20,18 +21,26 @@ Steps, in order (each stops the run with a named reason):
      between a memory and a node of another scope is dropped (migration 8's
      and the scope move's rule) and counted.
   5. Check the work folder: counts, ids and content, old ids, supersede
-     pointers, links, access log, tree, integrity and foreign keys.
+     pointers, links, access log, tree, integrity and foreign keys. A
+     commit_db project's tracked store that already holds memory rows (the
+     other computer's, pulled through git) is copied into the work folder and
+     the scope's new store merged into the copy with project_db_git's merge
+     (two-way, an empty base); the result passes its own checks (every
+     memory of both, old ids, supersede pointers, tree, access log, counters,
+     integrity) and is what step 7 installs (ruling memory #704).
   6. List the git repositories that would show a new store file.
-  7. (--apply) Stop when the old file changed since the copy; else copy each
-     store into place with the backup API.
+  7. (--apply) Stop when the old file, or a tracked store merged into, changed
+     since the copy; else copy each store into place with the backup API.
   8. (--apply) Move the old file (and -wal/-shm, after a checkpoint) to
      database/memory/archive/<UTC>-memory.db. Moving it is what flips the
      layout; nothing is deleted, the work folder is kept.
   9. (--apply) A fresh process opens the live layout and repeats the counts
      check against the archive.
 A failure while installing or archiving moves the stores already placed into
-<work>/rolled-back/ and leaves the old file where it is, so the layout stays
-combined.
+<work>/rolled-back/ (a tracked store merged into gets its copy from step 5
+back in place) and leaves the old file where it is, so the layout stays
+combined. Once the old file has moved (step 8) nothing is rolled back: an
+interruption after it finishes the run (F45).
 
 Usage:
     python src/utils/agent_skills/memory/memory_split.py           # dry run: steps 1-6, nothing at a live path
@@ -51,6 +60,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -71,6 +81,12 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import backup_db
+
+try:
+    from .. import project_db_git
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import project_db_git
 
 STAMP_FORMAT = "%Y%m%d-%H%M%SZ"     # backup_db's snapshot names
 WORK_DIR = "split-work"
@@ -141,6 +157,13 @@ def _has_entries(path) -> bool:
         con.close()
 
 
+def _tracked(scope: str) -> bool:
+    """A commit_db project: its store at the resolver's path is the one its
+    git repository tracks (project_db_git setup), so it can arrive holding
+    the other computer's memories before this computer converts."""
+    return bool(memory_db._resolver().commits_db(scope))
+
+
 # --- step 1: refusals ---------------------------------------------------------
 
 def old_scopes(path) -> dict:
@@ -198,8 +221,9 @@ def refusals(live: Path) -> list:
     for prefix, same in by_prefix.items():
         if len(same) > 1:
             found.append(f"scopes {', '.join(repr(s) for s in same)} would each mint memory ids with the prefix "
-                         f"{prefix} in their own store, so the same id could be minted twice; move one scope's "
-                         f"memories to another scope first, then run it again")
+                         f"{prefix} in their own store, so the same id could be minted twice; register one of "
+                         f"them in projects.yaml with its own ticket_prefix (simplex project add <name> --path "
+                         f"<dir> --prefix <PFX>), then run it again")
     # Two scopes whose stores are one file: installing the second would replace the first (F44).
     by_file: dict = {}
     for scope, target in targets:
@@ -211,6 +235,8 @@ def refusals(live: Path) -> list:
     for scope, target in targets:
         try:
             if memory_db._store_exists(target) and _has_entries(target):
+                if _tracked(scope):
+                    continue          # the other computer's rows, pulled through git: merged into (step 5)
                 found.append(f"the store of scope '{scope}' already exists with memory rows: {target}")
         except sqlite3.Error as e:
             found.append(f"the store of scope '{scope}' at {target} exists and cannot be read ({e})")
@@ -554,6 +580,129 @@ def check_split(copy: Path, stores_dir: Path, split: dict) -> dict:
     return {"table": table, "failure": failure}
 
 
+# --- step 5, a tracked store that already holds memories: the merge ------------
+
+def merge_targets(scopes) -> list:
+    """[(scope, live store)] of each scope whose store is a commit_db
+    project's tracked store that already holds memory rows."""
+    out = []
+    for scope in scopes:
+        if not _tracked(scope):
+            continue
+        target = _target(scope)
+        if memory_db._store_exists(target) and _has_entries(target):
+            out.append((scope, target))
+    return out
+
+
+def merge_tracked(scope: str, target: Path, split_store: Path, work: Path) -> dict:
+    """The scope's new store merged into a copy of its tracked store: the
+    tracked store copied with the backup API to <work>/tracked/<scope>.db
+    (also what a roll back puts back), then project_db_git's merge with an
+    empty base (two-way) on a further copy, its result checked by the driver
+    (integrity, foreign keys) and kept at <work>/merged/<scope>.db. Nothing at
+    a live path is written. Returns {"scope", "store", "tracked", "merged",
+    "fingerprint" (of the tracked store as copied)}."""
+    tracked = work / "tracked" / f"{scope}.db"
+    backup_db.backup_one(target, tracked)
+    taken = fingerprint(tracked)
+    merged = work / "merged" / f"{scope}.db"
+    merged.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="simplex-split-merge-") as tmp:
+            tmp = Path(tmp)
+            theirs = tmp / "split.db"
+            backup_db.backup_one(split_store, theirs)
+            kind, base, result, theirs = project_db_git._prepare(None, tracked, theirs, tmp)
+            if kind != project_db_git.MEMORY:
+                raise project_db_git.MergeError(f"{target} is a {kind} database, not a memory store")
+            project_db_git._merge_into(result, base, theirs, kind)
+            project_db_git._verify(result)
+            shutil.copyfile(result, merged)
+    except project_db_git.MergeError as e:
+        raise SplitStop("merge", f"the store of '{scope}' ({target}) could not be merged: "
+                                 f"{str(e).replace(project_db_git._RETRY, 'run it again')}")
+    return {"scope": scope, "store": str(target), "tracked": tracked, "merged": merged, "fingerprint": taken}
+
+
+_LOG_COLS = ("memory_id", "access_type", "query", "accessed_at", "session_id")
+_KEPT_COLS = ("content", "type", "scope", "importance", "source", "created_at", "authored_at")
+
+
+def _store_view(path) -> dict:
+    """What check_merged compares of one memory store, read-only."""
+    con = _ro(path)
+    try:
+        entries = {r["id"]: dict(r) for r in con.execute("SELECT * FROM memory_entries")}
+        nodes = {r[0] for r in con.execute("SELECT path FROM memory_nodes")}
+        links = {tuple(r) for r in con.execute("SELECT l.entry_id, n.path FROM memory_node_links l "
+                                               "JOIN memory_nodes n ON n.id = l.node_id")}
+        log = {tuple(r) for r in con.execute(f"SELECT {', '.join(_LOG_COLS)} FROM memory_access_log")}
+        counter = dict(con.execute("SELECT prefix, next_num FROM memory_counter").fetchall())
+        health = (con.execute("PRAGMA integrity_check").fetchone()[0],
+                  len(con.execute("PRAGMA foreign_key_check").fetchall()))
+    finally:
+        con.close()
+    return {"entries": entries, "nodes": nodes, "links": links, "log": log, "counter": counter, "health": health}
+
+
+def check_merged(merge: dict, split_store: Path) -> dict:
+    """Every check on a merged store, against its two sides (the tracked
+    store as copied, the scope's new store from the split): {"failure": None
+    or "<check>: <reason>", "counts": {"active", "inactive", "links",
+    "nodes"} of the result, "old_ids_cleared": n}. The merge's own rules are
+    expected (memory #689): tags unioned, reads the higher, a duplicate text
+    closed on one row, a shared old id kept on the row whose id sorts first."""
+    scope = merge["scope"]
+    ours, theirs, got = _store_view(merge["tracked"]), _store_view(split_store), _store_view(merge["merged"])
+    m = got["entries"]
+    counts = {"active": sum(1 for r in m.values() if r["is_active"]),
+              "inactive": sum(1 for r in m.values() if not r["is_active"]),
+              "links": len(got["links"]), "nodes": len(got["nodes"])}
+    cleared = 0
+
+    def failure():
+        nonlocal cleared
+        if got["health"] != ("ok", 0):
+            return f"integrity: the merged store says integrity_check {got['health'][0]!r}, " \
+                   f"{got['health'][1]} foreign-key violation(s)"
+        want = set(ours["entries"]) | set(theirs["entries"])
+        if set(m) != want:
+            lost, extra = sorted(want - set(m)), sorted(set(m) - want)
+            return f"ids: the merged store lacks {lost[:3]} and adds {extra[:3]}"
+        for side in (theirs, ours):
+            for entry_id, row in side["entries"].items():
+                both = entry_id in ours["entries"] and entry_id in theirs["entries"]
+                for col in _KEPT_COLS:
+                    allowed = {ours["entries"][entry_id][col], theirs["entries"][entry_id][col]} if both \
+                        else {row[col]}
+                    if m[entry_id][col] not in allowed:
+                        return f"ids: {entry_id} has another {col} in the merged store than in either side"
+                if row["superseded_by"] is not None and m[entry_id]["superseded_by"] != row["superseded_by"]:
+                    return f"supersede: {entry_id} no longer points at {row['superseded_by']}"
+                old = row["old_id"]
+                if old is not None and m[entry_id]["old_id"] != old:
+                    holders = [i for i, r in m.items() if r["old_id"] == old]
+                    if len(holders) != 1 or holders[0] > entry_id:
+                        return f"old ids: #{old} of {entry_id} is held by {holders or 'no memory'} in the merged store"
+                    cleared += 1
+        if not (ours["nodes"] | theirs["nodes"]) <= got["nodes"]:
+            return f"tree: nodes {sorted((ours['nodes'] | theirs['nodes']) - got['nodes'])[:3]} are missing"
+        if not (ours["links"] | theirs["links"]) <= got["links"]:
+            return f"links: {sorted((ours['links'] | theirs['links']) - got['links'])[:3]} are missing"
+        if got["log"] != ours["log"] | theirs["log"]:
+            return (f"access log: {len(got['log'])} distinct rows in the merged store, "
+                    f"{len(ours['log'] | theirs['log'])} in its two sides")
+        for prefix in set(ours["counter"]) | set(theirs["counter"]):
+            if got["counter"].get(prefix, 0) < max(ours["counter"].get(prefix, 0), theirs["counter"].get(prefix, 0)):
+                return f"counter: {prefix} went back in the merged store"
+        return None
+
+    found = failure()
+    return {"failure": f"{found} (scope '{scope}')" if found else None, "counts": counts,
+            "old_ids_cleared": cleared}
+
+
 # --- step 6: repositories -----------------------------------------------------
 
 def repos_showing(paths) -> list:
@@ -592,11 +741,15 @@ def place(source: Path, target: Path) -> None:
     backup_db.backup_one(source, target)
 
 
-def roll_back(placed: list, work: Path) -> list:
+def roll_back(placed: list, work: Path, restore=None) -> list:
     """The stores placed so far (and their -wal/-shm) moved into
     <work>/rolled-back/<scope>.db; [(from, to)] of what was moved, with
-    (from, "ERROR ...") for a file that could not be moved."""
+    (from, "ERROR ...") for a file that could not be moved. A scope in
+    `restore` ({scope: copy}, a tracked store merged into) then gets its copy
+    from before the merge back in place with the backup API, listed as
+    (copy, target)."""
     moved = []
+    restore = restore or {}
     back = work / "rolled-back"
     back.mkdir(parents=True, exist_ok=True)
     for scope, target in placed:
@@ -609,12 +762,21 @@ def roll_back(placed: list, work: Path) -> list:
                 moved.append((str(src), str(dst)))
             except OSError as e:
                 moved.append((str(src), f"ERROR {type(e).__name__}: {e}"))
+        if scope in restore:
+            try:
+                place(Path(restore[scope]), target)
+                moved.append((str(restore[scope]), str(target)))
+            except (OSError, sqlite3.Error) as e:
+                moved.append((str(restore[scope]), f"ERROR {type(e).__name__}: {e} (copy it to {target} by hand)"))
     return moved
 
 
-def archive(live: Path):
+def archive(live: Path, state=None):
     """Step 8: checkpoint the old file, then move it with its -wal/-shm to
-    <memory>/archive/<UTC>-memory.db. Returns (archive path, warnings). A
+    <memory>/archive/<UTC>-memory.db. Returns (archive path, warnings);
+    `state` (a dict) gets "dest" before the old file moves, "archive" the
+    moment it has moved and "warnings" as they come, so an interruption after
+    the move is known (moved_to_archive, F45). A
     failure before the old file itself has moved raises (the caller moves
     the stores back); once it has moved the layout is split, so a -wal or
     -shm that cannot follow is a warning naming it, never a raise. Every move
@@ -630,8 +792,11 @@ def archive(live: Path):
     folder = Path(memory_db.MEMORY_DIR) / ARCHIVE_DIR
     folder.mkdir(parents=True, exist_ok=True)
     dest = _free(folder / f"{_stamp()}-memory.db")
+    state = state if state is not None else {}
+    warnings = state.setdefault("warnings", [])
+    state["dest"] = dest              # an interrupt inside the rename is told by the files (moved_to_archive)
     os.replace(live, dest)
-    warnings = []
+    state["archive"] = dest
     for src, dst in list(zip(_companions(live), _companions(dest)))[1:]:
         try:
             if src.exists():
@@ -640,6 +805,17 @@ def archive(live: Path):
             warnings.append(f"{src} could not be moved beside the archive ({type(e).__name__}: {e}); move it to "
                             f"{dst} by hand")
     return dest, warnings
+
+
+def moved_to_archive(live: Path, state: dict):
+    """The archive path once the old file has moved into it (archive's
+    `state`), also when an interrupt came inside the rename itself; else None."""
+    if state.get("archive") is not None:
+        return Path(state["archive"])
+    dest = state.get("dest")
+    if dest is not None and Path(dest).is_file() and not Path(live).exists():
+        return Path(dest)
+    return None
 
 
 # --- step 9: the check afterwards ---------------------------------------------
@@ -670,22 +846,26 @@ def counts_live() -> dict:
     return out
 
 
-def after_check(archived: Path) -> dict:
+def after_check(archived: Path, merged=None) -> dict:
     """Run in a fresh process (step 9): the live layout as a new process sees
-    it, its counts per scope against the archive. {"ok", "detail"}."""
+    it, its counts per scope against the archive; a scope merged into a
+    tracked store against `merged` ({scope: [active, inactive]} of the merge's
+    result). {"ok", "detail"}."""
     if memory_db.layout() != memory_db.SPLIT:
         return {"ok": False, "detail": "the live layout is still combined"}
     want, have = counts_of_file(archived), counts_live()
+    want.update({scope: list(n) for scope, n in (merged or {}).items()})
     diff = [f"{s}: archive {want.get(s, [0, 0])}, live {have.get(s, [0, 0])}"
             for s in sorted(set(want) | set(have)) if want.get(s, [0, 0]) != have.get(s, [0, 0])]
     if diff:
         return {"ok": False, "detail": "counts differ (active, inactive): " + "; ".join(diff)}
     total = sum(a + i for a, i in want.values())
+    also = f" and the {len(merged)} merged store(s)" if merged else ""
     return {"ok": True, "detail": f"live layout split, {total} memories in {len(want)} scope(s), counts equal to "
-                                  f"the archive"}
+                                  f"the archive{also}"}
 
 
-def run_after_check(archived: Path) -> dict:
+def run_after_check(archived: Path, merged=None) -> dict:
     """Step 9 in a subprocess: this file with --after-check, so the layout is
     opened fresh (memory_db caches it per process). Not run when this
     process's memory folder is not the one the code reads in a new process
@@ -694,7 +874,8 @@ def run_after_check(archived: Path) -> dict:
         return {"ok": False, "detail": f"not run: {memory_db.MEMORY_DIR} is not the memory folder of this code "
                                        f"({CODE_MEMORY_DIR})"}
     try:
-        res = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--after-check", str(archived)],
+        res = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--after-check", str(archived),
+                              "--merged-counts", json.dumps(merged or {})],
                              cwd=str(Path(CODE_MEMORY_DIR).parents[1]), capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=300)
         lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
@@ -711,8 +892,8 @@ def run(apply: bool, say=print) -> dict:
     command prints; `say` receives each progress line."""
     live = _live_file()
     result = {"apply": apply, "live": str(live), "outcome": None, "reason": None, "refusals": [], "backup": None,
-              "work": None, "table": [], "dropped_links": 0, "refiled": 0, "repos": [], "installed": [],
-              "rolled_back": [], "archive": None, "warnings": [], "after_check": None}
+              "work": None, "table": [], "dropped_links": 0, "refiled": 0, "repos": [], "merged": [],
+              "installed": [], "rolled_back": [], "archive": None, "warnings": [], "after_check": None}
 
     found = refusals(live)
     if found:
@@ -746,42 +927,86 @@ def run(apply: bool, say=print) -> dict:
     if checked["failure"]:
         result.update(outcome="stopped", reason=f"check {checked['failure']}")
         return result
+    merges = {}
+    try:
+        for scope, target in merge_targets(row["scope"] for row in result["table"]):
+            with memory_db.use_db(work / "stores"):
+                split_store = memory_db.store_path(scope)
+            merge = merge_tracked(scope, target, split_store, work)
+            verdict = check_merged(merge, split_store)
+            row = next(r for r in result["table"] if r["scope"] == scope)
+            row.update(verdict["counts"], result="FAIL (merge)" if verdict["failure"] else "merged")
+            merges[scope] = merge
+            result["merged"].append({"scope": scope, "store": str(target), "tracked_copy": str(merge["tracked"]),
+                                     "merged": str(merge["merged"]), "old_ids_cleared": verdict["old_ids_cleared"],
+                                     "active": verdict["counts"]["active"], "inactive": verdict["counts"]["inactive"]})
+            say(f"merge: {target} (tracked by git) with this computer's '{scope}' memories -> {merge['merged']}")
+            if verdict["failure"]:
+                result.update(outcome="stopped", reason=f"check merge {verdict['failure']}")
+                return result
+    except SplitStop as e:
+        result.update(outcome="stopped", reason=f"{e.step}: {e}")
+        return result
+    except (sqlite3.Error, OSError, ValueError, RuntimeError) as e:
+        result.update(outcome="stopped", reason=f"merge: {type(e).__name__}: {e}")
+        return result
     result["repos"] = repos_showing(row["store"] for row in result["table"])
+    tracked = {row["store"] for row in result["table"] if memory_db._resolver().commits_db(row["scope"])}
+    for r in result["repos"]:
+        r["commit_db"] = r["path"] in tracked     # its repository tracks it by design (F67)
     if not apply:
         result["outcome"] = "dry_run"
         return result
 
     with memory_db.use_db(work / "stores"):
-        sources = [(row["scope"], memory_db.store_path(row["scope"])) for row in result["table"]]
+        sources = [(row["scope"], merges[row["scope"]]["merged"] if row["scope"] in merges
+                    else memory_db.store_path(row["scope"])) for row in result["table"]]
     if fingerprint(live) != taken:
         result.update(outcome="stopped", reason="memory changed during the split, run it again")
         return result
     placed = []
+    archived_state: dict = {}
     try:
         for scope, source in sources:
             target = _target(scope)
             memory_db._check_store_folder(scope, target)
+            if scope in merges and fingerprint(target) != merges[scope]["fingerprint"]:
+                raise SplitStop("install", f"the store of '{scope}' ({target}) changed during the split (a pull or "
+                                           f"a commit there), run it again")
             placed.append((scope, target))
             place(source, target)
             result["installed"].append({"scope": scope, "store": str(target)})
             say(f"install: {target}")
         if fingerprint(live) != taken:
             raise SplitStop("install", "memory changed during the split, run it again")
-        archived, result["warnings"] = archive(live)
+        archived, result["warnings"] = archive(live, archived_state)
         result["archive"] = str(archived)
     except BaseException as e:
-        result["rolled_back"] = [{"from": a, "to": b} for a, b in roll_back(placed, work)]
-        result["installed"] = []
-        reason = str(e) if isinstance(e, SplitStop) else f"{type(e).__name__}: {e}"
-        result.update(outcome="install_failed", reason=f"install: {reason}; the old file is untouched and the "
-                                                       f"layout stays combined")
-        if not isinstance(e, Exception):
-            raise
-        return result
+        moved = moved_to_archive(live, archived_state)
+        if moved is None:
+            restore = {scope: merge["tracked"] for scope, merge in merges.items()}
+            result["rolled_back"] = [{"from": a, "to": b} for a, b in roll_back(placed, work, restore)]
+            result["installed"] = []
+            reason = str(e) if isinstance(e, SplitStop) else f"{type(e).__name__}: {e}"
+            result.update(outcome="install_failed", reason=f"install: {reason}; the old file is untouched and the "
+                                                           f"layout stays combined")
+            if not isinstance(e, Exception):
+                raise
+            return result
+        # The old file has moved: the layout is split with every store in place, so nothing is rolled back
+        # (that would leave no memories where a read looks); the run is finished (F45).
+        result["archive"] = str(moved)
+        result["warnings"] = list(archived_state.get("warnings") or [])
+        for src, dst in list(zip(_companions(live), _companions(moved)))[1:]:
+            if src.exists() and not any(str(src) in w for w in result["warnings"]):
+                result["warnings"].append(f"{src} was not moved beside the archive; move it to {dst} by hand")
+        result["warnings"].append(f"interrupted after the old file moved ({type(e).__name__}); the split is "
+                                  f"finished, nothing was rolled back")
     say(f"archive: {live} -> {result['archive']}")
     for warning in result["warnings"]:
         say(f"WARN {warning}")
-    result["after_check"] = run_after_check(Path(result["archive"]))
+    result["after_check"] = run_after_check(Path(result["archive"]),
+                                            {m["scope"]: [m["active"], m["inactive"]] for m in result["merged"]})
     result["outcome"] = "installed" if result["after_check"]["ok"] else "installed_check_failed"
     return result
 
@@ -804,11 +1029,20 @@ def report(result: dict) -> None:
         print(f"dropped: {result['dropped_links']} tree link(s) between a memory and a node of another scope "
               f"(a memory hangs only under its own scope's nodes); {result['refiled']} memory(ies) left with no "
               f"link filed under their scope's unsorted node")
-    if result["repos"]:
+    shown = [r for r in result["repos"] if not r.get("commit_db")]
+    if shown:
         print("repositories that would show the new store file (nothing there is edited; add it to that "
               "repository's .gitignore):")
-        for r in result["repos"]:
+        for r in shown:
             print(f"  {r['repo']}: {r['path']}")
+    for r in result["repos"]:
+        if r.get("commit_db"):
+            print(f"tracked by design (commit_db): {r['repo']}: {r['path']}")
+    for m in result["merged"]:
+        print(f"merged: the {m['active'] + m['inactive']} memories of '{m['scope']}' in {m['store']} (tracked by "
+              f"git: the other computer's and this computer's) are one store; its copy from before is "
+              f"{m['tracked_copy']}" + (f"; {m['old_ids_cleared']} old number(s) stay with the other computer's "
+                                        f"memory" if m["old_ids_cleared"] else ""))
     for r in result["rolled_back"]:
         print(f"moved back: {r['from']} -> {r['to']}")
     if result["work"]:
@@ -837,10 +1071,11 @@ def main(argv=None) -> int:
                     help="install the stores and archive the old file (default: a dry run, checks only)")
     ap.add_argument("--json", action="store_true", help="print the table and the outcome as JSON")
     ap.add_argument("--after-check", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--merged-counts", default="{}", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     if args.after_check is not None:
-        print(json.dumps(after_check(args.after_check)))
+        print(json.dumps(after_check(args.after_check, json.loads(args.merged_counts))))
         return 0
     if not args.json:
         print("memory split: " + ("--apply" if args.apply else "dry run (nothing is written at a live path)"))

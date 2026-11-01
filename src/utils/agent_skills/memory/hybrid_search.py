@@ -95,7 +95,7 @@ def simple_bm25_score(query_tokens: List[str], doc_tokens: List[str],
 
 
 def get_all_entries_for_bm25(project_scope: str = 'auto', include_retired: bool = False) -> List[Dict[str, Any]]:
-    """Get active entries for BM25 indexing — scoped by the shared predicate
+    """Get the entries for BM25 indexing (active ones, unless include_retired) — scoped by the shared predicate
     (the session's scope + 'you' by default, '*' every scope), which also
     enforces expiry (SIMP-D2-037). include_retired: also replaced, retired
     and expired entries (scope_predicate's include_inactive, SIMP-D1-183)."""

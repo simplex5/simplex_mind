@@ -32,7 +32,7 @@ Guarantees:
 - At most MAX_ENTRIES per prompt and about MAX_CHARS in all, each capped at
   ENTRY_CHARS and shown with its tree path and ticket ids, each injected at
   most once per session; trivial prompts and slash commands skipped.
-- Visible `[memory-recall: #id topic, #id topic]` marker line (systemMessage)
+- Visible `[memory-recall: SIMP-M-D1-530 topic, USER-M-D1-012 topic]` marker line (systemMessage)
   when it fires, the topic the last segment of the entry's tree path
   (SIMP-D1-175); `[memory-recall degraded: ...]` once per session when a step
   breaks.
@@ -1011,10 +1011,14 @@ def _stored_ids(values) -> dict:
     if not old:
         return out
     try:
-        for _, con in _each_file():      # each store once; the first that holds an id wins
+        # Each store once; this computer's row wins (an old number counted here), else the first that holds
+        # it (ruling memory #703: a commit_db store also holds the other computer's numbers).
+        for _, con in _each_file():
             for v in old:
-                if out[v] == v:
-                    out[v] = memory_db._resolve_on(con, v) or v
+                if out[v] == v or not memory_db.from_this_computer(out[v]):
+                    found = memory_db._resolve_on(con, v)
+                    if found is not None and (out[v] == v or memory_db.from_this_computer(found)):
+                        out[v] = found
     except sqlite3.Error:
         pass
     return out
@@ -1065,11 +1069,24 @@ def _marker(chosen: list) -> str:
     return "[memory-recall: " + ", ".join(parts) + "]"
 
 
+def _held_in(path, entry_id) -> bool:
+    """True when the store at `path` holds `entry_id`; read-only, False on any error."""
+    try:
+        con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+        try:
+            return con.execute("SELECT 1 FROM memory_entries WHERE id = ?", (entry_id,)).fetchone() is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+
+
 def _touch(ids: list, session_id: str = None) -> None:
     """Access bookkeeping — the only memory.db write this hook makes, in the
-    store that holds each memory (SIMP-D1-180). Fail-open, and never creates a
-    file: a store that is not there is not written (nor is the combined file
-    once it is gone). access_type is CHECK-constrained to
+    store that holds each memory (SIMP-D1-180), except another commit_db
+    project's store (memory_db.quiet_store), which is left as it was. Fail-open,
+    and never creates a file: a store that is not there is not written (nor is
+    the combined file once it is gone). access_type is CHECK-constrained to
     read/search/update/reference; an unprompted injection is a 'reference'."""
     left = [eid for eid in dict.fromkeys(ids)]
     if not left:
@@ -1088,6 +1105,11 @@ def _touch(ids: list, session_id: str = None) -> None:
             break
         try:
             if not Path(path).is_file():
+                continue
+            if memory_db.quiet_store(path):
+                # Another commit_db project's store is tracked by its git repository: a memory shown from it
+                # leaves the file as it was (review minor 5, SIMP-D1-180).
+                left = [eid for eid in left if not _held_in(path, eid)]
                 continue
             con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=rw", uri=True)
             try:

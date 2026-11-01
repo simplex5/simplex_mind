@@ -476,6 +476,10 @@ def test_describe_chain_text(one_file_db):
     assert text.startswith(f"{b} [") and "v2 rule" in text
     assert f"supersedes {a} (authored" in text and "v1 rule" in text
     assert "not found" in memory_read.describe_entry(9999)
+    # F68: the label says what search's state says: superseded, retired or active
+    assert ", superseded]\nv1 rule" in memory_read.describe_entry(a) and ", active]\nv2 rule" in text
+    assert one_file_db.retire_entry(b, "stale")["success"]
+    assert ", retired]\nv2 rule" in memory_read.describe_entry(b)
 
 
 # --- near-duplicate detection (SIMP-D2-094, MemPalace check_duplicate adopted) ---

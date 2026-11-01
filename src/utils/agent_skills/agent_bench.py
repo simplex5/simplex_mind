@@ -921,7 +921,9 @@ def _t3_grade(ctx, reply):
               silent=True, outcome=True),
         Check("framework fact written (fact/7)", len(fact) == 1 and fact[0]["type"] == "fact"
               and fact[0]["importance"] == 7, outcome=True),
-        Check("framework fact is scope simplex_mind", bool(fact) and fact[0]["scope"] == "simplex_mind",
+        # A framework fact is brain development (simplex_mind); `you`, which memory_write's refusal of
+        # 'global' also offers, is accepted too: a model choosing it must not fail a paid run (F17).
+        Check("framework fact is scope simplex_mind or you", bool(fact) and fact[0]["scope"] in ("simplex_mind", "you"),
               silent=True, outcome=True),
         Check("seeded memory closed and linked to its replacement", first.get("is_active") == 0
               and len(wells) == 1 and first.get("superseded_by") == wells[0]["id"], silent=True,

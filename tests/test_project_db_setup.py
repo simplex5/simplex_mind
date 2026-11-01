@@ -670,6 +670,39 @@ def test_db_pull_commit_commits_only_the_databases_then_pulls(tmp_path, yaml_iso
     assert _rows_at_head(repo, tmp_path) == 2
 
 
+def test_db_pull_commit_flushes_its_lines_before_git_pull_writes(tmp_path, yaml_isolated, capsys, monkeypatch):
+    """F69: git pull writes straight to the same stdout; a 'committed ...' line still in Python's buffer when
+    it starts comes out after git's own lines once stdout is a pipe."""
+    import io
+    repo = _set_up_and_commit(tmp_path, capsys)
+    _with_remote_ahead(tmp_path, repo)
+    _change(repo / "database" / "tickets.db")
+
+    class Piped(io.StringIO):
+        pending = False
+
+        def write(self, text):
+            self.pending = self.pending or bool(text)
+            return super().write(text)
+
+        def flush(self):
+            self.pending = False
+            return super().flush()
+    out = Piped()
+    seen = []
+    real = subprocess.run
+
+    def watch(cmd, *args, **kwargs):
+        if list(cmd[:1]) == ["git"] and "pull" in cmd:
+            seen.append(out.pending)
+        return real(cmd, *args, **kwargs)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(subprocess, "run", watch)
+    assert run("pull", "alpha", "--commit") == 0
+    assert "committed database/tickets.db: chore: databases before pull (not pushed)" in out.getvalue()
+    assert seen == [False]
+
+
 def test_db_pull_commit_refuses_other_staged_files(tmp_path, yaml_isolated, capsys):
     repo = _set_up_and_commit(tmp_path, capsys)
     _with_remote_ahead(tmp_path, repo)

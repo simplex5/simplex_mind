@@ -477,14 +477,17 @@ _ID_TOKEN = re.compile(r"#?\d+|[A-Z0-9]+-M-[A-Z0-9]+-\d+", re.IGNORECASE)
 
 def _parse_ids(specs: list, pending_ids: list):
     """('all' | ids) -> the stored text ids, in the order named ('all' = the
-    queue's order); an old integer id (471, #471) is resolved through
-    memory_db, one that does not resolve stays as typed (it is then not in
-    the queue). Tokens that are no id form are returned as errors."""
+    queue's order); a leading # is dropped (#SIMP-M-D1-012, #471); an old
+    integer id (471, #471) is resolved through memory_db, one that does not
+    resolve stays as typed (it is then not in the queue). Tokens that are no
+    id form are returned as errors."""
     wanted, errors = [], []
     if not specs:
         return wanted, errors
     for spec in specs or []:
         s = str(spec).strip()
+        if s.startswith("#"):
+            s = s[1:].strip()      # #471 and #SIMP-M-D1-012 alike (F5)
         if s.lower() == "all":
             found = list(pending_ids)
         elif _ID_TOKEN.fullmatch(s):

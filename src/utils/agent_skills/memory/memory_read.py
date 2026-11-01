@@ -50,10 +50,10 @@ LOGS_DIR = MEMORY_DIR / "logs"
 
 # Import memory_db functions
 try:
-    from .memory_db import get_recent, list_entries, get_daily_log, entry_chain
+    from .memory_db import get_recent, list_entries, get_daily_log, entry_chain, entry_state
 except ImportError:
     try:
-        from memory_db import get_recent, list_entries, get_daily_log, entry_chain
+        from memory_db import get_recent, list_entries, get_daily_log, entry_chain, entry_state
     except ImportError:
         # Fallback stubs if neither import works
         def get_recent(hours=24, entry_type=None):
@@ -64,6 +64,8 @@ except ImportError:
             return {"success": False}
         def entry_chain(entry_id):
             return {"success": False, "error": "memory_db not available"}
+        def entry_state(row):
+            return 'active' if row.get('is_active') else 'retired'
 
 
 def _shown_id(e: Dict[str, Any]) -> str:
@@ -73,7 +75,7 @@ def _shown_id(e: Dict[str, Any]) -> str:
 
 def _entry_line(e: Dict[str, Any]) -> str:
     when = str(e.get('authored_at') or e.get('created_at') or '')[:10]
-    state = 'active' if e.get('is_active') else 'retired'
+    state = entry_state(e)          # superseded, retired, expired or active, as search says (F68)
     return (f"{_shown_id(e)} [{e.get('type')}, importance {e.get('importance')}, scope {e.get('scope')}, "
             f"authored {when}, {state}]\n{e.get('content')}")
 

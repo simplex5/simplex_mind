@@ -473,6 +473,8 @@ def test_refused_when_two_scopes_would_mint_the_same_prefix(live, monkeypatch, c
     assert rc == 1
     assert ("ERROR refused: scopes 'foo-bar', 'foobar' would each mint memory ids with the prefix FOOBAR in their "
             "own store") in out
+    assert "register one of them in projects.yaml with its own ticket_prefix (simplex project add" in out   # F47
+    assert "move one scope's memories" not in out
     _nothing_started(live)
 
 
@@ -648,3 +650,219 @@ def test_doctor_reports_an_old_work_folder_and_an_archive_as_info(fake_repo):
     assert results[1]["detail"] == (f"{mem / 'archive' / '20261001-120500Z-memory.db'} (10 bytes): archived combined "
                                     f"memory file, kept by design")
     assert doctor.LABELS[doctor.INFO] == "[INFO]"
+
+
+# --- a commit_db project's tracked store already pulled (review finding 1, ruling memory #704) ---------------
+
+D1_ALPHA = ("D1 records that alpha welds its frames in bay three", "D1 records that alpha paints its frames red",
+            "D1 records that alpha keeps its spare jigs in the loft")
+
+
+def _commit_db(world, monkeypatch):
+    """alpha a commit_db project in the temp brain's projects.yaml."""
+    path = world["root"] / "projects.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "    ticket_prefix: ALPH\n", "    ticket_prefix: ALPH\n    commit_db: true\n"), encoding="utf-8")
+    monkeypatch.setattr(project_resolver, "_projects_cache", None)
+    assert project_resolver.commits_db("alpha")
+
+
+def _d1_alpha_store(world, monkeypatch):
+    """The other computer's (D1) alpha store as a pull brings it: three alpha memories minted on D1, one with
+    the old number 104 that the laptop's a1 also has, a node alpha/welding (the laptop has one too) with a link,
+    a node only D1 has and an access-log row. Committed in alpha's own git repository."""
+    build = world["tmp"] / "d1-alpha-build.db"
+    with monkeypatch.context() as m:
+        m.setattr(memory_db, "DB_PATH", build)
+        m.setattr(memory_db, "_schema_ready", set())
+        m.setattr(project_resolver, "_machine_cache", "D1")
+        ids = [memory_db.add_entry(text, scope="alpha", importance=7)["entry"]["id"] for text in D1_ALPHA]
+        memory_db.get_entry(ids[0])
+        conn = memory_db.get_connection("alpha")
+        conn.execute("UPDATE memory_entries SET old_id = 104 WHERE id = ?", (ids[0],))
+        node = {}
+        for path, parent in (("alpha", None), ("alpha/welding", "alpha"), ("alpha/loft", "alpha")):
+            node[path] = conn.execute("INSERT INTO memory_nodes (path, scope, parent_path, name) VALUES (?, 'alpha', "
+                                      "?, ?)", (path, parent, path.split("/")[-1])).lastrowid
+        conn.execute("INSERT INTO memory_node_links (entry_id, node_id, source) VALUES (?, ?, 'manual')",
+                     (ids[0], node["alpha/welding"]))
+        conn.execute("INSERT INTO memory_node_links (entry_id, node_id, source) VALUES (?, ?, 'manual')",
+                     (ids[2], node["alpha/loft"]))
+        conn.commit()
+        conn.close()
+    assert ids == ["ALPH-M-D1-001", "ALPH-M-D1-002", "ALPH-M-D1-003"]
+    store = _targets(world)["alpha"]
+    store.parent.mkdir(parents=True, exist_ok=True)
+    _install_old(build, store)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.fsmonitor=false"]
+    subprocess.run(git + ["init", "-q", str(world["alpha"])], check=True, capture_output=True)
+    subprocess.run(git + ["add", "database/memory.db"], cwd=world["alpha"], check=True, capture_output=True)
+    subprocess.run(git + ["commit", "-q", "--no-verify", "-m", "pulled from D1"], cwd=world["alpha"], check=True,
+                   capture_output=True)
+    return ids
+
+
+def _ids(path):
+    return {r[0] for r in _rows(path, "SELECT id FROM memory_entries")}
+
+
+def test_a_target_holding_rows_that_is_not_a_commit_db_store_is_still_refused(live, monkeypatch, capsys):
+    _build_combined(live, monkeypatch)
+    _d1_alpha_store(live, monkeypatch)                       # rows, a git repo, but alpha is not commit_db
+    rc, out = _split(capsys)
+    assert rc == 1 and "ERROR refused: the store of scope 'alpha' already exists with memory rows" in out
+
+
+def test_the_dry_run_merges_a_pulled_commit_db_store_on_a_copy(live, monkeypatch, capsys):
+    ids = _build_combined(live, monkeypatch)
+    _commit_db(live, monkeypatch)
+    d1 = _d1_alpha_store(live, monkeypatch)
+    store = _targets(live)["alpha"]
+    before = _digest(store)
+    rc, out = _split(capsys, "--json")
+    assert rc == 0, out
+    result = json.loads(out)
+    assert result["outcome"] == "dry_run"
+    alpha = next(r for r in result["table"] if r["scope"] == "alpha")
+    assert (alpha["active"], alpha["inactive"], alpha["result"]) == (6, 1, "merged")
+    assert [r["result"] for r in result["table"] if r["scope"] != "alpha"] == ["ok", "ok", "ok"]
+    [merged] = result["merged"]
+    assert merged["scope"] == "alpha" and merged["old_ids_cleared"] == 1
+    assert _digest(store) == before                          # nothing at a live path
+    got = Path(merged["merged"])
+    assert _ids(got) == set(d1) | {ids[n] for n in ("a1", "a2", "a3", "a4")}
+    assert _rows(got, "SELECT id FROM memory_entries WHERE old_id = 104") == [("ALPH-M-D1-001",)]   # sorts first
+    assert _rows(got, "SELECT old_id FROM memory_entries WHERE id = ?", (ids["a1"],)) == [(None,)]
+    assert {r[0] for r in _rows(got, "SELECT path FROM memory_nodes")} == {"alpha", "alpha/welding", "alpha/loft"}
+    assert _rows(got, "SELECT COUNT(*) FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                      "WHERE n.path = 'alpha/welding'") == [(3,)]    # D1's link and the laptop's two
+    assert [r["commit_db"] for r in result["repos"] if r["path"] == str(store)] == [True]
+    rc, out = _split(capsys)
+    assert f"tracked by design (commit_db): {live['alpha'].resolve()}: {store}" in out
+    assert "repositories that would show the new store file" not in out
+    assert "1 old number(s) stay with the other computer's memory" in out
+
+
+def test_a_failed_merge_check_stops_the_run_and_names_it(live, monkeypatch, capsys):
+    _build_combined(live, monkeypatch)
+    _commit_db(live, monkeypatch)
+    _d1_alpha_store(live, monkeypatch)
+    real = memory_split.merge_tracked
+
+    def lose_one(scope, target, split_store, work):
+        merge = real(scope, target, split_store, work)
+        con = sqlite3.connect(merge["merged"])
+        con.execute("DELETE FROM memory_entries WHERE id = 'ALPH-M-D1-002'")
+        con.commit()
+        con.close()
+        return merge
+    monkeypatch.setattr(memory_split, "merge_tracked", lose_one)
+    rc, out = _split(capsys, "--apply")
+    assert rc == 1 and "ERROR stopped at check merge ids: the merged store lacks ['ALPH-M-D1-002']" in out
+    assert _ids(_targets(live)["alpha"]) == {"ALPH-M-D1-001", "ALPH-M-D1-002", "ALPH-M-D1-003"}
+    assert live["old"].is_file() and not _targets(live)["you"].exists()
+
+
+def test_a_failure_during_install_puts_the_tracked_store_back_as_it_was(live, monkeypatch, capsys):
+    _build_combined(live, monkeypatch)
+    _commit_db(live, monkeypatch)
+    d1 = _d1_alpha_store(live, monkeypatch)
+    store = _targets(live)["alpha"]
+    real = memory_split.place
+    calls = []
+
+    def fail_after_alpha(source, target):
+        calls.append(target)
+        if target == _targets(live)["omega"]:
+            raise OSError("disk full")
+        real(source, target)
+    monkeypatch.setattr(memory_split, "place", fail_after_alpha)
+    rc, out = _split(capsys, "--apply")
+    assert rc == 1 and "ERROR stopped at install: OSError: disk full" in out
+    assert store in calls and _ids(store) == set(d1)                 # D1's rows only, as pulled
+    work = next((live["mem"] / "split-work").iterdir())
+    assert len(_ids(work / "rolled-back" / "alpha.db")) == 7         # the merged result kept, not deleted
+    assert f"moved back: {work / 'tracked' / 'alpha.db'} -> {store}" in out
+    assert memory_db._holds_memories(live["old"]) and not _targets(live)["you"].exists()
+
+
+def test_a_tracked_store_that_changes_during_the_split_stops_the_install(live, monkeypatch, capsys):
+    _build_combined(live, monkeypatch)
+    _commit_db(live, monkeypatch)
+    d1 = _d1_alpha_store(live, monkeypatch)
+    store = _targets(live)["alpha"]
+    real = memory_split.repos_showing
+
+    def a_pull_lands(paths):
+        con = sqlite3.connect(store)
+        con.execute("UPDATE memory_entries SET importance = 9, updated_at = '2099-01-01 00:00:00' "
+                    "WHERE id = 'ALPH-M-D1-003'")
+        con.commit()
+        con.close()
+        return real(paths)
+    monkeypatch.setattr(memory_split, "repos_showing", a_pull_lands)
+    rc, out = _split(capsys, "--apply")
+    assert rc == 1 and f"the store of 'alpha' ({store}) changed during the split" in out
+    assert _ids(store) == set(d1) and memory_db._holds_memories(live["old"])
+
+
+def test_the_second_computer_converts_after_pulling_and_a_merge_round_trip_with_d1_loses_none(
+        world, monkeypatch, tmp_path):
+    """Review finding 1: the laptop (T9) still has the combined file with its own alpha memories when D1's
+    alpha store arrives through git. --apply merges instead of refusing; both computers' memories are in the
+    store, and the next pull on D1 (D1 wrote one more meanwhile) and back on the laptop loses none."""
+    ids = _build_combined(world, monkeypatch)
+    _commit_db(world, monkeypatch)
+    d1 = _d1_alpha_store(world, monkeypatch)
+    store = _targets(world)["alpha"]
+    pushed = tmp_path / "d1-pushed.db"                       # what D1 pushed: the base of D1's next merge
+    shutil.copyfile(store, pushed)
+    run, _, _ = _runner(world, tmp_path)
+    out = run("memory/memory_split.py", "--apply")
+    assert "OK split: 4 store(s) installed" in out and "and the 1 merged store(s)" in out
+    laptop = {ids[n] for n in ("a1", "a2", "a3", "a4")}
+    assert _ids(store) == set(d1) | laptop
+    assert not world["old"].exists()
+
+    # D1 wrote one more alpha memory since its push, then pulls the laptop's commit: git runs the driver
+    d1_now = tmp_path / "d1-now.db"
+    shutil.copyfile(pushed, d1_now)
+    con = sqlite3.connect(d1_now)
+    con.execute("INSERT INTO memory_entries (id, content, content_hash, type, scope) VALUES ('ALPH-M-D1-004', "
+                "'D1 wrote this after its push', 'h-d1-4', 'fact', 'alpha')")
+    con.commit()
+    con.close()
+    laptop_pushed = tmp_path / "laptop-pushed.db"
+    shutil.copyfile(store, laptop_pushed)
+    import project_db_git
+    assert project_db_git.merge(pushed, d1_now, laptop_pushed, "database/memory.db") == 0
+    every = set(d1) | laptop | {"ALPH-M-D1-004"}
+    assert _ids(d1_now) == every
+    # and the laptop pulls D1's merge
+    assert project_db_git.merge(laptop_pushed, store, d1_now, "database/memory.db") == 0
+    assert _ids(store) == every
+    assert _rows(store, "SELECT COUNT(*) FROM memory_entries WHERE is_active = 1") == [(7,)]   # a2 superseded
+
+
+def test_an_interruption_right_after_the_old_file_moves_finishes_the_split_instead_of_rolling_back(
+        live, monkeypatch):
+    """F45: once the old file is in archive/ the layout is split; moving the stores aside then would leave no
+    memories where any read looks and print a false 'rolled back'. A Ctrl-C at that moment finishes the run."""
+    _build_combined(live, monkeypatch)
+    old = live["old"].resolve()
+    real = os.replace
+
+    def interrupted(src, dst, *args, **kwargs):
+        real(src, dst, *args, **kwargs)
+        if Path(src).resolve() == old:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(os, "replace", interrupted)
+    result = memory_split.run(apply=True, say=lambda line: None)
+    monkeypatch.setattr(os, "replace", real)
+    assert result["rolled_back"] == [] and len(result["installed"]) == 4
+    assert result["outcome"] in ("installed", "installed_check_failed")     # this process cannot re-open fresh
+    assert "interrupted after the old file moved (KeyboardInterrupt); the split is finished" in result["warnings"][-1]
+    archived = Path(result["archive"])
+    assert archived.is_file() and not live["old"].exists()
+    assert all(t.is_file() for t in _targets(live).values())
+    assert memory_db.layout() == memory_db.SPLIT or not memory_db._holds_memories(live["old"])

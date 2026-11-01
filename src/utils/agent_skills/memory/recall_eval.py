@@ -2603,7 +2603,7 @@ def page_data(ctx: dict, pool: dict, sample: dict, judged: dict) -> dict:
     mems = {str(i): {"type": memories.get(str(i), {}).get("type"),
                      "created_at": str(memories.get(str(i), {}).get("created_at") or "")[:10],
                      "content": memories.get(str(i), {}).get("content") or "",
-                     "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used)}
+                     "words": _first_words(memories.get(str(i), {}).get("content"))} for i in sorted(used, key=str)}
     return {"analysis": a, "provenance": ctx["provenance"], "scale": list(SCALE), "best_sweep": best_sweep_text(a),
             "best_lines": best_lines(a), "absent": ABSENT, "reference_mark": REFERENCE_MARK,
             "verdict_mark": VERDICT_MARK,

@@ -240,7 +240,7 @@ database. Do not create a SIMP ticket for it.
 **Step 6 — Seed memory** with name, description, goals and stack via `memory_write.py --scope my-project`.
 Systems the project ships go in its `simplex-systems.md`, which the digest reads while the project is active.
 
-**A computer that already has memories in the combined file** (before SIMP-D1-180): run `simplex memory split` once to see the plan, then `simplex memory split --apply`. A project with `commit_db: true`: after cloning it, run `simplex project db setup <name> --apply` on this computer.
+**A computer that already has memories in the combined file** (before SIMP-D1-180): run `simplex memory split` once to see the plan, then `simplex memory split --apply`; run `simplex memory split` before pulling a commit_db project on that computer. When that project's store has already arrived through a pull, the split merges this computer's memories of that project into it (the table says `merged`). A project with `commit_db: true`: after cloning it, run `simplex project db setup <name> --apply` on this computer.
 
 **Step 7 — Fill in the ref file** (`<project>/CLAUDE.md.ref`, or the name `--ref-file` gave; step 3 wrote a
 template; `ref_file` names it).

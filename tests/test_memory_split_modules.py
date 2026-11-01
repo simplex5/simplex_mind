@@ -648,6 +648,45 @@ def test_doctor_checks_each_store_of_the_split_layout(fake_repo, fake_projects, 
     assert tree["level"] == doctor.WARN and tree["detail"] == "not built yet"    # 3 memories, no node
 
 
+def test_doctor_and_the_digest_name_a_combined_file_made_again_after_the_split(fake_repo, fake_projects, monkeypatch):
+    """Review minor 6: older code (a brain branch from before the split) recreates database/memory/memory.db
+    and writes a row; layout() then reads that file alone. doctor FAILs and the digest says so, while a
+    combined file beside only a commit_db project's pulled store (before this computer splits) stays OK."""
+    import doctor
+    import project_resolver
+    from memory import session_digest
+    root = fake_repo(projects_yaml=True)
+    monkeypatch.setattr(project_resolver, "_REPO_ROOT", root)
+    monkeypatch.setattr(session_digest, "PROJECT_ROOT", root)
+    yaml_text = fake_projects["yaml"].read_text(encoding="utf-8")
+    (root / "projects.yaml").write_text(yaml_text.replace("ticket_prefix: ALPH", "ticket_prefix: ALPH\n    commit_db: true"),
+                                        encoding="utf-8")
+    old = root / "database" / "memory" / "memory.db"
+    con = sqlite3.connect(old)
+    memory_db.run_migrations(con, memory_db.MIGRATIONS)
+    con.execute("INSERT INTO memory_entries (id, content, content_hash, type, scope) "
+                "VALUES ('SIMP-M-T9-001', 'written by older code', 'h-old', 'fact', 'simplex_mind')")
+    con.commit()
+    con.close()
+    _brain_stores(root, fake_projects["proj_dir"], rows=False)
+    con = sqlite3.connect(fake_projects["proj_dir"] / "database" / "memory.db")      # pulled from D1
+    con.execute("INSERT INTO memory_entries (id, content, content_hash, type, scope) "
+                "VALUES ('ALPH-M-D1-001', 'from the other computer', 'h-d1', 'fact', 'alpha')")
+    con.commit()
+    con.close()
+    assert doctor.stray_combined(root) is None
+    assert doctor.check_memory_db(root)["level"] == doctor.OK
+    assert session_digest._check_memory_layout() == []
+    _brain_stores(root, fake_projects["proj_dir"])          # the split ran: simplex_mind and you hold rows
+    result = doctor.check_memory_db(root)
+    assert result["level"] == doctor.FAIL
+    assert result["detail"].startswith(f"1 entries in the combined file: {old} holds memories again although "
+                                       f"memory is split (you, simplex_mind store(s) hold memories too")
+    assert result["remedy"] == doctor.STRAY_COMBINED_FIX
+    [line] = session_digest._check_memory_layout()
+    assert line.startswith(f"MEMORY LAYOUT: {old} holds memories again") and "mv database/memory/memory.db" in line
+
+
 def test_onboarding_counts_memories_in_a_split_store(fake_repo, fake_projects, monkeypatch):
     import doctor
     import project_resolver

@@ -603,6 +603,23 @@ def _check_onboarding_state() -> List[str]:
     return []
 
 
+def _check_memory_layout() -> List[str]:
+    """One line when the combined memory file holds memories again after the
+    split (doctor.stray_combined, review minor 6 of SIMP-D1-180); [] otherwise
+    and on any error."""
+    try:
+        try:
+            from .. import doctor
+        except ImportError:
+            import doctor
+        stray = doctor.stray_combined(PROJECT_ROOT)
+        if stray:
+            return [f"MEMORY LAYOUT: {stray}. Tell the user; the fix: {doctor.STRAY_COMBINED_FIX}."]
+    except Exception as e:
+        log.warning("digest: memory layout check failed (%s)", e)
+    return []
+
+
 def _get_ingest_status() -> List[str]:
     """Conversation-ingest staleness (SIMP-D2-147): one line when the DB is more
     than 15 minutes behind the transcripts, one when this repo's own transcript
@@ -750,7 +767,7 @@ def _collect() -> Dict[str, Any]:
     data["commits"], data["git_error"] = _get_recent_git()
     data["distiller"] = _get_distiller_status()
     data["sweep"] = _get_sweep_status()
-    data["env"] = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
+    data["env"] = _check_onboarding_state() + _check_memory_layout() + _check_venv_drift() + _get_ingest_status()
     return data
 
 

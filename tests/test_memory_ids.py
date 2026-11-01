@@ -4,6 +4,7 @@ and every function that takes an id resolves both forms. conftest pins the
 machine id to T9."""
 import json
 import sqlite3
+import sys
 
 import pytest
 
@@ -372,7 +373,7 @@ def test_chain_view_shows_text_ids_and_the_old_number(migrated_one_file):
     new = migrated_one_file.supersede_entry(471, content="X was fixed on Windows", scope="global")["entry"]["id"]
     text = memory_read.describe_entry("#471")
     assert text.startswith("SIMP-M-T9-002 (was #471) [fact, importance 6, scope simplex_mind, authored 2026-01-02, "
-                           "retired]")
+                           "superseded]")                                 # F68: as search's state says
     assert f"  superseded by {new} (authored " in text and "(was #" not in text.split("superseded by")[1]
     text = memory_read.describe_entry(new)
     assert text.startswith(f"{new} [fact")
@@ -605,6 +606,29 @@ def test_migration_8_on_an_unbuilt_tree_adds_no_node(tmp_path, monkeypatch, fake
         conn.close()
     from memory import memory_tree
     assert memory_tree.tree_built() is False
+
+
+def test_migration_8_warns_when_the_keyword_rebuild_fails(tmp_path, monkeypatch, fake_projects, capsys):
+    """F16: the scope moves stand when rebuilding the touched nodes' keywords fails, and one WARN on stderr
+    names the repair instead of the failure passing in silence."""
+    from memory import memory_tree
+
+    def broken(node_id, conn=None):
+        raise RuntimeError("keyword table locked")
+    for mod in {memory_tree, sys.modules.get("memory_tree")} - {None}:
+        monkeypatch.setattr(mod, "rebuild_keywords", broken)
+    path = tmp_path / "v6.db"
+    _v8_source(path)
+    conn = _open(monkeypatch, path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert _all(conn, "SELECT old_id, scope FROM memory_entries WHERE old_id IN (1, 4)") == [
+            (1, "simplex_mind"), (4, "you")]
+    finally:
+        conn.close()
+    err = capsys.readouterr().err
+    assert "WARN memory migration 8: rebuilding the keywords of" in err
+    assert "RuntimeError: keyword table locked" in err and "`simplex memory tree maintain`" in err
 
 
 def test_migration_8_refuses_a_taken_simplex_mind_path_and_writes_nothing(tmp_path, monkeypatch, fake_projects):

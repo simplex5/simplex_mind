@@ -201,6 +201,13 @@ def _entry_row(given, conn=None):
     locate_entry); (given, None) when no store holds it."""
     if conn is not None:
         entry_id = memory_db._resolve_on(conn, given)
+        # An old number held here by the other computer's row (a commit_db store) is this computer's only
+        # when no store has one of this computer's rows under it (ruling memory #703).
+        if entry_id is not None and memory_db._old_number(given) is not None \
+                and not memory_db.from_this_computer(entry_id):
+            loc = memory_db.locate_entry(given)
+            if loc is not None and loc["id"] != entry_id:
+                entry_id = None
         if entry_id is not None:
             row = conn.execute("SELECT id, scope, is_active FROM memory_entries WHERE id = ?",
                                (entry_id,)).fetchone()
@@ -948,7 +955,10 @@ def unlink(entry_id, path: str) -> Dict[str, Any]:
         node = _get_node(conn, path)
         if node is None:
             return {"success": False, "error": f"no active node '{path}'"}
-        entry_id = memory_db._resolve_on(conn, entry_id) or entry_id
+        given, entry_id = entry_id, memory_db._resolve_on(conn, entry_id) or entry_id
+        if memory_db._old_number(given) is not None and not memory_db.from_this_computer(entry_id):
+            loc = memory_db.locate_entry(given)      # this computer's row first (ruling memory #703)
+            entry_id = loc["id"] if loc is not None else entry_id
         cur = conn.execute("DELETE FROM memory_node_links WHERE entry_id = ? AND node_id = ?", (entry_id, node["id"]))
         if cur.rowcount == 0:
             conn.rollback()

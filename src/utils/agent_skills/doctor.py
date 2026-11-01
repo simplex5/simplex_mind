@@ -124,6 +124,32 @@ def _split_stores(root: Path) -> list:
     return found
 
 
+def stray_combined(root: Path) -> Optional[str]:
+    """The problem text when <root>/database/memory/memory.db holds memories
+    while stores that only `simplex memory split` writes hold some too (the
+    'you' and simplex_mind stores, the scopes folder, a project that is not
+    commit_db; a commit_db project's store can arrive through git before this
+    computer splits): code from before the split (an older brain branch)
+    made the combined file again, and while it holds rows every tool reads it
+    alone (review minor 6, SIMP-D1-180). None otherwise."""
+    combined = _combined_memory(root)
+    if combined is None:
+        return None
+    synced = {p["name"] for p in _root_projects(root) if project_resolver.flag_on(p.get("commit_db"))}
+    held = [(scope, path) for scope, path in _split_stores(root)
+            if scope not in synced and path != combined and _has_rows(path, "memory_entries")]
+    if not held:
+        return None
+    return (f"{combined} holds memories again although memory is split ({', '.join(s for s, _ in held)} "
+            f"store(s) hold memories too, e.g. {held[0][1]}): every tool reads only that file while it has rows, "
+            f"so the stores' memories are out of recall and new writes land in it (code from before the split, "
+            f"such as an older brain branch, made it)")
+
+
+STRAY_COMBINED_FIX = ("move it out of the way: mv database/memory/memory.db database/memory/archive/stray-memory.db "
+                      "(nothing is deleted), then write again any memory in it that the stores lack")
+
+
 def _has_rows(db_path: Path, table: str) -> bool:
     try:
         if not db_path.exists():
@@ -236,9 +262,12 @@ def check_memory_db(root: Path):
     if db is not None:
         try:
             n, last = _count_ro(db, "SELECT COUNT(*), MAX(created_at) FROM memory_entries")
-            return _result("memory", OK, f"{n} entries, last write {str(last)[:10] if last else 'never'}")
         except sqlite3.Error as e:
             return _result("memory", FAIL, f"unreadable ({e})", "restore from simplex backup")
+        stray = stray_combined(root)
+        if stray:
+            return _result("memory", FAIL, f"{n} entries in the combined file: {stray}", STRAY_COMBINED_FIX)
+        return _result("memory", OK, f"{n} entries, last write {str(last)[:10] if last else 'never'}")
     stores = _split_stores(root)
     results = [_check_store(scope, path) for scope, path in stores]
     total = sum(r.pop("entries", 0) or 0 for r in results)

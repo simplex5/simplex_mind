@@ -163,18 +163,21 @@ def get_connection(scope: Optional[str] = None, create: bool = False):
             raise FileNotFoundError(f"no memory store for scope '{scope}' at {path}")
         _check_store_folder(scope, path)
         conn = _open(path)
-        _warn_if_not_ignored(path)
+        _warn_if_not_ignored(path, scope)
         return conn
     return _open(path)
 
 
-def _warn_if_not_ignored(path: Path) -> None:
+def _warn_if_not_ignored(path: Path, scope: Optional[str] = None) -> None:
     """After a write created a store file: one WARN line on stderr when the
     file sits in a git repository that does not ignore it (git check-ignore),
     so a 'git add -A' there would commit its memories. The write goes on;
     nothing in the repository is changed. Silent outside a repository, when
-    git is missing or on any error."""
+    git is missing or on any error, and for a commit_db project's store,
+    which its repository tracks by design (F67)."""
     try:
+        if scope is not None and _resolver().commits_db(_store_scope(scope)):
+            return
         cwd = str(Path(path).parent)
         ignored = subprocess.run(["git", "check-ignore", "-q", Path(path).name], cwd=cwd, capture_output=True,
                                  timeout=5)
@@ -298,6 +301,49 @@ def node_store(path: str) -> Path:
 def _registered_project(scope: str) -> bool:
     """True for a project registered in projects.yaml other than the brain."""
     return scope not in (BRAIN_SCOPE, YOU_SCOPE) and scope in _resolver().load_projects()
+
+
+def synced_store(scope) -> bool:
+    """True when `scope`'s store is shared between computers through git: a
+    commit_db project's own database/memory.db in the split layout's live
+    paths (project_resolver.commits_db). Never under use_db or combined."""
+    try:
+        return (layout() == SPLIT and _store_folder() is None
+                and bool(_resolver().commits_db(_store_scope(scope))))
+    except Exception:
+        return False
+
+
+def quiet_store(path) -> bool:
+    """True for the store of a commit_db project other than the session's
+    own (review minor 5, SIMP-D1-180): a read there (recall showing a memory,
+    a search, get_entry) leaves no access count and no access-log row, so a
+    session that only reads another project's memories does not change a
+    file that project's git repository tracks. False on any error."""
+    try:
+        if layout() != SPLIT or _store_folder() is not None:
+            return False
+        session = _session_scope('auto')
+        return any(name != session and _resolver().commits_db(name) and _same_file(store_path(name), path)
+                   for name in _resolver().load_projects())
+    except Exception:
+        return False
+
+
+def leaving_synced_store(old_scope, new_scope) -> Optional[str]:
+    """The refusal text when a memory would leave a commit_db project's
+    store for a store that is not synced (SIMP-D1-180, review finding 2): the
+    merge driver reads a row gone from one computer's store as removed, so the
+    other computer would lose it on its next pull while the new copy stays on
+    this computer only. None when the move keeps it on both computers (into
+    another synced store, or from a store that is not synced)."""
+    if not synced_store(old_scope) or synced_store(new_scope):
+        return None
+    project = _store_scope(old_scope)
+    return (f"the store of commit_db project '{project}' is shared with your other computers through git; "
+            f"taking a memory out of it into scope '{new_scope}' (a store that is not shared) would remove it "
+            f"from the other computers' stores on their next pull. To keep it on both computers, write the new "
+            f"fact in the project's own scope (--scope {project})")
 
 
 def _check_store_folder(scope: str, path: Path) -> None:
@@ -460,7 +506,7 @@ def _scope_of_prefix(prefix: str) -> Optional[str]:
 def _candidate_files(value) -> List[Path]:
     """Split layout: the store files to look for an id in, the store its
     prefix points to first (a text id), then every other store. An integer
-    id (before v7) is looked for in every store."""
+    id (before v7) is looked for in every store (_open_old_number)."""
     files = store_files()
     text = value.strip().lstrip("#").strip() if isinstance(value, str) else ""
     if "-M-" in text.upper():
@@ -488,6 +534,8 @@ def _open_entry(value):
         except Exception:
             conn.close()
             raise
+    if _old_number(value) is not None:
+        return _open_old_number(value)
     for path in _candidate_files(value):
         conn = _open(path)
         try:
@@ -499,6 +547,56 @@ def _open_entry(value):
             return conn, entry_id, path
         conn.close()
     return None, None, None
+
+
+def _old_number(value) -> Optional[int]:
+    """The integer of an id from before v7 (471, "471", "#471"), else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        text = text[1:].strip() if text.startswith("#") else text
+        if text.isascii() and text.isdigit():
+            return int(text)
+    return None
+
+
+def from_this_computer(entry_id) -> bool:
+    """True when a text memory id carries this computer's machine segment
+    (<PREFIX>-M-<machine>-NNN), or when no machine id is configured (every
+    row then counts as this computer's)."""
+    machine = (_resolver().get_machine_id() or "").upper()
+    return not machine or f"-M-{machine}-" in str(entry_id or "").upper()
+
+
+def _open_old_number(value):
+    """_open_entry for an id from before v7 in the split layout (ruling
+    memory #703, F66): a commit_db store also holds the other computer's
+    rows, whose old numbers were counted apart from this computer's, so the
+    row whose id carries this computer's machine segment wins, wherever it
+    is; else the first store that holds the number."""
+    first = None
+    for path in store_files():
+        conn = _open(path)
+        try:
+            entry_id = _resolve_on(conn, value)
+        except Exception:
+            conn.close()
+            raise
+        if entry_id is None:
+            conn.close()
+            continue
+        if from_this_computer(entry_id):
+            if first is not None:
+                first[0].close()
+            return conn, entry_id, path
+        if first is None:
+            first = (conn, entry_id, path)
+        else:
+            conn.close()
+    return first if first is not None else (None, None, None)
 
 
 def locate_entry(value) -> Optional[Dict[str, Any]]:
@@ -1190,9 +1288,13 @@ def _migration_8_split_global(conn):
                 for node_id in sorted(touched):
                     memory_tree.rebuild_keywords(node_id, conn=conn)
                 conn.execute("RELEASE v8_keywords")
-            except Exception:
+            except Exception as e:
                 conn.execute("ROLLBACK TO v8_keywords")
                 conn.execute("RELEASE v8_keywords")
+                # The move itself stands; only the keywords stay as they were (F16).
+                print(f"WARN memory migration 8: rebuilding the keywords of {len(touched)} tree node(s) failed "
+                      f"({type(e).__name__}: {e}); their keywords are stale until `simplex memory tree "
+                      f"maintain` runs", file=sys.stderr)
             finally:
                 conn.row_factory = factory
         conn.commit()
@@ -1325,7 +1427,8 @@ def resolve_id(value) -> Optional[str]:
     and "#471" return the id of the row whose old_id is 471 (an id from
     before v7). Anything else, or no such row, returns None. Split layout:
     the store the id's prefix points to is searched first, then every other
-    store; an old integer id in every store."""
+    store; an old integer id in every store, a row whose id carries this
+    computer's machine segment first (ruling memory #703)."""
     conn, entry_id, _ = _open_entry(value)
     if conn is not None:
         conn.close()
@@ -1827,6 +1930,10 @@ def supersede_entry(old_id: Union[str, int], **new_entry) -> Dict[str, Any]:
             except ValueError as e:
                 return {"success": False, "error": str(e)}
             if not _same_file(new_store, old_store):
+                refusal = leaving_synced_store(old_scope, new_scope)
+                if refusal:
+                    return {"success": False, "error": f"Refused: {old_id} is not superseded and nothing was "
+                                                       f"written: {refusal}"}
                 return _supersede_across(conn, old_id, old_scope, Path(old_store), new_scope, new_entry)
 
         conn.execute("BEGIN IMMEDIATE")
@@ -2110,7 +2217,7 @@ def entry_chain(entry_id: Union[str, int]) -> Dict[str, Any]:
 def get_entry(entry_id: Union[str, int]) -> Dict[str, Any]:
     """Get a single memory entry by ID (any form resolve_id accepts) and record access."""
     given = entry_id
-    conn, entry_id, _ = _open_entry(given)
+    conn, entry_id, path = _open_entry(given)
     if entry_id is None:
         if conn is not None:
             conn.close()
@@ -2123,6 +2230,9 @@ def get_entry(entry_id: Union[str, int]) -> Dict[str, Any]:
     if not entry:
         conn.close()
         return {"success": False, "error": f"Memory entry {given} not found"}
+    if quiet_store(path):            # another commit_db project's tracked store: no bookkeeping (minor 5)
+        conn.close()
+        return {"success": True, "entry": entry}
 
     # Update access tracking
     cursor.execute('''
@@ -2281,7 +2391,7 @@ def search_entries(
     # in the store of the first hit; with none, in the first store read.
     log_in = next((path for path, file_rows in per_file if entries and any(
         r['id'] == entries[0]['id'] for r in file_rows)), per_file[0][0] if per_file else None)
-    if log_in is not None:
+    if log_in is not None and not quiet_store(log_in):     # never in another commit_db project's store (minor 5)
         conn = _open(log_in)
         try:
             conn.execute(
@@ -2389,6 +2499,10 @@ def update_entry(entry_id: Union[str, int], **kwargs) -> Dict[str, Any]:
             conn.close()
             return {"success": False, "error": str(e)}
         if not _same_file(target, store):
+            refusal = leaving_synced_store(current['scope'], new_scope)
+            if refusal:
+                conn.close()
+                return {"success": False, "error": f"Refused: memory entry {entry_id} stays where it is: {refusal}"}
             try:
                 return _move_entry(conn, store, dict(current), changes, new_scope, target)
             finally:
@@ -2454,7 +2568,7 @@ def _move_entry(conn, store: Path, row: Dict[str, Any], changes: Dict[str, Any],
         dest = get_connection(new_scope, create=True)
     except (ValueError, FileNotFoundError) as e:
         return {"success": False, "error": str(e)}
-    carried, dropped, filed = [], [], None
+    carried, dropped, filed, cleared_old_id = [], [], None, None
     try:
         dest.execute("BEGIN IMMEDIATE")
         if dest.execute("SELECT 1 FROM memory_entries WHERE id = ? OR content_hash = ?",
@@ -2463,6 +2577,11 @@ def _move_entry(conn, store: Path, row: Dict[str, Any], changes: Dict[str, Any],
             return {"success": False,
                     "error": f"Refused: the store of scope '{new_scope}' ({target}) already holds {entry_id} "
                              f"or the same content; nothing was moved"}
+        # Two computers' old numbers meet in a commit_db store: the old id stays with the row already there
+        # and is cleared on the moved one, as the merge driver settles it (F25).
+        if moved.get('old_id') is not None and dest.execute(
+                "SELECT 1 FROM memory_entries WHERE old_id = ?", (moved['old_id'],)).fetchone() is not None:
+            cleared_old_id, moved['old_id'] = moved['old_id'], None
         cols = list(moved)
         dest.execute(f"INSERT INTO memory_entries ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                      [moved[c] for c in cols])
@@ -2515,9 +2634,10 @@ def _move_entry(conn, store: Path, row: Dict[str, Any], changes: Dict[str, Any],
     entry = _row_of(entry_id)
     return {"success": True, "entry": row_to_dict(entry) if entry else None,
             "moved": {"from": old_scope, "to": new_scope, "store": str(target), "links": carried,
-                      "dropped_links": dropped, "filed": filed},
+                      "dropped_links": dropped, "filed": filed, "old_id_cleared": cleared_old_id},
             "message": (f"Memory entry {entry_id} updated and moved from scope '{old_scope}' to '{new_scope}' "
-                        f"({target})")}
+                        f"({target})" + (f"; its old id #{cleared_old_id} stays with the memory that already holds "
+                                         f"it there" if cleared_old_id is not None else ""))}
 
 
 def delete_entry(entry_id: Union[str, int], soft_delete: bool = True) -> Dict[str, Any]:

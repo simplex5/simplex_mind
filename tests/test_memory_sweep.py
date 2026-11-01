@@ -197,7 +197,7 @@ def test_approve_and_reject_take_a_text_id_or_an_old_integer_id(world, capsys):
                      "Merge pending for the sprocket batch (ZZ-T9-001), awaiting the review round")
     _set_old_id(world.db, b, 471)
     _set_old_id(world.db, c, 472)
-    assert sweep.main(["--approve", a.lower(), "#471", "--reject", "472"]) == 0
+    assert sweep.main(["--approve", f"#{a.lower()}", "#471", "--reject", "472"]) == 0   # F5: #<text id> too
     out = capsys.readouterr().out
     assert f"APPROVE {a} " in out and f"APPROVE {b} " in out and f"REJECT {c} " in out
     assert not world.db.entry_chain(b)["entry"]["is_active"] and world.db.entry_chain(c)["entry"]["is_active"]

@@ -440,7 +440,7 @@ def test_a_scope_change_moves_the_row_to_the_new_store(folder):
     r = memory_db.update_entry(moving, scope="beta", importance=9)
     assert r["success"], r
     assert r["moved"] == {"from": "alpha", "to": "beta", "store": str(folder / "beta.db"), "links": [],
-                          "dropped_links": ["alpha/old"], "filed": "beta/unsorted"}
+                          "dropped_links": ["alpha/old"], "filed": "beta/unsorted", "old_id_cleared": None}
     assert r["entry"]["id"] == moving and r["entry"]["scope"] == "beta" and r["entry"]["importance"] == 9
     assert r["entry"]["tags"] == '["x", "SIMP-D1-180"]' and r["entry"]["has_embedding"]
     assert _rows(folder / "alpha.db", "SELECT id FROM memory_entries") == [(held,)]
@@ -577,3 +577,177 @@ def test_a_new_store_in_a_repo_that_does_not_ignore_it_warns_once(live_split, tm
     assert memory_db.add_entry("beta keeps its clamps in bay four", scope="beta")["success"]
     assert memory_db.add_entry("a fact of a scope with no repository", scope="omega")["success"]
     assert "WARN" not in capsys.readouterr().err                                   # ignored; no repository
+
+
+def test_a_commit_db_projects_new_store_gets_no_warn_to_git_ignore_it(live_split, capsys, monkeypatch):
+    """F67: a commit_db project's repository tracks its memory store by design (simplex project db setup); a
+    WARN to git-ignore it would undo the setup. Another project's store in a repository still warns."""
+    yaml_path = live_split["root"] / "projects.yaml"
+    text = yaml_path.read_text(encoding="utf-8").replace("    ticket_prefix: ALPH\n",
+                                                         "    ticket_prefix: ALPH\n    commit_db: true\n")
+    yaml_path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(project_resolver, "_projects_cache", None)
+    assert project_resolver.commits_db("alpha") and not project_resolver.commits_db("beta")
+    _git_init(live_split["alpha"])
+    _git_init(live_split["beta"])
+    assert memory_db.add_entry("alpha keeps its welding jigs in bay two", scope="alpha")["success"]
+    assert (live_split["alpha"] / "database" / "memory.db").is_file()
+    assert "WARN" not in capsys.readouterr().err
+    assert memory_db.add_entry("beta keeps its clamps in bay four", scope="beta")["success"]
+    err = capsys.readouterr().err
+    assert err.count("WARN") == 1 and str(live_split["beta"] / "database" / "memory.db") in err
+
+
+def _set_old_id(scope, entry_id, old):
+    conn = memory_db.get_connection(scope)
+    try:
+        conn.execute("UPDATE memory_entries SET old_id = ? WHERE id = ?", (old, entry_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_move_onto_a_store_holding_the_same_old_id_clears_it_on_the_moved_row(folder):
+    """F25: two computers' old numbers meet in a commit_db store, so the target can hold the moved row's old
+    id already; the move succeeds (it raised IntegrityError), the old id stays with the row already there, as the
+    merge driver settles a clash, and the result says so."""
+    a = memory_db.add_entry("alpha keeps clamps in bay four", scope="alpha")["entry"]["id"]
+    b = memory_db.add_entry("beta keeps its own clamps in bay one", scope="beta")["entry"]["id"]
+    _set_old_id("alpha", a, 471)
+    _set_old_id("beta", b, 471)
+    r = memory_db.update_entry(a, scope="beta")
+    assert r["success"], r
+    assert r["moved"]["old_id_cleared"] == 471 and "its old id #471 stays with the memory" in r["message"]
+    assert _rows(folder / "beta.db", "SELECT id, old_id FROM memory_entries ORDER BY id") == sorted(
+        [(a, None), (b, 471)])
+    assert _rows(folder / "alpha.db", "SELECT COUNT(*) FROM memory_entries") == [(0,)]
+    c = memory_db.add_entry("alpha keeps a third clamp in bay six", scope="alpha")["entry"]["id"]
+    _set_old_id("alpha", c, 502)
+    r = memory_db.update_entry(c, scope="you")
+    assert r["success"] and r["moved"]["old_id_cleared"] is None
+    assert _rows(folder / "you.db", "SELECT old_id FROM memory_entries WHERE id = ?", (c,)) == [(502,)]
+
+
+@pytest.fixture
+def synced(live_split, monkeypatch):
+    """live_split with alpha a commit_db project (its store shared through git) and beta not."""
+    yaml_path = live_split["root"] / "projects.yaml"
+    text = yaml_path.read_text(encoding="utf-8").replace("    ticket_prefix: ALPH\n",
+                                                         "    ticket_prefix: ALPH\n    commit_db: true\n")
+    yaml_path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(project_resolver, "_projects_cache", None)
+    return live_split
+
+
+@pytest.mark.parametrize("to", ["you", "simplex_mind", "beta", "omega"])
+def test_a_memory_never_moves_out_of_a_commit_db_store_into_one_that_is_not_synced(synced, to):
+    """Review finding 2 (ruling memory #704): the other computer's merge would read the row gone from alpha's
+    store as removed and delete it there, while the moved copy exists on this computer only."""
+    eid = memory_db.add_entry("alpha keeps its welding jigs in bay two", scope="alpha")["entry"]["id"]
+    store = synced["alpha"] / "database" / "memory.db"
+    r = memory_db.update_entry(eid, scope=to, importance=9)
+    assert r["success"] is False
+    assert f"Refused: memory entry {eid} stays where it is: the store of commit_db project 'alpha'" in r["error"]
+    assert "write the new fact in the project's own scope (--scope alpha)" in r["error"]
+    assert _rows(store, "SELECT id, scope, importance FROM memory_entries") == [(eid, "alpha", 5)]
+    assert memory_db.locate_entry(eid)["store"] == store
+
+
+def test_a_cross_scope_supersede_out_of_a_commit_db_store_is_refused_and_writes_nothing(synced):
+    eid = memory_db.add_entry("alpha keeps its welding jigs in bay two", scope="alpha")["entry"]["id"]
+    r = memory_db.supersede_entry(eid, content="the user keeps welding jigs in bay three", scope="you")
+    assert r["success"] is False
+    assert f"Refused: {eid} is not superseded and nothing was written" in r["error"]
+    assert "(--scope alpha)" in r["error"]
+    assert memory_db.get_entry(eid)["entry"]["is_active"] == 1
+    assert not (synced["mem_dir"] / "you.db").exists()
+    # within the project's own scope it is the ordinary supersede
+    r = memory_db.supersede_entry(eid, content="alpha keeps its welding jigs in bay three")
+    assert r["success"] and r["entry"]["scope"] == "alpha"
+
+
+def test_moves_between_unsynced_stores_and_into_a_commit_db_store_are_unchanged(synced):
+    b = memory_db.add_entry("beta keeps its clamps in bay four", scope="beta")["entry"]["id"]
+    r = memory_db.update_entry(b, scope="you")
+    assert r["success"] and r["moved"]["to"] == "you"
+    r = memory_db.update_entry(b, scope="alpha")
+    assert r["success"] and r["moved"]["to"] == "alpha"
+    assert memory_db.locate_entry(b)["store"] == synced["alpha"] / "database" / "memory.db"
+    u = memory_db.add_entry("the user wants answers as outlines with headings", scope="you")["entry"]["id"]
+    r = memory_db.supersede_entry(u, content="alpha answers are outlines with headings", scope="alpha")
+    assert r["success"] and r["entry"]["scope"] == "alpha"
+
+
+def test_an_old_number_resolves_to_this_computers_row_first(folder):
+    """F66, ruling memory #703: once alpha's commit_db store carries the other computer's rows, their old
+    numbers (counted on that computer) meet this computer's; #471 opens this computer's memory (machine
+    segment T9) wherever its store sorts, and the other computer's only when this computer has none."""
+    conn = memory_db.get_connection("alpha", create=True)
+    conn.execute("INSERT INTO memory_entries (id, content, content_hash, type, scope, old_id) "
+                 "VALUES ('ALPH-M-L1-001', 'the laptop wrote this alpha fact', 'h-l1', 'fact', 'alpha', 471)")
+    conn.execute("INSERT INTO memory_entries (id, content, content_hash, type, scope, old_id) "
+                 "VALUES ('ALPH-M-L1-002', 'the laptop wrote this one too', 'h-l2', 'fact', 'alpha', 472)")
+    conn.commit()
+    conn.close()
+    ours = memory_db.add_entry("beta keeps its clamps in bay four", scope="beta")["entry"]["id"]
+    _set_old_id("beta", ours, 471)
+    assert memory_db.store_files().index(folder / "alpha.db") < memory_db.store_files().index(folder / "beta.db")
+    for form in (471, "471", "#471"):
+        assert memory_db.resolve_id(form) == ours
+    assert memory_db.locate_entry(471) == {"id": ours, "scope": "beta", "store": folder / "beta.db"}
+    assert memory_db.get_entry("#471")["entry"]["content"] == "beta keeps its clamps in bay four"
+    assert memory_db.resolve_id(472) == "ALPH-M-L1-002"          # only the other computer has it
+    assert memory_db.resolve_id(473) is None
+
+
+def test_old_numbers_from_hook_state_and_tree_links_prefer_this_computers_row(folder):
+    """The siblings of F66: recall's _stored_ids (hooks.db rows from before v7) and the tree's link and
+    unlink, which look on the node's own store first, also open this computer's row for an old number."""
+    from memory import memory_recall, memory_tree
+    conn = memory_db.get_connection("alpha", create=True)
+    conn.execute("INSERT INTO memory_entries (id, content, content_hash, type, scope, old_id) "
+                 "VALUES ('ALPH-M-L1-001', 'the laptop wrote this alpha fact', 'h-l1', 'fact', 'alpha', 471)")
+    conn.commit()
+    conn.close()
+    ours = memory_db.add_entry("alpha keeps its own clamps in bay four", scope="alpha")["entry"]["id"]
+    _set_old_id("alpha", ours, 9)                         # alpha's store: the laptop's 471 and our 9
+    beta = memory_db.add_entry("beta keeps its clamps in bay one", scope="beta")["entry"]["id"]
+    _set_old_id("beta", beta, 471)                        # this computer's 471 is a beta memory
+    assert memory_recall._stored_ids([471, "471", 9]) == {471: beta, "471": beta, 9: ours}
+    _node("alpha", "alpha")
+    node = _node("alpha/fab", "alpha", "alpha")
+    r = memory_tree.link(471, "alpha/fab")
+    assert r["success"] is False                          # ours is beta's: the scope rule refuses it
+    assert _rows(folder / "alpha.db", "SELECT COUNT(*) FROM memory_node_links") == [(0,)]
+    _link("ALPH-M-L1-001", node, "alpha")
+    r = memory_tree.unlink(471, "alpha/fab")
+    assert r["success"] is False and beta in r["error"]   # never the laptop's link
+    assert _rows(folder / "alpha.db", "SELECT entry_id FROM memory_node_links") == [("ALPH-M-L1-001",)]
+
+
+def _bookkeeping(store, eid):
+    return (_rows(store, "SELECT access_count FROM memory_entries WHERE id = ?", (eid,))[0][0],
+            _rows(store, "SELECT COUNT(*) FROM memory_access_log")[0][0])
+
+
+def test_reading_another_commit_db_projects_memory_leaves_its_tracked_store_as_it_was(synced, monkeypatch):
+    """Review minor 5: showing, getting or searching an alpha memory from a session in another scope must not
+    dirty alpha's git repository (access_count, memory_access_log); in alpha's own session it is counted, and
+    a store that is not synced is counted from anywhere."""
+    from memory import memory_recall
+    eid = memory_db.add_entry("alpha keeps its welding jigs in bay two", scope="alpha")["entry"]["id"]
+    bid = memory_db.add_entry("beta keeps its welding clamps in bay four", scope="beta")["entry"]["id"]
+    alpha = synced["alpha"] / "database" / "memory.db"
+    beta = synced["beta"] / "database" / "memory.db"
+    before = _bookkeeping(alpha, eid)
+    assert memory_db.get_entry(eid)["entry"]["id"] == eid
+    memory_db.search_entries("welding jigs", project_scope="*")
+    memory_recall._touch([eid, bid], session_id="s1")
+    assert _bookkeeping(alpha, eid) == before                    # session scope simplex_mind: alpha untouched
+    assert _bookkeeping(beta, bid)[0] == 1                       # beta is not synced: counted as before
+    assert memory_db.quiet_store(alpha) and not memory_db.quiet_store(beta)
+    monkeypatch.setattr(project_resolver, "get_active_project", lambda: {"name": "alpha"})
+    assert not memory_db.quiet_store(alpha)                      # alpha's own session counts its reads
+    memory_db.get_entry(eid)
+    memory_recall._touch([eid], session_id="s2")
+    assert _bookkeeping(alpha, eid) == (before[0] + 2, before[1] + 2)

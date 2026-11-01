@@ -1571,12 +1571,13 @@ def pull(name: str, commit: bool = False) -> int:
         if why:
             print(f"ERROR {label} --commit: {why}", file=sys.stderr)
             return 1
+        # flush: git pull writes to the same stdout, so a piped run keeps these lines first (F69)
         if committed:
-            print(f"committed {', '.join(committed)}: {PULL_COMMIT} (not pushed)")
+            print(f"committed {', '.join(committed)}: {PULL_COMMIT} (not pushed)", flush=True)
         stale = [rel for rel in changed if rel not in committed]
         if stale:
             print(f"staged {', '.join(stale)} again: git's index held an older copy than HEAD and the file "
-                  f"(nothing to commit)")
+                  f"(nothing to commit)", flush=True)
     try:
         # The hooks' check is left to this command, so a damaged file is named once.
         env = dict(os.environ, **{_PULL_ENV: "1"})

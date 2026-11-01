@@ -2746,3 +2746,19 @@ def test_the_verdict_system_is_marked_in_every_judge_ranking_and_no_line_says_be
     assert data["verdict"]["winner"] is None
     assert not any(r["verdict"] for e in data["analyses"] for r in e["analysis"]["ranking"]["all"]["rows"])
     assert "(verdict)" not in (none / "recall-eval.md").read_text(encoding="utf-8")
+
+
+def test_page_data_takes_a_pool_from_before_text_ids_with_lookups_from_a_v7_copy(monkeypatch):
+    """F9: a pool written before v7 names memories by integer, the lookups of a v7 copy by text id; the
+    page's memory list mixes both and must still sort (it raised TypeError)."""
+    for name in ("lookup_caution", "lookup_summary"):
+        monkeypatch.setattr(recall_eval, name, lambda lk: "")
+    monkeypatch.setattr(recall_eval, "lookup_rows", lambda lk: [])
+    ctx = {"analysis": {"systems": [], "agreement": None}, "provenance": {},
+           "lookups": {"per_message": [{"id": "m1", "looked_up": ["SIMP-M-T9-004"]}],
+                       "memories": {"SIMP-M-T9-004": {"type": "fact", "content": "a v7 memory"}}}}
+    pool = {"messages": [{"id": "m1", "pool": [471, 12], "shown": {}}],
+            "memories": {"471": {"type": "fact", "content": "an old memory"}}}
+    data = recall_eval.page_data(ctx, pool, {"messages": []}, {"messages": []})
+    assert sorted(data["memories"]) == ["12", "471", "SIMP-M-T9-004"]
+    assert data["memories"]["471"]["content"] == "an old memory"

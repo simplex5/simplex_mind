@@ -33,9 +33,10 @@ script refuses any other root inside the live brain.
 - The copy is cut off from live data: no `active_project` in its config, and its `simplex_dashboard` entry points
   at a folder that does not exist with the runner port closed, so `simplex checklist marks` fails inside a sandbox.
   Marks are sent from the live brain, after the pass, in section 5.
-- The copy's `projects.yaml` still points every other project at its live folder (only `simplex_dashboard` is
-  cut off). Copy a project in and repoint its `path:` before a step writes there; the script warns when the
-  brain sits on a project's branch, where untargeted writes would reach that project.
+- The script repoints every project `path:` in the copy's `projects.yaml` into the sandbox and copies each
+  project's memory store, tickets.db and ref file there (SIMP-D1-180), so no step reaches a live store. A step
+  that needs more of a project (its `simplex.yaml`, `simplex-systems.md`, `testing/`, code) copies that in
+  first; the script still warns when the brain sits on a project's branch.
 - Never `git push`, `pull` or `fetch` in a copy: its remote is the real GitHub repo.
 - Delete the sandboxes when done (`rm -rf <brain>/.work/<TICKET-ID>/sandbox`).
 - Dashboard checklists use the dashboard's own `tools/checklist-pass/make_sandbox.sh` (it adds a dashboard copy and

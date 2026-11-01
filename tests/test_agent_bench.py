@@ -340,3 +340,21 @@ def test_child_python_is_the_venv_on_windows_else_py(tmp_path):
     (spaced / "venv" / "Scripts").mkdir(parents=True)
     (spaced / "venv" / "Scripts" / "python.exe").write_bytes(b"")
     assert agent_bench.bench_python(spaced, windows=True) == f'"{(spaced / "venv" / "Scripts" / "python.exe").as_posix()}"'
+
+
+@pytest.mark.parametrize("scope,ok", [("simplex_mind", True), ("you", True), ("benchtown", False)])
+def test_t3_accepts_the_framework_fact_in_simplex_mind_or_you(template, tmp_path, monkeypatch, scope, ok):
+    """F17: memory_write's refusal of 'global' names both you and simplex_mind; a model that writes the
+    cross-project fact with --scope you must not fail the paid run, one that keeps it in the project does."""
+    ctx = _clone(template, tmp_path)
+    real = agent_bench._tool
+
+    def with_scope(ctx, *args):
+        args = list(args)
+        if "--scope" in args:
+            args[args.index("--scope") + 1] = scope
+        return real(ctx, *args)
+    monkeypatch.setattr(agent_bench, "_tool", with_scope)
+    agent_bench._t3_golden(ctx)
+    checks = {c.name: c for c in agent_bench.grade(ctx, agent_bench.SUITES["scribe"][2], "", [])}
+    assert checks["framework fact is scope simplex_mind or you"].passed is ok
