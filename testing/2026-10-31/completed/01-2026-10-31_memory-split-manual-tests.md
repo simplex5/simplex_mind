@@ -1,4 +1,4 @@
-# Dashboard on the split memory: text ids, you and simplex_mind scopes, every project's store
+# Dashboard on the split memory: text ids, you and <user>_mind scopes, every project's store
 
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-31_memory-split-manual-tests_reviewed.md`. Ticket DASH-D1-075 closes only on your marks.
@@ -6,11 +6,11 @@ back as `01-2026-10-31_memory-split-manual-tests_reviewed.md`. Ticket DASH-D1-07
 **Verified against:** dashboard e3e59ce82935e7fcd7ed4b8c035b22e40e97713c, brain 62d38044a7865aea77a4016d2528b6d1a097cf49
 **Covers:** server/routes/memory.py, server/routes/memory_review.py, server/memory_reviewed.py, server/routes/common.py, server/routes/notes.py, server/routes/sessions.py, server/sessions.py, server/brain_check.py, web/src/screens/MemoryScreen.tsx, web/src/screens/memoryReview.tsx, web/src/screens/memoryModel.ts, web/src/notes/NotesScreen.tsx, web/src/notes/model.ts, web/src/sessions/SessionsScreen.tsx, web/src/sessions/model.ts, web/dist
 **Branch under test:** two worktrees together, and only them: the dashboard's
-`feature/DASH-D1-075-memory-split` in `/home/simplex/projects/simplex_dashboard-180` and the brain's
-`feature/SIMP-D1-180-memory-split` in `/home/simplex/projects/simplex_mind-180`. This check is only
+`feature/DASH-D1-075-memory-split` in `/home/<user>/projects/<user>_dashboard-180` and the brain's
+`feature/SIMP-D1-180-memory-split` in `/home/<user>/projects/<user>_mind-180`. This check is only
 valid with both: the dashboard code refuses to start on a brain without the split (it names
 `memory.memory_db.store_files` and `memory.memory_db.visible_scopes`), and a different branch runs
-different code. Your main checkouts (`simplex_dashboard` and `simplex_mind`, both on develop) are not
+different code. Your main checkouts (`<user>_dashboard` and `<user>_mind`, both on develop) are not
 what is tested, and their branches do not matter here.
 
 **Nothing here touches your live data or your live dashboard.** A1 copies the two worktrees' code
@@ -34,14 +34,14 @@ over, run D1, then A1.
 
 - [ ] **P1. Both worktrees are on the branches under test.**
       ```
-      ( for wt in /home/simplex/projects/simplex_dashboard-180 /home/simplex/projects/simplex_mind-180; do git -C "$wt" log -1 --format='%h %D' || echo "FAIL $wt"; done )
+      ( for wt in /home/<user>/projects/<user>_dashboard-180 /home/<user>/projects/<user>_mind-180; do git -C "$wt" log -1 --format='%h %D' || echo "FAIL $wt"; done )
       ```
       Pass: two lines, `e3e59ce HEAD -> feature/DASH-D1-075-memory-split` and
       `62d3804 HEAD -> feature/SIMP-D1-180-memory-split` (or a later commit of those branches: then
       the header's Verified against no longer matches, say so under the box).
       Fail: another branch name, or `FAIL` with `cannot change to` (a worktree is missing).
-      There is no venv to activate: every block names simplex_mind's venv Python in full
-      (`$HOME/projects/simplex_mind/venv/bin/python`, macOS/Linux layout) and runs it on the copied code.
+      There is no venv to activate: every block names <user>_mind's venv Python in full
+      (`$HOME/projects/<user>_mind/venv/bin/python`, macOS/Linux layout) and runs it on the copied code.
       Do not `git pull` in the worktrees: their branches are local.
 
 ---
@@ -51,22 +51,22 @@ over, run D1, then A1.
 - [ ] **A1. Make the sandbox.** It copies the dashboard worktree's code (without `.git`, `data/` and
       `database/`), the brain worktree's code (without `.git`), your live `memory.db`, `hooks.db` and
       `conversation_history.db` (SQLite's backup API), your `projects.yaml` with every `path:` moved into
-      the sandbox (simplex_dashboard to the dashboard copy, every other project to an empty folder
+      the sandbox (<user>_dashboard to the dashboard copy, every other project to an empty folder
       `/tmp/dash-d1-075-sandbox/projects/<name>`), and your dashboard's `data/memory-reviewed.json` (the
       memories you marked correct before the change, as whole numbers). It refuses when port 4475 is
       taken or your live memory is already split.
       ```
-      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; DS="$SB/dash"; PY="$HOME/projects/simplex_mind/venv/bin/python"; PORT=4475
+      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; DS="$SB/dash"; PY="$HOME/projects/<user>_mind/venv/bin/python"; PORT=4475
         if (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null; then echo "FAIL port $PORT is in use: run D1 first"; exit 1; fi
-        [ -f "$HOME/projects/simplex_mind/database/memory/memory.db" ] || { echo "FAIL no live combined file: this checklist runs before the live split"; exit 1; }
+        [ -f "$HOME/projects/<user>_mind/database/memory/memory.db" ] || { echo "FAIL no live combined file: this checklist runs before the live split"; exit 1; }
         rm -rf "${SB:?}" && mkdir -p "$SB/projects" "$SB/shots" "$SB/ids" "$DS/data" || exit 1
-        rsync -a --exclude .git --exclude venv --exclude node_modules --exclude .work --exclude .pytest_cache --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' "$HOME/projects/simplex_mind-180/" "$BR/" || exit 1
-        rsync -a --exclude .git --exclude node_modules --exclude .work --exclude data --exclude database "$HOME/projects/simplex_dashboard-180/" "$DS/" || exit 1
+        rsync -a --exclude .git --exclude venv --exclude node_modules --exclude .work --exclude .pytest_cache --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' "$HOME/projects/<user>_mind-180/" "$BR/" || exit 1
+        rsync -a --exclude .git --exclude node_modules --exclude .work --exclude data --exclude database "$HOME/projects/<user>_dashboard-180/" "$DS/" || exit 1
         "$PY" - "$SB" <<'EOF'
       import json, re, shutil, sqlite3, sys
       from pathlib import Path
       sb = Path(sys.argv[1]); br, ds = sb / "brain", sb / "dash"
-      live = Path.home() / "projects/simplex_mind"
+      live = Path.home() / "projects/<user>_mind"
       lines, name = [], None
       for line in (live / "projects.yaml").read_text(encoding="utf-8").splitlines():
           m = re.match(r"^  (\S+):\s*$", line)
@@ -74,7 +74,7 @@ over, run D1, then A1.
               name = m.group(1)
           p = re.match(r"^(    path:\s*)\S.*$", line)
           if p and name:
-              target = ds if name == "simplex_dashboard" else sb / "projects" / name
+              target = ds if name == "<user>_dashboard" else sb / "projects" / name
               target.mkdir(parents=True, exist_ok=True)
               line = p.group(1) + str(target)
           lines.append(line)
@@ -82,7 +82,7 @@ over, run D1, then A1.
       for rel in ("database/memory/memory.db", "database/hooks.db", "database/conversation_history.db"):
           s = sqlite3.connect(f"file:{live / rel}?mode=ro", uri=True); d = sqlite3.connect(br / rel)
           s.backup(d); d.close(); s.close()
-      shutil.copy(Path.home() / "projects/simplex_dashboard/data/memory-reviewed.json", ds / "data/memory-reviewed.json")
+      shutil.copy(Path.home() / "projects/<user>_dashboard/data/memory-reviewed.json", ds / "data/memory-reviewed.json")
       (ds / "data/settings.json").write_text(json.dumps({"watch_folder": str(sb / "shots")}) + "\n", encoding="utf-8")
       paths = [l for l in lines if l.lstrip().startswith("path:")]
       outside = [l for l in paths if str(sb) not in l]
@@ -97,7 +97,7 @@ over, run D1, then A1.
 - [ ] **A2. The brain branch opens the copy: migrated to text ids, still one combined file.** It also
       saves the text ids of three old numbers to `/tmp/dash-d1-075-sandbox/ids/` for the later steps.
       ```
-      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; PY="$HOME/projects/simplex_mind/venv/bin/python"
+      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; PY="$HOME/projects/<user>_mind/venv/bin/python"
         cd "$BR" || exit 1; env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u SIMPLEX_PROJECT SIMPLEX_MIND_ROOT="$BR" PYTHONPATH="$BR/src" "$PY" - "$SB" <<'EOF'
       import sys; sys.path.insert(0, "src/utils/agent_skills")
       from memory import memory_db as m
@@ -106,7 +106,7 @@ over, run D1, then A1.
       c = m.get_connection(); v = c.execute("PRAGMA user_version").fetchone()[0]
       n = dict(c.execute("SELECT scope, COUNT(*) FROM memory_entries WHERE is_active = 1 GROUP BY scope").fetchall()); c.close()
       print("layout", m.layout(), "| schema", v, "| store files", len(m.store_files()), "| active", m.list_entries(project_scope="*", limit=1)["total"])
-      print("active rows: global", n.get("global", 0), "| you", n.get("you", 0), "| simplex_mind", n.get("simplex_mind", 0))
+      print("active rows: global", n.get("global", 0), "| you", n.get("you", 0), "| <user>_mind", n.get("<user>_mind", 0))
       for old in ("471", "501", "64"):
           open(f"{SB}/ids/{old}", "w").write(m.resolve_id(old) + "\n")
           print("old", old, "is", m.resolve_id(old))
@@ -116,12 +116,12 @@ over, run D1, then A1.
       Pass: in this order (the numbers come from your live file of today; these are D1's on 2026-11-01):
       `NOTE memory.db backed up to /tmp/dash-d1-075-sandbox/brain/database/backups/<time>-pre-memory-v7/memory.db before migration 7 (text memory ids)`,
       then `layout combined | schema 8 | store files 1 | active 622`,
-      then `active rows: global 0 | you 37 | simplex_mind 163`,
+      then `active rows: global 0 | you 37 | <user>_mind 163`,
       then `old 471 is USER-M-D1-022`, `old 501 is SIMP-M-D1-126`, `old 64 is CORN-M-D1-059`.
       <!-- src: memory_db.py _backup_before_v7 NOTE, layout, _migration_7_text_ids, _migration_8_split_global, resolve_id -->
       **Expected, do not report:** the NOTE line comes only on the first open of the copy (A2 run twice
       prints no NOTE the second time). `global 0`: migration 8 has moved every global memory to `you`
-      (tag `kind:you`) or `simplex_mind`.
+      (tag `kind:you`) or `<user>_mind`.
       Fail: `AssertionError: FAIL the code reads …` (stop: the code is not the sandbox's), `schema` below 8,
       `global` above 0, or `layout split`.
       Write the three ids here: 471 ____  501 ____  64 ____
@@ -129,11 +129,11 @@ over, run D1, then A1.
 - [ ] **A3. Start the sandbox dashboard.** It runs in the background on port 4475, on the copied
       dashboard code with `SIMPLEX_MIND_ROOT` at the copied brain; its log is `/tmp/dash-d1-075-sandbox/server.log`.
       ```
-      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; DS="$SB/dash"; PY="$HOME/projects/simplex_mind/venv/bin/python"; PORT=4475
+      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; DS="$SB/dash"; PY="$HOME/projects/<user>_mind/venv/bin/python"; PORT=4475
         cd "$DS" || exit 1; (env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u SIMPLEX_PROJECT SIMPLEX_MIND_ROOT="$BR" PYTHONPATH="$BR/src" XDG_DATA_HOME="$SB/xdg" nohup "$PY" -m server --port "$PORT" > "$SB/server.log" 2>&1 & echo $! > "$SB/server.pid")
         for i in 1 2 3 4 5 6 7 8 9 10; do grep -q '#token=' "$SB/server.log" && break; sleep 1; done; head -3 "$SB/server.log" )
       ```
-      Pass: one line `simplex_dashboard: http://127.0.0.1:4475/#token=<a long token>`.
+      Pass: one line `<user>_dashboard: http://127.0.0.1:4475/#token=<a long token>`.
       <!-- src: server/__main__.py start_line -->
       Then open that whole address (with its `#token=…`) in your browser: the sandbox dashboard opens, and
       the sidebar's Memory count reads the `active` number of A2. Every later page step opens a
@@ -147,7 +147,7 @@ over, run D1, then A1.
 
 - [ ] **B1. The Memory list sends text ids only.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -177,7 +177,7 @@ over, run D1, then A1.
 
 - [ ] **B3. An old number opens the same memory in every form.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -209,17 +209,17 @@ over, run D1, then A1.
       Fail: `Memory entry not found`, a card label with `#`, a top line still showing `#471`, or the row
       without the highlight bar.
 
-- [ ] **B5. The Scope filter offers you and simplex_mind, and no global.** Open
+- [ ] **B5. The Scope filter offers you and <user>_mind, and no global.** Open
       `http://127.0.0.1:4475/memory` and open the Scope select above the list; then choose `you`.
-      Pass: the options read `All scopes`, `you`, `simplex_mind`, then every project of your
+      Pass: the options read `All scopes`, `you`, `<user>_mind`, then every project of your
       `projects.yaml` by name (`alpaca`, `app_test2`, …); there is no `global`. After choosing `you`
       the address ends `/memory?scope=you` and the head reads `37 ENTRIES` (A2's `you`).
       <!-- src: web/src/screens/MemoryScreen.tsx scopes -->
       Fail: a `global` option, or no `you`.
 
-- [ ] **B6. The server's scope filter: you, simplex_mind with you, a project with you, and the old global read as simplex_mind.**
+- [ ] **B6. The server's scope filter: you, <user>_mind with you, a project with you, and the old global read as <user>_mind.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -230,21 +230,21 @@ over, run D1, then A1.
       def rows(scope):
           code, d = api("/api/memory?limit=0&scope=" + scope)
           return sorted(e["id"] for e in d.get("entries", [])), sorted({e["scope"] for e in d.get("entries", [])})
-      you, you_scopes = rows("you"); brain, brain_scopes = rows("simplex_mind"); old, _ = rows("global"); app, app_scopes = rows("app_test2")
-      ok = you_scopes == ["you"] and brain_scopes == ["simplex_mind", "you"] and old == brain and app_scopes == ["app_test2", "you"]
-      print("OK" if ok else "FAIL", f"you: {len(you)} rows {you_scopes} | simplex_mind: {len(brain)} rows {brain_scopes} | global: {len(old)} rows, {'the same list as simplex_mind' if old == brain else 'NOT the simplex_mind list'} | app_test2: {len(app)} rows {app_scopes}")
+      you, you_scopes = rows("you"); brain, brain_scopes = rows("<user>_mind"); old, _ = rows("global"); app, app_scopes = rows("app_test2")
+      ok = you_scopes == ["you"] and brain_scopes == ["<user>_mind", "you"] and old == brain and app_scopes == ["app_test2", "you"]
+      print("OK" if ok else "FAIL", f"you: {len(you)} rows {you_scopes} | <user>_mind: {len(brain)} rows {brain_scopes} | global: {len(old)} rows, {'the same list as <user>_mind' if old == brain else 'NOT the <user>_mind list'} | app_test2: {len(app)} rows {app_scopes}")
       EOF
       )
       ```
-      Pass: `OK you: 37 rows ['you'] | simplex_mind: 200 rows ['simplex_mind', 'you'] | global: 200 rows, the same list as simplex_mind | app_test2: 222 rows ['app_test2', 'you']`
+      Pass: `OK you: 37 rows ['you'] | <user>_mind: 200 rows ['<user>_mind', 'you'] | global: 200 rows, the same list as <user>_mind | app_test2: 222 rows ['app_test2', 'you']`
       (the counts are D1's; the scopes in brackets and `the same list` are what matter).
       <!-- src: server/routes/memory.py list_memory OLD_GLOBAL; memory_db.py visible_scopes -->
-      Fail: `FAIL`, another scope inside a bracket, or `NOT the simplex_mind list`.
+      Fail: `FAIL`, another scope inside a bracket, or `NOT the <user>_mind list`.
 
-- [ ] **B7. An old `?scope=global` link lists simplex_mind's memories.** Open
+- [ ] **B7. An old `?scope=global` link lists <user>_mind's memories.** Open
       `http://127.0.0.1:4475/memory?scope=global`.
-      Pass: the head reads `200 ENTRIES` (B6's simplex_mind count), and every row's scope, at the right
-      end of its first line, is `simplex_mind` or `you`. <!-- src: server/routes/memory.py list_memory OLD_GLOBAL -->
+      Pass: the head reads `200 ENTRIES` (B6's <user>_mind count), and every row's scope, at the right
+      end of its first line, is `<user>_mind` or `you`. <!-- src: server/routes/memory.py list_memory OLD_GLOBAL -->
       **Expected, do not report:** the Scope select shows `global`, and `global` is added as the last
       option: the select shows any value the address holds that it does not offer (B5 shows it is not
       offered). It goes away when you choose another scope.
@@ -253,7 +253,7 @@ over, run D1, then A1.
 - [ ] **B8. A memory you marked correct before the change is still marked.** It reads the copy of your
       `data/memory-reviewed.json`, which holds old whole numbers.
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -286,7 +286,7 @@ over, run D1, then A1.
       `http://127.0.0.1:4475/memory?view=review`, then open `http://127.0.0.1:4475/memory?id=SIMP-M-D1-126`
       (A2's id for 501).
       Pass: the list's head reads `621 TO REVIEW` (B8's count); the Scope chips read `YOU · 37`, then the
-      projects and `simplex_mind · 162` with their counts, and there is no `GLOBAL` chip; the rows' ids have
+      projects and `<user>_mind · 162` with their counts, and there is no `GLOBAL` chip; the rows' ids have
       no `#`; SIMP-M-D1-126 is not in the list, and its detail opens with no dashed review box.
       <!-- src: web/src/screens/memoryReview.tsx reviewFilters, ReviewRow; MemoryScreen.tsx review list head -->
       Fail: a `GLOBAL` chip, a `#` before an id, or SIMP-M-D1-126 with the dashed box.
@@ -294,7 +294,7 @@ over, run D1, then A1.
 - [ ] **B10. The recall sentence for a `you` memory and for a project memory.** The command picks one of
       each from Needs review and prints their addresses.
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -305,7 +305,7 @@ over, run D1, then A1.
       code, review = api("/api/memory/review")
       mems = [i for i in review["items"] if i["kind"] == "memory" and i["recall"] == "eligible"]
       you = next(i for i in mems if i["scope"] == "you")
-      proj = next(i for i in mems if i["scope"] not in ("you", "simplex_mind"))
+      proj = next(i for i in mems if i["scope"] not in ("you", "<user>_mind"))
       for name, item in (("you", you), ("project", proj)):
           print(f"{name} memory {item['id']} (scope {item['scope']}, importance {item['importance']}, recall {item['recall']}): open http://127.0.0.1:4475/memory?id={item['id']}")
       EOF
@@ -323,7 +323,7 @@ over, run D1, then A1.
       writes the sandbox's distiller queue with two candidates of scope `global`, as the distiller queued
       them before the change: `dash075a` tagged `kind:you`, `dash075b` tagged `kind:brain`.
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -342,11 +342,11 @@ over, run D1, then A1.
       open(SB + "/brain/database/memory/distiller_state.json", "w").write(json.dumps(state, indent=2) + "\n")
       code, review = api("/api/memory/review")
       got = {i["id"]: i["scope"] for i in review["items"] if i["kind"] == "candidate"}
-      print("OK" if got == {"dash075a": "you", "dash075b": "simplex_mind"} else "FAIL", "candidates queued as global show:", ", ".join(f"{k} -> {v}" for k, v in sorted(got.items())))
+      print("OK" if got == {"dash075a": "you", "dash075b": "<user>_mind"} else "FAIL", "candidates queued as global show:", ", ".join(f"{k} -> {v}" for k, v in sorted(got.items())))
       EOF
       )
       ```
-      Pass: `OK candidates queued as global show: dash075a -> you, dash075b -> simplex_mind`.
+      Pass: `OK candidates queued as global show: dash075a -> you, dash075b -> <user>_mind`.
       <!-- src: server/routes/memory_review.py candidate_scope; memory_db.py _split_global -->
       Fail: `FAIL`, or `-> global`.
 
@@ -355,9 +355,9 @@ over, run D1, then A1.
       `http://127.0.0.1:4475/memory?view=review&id=c-dash075b`, then
       `http://127.0.0.1:4475/memory?view=review&id=c-dash075a` and click **Approve**.
       Pass: the list's head reads `2 TO REVIEW`; the rows read `candidate dash075a` with scope `you` and
-      `candidate dash075b` with scope `simplex_mind`. dash075b's box reads
-      `Claude proposed this in d1075c00. Approved, recall may bring it into simplex_mind sessions when a prompt matches it; elsewhere only if a prompt names simplex_mind or matches very strongly. Is it right?`
-      and its Scope row reads `simplex_mind`. dash075a's box reads
+      `candidate dash075b` with scope `<user>_mind`. dash075b's box reads
+      `Claude proposed this in d1075c00. Approved, recall may bring it into <user>_mind sessions when a prompt matches it; elsewhere only if a prompt names <user>_mind or matches very strongly. Is it right?`
+      and its Scope row reads `<user>_mind`. dash075a's box reads
       `Claude proposed this in d1075c00. Approved, recall may bring it into any session when a prompt matches it, after the session's project's own memories. Is it right?`
       and its Scope row reads `you`. After Approve the toast reads `Candidate dash075a approved as USER-M-D1-038`
       and that memory's detail opens (the id is the next free `USER-M-D1-` number).
@@ -367,7 +367,7 @@ over, run D1, then A1.
 
 - [ ] **B13. The approved candidate is a `you` memory, already marked reviewed; the other is still pending.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -388,23 +388,23 @@ over, run D1, then A1.
       ```
       Pass: `OK dash075a approved as USER-M-D1-038: scope you, in data/memory-reviewed.json: True | still pending: ['dash075b']`
       (B12's id). <!-- src: server/routes/memory_review.py approve_candidate; distiller.py resolve -->
-      Fail: `FAIL`, `approved as None` (B12's Approve was not clicked), or `scope simplex_mind`.
+      Fail: `FAIL`, `approved as None` (B12's Approve was not clicked), or `scope <user>_mind`.
 
-- [ ] **B14. New memory with no scope filter starts at simplex_mind.** Open
+- [ ] **B14. New memory with no scope filter starts at <user>_mind.** Open
       `http://127.0.0.1:4475/memory` (no `scope=` in the address) and click **New memory**.
-      Pass: the dialog's Scope shows `simplex_mind`; its options read `you`, `simplex_mind`, then every
+      Pass: the dialog's Scope shows `<user>_mind`; its options read `you`, `<user>_mind`, then every
       project, and there is no `global`. Type
       `Sandbox check 2026-10-31: written from New memory with no scope filter, on the combined memory file.`
       into Memory and click **Write entry**: the toast reads `SIMP-M-D1-206 written to memory` (the next
       free `SIMP-M-D1-` number) and that memory's detail opens. Then open
-      `http://127.0.0.1:4475/memory?scope=global`, click **New memory**: the Scope shows `simplex_mind`
+      `http://127.0.0.1:4475/memory?scope=global`, click **New memory**: the Scope shows `<user>_mind`
       again; click Cancel. <!-- src: web/src/screens/MemoryScreen.tsx writeScopes, NewMemoryDialog defaultScope, wroteEntry -->
       Fail: the Scope shows `you` or `global`, or a refusal under the text.
       Write the new id here: ____
 
-- [ ] **B15. The server refuses New memory to `global`, and B14's memory is simplex_mind's.**
+- [ ] **B15. The server refuses New memory to `global`, and B14's memory is <user>_mind's.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -419,12 +419,12 @@ over, run D1, then A1.
       for e in rows:
           open(SB + "/ids/new", "w").write(e["id"] + "\n")
           print(f"B14's entry: {e['id']} scope {e['scope']} source {e['source']} importance {e['importance']}")
-      print("OK" if code == 404 and len(rows) == 1 and rows[0]["scope"] == "simplex_mind" else "FAIL", "global refused; B14's entry is", rows[0]["id"] if rows else "NOT FOUND (do B14 first)")
+      print("OK" if code == 404 and len(rows) == 1 and rows[0]["scope"] == "<user>_mind" else "FAIL", "global refused; B14's entry is", rows[0]["id"] if rows else "NOT FOUND (do B14 first)")
       EOF
       )
       ```
       Pass: `New memory with scope global: 404 unknown project 'global'`, then
-      `B14's entry: SIMP-M-D1-206 scope simplex_mind source user importance 6`, then
+      `B14's entry: SIMP-M-D1-206 scope <user>_mind source user importance 6`, then
       `OK global refused; B14's entry is SIMP-M-D1-206` (B14's id). It also saves that id for B17 and C3.
       <!-- src: server/routes/common.py project_or_404; server/routes/memory_review.py new_memory -->
       Fail: `FAIL`, `201` for global, or `NOT FOUND (do B14 first)`.
@@ -432,7 +432,7 @@ over, run D1, then A1.
 - [ ] **B16. Archive and restore by an old number, and the Archived list.** It archives old memory 64
       through `#64`, reads the Archived list, then restores it through `64`.
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -469,15 +469,15 @@ over, run D1, then A1.
       the toast reads `SIMP-M-D1-206 archived` with UNDO; in Archived the row starts `SIMP-M-D1-206` (no `#`)
       and ends `Archived 2026-11-01 · archived by the user in the dashboard`; the second dialog's title reads
       `RESTORE MEMORY SIMP-M-D1-206?` over
-      `It is active again. Recall may bring it into simplex_mind sessions when a prompt matches it; elsewhere only if a prompt names simplex_mind or matches very strongly.`;
+      `It is active again. Recall may bring it into <user>_mind sessions when a prompt matches it; elsewhere only if a prompt names <user>_mind or matches very strongly.`;
       the toast reads `SIMP-M-D1-206 restored`.
       <!-- src: web/src/screens/MemoryScreen.tsx EntryActions, archive, restore, retiredLine; memoryModel.ts archiveLine, restoreLine -->
       Fail: a `#` before the id anywhere, or a danger toast.
 
-- [ ] **B18. A note saved to memory as `you`.** Open `http://127.0.0.1:4475/notes?project=simplex_dashboard`,
+- [ ] **B18. A note saved to memory as `you`.** Open `http://127.0.0.1:4475/notes?project=<user>_dashboard`,
       type `Sandbox note 2026-10-31: purple kumquats taste better than green ones.` in the box and click
       **Save note**; on that note click **Save to memory**, choose Scope `you` and click **Save to memory**.
-      Pass: the dialog's Scope starts at `simplex_dashboard` and offers exactly `simplex_dashboard` and `you`;
+      Pass: the dialog's Scope starts at `<user>_dashboard` and offers exactly `<user>_dashboard` and `you`;
       after the save the toast reads `Saved to memory as USER-M-D1-039` (the next free `USER-M-D1-` number)
       and the note's badge reads `→ MEMORY USER-M-D1-039`. <!-- src: web/src/notes/NotesScreen.tsx MemoryDialog, onSavedToMemory, CardHead; web/src/notes/model.ts promotedLabel -->
       Fail: a `global` option, a Scope that cannot be changed, or a refusal in the dialog.
@@ -486,7 +486,7 @@ over, run D1, then A1.
 - [ ] **B19. The note's memory is a `you` memory, and a note cannot be saved to `global`.** It also
       writes a second note to ask for `global`.
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -494,14 +494,14 @@ over, run D1, then A1.
           try:
               with urllib.request.urlopen(req) as r: return r.status, json.loads(r.read())
           except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
-      code, notes = api("/api/notes?project=simplex_dashboard")
+      code, notes = api("/api/notes?project=<user>_dashboard")
       saved = [n for n in notes.get("notes", []) if (n.get("promoted") or {}).get("kind") == "memory" and "purple kumquats" in n["text"]]
       e = {}
       for n in saved:
           e = api("/api/memory/" + n["promoted"]["id"])[1].get("entry", {})
           open(SB + "/ids/note", "w").write(str(e.get("id")) + "\n")
           print(f"B18's note {n['id']} -> memory {e.get('id')}: scope {e.get('scope')}, source {e.get('source')}")
-      code, note = api("/api/notes", "POST", {"project": "simplex_dashboard", "text": "Sandbox note 2026-10-31: this one asks for the old scope global."})
+      code, note = api("/api/notes", "POST", {"project": "<user>_dashboard", "text": "Sandbox note 2026-10-31: this one asks for the old scope global."})
       code2, d2 = api(f"/api/notes/{note.get('id')}/memory", "POST", {"type": "fact", "importance": 5, "scope": "global"})
       print("Save to memory with scope global:", code2, d2.get("error"))
       print("OK" if len(saved) == 1 and e.get("scope") == "you" and code2 == 400 else "FAIL", "note saved to you;", "global refused" if code2 == 400 else "global NOT refused")
@@ -509,14 +509,14 @@ over, run D1, then A1.
       )
       ```
       Pass: `B18's note <note id> -> memory USER-M-D1-039: scope you, source user`, then
-      `Save to memory with scope global: 400 scope must be simplex_dashboard or you for a note of simplex_dashboard`,
+      `Save to memory with scope global: 400 scope must be <user>_dashboard or you for a note of <user>_dashboard`,
       then `OK note saved to you; global refused`. <!-- src: server/routes/notes.py _memory_fields, save_to_memory -->
-      Fail: `FAIL`, no `B18's note` line (B18's save did not happen), or `scope simplex_dashboard`.
+      Fail: `FAIL`, no `B18's note` line (B18's save did not happen), or `scope <user>_dashboard`.
 
 - [ ] **B20. Sessions: memory in context shows text ids for old recorded numbers.** The command picks your
       newest session whose recall record holds old whole numbers.
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -549,16 +549,16 @@ over, run D1, then A1.
 ## C. Split memory: the copy in one store per scope
 
 - [ ] **C1. Stop the sandbox server and split the copy.** It checks that the split acts on the sandbox
-      before it runs `memory_split.py --apply` (the code behind `simplex memory split --apply`) from the
+      before it runs `memory_split.py --apply` (the code behind `<user> memory split --apply`) from the
       brain copy.
       ```
-      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; PY="$HOME/projects/simplex_mind/venv/bin/python"
+      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; PY="$HOME/projects/<user>_mind/venv/bin/python"
         kill "$(cat "$SB/server.pid")" && sleep 2; cd "$BR" || exit 1
         env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u SIMPLEX_PROJECT SIMPLEX_MIND_ROOT="$BR" PYTHONPATH="$BR/src" "$PY" -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); from memory import memory_db as m; assert str(m.DB_PATH).startswith('$SB'), m.DB_PATH; print('split acts on', m.DB_PATH)" || exit 1
         env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u SIMPLEX_PROJECT SIMPLEX_MIND_ROOT="$BR" PYTHONPATH="$BR/src" "$PY" "$BR/src/utils/agent_skills/memory/memory_split.py" --apply 2>&1 | tail -22 )
       ```
       Pass: first `split acts on /tmp/dash-d1-075-sandbox/brain/database/memory/memory.db`; then a table with
-      one row per scope (`you`, `simplex_mind`, `app_test2`, …, every result `ok`), each store under the
+      one row per scope (`you`, `<user>_mind`, `app_test2`, …, every result `ok`), each store under the
       sandbox (`/tmp/dash-d1-075-sandbox/brain/database/memory/you.db`, `…/brain/database/memory.db`,
       `…/projects/<name>/database/memory.db`, `…/dash/database/memory.db`); the last line reads
       `OK split: 14 store(s) installed, the old file archived at /tmp/dash-d1-075-sandbox/brain/database/memory/archive/<time>-memory.db; after: live layout split, 705 memories in 14 scope(s), counts equal to the archive`
@@ -569,17 +569,17 @@ over, run D1, then A1.
 
 - [ ] **C2. Start the sandbox dashboard again**, now on the split stores (the same command as A3).
       ```
-      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; DS="$SB/dash"; PY="$HOME/projects/simplex_mind/venv/bin/python"; PORT=4475
+      ( SB=/tmp/dash-d1-075-sandbox; BR="$SB/brain"; DS="$SB/dash"; PY="$HOME/projects/<user>_mind/venv/bin/python"; PORT=4475
         cd "$DS" || exit 1; (env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u SIMPLEX_PROJECT SIMPLEX_MIND_ROOT="$BR" PYTHONPATH="$BR/src" XDG_DATA_HOME="$SB/xdg" nohup "$PY" -m server --port "$PORT" > "$SB/server.log" 2>&1 & echo $! > "$SB/server.pid")
         for i in 1 2 3 4 5 6 7 8 9 10; do grep -q '#token=' "$SB/server.log" && break; sleep 1; done; head -3 "$SB/server.log" )
       ```
-      Pass: `simplex_dashboard: http://127.0.0.1:4475/#token=<the same token as in A3>` (the token file is
+      Pass: `<user>_dashboard: http://127.0.0.1:4475/#token=<the same token as in A3>` (the token file is
       kept, so your browser stays linked). <!-- src: server/__main__.py start_line -->
       Fail: `Address already in use` (C1's stop failed), or a line naming a missing brain attribute.
 
 - [ ] **C3. The Memory list reads every store, and every id saved so far still opens.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -612,7 +612,7 @@ over, run D1, then A1.
 
 - [ ] **C4. The overview's memory count equals the list's total.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -640,7 +640,7 @@ over, run D1, then A1.
 
 - [ ] **C6. A new memory goes to its project's own store.**
       ```
-      ( "$HOME/projects/simplex_mind/venv/bin/python" - <<'EOF'
+      ( "$HOME/projects/<user>_mind/venv/bin/python" - <<'EOF'
       import json, re, urllib.parse, urllib.request, urllib.error
       SB = "/tmp/dash-d1-075-sandbox"; TOK = open(SB + "/dash/data/token").read().strip()
       def api(path, method="GET", body=None):
@@ -697,18 +697,18 @@ over, run D1, then A1.
   behaviour); only those two are checked (B14).
 - The split here runs on a copy in a sandbox whose projects are empty folders. The split of your live memory
   into your real project folders, and the commit_db projects, are the brain checklist's
-  (`simplex_mind/testing/2026-10-31/01-2026-10-31_memory-split-manual-tests.md`, SIMP-D1-180).
+  (`<user>_mind/testing/2026-10-31/01-2026-10-31_memory-split-manual-tests.md`, SIMP-D1-180).
 
 ## Dev command appendix
 
 | Command | What it does |
 |---|---|
-| `$HOME/projects/simplex_mind/venv/bin/python` | simplex_mind's venv Python; with `SIMPLEX_MIND_ROOT` and `PYTHONPATH` at the copy it runs the copied brain's code |
+| `$HOME/projects/<user>_mind/venv/bin/python` | <user>_mind's venv Python; with `SIMPLEX_MIND_ROOT` and `PYTHONPATH` at the copy it runs the copied brain's code |
 | `rsync -a --exclude .git …` (A1) | Copies the two worktrees' code into `/tmp/dash-d1-075-sandbox` |
 | the A1 Python block | Copies three live databases read-only with SQLite's backup API, `projects.yaml` with every path moved into the sandbox, and `data/memory-reviewed.json` |
 | `python -m server --port 4475` (A3, C2) | Starts the sandbox dashboard in the background; `server.pid` holds its process id; no spend |
 | the B and C Python blocks | Call the sandbox dashboard's API on port 4475 with its token; B11 writes the sandbox's distiller queue; B15, B16, B19 and C6 write only to the sandbox's memory and notes |
-| `memory_split.py --apply` (C1) | The code behind `simplex memory split --apply`, run on the sandbox copy only; no spend |
+| `memory_split.py --apply` (C1) | The code behind `<user> memory split --apply`, run on the sandbox copy only; no spend |
 | `kill "$(cat …/server.pid)"`, `rm -rf "${SB:?}"` (C1, D1) | Stop the sandbox server and remove the sandbox |
 | `fuser -k 4475/tcp` | Stops whatever still holds port 4475 (only if D1 says so) |
 
