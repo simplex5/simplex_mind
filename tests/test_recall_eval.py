@@ -2927,8 +2927,11 @@ def test_merge_refuses_other_samples_messages_skips_and_bad_pools(tmp_path, caps
     assert capsys.readouterr().out.strip() == f"ERROR {out} already exists; a pool never overwrites"
     out.unlink()
     live = Path(recall_eval.memory_db.MEMORY_DIR) / "memory.db"
+    # The live file may exist (a checkout in use) or not (a fresh worktree): the refusal leaves it as it was.
+    before = live.stat().st_mtime_ns if live.exists() else None
     assert _merge(old, new, id_map, live) == 1
-    assert "is the live memory database" in capsys.readouterr().out and not live.exists()
+    assert "is the live memory database" in capsys.readouterr().out
+    assert (live.stat().st_mtime_ns if live.exists() else None) == before
     # An id-map copy from before v7.
     v6 = tmp_path / "v6.db"
     con = sqlite3.connect(v6)
