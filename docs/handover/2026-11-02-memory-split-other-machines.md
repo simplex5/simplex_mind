@@ -90,10 +90,10 @@ writes a memory during step 6 makes it stop (safely; run it again).
 
 ## Known open items (from D1)
 
-- **The dashboard is not on the split yet.** Its support is on simplex_dashboard branch
-  `feature/DASH-D1-075-memory-split` (reviewed, 31 of 31 checklist steps ticked by the user) but not merged
-  into its develop. The dashboard on develop reads the old combined file, which is empty after step 6, so
-  its memory pages show nothing. Run the dashboard from that branch, or wait for the merge.
+- **The dashboard needs its develop pulled too.** Its split support (DASH-D1-075) was merged into
+  simplex_dashboard develop on D1 on 2026-11-02. An older dashboard checkout reads the old combined file,
+  which is empty after step 6, so its memory pages show nothing: pull simplex_dashboard develop, then
+  restart the dashboard (`simplex-dashboard`), on each machine that converts.
 - Project repositories not ignoring `database/` (step 5).
 - After the split each store has its own id counter: the next memory written on this machine in project X
   gets `<X-prefix>-M-<MACHINE>-NNN`. Old numbers (`471`, `#471`) still resolve on the machine that wrote
