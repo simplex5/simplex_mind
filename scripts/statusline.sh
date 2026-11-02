@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Claude Code StatusLine - bash port matching ccstatusline-style layout
 # Layout:
-#   Line 1: MODEL <name>  VERSION <ver>          CONTEXT <used> / <total> (<pct>%) [bar]
+#   Line 1: MODEL <name> (<effort>)  VERSION <ver>          CONTEXT <used> / <total> (<pct>%) [bar]
 #   Line 2: PROJECT <active project> (<session|setting|branch>)   ELAPSED <hh:mm:ss>
 #           (PROJECT none (brain) when no project is active)
 #   Line 3: BRANCH <branch> (<dirty>)  PATH <cwd>
@@ -108,6 +108,15 @@ SEP="${DIM}${E}[35m"
 # ── Parse main JSON ──────────────────────────────────────────────────────────
 MODEL=$(jget "$INPUT" '.model.display_name')
 [[ -z "$MODEL" ]] && MODEL="Claude"
+
+# The main session's effort level (low/medium/high/xhigh/max), shown beside the model;
+# left out when Claude Code sends no effort field (SIMP-L3-015).
+EFFORT=$(jget "$INPUT" '.effort.level')
+case "$EFFORT" in
+    xhigh|max) EFFORT_COL="${ORANGE}" ;;
+    high)      EFFORT_COL="${VAL}" ;;
+    *)         EFFORT_COL="${WHT}" ;;
+esac
 
 VERSION=$(jget "$INPUT" '.version // empty')
 [[ -z "$VERSION" ]] && VERSION=""
@@ -646,7 +655,9 @@ pad_right() {
 }
 
 # Line 1
-L1_LEFT="${LABEL}MODEL${RESET}  ${WHT}${MODEL}${RESET}   ${LABEL}VERSION${RESET} ${WHT}${VERSION}${RESET}"
+L1_EFFORT=""
+[[ -n "$EFFORT" ]] && L1_EFFORT=" ${DIM}(${RESET}${EFFORT_COL}${EFFORT}${RESET}${DIM})${RESET}"
+L1_LEFT="${LABEL}MODEL${RESET}  ${WHT}${MODEL}${RESET}${L1_EFFORT}   ${LABEL}VERSION${RESET} ${WHT}${VERSION}${RESET}"
 L1_RIGHT="${LABEL}CONTEXT${RESET} ${WHT}${USED_FMT} / ${TOTAL_FMT}${RESET} ${DIM}(${RESET}${CTX_PCT_COL}${CTX_PCT}%${RESET}${DIM})${RESET} ${CTX_BAR}"
 
 # Line 2
@@ -699,8 +710,8 @@ two_col() {
     printf '%s%*s%s' "$left" "$pad" '' "$right"
 }
 
-printf '%s\n' "$(two_col "$L1_LEFT" "$L1_RIGHT" 42)"
-printf '%s\n' "$(two_col "$L2_LEFT" "$L2_RIGHT" 42)"
+printf '%s\n' "$(two_col "$L1_LEFT" "$L1_RIGHT" 46)"
+printf '%s\n' "$(two_col "$L2_LEFT" "$L2_RIGHT" 46)"
 printf '%s\n' "$L3_LINE"
 printf '%s\n' "$SEP_LINE"
 printf '%s\n' "$(two_col "$L5_LEFT" "$L5_RIGHT" 42)"

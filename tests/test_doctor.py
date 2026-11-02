@@ -1804,3 +1804,31 @@ def test_venv_missing_points_at_the_installer_on_every_os(fake_repo, monkeypatch
     monkeypatch.setattr(doctor.sys, "platform", platform)
     res = doctor.check_venv(fake_repo())
     assert (res["level"], res["detail"], res["remedy"]) == (doctor.WARN, "no venv directory", fix)
+
+
+def test_venv_drift_names_the_one_command_that_installs_both_requirement_files(fake_repo, monkeypatch):
+    """SIMP-L3-010: a venv without ruff passed with `pip install -r requirements.txt` as the remedy."""
+    from memory import session_digest
+    root = fake_repo()
+    (root / "venv").mkdir()
+    fix = session_digest.venv_install_command()
+    issues = [f"DEP MISSING in venv: pytest-xdist (requirements-dev.txt); run {fix}",
+              f"DEP MISSING in venv: ruff (requirements-dev.txt); run {fix}",
+              "DEP DRIFT: pyyaml installed 6.0.1, requirements.txt pins 6.0.3"]
+    monkeypatch.setattr(session_digest, "_check_venv_drift", lambda: issues)
+    res = doctor.check_venv(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN,
+        "DEP MISSING in venv: pytest-xdist (requirements-dev.txt); DEP MISSING in venv: ruff "
+        "(requirements-dev.txt); DEP DRIFT: pyyaml installed 6.0.1, requirements.txt pins 6.0.3",
+        fix)                                                   # the command once, as the remedy
+    assert res["remedy"].endswith("-m pip install -r requirements.txt -r requirements-dev.txt -e .")
+
+
+def test_venv_ok_names_both_requirement_files(fake_repo, monkeypatch):
+    from memory import session_digest
+    root = fake_repo()
+    (root / "venv").mkdir()
+    monkeypatch.setattr(session_digest, "_check_venv_drift", lambda: [])
+    res = doctor.check_venv(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "deps match requirements.txt and requirements-dev.txt")

@@ -652,14 +652,28 @@ def _get_ingest_status() -> List[str]:
     return lines
 
 
+REQUIREMENT_FILES = ('requirements.txt', 'requirements-dev.txt')   # runtime, then the dev tools ci needs
+_REQ_NAME_END = re.compile(r'[=<>~!\[;@ ]')   # a requirement's name ends at its first operator or extras
+
+
+def venv_install_command() -> str:
+    """The one command that installs both requirement files into the repo venv (SIMP-L3-010).
+    Forward slashes on Windows too: Git Bash drops unquoted backslashes, PowerShell takes both."""
+    python = 'venv/Scripts/python.exe' if os.name == 'nt' else 'venv/bin/python'
+    return f"{python} -m pip install -r {' -r '.join(REQUIREMENT_FILES)} -e ."
+
+
 def _check_venv_drift() -> List[str]:
-    """Compare requirements.txt pins against packages actually installed in the
-    repo venv. SIMP-L1-006's root cause: fastembed was added to requirements
-    but never installed, and nothing noticed for 10 days (SIMP-L1-007)."""
+    """Compare requirements.txt and requirements-dev.txt against packages actually
+    installed in the repo venv. SIMP-L1-006's root cause: fastembed was added to
+    requirements but never installed, and nothing noticed for 10 days (SIMP-L1-007).
+    `==` pins are compared; any other specifier is checked for presence only. The dev
+    file counts too: a venv without ruff passed this check and `simplex ci` went red
+    at its first step (SIMP-L3-010)."""
     issues = []
     try:
-        req = PROJECT_ROOT / 'requirements.txt'
-        if not req.exists():
+        reqs = [PROJECT_ROOT / name for name in REQUIREMENT_FILES if (PROJECT_ROOT / name).exists()]
+        if not reqs:
             return []
         venv_lib = PROJECT_ROOT / 'venv' / 'lib'
         site = next(venv_lib.glob('python*/site-packages'), None) if venv_lib.exists() else None
@@ -668,27 +682,28 @@ def _check_venv_drift() -> List[str]:
             site = win_site if win_site.is_dir() else None
         if site is None:
             return []
-        pip_hint = 'venv\\Scripts\\pip' if os.name == 'nt' else 'venv/bin/pip'
+        fix = venv_install_command()
         import importlib.metadata as md
         installed = {}
         for dist in md.distributions(path=[str(site)]):
             name = (dist.metadata.get('Name') or '').lower().replace('_', '-')
             if name:
                 installed[name] = dist.version
-        for line in req.read_text().splitlines():
-            line = line.split('#')[0].strip()
-            if not line:
-                continue
-            if '==' in line:
-                raw_name, want = (s.strip() for s in line.split('==', 1))
-            else:
-                raw_name, want = line, None
-            key = raw_name.lower().replace('_', '-')
-            have = installed.get(key)
-            if have is None:
-                issues.append(f"DEP MISSING in venv: {raw_name}; run {pip_hint} install -r requirements.txt")
-            elif want and have != want:
-                issues.append(f"DEP DRIFT: {key} installed {have}, requirements.txt pins {want}")
+        for req in reqs:
+            for line in req.read_text(encoding='utf-8').splitlines():
+                line = line.split('#')[0].split(';')[0].strip()   # comment, then environment marker
+                if not line:
+                    continue
+                raw_name = _REQ_NAME_END.split(line, 1)[0].strip()
+                if not raw_name:
+                    continue
+                want = line.split('==', 1)[1].strip() if '==' in line else None
+                key = raw_name.lower().replace('_', '-')
+                have = installed.get(key)
+                if have is None:
+                    issues.append(f"DEP MISSING in venv: {raw_name} ({req.name}); run {fix}")
+                elif want and have != want:
+                    issues.append(f"DEP DRIFT: {key} installed {have}, {req.name} pins {want}")
     except Exception as e:
         log.warning("digest: venv drift check failed (%s)", e)
     return issues

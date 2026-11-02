@@ -281,7 +281,15 @@ def test_deny_output_and_log(env):
     for words in ("own venv", "uv run --no-project --with", "requirements.txt",
                   "simplex doctor", "by hand in a terminal"):
         assert words in hso["permissionDecisionReason"]
+    assert f"`{pip_guard.BRAIN_INSTALL}`" in hso["permissionDecisionReason"]
     assert _events() == [("fired", "brain-dir")]
+
+
+def test_the_deny_text_names_the_command_doctor_names_and_the_guard_lets_it_run(env):
+    """SIMP-L3-010: one install command for both requirement files, kept in step with the digest's."""
+    from memory import session_digest
+    assert pip_guard.BRAIN_INSTALL == session_digest.venv_install_command()
+    assert env.evaluate(pip_guard.BRAIN_INSTALL, "B")[:2] == ("skip", "brain-setup")
 
 
 def test_deny_cuts_the_segment_to_80_characters(env):
