@@ -2,7 +2,7 @@
 name: verifier
 description: Verifies implemented work or runs a manual-test checklist's steps in a sandbox - tests, logs, CLI output, files and databases - and reports pass/fail with evidence. Never fixes what it finds. Use after implementation, before work is reported done, and for checklist passes.
 tools: Read, Grep, Glob, Bash, PowerShell, Write
-model: opus
+model: haiku
 effort: high
 ---
 
