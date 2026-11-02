@@ -24,11 +24,11 @@ import pytest
 from server import app as server_app
 from server import memory_reviewed
 from server.routes import common
+from server.routes import memory as memory_routes
 
 
 @dataclass
 class World:
-    db: Path
     mdb: object
     state: Path          # the distiller's state file
     logs: Path           # memory_write's daily log folder
@@ -48,14 +48,14 @@ CANDIDATES = [
     {"id": "c0ffee01", "session_id": "5e55107a-aaaa-bbbb-cccc-000000000001", "branch": "alpha-branch", "scope": "alpha",
      "content": "alpha candidate about the release train schedule for the alpha service", "type": "decision",
      "importance": 7, "tags": ["release"], "dup_hint": None, "queued_at": "2026-10-15T08:00:00.123456+00:00"},
-    {"id": "c0ffee02", "session_id": "5e55107a-aaaa-bbbb-cccc-000000000002", "branch": "", "scope": "global",
-     "content": "global candidate about how screenshots are named on this machine", "type": "fact",
+    {"id": "c0ffee02", "session_id": "5e55107a-aaaa-bbbb-cccc-000000000002", "branch": "", "scope": "simplex_mind",
+     "content": "simplex_mind candidate about how screenshots are named on this machine", "type": "fact",
      "importance": 4, "tags": [], "dup_hint": "#1 (70% overlap): something", "queued_at": "2026-10-14T08:00:00+00:00"},
 ]
 
 
 @pytest.fixture
-def world(tmp_brain, tmp_path, monkeypatch) -> World:
+def world(tmp_brain, tmp_path, monkeypatch, memory_layout) -> World:
     alpha = tmp_path / "alpha"
     alpha.mkdir()
     tmp_brain.projects_yaml.write_text(textwrap.dedent(f"""\
@@ -103,37 +103,60 @@ def world(tmp_brain, tmp_path, monkeypatch) -> World:
 
     ids = {
         "session": add(mdb, "alpha keeps its checklists under testing in day folders", "alpha", 7),
-        "inferred": add(mdb, "the build of the web app runs vite with pinned versions", "global", 5, source="inferred",
+        "inferred": add(mdb, "the build of the web app runs vite with pinned versions", "simplex_mind", 5,
+                        source="inferred",
                         context="distilled from session 5e55107a-1111-2222-3333-444455556666 (branch alpha-branch)"),
-        "user": add(mdb, "the user prefers short answers with the risk stated first", "global", 9, "preference",
+        "user": add(mdb, "the user prefers short answers with the risk stated first", "you", 9, "preference",
                     source="user"),
         "beta": add(mdb, "beta deploys from its own branch every friday afternoon", "beta", 6, "event"),
-        "retired": add(mdb, "an entry that was retired before the review started", "global", 5),
-        "old": add(mdb, "old wording of the server token rule for this dashboard", "global", 6),
+        "retired": add(mdb, "an entry that was retired before the review started", "simplex_mind", 5),
+        "old": add(mdb, "old wording of the server token rule for this dashboard", "simplex_mind", 6),
     }
     assert mdb.retire_entry(ids["retired"], "setup")["success"]
     res = mdb.supersede_entry(ids["old"], content="new wording of the server token rule for this dashboard",
-                              entry_type="fact", importance=6, scope="global")
+                              entry_type="fact", importance=6, scope="simplex_mind")
     assert res["success"], res
     ids["new"] = res["entry"]["id"]
     state.write_text(json.dumps({"pending": CANDIDATES, "applied": [], "rejected": []}, indent=2) + "\n")
-    return World(Path(mdb.DB_PATH), mdb, state, logs, ids, distiller, mw)
+    return World(mdb, state, logs, ids, distiller, mw)
 
 
-def row(db: Path, entry_id: int) -> dict:
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+def row(mdb, entry_id: str) -> dict:
+    """The stored row, read read-only from the file that holds it (the combined file, or its store); {}
+    when none does."""
+    found = mdb.locate_entry(entry_id)
+    if found is None:
+        return {}
+    con = sqlite3.connect(f"file:{found['store'].as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
-        found = con.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone()
-        return dict(found) if found else {}
+        return dict(con.execute("SELECT * FROM memory_entries WHERE id = ?", (entry_id,)).fetchone())
     finally:
         con.close()
 
 
-def count(db: Path) -> int:
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+def every_store(mdb, sql: str) -> list:
+    """`sql`'s rows from every memory file, each opened read-only."""
+    rows = []
+    for path in mdb.store_files():
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            rows.extend(con.execute(sql).fetchall())
+        finally:
+            con.close()
+    return rows
+
+
+def count(mdb) -> int:
+    return sum(n for (n,) in every_store(mdb, "SELECT COUNT(*) FROM memory_entries"))
+
+
+def set_old_id(mdb, entry_id: str, old: int) -> None:
+    """Test rig only: give the entry the id it would have had before the text ids (old_id, SIMP-D1-180)."""
+    con = sqlite3.connect(mdb.locate_entry(entry_id)["store"])
     try:
-        return con.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0]
+        con.execute("UPDATE memory_entries SET old_id = ? WHERE id = ?", (old, entry_id))
+        con.commit()
     finally:
         con.close()
 
@@ -191,6 +214,21 @@ def test_review_lists_active_entries_not_written_by_the_user_and_the_pending_can
     assert keys(body)[-2:] == [("candidate", "c0ffee01"), ("candidate", "c0ffee02")]
 
 
+@pytest.mark.parametrize("tags, scope", [(["kind:you"], "you"), (["release"], "simplex_mind"), ([], "simplex_mind")])
+def test_a_candidate_queued_as_global_shows_where_its_approval_writes(world, live, tags, scope):
+    # queued before SIMP-D1-180: migration 8's sort (memory_db._split_global), for the chip and the recall line
+    world.state.write_text(json.dumps({"pending": [dict(CANDIDATES[1], id="c0ffee05", scope="global", tags=tags)]}))
+    item = next(i for i in review(live)["items"] if i["kind"] == "candidate")
+    assert (item["id"], item["scope"]) == ("c0ffee05", scope)
+
+
+def test_a_candidate_with_no_scope_is_simplex_minds(world, live):
+    # the distiller queues a candidate from a branch of no project as simplex_mind's (scope_for_branch)
+    world.state.write_text(json.dumps({"pending": [dict(CANDIDATES[1], id="c0ffee04", scope=None)]}))
+    item = next(i for i in review(live)["items"] if i["kind"] == "candidate")
+    assert (item["id"], item["scope"]) == ("c0ffee04", "simplex_mind")
+
+
 def test_the_review_route_is_not_taken_for_a_memory_id(world, live):
     # /api/memory/:id was registered first; the literal segment wins (server/app.py match)
     status, body = get(live, "/api/memory/review")
@@ -213,15 +251,11 @@ def test_a_literal_segment_beats_a_name_segment_whatever_the_registration_order(
 
 def test_reading_the_review_writes_nothing(world, live):
     before_state = world.state.read_bytes()
-    con = sqlite3.connect(f"file:{world.db.as_posix()}?mode=ro", uri=True)
-    log_rows = con.execute("SELECT COUNT(*) FROM memory_access_log").fetchone()[0]
-    con.close()
+    log_rows = every_store(world.mdb, "SELECT * FROM memory_access_log ORDER BY id")
     review(live)
     review(live)
-    con = sqlite3.connect(f"file:{world.db.as_posix()}?mode=ro", uri=True)
-    assert con.execute("SELECT COUNT(*) FROM memory_access_log").fetchone()[0] == log_rows
-    assert con.execute("SELECT SUM(access_count) FROM memory_entries").fetchone()[0] in (0, None)
-    con.close()
+    assert every_store(world.mdb, "SELECT * FROM memory_access_log ORDER BY id") == log_rows
+    assert {n for (n,) in every_store(world.mdb, "SELECT SUM(access_count) FROM memory_entries")} <= {0, None}
     assert world.state.read_bytes() == before_state
     assert not reviewed_file(live).exists()
 
@@ -239,7 +273,7 @@ def test_no_distiller_state_is_no_candidates(world, live):
     assert body["candidates"] == 0 and body["candidates_error"] is None
 
 
-@pytest.mark.parametrize("content", ["{oops", '{"ids": [1]}', '[1, "2"]', "[true]"])
+@pytest.mark.parametrize("content", ["{oops", '{"ids": [1]}', '[1, "2"]', "[true]", '["SIMP-M-T9-001", ""]'])
 def test_an_unreadable_reviewed_list_is_500_on_read_and_write_and_is_never_overwritten(world, live, content):
     live.data_dir.mkdir(parents=True, exist_ok=True)
     reviewed_file(live).write_text(content)
@@ -275,13 +309,156 @@ def test_correct_adds_the_id_to_the_reviewed_list_and_undo_takes_it_out(world, l
     assert ("memory", entry_id) in keys(review(live))
     assert get(live, f"/api/memory/{entry_id}")[1]["entry"]["needs_review"] is True
     # the memory itself is never touched
-    assert row(world.db, entry_id)["is_active"] == 1 and row(world.db, entry_id)["access_count"] == 0
+    assert row(world.mdb, entry_id)["is_active"] == 1 and row(world.mdb, entry_id)["access_count"] == 0
+
+
+def test_correct_by_an_old_whole_number_id_writes_the_stored_text_id(world, live):
+    entry_id = world.ids["session"]
+    set_old_id(world.mdb, entry_id, 471)
+    for given in ("471", "%23471", entry_id.lower()):
+        status, body = send(live, "POST", f"/api/memory/{given}/reviewed")
+        assert status == 200 and body == {"id": entry_id, "reviewed": True}, given
+        assert json.loads(reviewed_file(live).read_text()) == [entry_id]
+    status, body = send(live, "DELETE", "/api/memory/471/reviewed")
+    assert status == 200 and body == {"id": entry_id, "reviewed": False}
+    assert json.loads(reviewed_file(live).read_text()) == []
+
+
+def test_a_whole_number_id_from_before_the_text_ids_still_counts_as_reviewed(world, live):
+    """data/memory-reviewed.json written before SIMP-D1-180 holds whole numbers: the entry whose old_id
+    it is stays out of Needs review, the file is not rewritten by a read, and Undo takes the old id out."""
+    entry_id = world.ids["session"]
+    set_old_id(world.mdb, entry_id, 471)
+    live.data_dir.mkdir(parents=True, exist_ok=True)
+    reviewed_file(live).write_text("[3, 471]\n")
+    assert ("memory", entry_id) not in keys(review(live))
+    assert get(live, f"/api/memory/{entry_id}")[1]["entry"]["needs_review"] is False
+    assert reviewed_file(live).read_text() == "[3, 471]\n"
+    send(live, "POST", f"/api/memory/{world.ids['beta']}/reviewed")
+    assert json.loads(reviewed_file(live).read_text()) == [3, 471, world.ids["beta"]]   # numbers first
+    status, body = send(live, "DELETE", f"/api/memory/{entry_id}/reviewed")
+    assert status == 200 and body == {"id": entry_id, "reviewed": False}
+    assert json.loads(reviewed_file(live).read_text()) == [3, world.ids["beta"]]
+    assert ("memory", entry_id) in keys(review(live))
+
+
+def add_as_machine(world, monkeypatch, machine: str, content: str, scope: str) -> str:
+    """An entry minted on another computer (`-M-<machine>-`), by the brain's own add_entry with that
+    machine id; this computer's (T9) is back afterwards."""
+    pr = sys.modules["project_resolver"]
+    monkeypatch.setattr(pr, "_machine_cache", machine)
+    try:
+        return add(world.mdb, content, scope)
+    finally:
+        monkeypatch.setattr(pr, "_machine_cache", ...)
+
+
+def test_an_old_number_marks_this_computers_memory_not_another_computers_with_the_same_number(world, live, monkeypatch,
+                                                                                              memory_layout):
+    """A store shared through git can hold another computer's row with the same old_id: the whole number
+    in this computer's reviewed list marks this computer's own memory only (SIMP-D1-180 review, F1)."""
+    if memory_layout == "combined":
+        pytest.skip("one file keeps old_id unique: the case needs two stores")
+    own = world.ids["inferred"]                    # simplex_mind's store, minted on T9
+    other = add_as_machine(world, monkeypatch, "L1", "the other computer numbered this one 471 before the text ids",
+                           "alpha")
+    assert "-M-T9-" in own and "-M-L1-" in other
+    set_old_id(world.mdb, own, 471)
+    set_old_id(world.mdb, other, 471)
+    live.data_dir.mkdir(parents=True, exist_ok=True)
+    reviewed_file(live).write_text("[471]\n")
+    listed = keys(review(live))
+    assert ("memory", own) not in listed and ("memory", other) in listed
+    rows = {e["id"]: e for e in get(live, "/api/memory?limit=0")[1]["entries"]}
+    assert rows[own]["needs_review"] is False and rows[other]["needs_review"] is True
+    # Undo on the other computer's memory never drops the number that marks this computer's own
+    assert send(live, "DELETE", f"/api/memory/{other}/reviewed")[1] == {"id": other, "reviewed": False}
+    assert json.loads(reviewed_file(live).read_text()) == [471]
+    assert send(live, "DELETE", f"/api/memory/{own}/reviewed")[1] == {"id": own, "reviewed": False}
+    assert json.loads(reviewed_file(live).read_text()) == []
+
+
+def test_an_old_number_with_no_row_of_this_computer_marks_the_other_computers(world, live, monkeypatch):
+    other = add_as_machine(world, monkeypatch, "L1", "only the other computer has a memory numbered 472 before",
+                           "beta")
+    set_old_id(world.mdb, other, 472)
+    live.data_dir.mkdir(parents=True, exist_ok=True)
+    reviewed_file(live).write_text("[472]\n")
+    assert ("memory", other) not in keys(review(live))
+    assert send(live, "DELETE", f"/api/memory/{other}/reviewed")[0] == 200
+    assert json.loads(reviewed_file(live).read_text()) == []
+
+
+class _BusyOnOldIds:
+    """A connection whose old_id query fails as a store busy past its timeout does."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, *args):
+        if "old_id IN" in sql:
+            raise sqlite3.OperationalError("database is locked")
+        return self.conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+
+class BusySqlite:
+    """sqlite3 as routes/memory.py sees it, with every store busy for the old_id query (review F7)."""
+    OperationalError = sqlite3.OperationalError
+    Row = sqlite3.Row
+
+    @staticmethod
+    def connect(*args, **kwargs):
+        return _BusyOnOldIds(sqlite3.connect(*args, **kwargs))
+
+
+def test_a_store_busy_past_its_timeout_is_a_500_never_a_mark_on_the_wrong_memory(world, live, monkeypatch):
+    own = world.ids["session"]
+    set_old_id(world.mdb, own, 471)
+    live.data_dir.mkdir(parents=True, exist_ok=True)
+    reviewed_file(live).write_text("[471]\n")
+    monkeypatch.setattr(memory_routes, "sqlite3", BusySqlite)
+    status, body = get(live, "/api/memory/review")
+    assert status == 500 and "database is locked" in body["error"], body
+    status, body = send(live, "DELETE", f"/api/memory/{own}/reviewed")
+    assert status == 500 and "database is locked" in body["error"], body
+    assert reviewed_file(live).read_text() == "[471]\n"     # nothing said "reviewed: false" while the mark stayed
+
+
+def test_a_store_with_no_old_id_column_has_no_old_numbers(tmp_path, monkeypatch, world):
+    # a store never migrated to text ids: skipped, not an error
+    old = tmp_path / "old.db"
+    con = sqlite3.connect(old)
+    con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(world.mdb, "store_files", lambda: [old])
+    assert memory_routes.old_id_rows([471]) == []
+
+
+def test_marked_prefers_this_machines_rows_and_falls_back_to_any():
+    rows = [("ALPH-M-L1-005", 471), ("SIMP-M-D1-471", 471), ("BETA-M-L1-009", 12)]
+    assert memory_reviewed.marked({471, 12, "SIMP-M-D1-001"}, rows, "D1") == {"SIMP-M-D1-471", "BETA-M-L1-009",
+                                                                             "SIMP-M-D1-001"}
+    assert memory_reviewed.marked({471}, rows, "L3") == {"ALPH-M-L1-005", "SIMP-M-D1-471"}
+    assert memory_reviewed.machine_of("ALPH-M-LAPTOP_1-005") == "LAPTOP_1"
+    assert memory_reviewed.machine_of("ALPH-M-D-1-005") == "D-1"
+    assert memory_reviewed.machine_of("not an id") is None
+
+
+@pytest.mark.parametrize("entry_id", ["SIMP-M-LAPTOP_1-001", "ALPHX-M-D 1-1000", "MEM-M-L1-042", "USER-M-Ü1-007"])
+def test_every_id_the_brain_can_mint_is_kept_in_the_reviewed_file(tmp_path, entry_id):
+    # memory_db._mint_id: <PREFIX A-Z0-9>-M-<projects.yaml machine, upper-cased, any characters>-<3+ digits>
+    assert memory_reviewed.mark(tmp_path, entry_id)
+    assert memory_reviewed.load(tmp_path) == {entry_id}
 
 
 def test_the_reviewed_file_holds_ids_only(world, live):
     send(live, "POST", f"/api/memory/{world.ids['inferred']}/reviewed")
     text = reviewed_file(live).read_text()
-    assert text == f"[{world.ids['inferred']}]\n"
+    assert text == json.dumps([world.ids["inferred"]]) + "\n"
     assert "vite" not in text
     assert (reviewed_file(live).stat().st_mode & 0o777) == 0o600
 
@@ -312,11 +489,11 @@ def test_fix_it_supersedes_the_entry_in_its_own_scope_through_write_to_memory(wo
     assert body["superseded"] == old_id
     assert calls[0][0] == ("beta deploys from its own branch every thursday morning",)
     assert calls[0][1]["scope"] == "beta" and calls[0][1]["supersedes"] == old_id and calls[0][1]["source"] == "user"
-    stored = row(world.db, new["id"])
+    stored = row(world.mdb, new["id"])
     assert stored["scope"] == "beta" and stored["source"] == "user" and stored["type"] == "event"
     assert stored["importance"] == 6 and stored["is_active"] == 1
-    assert "supersedes #%d" % old_id in stored["context"]
-    assert row(world.db, old_id)["superseded_by"] == new["id"] and row(world.db, old_id)["is_active"] == 0
+    assert f"supersedes {old_id}" in stored["context"]
+    assert row(world.mdb, old_id)["superseded_by"] == new["id"] and row(world.mdb, old_id)["is_active"] == 0
     # the correction is the user's: neither it nor the old entry is in Needs review
     assert ("memory", old_id) not in keys(review(live)) and ("memory", new["id"]) not in keys(review(live))
     # the brain's daily log line went to the tmp brain
@@ -328,35 +505,36 @@ def test_fix_it_takes_a_type_and_an_importance(world, live):
                         {"content": "alpha keeps its checklists under testing in dated day folders", "type": "decision",
                          "importance": 8})
     assert status == 200, body
-    stored = row(world.db, body["entry"]["id"])
+    stored = row(world.mdb, body["entry"]["id"])
     assert (stored["type"], stored["importance"], stored["scope"]) == ("decision", 8, "alpha")
 
 
 def test_fix_it_with_unchanged_text_is_the_brains_duplicate_refusal_409(world, live):
     old_id = world.ids["session"]
-    before = count(world.db)
+    before = count(world.mdb)
     status, body = send(live, "POST", f"/api/memory/{old_id}/correct",
                         {"content": "alpha keeps its checklists under testing in day folders"})
-    assert status == 409 and "Duplicate content already exists" in body["error"] and f"#{old_id}" in body["error"]
-    assert count(world.db) == before and row(world.db, old_id)["is_active"] == 1
+    assert status == 409 and "Duplicate content already exists" in body["error"] and old_id in body["error"]
+    assert "#" not in body["error"]
+    assert count(world.mdb) == before and row(world.mdb, old_id)["is_active"] == 1
 
 
 @pytest.mark.parametrize("label, text", [("retired", "is inactive (retired)"), ("old", "is already superseded")])
 def test_fix_it_on_an_entry_no_longer_active_is_409_with_the_brains_text(world, live, label, text):
-    before = count(world.db)
+    before = count(world.mdb)
     status, body = send(live, "POST", f"/api/memory/{world.ids[label]}/correct", {"content": "something else entirely new here"})
     assert status == 409 and text in body["error"], body
-    assert count(world.db) == before
+    assert count(world.mdb) == before
 
 
 @pytest.mark.parametrize("body", [None, ["x"], {}, {"content": "  "}, {"content": 3},
                                   {"content": "x y", "type": "note"}, {"content": "x y", "importance": 11},
                                   {"content": "x y", "importance": True}])
 def test_fix_it_with_a_bad_body_is_400_and_writes_nothing(world, live, body):
-    before = count(world.db)
+    before = count(world.mdb)
     status, answer = send(live, "POST", f"/api/memory/{world.ids['session']}/correct", body)
     assert status == 400, answer
-    assert count(world.db) == before
+    assert count(world.mdb) == before
 
 
 def test_fix_it_on_an_unknown_id_is_404(world, live):
@@ -370,79 +548,92 @@ def test_new_memory_writes_with_the_scope_given_never_the_active_project(world, 
     real = world.mw.write_to_memory
     monkeypatch.setattr(world.mw, "write_to_memory", lambda *a, **k: calls.append(k) or real(*a, **k))
     status, body = send(live, "POST", "/api/memory",
-                        {"content": "a global fact the user wrote about the screenshot hotkey", "type": "fact",
-                         "scope": "global", "importance": 7})
+                        {"content": "a rule of the user's about the screenshot hotkey on every machine", "type": "fact",
+                         "scope": "you", "importance": 7})
     assert status == 201, body
-    stored = row(world.db, body["entry"]["id"])
+    stored = row(world.mdb, body["entry"]["id"])
     # the tmp brain's branch makes alpha the active project: a scope left to the brain would be alpha
-    assert stored["scope"] == "global" and calls[0]["scope"] == "global"
+    assert stored["scope"] == "you" and calls[0]["scope"] == "you"
     assert (stored["type"], stored["importance"], stored["source"]) == ("fact", 7, "user")
     status, body = send(live, "POST", "/api/memory",
                         {"content": "beta's staging database is rebuilt every night at two", "type": "event", "scope": "beta"})
     assert status == 201, body
-    stored = row(world.db, body["entry"]["id"])
+    stored = row(world.mdb, body["entry"]["id"])
     assert stored["scope"] == "beta" and stored["importance"] == common.memory_recall().MIN_IMPORTANCE == 6
     # the user's own entries are not in Needs review
     assert ("memory", body["entry"]["id"]) not in keys(review(live))
 
 
-def test_new_memory_scoped_to_the_brain_itself_is_written_global(world, live):
-    # recall reads the active project's name or 'global'; simplex_mind is never the active project
+def test_new_memory_scoped_to_the_brain_itself_is_written_simplex_mind(world, live):
+    # SIMP-D1-180: the brain's own memories are the scope simplex_mind, a project like any other
     status, body = send(live, "POST", "/api/memory",
                         {"content": "the brain keeps its hooks registered in one settings file", "type": "fact",
                          "scope": "simplex_mind"})
     assert status == 201, body
-    assert row(world.db, body["entry"]["id"])["scope"] == "global" and body["entry"]["scope"] == "global"
+    assert body["entry"]["id"].startswith("SIMP-M-")
+    assert row(world.mdb, body["entry"]["id"])["scope"] == "simplex_mind" and body["entry"]["scope"] == "simplex_mind"
 
 
-def test_fix_it_on_an_entry_scoped_to_the_brain_itself_writes_the_correction_global(world, live):
+def test_fix_it_on_an_entry_scoped_to_the_brain_itself_writes_the_correction_simplex_mind(world, live):
     old_id = add(world.mdb, "an entry once filed under the brain's own name for the hooks", "simplex_mind")
     status, body = send(live, "POST", f"/api/memory/{old_id}/correct",
                         {"content": "an entry once filed under the brain's own name for its hook files"})
     assert status == 200, body
-    assert row(world.db, body["entry"]["id"])["scope"] == "global"
-    assert row(world.db, old_id)["superseded_by"] == body["entry"]["id"]
+    assert row(world.mdb, body["entry"]["id"])["scope"] == "simplex_mind"
+    assert row(world.mdb, old_id)["superseded_by"] == body["entry"]["id"]
+
+
+def test_fix_it_by_an_old_whole_number_id_supersedes_the_entry_it_names(world, live):
+    old_id = world.ids["beta"]
+    set_old_id(world.mdb, old_id, 471)
+    status, body = send(live, "POST", "/api/memory/471/correct", {"content": "beta deploys on monday mornings now"})
+    assert status == 200, body
+    assert body["superseded"] == old_id
+    assert row(world.mdb, old_id)["superseded_by"] == body["entry"]["id"]
 
 
 def test_new_memory_default_importance_is_recalls_floor_read_from_the_brain(world, live, monkeypatch):
     monkeypatch.setattr(common.memory_recall(), "MIN_IMPORTANCE", 7)
     status, body = send(live, "POST", "/api/memory",
-                        {"content": "gamma's nightly export lands in the shared folder at three", "type": "fact", "scope": "global"})
+                        {"content": "gamma's nightly export lands in the shared folder at three", "type": "fact", "scope": "simplex_mind"})
     assert status == 201, body
-    assert row(world.db, body["entry"]["id"])["importance"] == 7
+    assert row(world.mdb, body["entry"]["id"])["importance"] == 7
     # the list hands the same floor to the New memory dialog
     assert review(live)["recall_limits"] == {"min_importance": 7, "event_max_age_days": common.memory_recall().EVENT_MAX_AGE_DAYS}
 
 
 def test_new_memory_near_duplicate_and_exact_duplicate_are_409_with_the_brains_text(world, live):
-    before = count(world.db)
+    before = count(world.mdb)
     status, body = send(live, "POST", "/api/memory",
                         {"content": "alpha keeps its checklists under testing in day folders always", "type": "fact",
                          "scope": "alpha"})
-    assert status == 409 and body["error"].startswith("Refused: near-duplicate of #%d" % world.ids["session"]), body
-    # the same text in another project's pool: the near-duplicate guard only warns (alpha is not visible
-    # from beta), the insert finds the exact text, and write_to_memory still says success: True
+    assert status == 409 and body["error"].startswith(f"Refused: near-duplicate of {world.ids['session']}"), body
+    # the text of a retired entry of the same scope: the near-duplicate guard reads active entries only, the
+    # insert finds the exact text (in the store of that scope, in the split layout), and write_to_memory
+    # still says success: True
     status, body = send(live, "POST", "/api/memory",
-                        {"content": "alpha keeps its checklists under testing in day folders", "type": "fact",
-                         "scope": "beta"})
-    assert status == 409 and body["error"] == "Duplicate content already exists: #%d" % world.ids["session"], body
-    assert count(world.db) == before
+                        {"content": "an entry that was retired before the review started", "type": "fact",
+                         "scope": "simplex_mind"})
+    assert status == 409 and body["error"] == f"Duplicate content already exists: {world.ids['retired']}", body
+    assert count(world.mdb) == before
 
 
 @pytest.mark.parametrize("body, status", [
     ({"content": "x y z", "type": "fact"}, 400),
     ({"content": "x y z", "type": "fact", "scope": ""}, 400),
     ({"content": "x y z", "type": "fact", "scope": "nope"}, 404),
-    ({"content": "x y z", "type": "kind", "scope": "global"}, 400),
-    ({"content": "", "type": "fact", "scope": "global"}, 400),
-    ({"content": "x y z", "type": "fact", "scope": "global", "importance": 0}, 400),
+    ({"content": "x y z", "type": "fact", "scope": "global"}, 404),   # gone since SIMP-D1-180
+    ({"content": "x y z", "type": "fact", "scope": 3}, 400),
+    ({"content": "x y z", "type": "kind", "scope": "you"}, 400),
+    ({"content": "", "type": "fact", "scope": "you"}, 400),
+    ({"content": "x y z", "type": "fact", "scope": "you", "importance": 0}, 400),
     (None, 400),
 ])
 def test_new_memory_refuses_a_bad_body_and_writes_nothing(world, live, body, status):
-    before = count(world.db)
+    before = count(world.mdb)
     got, answer = send(live, "POST", "/api/memory", body)
     assert got == status, answer
-    assert count(world.db) == before
+    assert count(world.mdb) == before
 
 
 # -- distiller candidates
@@ -455,7 +646,7 @@ def test_approve_runs_the_distillers_resolve_and_marks_the_new_entry_reviewed(wo
     assert status == 200, body
     assert calls == [(["c0ffee01"], [])]
     memory_id = body["memory_id"]
-    stored = row(world.db, memory_id)
+    stored = row(world.mdb, memory_id)
     assert stored["provenance"] == "distiller" and stored["scope"] == "alpha" and stored["source"] == "inferred"
     assert "distilled from session 5e55107a-aaaa-bbbb-cccc-000000000001" in stored["context"]
     state = json.loads(world.state.read_text())
@@ -472,13 +663,13 @@ def test_reject_runs_resolve_and_writes_no_memory(world, live, monkeypatch):
     calls = []
     real = world.distiller.resolve
     monkeypatch.setattr(world.distiller, "resolve", lambda a, r: calls.append((a, r)) or real(a, r))
-    before = count(world.db)
+    before = count(world.mdb)
     status, body = send(live, "POST", "/api/memory/candidates/c0ffee02/reject")
     assert status == 200 and body == {"id": "c0ffee02"}
     assert calls == [([], ["c0ffee02"])]
     state = json.loads(world.state.read_text())
     assert [c["id"] for c in state["pending"]] == ["c0ffee01"] and state["rejected"][0]["id"] == "c0ffee02"
-    assert count(world.db) == before
+    assert count(world.mdb) == before
 
 
 @pytest.mark.parametrize("action", ["approve", "reject"])
@@ -489,12 +680,12 @@ def test_a_candidate_not_pending_is_404_and_resolve_is_not_called(world, live, m
 
 
 def test_approve_refused_by_the_brain_is_409_with_its_error_and_the_candidate_stays(world, live):
-    dup = dict(CANDIDATES[1], id="c0ffee03", content="the user prefers short answers with the risk stated first")
+    dup = dict(CANDIDATES[1], id="c0ffee03", content="an entry that was retired before the review started")
     world.state.write_text(json.dumps({"pending": [dup], "applied": [], "rejected": []}))
-    before = count(world.db)
+    before = count(world.mdb)
     status, body = send(live, "POST", "/api/memory/candidates/c0ffee03/approve")
     assert status == 409 and body["error"] == "ERROR: c0ffee03: Duplicate content already exists", body
-    assert count(world.db) == before
+    assert count(world.mdb) == before
     assert [c["id"] for c in json.loads(world.state.read_text())["pending"]] == ["c0ffee03"]
     assert not reviewed_file(live).exists()
 
@@ -523,9 +714,9 @@ def days_ago(n: int) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=n)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def old_event(world) -> int:
+def old_event(world) -> str:
     res = world.mdb.add_entry("gamma release went out on the old pipeline that month", entry_type="event", importance=8,
-                              scope="global", source="session", authored_at=days_ago(30))
+                              scope="simplex_mind", source="session", authored_at=days_ago(30))
     assert res["success"], res
     return res["entry"]["id"]
 
@@ -615,7 +806,7 @@ def test_a_resolve_captures_only_its_own_threads_output(world, live, monkeypatch
 
 WRITES = [("POST", "/api/memory/{id}/reviewed", None), ("DELETE", "/api/memory/{id}/reviewed", None),
           ("POST", "/api/memory/{id}/correct", {"content": "a corrected wording of it"}),
-          ("POST", "/api/memory", {"content": "a new entry", "type": "fact", "scope": "global"}),
+          ("POST", "/api/memory", {"content": "a new entry", "type": "fact", "scope": "you"}),
           ("POST", "/api/memory/candidates/c0ffee01/approve", None),
           ("POST", "/api/memory/candidates/c0ffee02/reject", None)]
 
@@ -623,13 +814,13 @@ WRITES = [("POST", "/api/memory/{id}/reviewed", None), ("DELETE", "/api/memory/{
 @pytest.mark.parametrize("method, path, body", WRITES)
 def test_every_write_needs_the_token_and_a_matching_origin(world, live, method, path, body):
     path = path.format(id=world.ids["session"])
-    before_state, before_rows = world.state.read_bytes(), count(world.db)
+    before_state, before_rows = world.state.read_bytes(), count(world.mdb)
     data = None if body is None else json.dumps(body).encode()
     res = live.request(method, path, body=data, headers={"Content-Type": "application/json"}, token=False)
     assert res.status == 401
     res = live.request(method, path, body=data, headers={"Content-Type": "application/json", "Origin": "http://evil.example"})
     assert res.status == 403
-    assert world.state.read_bytes() == before_state and count(world.db) == before_rows
+    assert world.state.read_bytes() == before_state and count(world.mdb) == before_rows
     assert not reviewed_file(live).exists()
     res = live.request(method, path, body=data,
                        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{live.port}"})

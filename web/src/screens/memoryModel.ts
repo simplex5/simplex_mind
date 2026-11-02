@@ -3,6 +3,12 @@ import type { MemoryType, RecallLimits, RecallState } from "../api/types";
 // What Memory's screens share: the All entries and Archived lists (MemoryScreen.tsx), Needs review
 // (memoryReview.tsx) and the New memory dialog (memoryDialogs.tsx).
 
+/**
+ * The memory scope of the user's own rules, seen from every scope (SIMP-D1-180). Every other scope is a
+ * project's, simplex_mind among them; a project's memories are written under its own name.
+ */
+export const YOU_SCOPE = "you";
+
 /** The brain's seven memory types (CLAUDE.md.ref, Rules of the data 6). */
 export const MEMORY_TYPES: readonly MemoryType[] = ["fact", "preference", "event", "insight", "task", "relationship", "decision"];
 
@@ -50,15 +56,21 @@ export interface RecallOf {
   scope: string;
 }
 
-/** "new alpha sessions"; a global entry's are any project's. */
-export function sessionsOf(scope: string): string {
-  return scope === "global" ? "new sessions in any project" : "new " + scope + " sessions";
+/**
+ * Where recall may bring an entry it can bring in (SIMP-D1-180): a project's into that project's sessions,
+ * other projects' only when the prompt names the project or matches very strongly; a you entry anywhere,
+ * after the session's project's own memories.
+ */
+export function reachOf(scope: string): string {
+  return scope === YOU_SCOPE
+    ? "recall may bring it into any session when a prompt matches it, after the session's project's own memories"
+    : "recall may bring it into " + scope + " sessions when a prompt matches it; elsewhere only if a prompt names " + scope + " or matches very strongly";
 }
 
 /** What recall does with it, without the searchable part; null when the server sent no judgment. Never "every session". */
 function recallClaim(e: RecallOf): string | null {
   const limits = e.recall_limits;
-  if (e.recall === "eligible") return "recall may bring it into " + sessionsOf(e.scope) + " when a prompt matches it";
+  if (e.recall === "eligible") return reachOf(e.scope);
   if (!limits) return null;
   if (e.recall === "below_importance") return "recall does not bring it in on its own at importance " + e.importance + " (the floor is " + limits.min_importance + ")";
   if (e.recall === "old_event") return "recall stops showing events after " + limits.event_max_age_days + " days, and this one is older";
@@ -68,7 +80,7 @@ function recallClaim(e: RecallOf): string | null {
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /**
- * The warn box's recall sentence: "Recall may bring it into new alpha sessions when a prompt matches
+ * The warn box's recall sentence: "Recall may bring it into alpha sessions when a prompt matches
  * it." Out of recall's reach (below its floor, an old event) it says so and that it stays searchable.
  * `approved` leads a candidate's with "Approved, ". Empty when the server sent no judgment.
  */

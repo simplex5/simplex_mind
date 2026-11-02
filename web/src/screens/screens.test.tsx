@@ -470,9 +470,12 @@ describe("Router", () => {
   });
 });
 
-function mem(id: number, over: Partial<MemoryEntryFull> = {}): MemoryEntryFull {
-  return { id, type: "decision", importance: 8, scope: "global", content: "Memory " + id + " first line\nsecond line", tags: ["project:x", "SIMP-D1-0" + id], created_at: "2026-10-16 10:00:00",
-    superseded_by: null, ticket_ids: ["SIMP-D1-0" + id], source: "session", confidence: null, updated_at: null, is_active: 1, expires_at: null, has_embedding: true, ...over };
+/** The brain's text id of fixture entry n (SIMP-D1-180). */
+const M = (n: number) => "SIMP-M-T9-" + String(n).padStart(3, "0");
+
+function mem(n: number, over: Partial<MemoryEntryFull> = {}): MemoryEntryFull {
+  return { id: M(n), type: "decision", importance: 8, scope: "you", content: "Memory " + n + " first line\nsecond line", tags: ["project:x", "SIMP-D1-0" + n], created_at: "2026-10-16 10:00:00",
+    superseded_by: null, ticket_ids: ["SIMP-D1-0" + n], source: "session", confidence: null, updated_at: null, is_active: 1, expires_at: null, has_embedding: true, ...over };
 }
 
 function memory(path: string): unknown {
@@ -482,8 +485,8 @@ function memory(path: string): unknown {
     const page = Array.from({ length: Math.max(0, Math.min(51, offset + Number(p.get("limit"))) - offset) }, (_, i) => mem(offset + i + 1));
     return { entries: page, total: 51 };
   }
-  if (path === "/api/memory/5") return { entry: mem(5, { is_active: 1 }), predecessors: [mem(3, { is_active: 0, superseded_by: 5 })], successors: [mem(7)], tree_paths: [] };
-  if (path === "/api/memory/7") return { entry: mem(7, { content: "Seven is here", has_embedding: undefined }), predecessors: [mem(5)], successors: [], tree_paths: ["global/ui"] };
+  if (path === "/api/memory/" + M(5)) return { entry: mem(5, { is_active: 1 }), predecessors: [mem(3, { is_active: 0, superseded_by: M(5) })], successors: [mem(7)], tree_paths: [] };
+  if (path === "/api/memory/" + M(7)) return { entry: mem(7, { content: "Seven is here", has_embedding: undefined }), predecessors: [mem(5)], successors: [], tree_paths: ["simplex_mind/ui"] };
   return undefined;
 }
 
@@ -494,7 +497,7 @@ describe("Memory", () => {
     const calls = stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-1");
+    await screen.findByTestId("memory-row-" + M(1));
     expect(memoryCalls(calls)).toEqual(["/api/memory?limit=50&offset=0"]);
     const box = screen.getByLabelText("Search");
     for (const v of ["d", "da", "das", "dash"]) fireEvent.change(box, { target: { value: v } });
@@ -510,7 +513,7 @@ describe("Memory", () => {
     const calls = stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-1");
+    await screen.findByTestId("memory-row-" + M(1));
     const box = screen.getByLabelText("Search") as HTMLInputElement;
     for (const v of ["m", "me", "memory", "memory "]) fireEvent.change(box, { target: { value: v } });
     await act(async () => { await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 100)); });
@@ -527,12 +530,12 @@ describe("Memory", () => {
     const calls = stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-1");
+    await screen.findByTestId("memory-row-" + M(1));
     await waitFor(() => expect(screen.getByRole("option", { name: "alpha" })).toBeTruthy());
-    await act(async () => { fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "global" } }); });
+    await act(async () => { fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "you" } }); });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Add Type decision" })); });
-    expect(memoryCalls(calls).slice(-2)).toEqual(["/api/memory?scope=global&limit=50&offset=0", "/api/memory?scope=global&type=decision&limit=50&offset=0"]);
-    expect(window.location.search).toBe("?scope=global&type=decision");
+    expect(memoryCalls(calls).slice(-2)).toEqual(["/api/memory?scope=you&limit=50&offset=0", "/api/memory?scope=you&type=decision&limit=50&offset=0"]);
+    expect(window.location.search).toBe("?scope=you&type=decision");
     await act(async () => { fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "*" } }); });
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?type=decision&limit=50&offset=0");
   });
@@ -541,22 +544,22 @@ describe("Memory", () => {
     const calls = stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    const row = await screen.findByTestId("memory-row-5");
+    const row = await screen.findByTestId("memory-row-" + M(5));
     expect(row.getAttribute("data-focus")).toBe("inset");   // a full-width row in a scrolling list: its focus ring is drawn inside (DASH-D1-041)
     await act(async () => { fireEvent.click(row); });
-    expect(window.location.search).toBe("?id=5");
+    expect(window.location.search).toBe("?id=" + M(5));
     const detail = await screen.findByTestId("memory-detail");
     expect(within(detail).getByTestId("memory-content").textContent).toBe("Memory 5 first line\nsecond line");
     expect(within(detail).getByText("Unfiled")).toBeTruthy();
     expect(within(detail).getByText("Embedding").nextElementSibling?.textContent).toBe("yes");
-    expect(within(detail).getByTestId("chain-3").textContent).toBe("#3Memory 3 first line");
-    await act(async () => { fireEvent.click(within(detail).getByTestId("chain-7")); });
-    expect(window.location.search).toBe("?id=7");
+    expect(within(detail).getByTestId("chain-" + M(3)).textContent).toBe(M(3) + "Memory 3 first line");
+    await act(async () => { fireEvent.click(within(detail).getByTestId("chain-" + M(7))); });
+    expect(window.location.search).toBe("?id=" + M(7));
     expect(await screen.findByText("Seven is here")).toBeTruthy();
-    expect(screen.getByText("global/ui")).toBeTruthy();
+    expect(screen.getByText("simplex_mind/ui")).toBeTruthy();
     expect(screen.getByText("Embedding").nextElementSibling?.textContent).toBe("no");   // no has_embedding key: none stored
     // Needs review's count (DASH-D1-034) is read on its own path; the details are read once each
-    expect(calls.filter((c) => c.path.startsWith("/api/memory/") && c.path !== "/api/memory/review").map((c) => c.path)).toEqual(["/api/memory/5", "/api/memory/7"]);
+    expect(calls.filter((c) => c.path.startsWith("/api/memory/") && c.path !== "/api/memory/review").map((c) => c.path)).toEqual(["/api/memory/" + M(5), "/api/memory/" + M(7)]);
     expect(api.apiPost).not.toHaveBeenCalled();
   });
 
@@ -564,10 +567,10 @@ describe("Memory", () => {
     const calls = stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-50");
+    await screen.findByTestId("memory-row-" + M(50));
     expect(screen.getByText("51 entries")).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Load more" })); });
-    expect(await screen.findByTestId("memory-row-51")).toBeTruthy();
+    expect(await screen.findByTestId("memory-row-" + M(51))).toBeTruthy();
     expect(memoryCalls(calls)).toEqual(["/api/memory?limit=50&offset=0", "/api/memory?limit=50&offset=50"]);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
@@ -653,11 +656,11 @@ describe("Project chips keep the project's own case (DASH-D1-045, R-D12)", () =>
     expect(tag?.textContent).toBe("simplex_mind");
   });
 
-  it("Needs review: a project scope chip keeps its case, global keeps the uppercase style", () => {
-    const items = [{ scope: "simplex_mind" }, { scope: "global" }] as ReviewItem[];
+  it("Needs review: a project scope chip keeps its case, you keeps the uppercase style", () => {
+    const items = [{ scope: "simplex_mind" }, { scope: "you" }] as ReviewItem[];
     render(<FilterRow variables={reviewFilters(items, new URLSearchParams(), new Date())} query={new URLSearchParams()} />);
     expect(screen.getByRole("button", { name: "Add Scope simplex_mind" }).querySelector("[data-own-case]")?.textContent).toBe("+ simplex_mind");
-    expect(screen.getByRole("button", { name: "Add Scope global" }).querySelector("[data-own-case]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Scope you" }).querySelector("[data-own-case]")).toBeNull();
   });
 
   it("leaves a chip that is not a name in the uppercase style (Sessions' No project, an Issues severity)", () => {
@@ -766,23 +769,23 @@ describe("Back navigation", () => {
 
   it("Memory: open an entry, then Back - the list with its filters, the selection cleared", async () => {
     stubFetch(memory);
-    window.history.replaceState(null, "", "/memory?scope=global&type=decision");
+    window.history.replaceState(null, "", "/memory?scope=you&type=decision");
     render(<App />);
-    fireEvent.click(await screen.findByTestId("memory-row-5"));
-    expect(search()).toEqual({ scope: "global", type: "decision", id: "5" });
+    fireEvent.click(await screen.findByTestId("memory-row-" + M(5)));
+    expect(search()).toEqual({ scope: "you", type: "decision", id: M(5) });
     expect(await screen.findByTestId("memory-detail")).toBeTruthy();
     screen.getByTestId("memory-list").scrollTop = 300;
-    // a chain link followed from inside #5 is a step of its own (F19): Back shows #5, Back again the list
-    await act(async () => { fireEvent.click(await screen.findByTestId("chain-7")); });
-    expect(search()).toEqual({ scope: "global", type: "decision", id: "7" });
+    // a chain link followed from inside 5 is a step of its own (F19): Back shows 5, Back again the list
+    await act(async () => { fireEvent.click(await screen.findByTestId("chain-" + M(7))); });
+    expect(search()).toEqual({ scope: "you", type: "decision", id: M(7) });
     expect(await screen.findByText("Seven is here")).toBeTruthy();
     await act(async () => { fireEvent.click(back()); });
-    await waitFor(() => expect(search()).toEqual({ scope: "global", type: "decision", id: "5" }));
+    await waitFor(() => expect(search()).toEqual({ scope: "you", type: "decision", id: M(5) }));
     expect(within(await screen.findByTestId("memory-detail")).getByTestId("memory-content").textContent).toBe("Memory 5 first line\nsecond line");
     await act(async () => { fireEvent.click(back()); });
-    await waitFor(() => expect(search()).toEqual({ scope: "global", type: "decision" }));
+    await waitFor(() => expect(search()).toEqual({ scope: "you", type: "decision" }));
     expect(await screen.findByTestId("no-selection")).toBeTruthy();
-    expect((screen.getByLabelText("Scope") as HTMLSelectElement).value).toBe("global");
+    expect((screen.getByLabelText("Scope") as HTMLSelectElement).value).toBe("you");
     expect(within(screen.getByTestId("filter-type")).getAllByText("decision")).toHaveLength(1);
   });
 
@@ -790,10 +793,10 @@ describe("Back navigation", () => {
     stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-5");
+    await screen.findByTestId("memory-row-" + M(5));
     fireEvent.change(screen.getByLabelText("Search"), { target: { value: "first" } });
-    fireEvent.click(screen.getByTestId("memory-row-5"));      // before the 300 ms are up
-    expect(search()).toEqual({ q: "first", id: "5" });
+    fireEvent.click(screen.getByTestId("memory-row-" + M(5)));      // before the 300 ms are up
+    expect(search()).toEqual({ q: "first", id: M(5) });
     await act(async () => { fireEvent.click(back()); });
     await waitFor(() => expect(search()).toEqual({ q: "first" }));
   });
@@ -802,12 +805,12 @@ describe("Back navigation", () => {
     stubFetch(memory);
     window.history.replaceState(null, "", "/memory?q=line");
     render(<App />);
-    await screen.findByTestId("memory-row-40");
+    await screen.findByTestId("memory-row-" + M(40));
     screen.getByTestId("memory-list").scrollTop = 410;
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Board/ })); });
     await screen.findByTestId("board");
     await act(async () => { fireEvent.click(back()); });
-    await screen.findByTestId("memory-row-40");
+    await screen.findByTestId("memory-row-" + M(40));
     await waitFor(() => expect(screen.getByTestId("memory-list").scrollTop).toBe(410));
     expect(search()).toEqual({ q: "line" });
   });
@@ -920,8 +923,8 @@ describe("Memory filters by variables (DASH-D1-014)", () => {
     const calls = stubFetch(variedMemory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-12");
-    const rows = () => screen.queryAllByTestId(/^memory-row-/).map((n) => Number(n.dataset.testid?.slice(11)));
+    await screen.findByTestId("memory-row-" + M(12));
+    const rows = () => screen.queryAllByTestId(/^memory-row-/).map((n) => Number(n.dataset.testid?.slice(-3)));   // the n of M(n)
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Add Type fact" })); });
     await waitFor(() => expect(rows()).toEqual([1, 8]));                   // one type: the server's type=
     expect(memoryCalls(calls).at(-1)).toBe("/api/memory?type=fact&limit=50&offset=0");
@@ -951,13 +954,13 @@ describe("Memory filters by variables (DASH-D1-014)", () => {
     });
     window.history.replaceState(null, "", "/memory?q=line&type=fact,decision&imp=7-8");
     render(<App />);
-    await screen.findByTestId("memory-row-50");
-    expect(screen.queryByTestId("memory-row-51")).toBeNull();
+    await screen.findByTestId("memory-row-" + M(50));
+    expect(screen.queryByTestId("memory-row-" + M(51))).toBeNull();
     expect(screen.getByText("120 entries")).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Load more" })); });
-    expect(screen.getByTestId("memory-row-100")).toBeTruthy();
+    expect(screen.getByTestId("memory-row-" + M(100))).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Load more" })); });
-    expect(screen.getByTestId("memory-row-120")).toBeTruthy();
+    expect(screen.getByTestId("memory-row-" + M(120))).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     expect(memoryCalls(calls)).toEqual(["/api/memory?q=line&limit=0&offset=0"]);
   });
@@ -966,34 +969,34 @@ describe("Memory filters by variables (DASH-D1-014)", () => {
     stubFetch(variedMemory);
     window.history.replaceState(null, "", "/memory?type=decision,preference&imp=7-8,9-10");
     render(<App />);
-    await waitFor(() => expect(screen.queryAllByTestId(/^memory-row-/).map((n) => n.dataset.testid)).toEqual(["memory-row-7", "memory-row-9"]));
-    fireEvent.click(screen.getByTestId("memory-row-9"));
-    expect(search()).toEqual({ type: "decision,preference", imp: "7-8,9-10", id: "9" });
+    await waitFor(() => expect(screen.queryAllByTestId(/^memory-row-/).map((n) => n.dataset.testid)).toEqual(["memory-row-" + M(7), "memory-row-" + M(9)]));
+    fireEvent.click(screen.getByTestId("memory-row-" + M(9)));
+    expect(search()).toEqual({ type: "decision,preference", imp: "7-8,9-10", id: M(9) });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Board/ })); });
     await screen.findByTestId("board");
     await act(async () => { fireEvent.click(back()); });
-    await waitFor(() => expect(search()).toEqual({ type: "decision,preference", imp: "7-8,9-10", id: "9" }));
+    await waitFor(() => expect(search()).toEqual({ type: "decision,preference", imp: "7-8,9-10", id: M(9) }));
     await act(async () => { fireEvent.click(back()); });
     await waitFor(() => expect(search()).toEqual({ type: "decision,preference", imp: "7-8,9-10" }));
-    expect(screen.queryAllByTestId(/^memory-row-/).map((n) => n.dataset.testid)).toEqual(["memory-row-7", "memory-row-9"]);
+    expect(screen.queryAllByTestId(/^memory-row-/).map((n) => n.dataset.testid)).toEqual(["memory-row-" + M(7), "memory-row-" + M(9)]);
   });
 });
 
 describe("Memory: Clear all filters (DASH-D1-064)", () => {
   it("drops the chips, the search and the scope; the sort, the view and the open entry stay", async () => {
     stubFetch(memory);
-    window.history.replaceState(null, "", "/memory?q=line&scope=alpha&type=fact&imp=7-8&sort=importance&dir=asc&id=5");
+    window.history.replaceState(null, "", "/memory?q=line&scope=alpha&type=fact&imp=7-8&sort=importance&dir=asc&id=" + M(5));
     render(<App />);
     await screen.findByTestId("memory-list");
     expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("line");
     expect(screen.getAllByTestId("filter-clear-all")).toHaveLength(1);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear all filters" })); });
-    expect(search()).toEqual({ sort: "importance", dir: "asc", id: "5" });
+    expect(search()).toEqual({ sort: "importance", dir: "asc", id: M(5) });
     expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Scope") as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("All scopes");
     expect(screen.queryByTestId("filter-clear-all")).toBeNull();
     await act(async () => { await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 50)); });
-    expect(search()).toEqual({ sort: "importance", dir: "asc", id: "5" });        // the emptied box sends no search back
+    expect(search()).toEqual({ sort: "importance", dir: "asc", id: M(5) });        // the emptied box sends no search back
   });
 
   it("wins over a search still waiting in its debounce: the box empties and the search is never written", async () => {
@@ -1113,10 +1116,10 @@ describe("Closing an item (F15, R-D17)", () => {
     window.history.replaceState(null, "", "/overview");
     render(<App />);
     await act(async () => { fireEvent.click(await screen.findByRole("button", { name: /^Memory/ })); });
-    await screen.findByTestId("memory-row-5");
+    await screen.findByTestId("memory-row-" + M(5));
     for (const id of [5, 7, 9]) {
-      fireEvent.click(screen.getByTestId("memory-row-" + id));
-      expect(search()).toEqual({ id: String(id) });
+      fireEvent.click(screen.getByTestId("memory-row-" + M(id)));
+      expect(search()).toEqual({ id: M(id) });
       await act(async () => { fireEvent.click(back()); });
       await waitFor(() => expect(search()).toEqual({}));
       expect(await screen.findByTestId("no-selection")).toBeTruthy();
@@ -1199,9 +1202,9 @@ describe("Memory rows loaded past the first page (F18)", () => {
     const calls = stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-50");
+    await screen.findByTestId("memory-row-" + M(50));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Load more" })); });
-    await screen.findByTestId("memory-row-51");
+    await screen.findByTestId("memory-row-" + M(51));
     expect(window.history.state.values.memoryRows.rows).toBe(51);
     const list = screen.getByTestId("memory-list");
     list.scrollTop = 5000;
@@ -1210,7 +1213,7 @@ describe("Memory rows loaded past the first page (F18)", () => {
     const before = memoryCalls(calls).length;
     await act(async () => { fireEvent.click(back()); });
     await waitFor(() => expect(screen.getByTestId("memory-list").scrollTop).toBe(5000));
-    expect(screen.getByTestId("memory-row-51")).toBeTruthy();             // the rows were there when it was restored
+    expect(screen.getByTestId("memory-row-" + M(51))).toBeTruthy();             // the rows were there when it was restored
     expect(memoryCalls(calls).slice(before)).toEqual(["/api/memory?limit=51&offset=0"]);   // one call for both pages
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
@@ -1219,11 +1222,11 @@ describe("Memory rows loaded past the first page (F18)", () => {
     const calls = stubFetch(memory);
     window.history.replaceState(null, "", "/memory");
     render(<App />);
-    await screen.findByTestId("memory-row-50");
+    await screen.findByTestId("memory-row-" + M(50));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Load more" })); });
-    await screen.findByTestId("memory-row-51");
-    await act(async () => { fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "global" } }); });
-    expect(memoryCalls(calls).at(-1)).toBe("/api/memory?scope=global&limit=50&offset=0");
+    await screen.findByTestId("memory-row-" + M(51));
+    await act(async () => { fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "you" } }); });
+    expect(memoryCalls(calls).at(-1)).toBe("/api/memory?scope=you&limit=50&offset=0");
   });
 });
 
@@ -1233,9 +1236,9 @@ describe("Links between items (F19)", () => {
     window.history.replaceState(null, "", "/overview");
     render(<App />);
     await act(async () => { fireEvent.click(await screen.findByRole("button", { name: /^Memory/ })); });
-    fireEvent.click(await screen.findByTestId("memory-row-5"));
-    fireEvent.click(screen.getByTestId("memory-row-9"));
-    expect(search()).toEqual({ id: "9" });
+    fireEvent.click(await screen.findByTestId("memory-row-" + M(5)));
+    fireEvent.click(screen.getByTestId("memory-row-" + M(9)));
+    expect(search()).toEqual({ id: M(9) });
     await act(async () => { fireEvent.click(back()); });
     await waitFor(() => expect(search()).toEqual({}));
     expect(await screen.findByTestId("no-selection")).toBeTruthy();
@@ -1243,25 +1246,25 @@ describe("Links between items (F19)", () => {
     await waitFor(() => expect(window.location.pathname).toBe("/overview"));
   });
 
-  it("#5 -> chain #7 -> Back shows #5 with a filter changed on #7 kept; Forward shows #7 again", async () => {
+  it("5 -> chain 7 -> Back shows 5 with a filter changed on 7 kept; Forward shows 7 again", async () => {
     stubFetch(memory);
     window.history.replaceState(null, "", "/overview");
     render(<App />);
     await act(async () => { fireEvent.click(await screen.findByRole("button", { name: /^Memory/ })); });
-    fireEvent.click(await screen.findByTestId("memory-row-5"));
-    const chain = await screen.findByTestId("chain-7");   // found outside act: findBy inside act(async) never resolves here
+    fireEvent.click(await screen.findByTestId("memory-row-" + M(5)));
+    const chain = await screen.findByTestId("chain-" + M(7));   // found outside act: findBy inside act(async) never resolves here
     await act(async () => { fireEvent.click(chain); });
     await screen.findByText("Seven is here");
-    expect(window.history.state.depth).toBe(3);                            // Overview, Memory, #5, #7
-    await act(async () => { fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "global" } }); });
+    expect(window.history.state.depth).toBe(3);                            // Overview, Memory, 5, 7
+    await act(async () => { fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "you" } }); });
     await act(async () => { window.history.back(); });                    // the browser's back, as the button
-    await waitFor(() => expect(search()).toEqual({ id: "5", scope: "global" }));
+    await waitFor(() => expect(search()).toEqual({ id: M(5), scope: "you" }));
     expect(within(await screen.findByTestId("memory-detail")).getByTestId("memory-content").textContent).toBe("Memory 5 first line\nsecond line");
     await act(async () => { window.history.forward(); });
-    await waitFor(() => expect(search().id).toBe("7"));
+    await waitFor(() => expect(search().id).toBe(M(7)));
     expect(await screen.findByText("Seven is here")).toBeTruthy();
     await act(async () => { fireEvent.click(back()); });
-    await waitFor(() => expect(search().id).toBe("5"));
+    await waitFor(() => expect(search().id).toBe(M(5)));
     await act(async () => { fireEvent.click(back()); });
     await waitFor(() => expect(search().id).toBeUndefined());
     await act(async () => { fireEvent.click(back()); });

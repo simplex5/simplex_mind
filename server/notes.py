@@ -8,7 +8,8 @@
 - One file per note in the dashboard's git-ignored data/notes/: `<id>.json` holding
   {id, project, text, time, edited, pinned, promoted}. time is when it was written (UTC ISO 8601 with
   milliseconds, `...Z`), edited when its text last changed (null until then; a pin is not an edit),
-  promoted null or {kind: "issue", id: "<ticket id>"} or {kind: "memory", id: <memory id>}.
+  promoted null or {kind: "issue", id: "<ticket id>"} or {kind: "memory", id: "<memory id>"} (a whole
+  number in a note promoted before the text memory ids, SIMP-D1-180; the Memory screen still opens it).
 - Delete is soft (the user's rule, memory #386: nothing is ever deleted for good): the file moves to
   data/notes/deleted/<id>.json and gains `deleted`, the UTC time it moved. Restore moves it back and
   drops the key. Nothing in this module unlinks a note.

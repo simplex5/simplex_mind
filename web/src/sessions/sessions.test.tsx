@@ -55,9 +55,9 @@ const DETAIL: SessionDetail = {
     files_changed: [{ path: "/r/web/src/App.tsx", edits: 3 }, { path: "/r/server/app.py", edits: 1 }],
     context: 603_165, window: 1_000_000, window_source: "The context window is not recorded in the conversation history.",
     memory_in_context: [
-      { id: 105, type: "fact", importance: 6, first_line: "Sessions read the history" },
-      { id: 9999, type: null, importance: null, first_line: null },
-      { id: 42, type: "decision", importance: 9, first_line: "The branch picks the project" },
+      { id: "ALPH-M-T9-105", type: "fact", importance: 6, first_line: "Sessions read the history" },
+      { id: "9999", type: null, importance: null, first_line: null },   // recorded before the text ids, names no entry
+      { id: "SIMP-M-T9-042", type: "decision", importance: 9, first_line: "The branch picks the project" },
     ],
     recall_logged_since: "2026-10-01 09:00:00", predates_recall_log: false,
     not_recorded: [{ field: "tests", why: "No test result is kept." }, { field: "diff", why: "The history keeps the path of each edit, not the text it changed." }],
@@ -274,12 +274,12 @@ describe("Session", () => {
   it("links each memory in context to /memory?id=", async () => {
     stub((p) => (p.startsWith("/api/memory?") ? { entries: [], total: 0 } : undefined));
     at("/sessions?id=s1-aaaaaaaa");
-    const link = await screen.findByTestId("memory-link-105");
-    expect(link.getAttribute("href")).toBe("/memory?id=105");
-    expect(link.textContent).toBe("#105Sessions read the history");
-    expect(screen.getByTestId("memory-link-9999").textContent).toBe("#9999not in memory.db");
+    const link = await screen.findByTestId("memory-link-ALPH-M-T9-105");
+    expect(link.getAttribute("href")).toBe("/memory?id=ALPH-M-T9-105");
+    expect(link.textContent).toBe("ALPH-M-T9-105Sessions read the history");
+    expect(screen.getByTestId("memory-link-9999").textContent).toBe("9999not in memory");
     await act(async () => { fireEvent.click(link); });
-    expect(window.location.pathname + window.location.search).toBe("/memory?id=105");
+    expect(window.location.pathname + window.location.search).toBe("/memory?id=ALPH-M-T9-105");
   });
 
   it("filters the transcript by kind chips (key t.kind) with the session's counts", async () => {
@@ -438,7 +438,7 @@ describe("Rulings of 2026-10-17", () => {
   it("does not say so when the session is covered by the recall log", async () => {
     stub();
     at("/sessions?id=s1-aaaaaaaa");
-    await screen.findByTestId("memory-link-105");
+    await screen.findByTestId("memory-link-ALPH-M-T9-105");
     expect(screen.queryByTestId("predates-recall")).toBeNull();
   });
 
@@ -557,15 +557,15 @@ describe("Fix round 1: paging by offset, and sort and filter on every list", () 
     at("/sessions?id=s1-aaaaaaaa");
     const box = await screen.findByTestId("memory-in-context");
     const ids = () => [...box.querySelectorAll("a")].map((a) => a.getAttribute("data-testid"));
-    expect(ids()).toEqual(["memory-link-42", "memory-link-105", "memory-link-9999"]);      // id, lowest first
+    expect(ids()).toEqual(["memory-link-9999", "memory-link-ALPH-M-T9-105", "memory-link-SIMP-M-T9-042"]);      // id, A-Z as text
     await act(async () => { fireEvent.change(screen.getByLabelText("Sort memories"), { target: { value: "importance" } }); });
-    expect(ids()).toEqual(["memory-link-42", "memory-link-105", "memory-link-9999"]);      // 9, 6, then none
+    expect(ids()).toEqual(["memory-link-SIMP-M-T9-042", "memory-link-ALPH-M-T9-105", "memory-link-9999"]);      // 9, 6, then none
     await act(async () => { fireEvent.click(screen.getByTestId("m.sort-dir")); });
-    expect(ids()).toEqual(["memory-link-105", "memory-link-42", "memory-link-9999"]);      // least first; none still last
+    expect(ids()).toEqual(["memory-link-ALPH-M-T9-105", "memory-link-SIMP-M-T9-042", "memory-link-9999"]);      // least first; none still last
     expect([...screen.getByTestId("filter-m.type").querySelectorAll("button")].map((b) => b.textContent))
-      .toEqual(["+ fact · 1", "+ decision · 1", "+ not in memory.db · 1"]);
+      .toEqual(["+ fact · 1", "+ decision · 1", "+ not in memory · 1"]);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Add Type decision" })); });
-    expect(ids()).toEqual(["memory-link-42"]);
+    expect(ids()).toEqual(["memory-link-SIMP-M-T9-042"]);
     expect(window.location.search).toBe("?id=s1-aaaaaaaa&m.sort=importance&m.dir=asc&m.type=decision");
   });
 });

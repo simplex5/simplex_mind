@@ -26,14 +26,14 @@ EVIL = {"Origin": "http://evil.example"}
 class World:
     live: object
     root: Path            # data/notes/
-    db: Path              # the tmp memory.db
+    logs: Path            # memory_write's daily log folder, in the tmp brain
     mdb: object
     tdb: object
     writes: list          # the keyword arguments of every write_to_memory call
 
 
 @pytest.fixture
-def world(tmp_brain, tmp_path, live, monkeypatch) -> World:
+def world(tmp_brain, tmp_path, live, monkeypatch, memory_layout) -> World:
     alpha = tmp_path / "alpha"
     alpha.mkdir()
     tmp_brain.projects_yaml.write_text(textwrap.dedent(f"""\
@@ -62,7 +62,7 @@ def world(tmp_brain, tmp_path, live, monkeypatch) -> World:
         writes.append(kwargs)
         return real(**kwargs)
     monkeypatch.setattr(memory_write, "write_to_memory", spy)
-    return World(live, live.data_dir / "notes", Path(mdb.DB_PATH), mdb, m["tickets.ticket_db"], writes)
+    return World(live, live.data_dir / "notes", memory_dir / "logs", mdb, m["tickets.ticket_db"], writes)
 
 
 def call(live, method: str, path: str, body=None, headers: dict | None = None, token: bool = True):
@@ -85,15 +85,17 @@ def files(folder: Path) -> list[str]:
     return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
 
 
-def memory_rows(db: Path) -> list[dict]:
-    if not db.exists():
-        return []
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    try:
-        return [dict(r) for r in con.execute("SELECT * FROM memory_entries ORDER BY id")]
-    finally:
-        con.close()
+def memory_rows(mdb) -> list[dict]:
+    """Every stored memory, from every memory file (the combined file, or each store), read read-only."""
+    rows = []
+    for path in mdb.store_files():
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        con.row_factory = sqlite3.Row
+        try:
+            rows.extend(dict(r) for r in con.execute("SELECT * FROM memory_entries"))
+        finally:
+            con.close()
+    return sorted(rows, key=lambda r: r["id"])
 
 
 # -- create, list, edit
@@ -289,7 +291,7 @@ def test_every_write_needs_the_origin_and_the_token(world):
         assert status == 401, (method, path)
     assert call(world.live, "GET", "/api/notes", token=False)[0] == 401
     assert {p.name: p.read_bytes() for p in world.root.iterdir()} == before
-    assert world.writes == [] and memory_rows(world.db) == []
+    assert world.writes == [] and memory_rows(world.mdb) == []
 
 
 # -- Save to memory
@@ -299,7 +301,7 @@ def test_save_to_memory_passes_the_notes_project_as_the_scope_and_promotes_the_n
     status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "decision", "importance": 7})
     assert status == 200, got
     assert world.writes[-1]["scope"] == "alpha" and world.writes[-1]["content"] == note["text"]
-    rows = memory_rows(world.db)
+    rows = memory_rows(world.mdb)
     assert len(rows) == 1
     row = rows[0]
     assert (row["id"], row["scope"], row["type"], row["importance"], row["source"], row["content"]) == (
@@ -307,28 +309,30 @@ def test_save_to_memory_passes_the_notes_project_as_the_scope_and_promotes_the_n
     assert got["note"]["promoted"] == {"kind": "memory", "id": row["id"]}
     assert call(world.live, "GET", "/api/notes")[1]["notes"][0]["promoted"] == {"kind": "memory", "id": row["id"]}
     # the brain's own daily log, pointed into tmp, has the line: rule 1, the write is the brain's whole write
-    logs = list((world.db.parent / "logs").glob("*.md"))
+    logs = list(world.logs.glob("*.md"))
     assert len(logs) == 1 and note["text"] in logs[0].read_text()
     # once promoted, a second save is refused before the brain is asked
     status, again = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 5})
-    assert status == 409 and again["error"] == f"note {note['id']} is already promoted to memory #{row['id']}"
-    assert len(world.writes) == 1 and len(memory_rows(world.db)) == 1
+    assert status == 409 and again["error"] == f"note {note['id']} is already promoted to memory {row['id']}"
+    assert len(world.writes) == 1 and len(memory_rows(world.mdb)) == 1
 
 
-def test_a_simplex_mind_note_is_saved_global_never_with_no_scope(world):
+def test_a_simplex_mind_note_is_saved_simplex_mind_never_with_no_scope(world):
     note = add(world, "The brain keeps its tickets in database tickets db per project folder", "simplex_mind")
     status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6})
     assert status == 200, got
-    assert world.writes[-1]["scope"] == "global"
-    assert memory_rows(world.db)[0]["scope"] == "global"
+    assert world.writes[-1]["scope"] == "simplex_mind"
+    assert memory_rows(world.mdb)[0]["scope"] == "simplex_mind" and got["memory_id"].startswith("SIMP-M-")
 
 
-def test_a_project_note_may_be_saved_global_and_no_other_scope(world):
+def test_a_project_note_may_be_saved_to_you_and_no_other_scope(world):
     note = add(world, "Every list in the dashboard carries a sort with a direction toggle and chips")
-    status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6, "scope": "beta"})
-    assert (status, got) == (400, {"error": "scope must be alpha or global for a note of alpha"})
-    status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6, "scope": "global"})
-    assert status == 200 and world.writes[-1]["scope"] == "global"
+    for scope in ("beta", "global", "simplex_mind"):
+        status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6, "scope": scope})
+        assert (status, got) == (400, {"error": "scope must be alpha or you for a note of alpha"}), scope
+    status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6, "scope": "you"})
+    assert status == 200 and world.writes[-1]["scope"] == "you"
+    assert memory_rows(world.mdb)[0]["scope"] == "you" and got["note"]["promoted"] == {"kind": "memory", "id": got["memory_id"]}
 
 
 @pytest.mark.parametrize("body,error", [
@@ -343,7 +347,7 @@ def test_a_project_note_may_be_saved_global_and_no_other_scope(world):
 def test_a_bad_memory_request_is_400_and_asks_the_brain_nothing(world, body, error):
     note = add(world)
     assert call(world.live, "POST", f"/api/notes/{note['id']}/memory", body) == (400, {"error": error})
-    assert world.writes == [] and memory_rows(world.db) == []
+    assert world.writes == [] and memory_rows(world.mdb) == []
 
 
 def test_a_near_duplicate_is_refused_with_the_ids_the_brain_names(world):
@@ -354,9 +358,9 @@ def test_a_near_duplicate_is_refused_with_the_ids_the_brain_names(world):
     note = add(world, text + " always")
     status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6})
     assert status == 409, got
-    assert got["ids"] == [existing] and got["error"].startswith(f"Refused: near-duplicate of #{existing}")
+    assert got["ids"] == [existing] and got["error"].startswith(f"Refused: near-duplicate of {existing}")
     assert world.writes[-1]["scope"] == "alpha"
-    assert [r["id"] for r in memory_rows(world.db)] == [existing]
+    assert [r["id"] for r in memory_rows(world.mdb)] == [existing]
     assert call(world.live, "GET", "/api/notes")[1]["notes"][0]["promoted"] is None
 
 
@@ -372,34 +376,35 @@ def test_a_refusal_names_only_the_entry_refused_over_not_an_id_its_text_cites(wo
     note = add(world, text + " always" if kind == "near" else text)
     status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6})
     assert status == 409, got
-    assert existing != 384 and got["ids"] == [existing], got
+    assert got["ids"] == [existing], got
     if kind == "near":
-        assert got["error"].startswith(f"Refused: near-duplicate of #{existing}")
+        assert got["error"].startswith(f"Refused: near-duplicate of {existing}")
         assert "#384" in got["error"]   # the text does quote it: the ids above did not take it from there
     else:
-        assert got["error"].startswith(f"Refused: this text is already in memory as #{existing}")
-    assert [r["id"] for r in memory_rows(world.db)] == [existing]
+        assert got["error"].startswith(f"Refused: this text is already in memory as {existing}")
+    assert [r["id"] for r in memory_rows(world.mdb)] == [existing]
 
 
 def test_refused_ids_reads_the_result_fields_never_the_text():
-    near = {"error": 'Refused: near-duplicate of #77 (90% ...): "Every list carries sort and filter controls (memory #384)"',
-            "db_result": {"success": False, "error": "same", "duplicate_of": 77}}
-    assert note_routes._refused_ids(near) == [77]
-    exact = {"db_result": {"success": False, "error": "Duplicate content already exists (see #12)", "existing_id": 5}}
-    assert note_routes._refused_ids(exact) == [5]
-    assert note_routes._refused_ids({"error": "Refused: #9", "db_result": {"success": False}}) == []
+    near = {"error": 'Refused: near-duplicate of ALPH-M-T9-077 (90% ...): "Every list carries sort (memory ALPH-M-T9-384)"',
+            "db_result": {"success": False, "error": "same", "duplicate_of": "ALPH-M-T9-077"}}
+    assert note_routes._refused_ids(near) == ["ALPH-M-T9-077"]
+    exact = {"db_result": {"success": False, "error": "Duplicate content already exists (see SIMP-M-T9-012)",
+                           "existing_id": "SIMP-M-T9-005"}}
+    assert note_routes._refused_ids(exact) == ["SIMP-M-T9-005"]
+    assert note_routes._refused_ids({"error": "Refused: SIMP-M-T9-009", "db_result": {"success": False}}) == []
 
 
 def test_an_exact_duplicate_names_the_entry_already_on_file(world):
     text = "Exact words already filed in memory for the dashboard"
-    res = world.mdb.add_entry(text, entry_type="fact", importance=6, scope="global")
+    res = world.mdb.add_entry(text, entry_type="fact", importance=6, scope="simplex_mind")
     existing = res["id"] if "id" in res else res["entry"]["id"]
     world.mdb.retire_entry(existing, "test")   # inactive: the brain's content check still finds it
     note = add(world, text, "simplex_mind")
     status, got = call(world.live, "POST", f"/api/notes/{note['id']}/memory", {"type": "fact", "importance": 6})
     assert status == 409, got
-    assert got["ids"] == [existing] and f"#{existing}" in got["error"]
-    assert len(memory_rows(world.db)) == 1
+    assert got["ids"] == [existing] and existing in got["error"] and "#" not in got["error"]
+    assert len(memory_rows(world.mdb)) == 1
     assert call(world.live, "GET", "/api/notes")[1]["notes"][0]["promoted"] is None
 
 
@@ -415,7 +420,7 @@ def test_a_double_click_writes_one_memory(world):
     for t in threads:
         t.join()
     assert sorted(s for s, _ in results) == [200, 409]
-    assert len(memory_rows(world.db)) == 1 and len(world.writes) == 1
+    assert len(memory_rows(world.mdb)) == 1 and len(world.writes) == 1
 
 
 # -- Make issue's promotion
@@ -451,7 +456,3 @@ def test_a_promotion_to_a_ticket_that_is_not_an_issue_is_400(world):
         assert status == 400 and got["error"].startswith("promoted: "), got
     assert call(world.live, "GET", "/api/notes")[1]["notes"][0]["promoted"] is None
 
-
-def test_memory_scope_names_the_brain_global_and_a_project_itself():
-    assert note_routes.memory_scope("simplex_mind") == "global"
-    assert note_routes.memory_scope("alpha") == "alpha"

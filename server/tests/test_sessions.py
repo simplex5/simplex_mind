@@ -348,33 +348,46 @@ def test_the_details_name_the_files_changed_and_what_the_history_does_not_hold(w
 
 # -- memory in context
 
-def test_memory_in_context_is_what_recall_injected_with_each_entry_s_first_line(world):
+def bookkeeping(mdb) -> list:
+    """Every memory file's access log size and access counts."""
+    out = []
+    for path in mdb.store_files():
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            out.append((con.execute("SELECT COUNT(*) FROM memory_access_log").fetchone()[0],
+                        con.execute("SELECT SUM(access_count) FROM memory_entries").fetchone()[0]))
+        finally:
+            con.close()
+    return out
+
+
+def test_memory_in_context_is_what_recall_injected_with_each_entry_s_first_line(world, memory_layout):
     simple(world, world.alpha, "s-mem", "main")
     mdb = world.tmp_brain.modules["memory.memory_db"]
     hs = world.tmp_brain.modules["memory.hook_state"]
 
-    def add(text, entry_type):
-        res = mdb.add_entry(text, entry_type=entry_type, scope="global")
+    def add(text, entry_type, scope):
+        res = mdb.add_entry(text, entry_type=entry_type, scope=scope)
         assert res["success"], res
         return res["id"] if "id" in res else res["entry"]["id"]
 
-    one = add("Sessions read the history\nsecond line", "fact")
-    two = add("\n  The brain's branch picks the project", "decision")
+    one = add("Sessions read the history\nsecond line", "fact", "simplex_mind")
+    two = add("\n  The brain's branch picks the project", "decision", "you")
+    con = sqlite3.connect(mdb.locate_entry(one)["store"])   # test rig only: the id it had before the text ids
+    con.execute("UPDATE memory_entries SET old_id = 471 WHERE id = ?", (one,))
+    con.commit()
+    con.close()
     assert hs.log_recall("s-mem", "a prompt", injected=[one]) is not None
-    assert hs.set_state("memory_recall", "s-mem", {"injected": [two, 9999]})
+    # a state written before the text ids holds whole numbers: 471 is `one` again, 9999 names no entry
+    assert hs.set_state("memory_recall", "s-mem", {"injected": [two, 471, 9999]})
     hs.log_recall("s-other", "a prompt", injected=[two])
-    con = sqlite3.connect(mdb.DB_PATH)
-    before = (con.execute("SELECT COUNT(*) FROM memory_access_log").fetchone()[0],
-              con.execute("SELECT SUM(access_count) FROM memory_entries").fetchone()[0])
+    before = bookkeeping(mdb)
     got = world.get("/api/sessions/s-mem")[1]["details"]["memory_in_context"]
     got = [{k: v for k, v in m.items() if k != "importance"} for m in got]
-    assert got == [{"id": one, "type": "fact", "first_line": "Sessions read the history"},
-                   {"id": two, "type": "decision", "first_line": "The brain's branch picks the project"},
-                   {"id": 9999, "type": None, "first_line": None}]
-    after = (con.execute("SELECT COUNT(*) FROM memory_access_log").fetchone()[0],
-             con.execute("SELECT SUM(access_count) FROM memory_entries").fetchone()[0])
-    con.close()
-    assert after == before                       # no access bookkeeping (R-D3)
+    assert got == [{"id": "9999", "type": None, "first_line": None},
+                   {"id": one, "type": "fact", "first_line": "Sessions read the history"},
+                   {"id": two, "type": "decision", "first_line": "The brain's branch picks the project"}]
+    assert bookkeeping(mdb) == before            # no access bookkeeping (R-D3)
 
 
 def test_no_hooks_database_is_no_memory_in_context_and_none_is_created(world):
@@ -600,7 +613,7 @@ def test_a_session_with_recorded_recall_ids_does_not_predate_the_record(world):
     con.close()
     d = lambda sid: world.get(f"/api/sessions/{sid}")[1]["details"]   # noqa: E731
     state = d("s-state")
-    assert (state["predates_recall_log"], [m["id"] for m in state["memory_in_context"]]) == (False, [7])
+    assert (state["predates_recall_log"], [m["id"] for m in state["memory_in_context"]]) == (False, ["7"])
     assert state["recall_logged_since"] == "2026-10-17 06:00:00"                     # the oldest of both records
     assert d("s-none")["predates_recall_log"] is False                                # ended 07:00, after 06:00
     simple(world, world.alpha, "s-old", "main", seconds_before=8 * 3600)              # ended 04:00
@@ -677,12 +690,12 @@ def test_the_hidden_automated_sessions_among_the_rows_shown_are_counted(world):
     assert listed(world, "?automated=show")["hidden_here"] == 0
 
 
-def test_memory_in_context_carries_each_entry_s_importance(world):
+def test_memory_in_context_carries_each_entry_s_importance(world, memory_layout):
     simple(world, world.alpha, "s-imp", "main")
     mdb = world.tmp_brain.modules["memory.memory_db"]
-    res = mdb.add_entry("Important one", entry_type="decision", scope="global", importance=9)
+    res = mdb.add_entry("Important one", entry_type="decision", scope="alpha", importance=9)
     mid = res["id"] if "id" in res else res["entry"]["id"]
     world.tmp_brain.modules["memory.hook_state"].log_recall("s-imp", "p", injected=[mid, 4242])
     got = world.get("/api/sessions/s-imp")[1]["details"]["memory_in_context"]
-    assert got == [{"id": mid, "type": "decision", "importance": 9, "first_line": "Important one"},
-                   {"id": 4242, "type": None, "importance": None, "first_line": None}]
+    assert got == [{"id": "4242", "type": None, "importance": None, "first_line": None},
+                   {"id": mid, "type": "decision", "importance": 9, "first_line": "Important one"}]

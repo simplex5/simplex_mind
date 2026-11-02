@@ -222,11 +222,11 @@ function MemoryInContext({ memories, query }: { memories: SessionMemory[]; query
       {shown.length === 0 && <span style={monoSmall}>No memories of these types</span>}
       <div data-testid="memory-in-context" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}>
         {shown.map((m) => (
-          <a key={m.id} href={"/memory?id=" + m.id} data-testid={"memory-link-" + m.id} onClick={(e) => { e.preventDefault(); navigate("/memory?id=" + m.id); }}
+          <a key={m.id} href={"/memory?id=" + encodeURIComponent(m.id)} data-testid={"memory-link-" + m.id} onClick={(e) => { e.preventDefault(); navigate("/memory?id=" + encodeURIComponent(m.id)); }}
             title={m.type ? m.type + " · importance " + m.importance : undefined}
             style={{ display: "flex", gap: 8, color: "inherit", textDecoration: "none", minWidth: 0 }}>
-            <span style={{ ...monoSmall, color: "var(--lavender)", flex: "none" }}>{"#" + m.id}</span>
-            <Clip>{m.first_line ?? "not in memory.db"}</Clip>
+            <span style={{ ...monoSmall, color: "var(--lavender)", flex: "none" }}>{m.id}</span>
+            <Clip>{m.first_line ?? "not in memory"}</Clip>
           </a>
         ))}
       </div>

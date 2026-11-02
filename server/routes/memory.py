@@ -14,19 +14,27 @@ access bookkeeping (ruling R-D3, memory #369).
 
 - memory_db.get_entry() and search_entries() both write memory_access_log (get_entry also bumps
   access_count), and memory_recall's hook functions log; none of them is called here.
-- A list is memory_db.list_entries(), read whole (LIMIT_MAX rows a call) and sorted and paged
-  here, so a sort orders the whole list and not one page (DASH-D1-021). A search (`q` not empty)
-  is this server's own query on a read-only connection to memory_db.DB_PATH:
+- Memory lives in one SQLite store per scope, or in one combined file until the brain's split
+  (SIMP-D1-180); the brain's functions read every store. A list is memory_db.list_entries(), read
+  whole (LIMIT_MAX rows a call) and sorted and paged here, so a sort orders the whole list and not
+  one page (DASH-D1-021). A search (`q` not empty) is this server's own query on a read-only
+  connection to each file memory_db.store_files() names (the combined file, or every store):
   `scope_predicate AND content LIKE ? ESCAPE '\\'`, the text escaped, every hit read and sorted
   the same way.
 - sort (DASH-D1-021, 027): `created` (the default), `updated` or `importance`, and in the archived
   list also `archived`, the retired_at date (its default); dir `desc` (the default) or `asc`. Ties
   fall to the next key in the same direction: updated -> created -> id, importance -> created ->
-  id, archived -> updated_at (the retire's own time) -> id, created -> id; importance desc is
-  list_entries' own order. An entry with no value for the sort (no updated_at, no retire note)
+  id, archived -> updated_at (the retire's own time) -> id, created -> id; the id, a text id
+  (`ALPH-M-D1-012`), only orders rows of the same time, as text. importance desc is list_entries'
+  own order. An entry with no value for the sort (no updated_at, no retire note)
   comes after every entry with one, in either direction.
-- scope: `*` (the default) every scope, `global` global only, a project name that project plus
-  global: exactly memory_db.scope_predicate()'s values. Any other name is an unknown project.
+- scope: `*` (the default) every scope, `you` the user's own rules only, a project name (simplex_mind
+  among them) that project plus `you`: exactly memory_db.visible_scopes()'s values, which
+  scope_predicate() applies. `global`, the name before SIMP-D1-180, is read as `simplex_mind`, as the
+  brain reads it (an old link keeps working). Any other name is an unknown project.
+- id (`/api/memory/:id` and its writes): any form memory_db.resolve_id() takes, the stored text id
+  in any letter case or an id from before the text ids (`471`, `#471`); every answer names the
+  stored text id.
 - recall and recall_limits (DASH-D1-034, ruling memory #409) on the detail entry and every entry a
   write answers: whether memory_recall can bring the entry into a session by itself, judged by
   recall_state() with recall's own constants (memory_recall.MIN_IMPORTANCE, EVENT_MAX_AGE_DAYS,
@@ -40,10 +48,10 @@ access bookkeeping (ruling R-D3, memory #369).
   them (memory_recall._tickets_in_tags, a pure helper).
 - The chain is memory_db.entry_chain(); tree_paths is memory_tree.links_of(), the active tree
   nodes the entry hangs under.
-- The archived list is memory_db.list_entries(active_only=False), which applies no scope or expiry
-  and writes nothing, filtered here: is_active 0, superseded_by NULL, the scope as scope_predicate()
-  would take it, the type, and `q` as a case-blind substring of the content. A superseded entry is
-  not archived: its successor is the current truth. retired_at and retired_reason come from the
+- The archived list is memory_db.list_entries(active_only=False), which applies no scope or expiry,
+  reads every store and writes nothing, filtered here: is_active 0, superseded_by NULL, the scope as
+  visible_scopes() takes it, the type, and `q` as a case-blind substring of the content. A
+  superseded entry is not archived: its successor is the current truth. retired_at and retired_reason come from the
   last `retired <date>: <reason>` note retire_entry() appended to the context (null without one,
   as for an entry soft-deleted some other way).
 - Archive and restore are the dashboard's only memory writes, and they go only through
@@ -61,8 +69,11 @@ from pathlib import Path
 
 from server import memory_reviewed
 from server.app import Request, register
-from server.routes.common import (LIMIT_MAX, Fail, answers, capped_limit, checked, fresh_resolver, int_param,
-                                  memory_db, memory_recall, memory_tree, project_or_404, ticket_db)
+from server.routes.common import (BRAIN_PROJECT, LIMIT_MAX, Fail, answers, capped_limit, checked, fresh_resolver,
+                                  int_param, memory_db, memory_recall, memory_scope_or_404, memory_tree, resolver,
+                                  ticket_db)
+
+OLD_GLOBAL = "global"   # the scope name before SIMP-D1-180; a read takes it as simplex_mind, as the brain does
 
 LIST_DEFAULT = 100   # list_entries()'s own default
 LIST_FIELDS = ("id", "type", "importance", "scope", "source", "content", "created_at", "updated_at", "superseded_by")
@@ -114,12 +125,10 @@ def archived_row(row: dict) -> dict:
 
 
 def in_scope(row: dict, scope: str) -> bool:
-    """scope_predicate()'s scope part: `*` every scope, `global` global only, a project and global."""
-    if scope == "*":
-        return True
-    if scope == "global":
-        return row.get("scope") == "global"
-    return row.get("scope") in (scope, "global")
+    """scope_predicate()'s scope part, memory_db.visible_scopes(): `*` every scope, `you` you only, a
+    project and you."""
+    seen = memory_db().visible_scopes(scope)
+    return seen is None or row.get("scope") in seen
 
 
 SORTS = ("created", "updated", "importance")
@@ -179,7 +188,8 @@ def archived(text: str, scope: str, entry_type: str | None) -> list:
 
 
 def search(text: str, scope: str, entry_type: str | None) -> list:
-    """Every active entry in scope whose content holds `text`, case-blind for ASCII."""
+    """Every active entry in scope whose content holds `text`, case-blind for ASCII, from every memory
+    file (memory_db.store_files(): the combined file, or each store), each opened read-only."""
     mdb = memory_db()
     pred_sql, params = mdb.scope_predicate(scope)
     where = f"{pred_sql} AND content LIKE ? ESCAPE '\\'"
@@ -187,12 +197,14 @@ def search(text: str, scope: str, entry_type: str | None) -> list:
     if entry_type:
         where += " AND type = ?"
         params.append(entry_type)
-    conn = sqlite3.connect(f"file:{Path(mdb.DB_PATH).as_posix()}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    try:
-        rows = conn.execute(f"SELECT * FROM memory_entries WHERE {where}", params).fetchall()
-    finally:
-        conn.close()
+    rows: list = []
+    for path in mdb.store_files():
+        conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows.extend(conn.execute(f"SELECT * FROM memory_entries WHERE {where}", params).fetchall())
+        finally:
+            conn.close()
     return [mdb.row_to_dict(r) for r in rows]
 
 
@@ -201,8 +213,10 @@ def list_memory(req: Request) -> tuple[int, dict]:
     q = req.query
     mdb = memory_db()
     scope = q.get("scope") or "*"
-    if scope not in ("*", "global"):
-        project_or_404(fresh_resolver(), scope)
+    if scope == OLD_GLOBAL:
+        scope = BRAIN_PROJECT
+    if scope != "*":
+        memory_scope_or_404(fresh_resolver(), scope)
     entry_type = q.get("type") or None
     if entry_type and entry_type not in mdb.VALID_TYPES:
         raise Fail(400, f"invalid type '{entry_type}': one of {', '.join(mdb.VALID_TYPES)}")
@@ -224,24 +238,60 @@ def list_memory(req: Request) -> tuple[int, dict]:
 
 
 def reviewed_or_none(req: Request) -> set | None:
-    """The reviewed ids (data/memory-reviewed.json), or None when the file cannot be read."""
+    """The text ids data/memory-reviewed.json marks (marked_ids), or None when the file cannot be read."""
     if req.data_dir is None:
         return set()
     try:
-        return memory_reviewed.load(req.data_dir)
+        return marked_ids(memory_reviewed.load(req.data_dir))
     except memory_reviewed.Unreadable:
         return None
+
+
+OLD_ID_BATCH = 500   # whole numbers per query, under SQLite's bound-parameter limit
+
+
+def old_id_rows(numbers) -> list:
+    """(id, old_id) of every stored row whose old_id is one of `numbers`, from every memory file, each
+    opened read-only. A store with no old_id column (never migrated to text ids) has none; any other
+    error (a store busy past the timeout, an unreadable file) raises, and the route answers 500 with it:
+    leaving that store out would mark another computer's memory, or leave a mark that Undo said it took
+    out (review F7)."""
+    numbers = sorted(set(numbers))
+    rows: list = []
+    for path in memory_db().store_files():
+        conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+        try:
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(memory_entries)")}
+            if "old_id" not in columns:
+                continue
+            for start in range(0, len(numbers), OLD_ID_BATCH):
+                part = numbers[start:start + OLD_ID_BATCH]
+                rows.extend(tuple(r) for r in conn.execute(
+                    f"SELECT id, old_id FROM memory_entries WHERE old_id IN ({', '.join('?' * len(part))})", part))
+        finally:
+            conn.close()
+    return rows
+
+
+def marked_ids(reviewed: set) -> set:
+    """The text ids the reviewed list marks (memory_reviewed.marked): a whole number marks this
+    computer's memory with that old_id when there is one (project_resolver.get_machine_id)."""
+    numbers = [i for i in reviewed if isinstance(i, int)]
+    rows = old_id_rows(numbers) if numbers else []
+    return memory_reviewed.marked(reviewed, rows, resolver().get_machine_id())
 
 
 def review_flag(row: dict, reviewed: set | None) -> bool | None:
     return None if reviewed is None else memory_reviewed.needs_review(row, reviewed)
 
 
-def entry_id_param(req: Request) -> int:
-    raw = req.params["id"]
-    if not (raw.isascii() and raw.isdigit()):
-        raise Fail(404, f"Memory entry {raw} not found")
-    return int(raw)
+def entry_id_param(req: Request) -> str:
+    """The id as the URL gives it; the brain's functions resolve it (memory_db.resolve_id: a text id
+    in any letter case, or an old `471` / `#471`), and one that names no entry is their not found."""
+    raw = req.params["id"].strip()
+    if not raw:
+        raise Fail(404, "Memory entry not found")
+    return raw
 
 
 def recall_limits() -> dict:
@@ -287,7 +337,7 @@ def get_memory(req: Request) -> tuple[int, dict]:
                   "session_id": memory_reviewed.session_of(entry)},
         "predecessors": [with_tags(e) for e in chain["predecessors"]],
         "successors": [with_tags(e) for e in chain["successors"]],
-        "tree_paths": memory_tree().links_of(entry_id),
+        "tree_paths": memory_tree().links_of(entry["id"]),
     }
 
 
@@ -305,7 +355,7 @@ def reason_param(body, default: str) -> str:
     return reason.strip() or default
 
 
-def written(entry_id: int, result: dict) -> tuple[int, dict]:
+def written(entry_id: str, result: dict) -> tuple[int, dict]:
     """The brain's answer to a retire or restore: {entry}, or 404 / 409 with its refusal."""
     if result.get("success"):
         return 200, {"entry": detail_entry(result["entry"])}

@@ -11,14 +11,14 @@ import { Input } from "../components/forms/Input";
 import { Select } from "../components/forms/Select";
 import { Icon } from "../components/Icon";
 import { Tabs } from "../components/navigation/Tabs";
-import { memoryScope } from "../notes/model";
+import { BRAIN_PROJECT } from "../notes/model";
 import { closeItem, entryValue, openItem, setEntryValue, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import { useToast } from "../shell/toast";
 import { applyFilters, chosenValues, FilterRow, useOnClearAll, valueCounts, type FilterVariable } from "./filters";
 import { NewMemoryDialog, ReasonDialog } from "./memoryDialogs";
-import { archiveLine, band, IMPORTANCE_BANDS, MEMORY_TYPES, restoreLine } from "./memoryModel";
+import { archiveLine, band, IMPORTANCE_BANDS, MEMORY_TYPES, restoreLine, YOU_SCOPE } from "./memoryModel";
 import {
   CANDIDATE_PREFIX, CandidateCard, FixEditor, itemKey, MemoryReviewActions, REVIEW_PREFIX, REVIEW_SORTS, REVIEW_VIEW, ReviewBox, reviewFilters,
   ReviewRow, reviewRows, WRONG_REASON,
@@ -35,6 +35,8 @@ const ALL_ROWS = 0;
 const ROWS_VALUE = "memoryRows";
 export const SEARCH_DEBOUNCE_MS = 300;
 const ALL_SCOPES = "*";
+/** The scope name before SIMP-D1-180: an old `?scope=global` lists simplex_mind (the server reads it so), and New memory then starts there. */
+const OLD_GLOBAL = "global";
 /**
  * `?view=archived` shows the retired entries (DASH-D1-012), `?view=review` Needs review (DASH-D1-034);
  * no `view` is All entries, the active ones.
@@ -187,12 +189,12 @@ function useMemoryPages(q: string, scope: string, query: URLSearchParams, archiv
   return { pages: mine, entries, loaded, loadMore, reload };
 }
 
-function MemoryRow({ m, chosen, onOpen, byUpdated }: { m: MemoryEntry; chosen: boolean; onOpen: (id: number) => void; byUpdated: boolean }) {
+function MemoryRow({ m, chosen, onOpen, byUpdated }: { m: MemoryEntry; chosen: boolean; onOpen: (id: string) => void; byUpdated: boolean }) {
   return (
     <button data-testid={"memory-row-" + m.id} data-focus="inset" onClick={() => onOpen(m.id)}
       style={{ all: "unset", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: 6, padding: "12px 20px", cursor: "pointer", borderLeft: "3px solid " + (chosen ? "var(--accent)" : "transparent"), background: chosen ? "var(--surface-hover)" : "transparent", borderTop: "1px solid var(--border-hair)" }}>
       <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <span style={monoSmall}>{"#" + m.id}</span>
+        <span style={monoSmall}>{m.id}</span>
         <Badge>{m.type}</Badge>
         {m.needs_review === true && <Badge tone="warn" dot data-testid={"review-badge-" + m.id}>Review</Badge>}
         <span style={{ ...monoSmall, whiteSpace: "nowrap" }} title="Importance">{"imp " + m.importance}</span>
@@ -221,7 +223,7 @@ function retiredLine(m: MemoryEntry): string {
  * superseded entry neither, with the entry that replaced it named instead, and what that one offers:
  * archive when it is active, restore when it is archived itself (DASH-D1-012 F2).
  */
-function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onArchive: (id: number, reason: string) => Promise<void>; onRestore: (id: number, reason: string) => Promise<void> }) {
+function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onArchive: (id: string, reason: string) => Promise<void>; onRestore: (id: string, reason: string) => Promise<void> }) {
   const [asking, setAsking] = React.useState(false);
   const e = data.entry;
   const close = () => setAsking(false);
@@ -230,13 +232,13 @@ function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onAr
     const newest = data.successors.at(-1);
     const head = newest?.id ?? e.superseded_by;
     const offer = newest && !newest.is_active ? "restore" : "archive";
-    return <span data-testid="replaced-by" style={{ ...monoSmall, fontSize: 12 }}>{"Replaced by #" + head + ": " + offer + " that one instead"}</span>;
+    return <span data-testid="replaced-by" style={{ ...monoSmall, fontSize: 12 }}>{"Replaced by " + head + ": " + offer + " that one instead"}</span>;
   }
   if (e.is_active) {
     return (
       <>
         <div><Button size="sm" variant="secondary" icon={<Icon icon={Archive} />} style={{ color: "var(--danger)", borderColor: "var(--danger)" }} onClick={() => setAsking(true)}>Archive</Button></div>
-        <ReasonDialog open={asking} title={"Archive memory #" + e.id + "?"} line={archiveLine(e)} action="Archive" danger onClose={close}
+        <ReasonDialog open={asking} title={"Archive memory " + e.id + "?"} line={archiveLine(e)} action="Archive" danger onClose={close}
           run={async (reason) => { await onArchive(e.id, reason); close(); }} />
       </>
     );
@@ -244,13 +246,13 @@ function EntryActions({ data, onArchive, onRestore }: { data: MemoryDetail; onAr
   return (
     <>
       <div><Button size="sm" variant="secondary" icon={<Icon icon={ArchiveRestore} />} onClick={() => setAsking(true)}>Restore</Button></div>
-      <ReasonDialog open={asking} title={"Restore memory #" + e.id + "?"} line={restoreLine(e)} action="Restore" onClose={close}
+      <ReasonDialog open={asking} title={"Restore memory " + e.id + "?"} line={restoreLine(e)} action="Restore" onClose={close}
         run={async (reason) => { await onRestore(e.id, reason); close(); }} />
     </>
   );
 }
 
-function ChainRows({ label, entries, onOpen }: { label: string; entries: MemoryEntryFull[]; onOpen: (id: number) => void }) {
+function ChainRows({ label, entries, onOpen }: { label: string; entries: MemoryEntryFull[]; onOpen: (id: string) => void }) {
   if (entries.length === 0) return null;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -258,7 +260,7 @@ function ChainRows({ label, entries, onOpen }: { label: string; entries: MemoryE
       {entries.map((e) => (
         <button key={e.id} data-testid={"chain-" + e.id} onClick={() => onOpen(e.id)}
           style={{ all: "unset", cursor: "pointer", display: "flex", gap: 10, alignItems: "baseline", padding: "4px 0", fontSize: 13, color: "var(--text-muted)" }}>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--lavender)", flex: "none" }}>{"#" + e.id}</span>
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--lavender)", flex: "none" }}>{e.id}</span>
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{firstLine(e.content)}</span>
         </button>
       ))}
@@ -271,22 +273,26 @@ function ChainRows({ label, entries, onOpen }: { label: string; entries: MemoryE
  * Correct (`onCorrect`), Fix it (the inline editor; `onFix` answers the brain's refusal or null) and
  * Wrong (Archive with its reason dialog, WRONG_REASON when none is given).
  */
-function MemoryDetailCard({ id, onOpen, onArchive, onRestore, onCorrect, onFix }: {
-  id: string; onOpen: (id: number) => void; onArchive: (id: number, reason: string) => Promise<void>; onRestore: (id: number, reason: string) => Promise<void>;
-  onCorrect: (id: number) => Promise<void>; onFix: (id: number, text: string) => Promise<string | null>;
+function MemoryDetailCard({ id, onOpen, onArchive, onRestore, onCorrect, onFix, onResolved }: {
+  id: string; onOpen: (id: string) => void; onArchive: (id: string, reason: string) => Promise<void>; onRestore: (id: string, reason: string) => Promise<void>;
+  onCorrect: (id: string) => Promise<void>; onFix: (id: string, text: string) => Promise<string | null>;
+  /** The URL named the entry another way than its stored id (an old `#471`, another letter case): the stored id. */
+  onResolved: (stored: string) => void;
 }) {
   const { data, error } = useGet<MemoryDetail>("/api/memory/" + encodeURIComponent(id));
+  const stored = data?.entry.id;
+  React.useEffect(() => { if (stored && stored !== id) onResolved(stored); }, [stored, id, onResolved]);
   const [editing, setEditing] = React.useState(false);
   const [wrong, setWrong] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
-  if (error) return <ErrorNote what={"memory #" + id} error={error} />;
-  if (!data) return <DashedNote testId="loading">{"Loading #" + id + "…"}</DashedNote>;
+  if (error) return <ErrorNote what={"memory " + id} error={error} />;
+  if (!data) return <DashedNote testId="loading">{"Loading " + id + "…"}</DashedNote>;
   const e = data.entry;
   // memory_db.row_to_dict sets has_embedding only when a blob is stored; without one the key is absent.
   const yesNo = e.has_embedding ? "yes" : "no";
   const state = e.is_active ? <Badge tone="ok" dot>Active</Badge> : e.superseded_by ? <Badge tone="warn" dot>Superseded</Badge> : <Badge tone="neutral" dot>Archived</Badge>;
   return (
-    <Card data-testid="memory-detail" label={"#" + e.id + " · " + e.type} labelRight={state}>
+    <Card data-testid="memory-detail" label={e.id + " · " + e.type} labelRight={state}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         {e.needs_review === true && !editing && (
           <ReviewBox sessionId={e.session_id} entry={e}>
@@ -294,7 +300,7 @@ function MemoryDetailCard({ id, onOpen, onArchive, onRestore, onCorrect, onFix }
               onCorrect={() => { setBusy(true); void onCorrect(e.id).finally(() => setBusy(false)); }} />
           </ReviewBox>
         )}
-        <ReasonDialog open={wrong} title={"Archive memory #" + e.id + "?"} line={archiveLine(e)} action="Archive" danger onClose={() => setWrong(false)}
+        <ReasonDialog open={wrong} title={"Archive memory " + e.id + "?"} line={archiveLine(e)} action="Archive" danger onClose={() => setWrong(false)}
           run={async (reason) => { await onArchive(e.id, reason.trim() || WRONG_REASON); setWrong(false); }} />
         {editing
           ? <FixEditor content={e.content} onCancel={() => setEditing(false)} save={(text) => onFix(e.id, text)} />
@@ -381,11 +387,14 @@ export function MemoryScreen() {
   // Opening an entry first writes a search still waiting on its debounce, so the list entry Back
   // returns to has it.
   // A list row swaps an open entry; a chain row, followed from inside the entry, is a step of its own.
-  const openEntry = (entry: number | string, follow = false) => {
+  const openEntry = (entry: string, follow = false) => {
     if (text.trim() !== q) setQuery({ q: text.trim() });
-    openItem("id", String(entry), { follow });
+    openItem("id", entry, { follow });
   };
-  const followEntry = (entry: number) => openEntry(entry, true);
+  const followEntry = (entry: string) => openEntry(entry, true);
+  // an old `?id=%23471` (or another letter case) becomes the stored id in this same history entry, so
+  // the crumb names it and its row is highlighted as for a link with the text id
+  const resolved = React.useCallback((stored: string) => setQuery({ id: stored }), []);
   const { pages, entries, loaded, loadMore, reload } = useMemoryPages(q, scope, query, archived);
   const reloadRef = React.useRef(reload);
   reloadRef.current = reload;
@@ -400,10 +409,10 @@ export function MemoryScreen() {
 
   // An answer refused (a 409: archived or restored meanwhile, elsewhere) is a danger toast, and the
   // list and detail are read again either way, so they show what the brain now holds.
-  const write = async (action: "retire" | "restore", entry: number, reason: string): Promise<boolean> => {
+  const write = async (action: "retire" | "restore", entry: string, reason: string): Promise<boolean> => {
     const why = reason.trim();
     try {
-      await apiPost<MemoryWritten>("/api/memory/" + entry + "/" + action, why ? { reason: why } : {});
+      await apiPost<MemoryWritten>("/api/memory/" + encodeURIComponent(entry) + "/" + action, why ? { reason: why } : {});
       return true;
     } catch (err) {
       failed(err);
@@ -412,27 +421,27 @@ export function MemoryScreen() {
       reread();
     }
   };
-  const restore = async (entry: number, reason: string) => {
-    if (await write("restore", entry, reason)) toast("#" + entry + " restored");
+  const restore = async (entry: string, reason: string) => {
+    if (await write("restore", entry, reason)) toast(entry + " restored");
   };
-  const archive = async (entry: number, reason: string) => {
-    if (await write("retire", entry, reason)) toast("#" + entry + " archived", "ok", { label: "Undo", onAction: () => void restore(entry, "") });
+  const archive = async (entry: string, reason: string) => {
+    if (await write("retire", entry, reason)) toast(entry + " archived", "ok", { label: "Undo", onAction: () => void restore(entry, "") });
   };
   // Correct and its Undo: the id into and out of the dashboard's reviewed list
-  const unmark = async (entry: number) => {
+  const unmark = async (entry: string) => {
     try {
-      await apiDelete("/api/memory/" + entry + "/reviewed");
-      toast("#" + entry + " back in Needs review");
+      await apiDelete("/api/memory/" + encodeURIComponent(entry) + "/reviewed");
+      toast(entry + " back in Needs review");
     } catch (err) {
       failed(err);
     } finally {
       reread();
     }
   };
-  const correct = async (entry: number) => {
+  const correct = async (entry: string) => {
     try {
-      await apiPost("/api/memory/" + entry + "/reviewed", {});
-      toast("#" + entry + " marked correct", "ok", { label: "Undo", onAction: () => void unmark(entry) });
+      await apiPost("/api/memory/" + encodeURIComponent(entry) + "/reviewed", {});
+      toast(entry + " marked correct", "ok", { label: "Undo", onAction: () => void unmark(entry) });
     } catch (err) {
       failed(err);
     } finally {
@@ -440,11 +449,11 @@ export function MemoryScreen() {
     }
   };
   // Fix it: the brain's refusal (409) stays in the editor; a correction opens the entry that replaced it
-  const fix = async (entry: number, content: string): Promise<string | null> => {
+  const fix = async (entry: string, content: string): Promise<string | null> => {
     try {
-      const res = await apiPost<MemoryCorrected>("/api/memory/" + entry + "/correct", { content });
-      toast("#" + entry + " corrected: now #" + res.entry.id);
-      setQuery({ id: String(res.entry.id) });
+      const res = await apiPost<MemoryCorrected>("/api/memory/" + encodeURIComponent(entry) + "/correct", { content });
+      toast(entry + " corrected: now " + res.entry.id);
+      setQuery({ id: res.entry.id });
       reread();
       return null;
     } catch (err) {
@@ -454,8 +463,8 @@ export function MemoryScreen() {
   const approve = async (cid: string) => {
     try {
       const res = await apiPost<CandidateApproved>("/api/memory/candidates/" + encodeURIComponent(cid) + "/approve", {});
-      toast("Candidate " + cid + " approved" + (res.memory_id ? " as #" + res.memory_id : ""));
-      if (res.memory_id) setQuery({ id: String(res.memory_id) });
+      toast("Candidate " + cid + " approved" + (res.memory_id ? " as " + res.memory_id : ""));
+      if (res.memory_id) setQuery({ id: res.memory_id });
       else closeItem("id");
     } catch (err) {
       failed(err);
@@ -476,7 +485,7 @@ export function MemoryScreen() {
   };
   const wroteEntry = (entry: MemoryEntryFull) => {
     setWriting(false);
-    toast("#" + entry.id + " written to memory");
+    toast(entry.id + " written to memory");
     openEntry(entry.id);
     reread();
   };
@@ -486,10 +495,10 @@ export function MemoryScreen() {
   const sorts = archived ? ARCHIVED_SORTS : MEMORY_SORTS;
   const byUpdated = sortState(query, sorts).option.value === "updated";
   const projectNames = projects.map((p) => p.name);
-  const scopes = [{ value: ALL_SCOPES, label: "All scopes" }, { value: "global", label: "global" }, ...projectNames.map((n) => ({ value: n, label: n }))];
+  // the brain's scopes (SIMP-D1-180): you, the user's own rules, then every project, simplex_mind first
+  const scopes = [{ value: ALL_SCOPES, label: "All scopes" }, { value: YOU_SCOPE, label: YOU_SCOPE }, ...projectNames.map((n) => ({ value: n, label: n }))];
   if (!scopes.some((s) => s.value === scope)) scopes.push({ value: scope, label: scope });
-  // New memory writes only the scopes recall reads: simplex_mind's own memories are global (routes/common.py memory_scope)
-  const writeScopes = [...new Set(["global", ...projectNames.map(memoryScope)])];
+  const writeScopes = [YOU_SCOPE, ...projectNames.filter((n) => n !== YOU_SCOPE)];
   const items = review.data?.items ?? [];
   const now = new Date();
   const variables = reviewFilters(items, query, now);
@@ -500,7 +509,7 @@ export function MemoryScreen() {
   const tab = archived ? ARCHIVED_VIEW : reviewing ? REVIEW_VIEW : "all";
   return (
     <>
-      <TopBar crumbs={["simplex_mind", "Memory", ...(id ? [candidate !== null ? "candidate " + candidate : "#" + id] : [])]}
+      <TopBar crumbs={["simplex_mind", "Memory", ...(id ? [candidate !== null ? "candidate " + candidate : id] : [])]}
         actions={<Button size="sm" icon={<Icon icon={Plus} />} onClick={() => setWriting(true)}>New memory</Button>} />
       <div style={{ padding: "14px 20px", display: "flex", gap: 14, alignItems: "flex-end", flexWrap: "wrap", borderBottom: "1px solid var(--border-soft)" }}>
         <div style={{ width: 280 }}><Input label="Search" aria-label="Search" placeholder="dashboard, recall…" value={text} onChange={(e) => setText(e.target.value)} /></div>
@@ -529,7 +538,7 @@ export function MemoryScreen() {
             <div style={{ padding: "0 20px" }}>
               <ListState what="memories" data={loaded ? pages : null} error={pages?.error ?? null} empty={(archived ? "No archived memories" : "No memories") + (q ? " match" : "")} count={entries.length} />
             </div>
-            {entries.map((m) => <MemoryRow key={m.id} m={m} chosen={id === String(m.id)} onOpen={openEntry} byUpdated={byUpdated} />)}
+            {entries.map((m) => <MemoryRow key={m.id} m={m} chosen={id === m.id} onOpen={openEntry} byUpdated={byUpdated} />)}
             {pages && entries.length < pages.total && (
               <div style={{ padding: "12px 20px" }}>
                 <Button size="sm" variant="secondary" disabled={pages.loading} onClick={loadMore}>{pages.loading ? "Loading…" : "Load more"}</Button>
@@ -542,10 +551,10 @@ export function MemoryScreen() {
             : candidate !== null ? (pendingCandidate
               ? <CandidateCard key={candidate} item={pendingCandidate} onApprove={approve} onReject={reject} />
               : <DashedNote testId={review.data ? "candidate-gone" : "loading"}>{review.data ? "Candidate " + candidate + " is no longer pending" : "Loading…"}</DashedNote>)
-            : <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} onCorrect={correct} onFix={fix} />}
+            : <MemoryDetailCard key={id + ":" + written} id={id} onOpen={followEntry} onArchive={archive} onRestore={restore} onCorrect={correct} onFix={fix} onResolved={resolved} />}
         </div>
       </div>
-      <NewMemoryDialog open={writing} scopes={writeScopes} defaultScope={scope !== ALL_SCOPES ? memoryScope(scope) : "global"} floor={review.data?.recall_limits?.min_importance ?? null}
+      <NewMemoryDialog open={writing} scopes={writeScopes} defaultScope={scope !== ALL_SCOPES && scope !== OLD_GLOBAL ? scope : BRAIN_PROJECT} floor={review.data?.recall_limits?.min_importance ?? null}
         onClose={() => setWriting(false)} onWritten={wroteEntry} />
     </>
   );

@@ -4,6 +4,7 @@ A test never touches the repo's data/ or web/dist.
 """
 
 import http.client
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -195,3 +196,28 @@ def tmp_brain(tmp_path, monkeypatch) -> TmpBrain:
     assert Path(pr.get_ticket_db_path(None)).is_relative_to(tmp_path)
     assert Path(sd.DISTILLER_STATE).is_relative_to(tmp_path) and Path(sd.SWEEP_STATE).is_relative_to(tmp_path)
     return TmpBrain(root=root, projects_yaml=projects_yaml, modules=modules)
+
+
+# -- the two memory layouts (SIMP-D1-180): one combined memory.db (tmp_brain's own), or one store per
+# scope. The split layout is the brain's use_db(<folder>): every store is <folder>/<scope>.db, made by
+# the brain's own writes, and every loaded memory_db module object points there until the test ends.
+
+@pytest.fixture
+def split_memory(tmp_brain, tmp_path) -> Path:
+    mdb = tmp_brain.modules["memory.memory_db"]
+    folder = tmp_path / "stores"
+    folder.mkdir()
+    with mdb.use_db(folder):
+        assert mdb.layout() == mdb.SPLIT
+        for name in ("memory.memory_db", "memory_db"):
+            assert Path(sys.modules[name].DB_PATH) == folder, name
+        yield folder
+
+
+@pytest.fixture(params=["combined", "split"])
+def memory_layout(request, tmp_brain) -> str:
+    """Run the test in both memory layouts; "split" switches split_memory on before the world is built."""
+    if request.param == "split":
+        request.getfixturevalue("split_memory")
+    return request.param
+

@@ -16,6 +16,7 @@ import { emptyDraft, FROM_NOTE_KEY, type IssueDraft, noteDraft, readIssueDraft, 
 import { closeItem, navigate, openItem, queryString, setQuery, useScrollMemory, useSearchParams } from "../router";
 import { applyFilters, chosenValues, FilterRow, useOnClearAll } from "../screens/filters";
 import { MEMORY_TYPES, SEARCH_DEBOUNCE_MS } from "../screens/MemoryScreen";
+import { YOU_SCOPE } from "../screens/memoryModel";
 import { SortControls } from "../screens/sort";
 import { ListState } from "../screens/states";
 import { TopBar } from "../shell/TopBar";
@@ -24,7 +25,7 @@ import { keepOwnCase, keepProductName } from "../shell/productName";
 import { localTime } from "../shell/time";
 import { useToast } from "../shell/toast";
 import {
-  baseOf, BRAIN_PROJECT, DELETED_SORTS, DELETED_VIEW, matches, memoryScope, type Note, type NoteList, NOTE_SORTS, NOTES_POLL_MS, PIN_FIRST_KEY,
+  baseOf, BRAIN_PROJECT, DELETED_SORTS, DELETED_VIEW, matches, type Note, type NoteList, NOTE_SORTS, NOTES_POLL_MS, PIN_FIRST_KEY,
   pinFirst, PINNED_FILTER, PROMOTED_FILTER, promotedHref, promotedLabel, projectFilter, type SavedToMemory, sortNotes, TEXT_MAX, textLength,
 } from "./model";
 
@@ -273,30 +274,33 @@ function DeletedCard({ note, showProject, act }: { note: Note; showProject: bool
 }
 
 /**
- * Save to memory: the brain's type and an importance, the scope shown (the note's project, or global for
- * simplex_mind's own). A refusal (a near-duplicate) stays in the dialog with the memories it names.
+ * Save to memory: the brain's type, an importance and the scope: the note's project (simplex_mind's own
+ * under simplex_mind, the default) or you, the user's own rules, seen from every scope (the two the server
+ * takes, routes/notes.py). A refusal (a near-duplicate) stays in the dialog with the memories it names.
  */
 function MemoryDialog({ note, activeProject, onClose, onSaved }: { note: Note | null; activeProject: string | null; onClose: () => void; onSaved: (saved: SavedToMemory) => void }) {
   const [type, setType] = React.useState<MemoryType>("fact");
   const [importance, setImportance] = React.useState(IMPORTANCE_DEFAULT);
   const [busy, setBusy] = React.useState(false);
-  const [refusal, setRefusal] = React.useState<{ text: string; ids: number[] } | null>(null);
+  const [refusal, setRefusal] = React.useState<{ text: string; ids: string[] } | null>(null);
+  const [chosenScope, setScope] = React.useState<string | null>(null);
   React.useEffect(() => {
     if (note) {
       setType("fact");
       setImportance(IMPORTANCE_DEFAULT);
       setRefusal(null);
+      setScope(null);
     }
   }, [note]);
   if (!note) return null;
-  const scope = memoryScope(note.project);
+  const scope = chosenScope ?? note.project;
   const save = async () => {
     setBusy(true);
     setRefusal(null);
     try {
       onSaved(await apiPost<SavedToMemory>("/api/notes/" + encodeURIComponent(note.id) + "/memory", { type, importance, scope }));
     } catch (err) {
-      const ids = err instanceof ApiError && Array.isArray(err.body?.ids) ? (err.body.ids as unknown[]).filter((i): i is number => typeof i === "number") : [];
+      const ids = err instanceof ApiError && Array.isArray(err.body?.ids) ? (err.body.ids as unknown[]).filter((i): i is string => typeof i === "string") : [];
       setRefusal({ text: message(err), ids });
     } finally {
       setBusy(false);
@@ -314,10 +318,8 @@ function MemoryDialog({ note, activeProject, onClose, onSaved }: { note: Note | 
               options={Array.from({ length: 10 }, (_, i) => String(i + 1))} />
           </div>
         </div>
-        <div data-testid="memory-scope" style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-          <span style={kitMono}>Scope</span>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--text-bright)" }}>{scope}</span>
-          {scope === "global" && <span style={monoSmall}>{keepProductName("simplex_mind's own notes are global")}</span>}
+        <div data-testid="memory-scope" style={{ width: 220 }}>
+          <Select label="Scope" aria-label="Scope" value={scope} disabled={busy} onChange={(e) => setScope(e.target.value)} options={[note.project, YOU_SCOPE]} />
         </div>
         {activeProject !== null && activeProject !== note.project && (
           <span data-testid="memory-tag-note" style={{ ...monoSmall, overflowWrap: "anywhere" }}>{brainTagLine(activeProject)}</span>
@@ -329,7 +331,7 @@ function MemoryDialog({ note, activeProject, onClose, onSaved }: { note: Note | 
               <span style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                 <span style={kitMono}>Already on file</span>
                 {refusal.ids.map((id) => (
-                  <AppLink key={id} to={"/memory?id=" + id} label={"Open memory #" + id}><Badge tone="danger">{"#" + id}</Badge></AppLink>
+                  <AppLink key={id} to={"/memory?id=" + encodeURIComponent(id)} label={"Open memory " + id}><Badge tone="danger">{id}</Badge></AppLink>
                 ))}
               </span>
             )}
@@ -459,7 +461,7 @@ export function NotesScreen() {
   const activeProject = Array.isArray(registered) ? registered.find((p) => p.active)?.name ?? null : null;
   const onSavedToMemory = (saved: SavedToMemory) => {
     setMemoryFor(null);
-    toast("Saved to memory as #" + saved.memory_id);
+    toast("Saved to memory as " + saved.memory_id);
     if (saved.warning) toast(keepOwnCase(saved.warning), "warn");
     refresh();
   };

@@ -261,14 +261,14 @@ export const DIFF_SORTS: readonly SortOption<FileRow>[] = [
 
 export const MEMORY_PREFIX = "m.";
 const MEMORY_TYPES = ["fact", "preference", "event", "insight", "task", "relationship", "decision"] as const;
-/** The type chips, `?m.type=decision`; `missing` for an id no longer in memory.db. */
+/** The type chips, `?m.type=decision`; `missing` for an id no memory store holds any more. */
 export const MEMORY_TYPE_FILTER: FilterVariable<SessionMemory> = {
   key: MEMORY_PREFIX + "type", label: "Type", field: "type",
-  values: [...MEMORY_TYPES.map((t) => ({ value: t, label: t })), { value: "missing", label: "not in memory.db" }],
+  values: [...MEMORY_TYPES.map((t) => ({ value: t, label: t })), { value: "missing", label: "not in memory" }],
   bucket: (raw) => (typeof raw === "string" ? raw : "missing"),
 };
 export const MEMORY_SORTS: readonly SortOption<SessionMemory>[] = [
-  { value: "id", label: "Id", asc: "Lowest first", desc: "Highest first", defaultDir: "asc", compare: compareBy((m) => m.id) },
+  { value: "id", label: "Id", asc: "A–Z", desc: "Z–A", defaultDir: "asc", compare: compareBy((m) => m.id) },
   { value: "importance", label: "Importance", asc: "Least first", desc: "Most first", defaultDir: "desc", compare: compareBy((m) => m.importance, (m) => m.id) },
 ];
 
