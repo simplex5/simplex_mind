@@ -19,6 +19,7 @@ const CapturesScreen = lazyScreen(() => import("./captures/CapturesScreen").then
 const VerifyScreen = lazyScreen(() => import("./verify/VerifyScreen").then((m) => m.VerifyScreen));
 const DocsScreen = lazyScreen(() => import("./docs/DocsScreen").then((m) => m.DocsScreen));
 const BoardScreen = lazyScreen(() => import("./screens/BoardScreen").then((m) => m.BoardScreen));
+const GoalsScreen = lazyScreen(() => import("./goals/GoalsScreen").then((m) => m.GoalsScreen));
 const RoundsScreen = lazyScreen(() => import("./rounds/RoundsScreen").then((m) => m.RoundsScreen));
 const MemoryScreen = lazyScreen(() => import("./screens/MemoryScreen").then((m) => m.MemoryScreen));
 const SessionsScreen = lazyScreen(() => import("./sessions/SessionsScreen").then((m) => m.SessionsScreen));
@@ -48,6 +49,7 @@ export const ROUTES: readonly AppRoute[] = [
   { pattern: "/review/verify", nav: "/review/verify", review: true, render: () => <VerifyScreen /> },
   { pattern: "/review/docs", nav: "/review/docs", review: true, render: () => <DocsScreen /> },
   { pattern: "/board", nav: "/board", render: () => <BoardScreen /> },
+  { pattern: "/goals", nav: "/goals", render: () => <GoalsScreen /> },
   { pattern: "/rounds", nav: "/rounds", render: () => <RoundsScreen /> },
   { pattern: "/memory", nav: "/memory", render: () => <MemoryScreen /> },
   { pattern: "/sessions", nav: "/sessions", render: () => <SessionsScreen /> },

@@ -861,3 +861,73 @@ export interface BoardProfileList {
   profiles: BoardProfile[];
   error?: string;
 }
+
+/** A goal.md phase's status, by the contract's rule (.work/DASH-D1-076/api-contract.md, server/goals.py phase_status). */
+export type GoalPhaseStatus = "done" | "dropped" | "waiting" | "blocked" | "in_progress" | "not_started" | "no_ticket" | "epic_missing";
+
+/** A phase's epic ticket; a merged epic is still returned (status merged) while its phase reads epic_missing. */
+export interface GoalEpicTicket {
+  id: string;
+  title: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+}
+
+/** A ticket whose epic is the phase's epic (merged ones left out). */
+export interface GoalWork {
+  id: string;
+  title: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+  ticket_type: TicketType;
+  created_at: string;
+  updated_at: string | null;
+  findings_open: number;
+}
+
+/** One `**Phase N, ...**` bullet of a goal.md's Phases section. */
+export interface GoalPhase {
+  /** The phase's position in the list, counted from 0 (not the number in its title): a key, never a label. */
+  index: number;
+  title: string;
+  description: string;
+  /** The text after `Exit:`, or null. */
+  finish_line: string | null;
+  /** The first id with the project's prefix in the bullet, or null. */
+  epic: string | null;
+  /** Null when there is no epic id or it is not in the project's tickets.db. */
+  epic_ticket: GoalEpicTicket | null;
+  status: GoalPhaseStatus;
+  done_count: number;
+  /** The work rows less wont_fix. */
+  total_count: number;
+  /** Priority (critical first), then id. */
+  work: GoalWork[];
+}
+
+/** One goal.md: a project's own folder's, or one of its git worktrees'. */
+export interface GoalFile {
+  project: string;
+  prefix: string | null;
+  file: string;
+  worktree: string;
+  /** Null when detached or unknown. */
+  branch: string | null;
+  /** The first `# ` heading, or null. */
+  title: string | null;
+  /** False: no `##` heading containing `Phases`. */
+  phases_found: boolean;
+  phases: GoalPhase[];
+}
+
+/** A project, or one goal file of it, whose read failed; the others still answer. */
+export interface GoalError {
+  project: string;
+  error: string;
+}
+
+/** GET /api/goals?project= (DASH-D1-076). */
+export interface GoalsAnswer {
+  goals: GoalFile[];
+  errors: GoalError[];
+}
