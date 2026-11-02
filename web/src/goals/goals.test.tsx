@@ -116,12 +116,13 @@ describe("the Goals screen (DASH-D1-076)", () => {
 
   it("maps every phase status to its word and tone", () => {
     expect(PHASE_STATUSES.map((s) => [s, PHASE_WORD[s], PHASE_TONE[s]])).toEqual([
-      ["no_ticket", "NO TICKET YET", "neutral"], ["epic_missing", "EPIC NOT FOUND", "danger"], ["done", "DONE", "ok"], ["dropped", "DROPPED", "neutral"],
+      ["no_ticket", "NO TICKET YET", "neutral"], ["epic_missing", "EPIC NOT FOUND", "danger"], ["done", "DONE", "ok"], ["dropped", "WON'T FIX", "neutral"],
       ["waiting", "AWAITING YOU", "info"], ["blocked", "BLOCKED", "warn"], ["in_progress", "IN PROGRESS", "purple"], ["not_started", "NOT STARTED", "neutral"],
     ]);
-    // one state, one word and one colour on the screen (review F7): a phase waiting, blocked or in progress reads as a work row's ticket in that state
+    // one state, one word and one colour on the screen (review F7, F15): a phase dropped, waiting, blocked or in progress reads as a work row's ticket in that state
     expect([PHASE_WORD.waiting, PHASE_TONE.waiting]).toEqual([statusLabel("pending_user_verification").toUpperCase(), STATUS_TONE.pending_user_verification]);
     expect([PHASE_WORD.blocked, PHASE_TONE.blocked]).toEqual([statusLabel("blocked").toUpperCase(), STATUS_TONE.blocked]);
+    expect([PHASE_WORD.dropped, PHASE_TONE.dropped]).toEqual([statusLabel("wont_fix").toUpperCase(), STATUS_TONE.wont_fix]);
     expect([PHASE_WORD.in_progress, PHASE_TONE.in_progress]).toEqual([statusLabel("in_progress").toUpperCase(), STATUS_TONE.in_progress]);
   });
 
@@ -329,6 +330,70 @@ describe("the Goals screen (DASH-D1-076)", () => {
     expect(workIds()).toEqual(["TBOT-D1-061", "TBOT-D1-062", "TBOT-D1-999", "TBOT-D1-1000"]);
     fireEvent.click(screen.getByTestId("work.sort-dir"));
     expect(workIds()).toEqual(["TBOT-D1-1000", "TBOT-D1-999", "TBOT-D1-062", "TBOT-D1-061"]);
+  });
+
+  it("a phase's epic id is a link only when the ticket exists; a merged epic keeps its link (review F12)", async () => {
+    const phases = [
+      phase(0, "Phase 0, gone.", "epic_missing", { epic: "TBOT-D1-404" }),
+      phase(1, "Phase 1, merged.", "epic_missing", { epic: "TBOT-D1-080", epic_ticket: { id: "TBOT-D1-080", title: "Old epic", status: "merged", priority: "low" } }),
+    ];
+    server({ goals: [goal("alpaca", { phases })], errors: [] });
+    open("/goals?open=" + AL(0) + "," + AL(1));
+    await screen.findAllByTestId("phase-detail");
+    const gone = within(phaseRow("alpaca", 0)).getByTestId("phase-detail");
+    expect(within(gone).getByTestId("epic-id").textContent).toBe("TBOT-D1-404");
+    expect(within(gone).queryByRole("link")).toBeNull();
+    expect(within(gone).queryByTestId("ticket-link-TBOT-D1-404")).toBeNull();
+    const merged = within(phaseRow("alpaca", 1)).getByTestId("phase-detail");
+    expect(within(merged).getByTestId("ticket-link-TBOT-D1-080").getAttribute("href")).toBe("/board?ticket=TBOT-D1-080");
+    expect(within(merged).queryByTestId("epic-id")).toBeNull();
+  });
+
+  it("a value chosen in the URL that the data does not have stays a chip and keeps filtering (review F13)", async () => {
+    server({ goals: [ALPACA, BETA], errors: [] });
+    open("/goals?phase=blocked&open=" + AL(1) + "&work.priority=critical");
+    await screen.findByTestId("goal-" + fileOf("alpaca"));
+    // no phase is blocked: the chip stays, chosen, and no phase shows
+    expect(screen.getByRole("button", { name: "Remove Phase status BLOCKED" })).toBeTruthy();
+    expect(card("alpaca").textContent).toContain(NO_PHASE_MATCH);
+    expect(card("beta").textContent).toContain(NO_PHASE_MATCH);
+    // an unchosen value the data lacks is still no chip
+    expect(screen.queryByRole("button", { name: "Add Phase status DROPPED" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Phase status BLOCKED" }));
+    expect(query().has("phase")).toBe(false);
+    // no work is critical: the work chip stays and filters every row out
+    expect(screen.getByRole("button", { name: "Remove Priority Critical" })).toBeTruthy();
+    expect(within(phaseRow("alpaca", 1)).getByTestId("work-none-match").textContent).toBe(NO_WORK_MATCH);
+    expect(workIds()).toEqual([]);
+    cleanup();
+    // a project gone from the answer: its chip stays and no card shows
+    open("/goals?project=zeta");
+    await screen.findByTestId("phase-controls");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove Project zeta" })).toBeTruthy());
+    expect(screen.queryByTestId("goal-" + fileOf("alpaca"))).toBeNull();
+    expect(screen.queryByTestId("goal-" + fileOf("beta"))).toBeNull();
+  });
+
+  it("the Filter work button's choice is in the URL, so a reload keeps it (review F14)", async () => {
+    server({ goals: [ALPACA], errors: [] });
+    open("/goals");
+    await screen.findByTestId("goal-" + fileOf("alpaca"));
+    openWork();
+    expect(query().get("work")).toBe("open");
+    expect(screen.getByTestId("work-controls")).toBeTruthy();
+    openWork();
+    expect(query().get("work")).toBe("closed");
+    expect(screen.queryByTestId("work-controls")).toBeNull();
+    cleanup();
+    open("/goals?work=open");
+    await screen.findByTestId("goal-" + fileOf("alpaca"));
+    expect(screen.getByTestId("work-controls")).toBeTruthy();
+    cleanup();
+    // closed by the user, with a work chip set: stays closed, the count on the button
+    open("/goals?work=closed&work.type=bug");
+    await screen.findByTestId("goal-" + fileOf("alpaca"));
+    expect(screen.queryByTestId("work-controls")).toBeNull();
+    expect(screen.getByTestId("work-controls-toggle").textContent).toBe("Filter work · 1");
   });
 
   it("a goal.md with no Phases section says so instead of rows", async () => {

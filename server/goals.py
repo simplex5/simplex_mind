@@ -18,6 +18,7 @@ The contract (the JSON of GET /api/goals and the status rule) is .work/DASH-D1-0
 
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -31,6 +32,33 @@ EXIT = "Exit:"
 NO_TICKET, EPIC_MISSING, DONE, DROPPED = "no_ticket", "epic_missing", "done", "dropped"
 WAITING, BLOCKED, IN_PROGRESS, NOT_STARTED = "waiting", "blocked", "in_progress", "not_started"
 MERGED = "merged"   # the brain's ticket_db.MERGED_STATUS
+
+
+# -- looking at a path without Path.is_file()'s silence: it hides some OSErrors on 3.12 and every one on 3.14
+
+def _stat(path) -> os.stat_result:
+    return os.stat(path)
+
+
+def _mode(path) -> int | None:
+    """The path's st_mode, None when it is not there; any other OSError (a permission error, a dropped
+    network mount) is raised for the caller to report."""
+    try:
+        return _stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def is_file(path) -> bool:
+    """A regular file (symlinks followed); raises OSError when that cannot be told (see _mode)."""
+    mode = _mode(path)
+    return mode is not None and stat.S_ISREG(mode)
+
+
+def is_dir(path) -> bool:
+    """A folder (symlinks followed); raises OSError when that cannot be told (see _mode)."""
+    mode = _mode(path)
+    return mode is not None and stat.S_ISDIR(mode)
 
 
 # -- finding the files
@@ -79,7 +107,7 @@ def find_goal_files(project_path, problems: list[str] | None = None) -> list[dic
             continue
         goal = tree / GOAL_FILE
         try:
-            if not goal.is_file():
+            if not is_file(goal):
                 continue
         except OSError as exc:
             if problems is not None:

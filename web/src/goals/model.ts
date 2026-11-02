@@ -14,15 +14,16 @@ export const PHASE_STATUSES: readonly GoalPhaseStatus[] = ["no_ticket", "epic_mi
 
 /**
  * A phase status's word on its badge, and its tone. One state reads the same everywhere on the screen
- * (review F7): blocked, waiting and in progress take the word and tone a work row's ticket in that state
- * has (issues/model.ts statusLabel and STATUS_TONE for `blocked`, `pending_user_verification`, `in_progress`).
+ * (review F7, F15): dropped, blocked, waiting and in progress take the word and tone a work row's ticket in
+ * that state has (issues/model.ts statusLabel and STATUS_TONE for `wont_fix`, `blocked`,
+ * `pending_user_verification`, `in_progress`), uppercase as the copy rule says.
  */
 export const PHASE_WORD: Record<GoalPhaseStatus, string> = {
-  done: "DONE", dropped: "DROPPED", waiting: statusLabel("pending_user_verification").toUpperCase(), blocked: statusLabel("blocked").toUpperCase(),
+  done: "DONE", dropped: statusLabel("wont_fix").toUpperCase(), waiting: statusLabel("pending_user_verification").toUpperCase(), blocked: statusLabel("blocked").toUpperCase(),
   in_progress: statusLabel("in_progress").toUpperCase(), not_started: "NOT STARTED", no_ticket: "NO TICKET YET", epic_missing: "EPIC NOT FOUND",
 };
 export const PHASE_TONE: Record<GoalPhaseStatus, Tone> = {
-  done: "ok", dropped: "neutral", waiting: STATUS_TONE.pending_user_verification, blocked: STATUS_TONE.blocked, in_progress: STATUS_TONE.in_progress,
+  done: "ok", dropped: STATUS_TONE.wont_fix, waiting: STATUS_TONE.pending_user_verification, blocked: STATUS_TONE.blocked, in_progress: STATUS_TONE.in_progress,
   not_started: "neutral", no_ticket: "neutral", epic_missing: "danger",
 };
 
@@ -50,20 +51,30 @@ export function toggledOpen(query: URLSearchParams, key: string): string | null 
   return next.length ? next.join(",") : null;
 }
 
-/** The values of `all` that `present` holds, in `all`'s order: chips only for what the data has (review F7). */
-function present<V extends string>(all: readonly V[], values: Iterable<string>): V[] {
-  const have = new Set(values);
+/** The values written under `key` in the URL, as written. */
+function inUrl(query: URLSearchParams, key: string): string[] {
+  return (query.get(key) ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+}
+
+/**
+ * The values of `all` that the data holds or the URL chose under `key`, in `all`'s order. Chips are only
+ * for what the data has (review F7), but a chosen value stays a chip and keeps filtering when a poll's
+ * answer no longer has it (review F13): its rows then show none, and its chip can be cleared.
+ */
+function present<V extends string>(all: readonly V[], values: Iterable<string>, query: URLSearchParams, key: string): V[] {
+  const have = new Set([...values, ...inUrl(query, key)]);
   return all.filter((v) => have.has(v));
 }
 
-/** The goal cards' Project chips (`?project=alpaca`), from the projects in the answer. */
-export function goalFilters(goals: readonly GoalFile[]): FilterVariable<GoalFile>[] {
-  return [{ key: "project", label: "Project", field: "project", values: projectValues([...new Set(goals.map((g) => g.project))]) }];
+/** The goal cards' Project chips (`?project=alpaca`): the projects in the answer, then any chosen in the URL that it no longer has. */
+export function goalFilters(goals: readonly GoalFile[], query: URLSearchParams): FilterVariable<GoalFile>[] {
+  return [{ key: "project", label: "Project", field: "project", values: projectValues([...new Set([...goals.map((g) => g.project), ...inUrl(query, "project")])]) }];
 }
 
-/** The phase rows' Phase status chips (`?phase=waiting,blocked`), for the statuses the phases have. */
-export function phaseFilters(phases: readonly GoalPhase[]): FilterVariable<GoalPhase>[] {
-  return [{ key: "phase", label: "Phase status", field: "status", values: present(PHASE_STATUSES, phases.map((p) => p.status)).map((s) => ({ value: s, label: PHASE_WORD[s] })) }];
+/** The phase rows' Phase status chips (`?phase=waiting,blocked`), for the statuses the phases have or the URL chose. */
+export function phaseFilters(phases: readonly GoalPhase[], query: URLSearchParams): FilterVariable<GoalPhase>[] {
+  const statuses = present(PHASE_STATUSES, phases.map((p) => p.status), query, "phase");
+  return [{ key: "phase", label: "Phase status", field: "status", values: statuses.map((s) => ({ value: s, label: PHASE_WORD[s] })) }];
 }
 
 const PRIORITIES: readonly TicketPriority[] = ["critical", "high", "medium", "low"];
@@ -75,14 +86,16 @@ export const WORK_PREFIX = "work.";
 
 /**
  * The work rows' chips: Status, Priority and Type, as `?work.status=blocked&work.priority=high&work.type=bug`,
- * each for the values the work rows have (review F7).
+ * each for the values the work rows have or the URL chose (review F7, F13).
  */
-export function workFilters(work: readonly GoalWork[]): FilterVariable<GoalWork>[] {
-  const statuses = present(Object.keys(STATUS_LABEL) as (keyof typeof STATUS_LABEL)[], work.map((w) => w.status));
+export function workFilters(work: readonly GoalWork[], query: URLSearchParams): FilterVariable<GoalWork>[] {
+  const statuses = present(Object.keys(STATUS_LABEL) as (keyof typeof STATUS_LABEL)[], work.map((w) => w.status), query, WORK_PREFIX + "status");
+  const priorities = present(PRIORITIES, work.map((w) => w.priority), query, WORK_PREFIX + "priority");
+  const types = present(TYPES, work.map((w) => w.ticket_type), query, WORK_PREFIX + "type");
   return prefixed<GoalWork>([
     { key: "status", label: "Status", field: "status", values: statuses.map((v) => ({ value: v, label: STATUS_LABEL[v] })) },
-    { key: "priority", label: "Priority", field: "priority", values: present(PRIORITIES, work.map((w) => w.priority)).map((v) => ({ value: v, label: capital(v) })) },
-    { key: "type", label: "Type", field: "ticket_type", values: present(TYPES, work.map((w) => w.ticket_type)).map((v) => ({ value: v, label: capital(v) })) },
+    { key: "priority", label: "Priority", field: "priority", values: priorities.map((v) => ({ value: v, label: capital(v) })) },
+    { key: "type", label: "Type", field: "ticket_type", values: types.map((v) => ({ value: v, label: capital(v) })) },
   ], WORK_PREFIX);
 }
 
@@ -104,6 +117,18 @@ export const WORK_SORTS: readonly SortOption<GoalWork>[] = [
     compare: (a, b, dir) => compareBy<GoalWork>((w) => w.updated_at || w.created_at || null)(a, b, dir) || idOrder(a, b) },
   { value: "id", label: "Id", asc: "Lowest first", desc: "Highest first", defaultDir: "asc", compare: (a, b, dir) => idOrder(a, b) * dir },
 ];
+
+/**
+ * `?work=open|closed`: the Filter work button's choice (review F14), so Back and a reload keep it. With no
+ * value the controls open on their own while the URL sets a work chip or a sort other than the default.
+ */
+export const WORK_OPEN_KEY = "work";
+
+/** Whether the work controls show open: the URL's choice, else whether a work chip or non-default work sort is set. */
+export function workControlsOpen(query: URLSearchParams, filters: readonly FilterVariable<GoalWork>[]): boolean {
+  const chosen = query.get(WORK_OPEN_KEY);
+  return chosen === "open" ? true : chosen === "closed" ? false : workControlsSet(query, filters);
+}
 
 /** Whether the URL sets a work chip or a work sort other than the default (priority, critical first): the work controls then show open. */
 export function workControlsSet(query: URLSearchParams, filters: readonly FilterVariable<GoalWork>[]): boolean {

@@ -26,8 +26,8 @@ from pathlib import Path
 
 from server import goals
 from server.app import Request, register
-from server.routes.common import (Fail, answers, checked, fresh_resolver, has_tickets_db, project_or_404,
-                                  projects_in_order, ticket_db)
+from server.routes.common import (Fail, answers, checked, fresh_resolver, project_or_404, projects_in_order,
+                                  ticket_db)
 
 EPIC_FIELDS = ("id", "title", "status", "priority")
 WORK_FIELDS = ("id", "title", "status", "priority", "ticket_type", "created_at", "updated_at", "findings_open")
@@ -36,6 +36,12 @@ WORK_FIELDS = ("id", "title", "status", "priority", "ticket_type", "created_at",
 def _id_key(ticket_id: str) -> list:
     """An id's sort key with its numbers as numbers, so TBOT-D1-999 comes before TBOT-D1-1000."""
     return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", ticket_id or "")]
+
+
+def has_tickets_db(pr, project: dict) -> bool:
+    """common.has_tickets_db's question (a read never creates a tickets.db) through goals.is_file, so a
+    tickets.db that cannot be looked at raises OSError, reported, instead of reading as absent."""
+    return goals.is_file(pr.get_ticket_db_path(project["name"]))
 
 
 def phase_of(name: str, phase: dict, tickets: bool) -> dict:
@@ -72,7 +78,7 @@ def list_goals(req: Request) -> tuple[int, dict]:
     for project in projects:
         problems: list[str] = []
         try:
-            if not Path(project["path"]).is_dir():
+            if not goals.is_dir(project["path"]):
                 continue
             tickets = has_tickets_db(pr, project)
             files = goals.find_goal_files(project["path"], problems)

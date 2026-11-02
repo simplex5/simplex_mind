@@ -16,7 +16,7 @@ import { TopBar } from "../shell/TopBar";
 import { kitMono } from "../shell/kit";
 import {
   CARD_PREFIX, CARD_SORTS, goalFilters, OPEN_KEY, openKeys, PHASE_PREFIX, PHASE_SORTS, PHASE_TONE, PHASE_WORD, phaseFilters, phaseKey, toggledOpen,
-  workControlsSet, workFilters, WORK_PREFIX, WORK_SORTS,
+  workControlsOpen, workFilters, WORK_OPEN_KEY, WORK_PREFIX, WORK_SORTS,
 } from "./model";
 
 export const EMPTY_LINE = "No goal.md found in any project.";
@@ -91,7 +91,8 @@ function PhaseDetail({ phase, query, workVars }: { phase: GoalPhase; query: URLS
       {phase.epic && (
         <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
           <span style={kitMono}>Epic</span>
-          <TicketLink id={phase.epic} />
+          {/* an epic not in tickets.db has no Board panel to open (review F12); a merged one still has its ticket */}
+          {phase.epic_ticket ? <TicketLink id={phase.epic} /> : <span data-testid="epic-id" style={{ ...MONO, color: "var(--lavender)" }}>{phase.epic}</span>}
           {phase.epic_ticket && <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{phase.epic_ticket.title}</span>}
         </div>
       )}
@@ -160,18 +161,18 @@ function GoalErrors({ errors }: { errors: readonly GoalError[] }) {
 
 /**
  * The work rows' chips and sort behind one FILTER WORK button (review F7), closed by default and open on
- * its own while the URL sets a work chip or a sort other than the default; a click opens or closes it.
+ * its own while the URL sets a work chip or a sort other than the default; a click opens or closes it,
+ * written to the URL as `work=open|closed` (review F14), so Back and a reload keep it.
  */
 function WorkControls({ query, workVars }: { query: URLSearchParams; workVars: readonly FilterVariable<GoalWork>[] }) {
-  const [shown, setShown] = React.useState<boolean | null>(null);
-  const open = shown ?? workControlsSet(query, workVars);
+  const open = workControlsOpen(query, workVars);
   const set = chosenCount(query, workVars);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div>
         <Button size="sm" variant="ghost" icon={<Icon icon={ListFilter} size={14} />} aria-expanded={open} data-testid="work-controls-toggle"
           aria-label={"Filter work" + (set ? " · " + set + " set" : "")} title={open ? "Hide the work filters and sort" : "Filter and sort the work rows inside every phase"}
-          style={set ? { color: "var(--phosphor)" } : undefined} onClick={() => setShown(!open)}>{"Filter work" + (set ? " · " + set : "")}</Button>
+          style={set ? { color: "var(--phosphor)" } : undefined} onClick={() => setQuery({ [WORK_OPEN_KEY]: open ? "closed" : "open" })}>{"Filter work" + (set ? " · " + set : "")}</Button>
       </div>
       {open && (
         <div data-testid="work-controls" style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
@@ -189,7 +190,7 @@ function WorkControls({ query, workVars }: { query: URLSearchParams; workVars: r
  * (`<project>:<phase index>:<goal file>`), `project=` and `phase=` the cards' and phases' chips,
  * `cards.sort=`/`cards.dir=` and `phase.sort=`/`phase.dir=` their sorts, and `work.status=`,
  * `work.priority=`, `work.type=`, `work.sort=` and `work.dir=` the work rows' chips and sort inside every
- * dropdown. Every chip group holds only the values the answer has. Opening a phase swaps the entry, as a
+ * dropdown, and `work=open|closed` whether those controls show. Every chip group holds only the values the answer has. Opening a phase swaps the entry, as a
  * filter does.
  */
 export function GoalsScreen() {
@@ -197,9 +198,9 @@ export function GoalsScreen() {
   const { data, error } = usePoll<GoalsAnswer>("/api/goals", 5000);
   const all = data && Array.isArray(data.goals) ? data.goals : [];   // a malformed answer reads as no goals, not a crash
   const errors = data && Array.isArray(data.errors) ? data.errors : [];
-  const projectVars = withValues(goalFilters(all));
-  const phaseVars = withValues(phaseFilters(all.flatMap((g) => g.phases)));
-  const workVars = withValues(workFilters(all.flatMap((g) => g.phases.flatMap((p) => p.work))));
+  const projectVars = withValues(goalFilters(all, query));
+  const phaseVars = withValues(phaseFilters(all.flatMap((g) => g.phases), query));
+  const workVars = withValues(workFilters(all.flatMap((g) => g.phases.flatMap((p) => p.work)), query));
   const goals = sortItems(applyFilters(all, projectVars, query), query, CARD_SORTS, CARD_PREFIX);
   const open = openKeys(query);
   const main = useScrollMemory<HTMLElement>("goals", data !== null);

@@ -406,19 +406,56 @@ def test_a_merged_epic_is_epic_missing_and_still_shown(world, live, tmp_brain):
     assert phase["epic_ticket"] == {"id": old, "title": "an old epic", "status": "merged", "priority": "medium"}
 
 
+def stat_denied(monkeypatch, *paths: Path) -> None:
+    """goals._stat raises PermissionError for these paths, as a dropped mount or a chmod would, on any Python."""
+    denied = {str(p) for p in paths}
+    real_stat = goals._stat
+
+    def _stat(path):
+        if str(path) in denied:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_stat(path)
+    monkeypatch.setattr(goals, "_stat", _stat)
+
+
+def test_a_goal_file_that_cannot_be_looked_at_is_reported_on_any_python(tmp_path, monkeypatch):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "goal.md").write_text("# g\n")
+    stat_denied(monkeypatch, plain / "goal.md")
+    problems: list[str] = []
+    assert goals.find_goal_files(plain, problems) == []
+    assert problems == [f"{plain / 'goal.md'}: PermissionError: [Errno 13] Permission denied: '{plain / 'goal.md'}'"]
+
+
+def test_the_checks_tell_absent_from_unreadable(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("x")
+    assert (goals.is_file(tmp_path / "f"), goals.is_dir(tmp_path / "f")) == (True, False)
+    assert (goals.is_file(tmp_path), goals.is_dir(tmp_path)) == (False, True)
+    assert goals.is_file(tmp_path / "none") is False and goals.is_file(tmp_path / "f" / "under-a-file") is False
+    stat_denied(monkeypatch, tmp_path / "f")
+    with pytest.raises(PermissionError):
+        goals.is_file(tmp_path / "f")
+
+
 def test_a_project_that_cannot_be_looked_at_is_an_error_and_the_others_answer(world, live, monkeypatch):
     _, _, alpha, _, _ = world
-    real_is_dir = Path.is_dir
-
-    def is_dir(self, *args, **kwargs):
-        if self == alpha:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real_is_dir(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "is_dir", is_dir)
+    stat_denied(monkeypatch, alpha)
     status, body = get(live, "/api/goals")
     assert status == 200 and [g["project"] for g in body["goals"]] == ["beta"]
     assert body["errors"] == [{"project": "alpha", "error": f"{alpha}: PermissionError: [Errno 13] Permission denied: "
                                                             f"'{alpha}'"}]
+
+
+def test_a_tickets_db_that_cannot_be_looked_at_is_an_error_not_epic_missing(world, live, monkeypatch):
+    _, pr, alpha, _, _ = world
+    db = Path(pr.get_ticket_db_path("alpha"))
+    assert db.is_file()
+    stat_denied(monkeypatch, db)
+    status, body = get(live, "/api/goals")
+    assert status == 200 and [g["project"] for g in body["goals"]] == ["beta"]
+    assert body["errors"] == [{"project": "alpha", "error": f"{alpha}: PermissionError: [Errno 13] Permission denied: "
+                                                            f"'{db}'"}]
 
 
 def test_an_unreadable_worktree_is_an_error_and_the_rest_answer(world, live, locked):
