@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-02_goals-screen-manual-tests_reviewed.md`. Ticket DASH-D1-076 closes only on your marks.
 
-**Verified against:** 272580d9e9bd90c969948d3d68029f5a2dc7c4a8
+**Verified against:** ec329276047e65f92128b7eeba8058e3cb0ae303
 **Covers:** server/goals.py, server/routes/goals.py, web/src/goals, web/src/App.tsx, web/src/shell/Shell.tsx, web/dist
 **Branch under test:** develop of simplex_dashboard (`/home/simplex/projects/simplex_dashboard`). This check is
 only valid on a checkout that carries the code: a different branch runs different code.
@@ -147,7 +147,9 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 - Not covered here: an unreadable folder or tickets database as an error line (automated tests force it).
 - Open follow-ups, not part of this check: DASH-D1-077 (one web test that cannot fail) and DASH-D1-078 (one server
   test that would fail on Python 3.14).
-- Your running dashboard on 4317 still serves the old code until you restart it (`simplex-dashboard`).
+- Your running dashboard on 4317 still serves the old code (Goals says it cannot load) until you stop it and start it
+  again: `simplex-dashboard` alone reuses a server that is already running, so stop that one first (Ctrl-C in its
+  terminal, or `pkill -f 'bin/simplex-dashboard'` when it has none), then run `simplex-dashboard`.
 
 ## Dev command appendix
 
