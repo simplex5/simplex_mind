@@ -431,13 +431,15 @@ M built in one go by `implementer-m` and reviewed once by `code-reviewer-m`, L a
 `implementer-l` with a final review by `code-reviewer-l`; pieces strictly in order; fix rounds capped
 at 2, re-checked by `rechecker`; briefs with Why, Who else uses this, Earlier pieces and a Seen, not
 touched report section; the size variants carry the models, Haiku high for S and the rechecker,
-Opus medium for M, Opus high for L; three brief templates); parts
+Opus medium for M, Opus high for L; three brief templates; since SIMP-D1-202, 2026-11-04, the
+agent guard enforces the size on sized launches: a sized agent is refused when its ticket has no size
+or one its variant does not serve, or when it names no ticket); parts
 of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off for this repo in
 `.claude/settings.json`. Papers (briefs, reports, diff packages) live in
 `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, ignored by git (SIMP-D1-088, 2026-10-15; config key `work_dir` moves every folder under one root), never cleaned automatically;
 `simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
 `Agent|Write|Skill`) refuses a launch that sets its own model or effort and an agent type with no
-definition file (`Explore`, `Plan` and `claude-code-guide` excepted), and since C12a (SIMP-D1-131) a
+definition file (`Explore`, `Plan` and `claude-code-guide` excepted), since SIMP-D1-202 a sized agent that names no ticket or whose ticket has no size or one its variant does not serve, and since C12a (SIMP-D1-131) a
 generated `<project>--` agent or skill of a project other than the session's own (every one in a
 branch-mode session), logs every launch to hooks.db `agent_launches` (`simplex agents` shows the log)
 and every Skill call to `hook_events`, and keeps the Write-tool calls of report-only agents

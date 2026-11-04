@@ -19,6 +19,17 @@ Agent (a launch):
   ALLOW_WITHOUT_FILE. A definition is looked for in `.claude/agents/` of the
   project and of the brain, in `~/.claude/agents/`, and, for a `plugin:name`
   type, in that installed plugin's `agents/` folder.
+- DENIED, last and only for a sized agent that has a definition, when the
+  launch's work ticket has no size or one the variant does not serve
+  (SIMP-D1-202, user decision 2026-11-04). A sized agent is a `<base>-s/-m/-l`
+  type loaded from a `.claude/agents/` folder of the project or the brain, and
+  the `rechecker`. The work ticket is the first id in the description, else the
+  first in the prompt; a launch that names none is refused. The ticket is read
+  read-only from the database its prefix routes to (never the active project's).
+  A ticket of size T expects the `-t` variant when its base declares it, else
+  the smallest declared one larger, else the largest declared (the skill's rule
+  for a partly sized project role). `code-reviewer-*` must match exactly and the
+  `rechecker` serves M and L only: an S ticket gets no review agent.
 - Every decision is one row in hooks.db `agent_launches` (type, the ticket ids
   named in the launch, the model and effort the file sets, launched/refused), so
   agent use can be seen afterwards (`simplex agents`) and the protocol gate can
@@ -76,10 +87,17 @@ Accepted limits:
   launch is logged with the reason `definition-file:no-model` / `:no-effort` so
   `simplex agents` shows it. tests/test_agent_definitions.py holds the brain's
   own files to both.
+- The size rule trusts the first ticket id in the description to be the work
+  ticket: a launch whose description cites another ticket first is checked
+  against that one. It sees only the size on the ticket, not whether the work
+  fits it. Any brain or project definition whose name ends in `-s`, `-m` or `-l`
+  is taken for a size variant. A database read that fails (locked past the
+  timeout, a corrupt file) degrades the hook and the launch goes ahead.
 """
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -106,6 +124,14 @@ OWN_SETTINGS = ("model", "effort")
 # Same pattern as conversation_db.TICKET_RE (a test holds the two equal).
 TICKET_RE = re.compile(r'\b[A-Z]{2,}-[A-Z0-9]+-[0-9]+\b')
 HOOK = "agent_guard"
+# The size rule (SIMP-D1-202). Same names as project_relay.manifest.SIZE_NAMES
+# (a test holds the two equal; the manifest module imports yaml, too slow for a hook).
+SIZE_NAMES = ("s", "m", "l")
+RECHECKER = "rechecker"
+RECHECKER_SIZES = ("M", "L")
+REVIEWER_BASE = "code-reviewer"
+NO_SIZE = ""               # ticket_size(): the ticket exists and has no size
+DB_TIMEOUT_S = 2.0
 
 
 def parse_definition(path: Path) -> dict:
@@ -243,10 +269,110 @@ def decide_project(kind: str, name: str, current):
         f"then start a new session.")}
 
 
+def ticket_size(ticket_id: str):
+    """The size of one ticket, read from the database its id's prefix routes to.
+
+    Returns "S", "M" or "L"; NO_SIZE ("") when the ticket exists without a size
+    (or its database predates the size column); None when it is not found (an
+    unknown prefix, no database file, no row with that id). Never falls back to
+    the active project. Opens the database read-only, so it creates nothing; a
+    genuine read error (locked past the timeout, a corrupt file) raises.
+    """
+    project = project_resolver.infer_project_from_prefix(ticket_id or "")
+    if not project:
+        return None
+    path = project_resolver.get_ticket_db_path(project)
+    if not path.is_file():
+        return None
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT_S)
+    try:
+        cur = con.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        size = dict(zip((c[0] for c in cur.description), row)).get("size")
+    finally:
+        con.close()
+    size = str(size or "").strip().upper()
+    return size if size in ("S", "M", "L") else NO_SIZE
+
+
+def size_variant(agent_type: str, definition):
+    """(base, x) for a sized agent: a `<base>-<x>` type, x in SIZE_NAMES, whose
+    definition is a brain or project one; (RECHECKER, None) for the rechecker;
+    None for every other agent."""
+    if not definition or definition.get("source") != "project":
+        return None
+    if agent_type == RECHECKER:
+        return (RECHECKER, None)
+    base, sep, x = agent_type.rpartition("-")
+    if sep and base and x in SIZE_NAMES:
+        return (base, x)
+    return None
+
+
+def _work_ticket(tool_input: dict):
+    """The launch's work ticket: the first id in the description, else in the prompt."""
+    for key in ("description", "prompt"):
+        found = TICKET_RE.search(str(tool_input.get(key) or ""))
+        if found:
+            return found.group(0)
+    return None
+
+
+def expected_variant(base: str, size: str, definitions: dict):
+    """The `<base>-<x>` agent that serves a ticket of `size`: x when declared, else the
+    smallest declared size larger, else the largest declared (SKILL.md section 1)."""
+    declared = [x for x in SIZE_NAMES
+                if (definitions.get(f"{base}-{x}") or {}).get("source") == "project"]
+    want = size.lower()
+    if not declared or want in declared:
+        return f"{base}-{want}"
+    larger = [x for x in declared if SIZE_NAMES.index(x) > SIZE_NAMES.index(want)]
+    return f"{base}-{larger[0] if larger else declared[-1]}"
+
+
+def decide_size(agent_type: str, variant, tool_input: dict, definitions: dict, lookup):
+    """The size rule for one sized launch: None when it passes, else (reason, message)."""
+    base, x = variant
+    tid = _work_ticket(tool_input)
+    if tid is None:
+        return ("size-no-ticket", (
+            f"'{agent_type}' is a sized agent: sized agents are launched only for a ticket that "
+            f"has a size. Name the work ticket's id in the launch description (the first id in "
+            f"it is the one checked), then launch it again."))
+    size = lookup(tid)
+    if size is None:
+        return ("size-ticket-not-found", (
+            f"'{agent_type}' names {tid}, which is in no ticket database on this machine. Name "
+            f"the work ticket's id first in the launch description."))
+    if size == NO_SIZE:
+        return ("size-unset", (
+            f"{tid} has no size, so no variant of '{agent_type}' can be chosen. Size it first: "
+            f"`python3 src/utils/agent_skills/tickets/ticket_update.py --id {tid} --size S|M|L "
+            f"--note \"Size <X>: <reason>\"`, then launch the variant for that size."))
+    reviewer = base == RECHECKER or base == REVIEWER_BASE
+    if reviewer and size == "S":
+        who = "the rechecker" if base == RECHECKER else f"'{agent_type}'"
+        return ("size-mismatch", (
+            f"{tid} is size S; S tickets get no review agent, so {who} is not launched for it. "
+            f"Re-size the ticket to M first if it needs one."))
+    if base == RECHECKER:
+        return None if size in RECHECKER_SIZES else ("size-mismatch", (
+            f"{tid} is size {size}; the rechecker serves M and L only."))
+    expected = f"{base}-{size.lower()}" if reviewer else expected_variant(base, size, definitions)
+    if expected == agent_type:
+        return None
+    return ("size-mismatch", (
+        f"{tid} is size {size}; '{agent_type}' is the {x.upper()} variant; use '{expected}'."))
+
+
 def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_definition,
-                  current=None) -> dict:
+                  current=None, ticket_size=None) -> dict:
     """Pure decision for one Agent call. `current` returns the session's project
-    for the project rule (decide_project); None leaves the rule out.
+    for the project rule (decide_project); None leaves the rule out. `ticket_size`
+    returns a ticket's size (as ticket_size() above) for the size rule, called only
+    for a sized agent; None leaves the rule out.
 
     Returns {kind: 'allow'|'deny', reason, agent_type, model, effort, message}
     (and `marker` for a refusal by the project rule).
@@ -274,6 +400,11 @@ def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_defi
         missing = [k for k in OWN_SETTINGS if (definition.get(k) or "inherit") == "inherit"]
         if missing:
             out["reason"] = "definition-file:" + ",".join(f"no-{k}" for k in missing)
+        variant = size_variant(agent_type, definition) if ticket_size is not None else None
+        if variant:
+            refused = decide_size(agent_type, variant, tool_input, definitions, ticket_size)
+            if refused:
+                out.update(kind="deny", reason=refused[0], message=refused[1])
         return out
     if agent_type in ALLOW_WITHOUT_FILE:
         out["reason"] = "allow-list"
@@ -391,7 +522,7 @@ def main() -> int:
         definitions = load_definitions(
             definition_dirs(os.environ.get("CLAUDE_PROJECT_DIR")))
         if tool == "Agent":
-            d = decide_launch(tool_input, definitions, current=_current)
+            d = decide_launch(tool_input, definitions, current=_current, ticket_size=ticket_size)
             hook_state.log_launch(
                 session_id, d["agent_type"],
                 "launched" if d["kind"] == "allow" else "refused", reason=d["reason"],

@@ -43,9 +43,9 @@ overrule it; a size changes only by the same command with a new reason.
 
 | Size | When | Who builds | Review | Fix rounds |
 |---|---|---|---|---|
-| **S** | One or two files; the brief can state every change exactly; no design choice; no stored-data, schema or migration change; no guard, hook or security logic | `implementer-s` (brain) / `project-implementer-s` or the project's `<project>--<role>-s` | none: the orchestrator reads the diff and the test output | none |
-| **M** | One coherent change, one repo, that one implementer builds in one go | `implementer-m` / `project-implementer-m` / `<project>--<role>-m` | one, at the end, by `code-reviewer-m` | at most 2, re-checked by `rechecker` |
-| **L** | Needs more than one implementer run: a schema or data migration, several subsystems, more than one repo, or guard logic with many callers | `implementer-l` / `project-implementer-l` / `<project>--<role>-l` | only after a piece a later piece builds on (below), and one final review by `code-reviewer-l` | at most 2 per review, re-checked by `rechecker` |
+| **S** | At most 2 files and about 50 changed lines; the brief can state every change exactly; no design choice; no stored-data, schema or migration change; no guard, hook or security logic | `implementer-s` (brain) / `project-implementer-s` or the project's `<project>--<role>-s` | none: the orchestrator reads the diff and the test output | none |
+| **M** | One coherent change in one repo, at most about 10 files, that one implementer builds in one go | `implementer-m` / `project-implementer-m` / `<project>--<role>-m` | one, at the end, by `code-reviewer-m` | at most 2, re-checked by `rechecker` |
+| **L** | Anything larger than M, or any risky kind that needs more than one implementer run: a schema or data migration, several subsystems, more than one repo, or guard logic with many callers | `implementer-l` / `project-implementer-l` / `<project>--<role>-l` | only after a piece a later piece builds on (below), and one final review by `code-reviewer-l` | at most 2 per review, re-checked by `rechecker` |
 
 - **S and M are one piece.** Only L is split, into **at most 3 pieces**. Work that seems to need
   more than 3 is more than one ticket: split the ticket, not the work.
@@ -62,6 +62,12 @@ overrule it; a size changes only by the same command with a new reason.
 - The orchestrator builds a piece itself in one other case only: work that needs tools no available
   implementer has. It then writes the report file itself and says so in the ticket note; the review
   (on M and L) stays with a separate agent.
+- **The numbers are estimates**, not measurements (user decision 2026-11-04, SIMP-D1-202):
+  revisit them after a few tickets with `simplex cost`.
+- **The agent guard checks the size.** A launch of a sized agent (`*-s`, `*-m`, `*-l`, and the
+  `rechecker`) is refused when the first ticket id in its description (else its prompt) names a
+  ticket with no size, or one whose size the variant does not serve; one that names no ticket is
+  refused too. The refusal names the ticket, its size and the variant to use.
 
 ## 2. Strict sequence (user decision 2026-11-04)
 
@@ -115,8 +121,10 @@ transcript or an earlier report into a prompt. Never make an agent read a whole 
    dispatch note. The base comes from the ticket's own checkout; when the implementer works in a
    worktree, run the command from that worktree or pass `--repo <worktree>`. The `checkout:` line
    names the checkout it read; check it before the dispatch note.
-2. **Brief** (section 3), then **dispatch** the size's implementer. Note the dispatch on the ticket
-   (agent id, scratch folder, base).
+2. **Brief** (section 3), then **dispatch** the size's implementer. Every sized launch (implementer,
+   reviewer, rechecker) puts the work ticket's id first in its `description`: the agent guard checks the
+   size against the first ticket id there, and only with none there against the first in the prompt.
+   Note the dispatch on the ticket (agent id, scratch folder, base).
 3. **The status word** the implementer returns:
    - `DONE`: go on to step 4.
    - `DONE_WITH_CONCERNS`: read the concerns. One about correctness or scope is settled first (on S

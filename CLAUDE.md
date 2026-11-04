@@ -932,13 +932,16 @@ is written at the moment it happens, never in a batch at the end:
   in tokens.
 - **Sized to the ticket (SIMP-D1-200, user decisions 2026-11-04).** Before any brief, every
   delegated ticket gets a size with `ticket_update.py --size S|M|L` and a one-line reason:
-  **S** (one or two files, every change stated exactly, no design choice, no schema, guard or
-  security logic) is built by `implementer-s` with no review agent; **M** (one coherent change,
-  one repo) is built in one go by `implementer-m` and reviewed once at the end by
-  `code-reviewer-m`; **L** (migrations, several subsystems, more than one repo) is at most 3
-  pieces built by `implementer-l`, reviewed only after a piece a later piece builds on, then once
+  **S** (at most 2 files and about 50 changed lines, every change stated exactly, no design
+  choice, no schema, guard or security logic) is built by `implementer-s` with no review agent;
+  **M** (one coherent change, one repo, at most about 10 files) is built in one go by
+  `implementer-m` and reviewed once at the end by `code-reviewer-m`; **L** (anything larger, or
+  migrations, several subsystems, more than one repo) is at most 3 pieces built by
+  `implementer-l`, reviewed only after a piece a later piece builds on, then once
   as a whole by `code-reviewer-l`. Fix rounds stop after 2 per review; each re-check goes to
-  `rechecker`. The size picks the agent variant, and the variant carries the model.
+  `rechecker`. The size picks the agent variant, and the variant carries the model. The agent
+  guard refuses a sized agent's launch whose ticket has no size or a size its variant does not
+  serve, or that names no ticket (SIMP-D1-202).
 - **Strict sequence.** No piece starts until the previous one is built, reviewed when its size
   calls for it, fixed and committed, in any repo or worktree. Each brief names the earlier pieces'
   commits, reports and diffs, and the implementer reads them before building (no agent works blind
@@ -1227,7 +1230,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
-    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
+    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
     ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
     ├── project_db_git.py              ← merge driver and simplex project db setup/pull/status for commit_db projects
     ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)

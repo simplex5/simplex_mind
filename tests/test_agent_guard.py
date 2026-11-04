@@ -552,6 +552,209 @@ def test_generated_names_split_back_into_their_project(env, projects):
     assert agent_guard.name_project(definition["name"]) == "alpha"
 
 
+# ------------------------------------------------------------------ the size rule (SIMP-D1-202)
+
+SIZED = ("implementer-s", "implementer-m", "implementer-l", "code-reviewer-m", "code-reviewer-l",
+         "rechecker")
+
+
+def _write_agent(folder, name):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.md").write_text(
+        f"---\nname: {name}\nmodel: opus\neffort: high\n---\n", encoding="utf-8")
+
+
+def _ticket_db(path, rows, with_size=True):
+    """A minimal tickets.db: (id, size) rows; with_size=False is a database from before v6."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    try:
+        if with_size:
+            con.execute("CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, size TEXT)")
+            con.executemany("INSERT INTO tickets (id, title, size) VALUES (?, 't', ?)", rows)
+        else:
+            con.execute("CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT)")
+            con.executemany("INSERT INTO tickets (id, title) VALUES (?, 't')", [(r[0],) for r in rows])
+        con.commit()
+    finally:
+        con.close()
+
+
+@pytest.fixture
+def sized(env, projects, monkeypatch):
+    """The brain's sized agents on disk; alpha's tickets.db holds one ticket per size and one
+    unsized; the brain (SIMP) database path points into the temp brain."""
+    for name in SIZED:
+        _write_agent(env.brain / ".claude" / "agents", name)
+    monkeypatch.setitem(project_resolver._SIMPLEX_MIND_ENTRY, "path", str(env.brain))
+    _ticket_db(env.tmp / "alpha" / "database" / "tickets.db", [
+        ("ALPH-T9-001", "S"), ("ALPH-T9-002", "M"), ("ALPH-T9-003", "L"), ("ALPH-T9-004", None)])
+    projects.stamp("alpha")
+
+    def launch(agent_type, description="", prompt="x", **extra):
+        return env.run(tool_input={"subagent_type": agent_type, "description": description,
+                                   "prompt": prompt, **extra})
+    return launch
+
+
+def test_small_variant_on_a_large_ticket_is_refused_and_logged(env, sized):
+    rc, out = sized("implementer-s", "Build ALPH-T9-003 piece 1")
+    assert rc == 0 and _is_deny(out)
+    assert out["systemMessage"] == "[agent-guard: refused launch of 'implementer-s': size-mismatch]"
+    assert "ALPH-T9-003 is size L" in _reason(out) and "use 'implementer-l'" in _reason(out)
+    (row,) = env.launches()
+    assert (row["agent_type"], row["outcome"], row["reason"]) == ("implementer-s", "refused", "size-mismatch")
+    assert row["ticket"] == "ALPH-T9-003"
+    assert env.events()[-1] == ("fired", "launch:implementer-s:size-mismatch")
+
+
+def test_matching_variant_launches_with_todays_reason(env, sized):
+    rc, out = sized("implementer-m", "Build ALPH-T9-002")
+    assert rc == 0 and out is None
+    (row,) = env.launches()
+    assert (row["outcome"], row["reason"]) == ("launched", "definition-file")
+
+
+def test_ticket_without_a_size_is_refused_with_the_command(env, sized):
+    _, out = sized("implementer-m", "Build ALPH-T9-004")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "size-unset"
+    assert ("python3 src/utils/agent_skills/tickets/ticket_update.py --id ALPH-T9-004 --size S|M|L "
+            '--note "Size <X>: <reason>"') in _reason(out)
+
+
+def test_sized_launch_naming_no_ticket_is_refused(env, sized):
+    _, out = sized("implementer-m", "Build the thing", "no id here")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "size-no-ticket"
+    assert "launch description" in _reason(out)
+
+
+@pytest.mark.parametrize("tid", ["ZZZZ-T9-001", "ALPH-T9-099", "SIMP-T9-001"])
+def test_ticket_in_no_database_is_refused(env, sized, tid):
+    """An unregistered prefix, a registered one with no such row, and a database that does not exist."""
+    _, out = sized("implementer-m", f"Build {tid}")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "size-ticket-not-found"
+    assert tid in _reason(out)
+
+
+def test_first_id_in_the_description_wins_else_the_prompts(env, sized):
+    _, out = sized("implementer-m", "Build ALPH-T9-002 (see ALPH-T9-003)", "ALPH-T9-001 first")
+    assert out is None
+    _, out = sized("implementer-m", "Build it", "Work ALPH-T9-003, then ALPH-T9-002")
+    assert _is_deny(out) and "ALPH-T9-003 is size L" in _reason(out)
+
+
+@pytest.mark.parametrize("agent_type, tid, allowed", [
+    ("code-reviewer-m", "ALPH-T9-001", False), ("code-reviewer-l", "ALPH-T9-002", False),
+    ("code-reviewer-m", "ALPH-T9-002", True), ("code-reviewer-l", "ALPH-T9-003", True),
+    ("rechecker", "ALPH-T9-001", False), ("rechecker", "ALPH-T9-002", True),
+    ("rechecker", "ALPH-T9-003", True),
+])
+def test_review_roles(env, sized, agent_type, tid, allowed):
+    _, out = sized(agent_type, f"Review {tid}")
+    assert (out is None) is allowed
+    if not allowed:
+        assert env.launches()[-1]["reason"] == "size-mismatch"
+        if tid == "ALPH-T9-001":
+            assert "S tickets get no review agent" in _reason(out) and "Re-size the ticket to M first" in _reason(out)
+        else:
+            assert "use 'code-reviewer-m'" in _reason(out)
+
+
+@pytest.mark.parametrize("declared, launched, tid, allowed", [
+    (("m", "l"), "m", "ALPH-T9-001", True),     # S ticket, no -s: the smallest larger
+    (("m", "l"), "l", "ALPH-T9-001", False),
+    (("s",), "s", "ALPH-T9-003", True),          # L ticket, only -s: the largest declared
+    (("s", "m", "l"), "m", "ALPH-T9-002", True),
+    (("s", "m", "l"), "l", "ALPH-T9-002", False),
+    (("s", "m", "l"), "s", "ALPH-T9-001", True),
+])
+def test_partly_sized_project_role(env, sized, declared, launched, tid, allowed):
+    for x in declared:
+        _write_agent(env.brain / ".claude" / "agents", f"alpha--builder-{x}")
+    _, out = sized(f"alpha--builder-{launched}", f"Build {tid}")
+    assert (out is None) is allowed, out
+
+
+def test_expected_variant_rule():
+    defs = {f"r-{x}": {"source": "project"} for x in ("m", "l")}
+    assert [agent_guard.expected_variant("r", t, defs) for t in "SML"] == ["r-m", "r-m", "r-l"]
+    defs = {"r-s": {"source": "project"}, "r-m": {"source": "user"}}
+    assert [agent_guard.expected_variant("r", t, defs) for t in "SML"] == ["r-s", "r-s", "r-s"]
+
+
+def test_unsized_agents_never_read_a_ticket(env, sized, monkeypatch):
+    def boom(tid):
+        raise AssertionError(f"ticket lookup for an unsized agent: {tid}")
+    monkeypatch.setattr(agent_guard, "ticket_size", boom)
+    user = env.home / ".claude" / "agents"
+    _write_agent(user, "foo-s")
+    install = env.home / ".claude" / "plugins" / "cache" / "acme" / "1.0"
+    _write_agent(install / "agents", "helper-m")
+    (env.home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"acme@market": [{"installPath": str(install)}]}}), encoding="utf-8")
+    for agent_type in ("scribe", "alpha--builder", "foo-s", "acme:helper-m", "Explore"):
+        _, out = sized(agent_type, "Work ALPH-T9-003")
+        assert out is None, agent_type
+    assert {r["outcome"] for r in env.launches()} == {"launched"}
+
+
+def test_database_read_error_degrades_and_fails_open(env, sized):
+    (env.tmp / "alpha" / "database" / "tickets.db").write_bytes(b"not a database at all" * 100)
+    rc, out = sized("implementer-m", "Build ALPH-T9-002")
+    assert rc == 0 and "agent-guard degraded: DatabaseError" in out["systemMessage"]
+    assert "hookSpecificOutput" not in out
+    assert env.events()[-1] == ("degraded", "DatabaseError")
+
+
+def test_lookup_routes_by_prefix_and_creates_nothing(env, sized):
+    """The active project is alpha; a SIMP id is read from the brain's database, never alpha's."""
+    brain_db = env.brain / "database" / "tickets.db"
+    assert agent_guard.ticket_size("SIMP-T9-001") is None
+    assert not brain_db.exists(), "a read-only lookup must create no file"
+    _ticket_db(brain_db, [("SIMP-T9-001", "L"), ("ALPH-T9-001", "M")])
+    assert agent_guard.ticket_size("SIMP-T9-001") == "L"
+    assert agent_guard.ticket_size("ALPH-T9-001") == "S"      # alpha's own row, not the brain's
+    assert agent_guard.ticket_size("SIMP-T9-002") is None
+
+
+def test_database_without_a_size_column_reads_as_no_size(env, sized):
+    _ticket_db(env.tmp / "beta" / "database" / "tickets.db", [("BETA-T9-001", None)], with_size=False)
+    assert agent_guard.ticket_size("BETA-T9-001") == agent_guard.NO_SIZE
+    _, out = sized("implementer-m", "Build BETA-T9-001")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "size-unset"
+
+
+def test_own_model_check_comes_before_the_size_rule(env, sized):
+    _, out = sized("implementer-s", "Build ALPH-T9-003", model="haiku")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "own-model"
+
+
+def test_no_lookup_leaves_the_size_rule_out():
+    defs = {"implementer-s": {"source": "project", "model": "opus", "effort": "high"}}
+    got = agent_guard.decide_launch({"subagent_type": "implementer-s", "prompt": "x"}, defs, lambda t: None)
+    assert (got["kind"], got["reason"]) == ("allow", "definition-file")
+
+
+def test_every_sized_definition_in_this_repo_launches_for_a_size_it_serves():
+    defs = agent_guard.load_definitions([REPO / ".claude" / "agents"])
+    found = []
+    for name, d in defs.items():
+        variant = agent_guard.size_variant(name, d)
+        if not variant:
+            continue
+        found.append(name)
+        size = "M" if variant[1] is None else variant[1].upper()
+        got = agent_guard.decide_launch({"subagent_type": name, "description": "Do SIMP-D1-001"},
+                                        defs, lambda t: None, ticket_size=lambda t, s=size: s)
+        assert got["kind"] == "allow", (name, got["message"])
+    assert set(SIZED) <= set(found)
+
+
+def test_size_names_match_the_manifest():
+    from project_relay import manifest
+    assert agent_guard.SIZE_NAMES == manifest.SIZE_NAMES
+
+
 # ------------------------------------------------------------------ plumbing
 
 def test_ungated_tool_and_bad_payload_fail_open(env):

@@ -213,7 +213,7 @@ src/utils/agent_skills/
 ├── track_tokens.py          # Token tracking (optional)
 ├── agent_office/            # simplex office — reader of Claude Code's per-agent files + local page/event server (up, down, status)
 ├── agent_bench.py           # simplex bench — sandboxed subagent model/effort benchmark (spends money; --dry-run/--self-test free)
-├── agent_guard.py           # PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
+├── agent_guard.py           # PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
 ├── review_package.py        # simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
 ├── agent_usage.py           # simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)
 ├── memory/
