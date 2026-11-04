@@ -5,10 +5,10 @@ back as `01-2026-11-04_board-ticket-size-manual-tests_reviewed.md`. Ticket DASH-
 
 **Verified against:** a49856ae0207aaa6a80edd9ea8b2aa2255b16464
 **Covers:** web/src/screens/BoardScreen.tsx, web/src/api/types.ts, server/routes/tickets.py, web/dist
-**Branch under test:** develop of simplex_dashboard (`/home/simplex/projects/simplex_dashboard`). This check is
+**Branch under test:** develop of <user>_dashboard (`/home/<user>/projects/<user>_dashboard`). This check is
 only valid on a checkout that carries the code: a different branch runs different code.
 
-**What it checks:** simplex_mind's tickets now carry a size (S, M or L, or none; brain SIMP-D1-200). The Board
+**What it checks:** <user>_mind's tickets now carry a size (S, M or L, or none; brain SIMP-D1-200). The Board
 shows it on the card (`Size M`) and as a badge in the ticket panel, and has a Size filter (S, M, L, none) kept in
 the address bar. Today three tickets carry a size: SIMP-D1-200 (L), SIMP-D1-202 (M) and DASH-D1-079 (M); no
 ticket is S yet. If you size more tickets before you run this, they show up too (expected, do not report).
@@ -24,9 +24,9 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 ## Prerequisites
 
 - [ ] **P1. The checkout carries the code under test.** (Linux; there is no venv to activate: every block names
-      simplex_mind's venv Python in full.)
+      <user>_mind's venv Python in full.)
       ```
-      ( cd /home/simplex/projects/simplex_dashboard && git branch --show-current && git merge-base --is-ancestor a49856a HEAD && echo "OK has a49856a" || echo "FAIL a49856a not in this checkout" )
+      ( cd /home/<user>/projects/<user>_dashboard && git branch --show-current && git merge-base --is-ancestor a49856a HEAD && echo "OK has a49856a" || echo "FAIL a49856a not in this checkout" )
       ```
       Pass: two lines, `develop` and `OK has a49856a`.
       Fail: another branch name, or `FAIL a49856a not in this checkout` (run `git pull` in that folder first).
@@ -37,7 +37,7 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 
 - [ ] **A1. The size tests pass.** Runs the new server test and the new Board tests only.
       ```
-      ( cd /home/simplex/projects/simplex_dashboard && /home/simplex/projects/simplex_mind/venv/bin/python -m pytest server/tests/test_read_api.py -k size_passes_through 2>&1 | tail -1
+      ( cd /home/<user>/projects/<user>_dashboard && /home/<user>/projects/<user>_mind/venv/bin/python -m pytest server/tests/test_read_api.py -k size_passes_through 2>&1 | tail -1
         [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh"; cd web && NO_COLOR=1 npx vitest run src/screens/boardDrag.test.tsx -t "Board ticket size" 2>&1 | grep -E "Tests +[0-9]" )
       ```
       Pass: a line `2 passed, 90 deselected in …` (the one size test runs twice, on the combined and on the split memory layout), then the line
@@ -46,15 +46,15 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 
 - [ ] **A2. Make the sandbox and start it on port 4479.**
       ```
-      ( SB=/tmp/dash-d1-079-sandbox; PY=/home/simplex/projects/simplex_mind/venv/bin/python; PORT=4479
+      ( SB=/tmp/dash-d1-079-sandbox; PY=/home/<user>/projects/<user>_mind/venv/bin/python; PORT=4479
         if (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null; then echo "FAIL port $PORT is in use: run C1 first"; exit 1; fi
         rm -rf "${SB:?}" && mkdir -p "$SB/dash" || exit 1
-        git -C /home/simplex/projects/simplex_dashboard archive a49856a | tar -x -C "$SB/dash" || exit 1
+        git -C /home/<user>/projects/<user>_dashboard archive a49856a | tar -x -C "$SB/dash" || exit 1
         cd "$SB/dash" || exit 1
         nohup "$PY" -m server --port $PORT > "$SB/server.log" 2>&1 < /dev/null &
-        echo $! > "$SB/pid"; sleep 3; grep -m1 'simplex_dashboard: http' "$SB/server.log" || { echo "FAIL server did not start:"; cat "$SB/server.log"; } )
+        echo $! > "$SB/pid"; sleep 3; grep -m1 '<user>_dashboard: http' "$SB/server.log" || { echo "FAIL server did not start:"; cat "$SB/server.log"; } )
       ```
-      Pass: one line `simplex_dashboard: http://127.0.0.1:4479/#token=` followed by a long token. <!-- src: server/__main__.py start_line -->
+      Pass: one line `<user>_dashboard: http://127.0.0.1:4479/#token=` followed by a long token. <!-- src: server/__main__.py start_line -->
       Fail: `FAIL port 4479 is in use`, or `FAIL server did not start:` with the server's message under it.
       Keep that address: B1 opens it. Run this step even when it already shows the agent's mark: the agent's
       own sandbox was stopped and removed by its C1, so section B needs yours.
@@ -62,7 +62,7 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 - [ ] **A3. The server hands the size through.** Reads the sandbox's token and asks `GET /api/tickets` (every
       project) and `GET /api/tickets/DASH-D1-079`.
       ```
-      ( SB=/tmp/dash-d1-079-sandbox; PY=/home/simplex/projects/simplex_mind/venv/bin/python
+      ( SB=/tmp/dash-d1-079-sandbox; PY=/home/<user>/projects/<user>_mind/venv/bin/python
         T=$(cat "$SB/dash/data/token") || { echo "FAIL no sandbox token: run A2"; exit 1; }
         curl -s -H "X-SM-Token: $T" "http://127.0.0.1:4479/api/tickets" | "$PY" -c 'import json,sys
       d=json.load(sys.stdin)["tickets"]
@@ -85,7 +85,7 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 ## B. The Board in the browser
 
 - [ ] **B1. A sized card shows its size; an unsized one does not.** Open the address A2 printed (the whole line
-      after `simplex_dashboard: `) and click **Board** in the left nav. In the **Filter** box type `DASH-D1-079`.
+      after `<user>_dashboard: `) and click **Board** in the left nav. In the **Filter** box type `DASH-D1-079`.
       Pass: one card, DASH-D1-079; its second grey row (under the project and origin row) reads
       `improvement` … `UF` … `Size M`. <!-- src: web/src/screens/BoardScreen.tsx CardFace meta-size -->
       Then change the Filter text to `DASH-D1-076`. Pass: that card's second row has no `Size` word.
@@ -133,7 +133,7 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 ## Known limits
 
 - Setting a size from the dashboard is not built: the Board's drag still changes only the status. A size is set
-  with `simplex ticket update --id <ID> --size S|M|L`.
+  with `<user> ticket update --id <ID> --size S|M|L`.
 - The Goals and Rounds screens do not show the size; only the Board does.
 - A Board profile saving the Size chips is covered by the web tests (`boardProfiles.test.tsx`), not by a step here.
 - No ticket is size S today, so the `S` chip is seen but not tried against a real S ticket (the web tests cover it).
