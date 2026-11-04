@@ -33,7 +33,9 @@ export const ROLE_TO_CHAR: Record<string, string> = {
   'Explore':               'explore-1',
   'Plan':                  'employee-1',
   'claude-code-guide':     'Claude-1',
+  'implementer':           'dev-2',
   'project-implementer':   'dev-1',
+  'rechecker':             'employee-1',
   'verifier':              'employee-2',
   'researcher':            'security-audit-1',
   'scribe':                'Frontend-dev-1',
@@ -62,11 +64,33 @@ export function hashString(s: string): number {
   return Math.abs(h)
 }
 
+/**
+ * The table key of an agent type (SIMP-D1-200): a generated `<project>--` prefix
+ * and a size suffix `-s`, `-m` or `-l` dropped, so `code-reviewer-m` and
+ * `app--project-implementer-s` find the `code-reviewer` and `project-implementer`
+ * entries.
+ */
+export function normalizeRole(role: string): string {
+  const sep = role.indexOf('--')
+  const base = sep >= 0 ? role.slice(sep + 2) : role
+  return base.replace(/-[sml]$/, '')
+}
+
+/**
+ * The entry of `role` in a role-keyed table: its exact name first, then its
+ * normalised name; undefined when neither has one.
+ */
+export function lookupRole<T>(table: Record<string, T>, role: string): T | undefined {
+  // Own-property check: a role named e.g. "constructor" must not hit Object.prototype
+  for (const key of [role, normalizeRole(role)]) {
+    if (Object.prototype.hasOwnProperty.call(table, key)) return table[key]
+  }
+  return undefined
+}
+
 /** Sprite set for a role: the table above, else a hash pick over the generic sets. */
 export function getCharBase(role: string): string {
-  // Own-property check: a role named e.g. "constructor" must not hit Object.prototype
-  if (Object.prototype.hasOwnProperty.call(ROLE_TO_CHAR, role)) return ROLE_TO_CHAR[role]
-  return FALLBACK_CHARS[hashString(role) % FALLBACK_CHARS.length]
+  return lookupRole(ROLE_TO_CHAR, role) ?? FALLBACK_CHARS[hashString(role) % FALLBACK_CHARS.length]
 }
 
 /** Colour for a role with no entry in AGENT_CONFIGS — salted so it varies independently of the sprite. */

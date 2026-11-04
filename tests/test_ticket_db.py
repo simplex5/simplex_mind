@@ -290,6 +290,13 @@ def _snapshot(path: Path) -> dict:
     }
 
 
+def _plus_size(snapshot: dict) -> dict:
+    """What a level-4 snapshot looks like once migration 6 has run on top of 5:
+    the same rows, findings, counter and indexes, and one more column, size
+    (SIMP-D1-200), added last."""
+    return {**snapshot, "columns": snapshot["columns"] + ["size"]}
+
+
 def _tickets_ddl(path: Path) -> str:
     return _raw(path, "SELECT sql FROM sqlite_master WHERE type='table' AND name='tickets'")[0][0]
 
@@ -303,10 +310,10 @@ def test_migration_5_keeps_every_row_finding_and_index(fake_projects):
     assert before["indexes"] == TICKET_INDEXES
     assert "'consideration'" not in _tickets_ddl(path)
 
-    ticket_db.get_connection(target="alpha").close()  # runs migration 5
+    ticket_db.get_connection(target="alpha").close()  # runs migrations 5 and 6
 
-    assert _raw(path, "PRAGMA user_version") == [(5,)]
-    assert _snapshot(path) == before          # rows in order, findings, counter, columns, indexes
+    assert _raw(path, "PRAGMA user_version") == [(6,)]
+    assert _snapshot(path) == _plus_size(before)   # rows in order, findings, counter, columns, indexes
     assert "'consideration'" in _tickets_ddl(path)
     assert "tickets_v4" not in {r[0] for r in _raw(path, "SELECT name FROM sqlite_master")}
     assert _raw(path, "PRAGMA integrity_check") == [("ok",)]
@@ -340,9 +347,9 @@ def test_migration_5_replay_is_a_no_op(fake_projects):
     assert len(after_first["tickets"]) == 11
     # same table, not a second rebuild
     assert _raw(path, "SELECT rootpage FROM sqlite_master WHERE name='tickets'") == rootpage
-    # and a whole second connection (version back at 4) lands on 5 without touching a row
+    # and a whole second connection (version back at 4) lands on 6 without touching a row
     ticket_db.get_connection(target="alpha").close()
-    assert _raw(path, "PRAGMA user_version") == [(5,)]
+    assert _raw(path, "PRAGMA user_version") == [(6,)]
     assert _snapshot(path) == after_first
 
 
@@ -360,8 +367,8 @@ def test_migration_5_rolls_back_whole_rebuild_on_copy_failure(fake_projects, mon
     # and the untouched DB migrates cleanly once the fault is gone
     monkeypatch.setattr(ticket_db, "_V5_COPY_SQL", good)
     ticket_db.get_connection(target="alpha").close()
-    assert _raw(path, "PRAGMA user_version") == [(5,)]
-    assert _snapshot(path) == before
+    assert _raw(path, "PRAGMA user_version") == [(6,)]
+    assert _snapshot(path) == _plus_size(before)
 
 
 def test_migration_5_refuses_ambiguous_remnant(fake_projects):
@@ -377,12 +384,12 @@ def test_migration_5_refuses_ambiguous_remnant(fake_projects):
     assert _raw(path, "PRAGMA user_version") == [(4,)]
 
 
-def test_fresh_db_lands_on_v5_and_accepts_the_type(fake_projects):
+def test_fresh_db_lands_on_v6_and_accepts_the_type(fake_projects):
     conn = ticket_db.get_connection(target="alpha")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
     path = _db_path(fake_projects)
-    assert version == 5
+    assert version == 6
     assert "'consideration'" in _tickets_ddl(path)
     assert {r[0] for r in _raw(path, "SELECT name FROM sqlite_master WHERE type='index' "
                                      "AND name NOT LIKE 'sqlite_%'")} == TICKET_INDEXES
@@ -408,7 +415,7 @@ def test_level_4_code_still_reads_and_writes_a_level_5_db(fake_projects):
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
     from _common import run_migrations
-    assert run_migrations(con, ticket_db.MIGRATIONS[:4]) == 5  # nothing replayed
+    assert run_migrations(con, ticket_db.MIGRATIONS[:4]) == 6  # nothing replayed
     con.execute("INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered, "
                 "priority, origin, split_from, user_facing, subject, epic) VALUES "
                 "('ALPH-T9-900', 'task', 'old code wrote me', '', 'alpha', 'x', 'low', NULL, NULL, 0, "
@@ -442,7 +449,7 @@ def test_ticket_migrate_builds_its_tables_through_the_versioned_migrations(tmp_p
                 "('X-T9-001', 'consideration', 't', 'placeholder-mobs')")
     con.commit()
     con.close()
-    assert _raw(path, "PRAGMA user_version") == [(5,)]
+    assert _raw(path, "PRAGMA user_version") == [(6,)]
     assert _raw(path, "SELECT next_num FROM ticket_counter") == [(1,)]
 
 
@@ -657,3 +664,93 @@ def test_cli_retype_denial_keeps_the_finding_and_leaves_fields_and_notes(fake_pr
     out = _cli(ticket_update, monkeypatch, capsys, "--id", tid, "--type", "consideration",
                "--subject", "placeholder-mobs", "--user-confirmed", "park it")
     assert f"OK {tid} re-typed bug -> consideration" in out
+
+
+# ── size track (SIMP-D1-200) ────────────────────────────────────────────────
+
+def test_size_is_stored_upper_case_and_an_invalid_one_is_refused(fake_projects):
+    r = ticket_db.create_ticket("task", "Sized", target="alpha", size="m")
+    assert r["success"] is True and r["ticket"]["size"] == "M"
+    assert ticket_db.create_ticket("task", "Unsized", target="alpha")["ticket"]["size"] is None
+    bad = ticket_db.create_ticket("task", "Huge", target="alpha", size="XL")
+    assert bad["success"] is False and "Invalid size 'XL'" in bad["error"]
+    assert ticket_db.list_tickets(target="alpha", show_all=True)["total"] == 2
+
+
+def test_update_sets_normalises_and_clears_the_size(fake_projects):
+    tid = ticket_db.create_ticket("task", "Grows", target="alpha")["id"]
+    assert ticket_db.update_ticket(tid, size="l")["ticket"]["size"] == "L"
+    bad = ticket_db.update_ticket(tid, size="medium")
+    assert bad["success"] is False and "Invalid size 'medium'" in bad["error"]
+    assert _get(tid)["size"] == "L"
+    for clear in ("none", ""):
+        assert ticket_db.update_ticket(tid, size="S")["ticket"]["size"] == "S"
+        assert ticket_db.update_ticket(tid, size=clear)["ticket"]["size"] is None
+
+
+def test_size_column_refuses_anything_but_s_m_l(fake_projects):
+    tid = ticket_db.create_ticket("task", "X", target="alpha")["id"]
+    conn = ticket_db.get_connection(target="alpha")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE tickets SET size = 'm' WHERE id = ?", (tid,))
+    conn.close()
+
+
+def test_migration_6_adds_size_to_a_v5_db_without_losing_anything(fake_projects):
+    from _common import run_migrations
+    db_path = fake_projects["proj_dir"] / "database" / "tickets.db"
+    con = sqlite3.connect(db_path)
+    con.row_factory = sqlite3.Row
+    assert run_migrations(con, ticket_db.MIGRATIONS[:5]) == 5
+    con.execute("INSERT INTO tickets (id, ticket_type, status, title, subject, user_facing) "
+                "VALUES ('ALPH-T9-001', 'bug', 'done', 'Old one', 'mob-combat', 1)")
+    con.execute("UPDATE ticket_counter SET next_num = 2 WHERE id = 1")
+    con.commit()
+    before = dict(con.execute("SELECT * FROM tickets").fetchone())
+    con.close()
+    conn = ticket_db.get_connection(target="alpha")
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+    after = dict(conn.execute("SELECT * FROM tickets").fetchone())
+    conn.close()
+    assert after == {**before, "size": None}
+    # rerunning the step is a no-op (a crash before the version bump)
+    con = sqlite3.connect(db_path)
+    ticket_db._migration_6_size(con)
+    con.close()
+    assert ticket_db.create_ticket("task", "New", target="alpha", size="S")["id"] == "ALPH-T9-002"
+
+
+def test_a_promoted_finding_gets_no_size(fake_projects):
+    tid = ticket_db.create_ticket("task", "Sized parent", target="alpha", size="L")["id"]
+    ticket_db.add_finding(tid, "Something else entirely")
+    new_id = ticket_db.promote_finding(tid, 1)["new_id"]
+    assert _get(new_id)["size"] is None and _get(tid)["size"] == "L"
+
+
+def test_cli_size_flags(fake_projects, monkeypatch, capsys):
+    out = _cli(ticket_create, monkeypatch, capsys, "--type", "task", "--title", "Via CLI",
+               "--target", "alpha", "--size", "m")
+    assert "OK ALPH-T9-001 created" in out and _get("ALPH-T9-001")["size"] == "M"
+    monkeypatch.setattr(sys, "argv", ["ticket_create.py", "--type", "task", "--title", "Bad",
+                                      "--target", "alpha", "--size", "XL"])
+    with pytest.raises(SystemExit) as exc:
+        ticket_create.main()
+    assert exc.value.code == 2 and "invalid choice: 'XL'" in capsys.readouterr().err
+    assert ticket_db.list_tickets(target="alpha", show_all=True)["total"] == 1
+    out = _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", "--size", "l")
+    assert "OK ALPH-T9-001 updated" in out and _get("ALPH-T9-001")["size"] == "L"
+    _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", "--size", "huge",
+         exit_code=2)
+    assert _get("ALPH-T9-001")["size"] == "L"
+    _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", "--size", "none")
+    assert _get("ALPH-T9-001")["size"] is None
+
+
+def test_ticket_read_prints_the_size(fake_projects):
+    import ticket_read
+    assert "Size:     M" in ticket_read.format_ticket({"id": "X", "status": "open", "size": "M"})
+    assert "Size:     L" in ticket_read.format_ticket({"id": "X", "status": "done", "size": "L"})
+    for status in ("open", "in_progress", "blocked", "pending_user_verification"):
+        assert "Size:     not set" in ticket_read.format_ticket({"id": "X", "status": status})
+    for status in ("done", "wont_fix", "merged"):
+        assert "Size:" not in ticket_read.format_ticket({"id": "X", "status": status})

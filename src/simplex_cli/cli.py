@@ -393,8 +393,9 @@ active (`simplex project use {name}`).
 - How a change is checked:
 
 ## Claude Code only: subagent delegation
-Code in this repo goes to simplex_mind's `project-implementer` agent and every review to `code-reviewer`, unless
-this project's `simplex.yaml` declares its own roles.
+Code in this repo goes to simplex_mind's `project-implementer-<size>` agent and its review to
+`code-reviewer-<size>` (size from the ticket: S, M or L; S has no review), unless this project's `simplex.yaml`
+declares its own roles.
 """
 _SYSTEMS_TEMPLATE = """\
 # Systems: {name}

@@ -542,6 +542,14 @@ def test_generated_names_split_back_into_their_project(env, projects):
     skill_name = agent_guard.parse_definition(folder / "out.md")["name"]
     assert (agent_name, skill_name) == ("alpha--code-reviewer", "beta--release")
     assert (agent_guard.name_project(agent_name), agent_guard.name_project(skill_name)) == ("alpha", "beta")
+    # a size variant (spec 3.4, SIMP-D1-200) reads back as its project too
+    sized = manifest.Role(name="frontend-engineer", description="d", body="Body.\n", source=env.tmp, owner="alpha",
+                          claude_code={"sizes": {"m": {"model": "opus", "effort": "medium"}}})
+    agent_file.write_bytes(generator.render_agent("alpha", sized, "m"))
+    definition = agent_guard.parse_definition(agent_file)
+    assert (definition["name"], definition["model"], definition["effort"]) == (
+        "alpha--frontend-engineer-m", "opus", "medium")
+    assert agent_guard.name_project(definition["name"]) == "alpha"
 
 
 # ------------------------------------------------------------------ plumbing

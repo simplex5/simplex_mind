@@ -255,3 +255,27 @@ def test_type_consideration_is_the_list_to_revisit(fake_projects, monkeypatch, c
     # the plain open listing still shows them, typed
     out = run_cli(monkeypatch, capsys, "--target", "alpha")
     assert "3 of 3 ticket(s) shown" in out and "consideration" in out
+
+
+# --- SIMP-D1-200: size track ------------------------------------------------
+
+
+def test_size_column_and_filter(fake_projects, monkeypatch, capsys):
+    small = ticket_db.create_ticket("task", "Small one", target="alpha", size="S")["id"]
+    large = ticket_db.create_ticket("task", "Large one", target="alpha", size="L")["id"]
+    unsized = ticket_db.create_ticket("task", "Unsized one", target="alpha")["id"]
+    out = run_cli(monkeypatch, capsys, "--target", "alpha")
+    header = out.splitlines()[0]
+    assert header.split()[:8] == ["ID", "Type", "Status", "Priority", "Origin", "UF", "Sz", "Find"]
+    col = header.index("Sz")
+    rows = {line.split()[0]: line for line in out.splitlines()[2:5]}
+    assert rows[small][col] == "S" and rows[large][col] == "L" and rows[unsized][col] == " "
+    for flag in ("L", "l"):
+        out = run_cli(monkeypatch, capsys, "--target", "alpha", "--size", flag, "--json")
+        assert [t["id"] for t in json_block(out)["tickets"]] == [large]
+    out = run_cli(monkeypatch, capsys, "--all-projects", "--size", "S", "--json")
+    assert [t["id"] for t in json_block(out)["tickets"]] == [small]
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--size", "m")
+    assert "(no tickets)" in out
+    with pytest.raises(SystemExit):
+        run_cli(monkeypatch, capsys, "--target", "alpha", "--size", "XL")

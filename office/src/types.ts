@@ -72,7 +72,7 @@ export interface OfficeEvent {
   timestamp?: number
 }
 
-import { BOSS_NAME, BOSS_COLOR, BOSS_EMOJI, getFallbackColor } from './config'
+import { BOSS_NAME, BOSS_COLOR, BOSS_EMOJI, getFallbackColor, lookupRole } from './config'
 
 export interface AgentConfig { color: string; emoji: string; title: string }
 
@@ -97,7 +97,9 @@ export const AGENT_CONFIGS: Record<string, AgentConfig> = {
   'Explore':               { color: '#4caf50', emoji: '🔭', title: 'Explorer' },
   'Plan':                  { color: '#ffca28', emoji: '🗺️', title: 'Planner' },
   'claude-code-guide':     { color: '#d4a27f', emoji: '📖', title: 'Code Guide' },
+  'implementer':           { color: '#26c6da', emoji: '🛠️', title: 'Implementer' },
   'project-implementer':   { color: '#26c6da', emoji: '🛠️', title: 'Implementer' },
+  'rechecker':             { color: '#1abc9c', emoji: '🔁', title: 'Rechecker' },
   'verifier':              { color: '#ffa726', emoji: '✅', title: 'Verifier' },
   'researcher':            { color: '#7e57c2', emoji: '🔬', title: 'Researcher' },
   'scribe':                { color: '#9ccc65', emoji: '🪶', title: 'Scribe' },
@@ -106,11 +108,11 @@ export const AGENT_CONFIGS: Record<string, AgentConfig> = {
 }
 
 /**
- * Colour, emoji and title for a role. A role with no entry above gets a colour
- * picked deterministically from its name and uses the role string as its title.
+ * Colour, emoji and title for a role, looked up by its exact name, then without
+ * a `<project>--` prefix and a size suffix (normalizeRole). A role with no entry
+ * gets a colour picked deterministically from its name and uses the role string
+ * as its title.
  */
 export function getAgentConfig(role: string): AgentConfig {
-  // Own-property check: a role named e.g. "constructor" must not hit Object.prototype
-  if (Object.prototype.hasOwnProperty.call(AGENT_CONFIGS, role)) return AGENT_CONFIGS[role]
-  return { color: getFallbackColor(role), emoji: '👤', title: role }
+  return lookupRole(AGENT_CONFIGS, role) ?? { color: getFallbackColor(role), emoji: '👤', title: role }
 }

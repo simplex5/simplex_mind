@@ -76,6 +76,12 @@ def format_ticket(t: dict) -> str:
         lines.append(f"Subject:  {t.get('subject')}")
     if t.get('epic'):
         lines.append(f"Epic:     {t.get('epic')}")
+    # Size track of delegated work (SIMP-D1-200). An unsized ticket that can
+    # still be worked says so; a closed one without a size stays quiet.
+    if t.get('size'):
+        lines.append(f"Size:     {t.get('size')}")
+    elif t.get('status') not in ('done', 'wont_fix', 'merged'):
+        lines.append("Size:     not set")
     if t.get('epic_of'):
         counts = ', '.join(f"{n} {status}" for status, n in sorted(t['epic_of'].items()))
         lines.append(f"Epic of:  {sum(t['epic_of'].values())} ticket(s) — {counts}")

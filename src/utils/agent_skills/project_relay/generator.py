@@ -345,14 +345,30 @@ def _scalar(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def render_agent(project: str, role) -> bytes:
+def render_agent(project: str, role, size: Optional[str] = None) -> bytes:
     """The Claude Code agent file of one role: name, description, the role's
-    claude_code: keys in their order (a list comma-joined), then the body."""
-    lines = ["---", f"name: {project}--{role.name}", f"description: {_scalar(role.description)}"]
+    claude_code: keys in their order (a list comma-joined), then the body.
+
+    With `size` (spec 3.4, SIMP-D1-200) it is that size's variant: named
+    <project>--<role>-<size>, the size's model and effort in place of any
+    role-level ones (where `sizes:` sits when the role sets neither), the
+    other keys as usual; `sizes` itself is never written."""
+    name = f"{role.name}-{size}" if size else role.name
+    lines = ["---", f"name: {project}--{name}", f"description: {_scalar(role.description)}"]
+    sized = dict(role.claude_code[manifest_mod.SIZES_KEY][size]) if size else {}
     for key, value in role.claude_code.items():
-        if isinstance(value, list):
-            value = ", ".join("" if v is None else str(v) for v in value)
-        lines.append(f"{key}: {_scalar(value)}")
+        if key == manifest_mod.SIZES_KEY:
+            pairs = [(k, sized.pop(k)) for k in manifest_mod.SIZE_FIELDS if k in sized]
+        elif key in sized:
+            pairs = [(key, sized.pop(key))]
+        elif size and key in manifest_mod.SIZE_FIELDS:
+            continue                    # already written in its place
+        else:
+            pairs = [(key, value)]
+        for k, v in pairs:
+            if isinstance(v, list):
+                v = ", ".join("" if x is None else str(x) for x in v)
+            lines.append(f"{k}: {_scalar(v)}")
     lines.append("---")
     return ("\n".join(lines) + "\n" + role.body).encode("utf-8")
 
@@ -578,7 +594,12 @@ def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
     plan = _Plan()
     if spec is not None:
         for role in spec.roles:
-            plan.files[f"{AGENTS_DIR}/{name}--{role.name}.md"] = render_agent(name, role)
+            for agent, size in manifest_mod.agent_names(role):
+                rel = f"{AGENTS_DIR}/{name}--{agent}.md"
+                if rel in plan.files:   # a role named like another role's size variant
+                    raise GeneratorError(f"two roles generate {rel}: rename the role {role.name} or the "
+                                         f"one whose size variant has that name")
+                plan.files[rel] = render_agent(name, role, size)
         for procedure in spec.procedures:
             plan.dirs[f"{SKILLS_DIR}/{name}--{procedure.name}"] = render_procedure(name, procedure)
         for server in spec.mcp_servers:

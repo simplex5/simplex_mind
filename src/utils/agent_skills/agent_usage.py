@@ -240,17 +240,18 @@ def format_session(report: dict) -> str:
     if not rows:
         lines.append("(no token usage recorded for it" + (" in that time)" if report["since"] else ")"))
         return "\n".join(lines)
-    head = (f"{'who':<32} {'ticket':<14} {'responses':>9} {'input':>11} {'cache write':>13} "
+    # who: the agent type (34, as simplex agents shows it) and the first 9 of its id (SIMP-D1-200)
+    head = (f"{'who':<44} {'ticket':<14} {'responses':>9} {'input':>11} {'cache write':>13} "
             f"{'cache read':>15} {'output':>11} {'total':>15}")
     lines.append(head)
 
     def line(who, ticket, r):
-        return (f"{who[:32]:<32} {ticket:<14} {r['responses']:>9,} {r['input_tokens']:>11,} "
+        return (f"{who[:44]:<44} {ticket:<14} {r['responses']:>9,} {r['input_tokens']:>11,} "
                 f"{r['cache_creation_tokens']:>13,} {r['cache_read_tokens']:>15,} "
                 f"{r['output_tokens']:>11,} {r['total_tokens']:>15,}")
     for r in rows:
         who = "main session" if not r["agent_id"] else \
-            f"{r['agent_type'] or '(type not recorded)'} {r['agent_id'][:9]}"
+            f"{(r['agent_type'] or '(type not recorded)')[:34]} {r['agent_id'][:9]}"
         lines.append(line(who, r["ticket"] or "-", r))
     keys = ("responses", "total_tokens") + conversation_db.USAGE_COLUMNS
     lines.append(line("Total", "", {k: sum(r[k] for r in rows) for k in keys}))
@@ -270,7 +271,7 @@ def format_ticket(report: dict) -> str:
              f"Subagents whose brief names it first (exact): {sum(r['agents'] for r in agents)} "
              f"agent(s), {report['subagent_tokens']:,} tokens"]
     for r in agents:
-        lines.append(f"  {r['agent_type'][:24]:<24} {r['agents']:>3} agent(s) {r['responses']:>7,} responses "
+        lines.append(f"  {r['agent_type'][:34]:<34} {r['agents']:>3} agent(s) {r['responses']:>7,} responses "
                      f"{r['total_tokens']:>15,}")
     lines.append(f"Main sessions that mention it (upper bound: each session's whole main cost, "
                  f"whatever else it worked on): {len(sessions)} session(s), "

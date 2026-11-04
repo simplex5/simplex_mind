@@ -172,6 +172,30 @@ def test_cost_of_a_ticket_exact_agents_and_upper_bound_sessions(usage, capsys):
     assert (report["subagent_tokens"], report["main_tokens_upper_bound"]) == (0, 0)
 
 
+def test_cost_shows_a_generated_size_variant_name_whole_and_aligned(usage, capsys):
+    """SIMP-D1-200: a generated sized agent type (30 characters) ran past the old 24-character
+    ticket column and the 32-character session column."""
+    long_type = "app_test2--frontend-engineer-m"
+    conn = conversation_db.get_connection()
+    conversation_db.insert_usage(conn, uuid="f1", session_id=S_A, timestamp=NOW % 6, message_id="m8",
+                                 input_tokens=1, output_tokens=1, cache_creation_tokens=0,
+                                 cache_read_tokens=0, agent_id="agent0003xyz", agent_type=long_type,
+                                 ticket="ALPH-D1-001")
+    conn.commit()
+    conn.close()
+    agent_usage.main(["cost", "--ticket", "ALPH-D1-001"])
+    lines = capsys.readouterr().out.splitlines()
+    long_row = next(line for line in lines if long_type in line)
+    short_row = next(line for line in lines if line.startswith("  code-reviewer "))
+    assert long_row.index(" agent(s)") == short_row.index(" agent(s)")
+    agent_usage.main(["cost", "--session", "aaaa1"])
+    lines = capsys.readouterr().out.splitlines()
+    header = next(line for line in lines if line.startswith("who"))
+    long_row = next(line for line in lines if line.startswith(f"{long_type} agent0003"))
+    assert long_row.index("ALPH-D1-001") == header.index("ticket")
+    assert next(line for line in lines if line.startswith("main session")).index("-") == header.index("ticket")
+
+
 def test_cost_of_one_session_from_a_date(usage, capsys):
     conn = conversation_db.get_connection()
     conversation_db.insert_usage(conn, uuid="early", session_id=S_A, timestamp=OLD, message_id="m0",

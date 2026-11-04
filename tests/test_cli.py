@@ -662,6 +662,9 @@ def test_project_add_creates_the_project_files(add_env, no_checkout, capsys):
     assert push_guard.pushing_rule({"path": str(gamma), "ref_file": "AGENTS.ref"}) == (
         push_guard.PUSHING_USERS, "the user's")
     assert "## Claude Code only: subagent delegation\n" in ref
+    # the sized agents of SIMP-D1-200: the old unsized names no longer exist
+    assert "`project-implementer-<size>` agent and its review to\n`code-reviewer-<size>`" in ref
+    assert "`project-implementer` agent" not in ref
     assert (gamma / "simplex-systems.md").read_text(encoding="utf-8").startswith("# Systems: gamma\n")
     with sqlite3.connect(gamma / "database" / "tickets.db") as conn:
         assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone() == (0,)

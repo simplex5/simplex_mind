@@ -8,7 +8,7 @@ Schema:
            'consideration' — SIMP-D2-157), status, priority,
            title, description, project, how_discovered, created_at, updated_at,
            resolved_at, notes, origin, split_from, user_facing, checklist,
-           subject, epic, merged_into
+           subject, epic, merged_into, size (S/M/L or NULL — SIMP-D1-200)
 - ticket_findings: what was found while a ticket was being worked (F1, F2, ...
            per ticket), each with a state — SIMP-D2-155
 - ticket_counter: auto-increment counter for ID generation
@@ -85,6 +85,10 @@ CONSIDERATION_TYPE = 'consideration'
 SUBJECT_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 SUBJECT_MAX = 40
 _CLEAR_WORDS = ('', 'none')
+# SIMP-D1-200. The size track of delegated work: S small, M normal, L large.
+# It picks how much process runs and which agent variant (-s/-m/-l) builds and
+# reviews the ticket. NULL = not set (every ticket older than migration 6).
+VALID_SIZES = ['S', 'M', 'L']
 
 # Closure guard (SIMP-D2-063): terminal transitions on these tickets require a
 # verbatim user confirmation — the user is the only oracle for "the symptom is
@@ -483,12 +487,27 @@ _V5_COPY_SQL = '''
 '''
 
 
+def _migration_6_size(conn: sqlite3.Connection) -> None:
+    """v6 (SIMP-D1-200): tickets.size, the size track of delegated work
+    (S, M or L). NULL allowed: older tickets have no size. A plain guarded ADD
+    COLUMN like migration 3 — a column CHECK is allowed on ADD COLUMN, so no
+    rebuild. Level-5 code keeps working on a level-6 file: it never names the
+    column, and its INSERTs leave it NULL."""
+    cursor = conn.cursor()
+    cols = {r[1] for r in cursor.execute('PRAGMA table_info(tickets)').fetchall()}
+    if 'size' not in cols:
+        cursor.execute("ALTER TABLE tickets ADD COLUMN size TEXT "
+                       "CHECK (size IN ('S', 'M', 'L'))")
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_origin_split_status),
     (3, _migration_3_user_facing_checklist),
     (4, _migration_4_findings_groups_merge),
     (5, _migration_5_consideration_type),
+    (6, _migration_6_size),
 ]
 
 
@@ -525,6 +544,18 @@ def _norm_subject(raw) -> tuple:
         return None, (f"Invalid subject '{raw}' — a lowercase slug like 'mob-combat' "
                       f"(a-z, 0-9, dashes; at most {SUBJECT_MAX} characters)")
     return text, None
+
+
+def _norm_size(raw) -> tuple:
+    """(value, error). A size is S, M or L in any letter case, stored upper
+    case; '' or 'none' clears it (value None)."""
+    text = str(raw or '').strip()
+    if text.lower() in _CLEAR_WORDS:
+        return None, None
+    if text.upper() not in VALID_SIZES:
+        return None, (f"Invalid size '{raw}'. Must be one of: {VALID_SIZES} "
+                      f"(S small, M normal, L large)")
+    return text.upper(), None
 
 
 def consideration_subject_error(ticket_id: str = None) -> str:
@@ -575,6 +606,7 @@ def create_ticket(
     user_facing: bool = False,
     subject: str = None,
     epic: str = None,
+    size: str = None,
 ) -> Dict[str, Any]:
     """
     Create a new ticket.
@@ -600,6 +632,8 @@ def create_ticket(
         epic: Id of the ticket in the same DB that acts as this one's epic.
                 With split_from set and neither subject nor epic given, both
                 are inherited from the parent (reported under "inherited").
+        size: Size track of delegated work, 'S', 'M' or 'L' (any case,
+                stored upper case) — SIMP-D1-200. None = not set.
 
     Returns:
         {"success": True, "id": "PREFIX-NNN", "ticket": {...}}
@@ -615,6 +649,9 @@ def create_ticket(
         return {"success": False, "error": subject_error}
     if ticket_type == CONSIDERATION_TYPE and subject is None:
         return {"success": False, "error": consideration_subject_error()}
+    size, size_error = _norm_size(size)
+    if size_error:
+        return {"success": False, "error": size_error}
     epic = (epic or '').strip().upper() or None
 
     try:
@@ -660,10 +697,10 @@ def create_ticket(
 
     cursor.execute('''
         INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered,
-                             priority, origin, split_from, user_facing, subject, epic)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             priority, origin, split_from, user_facing, subject, epic, size)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (ticket_id, ticket_type, title, description, project, how_discovered, priority,
-          origin, split_from, 1 if user_facing else 0, subject, epic))
+          origin, split_from, 1 if user_facing else 0, subject, epic, size))
 
     conn.commit()
 
@@ -899,7 +936,8 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
     Update any subset of mutable fields on a ticket.
 
     Mutable fields: status, priority, title, description, project, how_discovered, notes,
-    subject, epic (None or '' / 'none' clears either), ticket_type.
+    subject, epic, size (None or '' / 'none' clears each; size is S/M/L in any
+    case, stored upper case — SIMP-D1-200), ticket_type.
     Sets updated_at automatically. Sets resolved_at when status becomes done/wont_fix.
 
     Re-type (ticket_type, SIMP-D2-157): refused on a merged ticket; a
@@ -917,7 +955,7 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
                 ticket notes as an audit string.
     """
     mutable = {'status', 'priority', 'title', 'description', 'project', 'how_discovered', 'notes',
-               'user_facing', 'checklist', 'subject', 'epic', 'ticket_type'}
+               'user_facing', 'checklist', 'subject', 'epic', 'ticket_type', 'size'}
 
     resolved_target = _resolve_target_for_id(ticket_id, target)
     try:
@@ -964,6 +1002,11 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
         if subject_error:
             conn.close()
             return {"success": False, "error": subject_error}
+    if 'size' in fields:
+        fields['size'], size_error = _norm_size(fields['size'])
+        if size_error:
+            conn.close()
+            return {"success": False, "error": size_error}
     if 'epic' in fields:
         epic = str(fields['epic'] or '').strip().upper()
         fields['epic'] = None if epic.lower() in _CLEAR_WORDS else epic
@@ -1158,6 +1201,7 @@ def list_tickets(
     subject: Optional[str] = None,
     epic: Optional[str] = None,
     include_merged: bool = False,
+    size: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     List tickets with optional filters.
@@ -1175,6 +1219,7 @@ def list_tickets(
         target: Project name to list from. If None, uses active project.
         subject: Group slug; 'none' = tickets without a subject.
         epic: Epic ticket id; 'none' = tickets tied to no epic.
+        size: 'S', 'M' or 'L' (any case) — SIMP-D1-200.
         include_merged: With show_all, also return merged tickets. They are
                hidden otherwise (a merged ticket is a pointer, its work is on
                the ticket it was merged into); 'merged_hidden' counts them.
@@ -1225,6 +1270,13 @@ def list_tickets(
         pattern = f"%{_escape_like(query)}%"
         conditions.append("(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')")
         params.extend([pattern, pattern])
+
+    if size:
+        if str(size).strip().upper() not in VALID_SIZES:
+            conn.close()
+            return {"success": False, "error": f"Invalid size. Must be one of: {VALID_SIZES}"}
+        conditions.append('size = ?')
+        params.append(str(size).strip().upper())
 
     for column, value in (('subject', subject), ('epic', epic)):
         if value is None:
@@ -1307,10 +1359,11 @@ def list_tickets_all(
     subject: Optional[str] = None,
     epic: Optional[str] = None,
     include_merged: bool = False,
+    size: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     List tickets across ALL project databases, merged and sorted.
-    limit <= 0 means unlimited. query / subject / epic match like list_tickets.
+    limit <= 0 means unlimited. query / subject / epic / size match like list_tickets.
     """
     all_tickets = []
     total = 0
@@ -1333,6 +1386,7 @@ def list_tickets_all(
             subject=subject,
             epic=epic,
             include_merged=include_merged,
+            size=size,
         )
         if result.get("success"):
             all_tickets.extend(result.get("tickets", []))
@@ -1618,10 +1672,11 @@ def promote_finding(ticket_id: str, seq: int, target: str = None) -> Dict[str, A
     now = utc_now_db()
     who = f", found by {finding['found_by']}" if finding.get('found_by') else ""
     lines = finding['text'].strip().splitlines()
+    # The new ticket has not been sized yet (SIMP-D1-200): its size is NULL.
     cursor.execute('''
         INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered,
-                             priority, origin, split_from, subject, epic)
-        VALUES (?, 'bug', ?, ?, ?, ?, 'medium', ?, ?, ?, ?)
+                             priority, origin, split_from, subject, epic, size)
+        VALUES (?, 'bug', ?, ?, ?, ?, 'medium', ?, ?, ?, ?, NULL)
     ''', (new_id, _clip(lines[0] if lines else finding['text'], 100),
           f"{finding['text'].strip()}\n\nPromoted from {ticket_id} finding F{seq}{who}: an "
           f"entirely new bug found while that ticket was being worked — recorded, not "
@@ -1912,7 +1967,7 @@ def group_tickets(by: str, status: Optional[str] = None, show_all: bool = False,
     to show: the status filter's rows (default open; every status with
     show_all). Groups with no row to show are left out. Order: most rows
     first, then key; the ungrouped rows last. filters: ticket_type, project,
-    priority, query, subject, epic.
+    priority, query, subject, epic, size.
     """
     if by not in ('subject', 'epic'):
         return {"success": False, "error": "group by 'subject' or 'epic'"}

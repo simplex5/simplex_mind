@@ -1332,3 +1332,112 @@ def test_watched_read_only_actions_follow_the_watched_edit_tools_union(tmp_path,
     path.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(generated, "GENERATED_JSON", path)
     assert generated.watched_read_only_actions(project) == expected
+
+
+# ── size variants (spec 3.4, SIMP-D1-200) ─────────────────────────────────────
+
+SIZED = textwrap.dedent("""\
+    ---
+    name: engineer
+    description: Engineers the change.
+    claude_code:
+      tools: [Read, Edit, Bash]
+      sizes:
+        s: {model: haiku, effort: high}
+        m: {model: opus, effort: medium}
+        l: {model: opus, effort: high}
+      color: blue
+    ---
+
+    You engineer what the brief says.
+    """)
+
+
+def _sized_beta(g, role_text):
+    g["write"]("beta", "roles/engineer.md", role_text)
+    g["man"]("beta", {**BETA, "roles": ["roles/helper.md", "roles/engineer.md"]})
+
+
+def test_a_role_with_sizes_writes_one_agent_per_size(gen):
+    _sized_beta(gen, SIZED)
+    _use(gen, "beta")
+    brain = gen["brain"]
+    agents = sorted(p.name for p in (brain / ".claude/agents").iterdir())
+    assert agents == ["beta--engineer-l.md", "beta--engineer-m.md", "beta--engineer-s.md", "beta--helper.md"]
+    bodies = set()
+    for size, model, effort in (("s", "haiku", "high"), ("m", "opus", "medium"), ("l", "opus", "high")):
+        path = brain / f".claude/agents/beta--engineer-{size}.md"
+        meta, body = _front(path)
+        assert meta == {"name": f"beta--engineer-{size}", "description": "Engineers the change.",
+                        "tools": "Read, Edit, Bash", "model": model, "effort": effort, "color": "blue"}
+        # the other keys in their order, the size's model and effort where sizes: sits
+        assert list(meta) == ["name", "description", "tools", "model", "effort", "color"]
+        assert "sizes" not in path.read_text(encoding="utf-8")
+        bodies.add(body)
+    assert bodies == {"\nYou engineer what the brief says.\n"}
+    # the record names each variant, and nothing differs from it
+    files = generator.read_record()["generated"]["beta"]["files"]
+    assert sorted(files) == [f".claude/agents/beta--engineer-{s}.md" for s in "lms"] + [
+        ".claude/agents/beta--helper.md"]
+    assert generator.check("beta") == []
+    # clean removes every variant
+    assert generator.clean("beta") == (["beta"], [])
+    assert not (brain / ".claude/agents").exists() or not any((brain / ".claude/agents").iterdir())
+
+
+def test_a_role_with_only_some_sizes_writes_only_those(gen):
+    _sized_beta(gen, SIZED.replace("    s: {model: haiku, effort: high}\n", ""))
+    _use(gen, "beta")
+    agents = sorted(p.name for p in (gen["brain"] / ".claude/agents").iterdir())
+    assert agents == ["beta--engineer-l.md", "beta--engineer-m.md", "beta--helper.md"]
+
+
+def test_a_sizes_model_and_effort_replace_the_role_level_ones_in_place(gen):
+    role = SIZED.replace("  tools: [Read, Edit, Bash]\n",
+                         "  model: sonnet\n  tools: [Read, Edit, Bash]\n  effort: low\n")
+    _sized_beta(gen, role.replace("    s: {model: haiku, effort: high}\n", "")
+                         .replace("    l: {model: opus, effort: high}\n", ""))
+    _use(gen, "beta")
+    text = (gen["brain"] / ".claude/agents/beta--engineer-m.md").read_text(encoding="utf-8")
+    assert text.startswith("---\nname: beta--engineer-m\ndescription: Engineers the change.\nmodel: opus\n"
+                           "tools: Read, Edit, Bash\neffort: medium\ncolor: blue\n---\n")
+
+
+def test_a_role_without_sizes_renders_exactly_as_before(gen):
+    """The output of a role with no sizes: is pinned byte for byte."""
+    _use(gen, "alpha")
+    assert (gen["brain"] / ".claude/agents/alpha--builder.md").read_bytes() == (
+        b"---\nname: alpha--builder\ndescription: \"Builds things: carefully\"\nmodel: opus\neffort: high\n"
+        b"tools: Read, Edit, mcp__WebTool__create_script\n---\n\nYou build what the brief says.\n")
+    role = manifest.load(gen["project"]("alpha"), gen["projects"]()).roles[0]
+    assert generator.render_agent("alpha", role) == generator.render_agent("alpha", role, None)
+
+
+@pytest.mark.parametrize("sizes, message", [
+    ("sizes: {xl: {model: opus, effort: high}}", "claude_code.sizes.xl is not a size (use s, m, l)"),
+    ("sizes: {m: {model: opus}}", "claude_code.sizes.m.effort is required and must be a string"),
+    ("sizes: {m: {model: opus, effort: 3}}", "claude_code.sizes.m.effort is required and must be a string"),
+    ("sizes: {m: {model: opus, effort: high, tools: [Read]}}",
+     "claude_code.sizes.m: unknown key tools (only model and effort)"),
+    ("sizes: {m: opus}", "claude_code.sizes.m must be a mapping of model and effort"),
+    ("sizes: [s, m]", "claude_code.sizes must be a mapping of s, m, l"),
+    ("sizes: {}", "claude_code.sizes must be a mapping of s, m, l"),
+    ("other: {a: 1}", "claude_code.other must be a value or a list of values"),    # still the only mapping
+])
+def test_malformed_sizes_are_refused_naming_the_role_file(gen, sizes, message):
+    _sized_beta(gen, f"---\nname: engineer\ndescription: E.\nclaude_code:\n  {sizes}\n---\nBody\n")
+    with pytest.raises(ManifestError) as e:
+        manifest.load(gen["project"]("beta"), gen["projects"]())
+    assert message in str(e.value)
+    if "sizes" in sizes:
+        assert str(e.value).startswith("roles[1]: roles/engineer.md: ")
+
+
+def test_a_role_named_like_another_roles_size_variant_is_refused(gen):
+    _sized_beta(gen, SIZED)
+    gen["write"]("beta", "roles/clash.md", "---\nname: engineer-m\ndescription: C.\n---\nC.\n")
+    gen["man"]("beta", {**BETA, "roles": ["roles/engineer.md", "roles/clash.md"]})
+    before = gen["snapshot"]()
+    with pytest.raises(GeneratorError, match="two roles generate .claude/agents/beta--engineer-m.md"):
+        _use(gen, "beta")
+    assert gen["snapshot"]() == before

@@ -42,6 +42,11 @@ AGENT_FENCE = "claude_code"
 _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _SERVER_RE = re.compile(r"[A-Za-z0-9_-]+")
 _FENCE_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+# Size variants of a role (spec 3.4, SIMP-D1-200): claude_code.sizes maps s/m/l to
+# exactly these keys, each a string; the generator writes one agent file per size.
+SIZES_KEY = "sizes"
+SIZE_NAMES = ("s", "m", "l")
+SIZE_FIELDS = ("model", "effort")
 # Windows reparse tags of a symlink and a junction (stat.IO_REPARSE_TAG_SYMLINK / _MOUNT_POINT);
 # other reparse points (app execution aliases, OneDrive placeholders, dedup) are ordinary files.
 _LINK_TAGS = (getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
@@ -205,7 +210,7 @@ def _roles(data: dict, root: Path, owner: str, sources: Dict[str, Path]) -> List
             if key == AGENT_FENCE:
                 if not isinstance(val, dict):
                     raise ManifestError(f"{where}: {AGENT_FENCE}: must be a mapping")
-                fence = _check_fence(val, where)
+                fence = _check_fence(val, where, value)
             elif not isinstance(val, dict):     # another agent's fence is a mapping and is ignored
                 raise ManifestError(f"{where}: {key} belongs under {AGENT_FENCE}:")
         if any(r.name == name for r in roles):
@@ -217,19 +222,56 @@ def _roles(data: dict, root: Path, owner: str, sources: Dict[str, Path]) -> List
     return roles
 
 
-def _check_fence(fence: dict, where: str) -> Dict[str, Any]:
+def _check_fence(fence: dict, where: str, source: str) -> Dict[str, Any]:
     """A role's claude_code: fields go into Claude Code's front matter as
     `key: value`, a list comma-joined: each value is a scalar or a list of
-    scalars; name and description are the generator's."""
+    scalars; name and description are the generator's. The one mapping
+    allowed is `sizes:` (spec 3.4), checked by _check_sizes; its refusals
+    name the role file (`source`, as the manifest lists it)."""
     for key, val in fence.items():
         if not isinstance(key, str) or not _FENCE_KEY_RE.fullmatch(key):
             raise ManifestError(f"{where}: {AGENT_FENCE}.{key} is not a plain key")
         if key in ("name", "description"):
             raise ManifestError(f"{where}: {AGENT_FENCE}.{key} is set by the generator")
+        if key == SIZES_KEY:
+            _check_sizes(val, f"{where}: {source}")
+            continue
         items = val if isinstance(val, list) else [val]
         if not all(v is None or isinstance(v, (str, int, float, bool)) for v in items):
             raise ManifestError(f"{where}: {AGENT_FENCE}.{key} must be a value or a list of values")
     return dict(fence)
+
+
+def _check_sizes(sizes, where: str) -> None:
+    """claude_code.sizes: one entry per size the role serves (s, m, l; at least
+    one), each a mapping of exactly model and effort, both strings."""
+    at = f"{where}: {AGENT_FENCE}.{SIZES_KEY}"
+    if not isinstance(sizes, dict) or not sizes:
+        raise ManifestError(f"{at} must be a mapping of {', '.join(SIZE_NAMES)} "
+                            f"(at least one) to {{model, effort}}")
+    for size, spec in sizes.items():
+        if size not in SIZE_NAMES:
+            raise ManifestError(f"{at}.{size} is not a size (use {', '.join(SIZE_NAMES)})")
+        if not isinstance(spec, dict):
+            raise ManifestError(f"{at}.{size} must be a mapping of model and effort")
+        unknown = sorted(set(map(str, spec)) - set(SIZE_FIELDS))
+        if unknown:
+            raise ManifestError(f"{at}.{size}: unknown key {', '.join(unknown)} "
+                                f"(only model and effort)")
+        for field_name in SIZE_FIELDS:
+            value = spec.get(field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ManifestError(f"{at}.{size}.{field_name} is required and must be a string")
+
+
+def agent_names(role: Role) -> List[tuple]:
+    """(agent name, size) of each agent file a role generates: one per size
+    in s, m, l order when it declares sizes (`<role>-<size>`), else the role's
+    own name with size None."""
+    sizes = role.claude_code.get(SIZES_KEY) or {}
+    if not sizes:
+        return [(role.name, None)]
+    return [(f"{role.name}-{size}", size) for size in SIZE_NAMES if size in sizes]
 
 
 def _procedures(data: dict, root: Path, owner: str, sources: Dict[str, Path]) -> List[Procedure]:

@@ -138,8 +138,8 @@ def _raw(path: Path, sql: str, params=()):
 def test_migration_4_keeps_every_row_and_status(fake_projects):
     path = db_path(fake_projects)
     before = _v3_db(path)
-    ticket_db.get_connection(target="alpha").close()  # runs migration 4, then 5 (SIMP-D2-157)
-    assert _raw(path, "PRAGMA user_version") == [(5,)]
+    ticket_db.get_connection(target="alpha").close()  # runs migration 4, then 5 (SIMP-D2-157), 6 (SIMP-D1-200)
+    assert _raw(path, "PRAGMA user_version") == [(6,)]
     # every level-3 column of every row, in the same insertion order
     assert _raw(path, f"SELECT {V3_COLUMNS} FROM tickets ORDER BY rowid") == before
     assert len(before) == 7
@@ -214,7 +214,7 @@ def test_fresh_db_carries_the_v4_tables_and_columns(fake_projects):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
     fcols = {r[1] for r in conn.execute("PRAGMA table_info(ticket_findings)").fetchall()}
     conn.close()
-    assert version == 5  # v5 adds a type, no column (SIMP-D2-157; tests/test_ticket_db.py)
+    assert version == 6  # v5 adds a type, no column (SIMP-D2-157); v6 the size column (SIMP-D1-200)
     assert {"subject", "epic", "merged_into", "user_facing", "origin"} <= cols
     assert {"ticket_id", "seq", "text", "state", "found_by", "moved_to", "resolved_at",
             "resolution_note", "created_at"} <= fcols
@@ -231,7 +231,7 @@ def test_level_3_code_still_reads_and_writes_a_level_4_db(fake_projects):
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
     from _common import run_migrations
-    assert run_migrations(con, ticket_db.MIGRATIONS[:3]) == 5  # nothing replayed
+    assert run_migrations(con, ticket_db.MIGRATIONS[:3]) == 6  # nothing replayed
     con.execute("INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered, "
                 "priority, origin, split_from, user_facing) VALUES "
                 "('ALPH-T9-900', 'task', 'old code wrote me', '', 'alpha', 'x', 'low', NULL, NULL, 0)")
@@ -895,7 +895,8 @@ def test_list_shows_open_over_total_findings(fake_projects, monkeypatch, capsys)
     ticket_db.resolve_finding(a, 2, "fixed")
     out = run(ticket_list, monkeypatch, capsys, "--target", "alpha", "--json")
     header, _, row_a, row_b = out.splitlines()[:4]
-    assert header.split()[:8] == ["ID", "Type", "Status", "Priority", "Origin", "UF", "Find", "Subject"]
+    assert header.split()[:9] == ["ID", "Type", "Status", "Priority", "Origin", "UF", "Sz", "Find",
+                                  "Subject"]
     assert row_a.split()[:5] == [a, "task", "open", "medium", "1/2"]
     assert "/" not in row_b
     assert "OPEN FINDINGS" not in out
