@@ -25,6 +25,18 @@ def test_table_lists_every_launch_and_counts_by_type(capsys):
     assert "By type: scribe 2 · Explore 1 · general-purpose 0 (+1 refused)" in out
 
 
+def test_long_agent_type_is_shown_whole_and_the_columns_stay_aligned(capsys):
+    """SIMP-D1-200: sized and generated agent types run past the old 22-character column."""
+    long_type = "acme--project-implementer-l"     # 27 characters
+    hook_state.log_launch("sess-ccc", long_type, "launched", "definition-file",
+                          ticket="ALPH-D1-003", model="opus", effort="high")
+    agent_usage.main(["launches"])
+    lines = capsys.readouterr().out.splitlines()
+    header = next(line for line in lines if line.startswith("time (UTC)"))
+    row = next(line for line in lines if long_type in line)
+    assert row.index("ALPH-D1-003") == header.index("ticket")
+
+
 def test_filters(capsys):
     _seed()
     agent_usage.main(["launches", "--ticket", "ALPH-D1-001", "--json"])

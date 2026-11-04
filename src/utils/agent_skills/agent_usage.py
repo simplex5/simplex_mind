@@ -76,13 +76,13 @@ def format_launches(rows: list, days: int) -> str:
     if not rows:
         lines.append("(none recorded: the agent guard logs a launch when it sees one)")
         return "\n".join(lines)
-    lines.append(f"{'time (UTC)':<17} {'type':<22} {'ticket':<14} {'model/effort':<13} "
+    lines.append(f"{'time (UTC)':<17} {'type':<34} {'ticket':<14} {'model/effort':<13} "
                  f"{'outcome':<9} reason")
     for r in rows:
         setting = f"{r['model'] or '-'}/{r['effort'] or '-'}"
         named = (r["ticket"] or "-").split(",")
         ticket = named[0] + (f" +{len(named) - 1}" if len(named) > 1 else "")
-        lines.append(f"{(r['created_at'] or '')[:16]:<17} {r['agent_type'][:22]:<22} "
+        lines.append(f"{(r['created_at'] or '')[:16]:<17} {r['agent_type'][:34]:<34} "
                      f"{ticket:<14} {setting:<13} {r['outcome']:<9} {r['reason'] or ''}")
     counts = {}
     for r in rows:

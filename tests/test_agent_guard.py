@@ -165,7 +165,7 @@ def test_user_level_definition_counts(env):
 
 def test_every_definition_in_this_repo_is_launchable():
     defs = agent_guard.load_definitions([REPO / ".claude" / "agents"])
-    assert "scribe" in defs and "code-reviewer" in defs
+    assert "scribe" in defs and "code-reviewer-m" in defs
     for name, d in defs.items():
         got = agent_guard.decide_launch({"subagent_type": name, "prompt": "x"}, defs, lambda t: None)
         assert got["kind"] == "allow", name
@@ -225,7 +225,7 @@ def test_other_agents_writes_are_not_decided_here(env, agent_type, reason):
 def test_this_repos_reviewer_is_report_only_and_its_scribe_is_not():
     """The property, not the list: project branches carry other agent files."""
     defs = agent_guard.load_definitions([REPO / ".claude" / "agents"])
-    reviewer, scribe = defs["code-reviewer"]["tools"], defs["scribe"]["tools"]
+    reviewer, scribe = defs["code-reviewer-m"]["tools"], defs["scribe"]["tools"]
     assert "Write" in reviewer and "Edit" not in reviewer
     assert "Write" in scribe and "Edit" in scribe
 
@@ -234,10 +234,10 @@ def test_this_repos_implementer_writes_code_and_cannot_launch(tmp_path):
     """SIMP-D1-085: the brain's implementer edits the checkout, so the write rule leaves it
     alone, and it holds no Agent tool, so it cannot hand its piece on."""
     defs = agent_guard.load_definitions([REPO / ".claude" / "agents"])
-    tools = defs["implementer"]["tools"]
+    tools = defs["implementer-m"]["tools"]
     assert {"Edit", "Write", "Bash"} <= set(tools)
     assert "Agent" not in tools
-    got = agent_guard.decide_write("implementer", str(REPO / "src" / "x.py"), defs, tmp_path)
+    got = agent_guard.decide_write("implementer-m", str(REPO / "src" / "x.py"), defs, tmp_path)
     assert (got["kind"], got["reason"]) == ("skip", "not-report-only")
 
 
