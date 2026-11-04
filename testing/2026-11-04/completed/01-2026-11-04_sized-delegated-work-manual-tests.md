@@ -4,7 +4,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-11-04_sized-delegated-work-manual-tests_reviewed.md`. Ticket SIMP-D1-200 closes only on your marks.
 
 **Verified against:** 8c8480f207936c580f3c852e0980c9e64ec583e4
-**Covers:** .claude/agents/, .claude/skills/delegated-work/, src/utils/agent_skills/tickets/, src/utils/agent_skills/project_relay/, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_usage.py, src/simplex_cli/cli.py
+**Covers:** .claude/agents/, .claude/skills/delegated-work/, src/utils/agent_skills/tickets/, src/utils/agent_skills/project_relay/, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_usage.py, src/<user>_cli/cli.py
 **Branch under test:** develop. This check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
 
@@ -15,13 +15,13 @@ What changed, in one line each:
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/home/<user>/projects/<user>_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/<user>_mind
       source venv/bin/activate
       ```
-      Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
-      of `! simplex ...`, and `venv/bin/python` instead of `python`.
+      Inside a Claude session the venv is not active: use `! venv/bin/<user> ...` instead
+      of `! <user> ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `develop`.
 - [ ] `git pull` prints `Already up to date.` or fast-forwards to `dfe6431` or later.
 
@@ -31,7 +31,7 @@ What changed, in one line each:
 
 - [ ] **A1. The old unsized agents are gone and the sized ones exist.**
       ```
-      cd /home/simplex/projects/simplex_mind && ls .claude/agents | grep -v -- '--'
+      cd /home/<user>/projects/<user>_mind && ls .claude/agents | grep -v -- '--'
       ```
       Pass: exactly these 12 lines: `code-reviewer-l.md`, `code-reviewer-m.md`, `implementer-l.md`, `implementer-m.md`,
       `implementer-s.md`, `project-implementer-l.md`, `project-implementer-m.md`, `project-implementer-s.md`,
@@ -40,7 +40,7 @@ What changed, in one line each:
 
 - [ ] **A2. Each size runs on the model you approved.**
       ```
-      cd /home/simplex/projects/simplex_mind && for f in implementer-s implementer-m implementer-l project-implementer-s project-implementer-m project-implementer-l code-reviewer-m code-reviewer-l rechecker; do printf '%-24s ' "$f"; grep -E '^(model|effort):' ".claude/agents/$f.md" | tr '\n' ' '; echo; done
+      cd /home/<user>/projects/<user>_mind && for f in implementer-s implementer-m implementer-l project-implementer-s project-implementer-m project-implementer-l code-reviewer-m code-reviewer-l rechecker; do printf '%-24s ' "$f"; grep -E '^(model|effort):' ".claude/agents/$f.md" | tr '\n' ' '; echo; done
       ```
       Pass: the `-s` files and `rechecker` show `model: haiku effort: high`; the `-m` files show
       `model: opus effort: medium`; the `-l` files show `model: opus effort: high`.
@@ -48,14 +48,14 @@ What changed, in one line each:
 
 - [ ] **A3. The tests that guard the agent files pass.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -m pytest tests/test_agent_definitions.py
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && python -m pytest tests/test_agent_definitions.py
       ```
       Pass: the last line reads `42 passed in` followed by a time.
       Fail: any `failed` or `error` in the last line. Paste it.
 
 - [ ] **A4. Claude Code really launched the new agents, with the model from their files.** (Read-only: this ticket's own build launched them.)
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex agents --ticket SIMP-D1-200 --days 30
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && <user> agents --ticket SIMP-D1-200 --days 30
       ```
       Pass: rows for `implementer-l` (`opus/high`), `code-reviewer-l` (`opus/high`) and `rechecker` (`haiku/high`), each with outcome `launched`.
       <!-- src: agent_usage.py format_launches -->
@@ -66,14 +66,14 @@ What changed, in one line each:
 
 - [ ] **B1. A ticket shows its size.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python src/utils/agent_skills/tickets/ticket_read.py --id SIMP-D1-200 | grep '^Size:'
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && python src/utils/agent_skills/tickets/ticket_read.py --id SIMP-D1-200 | grep '^Size:'
       ```
       Pass: `Size:     L`.  <!-- src: ticket_read.py format_ticket -->
       Fail: no line, or `Size:     not set`.
 
 - [ ] **B2. The list has a size column and filters by size.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python src/utils/agent_skills/tickets/ticket_list.py --all --size L | head -3
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && python src/utils/agent_skills/tickets/ticket_list.py --all --size L | head -3
       ```
       Pass: the header row contains `Sz`, and the row for `SIMP-D1-200` has `L` in that column.
       Fail: no `Sz` column, or SIMP-D1-200 is missing.
@@ -81,7 +81,7 @@ What changed, in one line each:
 
 - [ ] **B3. A wrong size is refused and nothing is written.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python src/utils/agent_skills/tickets/ticket_update.py --id SIMP-D1-200 --size X || echo "refused, exit=$?"
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && python src/utils/agent_skills/tickets/ticket_update.py --id SIMP-D1-200 --size X || echo "refused, exit=$?"
       ```
       Pass: `ticket_update.py: error: argument --size: invalid choice: 'X' (choose from 'S', 'M', 'L', '')` and then `refused, exit=2`.
       A `usage: ticket_update.py …` block of about 14 lines comes before those two lines: expected, do not report.
@@ -90,7 +90,7 @@ What changed, in one line each:
 
 - [ ] **B4. Doctor knows the new ticket schema.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep 'closure-guard'
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && <user> doctor | grep 'closure-guard'
       ```
       Pass: the line contains `v6 schema (origin, user_facing/checklist, findings/groups/merged, consideration type, size)` and lists `brain` before `awaiting migration`.
       <!-- src: doctor.py check_closure_guard -->
@@ -101,7 +101,7 @@ What changed, in one line each:
 
 - [ ] **C1. Regenerate Shop Smart's agents from its sized role files.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex project use app_test2
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && <user> project use app_test2
       ```
       Pass: a line starting `OK active_project: app_test2` and a line starting `OK generated for app_test2`.
       <!-- src: cli.py _project_use -->
@@ -110,7 +110,7 @@ What changed, in one line each:
 
 - [ ] **C2. One agent per size for the two implementer roles; one each for the others.**
       ```
-      cd /home/simplex/projects/simplex_mind && for f in .claude/agents/app_test2--*.md; do printf '%-48s ' "$f"; grep -E '^(model|effort):' "$f" | tr '\n' ' '; echo; done
+      cd /home/<user>/projects/<user>_mind && for f in .claude/agents/app_test2--*.md; do printf '%-48s ' "$f"; grep -E '^(model|effort):' "$f" | tr '\n' ' '; echo; done
       ```
       Pass: 8 lines. `app_test2--data-engineer-s.md` and `app_test2--frontend-engineer-s.md` show `model: haiku effort: high`;
       their `-m` files `model: opus effort: medium`; their `-l` files `model: opus effort: high`;
@@ -119,7 +119,7 @@ What changed, in one line each:
 
 - [ ] **C3. Put the setting back to no active project.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex project use --clear
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && <user> project use --clear
       ```
       Pass: a line starting `OK active_project cleared`.
       <!-- src: cli.py _project_clear -->
@@ -130,7 +130,7 @@ What changed, in one line each:
 
 - [ ] **D1. The token cost of this ticket, per agent.** (Read-only, for your information.)
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex cost --ticket SIMP-D1-200
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && <user> cost --ticket SIMP-D1-200
       ```
       Pass: a `TOKEN COST: ticket SIMP-D1-200` block with rows for `implementer-l`, `code-reviewer-l` and `rechecker`, names not cut short.
       <!-- src: agent_usage.py format_ticket -->
@@ -152,14 +152,14 @@ What changed, in one line each:
 
 | Command | What it does |
 |---|---|
-| `source venv/bin/activate` | Puts `simplex` on PATH for this terminal window |
+| `source venv/bin/activate` | Puts `<user>` on PATH for this terminal window |
 | `ls .claude/agents` | Lists the agent definition files |
 | `python -m pytest tests/test_agent_definitions.py` | Runs the agent-file tests (no spend) |
-| `simplex agents --ticket SIMP-D1-200 --days 30` | Shows the agent launches logged for the ticket (read-only) |
+| `<user> agents --ticket SIMP-D1-200 --days 30` | Shows the agent launches logged for the ticket (read-only) |
 | `ticket_read.py` / `ticket_list.py` / `ticket_update.py` | Ticket tools; B3's update is refused, so nothing is written |
-| `simplex doctor` | Health checks (read-only) |
-| `simplex project use app_test2` | Writes the active-project setting and regenerates Shop Smart's agents (writes) |
-| `simplex project use --clear` | Clears the active-project setting (writes) |
-| `simplex cost --ticket SIMP-D1-200` | Token totals for the ticket (read-only) |
+| `<user> doctor` | Health checks (read-only) |
+| `<user> project use app_test2` | Writes the active-project setting and regenerates Shop Smart's agents (writes) |
+| `<user> project use --clear` | Clears the active-project setting (writes) |
+| `<user> cost --ticket SIMP-D1-200` | Token totals for the ticket (read-only) |
 
 Nothing here spends money. Only C1 and C3 write anything, and C3 undoes C1's setting.
