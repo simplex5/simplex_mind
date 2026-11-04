@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>simplex_mind: development workflow</title>
+<style>
+  :root {
+    --you: #c77d00;      --you-bg: #fff4e0;
+    --orch: #1f5fbf;     --orch-bg: #e8f0fc;
+    --build: #1f8a4c;    --build-bg: #e6f5ec;
+    --check: #7a3fb8;    --check-bg: #f2eafb;
+    --help: #0f7c86;     --help-bg: #e3f4f5;
+    --sys: #55606e;      --sys-bg: #eef0f3;
+    --ink: #1d232b; --muted: #5b6573; --line: #c9d0d8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 22px 28px; background: #fafbfc; color: var(--ink);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  h1 { margin: 0; font-size: 21px; }
+  .sub { color: var(--muted); margin: 2px 0 12px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; font-size: 12px; }
+  .legend span::before {
+    content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+    margin-right: 5px; vertical-align: -1px; background: var(--c);
+  }
+  .page { display: grid; grid-template-columns: 1fr 290px; gap: 22px; align-items: start; }
+
+  /* main flow */
+  .flow { display: flex; flex-direction: column; align-items: stretch; }
+  .stage {
+    position: relative; background: #fff; border: 1px solid var(--line);
+    border-left: 5px solid var(--c); border-radius: 8px; padding: 8px 12px;
+  }
+  .stage + .stage, .loop + .stage, .stage + .loop { margin-top: 22px; }
+  .stage + .stage::before, .loop + .stage::before, .stage + .loop::before {
+    content: "\25BC"; position: absolute; top: -20px; left: 50%; transform: translateX(-50%);
+    color: #9aa4b1; font-size: 13px;
+  }
+  .num {
+    display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+    border-radius: 50%; background: var(--c); color: #fff; font-size: 11px; font-weight: 700;
+    margin-right: 6px;
+  }
+  .stage h3, .loop h3 { display: inline; font-size: 14px; margin: 0; }
+  .who {
+    float: right; font-size: 11px; font-weight: 600; color: var(--c); background: var(--bg);
+    border-radius: 10px; padding: 1px 8px;
+  }
+  .stage p { margin: 4px 0 0 26px; color: var(--muted); }
+  code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: #f1f3f6; padding: 0 3px; border-radius: 3px; color: var(--ink); }
+
+  /* build / review / fix loop */
+  .loop {
+    position: relative; border: 2px dashed #9fb3cc; border-radius: 10px; padding: 10px 12px 30px;
+    background: #f5f8fc;
+  }
+  .loop .tag { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  .row { display: flex; align-items: stretch; gap: 0; margin-top: 8px; }
+  .box {
+    flex: 1; background: #fff; border: 1px solid var(--line); border-top: 4px solid var(--c);
+    border-radius: 7px; padding: 6px 8px; font-size: 12px;
+  }
+  .box b { display: block; font-size: 12.5px; }
+  .box small { color: var(--muted); display: block; }
+  .arrow { align-self: center; color: #9aa4b1; padding: 0 5px; font-size: 15px; }
+  .back {
+    position: absolute; left: 12px; right: 12px; bottom: 6px; text-align: center;
+    font-size: 11.5px; color: var(--check); border-top: 1.5px solid var(--check); padding-top: 2px;
+  }
+  .back::before { content: "\25C0  "; }
+
+  /* side column */
+  .side { display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px;
+  }
+  .card h4 { margin: 0 0 6px; font-size: 13px; }
+  .helper { border-left: 5px solid var(--help); background: var(--help-bg); margin-top: 7px; padding: 6px 9px; border-radius: 6px; }
+  .helper b { font-size: 13px; }
+  .helper .m { float: right; font-size: 10.5px; color: var(--help); font-weight: 600; }
+  .helper div { color: var(--muted); font-size: 12px; }
+  .card ul { margin: 0; padding-left: 17px; }
+  .card li { margin: 2px 0; }
+  .note { color: var(--muted); font-size: 11.5px; margin-top: 6px; }
+  footer { margin-top: 14px; color: var(--muted); font-size: 11px; }
+
+  @media print {
+    @page { size: A4 landscape; margin: 9mm; }
+    body { background: #fff; padding: 0; font-size: 11px; }
+    .page { grid-template-columns: 1fr 250px; }
+  }
+</style>
+</head>
+<body>
+
+<h1>simplex_mind: how a piece of work gets built</h1>
+<div class="sub">The main session (the orchestrator) plans, dispatches, records and commits. Subagents build, review and check. You confirm.</div>
+
+<div class="legend">
+  <span style="--c:var(--you)">You</span>
+  <span style="--c:var(--orch)">Orchestrator (main session)</span>
+  <span style="--c:var(--build)">Builder agent</span>
+  <span style="--c:var(--check)">Checker agent</span>
+  <span style="--c:var(--help)">Helper agent</span>
+  <span style="--c:var(--sys)">Hooks (automatic)</span>
+</div>
+
+<div class="page">
+  <!-- MAIN FLOW -->
+  <div class="flow">
+
+    <div class="stage" style="--c:var(--sys);--bg:var(--sys-bg)">
+      <span class="who">hooks</span>
+      <span class="num">1</span><h3>Session start</h3>
+      <p>Digest loads on its own: open tickets, the <code>RESUME:</code> line, recent decisions, active project.</p>
+    </div>
+
+    <div class="stage" style="--c:var(--orch);--bg:var(--orch-bg)">
+      <span class="who">orchestrator</span>
+      <span class="num">2</span><h3>Ticket first</h3>
+      <p>No file is edited without a ticket; the ticket-gate hook warns otherwise. Prefixes <code>feature:</code> <code>bug:</code> <code>task:</code> set the type.</p>
+    </div>
+
+    <div class="stage" style="--c:var(--orch);--bg:var(--orch-bg)">
+      <span class="who">orchestrator</span>
+      <span class="num">3</span><h3>Plan and split</h3>
+      <p>Cut the work into pieces (one builder, one reviewer each). Conflict table as a ticket note; every ruling goes to memory.db before any dispatch.</p>
+    </div>
+
+    <div class="loop">
+      <span class="num" style="background:var(--orch)">4</span><h3>Build, review, fix</h3>
+      <span class="tag">one piece at a time, one implementer per checkout</span>
+      <div class="row">
+        <div class="box" style="--c:var(--orch)">
+          <b>Brief file</b>
+          <small>orchestrator writes it to <code>.work/&lt;TICKET&gt;/</code>; dispatch noted on ticket</small>
+        </div>
+        <div class="arrow">&#9654;</div>
+        <div class="box" style="--c:var(--build)">
+          <b>implementer</b>
+          <small>Opus high. Brain code. Projects use their own, else <code>project-implementer</code>. Code + tests, report file, never commits</small>
+        </div>
+        <div class="arrow">&#9654;</div>
+        <div class="box" style="--c:var(--orch)">
+          <b>Diff package</b>
+          <small><code>simplex review-package</code> writes the diff to a file</small>
+        </div>
+        <div class="arrow">&#9654;</div>
+        <div class="box" style="--c:var(--check)">
+          <b>code-reviewer</b>
+          <small>Opus high. Two verdicts: built as asked? built well? Grades Critical / Important / Minor</small>
+        </div>
+      </div>
+      <div class="back">Critical or Important found: fix round, re-review (max 5). At the cap each finding is fixed, accepted as a known limit, or its own ticket</div>
+    </div>
+
+    <div class="stage" style="--c:var(--check);--bg:var(--check-bg)">
+      <span class="who">verifier (Haiku high)</span>
+      <span class="num">5</span><h3>Verify</h3>
+      <p>Runs tests, CLI output, files and databases; reports pass/fail with evidence. Never fixes.</p>
+    </div>
+
+    <div class="stage" style="--c:var(--orch);--bg:var(--orch-bg)">
+      <span class="who">orchestrator</span>
+      <span class="num">6</span><h3>Commit and hand over</h3>
+      <p>Only the orchestrator commits (on <code>develop</code>). <code>HAND-OVER:</code> note on the ticket; large context means <code>/clear</code>, next session resumes from it.</p>
+    </div>
+
+    <div class="stage" style="--c:var(--check);--bg:var(--check-bg)">
+      <span class="who">orchestrator + verifier</span>
+      <span class="num">7</span><h3>Checklist (only if you will see or run the change)</h3>
+      <p><code>simplex checklist new</code>, then the agent pass (<code>checklist-pass</code> skill) runs every step it can in a sandbox; marks go into the dashboard runner. Ticket parks at <code>pending_user_verification</code>.</p>
+    </div>
+
+    <div class="stage" style="--c:var(--you);--bg:var(--you-bg)">
+      <span class="who">you</span>
+      <span class="num">8</span><h3>You confirm</h3>
+      <p>Tick the steps left for you; the ticket closes quoting your words. Verified work merges <code>develop</code> into <code>master</code>.</p>
+    </div>
+  </div>
+
+  <!-- SIDE COLUMN -->
+  <div class="side">
+    <div class="card">
+      <h4>Helpers: called at any stage</h4>
+      <div class="helper">
+        <span class="m">Haiku high</span><b>scribe</b>
+        <div>Record-keeping and mechanical edits: ticket notes, memory entries, systems.md, checklists, exact document changes. Invents nothing.</div>
+      </div>
+      <div class="helper">
+        <span class="m">Haiku high</span><b>researcher</b>
+        <div>Looks things up: library and API docs, tooling questions. Returns a sourced summary so the main session keeps its context.</div>
+      </div>
+      <div class="helper">
+        <span class="m">built-in</span><b>Explore</b>
+        <div>Read-only sweep across many files to find where something lives; returns the conclusion, not the file dumps.</div>
+      </div>
+      <div class="note">Typical use: Explore and researcher before stage 3; scribe for records in stages 2 to 7.</div>
+    </div>
+
+    <div class="card">
+      <h4>The record</h4>
+      <ul>
+        <li><b>tickets.db</b>: dispatches, findings, status, hand-overs</li>
+        <li><b>memory.db</b>: decisions and rulings, with their cost if wrong</li>
+        <li><b>.work/&lt;TICKET&gt;/</b>: briefs, reports, diffs. Papers only, never state</li>
+        <li><b>git</b>: the commits</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h4>Guardrails</h4>
+      <ul>
+        <li>Model and effort set only in <code>.claude/agents/*.md</code>; the agent-guard hook refuses overrides</li>
+        <li>A reviewer is never told what not to flag</li>
+        <li>"Done" only beside the command output that shows it</li>
+        <li>Agents reply in 15 lines max; full report is a file</li>
+        <li>Never <code>xhigh</code> or <code>max</code> effort</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<footer>Source: CLAUDE.md (Delegated Work, User-Facing Changes) and .claude/skills/delegated-work/SKILL.md; models from .claude/agents/*.md as of 2026-11-03. SIMP-D1-199.</footer>
+</body>
+</html>
