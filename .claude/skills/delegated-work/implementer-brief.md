@@ -1,17 +1,31 @@
 # Implementer brief (template)
 
-Fill the brackets, save as `<repo>/.work/<TICKET-ID>/piece-<N>-brief.md`, and dispatch
-with the short prompt at the foot. Adapted from Superpowers 6.4.1 (MIT, Copyright (c) 2025
-Jesse Vincent); see `SKILL.md`.
+Fill the brackets, save as `<repo>/.work/<TICKET-ID>/piece-<N>-brief.md` (S and M: `brief.md`), check
+it against SKILL.md section 3, and dispatch the size's implementer with the short prompt at the foot.
+Adapted from Superpowers 6.4.1 (MIT, Copyright (c) 2025 Jesse Vincent); see `SKILL.md`.
 
 ```
-# Piece [N]: [name] ([TICKET-ID])
+# [Piece N: name | Build: name] ([TICKET-ID], size [S|M|L])
+
+## Why
+[One or two sentences: what this is for and the problem it solves.]
+Done looks like: [behaviour someone can check, one line each].
+If the wording below and this intent disagree, reply NEEDS_CONTEXT instead of picking one.
 
 ## What to build
-[The piece's full text: files, behaviour, exact values, acceptance criteria.]
+[Files, behaviour, exact values, acceptance criteria.]
 
-## Where it fits
-[What exists already, what earlier pieces produced that this one uses, rulings that bind it.]
+## Who else uses this
+[From your search: everything that reads, calls, checks or describes what this changes, with
+file:line, each marked UPDATE (part of this work) or LEAVE (and why).]
+Search for anything this list missed before you start, and handle it the same way: what the change
+makes wrong is updated if it is in scope, or reported under Seen, not touched if it is not.
+
+## Earlier pieces
+[L only. Base commit. For each earlier piece: commit, report path, diff path, and what it produced
+that this piece builds on. S and M: "None".]
+Read these and the code they changed before writing anything. Build on what is actually there, not
+on this summary; if they disagree, the code wins and you say so in your report.
 
 ## Work in
 [Directory or worktree. Files you may touch. Files you must not.]
@@ -21,15 +35,16 @@ A question about the requirements, the approach or anything unclear is asked now
 NEEDS_CONTEXT with the question instead of guessing.
 
 ## Your job
-1. Build exactly what this brief asks. Nothing extra.
+1. Build what this brief asks, to its intent. Nothing unasked.
 2. Write the tests it asks for. Run the focused test while you work and the full suite once
    at the end.
 3. Do not commit. The orchestrator owns git.
-4. Do not launch other agents, least of all a reviewer. The review is already scheduled.
-5. Follow the patterns of the code you touch. Do not restructure outside this piece.
-6. Stop and report BLOCKED when the piece needs a design decision with several valid
-   answers, when the brief's instruction would break a case the design shows, or when you
-   have read file after file without getting clear. Bad work costs more than no work.
+4. Do not launch other agents, least of all a reviewer.
+5. Follow the patterns of the code you touch, including what earlier pieces wrote. Do not
+   restructure outside this work.
+6. Stop and report BLOCKED when the work needs a design decision with several valid answers,
+   when the brief's instruction would break a case the design shows, or when you have read file
+   after file without getting clear. Bad work costs more than no work.
 
 ## Before you report
 Read your own diff once: everything asked is there, nothing unasked is there, the tests
@@ -42,8 +57,10 @@ and append to your report file: what changed, the tests, the command, the output
 ## Report
 Write the full report to [REPORT_FILE]:
 - what you built (or attempted, if blocked)
+- how it connects to the earlier pieces (L), or "no earlier pieces"
 - the test command and its output
 - files changed
+- **Seen, not touched:** anything outside this work that the change makes wrong, with file:line
 - **Not built:** anything in the brief you left out, and why
 - **Broken once:** anything that failed on the way and how it was put right
 - concerns
@@ -59,9 +76,9 @@ For NEEDS_CONTEXT or BLOCKED the specifics go in the reply itself.
 **Dispatch prompt** (the whole of it):
 
 ```
-Piece [N] of [TICKET-ID]: [one line on where it fits].
+[Piece N of | Build of] [TICKET-ID], size [S|M|L]: [one line on where it fits].
 Brief: [BRIEF_FILE]. Read it first.
-[Interfaces and rulings from earlier pieces, if any.]
+[Rulings that bind it, if any.]
 [Your answer to any open question, if any.]
 Report to: [REPORT_FILE]. Reply in the short form the brief gives.
 ```

@@ -1,13 +1,14 @@
 # Review brief (template)
 
-For the review of one piece, and for the whole-branch review at the end. Fill the brackets
-and use it as the dispatch prompt of the `code-reviewer` agent. Adapted from Superpowers
+For the review of an M ticket, of an L piece that gets its own review, and for the final review
+of an L ticket. Fill the brackets and use it as the dispatch prompt of the size's reviewer:
+`code-reviewer-m` for M, `code-reviewer-l` for L. Adapted from Superpowers
 6.4.1 (MIT, Copyright (c) 2025 Jesse Vincent); see `SKILL.md`.
 
 Never add a sentence that tells the reviewer what not to flag.
 
 ```
-Review of [piece N of TICKET-ID | the whole branch for TICKET-ID].
+Review of [the build of TICKET-ID (M) | piece N of TICKET-ID (L) | the whole of TICKET-ID (L, final)].
 
 ## What was asked
 Brief: [BRIEF_FILE]
@@ -17,6 +18,12 @@ Constraints that bind it, word for word:
 ## What the implementer says was built
 Report: [REPORT_FILE]
 Treat it as claims to check, including every stated reason for a choice.
+
+## Joins and leftovers
+Check where this change meets what was already there: everything the brief lists under "Who else
+uses this", and on L the earlier pieces it names. A sibling of something changed here that was left
+unchanged is a finding. Read the report's "Seen, not touched" list: say for each item whether it
+must be fixed in this ticket.
 
 ## The change
 Base: [BASE]   Head: [HEAD]
@@ -30,7 +37,7 @@ The implementer ran them; the output is in the report. Do not re-run the suite. 
 focused test only when the code raises a doubt no existing run answers. Warnings in the
 reported output are findings.
 
-[Whole-branch review only: findings already recorded on the tickets, to triage:
+[Final review only: findings already recorded on the tickets, to triage:
 [OPEN_AND_ACCEPTED_FINDINGS]]
 
 ## Report

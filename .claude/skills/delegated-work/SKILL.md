@@ -1,18 +1,24 @@
 ---
 name: delegated-work
-description: The brain's procedure for handing work to subagents - one implementer per piece, a review with two verdicts, a capped fix loop, briefs and reports as files, tickets.db and memory.db as the only record. Load it before the first dispatch of a plan or a multi-piece ticket.
+description: The brain's procedure for handing work to subagents - every ticket sized S, M or L first, the size choosing how much runs and which agent variants run it, pieces built strictly in order with briefs that make each agent read the earlier pieces, a fix loop capped at two rounds, briefs and reports as files, tickets.db and memory.db as the only record. Load it before the first dispatch of any delegated ticket.
 ---
 
 # Delegated work
 
-The orchestrator (the main session) plans, dispatches, records and commits. Subagents build,
-review and verify. This file is the procedure; the always-on rules are in `CLAUDE.md` under
-"Delegated work" and apply even when this file is not loaded.
+The orchestrator (the main session) sizes, plans, writes briefs, records and commits. Subagents
+build, review and re-check. This file is the procedure; the always-on rules are in `CLAUDE.md`
+under "Delegated Work" and apply even when this file is not loaded.
+
+**The process is sized to the ticket, never the other way round** (SIMP-D1-200, user decisions
+2026-11-04). One fixed heavy procedure for every task was the root cause of builds that took days:
+small work was cut into many pieces and every piece paid for a build, a review, a fix and a
+re-review on the top model setting.
 
 ## The record (SIMP-D1-079)
 
 | What happens | Recorded at that moment in |
 |---|---|
+| The ticket is sized | `--size` on the ticket and a note with the one-line reason |
 | An agent is dispatched or resumed (its id, scratch folder, base) | a note on its work ticket |
 | A piece is complete | the ticket's status and a note; git has the commits |
 | A finding is deferred or parked | a finding on the work ticket, or its own ticket when entirely new |
@@ -26,86 +32,137 @@ The scratch folder is `<repo>/.work/<TICKET-ID>/` in the checkout the ticket bel
 `simplex review-package --ticket <ID> --init` creates it and prints the folder and the base.
 
 Agents take their model and effort from their definition file. A dispatch never passes a
-model or an effort, and a hook refuses one that does.
+model or an effort, and a hook refuses one that does. The size picks the variant, and the
+variant carries the model.
 
-## Before the first dispatch of a plan
+## 1. Size the ticket first
 
-1. Read the plan once. Split it into pieces: one piece is what one implementer can build
-   and one reviewer can read in one pass.
-2. Write the conflict table as a note on the plan's ticket. One row per pair of pieces that
-   share a file or an interface: what the first produces, what the second expects, what you
-   found. One row per piece: whether its own text agrees with itself (its tests against its
-   code, the files it creates against the files later pieces touch). A table with no rows is
-   a scan that was not run.
-3. Rule on every conflict before any dispatch, and record each ruling (table above).
+Before any brief is written, give the ticket a size and record it:
+`ticket_update.py --id <ID> --size S|M|L --note "Size M: <one-line reason>"`. The user can
+overrule it; a size changes only by the same command with a new reason.
 
-## One piece
+| Size | When | Who builds | Review | Fix rounds |
+|---|---|---|---|---|
+| **S** | One or two files; the brief can state every change exactly; no design choice; no stored-data, schema or migration change; no guard, hook or security logic | `implementer-s` (brain) / `project-implementer-s` or the project's `<project>--<role>-s` | none: the orchestrator reads the diff and the test output | none |
+| **M** | One coherent change, one repo, that one implementer builds in one go | `implementer-m` / `project-implementer-m` / `<project>--<role>-m` | one, at the end, by `code-reviewer-m` | at most 2, re-checked by `rechecker` |
+| **L** | Needs more than one implementer run: a schema or data migration, several subsystems, more than one repo, or guard logic with many callers | `implementer-l` / `project-implementer-l` / `<project>--<role>-l` | only after a piece a later piece builds on (below), and one final review by `code-reviewer-l` | at most 2 per review, re-checked by `rechecker` |
+
+- **S and M are one piece.** Only L is split, into **at most 3 pieces**. Work that seems to need
+  more than 3 is more than one ticket: split the ticket, not the work.
+- **When in doubt, size up.** Guards, refusals and checks that other code relies on were where most
+  real defects were found (SIMP-D1-200 diagnostic), so they are never S.
+- **An S build that turns out bigger** (the implementer reports a concern about correctness, or the
+  diff touches what the brief did not name) is re-sized to M on the ticket and gets its review.
+- **An edit of a few lines that needs no new test** stays with the orchestrator on any size. On S
+  it needs no review; on M and L the review still happens.
+- The orchestrator builds a piece itself in one other case only: work that needs tools no available
+  implementer has. It then writes the report file itself and says so in the ticket note; the review
+  (on M and L) stays with a separate agent.
+
+## 2. Strict sequence (user decision 2026-11-04)
+
+- One piece at a time, in order. **No piece starts until the previous one is built, reviewed when
+  its size calls for it, fixed and committed**, in any repo or worktree. Never two implementers at
+  once, on one checkout or several.
+- An agent never works blind on what came before: each brief names the earlier pieces' commits,
+  reports and diffs, and the implementer reads them first (section 3).
+
+## 3. Writing the brief
+
+Write the brief from `implementer-brief.md` to a file. Every brief carries:
+
+1. **Why**: one or two sentences of intent, and what done looks like written as behaviour someone
+   can check. The implementer asks (NEEDS_CONTEXT) when the brief's wording and its intent disagree.
+2. **Who else uses this**: before writing it, search the code (and the docs, when docs describe the
+   behaviour) for everything that reads, calls, checks or describes what the piece changes, and list
+   it with file:line. Say for each whether the piece updates it or must leave it. A brief gap here
+   was the commonest cause of findings: one guard updated, its sibling missed.
+3. **Earlier pieces** (L only): the base commit, and for each earlier piece its commit, report path
+   and diff, with what it produced that this piece builds on. The implementer reads them and the code
+   they changed before writing anything, and says in its report how its piece connects to them.
+4. **Exact scope**: files it may touch and files it must leave. Something outside the scope that
+   the change makes wrong is never silently left: it goes in the report under **Seen, not touched**.
+
+**Before the dispatch, check your own brief** (no extra agent): is everything that uses the changed
+thing listed? Is the intent stated, and could the implementer tell from it which of two readings is
+meant? Is every acceptance criterion checkable? On L, are the earlier pieces named with their commits?
+Fix the brief, then dispatch.
+
+The dispatch prompt holds five things only: one line on where the piece fits, the brief's path,
+rulings that bind it, your answer to any open question, the report path. Never paste a plan, a
+transcript or an earlier report into a prompt. Never make an agent read a whole plan.
+
+## 4. Before the first dispatch of an L ticket
+
+1. Cut the work into at most 3 pieces. One piece is what one implementer can build and one
+   reviewer can read in one pass; cut only where a later piece builds on what an earlier one
+   produced.
+2. Write the conflict table as a note on the ticket. One row per pair of pieces that share a file or
+   an interface: what the first produces, what the second expects, what you found. One row per piece:
+   whether its own text agrees with itself. A table with no rows is a scan that was not run.
+3. Rule on every conflict before any dispatch, and record each ruling (the record, above).
+4. Decide which pieces get a review of their own: only a piece that introduces an interface, a
+   schema or a stored format a later piece builds on. Note the decision on the ticket. Every other
+   piece is covered by the final review.
+
+## 5. One piece
 
 1. **Base.** `simplex review-package --ticket <ID> --init` prints the base. Put it in the
-   dispatch note.
-   The base comes from the ticket's own checkout; when the implementer works in a worktree,
-   run the command from that worktree or pass `--repo <worktree>`. The `checkout:` line
+   dispatch note. The base comes from the ticket's own checkout; when the implementer works in a
+   worktree, run the command from that worktree or pass `--repo <worktree>`. The `checkout:` line
    names the checkout it read; check it before the dispatch note.
-2. **Brief.** Write the brief to a file from `implementer-brief.md`. The dispatch prompt
-   holds five things only: one line on where the piece fits, the brief's path, interfaces and
-   rulings from earlier pieces, your answer to any open question, the report path. Never
-   paste a plan, a transcript or an earlier report into a prompt. Never make an agent read a
-   whole plan.
-3. **Dispatch** one implementer. Never two implementers on one checkout at once. Note the
-   dispatch on the ticket (agent id, scratch folder, base). Which one: the brain's own code
-   goes to `implementer`; a project's code to the implementer its branch or its manifest
-   defines (generated as `<project>--<name>`), else to the generic `project-implementer`. The
-   orchestrator builds a piece itself in two cases only: an edit of a few lines that needs
-   no new test, and work that needs tools no available implementer has. It then
-   writes the report file itself and says so in the ticket note. The review and every
-   re-review still go to a separate agent.
-4. **The status word** the implementer returns:
-   - `DONE`: build the review package and dispatch the review.
-   - `DONE_WITH_CONCERNS`: read the concerns. One about correctness or scope is settled
-     before the review; an observation is noted and the review goes ahead.
+2. **Brief** (section 3), then **dispatch** the size's implementer. Note the dispatch on the ticket
+   (agent id, scratch folder, base).
+3. **The status word** the implementer returns:
+   - `DONE`: go on to step 4.
+   - `DONE_WITH_CONCERNS`: read the concerns. One about correctness or scope is settled first (on S
+     it re-sizes the ticket to M); an observation is noted and the work goes on.
    - `NEEDS_CONTEXT`: supply what is missing and resume the same agent.
-   - `BLOCKED`: change something before trying again. More context, a smaller piece, or a
-     ruling when the plan itself is wrong. Never the same dispatch twice.
-5. **Review.** `simplex review-package --ticket <ID> --base <base>` writes the diff file and
-   prints the head; run it from the same checkout as step 1 and check that its `checkout:`
-   line names the checkout the implementer worked in. Dispatch one reviewer from
-   `review-brief.md` with three paths (brief, report, diff file) and the binding constraints
-   copied word for word. The reviewer returns two verdicts: built as asked, and built well. A
-   reply missing either is not a review.
-6. **Grades.** Critical: wrong or harmful as built. Important: the piece cannot be trusted
-   until it is fixed. Minor: polish. Critical and Important findings, a "not as asked"
-   verdict, or a confirmed "could not verify" item start a fix round. Minor findings never
-   do; they are recorded as findings on the ticket and the final review is pointed at them.
-7. **Never tell a reviewer what not to flag.** If a prompt says "do not flag", "at most
-   Minor" or "the plan chose this", stop and remove it. A finding the plan itself mandates is
-   yours to rule on, in the record, before anything is changed or dismissed.
-8. **Fix rounds.** A round is one fix dispatch and one re-review. At most five per piece,
-   the count kept in the ticket's notes (`fix round 2/5: 3 addressed, 1 open`). Rounds 1 to
-   3 resume the same implementer with the findings word for word. Rounds 4 and 5 go to a
-   fresh agent told that the piece was attempted before and that it now owns it; it reads the
-   report file for what was tried. The re-review (`re-review-brief.md`) is scoped: each
-   finding ADDRESSED or NOT ADDRESSED, and new breakage in the fix diff only. Its diff runs
-   from the head the previous review saw to the new head. The orchestrator never fixes a
-   finding in a piece an implementer built; in a piece it built itself (the two cases of
-   step 3) it makes the fixes and the re-review stays with a separate agent.
-9. **At the cap** every open finding gets one of three ends, on the ticket: fixed, accepted
-   as a limit the user is told about, or promoted to its own ticket. The closure guard
-   refuses to park or close a ticket with an open finding, so nothing is dropped.
-10. **Complete.** Tests pass, the orchestrator commits, the ticket gets its status and a
-    `HAND-OVER:` note (what is done, what is next, the last dispatch). When the context is
-    large, stop there and ask the user to `/clear`; the next session's digest shows the
-    newest such note on a RESUME line. The line reads open, in-progress, blocked and parked tickets
-    only, so the note goes on the ticket that still carries work: a note on a ticket closed
-    `done` or `wont_fix` is not shown.
+   - `BLOCKED`: change something before trying again: more context, a ruling, or a re-size. Never the
+     same dispatch twice.
+4. **S:** read the diff and the test output yourself, check the report's Seen, not touched list, and
+   commit. No review agent.
+5. **M, and an L piece that gets its own review:** `simplex review-package --ticket <ID> --base <base>`
+   writes the diff file and prints the head; run it from the same checkout as step 1 and check that its
+   `checkout:` line names the checkout the implementer worked in. Dispatch the size's reviewer
+   (`code-reviewer-m` / `code-reviewer-l`) from `review-brief.md` with three paths (brief, report, diff
+   file) and the binding constraints copied word for word. The reviewer returns two verdicts: built as
+   asked, and built well. A reply missing either is not a review.
+6. **L piece with no review of its own:** check the report and the test output, commit, and go on;
+   the final review covers it.
+7. **Grades.** Critical: wrong or harmful as built. Important: the piece cannot be trusted until it
+   is fixed. Minor: polish. Critical and Important findings, a "not as asked" verdict, or a confirmed
+   "could not verify" item start a fix round. Minor findings never do; they are recorded as findings on
+   the ticket and the final review is pointed at them.
+8. **Never tell a reviewer what not to flag.** If a prompt says "do not flag", "at most Minor" or "the
+   plan chose this", stop and remove it. A finding the plan itself mandates is yours to rule on, in the
+   record, before anything is changed or dismissed.
+9. **Fix rounds: at most 2 per review.** A round is one fix dispatch and one re-check, the count kept in
+   the ticket's notes (`fix round 1/2: 3 addressed, 1 open`). Both rounds resume the same implementer
+   with the findings word for word; if it can no longer be resumed, a fresh agent of the same variant
+   is told that the piece was attempted before and that it now owns it, and reads the report file for
+   what was tried. The re-check goes to `rechecker` from `re-review-brief.md`: each finding ADDRESSED
+   or NOT ADDRESSED, and new breakage in the fix diff only. Its diff runs from the head the previous
+   review saw to the new head. The orchestrator never fixes a finding in a piece an implementer built;
+   in a piece it built itself it makes the fixes, and the re-check stays with `rechecker`.
+10. **At the cap** every open finding gets one of three ends, on the ticket: fixed, accepted as a limit
+    the user is told about, or promoted to its own ticket. The closure guard refuses to park or close a
+    ticket with an open finding, so nothing is dropped.
+11. **Complete.** Tests pass, the orchestrator commits, the ticket gets a `HAND-OVER:` note (what is
+    done, what is next, the last dispatch). When the context is large, stop there and ask the user to
+    `/clear`; the next session's digest shows the newest such note on a RESUME line. The line reads
+    open, in-progress, blocked and parked tickets only, so the note goes on the ticket that still
+    carries work: a note on a ticket closed `done` or `wont_fix` is not shown.
 
-## After the last piece
+## 6. After the last piece of an L ticket
 
-One review of the whole branch (`--base` is the commit before the first piece), pointed at
-the open and accepted findings on the tickets. Then one fix dispatch carrying the whole list,
-one scoped re-review, and the three ends above for whatever remains. There is no second wave.
+One review of the whole ticket by `code-reviewer-l` (`--base` is the commit before the first piece),
+pointed at the open and accepted findings on the ticket and at every piece's Seen, not touched list.
+Then at most 2 fix rounds, each re-checked by `rechecker`, and the three ends above for whatever
+remains.
 
-End with **Rulings I made**: every decision entry written to memory.db for these tickets, in
-order, each with what it costs if wrong. The list comes from memory.db, not from recollection.
+End with **Rulings I made**: every decision entry written to memory.db for the ticket, in order, each
+with what it costs if wrong. The list comes from memory.db, not from recollection.
 
 ## Reports
 
@@ -132,4 +189,6 @@ skills of Superpowers 6.4.1 (https://github.com/obra/superpowers), MIT License,
 Copyright (c) 2025 Jesse Vincent. Permission is granted there, free of charge, to use, copy,
 modify and distribute the software, provided the copyright notice and the permission notice
 are included in all copies or substantial portions; the software is provided "as is",
-without warranty of any kind.
+without warranty of any kind. The sizing, the strict sequence, the two-round cap and the brief
+sections Why, Who else uses this, Earlier pieces and Seen, not touched are simplex_mind's own
+(SIMP-D1-200).

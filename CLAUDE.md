@@ -928,15 +928,28 @@ is written at the moment it happens, never in a batch at the end:
   session reads that ticket's notes before anything else. `simplex agents` shows the agent
   launches (the last 7 days by default) and `simplex cost` what a session or a ticket cost
   in tokens.
-- **The procedure** (one implementer per piece, a review with two verdicts, the capped fix
-  loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`. Load it
-  before the first dispatch of a plan or a multi-piece ticket. The brain's own code is built
-  by the `implementer` agent (SIMP-D1-085); the orchestrator builds only an edit of a few
-  lines that needs no new test. A project's code goes to the implementer its branch or its
-  manifest defines (generated as `<project>--<name>`), else to the generic `project-implementer`
-  (SIMP-D2-177). Only when the work needs tools no available implementer has does the
-  orchestrator build the piece and its fixes itself. In every case the reviews stay with a
-  separate agent.
+- **Sized to the ticket (SIMP-D1-200, user decisions 2026-11-04).** Before any brief, every
+  delegated ticket gets a size with `ticket_update.py --size S|M|L` and a one-line reason:
+  **S** (one or two files, every change stated exactly, no design choice, no schema, guard or
+  security logic) is built by `implementer-s` with no review agent; **M** (one coherent change,
+  one repo) is built in one go by `implementer-m` and reviewed once at the end by
+  `code-reviewer-m`; **L** (migrations, several subsystems, more than one repo) is at most 3
+  pieces built by `implementer-l`, reviewed only after a piece a later piece builds on, then once
+  as a whole by `code-reviewer-l`. Fix rounds stop after 2 per review; each re-check goes to
+  `rechecker`. The size picks the agent variant, and the variant carries the model.
+- **Strict sequence.** No piece starts until the previous one is built, reviewed when its size
+  calls for it, fixed and committed, in any repo or worktree. Each brief names the earlier pieces'
+  commits, reports and diffs, and the implementer reads them before building (no agent works blind
+  on what its coworkers built).
+- **The procedure** (sizing, briefs with Why / Who else uses this / Earlier pieces / Seen, not
+  touched, the review with two verdicts, the two-round fix loop, the brief templates) is the
+  `delegated-work` skill in `.claude/skills/`. Load it before the first dispatch of any delegated
+  ticket. The brain's own code is built by `implementer-<size>` (SIMP-D1-085); the orchestrator
+  builds only an edit of a few lines that needs no new test. A project's code goes to the
+  implementer its manifest defines (generated as `<project>--<name>`, with `-s/-m/-l` variants when
+  its role file declares sizes), else to the generic `project-implementer-<size>` (SIMP-D2-177).
+  Only when the work needs tools no available implementer has does the orchestrator build the
+  piece and its fixes itself. On M and L the reviews stay with a separate agent.
 
 (In phase 1 of one project a plugin's git-ignored progress file took 67 rulings and about
 25 deferred findings; one decision reached memory.db and the tickets were minted in a batch
@@ -1171,8 +1184,8 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job with the readiness check on ubuntu, macos and windows
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (digest, gate, memory-recall, ticket-gate, push-guard, pip-guard, evidence-capture, verify-gate, agent-guard, ingest, and the project relay on all six events, inert until a project with a manifest is switched on; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
-│   ├── agents/                        ← six subagent definitions (the brain's implementer, the generic project-implementer and verifier, reviewer, researcher, scribe; a project's own agents, such as the Unity project's, are generated from its manifest as <project>--<name>); the only place a model or an effort is set
-│   ├── skills/delegated-work/         ← the delegated-work procedure and its three brief templates (loaded when used)
+│   ├── agents/                        ← subagent definitions, the only place a model or an effort is set: implementer and project-implementer in -s/-m/-l size variants, code-reviewer -m/-l, rechecker, verifier, researcher, scribe (SIMP-D1-200); a project's own agents are generated from its manifest as <project>--<name>, with -s/-m/-l variants when its role file declares sizes
+│   ├── skills/delegated-work/         ← the delegated-work procedure (S/M/L sizing, strict sequence, two-round fix cap) and its three brief templates (loaded when used)
 │   └── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
 ├── scripts/

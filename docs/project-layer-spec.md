@@ -206,10 +206,26 @@ claude_code:
 
 - The generator writes `.claude/agents/<project>--<name>.md`. It sets `name: <project>--<name>` and lifts the
   `claude_code:` fields into Claude Code's own front matter.
+- **Size variants (SIMP-D1-200).** A role whose work scales with the ticket's size (an implementer) may declare
+  `sizes:` under `claude_code:`, one entry per size it serves, each with its own `model` and `effort`:
+
+```yaml
+claude_code:
+  tools: [Read, Grep, Glob, Edit, Write, Bash]
+  sizes:
+    s: {model: haiku, effort: high}
+    m: {model: opus, effort: medium}
+    l: {model: opus, effort: high}
+```
+
+  The generator then writes one file per size, `.claude/agents/<project>--<name>-<size>.md`, each with
+  `name: <project>--<name>-<size>`, the size's `model` and `effort`, the role's other `claude_code:` fields and the
+  same body; `sizes` itself is not copied into the front matter. A role without `sizes` produces one file as before.
+  The delegated-work skill picks the variant from the ticket's size (S, M or L).
 - `agent_guard.py` keeps working, because the generated file is a definition file.
 - A project's ref file that names its agents uses the generated names (`<project>--<name>`). The migration
   rewrites them (section 10).
-- **develop keeps a generic `project-implementer` and a generic `verifier`** with no engine tools, beside the
+- **develop keeps a generic `project-implementer` (in `-s/-m/-l` size variants since SIMP-D1-200) and a generic `verifier`** with no engine tools, beside the
   generic reviewer. Most projects are plain code and need no role of their own. A project declares its own
   implementer or verifier only when it needs special tools. The `verifier` also runs the checklist-pass skill's
   steps. `gameplay-implementer`, `playtest-verifier` and `game-designer` are the Unity project's roles (plan steps C7
@@ -291,6 +307,8 @@ claude_code:
 
 - v1 has one key, `enabled_plugins:`. The generator writes them to `enabledPlugins` in the brain's untracked
   `.claude/settings.local.json`.
+- This is the manifest's `claude_code:`. A role file's own `claude_code:` holds the agent's settings and, since
+  SIMP-D1-200, `sizes:` (3.4).
 - New keys are added to this spec when a project needs one, not ahead of time.
 
 ### 3.10 The project's systems file
@@ -541,7 +559,7 @@ project's agents and skills until `simplex project use <name>` runs again. It go
 
 | Output | From | Claude Code location |
 |---|---|---|
-| agent definitions | `roles`, `uses` | `.claude/agents/<project>--<name>.md` |
+| agent definitions | `roles`, `uses` | `.claude/agents/<project>--<name>.md`, or `<project>--<name>-<size>.md` per size when the role declares `sizes` (3.4) |
 | procedures | `procedures`, `uses` | `.claude/skills/<project>--<name>/` |
 | MCP servers | `mcp_servers`, `uses` | `.mcp.json` + `enabledMcpjsonServers` in `.claude/settings.local.json` |
 | plugins | `claude_code.enabled_plugins` | `enabledPlugins` in `.claude/settings.local.json` |

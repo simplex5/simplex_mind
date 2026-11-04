@@ -71,6 +71,18 @@ def test_sized_agents_exist():
         assert not (folder / f"{name}.md").exists(), name
 
 
+def test_skill_routes_every_size_to_an_existing_agent():
+    """SIMP-D1-200: the procedure names the sized agents that exist, and its two-round cap."""
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    folder = REPO / ".claude" / "agents"
+    for name in ("implementer-s", "implementer-m", "implementer-l", "code-reviewer-m",
+                 "code-reviewer-l", "rechecker"):
+        assert f"`{name}`" in text, name
+        assert (folder / f"{name}.md").is_file(), name
+    assert "at most 2 per review" in text
+    assert "`rechecker`" in (SKILL / "re-review-brief.md").read_text(encoding="utf-8")
+
+
 def _body(path: Path) -> str:
     text = path.read_text(encoding="utf-8")
     return text.split("\n---\n", 1)[1]

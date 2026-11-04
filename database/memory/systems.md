@@ -425,8 +425,13 @@ project's branch is checked out.
 decision after phase 1 of one project ran under a plugin whose git-ignored progress file took 67
 rulings and about 25 deferred findings, of which one decision reached memory.db): when work is
 handed to subagents, tickets.db and memory.db are the only record (CLAUDE.md "Delegated Work"). The
-procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (one implementer per
-piece, a review with two verdicts, a fix loop capped at five rounds, three brief templates); parts
+procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (since SIMP-D1-200,
+2026-11-04: every delegated ticket sized S, M or L first; S built by `implementer-s` with no review,
+M built in one go by `implementer-m` and reviewed once by `code-reviewer-m`, L at most 3 pieces by
+`implementer-l` with a final review by `code-reviewer-l`; pieces strictly in order; fix rounds capped
+at 2, re-checked by `rechecker`; briefs with Why, Who else uses this, Earlier pieces and a Seen, not
+touched report section; the size variants carry the models, Haiku high for S and the rechecker,
+Opus medium for M, Opus high for L; three brief templates); parts
 of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off for this repo in
 `.claude/settings.json`. Papers (briefs, reports, diff packages) live in
 `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, ignored by git (SIMP-D1-088, 2026-10-15; config key `work_dir` moves every folder under one root), never cleaned automatically;
