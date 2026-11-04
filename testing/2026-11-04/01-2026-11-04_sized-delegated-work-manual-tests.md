@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-04_sized-delegated-work-manual-tests_reviewed.md`. Ticket SIMP-D1-200 closes only on your marks.
 
-**Verified against:** dfe64310c901c51b82fdbec4aa0143bf83dd8d61
+**Verified against:** 8c8480f207936c580f3c852e0980c9e64ec583e4
 **Covers:** .claude/agents/, .claude/skills/delegated-work/, src/utils/agent_skills/tickets/, src/utils/agent_skills/project_relay/, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_usage.py, src/simplex_cli/cli.py
 **Branch under test:** develop. This check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -84,6 +84,8 @@ What changed, in one line each:
       cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python src/utils/agent_skills/tickets/ticket_update.py --id SIMP-D1-200 --size X || echo "refused, exit=$?"
       ```
       Pass: `ticket_update.py: error: argument --size: invalid choice: 'X' (choose from 'S', 'M', 'L', '')` and then `refused, exit=2`.
+      A `usage: ticket_update.py …` block of about 14 lines comes before those two lines: expected, do not report.
+      It is how the argument parser refuses any invalid value. <!-- src: src/utils/agent_skills/tickets/ticket_update.py parser --size choices -->
       Fail: an `OK SIMP-D1-200 updated` line.
 
 - [ ] **B4. Doctor knows the new ticket schema.**
