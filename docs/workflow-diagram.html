@@ -2,227 +2,281 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>simplex_mind: development workflow</title>
+<title>simplex_mind: development workflow, step by step</title>
 <style>
   :root {
-    --you: #c77d00;      --you-bg: #fff4e0;
-    --orch: #1f5fbf;     --orch-bg: #e8f0fc;
-    --build: #1f8a4c;    --build-bg: #e6f5ec;
-    --check: #7a3fb8;    --check-bg: #f2eafb;
-    --help: #0f7c86;     --help-bg: #e3f4f5;
-    --sys: #55606e;      --sys-bg: #eef0f3;
-    --ink: #1d232b; --muted: #5b6573; --line: #c9d0d8;
+    --you: #b86e00;   --you-bg: #fff3dd;
+    --orch: #1f5fbf;  --orch-bg: #e6eefb;
+    --build: #1d7f46; --build-bg: #e3f3e9;
+    --check: #7438b0; --check-bg: #f0e7fa;
+    --help: #0d7480;  --help-bg: #e0f2f4;
+    --sys: #55606e;   --sys-bg: #eceff2;
+    --prop: #b3261e;  --prop-bg: #fde8e6;
+    --ink: #1d232b; --muted: #5b6573; --line: #b9c2cc;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 22px 28px; background: #fafbfc; color: var(--ink);
-    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    margin: 0 auto; max-width: 900px; padding: 24px 28px 40px; background: #fbfbfc; color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
-  h1 { margin: 0; font-size: 21px; }
-  .sub { color: var(--muted); margin: 2px 0 12px; }
-  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; font-size: 12px; }
-  .legend span::before {
-    content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
-    margin-right: 5px; vertical-align: -1px; background: var(--c);
-  }
-  .page { display: grid; grid-template-columns: 1fr 290px; gap: 22px; align-items: start; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  h2 { font-size: 16px; margin: 26px 0 8px; border-bottom: 1px solid #dde2e8; padding-bottom: 4px; }
+  .sub { color: var(--muted); margin: 0 0 14px; }
+  code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: #eef1f4; padding: 0 3px; border-radius: 3px; }
 
-  /* main flow */
-  .flow { display: flex; flex-direction: column; align-items: stretch; }
-  .stage {
-    position: relative; background: #fff; border: 1px solid var(--line);
-    border-left: 5px solid var(--c); border-radius: 8px; padding: 8px 12px;
-  }
-  .stage + .stage, .loop + .stage, .stage + .loop { margin-top: 22px; }
-  .stage + .stage::before, .loop + .stage::before, .stage + .loop::before {
-    content: "\25BC"; position: absolute; top: -20px; left: 50%; transform: translateX(-50%);
-    color: #9aa4b1; font-size: 13px;
-  }
-  .num {
-    display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
-    border-radius: 50%; background: var(--c); color: #fff; font-size: 11px; font-weight: 700;
-    margin-right: 6px;
-  }
-  .stage h3, .loop h3 { display: inline; font-size: 14px; margin: 0; }
-  .who {
-    float: right; font-size: 11px; font-weight: 600; color: var(--c); background: var(--bg);
-    border-radius: 10px; padding: 1px 8px;
-  }
-  .stage p { margin: 4px 0 0 26px; color: var(--muted); }
-  code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: #f1f3f6; padding: 0 3px; border-radius: 3px; color: var(--ink); }
+  /* key */
+  .key { display: grid; grid-template-columns: max-content 1fr; gap: 5px 12px; font-size: 13px;
+         background: #fff; border: 1px solid #dde2e8; border-radius: 8px; padding: 10px 14px; }
 
-  /* build / review / fix loop */
-  .loop {
-    position: relative; border: 2px dashed #9fb3cc; border-radius: 10px; padding: 10px 12px 30px;
-    background: #f5f8fc;
-  }
-  .loop .tag { color: var(--muted); font-size: 12px; margin-left: 6px; }
-  .row { display: flex; align-items: stretch; gap: 0; margin-top: 8px; }
-  .box {
-    flex: 1; background: #fff; border: 1px solid var(--line); border-top: 4px solid var(--c);
-    border-radius: 7px; padding: 6px 8px; font-size: 12px;
-  }
-  .box b { display: block; font-size: 12.5px; }
-  .box small { color: var(--muted); display: block; }
-  .arrow { align-self: center; color: #9aa4b1; padding: 0 5px; font-size: 15px; }
-  .back {
-    position: absolute; left: 12px; right: 12px; bottom: 6px; text-align: center;
-    font-size: 11.5px; color: var(--check); border-top: 1.5px solid var(--check); padding-top: 2px;
-  }
-  .back::before { content: "\25C0  "; }
+  /* who tags */
+  .t { display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 10px; padding: 0 8px;
+       margin-right: 6px; color: var(--c); background: var(--b); white-space: nowrap; }
+  .you   { --c: var(--you);   --b: var(--you-bg); }
+  .orch  { --c: var(--orch);  --b: var(--orch-bg); }
+  .build { --c: var(--build); --b: var(--build-bg); }
+  .check { --c: var(--check); --b: var(--check-bg); }
+  .help  { --c: var(--help);  --b: var(--help-bg); }
+  .sys   { --c: var(--sys);   --b: var(--sys-bg); }
 
-  /* side column */
-  .side { display: flex; flex-direction: column; gap: 12px; }
-  .card {
-    background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px;
+  /* the tree */
+  ul.tree, ul.tree ul { list-style: none; margin: 0; padding: 0; }
+  ul.tree ul { margin-left: 22px; }
+  ul.tree li { position: relative; padding: 3px 0 3px 22px; }
+  ul.tree li::before {               /* vertical line */
+    content: ""; position: absolute; left: 6px; top: 0; bottom: 0; border-left: 2px solid var(--line);
   }
-  .card h4 { margin: 0 0 6px; font-size: 13px; }
-  .helper { border-left: 5px solid var(--help); background: var(--help-bg); margin-top: 7px; padding: 6px 9px; border-radius: 6px; }
-  .helper b { font-size: 13px; }
-  .helper .m { float: right; font-size: 10.5px; color: var(--help); font-weight: 600; }
-  .helper div { color: var(--muted); font-size: 12px; }
-  .card ul { margin: 0; padding-left: 17px; }
-  .card li { margin: 2px 0; }
-  .note { color: var(--muted); font-size: 11.5px; margin-top: 6px; }
-  footer { margin-top: 14px; color: var(--muted); font-size: 11px; }
+  ul.tree li:last-child::before { bottom: auto; height: 15px; }
+  ul.tree li::after {                /* horizontal tick */
+    content: ""; position: absolute; left: 6px; top: 15px; width: 12px; border-top: 2px solid var(--line);
+  }
+  .n { font-weight: 700; margin-right: 4px; }
+  .step { font-weight: 600; }
+  .d { color: var(--muted); }
+  .q { font-weight: 700; color: #8a5a00; }                 /* a question / decision */
+  .q::before { content: "\25C6  "; color: #c99a2e; }
+  .yes, .no { font-weight: 700; font-size: 12px; border-radius: 4px; padding: 0 6px; margin-right: 5px; }
+  .yes { background: #dff2e4; color: #1d6b3a; }
+  .no  { background: #f5e1e1; color: #8c2a2a; }
+  .back { color: var(--check); font-weight: 600; }
+  .back::before { content: "\21BA  "; }
+  .end { font-weight: 700; color: #1d6b3a; }
+  .end::before { content: "\25A0  "; }
+  .p { display: inline-block; font-size: 11.5px; font-weight: 700; color: var(--prop); background: var(--prop-bg);
+       border: 1px solid #f2b8b2; border-radius: 4px; padding: 0 6px; margin-left: 6px; }
 
-  @media print {
-    @page { size: A4 landscape; margin: 9mm; }
-    body { background: #fff; padding: 0; font-size: 11px; }
-    .page { grid-template-columns: 1fr 250px; }
-  }
+  .block { background: #fff; border: 1px solid #dde2e8; border-radius: 8px; padding: 12px 14px; margin-top: 6px; }
+  .loopbox { border: 2px dashed #b99be0; background: #faf6ff; border-radius: 8px; padding: 6px 10px 8px; margin: 6px 0; }
+  .loopbox > .lbl { font-size: 12px; font-weight: 700; color: var(--check); }
+
+  table { border-collapse: collapse; width: 100%; font-size: 13px; background: #fff; }
+  th, td { border: 1px solid #dde2e8; padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: #f2f4f7; }
+  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  .prop { border-left: 4px solid var(--prop); background: #fff; border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+  .prop b { color: var(--prop); }
+  footer { margin-top: 26px; color: var(--muted); font-size: 12px; }
+  @media print { body { max-width: none; background: #fff; font-size: 12px; } h2 { break-after: avoid; } .prop, .loopbox { break-inside: avoid; } }
 </style>
 </head>
 <body>
 
-<h1>simplex_mind: how a piece of work gets built</h1>
-<div class="sub">The main session (the orchestrator) plans, dispatches, records and commits. Subagents build, review and check. You confirm.</div>
+<h1>How a piece of work gets built, step by step</h1>
+<p class="sub">Read from top to bottom. A <span class="q">question</span> line is a fork: follow <span class="yes">YES</span> or <span class="no">NO</span>.
+<span class="back">back to</span> means the work loops up to an earlier step. <span class="p">Proposal A</span> marks a point that
+ticket SIMP-D1-200 would change. Nothing there has been decided yet.</p>
 
-<div class="legend">
-  <span style="--c:var(--you)">You</span>
-  <span style="--c:var(--orch)">Orchestrator (main session)</span>
-  <span style="--c:var(--build)">Builder agent</span>
-  <span style="--c:var(--check)">Checker agent</span>
-  <span style="--c:var(--help)">Helper agent</span>
-  <span style="--c:var(--sys)">Hooks (automatic)</span>
+<div class="key">
+  <span class="t you">You</span><span>The user.</span>
+  <span class="t orch">Orchestrator</span><span>The main chat session. It plans, hands out the work, keeps the records and commits. Ideally it writes no code itself.</span>
+  <span class="t build">implementer</span><span>A subagent that writes the code and its tests. Opus, high effort. It never commits.</span>
+  <span class="t check">code-reviewer</span><span>A subagent that reads the change and lists problems. Opus, high effort. It never fixes anything.</span>
+  <span class="t check">verifier</span><span>A subagent that runs the checks and says pass or fail. Haiku, high effort. It never fixes anything.</span>
+  <span class="t help">scribe</span><span>A helper for exact, no-judgment chores: ticket notes, memory entries, checklist files, specified doc edits. Haiku, high effort.</span>
+  <span class="t help">researcher</span><span>A helper that looks things up outside the code (library docs, tools) and returns a summary with sources. Haiku, high effort.</span>
+  <span class="t help">Explore</span><span>A built-in helper that searches across many files to find where something lives and reports only the answer.</span>
+  <span class="t sys">hooks</span><span>Automatic scripts that run on every session and prompt. No agent is involved.</span>
 </div>
 
-<div class="page">
-  <!-- MAIN FLOW -->
-  <div class="flow">
+<h2>The steps</h2>
+<div class="block">
+<ul class="tree">
 
-    <div class="stage" style="--c:var(--sys);--bg:var(--sys-bg)">
-      <span class="who">hooks</span>
-      <span class="num">1</span><h3>Session start</h3>
-      <p>Digest loads on its own: open tickets, the <code>RESUME:</code> line, recent decisions, active project.</p>
-    </div>
+  <li><span class="n">0.</span><span class="t you">You</span><span class="step">You ask for something.</span></li>
 
-    <div class="stage" style="--c:var(--orch);--bg:var(--orch-bg)">
-      <span class="who">orchestrator</span>
-      <span class="num">2</span><h3>Ticket first</h3>
-      <p>No file is edited without a ticket; the ticket-gate hook warns otherwise. Prefixes <code>feature:</code> <code>bug:</code> <code>task:</code> set the type.</p>
-    </div>
+  <li><span class="n">1.</span><span class="t sys">hooks</span><span class="step">Session start.</span>
+    <span class="d">Loads open tickets, recent decisions and the active project.</span>
+    <ul>
+      <li><span class="q">Is there a RESUME line from an earlier session?</span>
+        <ul>
+          <li><span class="yes">YES</span>Read that ticket's notes first and continue where it stopped.</li>
+          <li><span class="no">NO</span>Continue to step 2.</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
 
-    <div class="stage" style="--c:var(--orch);--bg:var(--orch-bg)">
-      <span class="who">orchestrator</span>
-      <span class="num">3</span><h3>Plan and split</h3>
-      <p>Cut the work into pieces (one builder, one reviewer each). Conflict table as a ticket note; every ruling goes to memory.db before any dispatch.</p>
-    </div>
+  <li><span class="n">2.</span><span class="q">Is it only a question (<code>question:</code>)?</span>
+    <ul>
+      <li><span class="yes">YES</span><span class="t orch">Orchestrator</span>Answers. No ticket, no files. <span class="end">END</span></li>
+      <li><span class="no">NO</span>Continue to step 3.</li>
+    </ul>
+  </li>
 
-    <div class="loop">
-      <span class="num" style="background:var(--orch)">4</span><h3>Build, review, fix</h3>
-      <span class="tag">one piece at a time, one implementer per checkout</span>
-      <div class="row">
-        <div class="box" style="--c:var(--orch)">
-          <b>Brief file</b>
-          <small>orchestrator writes it to <code>.work/&lt;TICKET&gt;/</code>; dispatch noted on ticket</small>
-        </div>
-        <div class="arrow">&#9654;</div>
-        <div class="box" style="--c:var(--build)">
-          <b>implementer</b>
-          <small>Opus high. Brain code. Projects use their own, else <code>project-implementer</code>. Code + tests, report file, never commits</small>
-        </div>
-        <div class="arrow">&#9654;</div>
-        <div class="box" style="--c:var(--orch)">
-          <b>Diff package</b>
-          <small><code>simplex review-package</code> writes the diff to a file</small>
-        </div>
-        <div class="arrow">&#9654;</div>
-        <div class="box" style="--c:var(--check)">
-          <b>code-reviewer</b>
-          <small>Opus high. Two verdicts: built as asked? built well? Grades Critical / Important / Minor</small>
-        </div>
-      </div>
-      <div class="back">Critical or Important found: fix round, re-review (max 5). At the cap each finding is fixed, accepted as a known limit, or its own ticket</div>
-    </div>
+  <li><span class="n">3.</span><span class="t orch">Orchestrator</span><span class="step">Creates a ticket.</span>
+    <span class="d">No file may be edited before this. A hook warns if it is skipped.</span>
+  </li>
 
-    <div class="stage" style="--c:var(--check);--bg:var(--check-bg)">
-      <span class="who">verifier (Haiku high)</span>
-      <span class="num">5</span><h3>Verify</h3>
-      <p>Runs tests, CLI output, files and databases; reports pass/fail with evidence. Never fixes.</p>
-    </div>
+  <li><span class="n">4.</span><span class="q">Does the orchestrator need to look something up first?</span> <span class="d">(optional)</span>
+    <ul>
+      <li><span class="yes">YES, where is it in the code?</span><span class="t help">Explore</span>Searches and reports the answer.</li>
+      <li><span class="yes">YES, how does an outside tool or library work?</span><span class="t help">researcher</span>Looks it up and returns a summary with sources.</li>
+      <li><span class="no">NO</span>Continue to step 5.</li>
+    </ul>
+  </li>
 
-    <div class="stage" style="--c:var(--orch);--bg:var(--orch-bg)">
-      <span class="who">orchestrator</span>
-      <span class="num">6</span><h3>Commit and hand over</h3>
-      <p>Only the orchestrator commits (on <code>develop</code>). <code>HAND-OVER:</code> note on the ticket; large context means <code>/clear</code>, next session resumes from it.</p>
-    </div>
+  <li><span class="n">5.</span><span class="q">Is it a tiny edit (a few lines, no new test needed)?</span>
+    <ul>
+      <li><span class="yes">YES</span><span class="t orch">Orchestrator</span>Makes the edit itself, then jumps to step 7.5 (the review still happens).</li>
+      <li><span class="no">NO</span>Continue to step 6.</li>
+    </ul>
+  </li>
 
-    <div class="stage" style="--c:var(--check);--bg:var(--check-bg)">
-      <span class="who">orchestrator + verifier</span>
-      <span class="num">7</span><h3>Checklist (only if you will see or run the change)</h3>
-      <p><code>simplex checklist new</code>, then the agent pass (<code>checklist-pass</code> skill) runs every step it can in a sandbox; marks go into the dashboard runner. Ticket parks at <code>pending_user_verification</code>.</p>
-    </div>
+  <li><span class="n">6.</span><span class="t orch">Orchestrator</span><span class="step">Plans and splits the work into pieces.</span>
+    <ul>
+      <li><span class="n">6.1</span>Each piece is sized so one implementer can build it and one reviewer can read it.</li>
+      <li><span class="n">6.2</span>Pieces that touch the same files are listed as a note on the ticket.</li>
+      <li><span class="n">6.3</span>Every decision it makes is saved to memory.db. <span class="t help">scribe</span><span class="d">can write the records.</span></li>
+    </ul>
+  </li>
 
-    <div class="stage" style="--c:var(--you);--bg:var(--you-bg)">
-      <span class="who">you</span>
-      <span class="num">8</span><h3>You confirm</h3>
-      <p>Tick the steps left for you; the ticket closes quoting your words. Verified work merges <code>develop</code> into <code>master</code>.</p>
-    </div>
-  </div>
+  <li><span class="n">7.</span><span class="step">FOR EACH PIECE.</span> <span class="d">Everything in step 7 repeats once per piece. A ticket with 4 pieces runs it 4 times.</span>
+    <span class="p">Proposal C</span>
+    <ul>
+      <li><span class="n">7.1</span><span class="t orch">Orchestrator</span>Writes a brief: a file that says exactly what to build.</li>
+      <li><span class="n">7.2</span><span class="t build">implementer</span>Builds the piece and its tests, runs the tests, and writes a report file.
+        <span class="d">Agent run #1.</span></li>
+      <li><span class="n">7.3</span><span class="q">What does the implementer say?</span>
+        <ul>
+          <li><span class="yes">DONE</span>Continue to 7.4.</li>
+          <li><span class="yes">DONE, WITH CONCERNS</span>The orchestrator reads the concerns. A concern about correctness is settled first. Then continue to 7.4.</li>
+          <li><span class="no">NEEDS MORE INFO</span>The orchestrator answers. <span class="back">back to 7.2</span> (same agent continues).</li>
+          <li><span class="no">BLOCKED</span>The orchestrator changes something (a smaller piece, a decision). <span class="back">back to 7.2</span></li>
+        </ul>
+      </li>
+      <li><span class="n">7.4</span><span class="t orch">Orchestrator</span>Saves the change (the diff) as a file for the reviewer.</li>
+      <li><span class="n">7.5</span><span class="q">Is the change small?</span> <span class="p">Proposal D</span>
+        <ul>
+          <li><span class="d">Today there is no size rule: every piece goes to review.</span></li>
+        </ul>
+      </li>
+      <li><span class="n">7.6</span><span class="t check">code-reviewer</span>Reads the brief, the report and the diff. It answers two questions:
+        was it built as asked, and was it built well? Every problem gets a grade:
+        <b>Critical</b>, <b>Important</b> or <b>Minor</b>. <span class="d">Agent run #2.</span></li>
+      <li><span class="n">7.7</span><span class="q">Any Critical or Important problem, or "not built as asked"?</span>
+        <ul>
+          <li><span class="no">NO</span>Minor problems are noted on the ticket and nothing is redone. Continue to 7.9.</li>
+          <li><span class="yes">YES</span>A <b>fix round</b> starts.
+            <div class="loopbox"><span class="lbl">FIX ROUND: repeats up to 5 times for this piece</span> <span class="p">Proposal A</span>
+            <ul>
+              <li><span class="n">7.8a</span><span class="t build">implementer</span>Fixes the listed problems.
+                <span class="d">Rounds 1 to 3 continue with the same agent. Rounds 4 and 5 start a new one.</span> <span class="d">+1 agent run.</span></li>
+              <li><span class="n">7.8b</span><span class="t check">code-reviewer</span>A <b>new</b> reviewer (Opus, high effort) checks each listed problem
+                (fixed or not fixed) and looks for anything the fix broke. <span class="d">+1 agent run.</span> <span class="p">Proposal B</span></li>
+              <li><span class="n">7.8c</span><span class="q">Still a Critical or Important problem?</span>
+                <ul>
+                  <li><span class="no">NO</span>Continue to 7.9.</li>
+                  <li><span class="yes">YES, fewer than 5 rounds done</span><span class="back">back to 7.8a</span> (next round)</li>
+                  <li><span class="yes">YES, 5 rounds done</span>Each remaining problem gets one ending: fixed, accepted as a known limit you will be told about, or moved to its own new ticket. Continue to 7.9.</li>
+                </ul>
+              </li>
+            </ul>
+            </div>
+          </li>
+        </ul>
+      </li>
+      <li><span class="n">7.9</span><span class="t orch">Orchestrator</span>Tests pass, so it commits the piece and writes a hand-over note on the ticket.</li>
+      <li><span class="n">7.10</span><span class="q">Is the conversation very long?</span>
+        <ul>
+          <li><span class="yes">YES</span>Asks you to <code>/clear</code>. The next session picks up from the hand-over note.</li>
+          <li><span class="no">NO</span>Continue.</li>
+        </ul>
+      </li>
+      <li><span class="n">7.11</span><span class="q">More pieces left?</span>
+        <ul>
+          <li><span class="yes">YES</span><span class="back">back to 7.1</span> for the next piece.</li>
+          <li><span class="no">NO</span>Continue to step 8.</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
 
-  <!-- SIDE COLUMN -->
-  <div class="side">
-    <div class="card">
-      <h4>Helpers: called at any stage</h4>
-      <div class="helper">
-        <span class="m">Haiku high</span><b>scribe</b>
-        <div>Record-keeping and mechanical edits: ticket notes, memory entries, systems.md, checklists, exact document changes. Invents nothing.</div>
-      </div>
-      <div class="helper">
-        <span class="m">Haiku high</span><b>researcher</b>
-        <div>Looks things up: library and API docs, tooling questions. Returns a sourced summary so the main session keeps its context.</div>
-      </div>
-      <div class="helper">
-        <span class="m">built-in</span><b>Explore</b>
-        <div>Read-only sweep across many files to find where something lives; returns the conclusion, not the file dumps.</div>
-      </div>
-      <div class="note">Typical use: Explore and researcher before stage 3; scribe for records in stages 2 to 7.</div>
-    </div>
+  <li><span class="n">8.</span><span class="step">Final review of the whole ticket</span> <span class="d">(only when there was more than one piece).</span>
+    <ul>
+      <li><span class="n">8.1</span><span class="t check">code-reviewer</span>Reads every piece together. <span class="d">+1 agent run.</span></li>
+      <li><span class="n">8.2</span><span class="q">Problems found?</span>
+        <ul>
+          <li><span class="yes">YES</span><span class="t build">implementer</span>One fix pass, then <span class="t check">code-reviewer</span>one re-check. <span class="d">+2 agent runs.</span> Whatever is still left gets the three endings from 7.8c. There is no second pass.</li>
+          <li><span class="no">NO</span>Continue to step 9.</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
 
-    <div class="card">
-      <h4>The record</h4>
-      <ul>
-        <li><b>tickets.db</b>: dispatches, findings, status, hand-overs</li>
-        <li><b>memory.db</b>: decisions and rulings, with their cost if wrong</li>
-        <li><b>.work/&lt;TICKET&gt;/</b>: briefs, reports, diffs. Papers only, never state</li>
-        <li><b>git</b>: the commits</li>
-      </ul>
-    </div>
+  <li><span class="n">9.</span><span class="t check">verifier</span><span class="step">Checks the result</span> <span class="d">(when the tests alone do not prove it works). Reports pass or fail with evidence.</span></li>
 
-    <div class="card">
-      <h4>Guardrails</h4>
-      <ul>
-        <li>Model and effort set only in <code>.claude/agents/*.md</code>; the agent-guard hook refuses overrides</li>
-        <li>A reviewer is never told what not to flag</li>
-        <li>"Done" only beside the command output that shows it</li>
-        <li>Agents reply in 15 lines max; full report is a file</li>
-        <li>Never <code>xhigh</code> or <code>max</code> effort</li>
-      </ul>
-    </div>
-  </div>
+  <li><span class="n">10.</span><span class="q">Does the change affect something you see or run?</span>
+    <ul>
+      <li><span class="no">NO, internal only</span><span class="t orch">Orchestrator</span>Closes the ticket. <span class="end">END</span></li>
+      <li><span class="no">NO, documents only</span>The ticket waits for you to say it is fine in chat. <span class="end">END</span></li>
+      <li><span class="yes">YES</span>
+        <ul>
+          <li><span class="n">10.1</span><span class="t orch">Orchestrator</span><span class="t help">scribe</span>Writes a test checklist: exact commands, plus what passing looks like.</li>
+          <li><span class="n">10.2</span><span class="t check">verifier</span>Runs every step it can on a safe copy and puts its marks in the dashboard checklist runner.</li>
+          <li><span class="n">10.3</span>The ticket waits at "awaiting your confirmation".</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
+
+  <li><span class="n">11.</span><span class="t you">You</span><span class="step">Do the steps left for you.</span>
+    <ul>
+      <li><span class="q">Does it work?</span>
+        <ul>
+          <li><span class="yes">YES</span>The ticket closes, quoting your words. The work moves from <code>develop</code> to <code>master</code>. <span class="end">END</span></li>
+          <li><span class="no">NO</span>Your problem is recorded on the ticket. <span class="back">back to 7.1</span> as a new piece.</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
+</ul>
 </div>
 
-<footer>Source: CLAUDE.md (Delegated Work, User-Facing Changes) and .claude/skills/delegated-work/SKILL.md; models from .claude/agents/*.md as of 2026-11-03. SIMP-D1-199.</footer>
+<h2>How many agent runs one piece costs today</h2>
+<table>
+  <tr><th>What happens to the piece</th><th>Agent runs</th></tr>
+  <tr><td>Built, and the review finds nothing serious</td><td class="num">2</td></tr>
+  <tr><td>1 fix round</td><td class="num">4</td></tr>
+  <tr><td>3 fix rounds</td><td class="num">8</td></tr>
+  <tr><td>5 fix rounds (the cap)</td><td class="num">12</td></tr>
+  <tr><td>Whole ticket: add a final review, fix and re-check</td><td class="num">+1 to +3</td></tr>
+</table>
+<p class="d">Every review and re-review starts a new Opus agent at high effort. It reads the brief, the report and the diff again from the beginning, which is where most of the tokens go.
+Each fix round is a pair of runs: fix, then re-check.</p>
+
+<h2>Proposals to cut it (ticket SIMP-D1-200, waiting for your decision)</h2>
+<div class="prop"><b>Proposal A: cap fix rounds at 2 instead of 5.</b> Changes the dashed loop in 7.8.
+  The worst case for a piece drops from 12 runs to 6. After round 2, leftover problems become known limits or new tickets.
+  <br><span class="d">Risk: some problems that a third round would have fixed get parked instead.</span></div>
+<div class="prop"><b>Proposal B: run the re-check (7.8b) on a cheaper model, Haiku at high effort.</b>
+  The re-check only answers "was each listed problem fixed?", so it needs less judgment than the first review.
+  <br><span class="d">Risk: a cheaper re-checker may miss new damage the fix caused.</span></div>
+<div class="prop"><b>Proposal C: one review for the whole ticket instead of one per piece.</b> Step 7 keeps building piece by piece but skips 7.4 to 7.8; step 8 does all the reviewing.
+  <br><span class="d">Risk: problems are found later, after other pieces were built on top of them.</span></div>
+<div class="prop"><b>Proposal D: skip review for small changes</b> (for example, under about 50 changed lines). Adds a real fork at 7.5: small goes straight to 7.9, and the tests or the verifier are the only check.
+  <br><span class="d">Risk: a small change can still be wrong. The tests have to catch it.</span></div>
+<p class="d">The agent's suggestion was A and B together. They can be combined in any way. Nothing changes until you pick.</p>
+
+<footer>SIMP-D1-199 (this page) and SIMP-D1-200 (the proposals). Written 2026-11-03 from the delegated-work rules in CLAUDE.md and .claude/skills/delegated-work/SKILL.md.</footer>
 </body>
 </html>
