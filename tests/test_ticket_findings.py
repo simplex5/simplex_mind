@@ -253,8 +253,8 @@ def test_doctor_names_the_dbs_still_awaiting_migration_4(fake_projects, tmp_path
     ticket_db.get_connection(target="alpha").close()
     r = doctor.check_closure_guard(tmp_path)
     assert r["level"] == doctor.OK
-    assert r["detail"] == ("v5 schema (origin, user_facing/checklist, findings/groups/merged, "
-                           "consideration type): alpha")
+    assert r["detail"] == ("v6 schema (origin, user_facing/checklist, findings/groups/merged, "
+                           "consideration type, size): alpha")
 
 
 # ── findings: add, number, resolve ──────────────────────────────────────────

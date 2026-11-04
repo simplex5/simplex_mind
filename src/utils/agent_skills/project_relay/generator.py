@@ -350,11 +350,13 @@ def render_agent(project: str, role, size: Optional[str] = None) -> bytes:
     claude_code: keys in their order (a list comma-joined), then the body.
 
     With `size` (spec 3.4, SIMP-D1-200) it is that size's variant: named
-    <project>--<role>-<size>, the size's model and effort in place of any
-    role-level ones (where `sizes:` sits when the role sets neither), the
+    <project>--<role>-<size>, its description led by the size's track
+    sentence (manifest SIZE_TRACKS), the size's model and effort in place of
+    any role-level ones (where `sizes:` sits when the role sets neither), the
     other keys as usual; `sizes` itself is never written."""
     name = f"{role.name}-{size}" if size else role.name
-    lines = ["---", f"name: {project}--{name}", f"description: {_scalar(role.description)}"]
+    description = f"{manifest_mod.SIZE_TRACKS[size]} {role.description}" if size else role.description
+    lines = ["---", f"name: {project}--{name}", f"description: {_scalar(description)}"]
     sized = dict(role.claude_code[manifest_mod.SIZES_KEY][size]) if size else {}
     for key, value in role.claude_code.items():
         if key == manifest_mod.SIZES_KEY:

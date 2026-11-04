@@ -47,6 +47,14 @@ _FENCE_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 SIZES_KEY = "sizes"
 SIZE_NAMES = ("s", "m", "l")
 SIZE_FIELDS = ("model", "effort")
+# The track sentence leading each sized variant's description, as the brain's own
+# -s/-m/-l agents (.claude/agents/implementer-*.md) carry it, so Claude Code can
+# tell the sizes apart.
+SIZE_TRACKS = {
+    "s": "S track (small, fully specified work, no design choice).",
+    "m": "M track (one coherent change built in one go).",
+    "l": "L track (large or risky work - migrations, several parts, more than one repo).",
+}
 # Windows reparse tags of a symlink and a junction (stat.IO_REPARSE_TAG_SYMLINK / _MOUNT_POINT);
 # other reparse points (app execution aliases, OneDrive placeholders, dedup) are ordinary files.
 _LINK_TAGS = (getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),

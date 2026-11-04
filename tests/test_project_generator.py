@@ -1365,10 +1365,17 @@ def test_a_role_with_sizes_writes_one_agent_per_size(gen):
     agents = sorted(p.name for p in (brain / ".claude/agents").iterdir())
     assert agents == ["beta--engineer-l.md", "beta--engineer-m.md", "beta--engineer-s.md", "beta--helper.md"]
     bodies = set()
+    tracks = {"s": "S track (small, fully specified work, no design choice).",
+              "m": "M track (one coherent change built in one go).",
+              "l": "L track (large or risky work - migrations, several parts, more than one repo)."}
     for size, model, effort in (("s", "haiku", "high"), ("m", "opus", "medium"), ("l", "opus", "high")):
         path = brain / f".claude/agents/beta--engineer-{size}.md"
         meta, body = _front(path)
-        assert meta == {"name": f"beta--engineer-{size}", "description": "Engineers the change.",
+        # the brain's own variants lead with the same track sentence (.claude/agents/implementer-*.md)
+        brain_variant = (Path(__file__).resolve().parents[1] / f".claude/agents/implementer-{size}.md")
+        assert _front(brain_variant)[0]["description"].startswith(tracks[size])
+        assert meta == {"name": f"beta--engineer-{size}",
+                        "description": f"{tracks[size]} Engineers the change.",
                         "tools": "Read, Edit, Bash", "model": model, "effort": effort, "color": "blue"}
         # the other keys in their order, the size's model and effort where sizes: sits
         assert list(meta) == ["name", "description", "tools", "model", "effort", "color"]
@@ -1399,7 +1406,8 @@ def test_a_sizes_model_and_effort_replace_the_role_level_ones_in_place(gen):
                          .replace("    l: {model: opus, effort: high}\n", ""))
     _use(gen, "beta")
     text = (gen["brain"] / ".claude/agents/beta--engineer-m.md").read_text(encoding="utf-8")
-    assert text.startswith("---\nname: beta--engineer-m\ndescription: Engineers the change.\nmodel: opus\n"
+    assert text.startswith("---\nname: beta--engineer-m\ndescription: M track (one coherent change built in one "
+                           "go). Engineers the change.\nmodel: opus\n"
                            "tools: Read, Edit, Bash\neffort: medium\ncolor: blue\n---\n")
 
 

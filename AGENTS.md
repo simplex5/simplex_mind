@@ -613,6 +613,8 @@ python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --priority high --note "Context note"
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --subject mob-combat --epic PROJ-L1-009      # "" or none clears either
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --size M --note "Size M: one coherent change"   # S|M|L, delegated-work track; none clears (SIMP-D1-200)
 # Re-type (appends the note "Re-typed <old> -> <new>"). A user-reported bug leaves `bug` only
 # with --user-confirmed "<the user's words>"; refused on a merged ticket
 python3 src/utils/agent_skills/tickets/ticket_update.py \

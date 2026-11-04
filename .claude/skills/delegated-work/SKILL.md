@@ -49,6 +49,10 @@ overrule it; a size changes only by the same command with a new reason.
 
 - **S and M are one piece.** Only L is split, into **at most 3 pieces**. Work that seems to need
   more than 3 is more than one ticket: split the ticket, not the work.
+- **A project role without the size.** A project role that declares no sizes is one agent,
+  `<project>--<role>`, used for every size. A role that declares only some sizes uses the ticket's size
+  when declared; otherwise the smallest declared size larger than the ticket's (an S ticket with only
+  `-m` and `-l` uses `-m`); otherwise, when every declared size is smaller, the largest declared one.
 - **When in doubt, size up.** Guards, refusals and checks that other code relies on were where most
   real defects were found (SIMP-D1-200 diagnostic), so they are never S.
 - **An S build that turns out bigger** (the implementer reports a concern about correctness, or the

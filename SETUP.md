@@ -260,7 +260,7 @@ template; `ref_file` names it).
 
 **Step 8 — Its own agents, skills, hooks or MCP servers** (only when it needs them): a `simplex.yaml` in the project
 repo declares them (docs/project-layer-spec.md section 3); `simplex project use` generates them as
-`<project>--<name>`. Without one the project uses the brain's `project-implementer`.
+`<project>--<name>`. Without one the project uses the brain's `project-implementer-<size>` (S, M or L, from the ticket).
 
 **Step 9 — Commit in the project's repo** with the line step 3 printed (native git there). Pushing follows the ref
 file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you push). The other values are

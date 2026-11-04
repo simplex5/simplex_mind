@@ -14,7 +14,7 @@ journals under `logs/` (`conversation_ingest.log` via `--log`, `distiller.log`,
 `<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, which git ignores (config key `work_dir`, §8).
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–6), `ticket_db.py` (1–5), `conversation_db.py` (1–5) — declare an ordered
+(migrations 1–6), `ticket_db.py` (1–6), `conversation_db.py` (1–5) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -183,6 +183,7 @@ are historical records and are not rewritten.
 | `subject` | TEXT | Group slug for related tickets (kebab-case, ≤ 40 chars, e.g. `mob-combat`); indexed (v4, SIMP-D2-155); required on a `consideration`, where it names the placeholder content the ticket waits on and cannot be cleared (v5) |
 | `epic` | TEXT | Id of the ticket in the SAME DB that acts as this one's epic; validated to exist, one level deep (an epic has no epic); indexed (v4) |
 | `merged_into` | TEXT | Set with status `merged`: the ticket this one was folded into; indexed (v4) |
+| `size` | TEXT | `S`, `M` or `L`, NULL when not set: the size track of delegated work, which picks the agent variants (migration v6, plain `ADD COLUMN`, SIMP-D1-200); `--size` on create/update/list, `Size:` in `ticket_read` |
 
 ### `ticket_findings` columns (v4, SIMP-D2-155)
 

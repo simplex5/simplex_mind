@@ -219,8 +219,9 @@ claude_code:
 ```
 
   The generator then writes one file per size, `.claude/agents/<project>--<name>-<size>.md`, each with
-  `name: <project>--<name>-<size>`, the size's `model` and `effort`, the role's other `claude_code:` fields and the
-  same body; `sizes` itself is not copied into the front matter. A role without `sizes` produces one file as before.
+  `name: <project>--<name>-<size>`, the role's description led by the size's track sentence (the same sentence the
+  brain's `implementer-<size>` description starts with), the size's `model` and `effort`, the role's other
+  `claude_code:` fields and the same body; `sizes` itself is not copied into the front matter. A role without `sizes` produces one file as before.
   The delegated-work skill picks the variant from the ticket's size (S, M or L).
 - `agent_guard.py` keeps working, because the generated file is a definition file.
 - A project's ref file that names its agents uses the generated names (`<project>--<name>`). The migration
@@ -666,7 +667,7 @@ For each project, collect:
 2. Machine-level items: skills, agents, local-scope MCP servers.
 3. Project tool names inside develop's own tracked files (D2 found the ticket gate's `mcp__UnityMCP__*`
    matcher).
-4. Agent names in the project's ref file, rewritten to the generated names or to `project-implementer`.
+4. Agent names in the project's ref file, rewritten to the generated names or to `project-implementer-<size>`.
 
 Then each item becomes one of:
 - a manifest entry;

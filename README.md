@@ -50,7 +50,7 @@ Cursor …) and the next one puts on the same backpack.
 │   ├── office/                ← agent office page: source, images, committed bundle (simplex office up)
 │   ├── testing/               ← manual-test checklists by day (develop only — never on master)
 │   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job with the readiness check)
-│   ├── .claude/agents/        ← six subagent definitions (implementer for the brain's own code, project-implementer for any project's code, verifier for checking work and checklist passes, code-reviewer, researcher, scribe; a project's own agents, such as the Unity project's, are generated from its manifest as `<project>--<name>`); the only place a model or an effort is set; simplex bench has a suite for scribe
+│   ├── .claude/agents/        ← subagent definitions (implementer-s/-m/-l for the brain's own code and project-implementer-s/-m/-l for any project's code, one per ticket size; code-reviewer-m/-l; rechecker for fix rounds; verifier for checking work and checklist passes; researcher; scribe; a project's own agents, such as the Unity project's, are generated from its manifest as `<project>--<name>`, with -s/-m/-l variants when its role declares sizes); the only place a model or an effort is set; simplex bench has a suite for scribe
 │   ├── .claude/skills/        ← the delegated-work procedure and its three brief templates (loaded when used)
 │   ├── scripts/               ← bootstrap.sh, setup_cron.sh, setup_windows_tasks.ps1, statusline.sh (reference copy of the Claude Code statusline; install: cp to ~/.claude/statusline.sh)
 │   ├── logs/                  ← job journals (ingest, sweep, distiller; gitignored)

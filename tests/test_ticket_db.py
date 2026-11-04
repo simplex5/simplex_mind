@@ -438,6 +438,22 @@ def test_doctor_names_the_dbs_still_awaiting_migration_5(fake_projects, tmp_path
     assert doctor.check_closure_guard(tmp_path)["level"] == doctor.OK
 
 
+def test_doctor_names_the_dbs_still_awaiting_migration_6(fake_projects, tmp_path):
+    """A v5 file (no size column, SIMP-D1-200) is not current until migration 6 runs."""
+    import doctor
+    from _common import run_migrations
+    con = sqlite3.connect(_db_path(fake_projects))
+    con.row_factory = sqlite3.Row
+    assert run_migrations(con, ticket_db.MIGRATIONS[:5]) == 5
+    con.close()
+    r = doctor.check_closure_guard(tmp_path)
+    assert r["level"] == doctor.WARN and "awaiting migration: alpha" in r["detail"]
+    assert r["detail"].startswith("v6 schema (")
+    ticket_db.get_connection(target="alpha").close()
+    r = doctor.check_closure_guard(tmp_path)
+    assert r["level"] == doctor.OK and r["detail"].endswith("consideration type, size): alpha")
+
+
 def test_ticket_migrate_builds_its_tables_through_the_versioned_migrations(tmp_path):
     """The historical migrate tool no longer carries its own CREATE TABLE."""
     from tickets import ticket_migrate

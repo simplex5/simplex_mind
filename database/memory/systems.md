@@ -63,17 +63,17 @@ from which the session renders the MANDATORY proposal table locked in CLAUDE.md/
 2026-09-06 decision after rejecting the first-60-characters snippet (SIMP-D2-109).
 
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
-SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): six project-agnostic
-subagent definitions (`implementer`, the brain's own since SIMP-D1-085, 2026-10-13; `project-implementer`,
-`verifier`, `code-reviewer`, `researcher`, `scribe`), with per-agent model+effort pins, set once in frontmatter
+SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): project-agnostic
+subagent definitions (since SIMP-D1-200, 2026-11-04: `implementer` and `project-implementer` in `-s/-m/-l` size variants,
+`code-reviewer-m/-l`, `rechecker`, `verifier`, `researcher`, `scribe`; the delegated-work skill picks the variant from the ticket's size), with per-agent model+effort pins, set once in frontmatter
 and NOT tied to whatever model the orchestrating session happens to be running — the pins
 stay fixed even if the orchestrator later runs a cheaper/pricier model itself. Opus 5's
 release (same $5/$25 price as Opus 4.8, stronger agentic coding, review accurate at lower
 effort; `model: opus` is an alias so opus pins auto-resolve to it) motivated promoting
 implementer/verifier from sonnet to opus. Current pins (synced to frontmatter
-2026-10-10, SIMP-D1-076: no agent runs at xhigh, by user decision): implementer (opus/high, since 2026-10-13, SIMP-D1-085: builds one piece of the brain's own code from a brief file, runs pytest and ruff, never commits), project-implementer (opus/high, builds one piece of a project's own code, no engine tools, never commits),
+2026-11-04, SIMP-D1-200; no agent runs at xhigh or max, by user decision): implementer-s/-m/-l (haiku/high, opus/medium, opus/high; the brain's own code from a brief file, runs pytest and ruff, never commits; one family since SIMP-D1-085), project-implementer-s/-m/-l (same three pins; a project's own code, no engine tools, never commits), rechecker (haiku/high: re-checks a fix round, each finding ADDRESSED or NOT, read-only),
 verifier (haiku/high since 2026-11-02, SIMP-D1-195; opus/high from 2026-10-21, SIMP-D2-191: develop's generic verifier, checks work and runs checklist-pass steps in a sandbox with evidence, never fixes, no engine tools),
-code-reviewer (opus/high, read-only diff review), scribe
+code-reviewer-m/-l (opus/medium, opus/high; read-only diff review, -l also the final review of an L ticket), scribe
 (haiku/high since 2026-11-02, SIMP-D1-195, was opus/low; record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), researcher (haiku/high since 2026-11-02, SIMP-D1-195, was opus/medium; sourced lookups). The switch follows the model x effort benchmark (SIMP-D1-190): Haiku 5.5 high scored 0.98 against Opus high 0.99 on 15 single-answer tasks. All project-agnostic per the framework guardrail.
 gameplay-implementer, playtest-verifier and game-designer left develop in plan step C13b (SIMP-D2-191, 2026-10-21):
 they are the Unity project's roles, generated from its manifest as `<project>--<name>`. The
