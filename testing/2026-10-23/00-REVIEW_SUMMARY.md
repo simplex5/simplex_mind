@@ -17,3 +17,11 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D1-168 — simplex memory eval report shows two judges side by side: with --check, a section comparing each ranked system's key metrics and overall score under both judges, on the messages both judged
 - SIMP-D1-171 — simplex memory eval report shows two judges side by side: with --check, a section comparing each ranked system's key metrics and overall score under both judges, on the messages both judged
 
+## 03-2026-10-23_recall-overall-ranking-manual-tests.md — 2026-11-04 02:43
+
+**Result:** All 8 steps ticked by the user on 2026-11-04, no notes; SIMP-D1-165 itself was closed wont_fix on 2026-10-23 (recall work gets no checklist) and carried to SIMP-D1-170.
+
+**Tickets:**
+- SIMP-D1-165 — simplex memory eval report: overall ranking of recall systems by criteria group (finds the right, catches what is needed, stays quiet), all messages and per scope, with each column's better direction as a subheader
+- SIMP-D1-170 — simplex memory eval report: overall ranking of recall systems by criteria group (finds the right, catches what is needed, stays quiet), all messages and per scope, with each column's better direction as a subheader
+

@@ -10,17 +10,17 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/home/<user>/projects/<user>_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/<user>_mind
       source venv/bin/activate
       ```
-      Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
-      of `! simplex ...`, and `venv/bin/python` instead of `python`.
+      Inside a Claude session the venv is not active: use `! venv/bin/<user> ...` instead
+      of `! <user> ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `feature/SIMP-D1-161-addressed-tree`.
 - [ ] The checkout carries the change (the feature branch is local only, so there is nothing to pull):
       ```
-      cd /home/simplex/projects/simplex_mind && git merge-base --is-ancestor 03fd6e3 HEAD && echo carries-03fd6e3
+      cd /home/<user>/projects/<user>_mind && git merge-base --is-ancestor 03fd6e3 HEAD && echo carries-03fd6e3
       ```
       Pass: `carries-03fd6e3`. Fail: no output (the checkout is on another commit: `git checkout feature/SIMP-D1-161-addressed-tree`).
 
@@ -34,8 +34,8 @@ a model or spends money: the paid run's ratings are already saved in `$R`.
 
 - [ ] **A1. The last benchmark gets a ranking and a `best overall:` line.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
-      rm -rf "${D:?}" && mkdir -p "$D" && simplex memory eval report --pool $S/pool.json --judged $S/judged-sonnet-medium.json --out-dir $D/report-old 2>&1 | tail -1
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
+      rm -rf "${D:?}" && mkdir -p "$D" && <user> memory eval report --pool $S/pool.json --judged $S/judged-sonnet-medium.json --out-dir $D/report-old 2>&1 | tail -1
       ```
       Pass: `best overall: tree:V3 66.7 (finds the right: tree:V3, catches what is needed: tree:V3, stays quiet: today)`.
       <!-- src: recall_eval.py cmd_report, rank_line -->
@@ -43,7 +43,7 @@ a model or spends money: the paid run's ratings are already saved in `$R`.
 
 - [ ] **A2. The Markdown has the ranking right after the headline, and every metric table has the subheader row.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
       grep "^## " $D/report-old/recall-eval.md | head -3; grep -c "\*higher is better\*\|\*lower is better\*" $D/report-old/recall-eval.md
       ```
       Pass: the first three section lines are `## Provenance`, `## Headline`, `## Overall ranking`, then `8`: one
@@ -55,8 +55,8 @@ a model or spends money: the paid run's ratings are already saved in `$R`.
 - [ ] **A3. Look at today's comparison page.** It holds old, today, the meaning tree V1–V5 and the addressed (TCP/IP)
       tree V1–V5, and opens in your browser.
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
-      simplex memory eval report --pool $R/pool.json --judged $R/judged-sonnet-medium.json --check $R/judged-opus-low.json --out-dir $D/report-run --tree-note "meaning tree of the SIMP-D1-155 confirmation snapshot, dashboard-v1/v2/v3 renamed (SIMP-D1-156)" --tree-note "addr=addressed tree (simplex memory tree address) on a copy of the same snapshot" --open 2>&1 | tail -1
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
+      <user> memory eval report --pool $R/pool.json --judged $R/judged-sonnet-medium.json --check $R/judged-opus-low.json --out-dir $D/report-run --tree-note "meaning tree of the SIMP-D1-155 confirmation snapshot, dashboard-v1/v2/v3 renamed (SIMP-D1-156)" --tree-note "addr=addressed tree (<user> memory tree address) on a copy of the same snapshot" --open 2>&1 | tail -1
       ```
       Pass: the terminal's last line is
       `best overall: tree:V3@0.55 59.8 (finds the right: tree:V3@0.55, catches what is needed: tree:V3@0.55, stays quiet: tree:V5)`,
@@ -68,7 +68,7 @@ a model or spends money: the paid run's ratings are already saved in `$R`.
 
 - [ ] **A4. The tests pass.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
       python -m pytest tests/test_recall_eval.py
       ```
       Pass: a last line `69 passed in …`.
@@ -76,7 +76,7 @@ a model or spends money: the paid run's ratings are already saved in `$R`.
 
 - [ ] **A5. Clean up this checklist's copies** (it leaves today's run in `$R` alone). Run it once you are done.
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && D=.work/SIMP-D1-165/check && S=.work/SIMP-D1-155/confirm && R=.work/SIMP-D1-162/run
       rm -rf "${D:?}" && echo cleaned
       ```
       Pass: `cleaned`.
@@ -93,8 +93,8 @@ a model or spends money: the paid run's ratings are already saved in `$R`.
 
 | Command | What it does |
 |---|---|
-| `source venv/bin/activate` | Puts `simplex` on PATH for this terminal window |
-| `simplex memory eval report --pool P --judged J [--check J2] --out-dir DIR [--open]` | Writes the Markdown and the page from saved ratings; no model call, no spend |
+| `source venv/bin/activate` | Puts `<user>` on PATH for this terminal window |
+| `<user> memory eval report --pool P --judged J [--check J2] --out-dir DIR [--open]` | Writes the Markdown and the page from saved ratings; no model call, no spend |
 | `python -m pytest FILE` | Runs the tests |
 
 Nothing here writes anything unless a step says so.
