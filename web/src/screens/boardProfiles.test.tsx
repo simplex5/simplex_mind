@@ -119,11 +119,11 @@ async function openBoard(url: string) {
 
 describe("the keys a profile saves (R-D49)", () => {
   it("are the Board's own filter and sort keys from its definitions, never project, ticket, profile or the panel's", () => {
-    expect(PROFILE_KEYS.slice(0, 6)).toEqual(["priority", "type", "origin", "circling", "q", "considerations"]);
+    expect(PROFILE_KEYS.slice(0, 7)).toEqual(["priority", "type", "origin", "size", "circling", "q", "considerations"]);
     for (const col of ["open", "in_progress", "blocked", "awaiting", "done"]) {
       for (const k of ["priority", "type", "sort", "dir"]) expect(PROFILE_KEYS).toContain(col + "." + k);
     }
-    expect(PROFILE_KEYS).toHaveLength(6 + 5 * 4);
+    expect(PROFILE_KEYS).toHaveLength(7 + 5 * 4);
     for (const k of ["project", "ticket", PROFILE_KEY, "f.state", "notes"]) expect(PROFILE_KEYS).not.toContain(k);
   });
 });

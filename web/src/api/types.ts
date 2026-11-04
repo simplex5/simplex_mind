@@ -49,6 +49,8 @@ export interface TicketColumns {
   subject: string | null;
   epic: string | null;
   merged_into: string | null;
+  /** The size track of delegated work (brain SIMP-D1-200, ticket migration v6); null when not set, absent on a brain older than v6. */
+  size?: "S" | "M" | "L" | null;
   /** The project whose testing tree holds `checklist`, found the way the brain accepted the path
    * (ruling R-D15); null when there is no checklist or no testing tree holds it. Added by the server. */
   checklist_project: string | null;

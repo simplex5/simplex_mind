@@ -248,6 +248,22 @@ def test_a_ticket_comes_with_its_notes_and_findings(world, live):
         (1, "open", "the board needs a column per status")]
 
 
+def test_a_tickets_size_passes_through_as_the_brain_stored_it(world, live):
+    """DASH-D1-079: the brain's size column (SIMP-D1-200, ticket migration v6) reaches the Board
+    unchanged: "M" for a ticket created with size="M", null for an unsized one."""
+    tdb = world.brain.modules["tickets.ticket_db"]
+    sized = _ticket(tdb, "beta", "2026-01-07 00:00:00", ticket_type="task", title="beta sized", size="M")
+    _, body = get(live, "/api/tickets?project=beta")
+    by = {t["id"]: t for t in body["tickets"]}
+    assert set(by) == {"BETA-T9-001", sized}
+    assert by[sized]["size"] == "M"
+    assert by["BETA-T9-001"]["size"] is None
+    status, one = get(live, "/api/tickets/" + sized)
+    assert status == 200 and one["size"] == "M"
+    _, unsized = get(live, "/api/tickets/BETA-T9-001")
+    assert "size" in unsized and unsized["size"] is None
+
+
 def test_a_tickets_checklist_is_found_where_the_brain_accepted_it(world, live, monkeypatch):
     """R-D15: a project ticket may record a checklist that lives under the brain root (the brain's
     _validate_checklist_path tries the writer's cwd, the simplex_mind checkout, before the routed

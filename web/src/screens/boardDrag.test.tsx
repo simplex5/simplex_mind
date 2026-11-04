@@ -562,3 +562,65 @@ describe("Board card meta (DASH-D1-035)", () => {
     expect(search()).toEqual({ origin: "none" });
   });
 });
+
+describe("Board ticket size (DASH-D1-079)", () => {
+  // the brain's size (SIMP-D1-200): M set, null when unsized, absent on a brain older than ticket migration v6
+  const SIZED: Ticket[] = [
+    ticket("T-TASK", "open", { size: "M", created_at: ago(20) }),
+    ticket("T-NULL", "open", { size: null, created_at: ago(10) }),
+    ticket("T-OLD", "in_progress"),
+    ticket("T-L", "blocked", { size: "L" }),
+  ];
+  const shown = () => ["open", "in_progress", "blocked", "awaiting", "done"].flatMap(colIds);
+
+  it("a sized card shows Size M on its second meta row; a null or absent size shows nothing", async () => {
+    tickets = SIZED;
+    expect("size" in (SIZED[2] as Ticket)).toBe(false);
+    await openBoard();
+    expect(within(card("T-TASK")).getByTestId("meta-size").textContent).toBe("Size M");
+    expect(within(card("T-L")).getByTestId("meta-size").textContent).toBe("Size L");
+    expect(within(card("T-NULL")).queryByTestId("meta-size")).toBeNull();
+    expect(within(card("T-OLD")).queryByTestId("meta-size")).toBeNull();
+    // not on the hand-off's meta row
+    expect(within(within(card("T-TASK")).getByTestId("meta-row")).queryByTestId("meta-size")).toBeNull();
+  });
+
+  it("the panel has a Size badge only for a sized ticket", async () => {
+    tickets = SIZED;
+    await openBoard("/board?ticket=T-TASK");
+    const panel = await screen.findByTestId("ticket-panel");
+    expect((await within(panel).findByTestId("panel-size")).textContent).toBe("Size M");
+    fireEvent.click(card("T-NULL"));
+    await waitFor(() => expect(within(screen.getByTestId("ticket-panel")).getByRole("heading").textContent).toBe("Title of T-NULL"));
+    expect(within(screen.getByTestId("ticket-panel")).queryByTestId("panel-size")).toBeNull();
+    fireEvent.click(card("T-OLD"));
+    await waitFor(() => expect(within(screen.getByTestId("ticket-panel")).getByRole("heading").textContent).toBe("Title of T-OLD"));
+    expect(within(screen.getByTestId("ticket-panel")).queryByTestId("panel-size")).toBeNull();
+  });
+
+  it("?size= keeps the chosen sizes; none matches a null size and an absent one", async () => {
+    tickets = SIZED;
+    const { unmount } = await openBoard("/board?size=M");
+    expect(shown()).toEqual(["T-TASK"]);
+    unmount();
+    window.history.replaceState(null, "", "/board?size=none");
+    const second = render(<App />);
+    await screen.findByTestId("card-T-NULL");
+    expect(shown()).toEqual(["T-NULL", "T-OLD"]);
+    second.unmount();
+    window.history.replaceState(null, "", "/board?size=M,none");
+    render(<App />);
+    await screen.findByTestId("card-T-TASK");
+    expect(shown()).toEqual(["T-TASK", "T-NULL", "T-OLD"]);
+  });
+
+  it("the Size chips are S, M, L and none; clicking M puts size=M in the URL", async () => {
+    tickets = SIZED;
+    await openBoard();
+    const row = screen.getAllByTestId("filter-row")[0] as HTMLElement;
+    for (const v of ["S", "M", "L", "none"]) expect(within(row).getByRole("button", { name: "Add Size " + v })).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Add Size M" }));
+    expect(search()).toEqual({ size: "M" });
+    expect(shown()).toEqual(["T-TASK"]);
+  });
+});

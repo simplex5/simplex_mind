@@ -58,12 +58,15 @@ const capital = (v: string) => v.charAt(0).toUpperCase() + v.slice(1);
 
 /** The brain's origins (ticket_db.VALID_ORIGINS), and `none` for a ticket without one. */
 export const ORIGINS = ["user_report", "agent_found", "checklist_review", "automated", "none"] as const;
+/** The brain's sizes (ticket_db.VALID_SIZES, SIMP-D1-200), and `none` for a ticket without one. */
+export const SIZES = ["S", "M", "L", "none"] as const;
 
 /**
  * The Board's filter variables (DASH-D1-013): one chip group each, in the URL as
  * `?priority=critical,high&type=bug`. Another variable (subject, origin, user-facing) is one entry.
- * A column's own chips are Priority and Type (COLUMN_FILTERS); the toolbar's row adds Origin, in the
- * brain's own values, and the Going in circles chip (DASH-D1-035): `?origin=user_report,none&circling=yes`.
+ * A column's own chips are Priority and Type (COLUMN_FILTERS); the toolbar's row adds Origin and Size, in
+ * the brain's own values, and the Going in circles chip (DASH-D1-035, DASH-D1-079):
+ * `?origin=user_report,none&size=M,none&circling=yes`.
  */
 const TYPE_FILTER: FilterVariable<Ticket> = { key: "type", label: "Type", field: "ticket_type", values: TYPES.map((v) => ({ value: v, label: capital(v) })) };
 const COLUMN_FILTERS: readonly FilterVariable<Ticket>[] = [
@@ -73,6 +76,7 @@ const COLUMN_FILTERS: readonly FilterVariable<Ticket>[] = [
 export const BOARD_FILTERS: readonly FilterVariable<Ticket>[] = [
   ...COLUMN_FILTERS,
   { key: "origin", label: "Origin", field: "origin", values: ORIGINS.map((v) => ({ value: v, label: v })), bucket: (raw) => (raw == null ? "none" : String(raw)) },
+  { key: "size", label: "Size", field: "size", values: SIZES.map((v) => ({ value: v, label: v })), bucket: (raw) => (raw == null ? "none" : String(raw)) },
   { key: "circling", label: "Going in circles", field: "circling", hideLabel: true, values: [{ value: "yes", label: "Going in circles" }], bucket: (raw) => (raw === true ? "yes" : null) },
 ];
 
@@ -194,7 +198,7 @@ const META_ROW: React.CSSProperties = { display: "flex", gap: 10, alignItems: "c
 /**
  * A card's face (README §8): id and badges, title, the hand-off's meta row (project · captures · attempts ·
  * tokens, warn with the badge · origin, the brain's own value), the Board's own row (type, findings, UF,
- * subject), and the Going in circles? badge while circling and not closed (done or wont_fix). Drawn in the column and, while
+ * subject, size when set), and the Going in circles? badge while circling and not closed (done or wont_fix). Drawn in the column and, while
  * dragged, under the pointer.
  */
 function CardFace({ ticket }: { ticket: Ticket }) {
@@ -229,6 +233,7 @@ function CardFace({ ticket }: { ticket: Ticket }) {
         )}
         {Boolean(ticket.user_facing) && <span title="User-facing">UF</span>}
         {ticket.subject && <span>{ticket.subject}</span>}
+        {ticket.size && <span data-testid="meta-size" title="Size">{"Size " + ticket.size}</span>}
       </div>
       {circling && <div><Badge tone="warn" dot data-testid="circling-badge">Going in circles?</Badge></div>}
     </>
@@ -306,6 +311,7 @@ function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; 
             <Badge tone={STATUS_TONE[data.status]} dot>{data.status}</Badge>
             <PriorityBadge priority={data.priority} />
             <Badge>{data.ticket_type}</Badge>
+            {data.size && <Badge data-testid="panel-size">{"Size " + data.size}</Badge>}
           </div>
           {data.description && <div style={{ fontSize: 13.5, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{data.description}</div>}
           {data.checklist && (
