@@ -10,13 +10,13 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/home/<user>/projects/<user>_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/<user>_mind
       source venv/bin/activate
       ```
-      Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
-      of `! simplex ...`, and `venv/bin/python` instead of `python`.
+      Inside a Claude session the venv is not active: use `! venv/bin/<user> ...` instead
+      of `! <user> ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `develop`.
 - [ ] `git pull` prints `Already up to date.` or fast-forwards to `6b993d2` or later.
 
@@ -26,14 +26,14 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. The live statusline Claude Code runs is the repo's copy.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && diff -q scripts/statusline.sh ~/.claude/statusline.sh && echo SAME
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && diff -q scripts/statusline.sh ~/.claude/statusline.sh && echo SAME
       ```
       Pass: `SAME`.
       Fail: `Files scripts/statusline.sh and ... differ` — the live copy was not updated. Paste the line under this box.
 
 - [ ] **A2. A session at `xhigh` shows `(xhigh)` after the model name.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c 'import json; print(json.dumps({"model": {"display_name": "Opus 5.5"}, "version": "2.1.312", "effort": {"level": "xhigh"}}))' | bash scripts/statusline.sh | head -1 | sed 's/\x1b\[[0-9;]*m//g'
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && python -c 'import json; print(json.dumps({"model": {"display_name": "Opus 5.5"}, "version": "2.1.312", "effort": {"level": "xhigh"}}))' | bash scripts/statusline.sh | head -1 | sed 's/\x1b\[[0-9;]*m//g'
       ```
       Pass: the line starts `MODEL  Opus 5.5 (xhigh)   VERSION 2.1.312` <!-- src: scripts/statusline.sh L1_EFFORT, L1_LEFT -->.
       Fail: no `(xhigh)` after `Opus 5.5`. Paste the line under this box.
@@ -41,14 +41,14 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A3. With no effort field, nothing is added.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c 'import json; print(json.dumps({"model": {"display_name": "Opus 5.5"}, "version": "2.1.312"}))' | bash scripts/statusline.sh | head -1 | sed 's/\x1b\[[0-9;]*m//g'
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && python -c 'import json; print(json.dumps({"model": {"display_name": "Opus 5.5"}, "version": "2.1.312"}))' | bash scripts/statusline.sh | head -1 | sed 's/\x1b\[[0-9;]*m//g'
       ```
       Pass: the line starts `MODEL  Opus 5.5   VERSION 2.1.312`, with no parentheses after the model <!-- src: scripts/statusline.sh L1_EFFORT -->.
       Fail: `()` or `(` anything `)` after `Opus 5.5`. Paste the line under this box.
 
 - [ ] **A4. The statusline's own checks pass.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -m pytest tests/test_statusline.py
+      cd /home/<user>/projects/<user>_mind && source venv/bin/activate && python -m pytest tests/test_statusline.py
       ```
       Pass: `19 passed in` (the time varies).
       Fail: any `failed` or `error`. Paste the summary line under this box.
@@ -71,7 +71,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 | Command | What it does |
 |---|---|
-| `source venv/bin/activate` | Puts `simplex` on PATH for this terminal window |
+| `source venv/bin/activate` | Puts `<user>` on PATH for this terminal window |
 | `diff -q scripts/statusline.sh ~/.claude/statusline.sh` | Compares the repo copy with the live copy |
 | `python -c ... \| bash scripts/statusline.sh` | Renders the statusline from a small test input; no spend (the usage figures come from its cache or one free usage request) |
 | `python -m pytest tests/test_statusline.py` | The statusline's own tests |
