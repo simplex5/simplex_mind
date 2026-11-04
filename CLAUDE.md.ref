@@ -162,4 +162,4 @@ simplex_dashboard/
 ## Claude Code only: subagent delegation
 
 Pieces are built with simplex_mind's delegated-work skill. Code in this repo goes to the
-`project-implementer` agent (the brain's generic implementer for project code) and every review to `code-reviewer`. Record-keeping goes to `scribe`.
+`project-implementer-<size>` agent (the brain's generic implementer for project code, size S, M or L from the ticket) and its review to `code-reviewer-<size>` (S has no review). Record-keeping goes to `scribe`.
