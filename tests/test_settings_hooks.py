@@ -67,11 +67,29 @@ def test_guard_matcher_names_every_gated_tool(module):
     assert set(matcher.split("|")) == guard.GATED_TOOLS
 
 
-@pytest.mark.parametrize("script", ["push_guard.py", "pip_guard.py", "pretooluse_gate.py", "protocol_gate.py"])
+def test_rm_guard_registered_on_both_events_for_its_gated_tools():
+    """SIMP-D1-206: rm_guard runs at PreToolUse (after pip_guard) and at PermissionRequest,
+    each matcher naming exactly its GATED_TOOLS."""
+    import rm_guard
+    data = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    found = {event: [g.get("matcher", "") for g in groups for h in g["hooks"] if "rm_guard.py" in h["command"]]
+             for event, groups in data["hooks"].items()}
+    assert {e: m for e, m in found.items() if m} == {"PreToolUse": ["Bash|Monitor"],
+                                                      "PermissionRequest": ["Bash|Monitor"]}
+    assert set(found["PreToolUse"][0].split("|")) == rm_guard.GATED_TOOLS
+    order = [h["command"] for g in data["hooks"]["PreToolUse"] for h in g["hooks"]]
+    pip = next(i for i, c in enumerate(order) if "pip_guard.py" in c)
+    rm = next(i for i, c in enumerate(order) if "rm_guard.py" in c)
+    assert rm > pip
+
+
+@pytest.mark.parametrize("script", ["push_guard.py", "pip_guard.py", "rm_guard.py", "pretooluse_gate.py",
+                                    "protocol_gate.py"])
 def test_gate_hooks_get_thirty_seconds(script):
     """Measured cancellations at the old limits: push_guard at 10 s (4x on 2026-09-27 — a
     timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s.
-    pretooluse_gate is registered twice (the exact edit tools, and ^mcp__; SIMP-D2-177): both count."""
+    pretooluse_gate is registered twice (the exact edit tools, and ^mcp__; SIMP-D2-177), and rm_guard
+    twice (PreToolUse and PermissionRequest; SIMP-D1-206): both count."""
     registrations = _hooks_running(script)
     assert registrations
     for _, hook in registrations:

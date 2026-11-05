@@ -159,6 +159,18 @@ install too (memory #265; a conda environment counts as an environment); a proje
 venv passes silently. Born from agents forgetting which venv they are in. The brain-venv
 refusal names the project's venv, `uv run --with` and `requirements.txt`; the outside-venv
 refusal names the project's venv, `uv run --with`, `uv tool install` and `pipx`.
+Extended 2026-11-05 (SIMP-D1-206): `rm_guard.py`, a denying hook on Bash/Monitor at
+PreToolUse and PermissionRequest. Claude Code's built-in delete check asks the user about
+some `rm` commands in every permission mode, bypass included, and a background agent waited
+5.1 hours unseen on one (SIMP-D1-205). At PreToolUse, in every mode, it denies an `rm`/`rmdir`
+with a wildcard or trailing slash after a variable, a target that is `/`, home, `.`, `..`,
+`*`, the working folder or a folder above it, or a mounted-drive path (memory SIMP-M-D1-257),
+a `<folder>/*` on any of those, an `rm` inside a subshell, `bash -c` or `eval`, or in a
+command with two `cd`s; its message says how to rewrite the delete. At PermissionRequest,
+in a `bypassPermissions` session, it answers every Bash/Monitor prompt with a deny so nothing
+waits on a user who is not there; in other modes it is silent. Every PermissionRequest is
+logged with its mode and tool. Logging never decides: the deny is printed even when hooks.db
+cannot be reached.
 Extended 2026-08-11 (SIMP-D2-063): **closure guard**, the layer's second denying
 enforcement — a deny inside `ticket_db.update_ticket()` (the single status-transition
 choke point, covering CLI/simplex/direct callers with no hook registration): `done`/
