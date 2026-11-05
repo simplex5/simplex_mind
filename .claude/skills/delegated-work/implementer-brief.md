@@ -45,6 +45,12 @@ NEEDS_CONTEXT with the question instead of guessing.
 6. Stop and report BLOCKED when the work needs a design decision with several valid answers,
    when the brief's instruction would break a case the design shows, or when you have read file
    after file without getting clear. Bad work costs more than no work.
+7. Never write a shell command that trips Claude Code's built-in delete check: it asks the user
+   even in bypass mode, and you wait unseen until they answer (5 hours on 2026-11-05,
+   SIMP-D1-205). Delete only files you name in full (`rm -f dir/a.tsx dir/b.tsx`), never with a
+   wildcard or trailing slash after a variable (`rm -f $D/*.tsx`), never your working folder
+   or a folder above it; one `cd` per command, and no subshell around a delete. Leftover
+   scratch files may simply stay in your scratch folder.
 
 ## Before you report
 Read your own diff once: everything asked is there, nothing unasked is there, the tests

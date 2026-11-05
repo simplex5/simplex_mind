@@ -92,6 +92,11 @@ Write the brief from `implementer-brief.md` to a file. Every brief carries:
    they changed before writing anything, and says in its report how its piece connects to them.
 4. **Exact scope**: files it may touch and files it must leave. Something outside the scope that
    the change makes wrong is never silently left: it goes in the report under **Seen, not touched**.
+5. **Safe shell** (every brief, any agent that runs commands, a verifier's included): the
+   implementer template's item 7, word for word. Claude Code's built-in delete check (`rm` with a
+   wildcard after a variable, the working folder or above, a command it cannot parse) asks the
+   user even in bypass mode, and a background agent waits unseen until they answer: 5 hours on
+   2026-11-05 (SIMP-D1-205).
 
 **Before the dispatch, check your own brief** (no extra agent): is everything that uses the changed
 thing listed? Is the intent stated, and could the implementer tell from it which of two readings is
