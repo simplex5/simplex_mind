@@ -786,6 +786,11 @@ new bug: its own ticket). `--as wont_fix` also needs `--finding-note`; `--as ope
 Rules 1 and 2 still apply afterwards. Accepted limits are known limits the user is told about —
 `simplex checklist new` copies them into the scaffold's Known limits section.
 
+**Closure guard rule 4 (SIMP-D1-208):** a ticket with a fast mark (`--fast <sha>`: built in
+fast mode, never checked) is DENIED `done` and size S; `wont_fix` and parking stay allowed. The
+mark is cleared with `--fast none` only after the hardening (Fast mode, under Delegated Work). A
+merge into an S parent is refused; a parent inherits a child's mark, and `--undo` clears it again.
+
 **Findings, groups, merge (SIMP-D2-155):** a finding (`F1`, `F2`, … per ticket; states `open`,
 `fixed`, `accepted_limit`, `wont_fix`, `moved`) is recorded on the ticket being worked;
 `ticket_read` prints a Findings section. A finding is refused on a `done`/`wont_fix`/`merged`
@@ -956,6 +961,26 @@ is written at the moment it happens, never in a batch at the end:
   Only when the work needs tools no available implementer has does the orchestrator build the
   piece and its fixes itself. On M and L the reviews stay with a separate agent.
 
+### Fast mode (SIMP-D1-208, user decisions 2026-11-05)
+
+A `fast:` request is for seeing an idea working quickly; nothing is checked until the user keeps it.
+- **Build:** one feature ticket marked `--fast <base sha>` (the working branch's HEAD), a branch
+  `fast/<ID>-<slug>` from it in the ticket's repo, one `prototyper` (brain) or `project-prototyper`
+  (project) launch with a short prompt (ticket id first in the description, what to build, where,
+  report path). No size, no brief file, no tests, no lint, no review, no checklist. The agent guard
+  refuses a prototyper on a ticket without the mark.
+- **Hand over:** the orchestrator commits on the fast branch (`fast: ... (<ID>)`), parks the ticket
+  at `pending_user_verification`, and tells the user how to see it (the prototyper's report says).
+- **The user's answer:** "change X" resumes the same prototyper, still fast. "drop it" deletes the
+  fast branch and closes the ticket `wont_fix` with their words. "keep it" starts the hardening.
+- **Hardening (review, then fix):** the `delegated-work` skill, section 7. Size M or L (never S);
+  the size's reviewer reads the whole fast diff against the user's confirming words and lists the
+  missing tests; the size's implementer fixes and adds them; `rechecker`; at most 2 rounds. Then the
+  full suite, the checklist when user-facing, merge the fast branch into the working branch,
+  `--fast none`, close as usual. A reviewer verdict "rebuild" sends it through the normal process
+  with the fast branch as the spec.
+- `simplex ticket list --fast` and the digest's `FAST (unchecked):` line show what is still unchecked.
+
 (In phase 1 of one project a plugin's git-ignored progress file took 67 rulings and about
 25 deferred findings; one decision reached memory.db and the tickets were minted in a batch
 at the end. User decision 2026-10-13.)
@@ -1046,6 +1071,7 @@ Prefix your message to lock in the ticket type and skip inference:
 | `improvement:` | improvement | Enhancing something that already works |
 | `docs:` | documentation | Updating docs, manifests |
 | `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
+| `fast:` | feature (fast mark) | See an idea working quickly; checked only if you keep it (Fast mode, under Delegated Work) |
 | `question:` | — (no ticket) | Just asking — no work to track |
 
 **Rules:**
@@ -1083,7 +1109,7 @@ After **every** response that makes changes, append:
 **DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
+**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `fast:` `question:`
 ```
 
 Rules:

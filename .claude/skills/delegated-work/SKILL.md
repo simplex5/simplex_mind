@@ -181,6 +181,31 @@ remains.
 End with **Rulings I made**: every decision entry written to memory.db for the ticket, in order, each
 with what it costs if wrong. The list comes from memory.db, not from recollection.
 
+## 7. Hardening a fast build (SIMP-D1-208, user decisions 2026-11-05)
+
+A fast build (CLAUDE.md, "Fast mode") is code no one has checked: the ticket carries `--fast <sha>`,
+the code sits on `fast/<ID>-<slug>`, and the `prototyper`'s short report says what it built and what
+is rough. The user said "keep it". Their words are now the acceptance test.
+
+1. **Size it M or L, never S** (the ticket tool refuses S while the mark is set): an S build skips
+   review because its brief stated every change, and a fast build had no such brief. Use the usual
+   numbers on the fast diff.
+2. **Brief file** from `implementer-brief.md`, written before the review: Why (the user's
+   confirming words, quoted, as Done looks like), Who else uses this (searched as usual: the
+   prototyper never searched), scope. It serves the reviewer as "what was asked" and the fix rounds
+   as their brief.
+3. **Diff:** `simplex review-package --ticket <ID> --base <fast sha> --head fast/<ID>-<slug>`.
+4. **Review** by the size's reviewer from `review-brief.md`, with the prototyper's report as the
+   report. Add to the prompt: list every test the change lacks, as findings graded like any other
+   (a behaviour the user confirmed with no test is Important); and say whether the code is a sound
+   base. "Not a sound base" is a **rebuild**: the ticket goes through sections 1-6 as new work with
+   the fast branch as the spec, and the fast branch is deleted once the rebuild is merged.
+5. **Fix rounds** as section 5, steps 7-10: the size's implementer fixes the findings and writes the
+   missing tests, `rechecker` re-checks, at most 2 rounds. Work on the fast branch.
+6. **Finish:** full suite, the checklist and its agent pass when the ticket is user-facing (mark it
+   then), merge the fast branch into the working branch, delete it, `ticket_update.py --id <ID>
+   --fast none --note "Hardened: <review file>, <rounds>"`, and close the usual way.
+
 ## Reports
 
 An agent writes its full report to the file its brief names and replies in at most 15 lines:

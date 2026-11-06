@@ -858,6 +858,7 @@ Prefix your message to lock in the ticket type and skip inference:
 | `improvement:` | improvement | Enhancing something that already works |
 | `docs:` | documentation | Updating docs, manifests |
 | `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
+| `fast:` | feature (fast mark) | See an idea working quickly: ticket `--fast <base sha>`, build on a `fast/<ID>-<slug>` branch with no tests and no review; when the user keeps it, review and fix it before merging (CLAUDE.md "Fast mode"; `done` is refused while the mark is set) |
 | `question:` | — (no ticket) | Just asking — no work to track |
 
 **Rules:**
