@@ -71,6 +71,19 @@ def test_sized_agents_exist():
         assert not (folder / f"{name}.md").exists(), name
 
 
+@pytest.mark.parametrize("name", ["prototyper", "project-prototyper"])
+def test_fast_mode_agents_exist(name):
+    """SIMP-D1-208: the two fast-mode builders, unsized, at opus medium, and fast mode only."""
+    fm = _frontmatter(REPO / ".claude" / "agents" / f"{name}.md")
+    assert (fm.get("model"), fm.get("effort")) == ("opus", "medium")
+    assert fm["description"].startswith("Fast mode only (a ticket with a fast mark).")
+    tools = {t.strip() for t in fm["tools"].split(",")}
+    assert {"Edit", "Write", "Bash"} <= tools and "Agent" not in tools
+    base = "implementer-m" if name == "prototyper" else "project-implementer-m"
+    assert fm["tools"] == _frontmatter(REPO / ".claude" / "agents" / f"{base}.md")["tools"]
+    assert "No tests, no lint, no suite" in _body(REPO / ".claude" / "agents" / f"{name}.md")
+
+
 def test_skill_routes_every_size_to_an_existing_agent():
     """SIMP-D1-200: the procedure names the sized agents that exist, and its two-round cap."""
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")

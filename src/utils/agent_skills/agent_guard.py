@@ -30,6 +30,13 @@ Agent (a launch):
   the smallest declared one larger, else the largest declared (the skill's rule
   for a partly sized project role). `code-reviewer-*` must match exactly and the
   `rechecker` serves M and L only: an S ticket gets no review agent.
+- DENIED, beside the size rule, when the type is a fast-mode builder
+  (`prototyper`, `project-prototyper`) with a definition and the launch's work
+  ticket (found as the size rule finds it) has no fast mark: fast mode skips
+  tests, lint and review on purpose, so it runs only for a ticket that carries
+  `tickets.fast_base` (SIMP-D1-208, user decision 2026-11-05). A launch that
+  names no ticket, or a ticket in no database, is refused too; unmarked work
+  goes to the sized implementers.
 - Every decision is one row in hooks.db `agent_launches` (type, the ticket ids
   named in the launch, the model and effort the file sets, launched/refused), so
   agent use can be seen afterwards (`simplex agents`) and the protocol gate can
@@ -93,6 +100,9 @@ Accepted limits:
   fits it. Any brain or project definition whose name ends in `-s`, `-m` or `-l`
   is taken for a size variant. A database read that fails (locked past the
   timeout, a corrupt file) degrades the hook and the launch goes ahead.
+- The fast rule trusts the same first ticket id, and sees only that the mark is
+  set, not that the launch builds that ticket's fast branch. A read error fails
+  open the same way.
 """
 import json
 import os
@@ -131,6 +141,9 @@ RECHECKER = "rechecker"
 RECHECKER_SIZES = ("M", "L")
 REVIEWER_BASE = "code-reviewer"
 NO_SIZE = ""               # ticket_size(): the ticket exists and has no size
+# The fast rule (SIMP-D1-208): these run only for a ticket with a fast mark.
+FAST_AGENTS = ("prototyper", "project-prototyper")
+NO_FAST = ""               # ticket_fast(): the ticket exists and has no fast mark
 DB_TIMEOUT_S = 2.0
 
 
@@ -297,6 +310,33 @@ def ticket_size(ticket_id: str):
     return size if size in ("S", "M", "L") else NO_SIZE
 
 
+def ticket_fast(ticket_id: str):
+    """The fast mark of one ticket (tickets.fast_base, the commit its fast build
+    is unchecked since), read like ticket_size(): from the database its id's
+    prefix routes to, read-only, never the active project's.
+
+    Returns the sha; NO_FAST ("") when the ticket exists without a mark (or its
+    database predates the fast_base column); None when it is not found. A
+    genuine read error raises.
+    """
+    project = project_resolver.infer_project_from_prefix(ticket_id or "")
+    if not project:
+        return None
+    path = project_resolver.get_ticket_db_path(project)
+    if not path.is_file():
+        return None
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT_S)
+    try:
+        cur = con.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        fast = dict(zip((c[0] for c in cur.description), row)).get("fast_base")
+    finally:
+        con.close()
+    return str(fast or "").strip() or NO_FAST
+
+
 def size_variant(agent_type: str, definition):
     """(base, x) for a sized agent: a `<base>-<x>` type, x in SIZE_NAMES, whose
     definition is a brain or project one; (RECHECKER, None) for the rechecker;
@@ -367,12 +407,37 @@ def decide_size(agent_type: str, variant, tool_input: dict, definitions: dict, l
         f"{tid} is size {size}; '{agent_type}' is the {x.upper()} variant; use '{expected}'."))
 
 
+def decide_fast(agent_type: str, tool_input: dict, lookup):
+    """The fast rule for one launch of a FAST_AGENTS type: None when it passes,
+    else (reason, message)."""
+    tid = _work_ticket(tool_input)
+    if tid is None:
+        return ("fast-no-ticket", (
+            f"'{agent_type}' builds in fast mode, which skips tests, lint and review, so it is "
+            f"launched only for a ticket with a fast mark. Name the work ticket's id in the "
+            f"launch description (the first id in it is the one checked), then launch it again."))
+    fast = lookup(tid)
+    if fast is None:
+        return ("fast-ticket-not-found", (
+            f"'{agent_type}' names {tid}, which is in no ticket database on this machine. Name "
+            f"the work ticket's id first in the launch description."))
+    if fast == NO_FAST:
+        return ("fast-unset", (
+            f"{tid} has no fast mark, so '{agent_type}' is not launched for it: fast mode skips "
+            f"tests, lint and review. To build it fast, mark it first: "
+            f"`python3 src/utils/agent_skills/tickets/ticket_update.py --id {tid} --fast "
+            f"<base sha>`. Unmarked work goes to the sized implementers."))
+    return None
+
+
 def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_definition,
-                  current=None, ticket_size=None) -> dict:
+                  current=None, ticket_size=None, ticket_fast=None) -> dict:
     """Pure decision for one Agent call. `current` returns the session's project
     for the project rule (decide_project); None leaves the rule out. `ticket_size`
     returns a ticket's size (as ticket_size() above) for the size rule, called only
-    for a sized agent; None leaves the rule out.
+    for a sized agent; None leaves the rule out. `ticket_fast` returns a ticket's
+    fast mark (as ticket_fast() above) for the fast rule, called only for a
+    FAST_AGENTS type; None leaves the rule out.
 
     Returns {kind: 'allow'|'deny', reason, agent_type, model, effort, message}
     (and `marker` for a refusal by the project rule).
@@ -403,6 +468,10 @@ def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_defi
         variant = size_variant(agent_type, definition) if ticket_size is not None else None
         if variant:
             refused = decide_size(agent_type, variant, tool_input, definitions, ticket_size)
+            if refused:
+                out.update(kind="deny", reason=refused[0], message=refused[1])
+        if ticket_fast is not None and agent_type in FAST_AGENTS:
+            refused = decide_fast(agent_type, tool_input, ticket_fast)
             if refused:
                 out.update(kind="deny", reason=refused[0], message=refused[1])
         return out
@@ -522,7 +591,8 @@ def main() -> int:
         definitions = load_definitions(
             definition_dirs(os.environ.get("CLAUDE_PROJECT_DIR")))
         if tool == "Agent":
-            d = decide_launch(tool_input, definitions, current=_current, ticket_size=ticket_size)
+            d = decide_launch(tool_input, definitions, current=_current, ticket_size=ticket_size,
+                              ticket_fast=ticket_fast)
             hook_state.log_launch(
                 session_id, d["agent_type"],
                 "launched" if d["kind"] == "allow" else "refused", reason=d["reason"],

@@ -755,6 +755,156 @@ def test_size_names_match_the_manifest():
     assert agent_guard.SIZE_NAMES == manifest.SIZE_NAMES
 
 
+
+# ------------------------------------------------------------------ the fast rule (SIMP-D1-208)
+
+FAST = ("prototyper", "project-prototyper")
+
+
+def _fast_db(path, rows, with_fast=True):
+    """A minimal tickets.db: (id, size, fast_base) rows; with_fast=False is one from before v7."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    try:
+        if with_fast:
+            con.execute("CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, size TEXT, fast_base TEXT)")
+            con.executemany("INSERT INTO tickets (id, title, size, fast_base) VALUES (?, 't', ?, ?)", rows)
+        else:
+            con.execute("CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, size TEXT)")
+            con.executemany("INSERT INTO tickets (id, title, size) VALUES (?, 't', ?)",
+                            [r[:2] for r in rows])
+        con.commit()
+    finally:
+        con.close()
+
+
+@pytest.fixture
+def fast(env, sized):
+    """The two prototypers and the sized agents on disk; alpha's tickets.db holds a marked
+    M ticket, an unmarked M ticket, an empty-string mark and an unmarked S ticket."""
+    for name in FAST:
+        _write_agent(env.brain / ".claude" / "agents", name)
+    alpha_db = env.tmp / "alpha" / "database" / "tickets.db"
+    alpha_db.unlink()                                   # the size rule's database, rebuilt with the column
+    _fast_db(alpha_db, [
+        ("ALPH-T9-001", "M", "5cf7407"), ("ALPH-T9-002", "M", None), ("ALPH-T9-003", None, ""),
+        ("ALPH-T9-004", "S", None)])
+    return sized
+
+
+@pytest.mark.parametrize("agent_type", FAST)
+def test_prototyper_on_a_marked_ticket_launches(env, fast, agent_type):
+    rc, out = fast(agent_type, "Build ALPH-T9-001 fast")
+    assert rc == 0 and out is None
+    (row,) = env.launches()
+    assert (row["agent_type"], row["outcome"], row["reason"]) == (agent_type, "launched", "definition-file")
+    assert row["ticket"] == "ALPH-T9-001"
+
+
+@pytest.mark.parametrize("agent_type", FAST)
+@pytest.mark.parametrize("tid", ["ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-004"])
+def test_prototyper_on_an_unmarked_ticket_is_refused_with_the_command(env, fast, agent_type, tid):
+    rc, out = fast(agent_type, f"Build {tid} fast")
+    assert rc == 0 and _is_deny(out)
+    assert out["systemMessage"] == f"[agent-guard: refused launch of '{agent_type}': fast-unset]"
+    assert f"{tid} has no fast mark" in _reason(out)
+    assert (f"python3 src/utils/agent_skills/tickets/ticket_update.py --id {tid} --fast "
+            "<base sha>") in _reason(out)
+    assert "Unmarked work goes to the sized implementers" in _reason(out)
+    (row,) = env.launches()
+    assert (row["outcome"], row["reason"]) == ("refused", "fast-unset")
+    assert env.events()[-1] == ("fired", f"launch:{agent_type}:fast-unset")
+
+
+def test_prototyper_naming_no_ticket_is_refused(env, fast):
+    _, out = fast("prototyper", "Build the idea", "no id here")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "fast-no-ticket"
+    assert "launch description" in _reason(out) and "fast mark" in _reason(out)
+
+
+@pytest.mark.parametrize("tid", ["ZZZZ-T9-001", "ALPH-T9-099", "SIMP-T9-001"])
+def test_prototyper_on_a_ticket_in_no_database_is_refused(env, fast, tid):
+    """An unregistered prefix, a registered one with no such row, and a database that does not exist."""
+    _, out = fast("project-prototyper", f"Build {tid}")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "fast-ticket-not-found"
+    assert tid in _reason(out)
+
+
+def test_prototyper_checks_the_first_id_in_the_description_else_the_prompts(env, fast):
+    _, out = fast("prototyper", "Build ALPH-T9-001 (see ALPH-T9-002)", "ALPH-T9-002 first")
+    assert out is None
+    _, out = fast("prototyper", "Build it", "Work ALPH-T9-002, then ALPH-T9-001")
+    assert _is_deny(out) and "ALPH-T9-002 has no fast mark" in _reason(out)
+
+
+def test_fast_database_read_error_degrades_and_fails_open(env, fast):
+    (env.tmp / "alpha" / "database" / "tickets.db").write_bytes(b"not a database at all" * 100)
+    rc, out = fast("prototyper", "Build ALPH-T9-001")
+    assert rc == 0 and "agent-guard degraded: DatabaseError" in out["systemMessage"]
+    assert "hookSpecificOutput" not in out
+    assert env.events()[-1] == ("degraded", "DatabaseError")
+
+
+def test_fast_lookup_reads_the_mark_routes_by_prefix_and_creates_nothing(env, fast):
+    brain_db = env.brain / "database" / "tickets.db"
+    assert agent_guard.ticket_fast("SIMP-T9-001") is None
+    assert not brain_db.exists(), "a read-only lookup must create no file"
+    _fast_db(brain_db, [("SIMP-T9-001", "L", "abcdef1"), ("ALPH-T9-002", "M", "1234567")])
+    assert agent_guard.ticket_fast("SIMP-T9-001") == "abcdef1"
+    assert agent_guard.ticket_fast("ALPH-T9-001") == "5cf7407"
+    assert agent_guard.ticket_fast("ALPH-T9-002") == agent_guard.NO_FAST   # alpha's own row
+    assert agent_guard.ticket_fast("ALPH-T9-003") == agent_guard.NO_FAST   # an empty string
+    assert agent_guard.ticket_fast("SIMP-T9-002") is None
+
+
+def test_database_without_a_fast_column_reads_as_no_mark(env, fast):
+    _fast_db(env.tmp / "beta" / "database" / "tickets.db", [("BETA-T9-001", "M", None)], with_fast=False)
+    assert agent_guard.ticket_fast("BETA-T9-001") == agent_guard.NO_FAST
+    _, out = fast("prototyper", "Build BETA-T9-001")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "fast-unset"
+
+
+def test_own_model_check_comes_before_the_fast_rule(env, fast):
+    _, out = fast("prototyper", "Build ALPH-T9-002", model="haiku")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "own-model"
+
+
+def test_no_fast_lookup_leaves_the_fast_rule_out():
+    defs = {"prototyper": {"source": "project", "model": "opus", "effort": "medium"}}
+    got = agent_guard.decide_launch({"subagent_type": "prototyper", "prompt": "x"}, defs, lambda t: None,
+                                    ticket_size=lambda t: "M")
+    assert (got["kind"], got["reason"]) == ("allow", "definition-file")
+
+
+def test_prototypers_are_not_sized_and_sized_agents_never_read_a_mark(env, fast, monkeypatch):
+    """The two rules stay apart: a prototyper reads no size, a sized agent no fast mark."""
+    defs = agent_guard.load_definitions([env.brain / ".claude" / "agents"])
+    assert [agent_guard.size_variant(n, defs[n]) for n in FAST] == [None, None]
+    assert [agent_guard.name_project(n) for n in FAST] == [None, None]
+
+    def boom(tid):
+        raise AssertionError(f"fast lookup for an agent outside the fast rule: {tid}")
+    monkeypatch.setattr(agent_guard, "ticket_fast", boom)
+    for agent_type in ("implementer-m", "code-reviewer-m", "rechecker", "scribe"):
+        _, out = fast(agent_type, "Work ALPH-T9-001")       # a marked M ticket
+        assert out is None, agent_type
+    _, out = fast("implementer-m", "Work ALPH-T9-002")      # unmarked M: the size rule alone
+    assert out is None
+    _, out = fast("implementer-s", "Work ALPH-T9-002")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "size-mismatch"
+
+
+def test_this_repos_prototypers_launch_only_with_a_mark():
+    defs = agent_guard.load_definitions([REPO / ".claude" / "agents"])
+    for name in FAST:
+        assert name in defs, name
+        for mark, kind in (("5cf7407", "allow"), (agent_guard.NO_FAST, "deny")):
+            got = agent_guard.decide_launch({"subagent_type": name, "description": "Do SIMP-D1-001"},
+                                            defs, lambda t: None, ticket_size=lambda t: "M",
+                                            ticket_fast=lambda t, m=mark: m)
+            assert got["kind"] == kind, (name, mark, got["message"])
+
+
 # ------------------------------------------------------------------ plumbing
 
 def test_ungated_tool_and_bad_payload_fail_open(env):
