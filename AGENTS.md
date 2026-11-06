@@ -660,6 +660,12 @@ new bug: its own ticket). `--as wont_fix` also needs `--finding-note`; `--as ope
 Rules 1 and 2 still apply afterwards. Accepted limits are known limits the user is told about —
 `simplex checklist new` copies them into the scaffold's Known limits section.
 
+**Closure guard rule 4 (SIMP-D1-208):** a ticket with a fast mark (`--fast <sha>`: built in fast
+mode, never checked) is DENIED `done` and size S; `wont_fix` and parking stay allowed. Clear it
+with `--fast none` after the code is reviewed and fixed, or at the start of a rebuild. An unfinished
+fast child's mark passes to an unmarked parent on merge (refused into an S one); `--undo` clears a
+mark the parent took that way.
+
 **Findings, groups, merge (SIMP-D2-155):** a finding (`F1`, `F2`, … per ticket; states `open`,
 `fixed`, `accepted_limit`, `wont_fix`, `moved`) is recorded on the ticket being worked;
 `ticket_read` prints a Findings section. A finding is refused on a `done`/`wont_fix`/`merged`
@@ -858,7 +864,7 @@ Prefix your message to lock in the ticket type and skip inference:
 | `improvement:` | improvement | Enhancing something that already works |
 | `docs:` | documentation | Updating docs, manifests |
 | `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
-| `fast:` | feature (fast mark) | See an idea working quickly: ticket `--fast <base sha>`, build on a `fast/<ID>-<slug>` branch with no tests and no review; when the user keeps it, review and fix it before merging (CLAUDE.md "Fast mode"; `done` is refused while the mark is set) |
+| `fast:` | feature (fast mark) | See an idea working quickly: ticket `--fast <base sha>`, build in a git worktree at `<repo>/.work/<ID>/tree` on a `fast/<ID>-<slug>` branch with no tests and no review; when the user keeps it, review and fix it before merging (CLAUDE.md "Fast mode"; `done` is refused while the mark is set) |
 | `question:` | — (no ticket) | Just asking — no work to track |
 
 **Rules:**
@@ -880,7 +886,7 @@ After **every** response that makes changes, append:
 **DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
+**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `fast:` `question:`
 ```
 
 Rules:

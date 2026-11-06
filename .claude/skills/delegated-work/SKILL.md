@@ -184,7 +184,7 @@ with what it costs if wrong. The list comes from memory.db, not from recollectio
 ## 7. Hardening a fast build (SIMP-D1-208, user decisions 2026-11-05)
 
 A fast build (CLAUDE.md, "Fast mode") is code no one has checked: the ticket carries `--fast <sha>`,
-the code sits on `fast/<ID>-<slug>`, and the `prototyper`'s short report says what it built and what
+the code sits on `fast/<ID>-<slug>` in a worktree in the scratch folder (`<repo>/.work/<ID>/tree`), and the `prototyper`'s short report says what it built and what
 is rough. The user said "keep it". Their words are now the acceptance test.
 
 1. **Size it M or L, never S** (the ticket tool refuses S while the mark is set): an S build skips
@@ -198,12 +198,16 @@ is rough. The user said "keep it". Their words are now the acceptance test.
 4. **Review** by the size's reviewer from `review-brief.md`, with the prototyper's report as the
    report. Add to the prompt: list every test the change lacks, as findings graded like any other
    (a behaviour the user confirmed with no test is Important); and say whether the code is a sound
-   base. "Not a sound base" is a **rebuild**: the ticket goes through sections 1-6 as new work with
-   the fast branch as the spec, and the fast branch is deleted once the rebuild is merged.
+   base. "Not a sound base" is a **rebuild**: first `ticket_update.py --id <ID> --fast none --note
+   "Rebuild: <review file>"`, then sections 1-6 as new work with the fast branch as the spec; the
+   worktree and the fast branch are removed once the rebuild is merged.
 5. **Fix rounds** as section 5, steps 7-10: the size's implementer fixes the findings and writes the
-   missing tests, `rechecker` re-checks, at most 2 rounds. Work on the fast branch.
+   missing tests, `rechecker` re-checks, at most 2 rounds. The brief's Work in names the worktree;
+   `review-package` runs with `--repo <worktree>`. Commits go in the worktree with native git
+   (`git -C <worktree> commit`): `git_commit.py` commits the main checkout.
 6. **Finish:** full suite, the checklist and its agent pass when the ticket is user-facing (mark it
-   then), merge the fast branch into the working branch, delete it, `ticket_update.py --id <ID>
+   then), merge the fast branch into the working branch, remove the worktree and the branch
+   (`git -C <repo> worktree remove <worktree>`, `git -C <repo> branch -d fast/<ID>-<slug>`), `ticket_update.py --id <ID>
    --fast none --note "Hardened: <review file>, <rounds>"`, and close the usual way.
 
 ## Reports

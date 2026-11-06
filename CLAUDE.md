@@ -102,7 +102,8 @@ At the start of every new session:
 
 1. **Session digest** — injected automatically by the `SessionStart` hook (open tickets with
    open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line —
-   open considerations are left out of `Open: N` (SIMP-D2-157) — and open findings, recent
+   open considerations are left out of `Open: N` (SIMP-D2-157) — a `FAST (unchecked): N` line
+   when fast builds await hardening (SIMP-D1-208), and open findings, recent
    decisions, active systems, recent git commits; under the Branch line, a `RESUME:` line when
    a hand-over note is waiting, see Delegated Work). The hook keeps it within Claude Code's
    10,000-character limit on hook text: when lists had to be cut, it ends with
@@ -742,6 +743,8 @@ python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --subject mob-combat --epic PROJ-L1-009      # "" or none clears either
 python3 src/utils/agent_skills/tickets/ticket_update.py \
     --id PROJ-L1-001 --size M --note "Size M: one coherent change"   # S|M|L, delegated-work track; none clears (SIMP-D1-200)
+python3 src/utils/agent_skills/tickets/ticket_update.py \
+    --id PROJ-L1-001 --fast 5cf7407   # fast mark: built fast, unchecked since that commit; none clears (SIMP-D1-208, rule 4)
 # Re-type (appends the note "Re-typed <old> -> <new>"). A user-reported bug leaves `bug` only
 # with --user-confirmed "<the user's words>"; refused on a merged ticket
 python3 src/utils/agent_skills/tickets/ticket_update.py \
@@ -788,8 +791,9 @@ Rules 1 and 2 still apply afterwards. Accepted limits are known limits the user 
 
 **Closure guard rule 4 (SIMP-D1-208):** a ticket with a fast mark (`--fast <sha>`: built in
 fast mode, never checked) is DENIED `done` and size S; `wont_fix` and parking stay allowed. The
-mark is cleared with `--fast none` only after the hardening (Fast mode, under Delegated Work). A
-merge into an S parent is refused; a parent inherits a child's mark, and `--undo` clears it again.
+mark is cleared with `--fast none` after the hardening, or at the start of a rebuild (Fast mode,
+under Delegated Work). An unfinished fast child's mark passes to an unmarked parent on merge (refused
+into an S one); `--undo` clears a mark the parent took that way.
 
 **Findings, groups, merge (SIMP-D2-155):** a finding (`F1`, `F2`, … per ticket; states `open`,
 `fixed`, `accepted_limit`, `wont_fix`, `moved`) is recorded on the ticket being worked;
@@ -964,21 +968,28 @@ is written at the moment it happens, never in a batch at the end:
 ### Fast mode (SIMP-D1-208, user decisions 2026-11-05)
 
 A `fast:` request is for seeing an idea working quickly; nothing is checked until the user keeps it.
-- **Build:** one feature ticket marked `--fast <base sha>` (the working branch's HEAD), a branch
-  `fast/<ID>-<slug>` from it in the ticket's repo, one `prototyper` (brain) or `project-prototyper`
-  (project) launch with a short prompt (ticket id first in the description, what to build, where,
-  report path). No size, no brief file, no tests, no lint, no review, no checklist. The agent guard
-  refuses a prototyper on a ticket without the mark.
-- **Hand over:** the orchestrator commits on the fast branch (`fast: ... (<ID>)`), parks the ticket
-  at `pending_user_verification`, and tells the user how to see it (the prototyper's report says).
+- **Build:** one feature ticket marked `--fast <base sha>` (the working branch's HEAD), not
+  `--user-facing` yet (it is marked at hardening, rule 1's "marked later"). A git worktree in the
+  ticket's scratch folder on a new branch, never a branch switch of the main checkout (brain or
+  project): `git -C <repo> worktree add <repo>/.work/<ID>/tree -b fast/<ID>-<slug> <base sha>`
+  (git-ignored, and inside the Read/Edit allow rule of `.claude/settings.json`). One `prototyper`
+  (brain) or `project-prototyper` (project) launch with a short prompt (ticket id first in the
+  description, what to build, the worktree path, report path); it reports BLOCKED unless that
+  folder's branch starts with `fast/<ID>-`. No size, no brief file, no tests, no lint, no review,
+  no checklist. The agent guard refuses a prototyper on a ticket without the mark.
+- **Hand over:** the orchestrator commits in the worktree with native git (`git -C <worktree>
+  commit`, message `fast: ... (<ID>)`; `git_commit.py` works only in the main checkout), parks the ticket at `pending_user_verification`, and tells the user how to
+  see it (the prototyper's report says).
 - **The user's answer:** "change X" resumes the same prototyper, still fast. "drop it" deletes the
-  fast branch and closes the ticket `wont_fix` with their words. "keep it" starts the hardening.
+  worktree and the fast branch (`git -C <repo> worktree remove --force <worktree>`, `git -C <repo> branch -D
+  fast/<ID>-<slug>`) and closes the ticket `wont_fix` with their words. "keep it" starts the hardening.
 - **Hardening (review, then fix):** the `delegated-work` skill, section 7. Size M or L (never S);
   the size's reviewer reads the whole fast diff against the user's confirming words and lists the
-  missing tests; the size's implementer fixes and adds them; `rechecker`; at most 2 rounds. Then the
-  full suite, the checklist when user-facing, merge the fast branch into the working branch,
-  `--fast none`, close as usual. A reviewer verdict "rebuild" sends it through the normal process
-  with the fast branch as the spec.
+  missing tests; the size's implementer fixes and adds them in the worktree; `rechecker`; at most 2
+  rounds. Then the full suite, `--user-facing` and the checklist when it is, merge the fast branch
+  into the working branch, remove the worktree, `--fast none`, close as usual. A reviewer verdict
+  "rebuild" starts with `--fast none --note "Rebuild: <review file>"` and sends it through the
+  normal process with the fast branch as the spec.
 - `simplex ticket list --fast` and the digest's `FAST (unchecked):` line show what is still unchecked.
 
 (In phase 1 of one project a plugin's git-ignored progress file took 67 rulings and about
@@ -1215,7 +1226,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job with the readiness check on ubuntu, macos and windows
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (digest, gate, memory-recall, ticket-gate, push-guard, pip-guard, rm-guard (also on PermissionRequest), evidence-capture, verify-gate, agent-guard, ingest, and the project relay on all six events, inert until a project with a manifest is switched on; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
-│   ├── agents/                        ← subagent definitions, the only place a model or an effort is set: implementer and project-implementer in -s/-m/-l size variants, code-reviewer -m/-l, rechecker, verifier, researcher, scribe (SIMP-D1-200); a project's own agents are generated from its manifest as <project>--<name>, with -s/-m/-l variants when its role file declares sizes
+│   ├── agents/                        ← subagent definitions, the only place a model or an effort is set: implementer and project-implementer in -s/-m/-l size variants, code-reviewer -m/-l, rechecker, verifier, researcher, scribe (SIMP-D1-200), prototyper and project-prototyper for fast mode (SIMP-D1-208); a project's own agents are generated from its manifest as <project>--<name>, with -s/-m/-l variants when its role file declares sizes
 │   ├── skills/delegated-work/         ← the delegated-work procedure (S/M/L sizing, strict sequence, two-round fix cap) and its three brief templates (loaded when used)
 │   └── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 ├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
