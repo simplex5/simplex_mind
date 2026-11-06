@@ -1292,3 +1292,54 @@ def test_an_environment_marker_is_not_read_as_a_pin(isolated_digest):
           dev='colorama>=0.4; sys_platform == "win32"\nwatchdog ; python_version >= "3.9"\n')
     assert session_digest._check_venv_drift() == [
         f"DEP MISSING in venv: watchdog (requirements-dev.txt); run {_fix()}"]
+
+
+# ── SIMP-D1-208: the FAST line — fast builds never checked ──────────────────
+
+def test_fast_line_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """Present only while a ticket that still carries work has the mark."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    ticket_db.create_ticket("task", "Plain", target="alpha")
+    lines = session_digest.generate_digest().splitlines()
+    assert not any(line.startswith("FAST") for line in lines)              # N = 0: no line
+
+    ids = {s: ticket_db.create_ticket("feature", f"Fast {s}", target="alpha",
+                                      fast="3f9c2ab")["id"]
+           for s in ("open", "in_progress", "blocked", "pending_user_verification", "wont_fix")}
+    for status, tid in ids.items():
+        if status != "open":
+            assert ticket_db.update_ticket(tid, status=status)["success"] is True
+    lines = session_digest.generate_digest().splitlines()
+    want = [ids[s] for s in ("open", "in_progress", "blocked", "pending_user_verification")]
+    line = f"FAST (unchecked): 4 — {', '.join(want)}"
+    assert line in lines                                     # a dropped (wont_fix) build is not
+    assert lines.index("## Tickets") < lines.index(line) < lines.index("In progress:")
+
+    for tid in want:
+        assert ticket_db.update_ticket(tid, fast_base="none")["success"] is True
+    assert not any(x.startswith("FAST") for x in session_digest.generate_digest().splitlines())
+
+
+def test_fast_line_names_five_and_counts_the_rest(monkeypatch):
+    rows = [{"id": f"F-{i}", "title": "t", "priority": "low", "status": "open",
+             "fast_base": "3f9c2ab"} for i in range(7)]
+
+    def fake(**kw):
+        if kw.get("fast"):
+            return {"success": True, "tickets": rows, "total": len(rows)}
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    lines = session_digest.generate_digest().splitlines()
+    assert "FAST (unchecked): 7 — F-0, F-1, F-2, F-3, F-4, +2 more" in lines
+
+
+def test_fast_line_failure_never_breaks_the_ticket_section(monkeypatch):
+    def fake(**kw):
+        if kw.get("fast"):
+            raise RuntimeError("db exploded")
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 0" in lines and not any(x.startswith("FAST") for x in lines)

@@ -1269,8 +1269,9 @@ def check_closure_guard(root: Path) -> dict:
     ticket DBs carry the current schema — origin (v2), user_facing (v3),
     merged_into (v4, SIMP-D2-155: findings, groups, merge), the
     'consideration' type in the tickets CHECK (v5, SIMP-D2-157 — no new
-    column, so it is read from the table's DDL) and size (v6, SIMP-D1-200:
-    the size track of delegated work). A DB on an older
+    column, so it is read from the table's DDL), size (v6, SIMP-D1-200:
+    the size track of delegated work) and fast_base (v7, SIMP-D1-208: the
+    commit a fast build is unchecked since). A DB on an older
     level is not a failure — it migrates on its next ticket_db connection —
     but it is worth seeing, since the guard can't protect rows it can't see."""
     try:
@@ -1296,13 +1297,13 @@ def check_closure_guard(root: Path) -> dict:
             cols = {r[1] for r in _count_ro_all(db, "PRAGMA table_info(tickets)")}
             ddl = _count_ro_all(db, "SELECT sql FROM sqlite_master "
                                     "WHERE type='table' AND name='tickets'")
-            current = ({"origin", "user_facing", "merged_into", "size"} <= cols
+            current = ({"origin", "user_facing", "merged_into", "size", "fast_base"} <= cols
                        and "'consideration'" in ((ddl[0][0] if ddl else '') or ''))
             (v2 if current else v1).append(name)
         except sqlite3.Error:
             v1.append(f"{name} (unreadable)")
-    detail = (f"v6 schema (origin, user_facing/checklist, findings/groups/merged, "
-              f"consideration type, size): {', '.join(v2) or 'none'}")
+    detail = (f"v7 schema (origin, user_facing/checklist, findings/groups/merged, "
+              f"consideration type, size, fast_base): {', '.join(v2) or 'none'}")
     if v1:
         return _result("closure-guard", WARN,
                        f"{detail}; awaiting migration: {', '.join(v1)}",

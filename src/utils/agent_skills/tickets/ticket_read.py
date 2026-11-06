@@ -82,6 +82,9 @@ def format_ticket(t: dict) -> str:
         lines.append(f"Size:     {t.get('size')}")
     elif t.get('status') not in ('done', 'wont_fix', 'merged'):
         lines.append("Size:     not set")
+    # Fast mark (SIMP-D1-208): code built fast, never checked since this commit.
+    if t.get('fast_base'):
+        lines.append(f"Fast:     unchecked since {t.get('fast_base')}")
     if t.get('epic_of'):
         counts = ', '.join(f"{n} {status}" for status, n in sorted(t['epic_of'].items()))
         lines.append(f"Epic of:  {sum(t['epic_of'].values())} ticket(s) — {counts}")

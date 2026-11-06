@@ -139,7 +139,7 @@ def test_migration_4_keeps_every_row_and_status(fake_projects):
     path = db_path(fake_projects)
     before = _v3_db(path)
     ticket_db.get_connection(target="alpha").close()  # runs migration 4, then 5 (SIMP-D2-157), 6 (SIMP-D1-200)
-    assert _raw(path, "PRAGMA user_version") == [(6,)]
+    assert _raw(path, "PRAGMA user_version") == [(7,)]
     # every level-3 column of every row, in the same insertion order
     assert _raw(path, f"SELECT {V3_COLUMNS} FROM tickets ORDER BY rowid") == before
     assert len(before) == 7
@@ -214,7 +214,7 @@ def test_fresh_db_carries_the_v4_tables_and_columns(fake_projects):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
     fcols = {r[1] for r in conn.execute("PRAGMA table_info(ticket_findings)").fetchall()}
     conn.close()
-    assert version == 6  # v5 adds a type, no column (SIMP-D2-157); v6 the size column (SIMP-D1-200)
+    assert version == 7  # v5 adds a type, no column (SIMP-D2-157); v6 the size column (SIMP-D1-200); v7 fast_base (SIMP-D1-208)
     assert {"subject", "epic", "merged_into", "user_facing", "origin"} <= cols
     assert {"ticket_id", "seq", "text", "state", "found_by", "moved_to", "resolved_at",
             "resolution_note", "created_at"} <= fcols
@@ -231,7 +231,7 @@ def test_level_3_code_still_reads_and_writes_a_level_4_db(fake_projects):
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
     from _common import run_migrations
-    assert run_migrations(con, ticket_db.MIGRATIONS[:3]) == 6  # nothing replayed
+    assert run_migrations(con, ticket_db.MIGRATIONS[:3]) == 7  # nothing replayed
     con.execute("INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered, "
                 "priority, origin, split_from, user_facing) VALUES "
                 "('ALPH-T9-900', 'task', 'old code wrote me', '', 'alpha', 'x', 'low', NULL, NULL, 0)")
@@ -253,8 +253,8 @@ def test_doctor_names_the_dbs_still_awaiting_migration_4(fake_projects, tmp_path
     ticket_db.get_connection(target="alpha").close()
     r = doctor.check_closure_guard(tmp_path)
     assert r["level"] == doctor.OK
-    assert r["detail"] == ("v6 schema (origin, user_facing/checklist, findings/groups/merged, "
-                           "consideration type, size): alpha")
+    assert r["detail"] == ("v7 schema (origin, user_facing/checklist, findings/groups/merged, "
+                           "consideration type, size, fast_base): alpha")
 
 
 # ── findings: add, number, resolve ──────────────────────────────────────────

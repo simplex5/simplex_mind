@@ -291,10 +291,10 @@ def _snapshot(path: Path) -> dict:
 
 
 def _plus_size(snapshot: dict) -> dict:
-    """What a level-4 snapshot looks like once migration 6 has run on top of 5:
-    the same rows, findings, counter and indexes, and one more column, size
-    (SIMP-D1-200), added last."""
-    return {**snapshot, "columns": snapshot["columns"] + ["size"]}
+    """What a level-4 snapshot looks like once migrations 6 and 7 have run on
+    top of 5: the same rows, findings, counter and indexes, and two more
+    columns, size (SIMP-D1-200) and fast_base (SIMP-D1-208), added last."""
+    return {**snapshot, "columns": snapshot["columns"] + ["size", "fast_base"]}
 
 
 def _tickets_ddl(path: Path) -> str:
@@ -310,9 +310,9 @@ def test_migration_5_keeps_every_row_finding_and_index(fake_projects):
     assert before["indexes"] == TICKET_INDEXES
     assert "'consideration'" not in _tickets_ddl(path)
 
-    ticket_db.get_connection(target="alpha").close()  # runs migrations 5 and 6
+    ticket_db.get_connection(target="alpha").close()  # runs migrations 5, 6 and 7
 
-    assert _raw(path, "PRAGMA user_version") == [(6,)]
+    assert _raw(path, "PRAGMA user_version") == [(7,)]
     assert _snapshot(path) == _plus_size(before)   # rows in order, findings, counter, columns, indexes
     assert "'consideration'" in _tickets_ddl(path)
     assert "tickets_v4" not in {r[0] for r in _raw(path, "SELECT name FROM sqlite_master")}
@@ -347,9 +347,9 @@ def test_migration_5_replay_is_a_no_op(fake_projects):
     assert len(after_first["tickets"]) == 11
     # same table, not a second rebuild
     assert _raw(path, "SELECT rootpage FROM sqlite_master WHERE name='tickets'") == rootpage
-    # and a whole second connection (version back at 4) lands on 6 without touching a row
+    # and a whole second connection (version back at 4) lands on 7 without touching a row
     ticket_db.get_connection(target="alpha").close()
-    assert _raw(path, "PRAGMA user_version") == [(6,)]
+    assert _raw(path, "PRAGMA user_version") == [(7,)]
     assert _snapshot(path) == after_first
 
 
@@ -367,7 +367,7 @@ def test_migration_5_rolls_back_whole_rebuild_on_copy_failure(fake_projects, mon
     # and the untouched DB migrates cleanly once the fault is gone
     monkeypatch.setattr(ticket_db, "_V5_COPY_SQL", good)
     ticket_db.get_connection(target="alpha").close()
-    assert _raw(path, "PRAGMA user_version") == [(6,)]
+    assert _raw(path, "PRAGMA user_version") == [(7,)]
     assert _snapshot(path) == _plus_size(before)
 
 
@@ -384,12 +384,12 @@ def test_migration_5_refuses_ambiguous_remnant(fake_projects):
     assert _raw(path, "PRAGMA user_version") == [(4,)]
 
 
-def test_fresh_db_lands_on_v6_and_accepts_the_type(fake_projects):
+def test_fresh_db_lands_on_v7_and_accepts_the_type(fake_projects):
     conn = ticket_db.get_connection(target="alpha")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
     path = _db_path(fake_projects)
-    assert version == 6
+    assert version == 7
     assert "'consideration'" in _tickets_ddl(path)
     assert {r[0] for r in _raw(path, "SELECT name FROM sqlite_master WHERE type='index' "
                                      "AND name NOT LIKE 'sqlite_%'")} == TICKET_INDEXES
@@ -415,7 +415,7 @@ def test_level_4_code_still_reads_and_writes_a_level_5_db(fake_projects):
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
     from _common import run_migrations
-    assert run_migrations(con, ticket_db.MIGRATIONS[:4]) == 6  # nothing replayed
+    assert run_migrations(con, ticket_db.MIGRATIONS[:4]) == 7  # nothing replayed
     con.execute("INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered, "
                 "priority, origin, split_from, user_facing, subject, epic) VALUES "
                 "('ALPH-T9-900', 'task', 'old code wrote me', '', 'alpha', 'x', 'low', NULL, NULL, 0, "
@@ -448,10 +448,10 @@ def test_doctor_names_the_dbs_still_awaiting_migration_6(fake_projects, tmp_path
     con.close()
     r = doctor.check_closure_guard(tmp_path)
     assert r["level"] == doctor.WARN and "awaiting migration: alpha" in r["detail"]
-    assert r["detail"].startswith("v6 schema (")
+    assert r["detail"].startswith("v7 schema (")
     ticket_db.get_connection(target="alpha").close()
     r = doctor.check_closure_guard(tmp_path)
-    assert r["level"] == doctor.OK and r["detail"].endswith("consideration type, size): alpha")
+    assert r["level"] == doctor.OK and r["detail"].endswith("consideration type, size, fast_base): alpha")
 
 
 def test_ticket_migrate_builds_its_tables_through_the_versioned_migrations(tmp_path):
@@ -465,7 +465,7 @@ def test_ticket_migrate_builds_its_tables_through_the_versioned_migrations(tmp_p
                 "('X-T9-001', 'consideration', 't', 'placeholder-mobs')")
     con.commit()
     con.close()
-    assert _raw(path, "PRAGMA user_version") == [(6,)]
+    assert _raw(path, "PRAGMA user_version") == [(7,)]
     assert _raw(path, "SELECT next_num FROM ticket_counter") == [(1,)]
 
 
@@ -725,10 +725,10 @@ def test_migration_6_adds_size_to_a_v5_db_without_losing_anything(fake_projects)
     before = dict(con.execute("SELECT * FROM tickets").fetchone())
     con.close()
     conn = ticket_db.get_connection(target="alpha")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
     after = dict(conn.execute("SELECT * FROM tickets").fetchone())
     conn.close()
-    assert after == {**before, "size": None}
+    assert after == {**before, "size": None, "fast_base": None}
     # rerunning the step is a no-op (a crash before the version bump)
     con = sqlite3.connect(db_path)
     ticket_db._migration_6_size(con)
@@ -770,3 +770,250 @@ def test_ticket_read_prints_the_size(fake_projects):
         assert "Size:     not set" in ticket_read.format_ticket({"id": "X", "status": status})
     for status in ("done", "wont_fix", "merged"):
         assert "Size:" not in ticket_read.format_ticket({"id": "X", "status": status})
+
+
+# ── fast mark (SIMP-D1-208) ─────────────────────────────────────────────────
+
+SHA = "3f9c2ab"
+
+
+def test_migration_7_adds_fast_base_to_a_v6_db_without_losing_anything(fake_projects):
+    from _common import run_migrations
+    db_path = fake_projects["proj_dir"] / "database" / "tickets.db"
+    con = sqlite3.connect(db_path)
+    con.row_factory = sqlite3.Row
+    assert run_migrations(con, ticket_db.MIGRATIONS[:6]) == 6
+    assert "fast_base" not in {r[1] for r in con.execute("PRAGMA table_info(tickets)")}
+    con.execute("INSERT INTO tickets (id, ticket_type, status, title, subject, size) "
+                "VALUES ('ALPH-T9-001', 'task', 'in_progress', 'Old one', 'mob-combat', 'M')")
+    con.execute("UPDATE ticket_counter SET next_num = 2 WHERE id = 1")
+    con.commit()
+    before = dict(con.execute("SELECT * FROM tickets").fetchone())
+    con.close()
+    conn = ticket_db.get_connection(target="alpha")
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+    after = dict(conn.execute("SELECT * FROM tickets").fetchone())
+    conn.close()
+    assert after == {**before, "fast_base": None}
+    # rerunning the step is a no-op (a crash before the version bump)
+    con = sqlite3.connect(db_path)
+    ticket_db._migration_7_fast(con)
+    con.close()
+    r = ticket_db.create_ticket("task", "New", target="alpha", fast=SHA)
+    assert r["id"] == "ALPH-T9-002" and r["ticket"]["fast_base"] == SHA
+
+
+def test_create_stores_the_fast_base_lower_case_with_its_note(fake_projects):
+    r = ticket_db.create_ticket("feature", "Quick idea", target="alpha", fast="3F9C2AB")
+    assert r["success"] is True and r["ticket"]["fast_base"] == SHA
+    assert r["ticket"]["notes"].endswith(f"] Fast build: unchecked since {SHA}")
+    plain = ticket_db.create_ticket("task", "No fast build", target="alpha")["ticket"]
+    assert plain["fast_base"] is None and not plain["notes"]
+    full = "0123456789abcdef0123456789abcdef01234567"
+    assert ticket_db.create_ticket("task", "Full sha", target="alpha",
+                                   fast=full)["ticket"]["fast_base"] == full
+
+
+@pytest.mark.parametrize("bad", ["3f9c2a", "3f9c2ag", "0123456789abcdef0123456789abcdef012345678",
+                                 "HEAD", "3f9c 2ab"])
+def test_a_bad_fast_base_is_refused(fake_projects, bad):
+    r = ticket_db.create_ticket("feature", "Quick idea", target="alpha", fast=bad)
+    assert r["success"] is False and f"Invalid fast base '{bad}'" in r["error"]
+    assert ticket_db.list_tickets(target="alpha", show_all=True)["total"] == 0   # nothing minted
+    tid = ticket_db.create_ticket("feature", "Marked", target="alpha", fast=SHA)["id"]
+    r = ticket_db.update_ticket(tid, fast_base=bad)
+    assert r["success"] is False and "7 to 40 hex characters" in r["error"]
+    assert _get(tid)["fast_base"] == SHA and _get(tid)["notes"].count("Fast build") == 1
+
+
+def test_update_sets_and_clears_the_fast_mark_with_a_note_each(fake_projects):
+    tid = ticket_db.create_ticket("feature", "Quick idea", target="alpha")["id"]
+    assert ticket_db.update_ticket(tid, fast_base="ABCDEF1")["ticket"]["fast_base"] == "abcdef1"
+    notes = _get(tid)["notes"]
+    assert notes.endswith("] Fast build: unchecked since abcdef1") and notes.count("Fast") == 1
+    # the same base again is no change, so no second note
+    assert ticket_db.update_ticket(tid, fast_base="abcdef1")["success"] is True
+    assert _get(tid)["notes"].count("Fast") == 1
+    for clear in ("none", ""):
+        assert ticket_db.update_ticket(tid, fast_base=SHA)["success"] is True
+        r = ticket_db.update_ticket(tid, fast_base=clear)
+        assert r["success"] is True and r["ticket"]["fast_base"] is None
+        assert r["ticket"]["notes"].endswith(f"] Fast mark cleared (was {SHA})")
+    # clearing what is not set writes no note
+    before = _get(tid)["notes"]
+    assert ticket_db.update_ticket(tid, fast_base="none")["success"] is True
+    assert _get(tid)["notes"] == before
+
+
+def test_size_s_is_refused_while_the_fast_mark_is_set_both_ways(fake_projects):
+    refused = ticket_db.create_ticket("feature", "Quick", target="alpha", fast=SHA, size="s")
+    assert refused["success"] is False and "never S" in refused["error"]
+    assert ticket_db.list_tickets(target="alpha", show_all=True)["total"] == 0
+    # --size S on a fast ticket
+    fast = ticket_db.create_ticket("feature", "Quick", target="alpha", fast=SHA, size="M")["id"]
+    r = ticket_db.update_ticket(fast, size="S")
+    assert r["success"] is False and "a fast build is hardened at M or L, never S" in r["error"]
+    assert _get(fast)["size"] == "M"
+    # --fast on an S ticket
+    small = ticket_db.create_ticket("task", "Small", target="alpha", size="S")["id"]
+    r = ticket_db.update_ticket(small, fast_base=SHA)
+    assert r["success"] is False and "never S" in r["error"] and "sized S now" in r["error"]
+    assert _get(small)["fast_base"] is None and not _get(small)["notes"]
+    # both in one call
+    plain = ticket_db.create_ticket("task", "Plain", target="alpha")["id"]
+    assert ticket_db.update_ticket(plain, size="S", fast_base=SHA)["success"] is False
+    assert _get(plain)["size"] is None and _get(plain)["fast_base"] is None
+    # the ways out: re-size and mark in one call, or clear the mark and size S in one call
+    assert ticket_db.update_ticket(small, size="L", fast_base=SHA)["success"] is True
+    assert ticket_db.update_ticket(fast, size="S", fast_base="none")["ticket"]["size"] == "S"
+    # a file left S + fast by hand or by older code: an unrelated update is not refused,
+    # and clearing the mark is not either
+    odd = ticket_db.create_ticket("task", "Odd", target="alpha")["id"]
+    conn = ticket_db.get_connection(target="alpha")
+    conn.execute("UPDATE tickets SET size = 'S', fast_base = ? WHERE id = ?", (SHA, odd))
+    conn.commit()
+    conn.close()
+    assert ticket_db.update_ticket(odd, priority="high")["ticket"]["priority"] == "high"
+    assert ticket_db.update_ticket(odd, fast_base=SHA)["success"] is False   # touches the mark
+    assert ticket_db.update_ticket(odd, fast_base="none")["ticket"]["fast_base"] is None
+
+
+def test_merge_gives_an_unmarked_parent_the_childs_fast_mark(fake_projects):
+    parent = ticket_db.create_ticket("feature", "Parent", target="alpha", size="L")["id"]
+    child = ticket_db.create_ticket("feature", "Fast child", target="alpha", fast=SHA)["id"]
+    r = ticket_db.merge_ticket(child, parent)
+    assert r["success"] is True and _get(parent)["fast_base"] == SHA
+    line = f"{parent} now carries the fast mark (from {child}): unchecked since {SHA}"
+    assert any(x.startswith(line) for x in r["inherits"]) and line in _get(parent)["notes"]
+    denied = ticket_db.update_ticket(parent, status="done")
+    assert denied["success"] is False and f"{parent} is a fast build" in denied["error"]
+    # the dry run shows it and changes nothing
+    other = ticket_db.create_ticket("feature", "Other parent", target="alpha")["id"]
+    child2 = ticket_db.create_ticket("feature", "Fast child 2", target="alpha", fast="abcdef1")["id"]
+    dry = ticket_db.merge_ticket(child2, other, dry_run=True)
+    assert any("now carries the fast mark" in x for x in dry["inherits"])
+    assert _get(other)["fast_base"] is None
+
+
+def test_merge_keeps_the_parents_own_fast_mark_and_says_so(fake_projects):
+    parent = ticket_db.create_ticket("feature", "Parent", target="alpha", fast=SHA)["id"]
+    child = ticket_db.create_ticket("feature", "Fast child", target="alpha", fast="abcdef1")["id"]
+    r = ticket_db.merge_ticket(child, parent)
+    assert _get(parent)["fast_base"] == SHA
+    assert f"{parent} keeps its own fast mark ({SHA}); {child}'s was abcdef1" in r["inherits"]
+
+
+def test_merge_of_a_dropped_fast_child_passes_no_mark(fake_projects):
+    parent = ticket_db.create_ticket("feature", "Parent", target="alpha")["id"]
+    child = ticket_db.create_ticket("feature", "Dropped", target="alpha", fast=SHA)["id"]
+    assert ticket_db.update_ticket(child, status="wont_fix")["success"] is True
+    r = ticket_db.merge_ticket(child, parent)
+    assert _get(parent)["fast_base"] is None and not any("fast" in x for x in r["inherits"])
+
+
+def test_merge_of_a_fast_child_into_an_s_parent_is_refused(fake_projects):
+    parent = ticket_db.create_ticket("task", "Small parent", target="alpha", size="S")["id"]
+    child = ticket_db.create_ticket("feature", "Fast child", target="alpha", fast=SHA)["id"]
+    for dry_run in (True, False):
+        r = ticket_db.merge_ticket(child, parent, dry_run=dry_run)
+        assert r["success"] is False
+        assert r["error"].startswith(f"{parent} is sized S and {child} is a fast build, "
+                                     f"unchecked since {SHA}")
+        assert f"ticket_update.py --id {parent} --size M, or L" in r["error"]
+    assert _get(child)["status"] == "open" and _get(parent)["fast_base"] is None
+    assert _get(parent)["findings"] == [] and not _get(parent)["notes"]
+    # the exit it names works
+    assert ticket_db.update_ticket(parent, size="M")["success"] is True
+    assert ticket_db.merge_ticket(child, parent)["success"] is True
+    assert _get(parent)["fast_base"] == SHA
+    # a dropped fast child into an S parent passes no mark, so nothing is refused
+    small = ticket_db.create_ticket("task", "Small", target="alpha", size="S")["id"]
+    dropped = ticket_db.create_ticket("feature", "Dropped", target="alpha", fast=SHA)["id"]
+    assert ticket_db.update_ticket(dropped, status="wont_fix")["success"] is True
+    assert ticket_db.merge_ticket(dropped, small)["success"] is True
+
+
+def test_undo_clears_a_fast_mark_the_merge_gave_the_parent(fake_projects, monkeypatch, capsys):
+    import ticket_merge
+    parent = ticket_db.create_ticket("feature", "Parent", target="alpha")["id"]
+    child = ticket_db.create_ticket("feature", "Fast child", target="alpha", fast=SHA)["id"]
+    assert ticket_db.merge_ticket(child, parent)["success"] is True
+    assert _get(parent)["fast_base"] == SHA
+    dry = ticket_db.unmerge_ticket(child, dry_run=True)
+    assert dry["cleared"] and _get(parent)["fast_base"] == SHA       # the dry run changes nothing
+    out = _cli(ticket_merge, monkeypatch, capsys, child, "--undo")
+    line = f"{parent} fast mark cleared (was {SHA}, inherited from {child} at the merge; {child} keeps it)"
+    assert f"  NOTE {line}" in out.splitlines()
+    assert _get(parent)["fast_base"] is None and _get(child)["fast_base"] == SHA
+    assert f"{line}." in _get(parent)["notes"]
+    assert ticket_db.update_ticket(parent, status="done")["success"] is True
+
+
+def test_undo_leaves_the_parents_own_fast_mark(fake_projects):
+    parent = ticket_db.create_ticket("feature", "Parent", target="alpha", fast="abcdef1")["id"]
+    child = ticket_db.create_ticket("feature", "Fast child", target="alpha", fast=SHA)["id"]
+    assert ticket_db.merge_ticket(child, parent)["success"] is True
+    r = ticket_db.unmerge_ticket(child)
+    assert r["success"] is True and r["cleared"] == []
+    assert _get(parent)["fast_base"] == "abcdef1" and _get(child)["fast_base"] == SHA
+    # the parent's own mark of the same sha as the child's also stays: it did not come from the merge
+    same = ticket_db.create_ticket("feature", "Same sha", target="alpha", fast=SHA)["id"]
+    child2 = ticket_db.create_ticket("feature", "Child 2", target="alpha", fast=SHA)["id"]
+    assert ticket_db.merge_ticket(child2, same)["success"] is True
+    assert ticket_db.unmerge_ticket(child2)["cleared"] == [] and _get(same)["fast_base"] == SHA
+
+
+@pytest.mark.parametrize("status", ["done", "wont_fix"])
+def test_a_fast_mark_is_refused_on_a_closed_ticket(fake_projects, status):
+    tid = ticket_db.create_ticket("feature", "Closed", target="alpha")["id"]
+    assert ticket_db.update_ticket(tid, status=status)["success"] is True
+    r = ticket_db.update_ticket(tid, fast_base=SHA)
+    assert r["success"] is False
+    assert r["error"].startswith(f"{tid} is {status} — a fast mark goes on a ticket still being worked")
+    assert _get(tid)["fast_base"] is None and not _get(tid)["notes"]
+    # reopening in the same call is the way in
+    r = ticket_db.update_ticket(tid, status="in_progress", fast_base=SHA)
+    assert r["success"] is True and r["ticket"]["fast_base"] == SHA
+
+
+def test_a_fast_mark_is_refused_on_a_merged_ticket_and_clearing_stays_allowed(fake_projects):
+    parent = ticket_db.create_ticket("feature", "Parent", target="alpha")["id"]
+    child = ticket_db.create_ticket("feature", "Child", target="alpha")["id"]
+    assert ticket_db.merge_ticket(child, parent)["success"] is True
+    r = ticket_db.update_ticket(child, fast_base=SHA)
+    assert r["success"] is False and f"merged into {parent} — it takes no fast mark" in r["error"]
+    assert _get(child)["fast_base"] is None
+    # a wont_fix ticket that carries a mark can still have it cleared
+    dropped = ticket_db.create_ticket("feature", "Dropped", target="alpha", fast=SHA)["id"]
+    assert ticket_db.update_ticket(dropped, status="wont_fix")["success"] is True
+    assert ticket_db.update_ticket(dropped, fast_base="none")["ticket"]["fast_base"] is None
+
+
+def test_cli_fast_flags(fake_projects, monkeypatch, capsys):
+    out = _cli(ticket_create, monkeypatch, capsys, "--type", "feature", "--title", "Via CLI",
+               "--target", "alpha", "--fast", "3F9C2AB")
+    assert "OK ALPH-T9-001 created" in out and _get("ALPH-T9-001")["fast_base"] == SHA
+    out = _cli(ticket_create, monkeypatch, capsys, "--type", "feature", "--title", "Bad",
+               "--target", "alpha", "--fast", "xyz", exit_code=1)
+    assert out.startswith("ERROR Invalid fast base 'xyz'")
+    out = _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", "--size", "s",
+               exit_code=1)
+    assert "never S" in out and _get("ALPH-T9-001")["size"] is None
+    _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", "--fast", "none")
+    assert _get("ALPH-T9-001")["fast_base"] is None
+    _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", "--fast", "abcdef1")
+    assert _get("ALPH-T9-001")["fast_base"] == "abcdef1"
+    _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", "--fast", "")
+    assert _get("ALPH-T9-001")["fast_base"] is None
+    out = _cli(ticket_update, monkeypatch, capsys, "--id", "ALPH-T9-001", exit_code=1)
+    assert "--size, --fast, --finding" in out
+
+
+def test_ticket_read_prints_the_fast_mark(fake_projects):
+    import ticket_read
+    out = ticket_read.format_ticket({"id": "X", "status": "in_progress", "size": "M",
+                                     "fast_base": SHA})
+    lines = out.splitlines()
+    assert f"Fast:     unchecked since {SHA}" in lines
+    assert lines.index(f"Fast:     unchecked since {SHA}") == lines.index("Size:     M") + 1
+    assert "Fast:" not in ticket_read.format_ticket({"id": "X", "status": "open", "size": "M"})

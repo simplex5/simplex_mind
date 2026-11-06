@@ -14,7 +14,7 @@ journals under `logs/` (`conversation_ingest.log` via `--log`, `distiller.log`,
 `<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, which git ignores (config key `work_dir`, §8).
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–6), `ticket_db.py` (1–6), `conversation_db.py` (1–5) — declare an ordered
+(migrations 1–6), `ticket_db.py` (1–7), `conversation_db.py` (1–5) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -184,6 +184,7 @@ are historical records and are not rewritten.
 | `epic` | TEXT | Id of the ticket in the SAME DB that acts as this one's epic; validated to exist, one level deep (an epic has no epic); indexed (v4) |
 | `merged_into` | TEXT | Set with status `merged`: the ticket this one was folded into; indexed (v4) |
 | `size` | TEXT | `S`, `M` or `L`, NULL when not set: the size track of delegated work, which picks the agent variants (migration v6, plain `ADD COLUMN`, SIMP-D1-200); `--size` on create/update/list, `Size:` in `ticket_read` |
+| `fast_base` | TEXT | The commit a fast build's unchecked code starts from (7 to 40 hex characters, stored lower case), NULL when there is no fast build (migration v7, plain `ADD COLUMN`, SIMP-D1-208). While set: `done` is denied (closure-guard rule 4; `wont_fix` drops the build) and size `S` is refused; setting and clearing each append a note; a mark is never set on a `done`, `wont_fix` or `merged` ticket (clearing is allowed); a merge gives it to an unmarked parent when the child is unfinished, refuses such a merge into a parent sized `S`, and `--undo` clears a mark the parent took that way. `--fast` on create/update/list, `Fast:` in `ticket_read`, `/F` in the list's `Sz` column, a `FAST (unchecked):` digest line |
 
 ### `ticket_findings` columns (v4, SIMP-D2-155)
 
@@ -205,7 +206,7 @@ are historical records and are not rewritten.
 ### Writers
 
 - `ticket_create.py` — manual ticket creation; warns on near-duplicate titles via `find_similar_tickets()` (SIMP-D2-071, advisory)
-- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; rule 2 (SIMP-D2-080) denies `pending_user_verification` on `user_facing` rows without a recorded `checklist` and `done`/`wont_fix` without checklist + confirmation; outcomes logged to hooks.db event `closure_guard`; `--type` re-types a ticket (SIMP-D2-157): refused on a merged ticket, a user-reported bug leaves `bug` only with a `user_confirmed` string (hooks.db reason `retype:<type>`), and the write appends the note `Re-typed <old> -> <new>`
+- `ticket_update.py` → `ticket_db.update_ticket()` — field/status updates; hosts the closure guard: `done`/`wont_fix` on `origin=user_report` (or NULL-origin bug) rows is denied without a `user_confirmed` string; rule 2 (SIMP-D2-080) denies `pending_user_verification` on `user_facing` rows without a recorded `checklist` and `done`/`wont_fix` without checklist + confirmation; rule 4 (SIMP-D1-208) denies `done` while `fast_base` is set (hooks.db reason `fast:unchecked`), and size `S` is refused while it is set; outcomes logged to hooks.db event `closure_guard`; `--type` re-types a ticket (SIMP-D2-157): refused on a merged ticket, a user-reported bug leaves `bug` only with a `user_confirmed` string (hooks.db reason `retype:<type>`), and the write appends the note `Re-typed <old> -> <new>`
 - `ticket_update.py` → `add_finding()` / `resolve_finding()` / `promote_finding()` (SIMP-D2-155) — findings on the ticket being worked; closure-guard rule 3 denies `pending_user_verification`/`done`/`wont_fix` while one is `open` (hooks.db reason `findings:open`); `promote_finding` mints an open agent_found bug (user_report when the finding was found by the user) with `split_from` set
 - `ticket_merge.py` → `merge_ticket()` / `unmerge_ticket()` — child becomes one finding on the parent and status `merged`; one transaction (`--dry-run` rolls it back); the parent inherits the child's unmet closure requirements
 - `checklist_new.py` — records the scaffolded checklist path (`checklist` column) and, with `--mark-user-facing`, the flag

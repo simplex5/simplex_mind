@@ -279,3 +279,33 @@ def test_size_column_and_filter(fake_projects, monkeypatch, capsys):
     assert "(no tickets)" in out
     with pytest.raises(SystemExit):
         run_cli(monkeypatch, capsys, "--target", "alpha", "--size", "XL")
+
+
+# --- SIMP-D1-208: fast mark -------------------------------------------------
+
+
+def test_fast_mark_in_the_size_column_and_the_fast_filter(fake_projects, monkeypatch, capsys):
+    sized = ticket_db.create_ticket("feature", "Fast and sized", target="alpha", size="M",
+                                    fast="3f9c2ab")["id"]
+    unsized = ticket_db.create_ticket("feature", "Fast unsized", target="alpha",
+                                      fast="abcdef1")["id"]
+    plain = ticket_db.create_ticket("task", "Plain one", target="alpha", size="L")["id"]
+    out = run_cli(monkeypatch, capsys, "--target", "alpha")
+    header = out.splitlines()[0]
+    col = header.index("Sz")
+    rows = {line.split()[0]: line for line in out.splitlines()[2:5]}
+    assert rows[sized][col:col + 3] == "M/F"
+    assert rows[unsized][col:col + 3] == "F  " and rows[plain][col:col + 3] == "L  "
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--fast", "--json")
+    assert [t["id"] for t in json_block(out)["tickets"]] == [sized, unsized]
+    # combines with the other filters, and the default open-only status
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--fast", "--size", "M", "--json")
+    assert [t["id"] for t in json_block(out)["tickets"]] == [sized]
+    assert ticket_db.update_ticket(unsized, status="wont_fix")["success"] is True
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--fast", "--json")
+    assert [t["id"] for t in json_block(out)["tickets"]] == [sized]
+    out = run_cli(monkeypatch, capsys, "--all-projects", "--fast", "--all", "--json")
+    assert [t["id"] for t in json_block(out)["tickets"]] == [sized, unsized]
+    assert ticket_db.update_ticket(sized, fast_base="none")["success"] is True
+    out = run_cli(monkeypatch, capsys, "--target", "alpha", "--fast")
+    assert "(no tickets)" in out

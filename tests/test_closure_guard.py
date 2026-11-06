@@ -214,7 +214,7 @@ def test_migration_rebuilds_existing_v1_db(fake_projects):
     rows = conn.execute("SELECT id, status, origin, split_from FROM tickets ORDER BY id").fetchall()
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert version == 6  # v3 user_facing/checklist (SIMP-D2-080), v4 findings/groups/merged (SIMP-D2-155), v5 consideration type (SIMP-D2-157), v6 size (SIMP-D1-200)
+    assert version == 7  # v3 user_facing/checklist (SIMP-D2-080), v4 findings/groups/merged (SIMP-D2-155), v5 consideration type (SIMP-D2-157), v6 size (SIMP-D1-200), v7 fast_base (SIMP-D1-208)
     assert [(r["id"], r["status"]) for r in rows] == [
         ("ALPH-T9-001", "open"), ("ALPH-T9-002", "done"), ("ALPH-T9-003", "in_progress")]
     assert all(r["origin"] is None and r["split_from"] is None for r in rows)
@@ -246,7 +246,7 @@ def test_fresh_db_lands_on_current_schema(fake_projects):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
     conn.close()
-    assert version == 6  # v3 user_facing/checklist (SIMP-D2-080), v4 findings/groups/merged (SIMP-D2-155), v5 consideration type (SIMP-D2-157), v6 size (SIMP-D1-200)
+    assert version == 7  # v3 user_facing/checklist (SIMP-D2-080), v4 findings/groups/merged (SIMP-D2-155), v5 consideration type (SIMP-D2-157), v6 size (SIMP-D1-200), v7 fast_base (SIMP-D1-208)
     assert {"origin", "split_from"} <= cols
 
 
@@ -301,7 +301,7 @@ def test_migration_recovers_rows_stranded_by_pre_fix_attempt(fake_projects):
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
     assert ids == ["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003", "ALPH-T9-004"]
-    assert version == 6  # v3 user_facing/checklist (SIMP-D2-080), v4 findings/groups/merged (SIMP-D2-155), v5 consideration type (SIMP-D2-157), v6 size (SIMP-D1-200)
+    assert version == 7  # v3 user_facing/checklist (SIMP-D2-080), v4 findings/groups/merged (SIMP-D2-155), v5 consideration type (SIMP-D2-157), v6 size (SIMP-D1-200), v7 fast_base (SIMP-D1-208)
     assert "tickets_old" not in _tables(db_path)
 
 
@@ -343,3 +343,69 @@ def test_cli_confirmed_closure_appends_note_after_audit_line(fake_projects, monk
     t = ticket_db.get_ticket(r["id"])["ticket"]
     assert t["status"] == "done"
     assert t["notes"].index("CLOSURE CONFIRMED BY USER") < t["notes"].index("closing note")
+
+
+# ── rule 4: a fast build is never closed done unchecked (SIMP-D1-208) ───────
+
+FAST = "3f9c2ab"
+
+
+def test_fast_ticket_denied_done_with_both_exits_named(fake_projects):
+    tid = ticket_db.create_ticket("feature", "Quick idea", target="alpha", fast=FAST)["id"]
+    r = ticket_db.update_ticket(tid, target="alpha", status="done")
+    assert r["success"] is False
+    assert r["error"].startswith(f"[closure-guard] {tid} is a fast build, unchecked since {FAST}")
+    assert "--size M or L, review, fix, then --fast none" in r["error"]
+    assert "--status wont_fix" in r["error"]
+    t = ticket_db.get_ticket(tid)["ticket"]
+    assert t["status"] == "open" and t["resolved_at"] is None
+    # the user's word does not stand in for the check
+    assert ticket_db.update_ticket(tid, target="alpha", status="done",
+                                   user_confirmed="looks fine to me")["success"] is False
+
+
+@pytest.mark.parametrize("status", ["wont_fix", "pending_user_verification", "in_progress",
+                                    "blocked"])
+def test_fast_ticket_takes_every_other_status(fake_projects, status):
+    tid = ticket_db.create_ticket("feature", "Quick idea", target="alpha", fast=FAST)["id"]
+    r = ticket_db.update_ticket(tid, target="alpha", status=status)
+    assert r["success"] is True and r["ticket"]["status"] == status
+    assert r["ticket"]["fast_base"] == FAST
+
+
+def test_fast_mark_cleared_in_the_same_call_lets_done_through(fake_projects):
+    tid = ticket_db.create_ticket("feature", "Hardened", target="alpha", fast=FAST)["id"]
+    r = ticket_db.update_ticket(tid, target="alpha", status="done", fast_base="none")
+    assert r["success"] is True and r["ticket"]["status"] == "done"
+    assert r["ticket"]["fast_base"] is None and f"Fast mark cleared (was {FAST})" in r["ticket"]["notes"]
+
+
+def test_fast_mark_set_in_the_same_call_as_done_is_denied_and_not_written(fake_projects):
+    tid = ticket_db.create_ticket("task", "Plain", target="alpha")["id"]
+    r = ticket_db.update_ticket(tid, target="alpha", status="done", fast_base=FAST)
+    assert r["success"] is False and "is a fast build" in r["error"]
+    t = ticket_db.get_ticket(tid)["ticket"]
+    assert t["status"] == "open" and t["fast_base"] is None and not (t["notes"] or "")
+
+
+def test_rules_1_to_3_still_apply_to_a_fast_ticket(fake_projects):
+    tid = ticket_db.create_ticket("bug", "User saw it", target="alpha", origin="user_report",
+                                  fast=FAST)["id"]
+    # dropping the build is allowed by rule 4, and rule 1 still wants the user's word
+    r = ticket_db.update_ticket(tid, target="alpha", status="wont_fix")
+    assert r["success"] is False and "user-reported bug" in r["error"]
+    assert ticket_db.update_ticket(tid, target="alpha", status="wont_fix",
+                                   user_confirmed="drop it")["success"] is True
+
+
+def test_cli_fast_done_denial(fake_projects, monkeypatch, capsys):
+    import ticket_update
+    tid = ticket_db.create_ticket("feature", "Quick idea", target="alpha", fast=FAST)["id"]
+    monkeypatch.setattr(sys, "argv", ["ticket_update.py", "--id", tid, "--status", "done",
+                                      "--note", "should not land"])
+    with pytest.raises(SystemExit) as exc:
+        ticket_update.main()
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert out.startswith(f"ERROR [closure-guard] {tid} is a fast build")
+    assert "should not land" not in (ticket_db.get_ticket(tid)["ticket"]["notes"] or "")

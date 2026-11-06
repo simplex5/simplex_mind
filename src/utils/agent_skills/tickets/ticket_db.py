@@ -8,7 +8,9 @@ Schema:
            'consideration' — SIMP-D2-157), status, priority,
            title, description, project, how_discovered, created_at, updated_at,
            resolved_at, notes, origin, split_from, user_facing, checklist,
-           subject, epic, merged_into, size (S/M/L or NULL — SIMP-D1-200)
+           subject, epic, merged_into, size (S/M/L or NULL — SIMP-D1-200),
+           fast_base (the commit a fast build is unchecked since, or NULL —
+           SIMP-D1-208)
 - ticket_findings: what was found while a ticket was being worked (F1, F2, ...
            per ticket), each with a state — SIMP-D2-155
 - ticket_counter: auto-increment counter for ID generation
@@ -89,6 +91,14 @@ _CLEAR_WORDS = ('', 'none')
 # It picks how much process runs and which agent variant (-s/-m/-l) builds and
 # reviews the ticket. NULL = not set (every ticket older than migration 6).
 VALID_SIZES = ['S', 'M', 'L']
+# SIMP-D1-208 (user decision 2026-11-05). Fast mode builds an idea with no tests
+# and no review on its own fast/<ID>-<slug> branch; fast_base is the commit the
+# unchecked code starts from. While it is set the ticket cannot be closed done
+# (closure-guard rule 4) and cannot be sized S: a fast build is hardened by
+# review and fix at M or L. NULL = no fast build (every ticket older than v7).
+FAST_RE = re.compile(r'^[0-9a-f]{7,40}$')
+FAST_SIZE_ERROR = ("a fast build is hardened at M or L, never S (review, fix, then --fast "
+                   "none): give --size M or --size L")
 
 # Closure guard (SIMP-D2-063): terminal transitions on these tickets require a
 # verbatim user confirmation — the user is the only oracle for "the symptom is
@@ -96,6 +106,8 @@ VALID_SIZES = ['S', 'M', 'L']
 # user-reported bug has NULL origin, and that population is what the guard
 # exists to protect).
 TERMINAL_STATUSES = ('done', 'wont_fix')
+# A fast mark is never set on a ticket under these: it has no code left to check.
+NO_FAST_STATUSES = ('done', 'wont_fix', MERGED_STATUS)
 
 
 def get_connection(db_path: Path = None, target: str = None) -> sqlite3.Connection:
@@ -501,6 +513,18 @@ def _migration_6_size(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migration_7_fast(conn: sqlite3.Connection) -> None:
+    """v7 (SIMP-D1-208): tickets.fast_base, the commit a fast build's
+    unchecked code starts from. NULL allowed: older tickets have none. A plain
+    guarded ADD COLUMN like migration 6. Level-6 code keeps working on a
+    level-7 file: it never names the column, and its INSERTs leave it NULL."""
+    cursor = conn.cursor()
+    cols = {r[1] for r in cursor.execute('PRAGMA table_info(tickets)').fetchall()}
+    if 'fast_base' not in cols:
+        cursor.execute("ALTER TABLE tickets ADD COLUMN fast_base TEXT")
+    conn.commit()
+
+
 MIGRATIONS = [
     (1, _migration_1_base_schema),
     (2, _migration_2_origin_split_status),
@@ -508,6 +532,7 @@ MIGRATIONS = [
     (4, _migration_4_findings_groups_merge),
     (5, _migration_5_consideration_type),
     (6, _migration_6_size),
+    (7, _migration_7_fast),
 ]
 
 
@@ -556,6 +581,18 @@ def _norm_size(raw) -> tuple:
         return None, (f"Invalid size '{raw}'. Must be one of: {VALID_SIZES} "
                       f"(S small, M normal, L large)")
     return text.upper(), None
+
+
+def _norm_fast(raw) -> tuple:
+    """(value, error). A fast base is a commit id, 7 to 40 hex characters in
+    any letter case, stored lower case; '' or 'none' clears it (value None)."""
+    text = str(raw or '').strip()
+    if text.lower() in _CLEAR_WORDS:
+        return None, None
+    if not FAST_RE.match(text.lower()):
+        return None, (f"Invalid fast base '{raw}' — a commit id, 7 to 40 hex characters "
+                      f"(git rev-parse --short HEAD); none clears it")
+    return text.lower(), None
 
 
 def consideration_subject_error(ticket_id: str = None) -> str:
@@ -607,6 +644,7 @@ def create_ticket(
     subject: str = None,
     epic: str = None,
     size: str = None,
+    fast: str = None,
 ) -> Dict[str, Any]:
     """
     Create a new ticket.
@@ -634,6 +672,10 @@ def create_ticket(
                 are inherited from the parent (reported under "inherited").
         size: Size track of delegated work, 'S', 'M' or 'L' (any case,
                 stored upper case) — SIMP-D1-200. None = not set.
+        fast: The commit a fast build is unchecked since (7 to 40 hex
+                characters, stored lower case) — SIMP-D1-208. Stored in
+                fast_base with the note "Fast build: unchecked since <sha>";
+                refused together with size S.
 
     Returns:
         {"success": True, "id": "PREFIX-NNN", "ticket": {...}}
@@ -652,6 +694,11 @@ def create_ticket(
     size, size_error = _norm_size(size)
     if size_error:
         return {"success": False, "error": size_error}
+    fast, fast_error = _norm_fast(fast)
+    if fast_error:
+        return {"success": False, "error": fast_error}
+    if fast and size == 'S':
+        return {"success": False, "error": f"Size S refused: {FAST_SIZE_ERROR}"}
     epic = (epic or '').strip().upper() or None
 
     try:
@@ -697,10 +744,13 @@ def create_ticket(
 
     cursor.execute('''
         INSERT INTO tickets (id, ticket_type, title, description, project, how_discovered,
-                             priority, origin, split_from, user_facing, subject, epic, size)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             priority, origin, split_from, user_facing, subject, epic, size,
+                             fast_base)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (ticket_id, ticket_type, title, description, project, how_discovered, priority,
-          origin, split_from, 1 if user_facing else 0, subject, epic, size))
+          origin, split_from, 1 if user_facing else 0, subject, epic, size, fast))
+    if fast:
+        _note_sql(cursor, ticket_id, f'Fast build: unchecked since {fast}', utc_now_db())
 
     conn.commit()
 
@@ -791,7 +841,15 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
     """Deny the transitions that only the user may authorise. Returns an
     error dict to deny, else None to allow.
 
-    Rule 3 (SIMP-D2-155, checked first): pending_user_verification / done /
+    Rule 4 (SIMP-D1-208, checked first): done is denied while the ticket
+    carries a fast mark (fast_base): its code was built fast, with no tests
+    and no review, and was never checked. The exits are hardening it (size M
+    or L, review, fix, then --fast none) or dropping it (wont_fix). Every
+    other status stays open to it, under rules 1-3. existing carries the
+    fast_base the ticket will have after this call, so `--fast none --status
+    done` in one call is allowed.
+
+    Rule 3 (SIMP-D2-155, checked next): pending_user_verification / done /
     wont_fix are denied while any finding on the ticket is open. A finding is
     part of the ticket's own work, so the ticket is not finished until each
     one is fixed, accepted as a known limit, declined, or promoted to its own
@@ -818,6 +876,14 @@ def _closure_guard(existing: Dict[str, Any], new_status: str,
     try:
         tid = existing.get('id', '?')
         confirmed = bool(user_confirmed and user_confirmed.strip())
+        if new_status == 'done' and existing.get('fast_base'):
+            _log_closure_guard(tid, 'denied', 'fast:unchecked')
+            return {"success": False, "error": (
+                f"[closure-guard] {tid} is a fast build, unchecked since "
+                f"{existing['fast_base']} — 'done' is denied while the fast mark is set "
+                f"(SIMP-D1-208). Exits: harden it (--size M or L, review, fix, then "
+                f"--fast none) | drop it (--status wont_fix)."
+            )}
         if cursor is not None and new_status in FINDINGS_BLOCK_STATUSES:
             open_f = _open_findings(cursor, tid)
             if open_f:
@@ -937,8 +1003,15 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
 
     Mutable fields: status, priority, title, description, project, how_discovered, notes,
     subject, epic, size (None or '' / 'none' clears each; size is S/M/L in any
-    case, stored upper case — SIMP-D1-200), ticket_type.
+    case, stored upper case — SIMP-D1-200), fast_base (a commit id of 7 to 40
+    hex characters, stored lower case; '' / 'none' clears — SIMP-D1-208),
+    ticket_type.
     Sets updated_at automatically. Sets resolved_at when status becomes done/wont_fix.
+
+    Fast mark (SIMP-D1-208): setting fast_base appends the note "Fast build:
+    unchecked since <sha>", clearing it "Fast mark cleared (was <sha>)", in
+    the same write. Size S is refused while the mark is set, whichever of the
+    two this call changes; closure-guard rule 4 denies done while it is set.
 
     Re-type (ticket_type, SIMP-D2-157): refused on a merged ticket; a
     consideration must have a subject (its own, or one given in the same
@@ -955,7 +1028,8 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
                 ticket notes as an audit string.
     """
     mutable = {'status', 'priority', 'title', 'description', 'project', 'how_discovered', 'notes',
-               'user_facing', 'checklist', 'subject', 'epic', 'ticket_type', 'size'}
+               'user_facing', 'checklist', 'subject', 'epic', 'ticket_type', 'size',
+               'fast_base'}
 
     resolved_target = _resolve_target_for_id(ticket_id, target)
     try:
@@ -1007,6 +1081,32 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
         if size_error:
             conn.close()
             return {"success": False, "error": size_error}
+    if 'fast_base' in fields:
+        fields['fast_base'], fast_error = _norm_fast(fields['fast_base'])
+        if fast_error:
+            conn.close()
+            return {"success": False, "error": fast_error}
+    fast_before = existing.get('fast_base')
+    fast_after = fields['fast_base'] if 'fast_base' in fields else fast_before
+    # A fast mark goes on a ticket still being worked: a closed or merged one
+    # has no code left to check (SIMP-D1-208). Clearing stays allowed, and so
+    # does a mark set in the same call that reopens the ticket.
+    if (fast_after and fast_after != fast_before and existing.get('status') in NO_FAST_STATUSES
+            and (fields.get('status') or existing.get('status')) in NO_FAST_STATUSES):
+        conn.close()
+        if existing.get('status') == MERGED_STATUS:
+            return {"success": False, "error": (
+                f"{ticket_id} is merged into {existing.get('merged_into')} — it takes no fast "
+                f"mark; mark {existing.get('merged_into')} instead")}
+        return {"success": False, "error": (
+            f"{ticket_id} is {existing.get('status')} — a fast mark goes on a ticket still being "
+            f"worked; reopen it in the same call (--status in_progress --fast {fast_after})")}
+    size_after = fields['size'] if 'size' in fields else existing.get('size')
+    if fast_after and size_after == 'S' and ('size' in fields or 'fast_base' in fields):
+        conn.close()
+        return {"success": False, "error": (
+            f"{ticket_id}: size S refused — {FAST_SIZE_ERROR}"
+            + ("" if 'size' in fields else " (it is sized S now)"))}
     if 'epic' in fields:
         epic = str(fields['epic'] or '').strip().upper()
         fields['epic'] = None if epic.lower() in _CLEAR_WORDS else epic
@@ -1052,7 +1152,8 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
             conn.close()
             return denied
 
-    denied = _closure_guard(existing, fields.get('status'), user_confirmed,
+    denied = _closure_guard({**existing, 'fast_base': fast_after}, fields.get('status'),
+                            user_confirmed,
                             checklist_recorded=fields.get('checklist') or existing.get('checklist'),
                             cursor=cursor)
     if denied is not None:
@@ -1108,6 +1209,11 @@ def update_ticket(ticket_id: str, target: str = None, user_confirmed: str = None
         if new_type == 'bug' and existing.get('origin') is None:
             warning = (f"{ticket_id} is now a bug with no origin — closure-guard rule 1 "
                        f"treats it as user-reported: done/wont_fix need --user-confirmed")
+    if fast_after != fast_before:
+        # Same write as the field change (SIMP-D1-208).
+        _note_sql(cursor, ticket_id,
+                  f'Fast build: unchecked since {fast_after}' if fast_after
+                  else f'Fast mark cleared (was {fast_before})', utc_now_db())
     conn.commit()
 
     # Guarded closure that passed: preserve the user's confirmation verbatim
@@ -1202,6 +1308,7 @@ def list_tickets(
     epic: Optional[str] = None,
     include_merged: bool = False,
     size: Optional[str] = None,
+    fast: bool = False,
 ) -> Dict[str, Any]:
     """
     List tickets with optional filters.
@@ -1220,6 +1327,7 @@ def list_tickets(
         subject: Group slug; 'none' = tickets without a subject.
         epic: Epic ticket id; 'none' = tickets tied to no epic.
         size: 'S', 'M' or 'L' (any case) — SIMP-D1-200.
+        fast: Only tickets carrying a fast mark (fast_base set) — SIMP-D1-208.
         include_merged: With show_all, also return merged tickets. They are
                hidden otherwise (a merged ticket is a pointer, its work is on
                the ticket it was merged into); 'merged_hidden' counts them.
@@ -1277,6 +1385,9 @@ def list_tickets(
             return {"success": False, "error": f"Invalid size. Must be one of: {VALID_SIZES}"}
         conditions.append('size = ?')
         params.append(str(size).strip().upper())
+
+    if fast:
+        conditions.append("(fast_base IS NOT NULL AND fast_base != '')")
 
     for column, value in (('subject', subject), ('epic', epic)):
         if value is None:
@@ -1360,10 +1471,11 @@ def list_tickets_all(
     epic: Optional[str] = None,
     include_merged: bool = False,
     size: Optional[str] = None,
+    fast: bool = False,
 ) -> Dict[str, Any]:
     """
     List tickets across ALL project databases, merged and sorted.
-    limit <= 0 means unlimited. query / subject / epic / size match like list_tickets.
+    limit <= 0 means unlimited. query / subject / epic / size / fast match like list_tickets.
     """
     all_tickets = []
     total = 0
@@ -1387,6 +1499,7 @@ def list_tickets_all(
             epic=epic,
             include_merged=include_merged,
             size=size,
+            fast=fast,
         )
         if result.get("success"):
             all_tickets.extend(result.get("tickets", []))
@@ -1732,7 +1845,11 @@ def merge_ticket(child_id: str, parent_id: str, reason: str = None, dry_run: boo
     Not a way round the closure guard: the parent INHERITS what the child
     still owed the user. An unconfirmed user-reported child makes the parent
     need --user-confirmed (rule 1, via _carried_user_reports); an unfinished
-    user-facing child makes the parent user-facing (rule 2). An unfinished
+    user-facing child makes the parent user-facing (rule 2); an unfinished
+    child with a fast mark gives an unmarked parent its fast_base (rule 4,
+    SIMP-D1-208: the unchecked code still owes a check), and is refused
+    into an unmarked parent sized S (a fast build is never hardened at S).
+    An unfinished
     child cannot be folded into a done / wont_fix parent, and an open child
     raises the parent's priority to its own, so its place in the bug order
     survives.
@@ -1792,6 +1909,18 @@ def merge_ticket(child_id: str, parent_id: str, reason: str = None, dry_run: boo
             f"work cannot be folded into a closed ticket. Reopen {parent_id} first "
             f"(ticket_update --id {parent_id} --status in_progress).")
 
+    # An unfinished fast build still owes a check (SIMP-D1-208). A wont_fix
+    # child dropped its code, so it owes nothing. A parent sized S cannot take
+    # the mark: a fast build is hardened at M or L, never S.
+    inherit_fast = bool(child.get('fast_base') and not child_closed
+                        and not parent.get('fast_base'))
+    if inherit_fast and parent.get('size') == 'S':
+        return refuse(
+            f"{parent_id} is sized S and {child_id} is a fast build, unchecked since "
+            f"{child['fast_base']} — a fast build is hardened at M or L, never S, so "
+            f"{parent_id} cannot take its mark. Re-size {parent_id} first "
+            f"(ticket_update.py --id {parent_id} --size M, or L), then merge.")
+
     now = utc_now_db()
     state = _MERGE_FINDING_STATE.get(child['status'], 'open')
     seq = _next_seq(cursor, parent_id)
@@ -1816,6 +1945,14 @@ def merge_ticket(child_id: str, parent_id: str, reason: str = None, dry_run: boo
             f"{parent_id} is now user-facing (from {child_id}): it closes only on the "
             f"user's checklist marks"
             + (f"; {child_id}'s checklist was {child['checklist']}" if child.get('checklist') else ""))
+    if inherit_fast:
+        inherits.append(
+            f"{parent_id} now carries the fast mark (from {child_id}): unchecked since "
+            f"{child['fast_base']}, 'done' is denied until it is hardened")
+    elif child.get('fast_base') and not child_closed:
+        inherits.append(
+            f"{parent_id} keeps its own fast mark ({parent['fast_base']}); {child_id}'s "
+            f"was {child['fast_base']}")
     raise_priority = (state == 'open' and PRIORITY_ORDER.get(child['priority'], 4)
                       < PRIORITY_ORDER.get(parent['priority'], 4))
     if raise_priority:
@@ -1852,6 +1989,9 @@ def merge_ticket(child_id: str, parent_id: str, reason: str = None, dry_run: boo
                                 f"(was {child['status']}).{why}{carried_over}", now)
     if make_user_facing:
         cursor.execute('UPDATE tickets SET user_facing = 1 WHERE id = ?', (parent_id,))
+    if inherit_fast:
+        cursor.execute('UPDATE tickets SET fast_base = ? WHERE id = ?',
+                       (child['fast_base'], parent_id))
     if raise_priority:
         cursor.execute('UPDATE tickets SET priority = ? WHERE id = ?',
                        (child['priority'], parent_id))
@@ -1879,8 +2019,10 @@ def unmerge_ticket(child_id: str, reason: str = None, dry_run: bool = False,
     It gets back the status it had when merged and the findings the merge
     carried over (under their old numbers); its merge finding on the holding
     ticket is marked 'moved' back to it — kept, not deleted, like everything
-    else. What the holder inherited at merge time (a raised priority, the
-    user-facing flag) stays and is named in the result: both are set-only
+    else. A fast mark the holder took from this child is cleared again
+    ('cleared' in the result; SIMP-D1-208). What else the holder inherited
+    at merge time (a raised priority, the user-facing flag) stays and is
+    named in the result: both are set-only
     here, and lowering them is a decision, not a reversal. The user
     confirmation the holder carried for this child ends with the merge.
     """
@@ -1928,10 +2070,21 @@ def unmerge_ticket(child_id: str, reason: str = None, dry_run: bool = False,
                    (restored, child_id))
     returned = ("" if not back else " Findings returned: "
                 + ", ".join(f"F{m['from']} -> F{m['to']}" for m in back) + ".")
+    # A fast mark the holder took from this child at the merge goes back with
+    # it (SIMP-D1-208; the child keeps its own); a mark of the holder's own stays.
+    cleared = []
+    prior = row_to_dict(cursor.execute('SELECT fast_base, notes FROM tickets WHERE id = ?',
+                                       (holder_id,)).fetchone())
+    if (prior.get('fast_base') and prior['fast_base'] == child.get('fast_base')
+            and f"now carries the fast mark (from {child_id})" in (prior.get('notes') or '')):
+        cursor.execute('UPDATE tickets SET fast_base = NULL WHERE id = ?', (holder_id,))
+        cleared.append(f"{holder_id} fast mark cleared (was {prior['fast_base']}, inherited "
+                       f"from {child_id} at the merge; {child_id} keeps it)")
     _note_sql(cursor, child_id, f"UN-MERGED from {holder_id} (finding F{finding['seq']}); "
                                 f"status back to {restored}.{why}{returned}", now)
     _note_sql(cursor, holder_id, f"UN-MERGED {child_id} (was finding F{finding['seq']}, now "
-                                 f"marked moved).{why}{returned}", now)
+                                 f"marked moved).{why}{returned}"
+                                 + "".join(f" {line}." for line in cleared), now)
     holder = row_to_dict(cursor.execute('SELECT * FROM tickets WHERE id = ?',
                                         (holder_id,)).fetchone())
     # The merge wrote what it changed on the holder into the holder's notes.
@@ -1946,7 +2099,7 @@ def unmerge_ticket(child_id: str, reason: str = None, dry_run: bool = False,
                     f"from {raised.group(1)}) — lower it by hand if that no longer holds")
     result = {"success": True, "dry_run": dry_run, "child": child_id, "holder": holder_id,
               "restored_status": restored, "finding": finding['seq'],
-              "returned_findings": back, "kept": kept}
+              "returned_findings": back, "kept": kept, "cleared": cleared}
     if dry_run:
         conn.rollback()
     else:
@@ -1967,7 +2120,7 @@ def group_tickets(by: str, status: Optional[str] = None, show_all: bool = False,
     to show: the status filter's rows (default open; every status with
     show_all). Groups with no row to show are left out. Order: most rows
     first, then key; the ungrouped rows last. filters: ticket_type, project,
-    priority, query, subject, epic, size.
+    priority, query, subject, epic, size, fast.
     """
     if by not in ('subject', 'epic'):
         return {"success": False, "error": "group by 'subject' or 'epic'"}

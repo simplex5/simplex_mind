@@ -198,6 +198,7 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {
             "bug_subjects": bug_subjects,
             "considerations": considerations,
+            "fast": _get_fast_ids(active_target),
             "findings": result.get('findings_summary') or {},
             # 'total' is the uncapped COUNT(*); the row list is capped at the
             # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
@@ -214,9 +215,26 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
+def _get_fast_ids(target) -> List[str]:
+    """Ids of the tickets still carrying work whose code was built fast and
+    never checked (fast_base set, SIMP-D1-208), in listing order. Its own
+    failure only drops the FAST line, never the ticket section."""
+    try:
+        result = _ticket_list(show_all=True, fast=True, limit=0, target=target)
+        if not result.get('success'):
+            return []
+        return [t.get('id') for t in result.get('tickets', [])
+                if t.get('fast_base') and t.get('status') in FAST_STATUSES]
+    except Exception as e:
+        log.warning("digest: fast line unavailable (%s)", e)
+        return []
+
+
 CONSIDERATION = 'consideration'   # ticket type (SIMP-D2-157): waits on placeholder content
 BUG_SUBJECT_GROUPS = 5   # subject groups named on the digest line; the rest are summed
 FINDING_TICKETS = 5      # tickets named on the open-findings line
+FAST_TICKETS = 5         # tickets named on the FAST line
+FAST_STATUSES = ('open', 'in_progress', 'blocked', 'pending_user_verification')  # still carry work
 
 
 def _bug_subject_line(bug_subjects: Dict[str, int]) -> str:
@@ -244,6 +262,16 @@ def _considerations_line(considerations: Dict[str, int]) -> str:
     groups = sorted(((n, s or 'ungrouped') for s, n in considerations.items()),
                     key=lambda g: (-g[0], g[1]))
     return f"Considerations: {total} (" + " · ".join(f"{s} {n}" for n, s in groups) + ")"
+
+
+def _fast_line(ids: List[str]) -> str:
+    """`FAST (unchecked): 2 — X-4, X-9` — open, in-progress, blocked and parked
+    tickets whose fast build was never checked (SIMP-D1-208); '' when none."""
+    if not ids:
+        return ""
+    more = len(ids) - FAST_TICKETS
+    return (f"FAST (unchecked): {len(ids)} — " + ", ".join(ids[:FAST_TICKETS])
+            + (f", +{more} more" if more > 0 else ""))
 
 
 def _findings_lines(findings: Dict[str, Any]) -> List[str]:
@@ -825,6 +853,9 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
     considerations_line = _considerations_line(tickets.get('considerations') or {})
     if considerations_line:
         parts.append(considerations_line)
+    fast_line = _fast_line(tickets.get('fast') or [])
+    if fast_line:
+        parts.append(fast_line)
     parts.extend(_findings_lines(tickets.get('findings') or {}))
     if tickets['in_progress']:
         parts.append("In progress:")

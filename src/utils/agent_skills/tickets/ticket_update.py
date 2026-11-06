@@ -1,8 +1,8 @@
 """
 Tool: ticket_update.py
 Purpose: CLI to update a ticket's status, priority, notes, title, description,
-         subject / epic, size (SIMP-D1-200), type (SIMP-D2-157), and its findings
-         (SIMP-D2-155)
+         subject / epic, size (SIMP-D1-200), fast mark (SIMP-D1-208), type
+         (SIMP-D2-157), and its findings (SIMP-D2-155)
 
 Usage:
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --status done
@@ -11,6 +11,7 @@ Usage:
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-005 --target other-project --status done
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --subject mob-combat --epic PROJ-009
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --size L    # none clears
+    python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --fast 3f9c2ab  # none clears
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --type consideration \
         --subject placeholder-mobs     # re-type; a user-reported bug also needs --user-confirmed
 
@@ -27,7 +28,8 @@ the field updates run (so `--resolve-finding 1 --as fixed --status done` works
 in one call), then --note. Each finding step prints its own OK line and stays
 recorded even when a later step is denied — a finding is never lost. A
 closure-guard denial still leaves status / priority / title / type / note
-untouched. A re-type appends the note `Re-typed <old> -> <new>` itself.
+untouched. A re-type appends the note `Re-typed <old> -> <new>` itself; --fast
+appends `Fast build: unchecked since <sha>` or `Fast mark cleared (was <sha>)`.
 
 Output:
     OK PROJ-001 updated
@@ -100,6 +102,11 @@ def main():
                         metavar='{S,M,L}',
                         help='size track for delegated work (S small, M normal, L large); '
                              'picks the agent variants; "" or none clears (SIMP-D1-200)')
+    parser.add_argument('--fast', default=None, metavar='SHA',
+                        help='fast mark (SIMP-D1-208): the commit this fast build\'s unchecked '
+                             'code starts from (7 to 40 hex characters). While it is set, '
+                             '--status done is denied and size S is refused; harden at M or L '
+                             '(review, fix), then "" or none clears it. Appends a note.')
     parser.add_argument('--finding', action='append', default=[], metavar='TEXT',
                         help='Record something found while working this ticket (SIMP-D2-155); '
                              'repeatable. It starts open and holds the ticket open (closure '
@@ -150,6 +157,8 @@ def main():
         fields['epic'] = args.epic
     if args.size is not None:
         fields['size'] = args.size
+    if args.fast is not None:
+        fields['fast_base'] = args.fast
 
     if bool(args.resolve_finding) != bool(args.resolve_as):
         print("ERROR --resolve-finding and --as go together: "
@@ -166,7 +175,7 @@ def main():
     if not fields and not args.note and not finding_ops:
         print("ERROR No fields to update. Provide --status, --priority, --type, --note, "
               "--title, --description, --user-facing, --checklist, --subject, --epic, --size, "
-              "--finding, --resolve-finding or --promote-finding.")
+              "--fast, --finding, --resolve-finding or --promote-finding.")
         sys.exit(1)
 
     # Findings run FIRST and each stands on its own: what was found stays
