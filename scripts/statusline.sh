@@ -486,7 +486,7 @@ print(d.get('cost',{}).get('today_usd',0),end='')
 " "$USAGE_DATA" 2>/dev/null || echo 0)
     fi
 
-    # Format reset times as "Nh" (hours until reset)
+    # Format reset times as H:MM:SS until reset (hours not wrapped at 24)
     fmt_reset_hours() {
         local iso="$1"
         [[ -z "$iso" ]] && printf '?' && return
@@ -509,8 +509,7 @@ except:
         now_ts=$(date +%s)
         local diff_s=$(( future_ts - now_ts ))
         (( diff_s < 0 )) && diff_s=0
-        local diff_h=$(( diff_s / 3600 ))
-        printf '%dh' "$diff_h"
+        printf '%d:%02d:%02d' $(( diff_s / 3600 )) $(( diff_s % 3600 / 60 )) $(( diff_s % 60 ))
     }
 
     FIVE_HOUR_RESET=$(fmt_reset_hours "$RAW_5H")
