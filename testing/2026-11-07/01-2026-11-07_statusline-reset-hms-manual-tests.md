@@ -1,9 +1,9 @@
-# Statusline reset H:M:S — manual tests (SIMP-D4-007)
+# Statusline reset countdowns — manual tests (SIMP-D4-007)
 
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-07_statusline-reset-hms-manual-tests_reviewed.md`. Ticket SIMP-D4-007 closes only on your marks.
 
-**Verified against:** bb70405
+**Verified against:** 52479fb
 **Covers:** scripts/statusline.sh (`fmt_reset_hours`), live copy ~/.claude/statusline.sh
 **Branch under test:** develop (simplex_mind) — this check is only valid on a checkout that carries the code.
 
@@ -23,12 +23,11 @@ back as `01-2026-11-07_statusline-reset-hms-manual-tests_reviewed.md`. Ticket SI
       Pass: `SAME`.
       Fail: diff lines are printed.
 
-- [ ] **A2. The reset countdowns read H:MM:SS.**
+- [ ] **A2. BLOCK reads hours:minutes, WEEK reads days and hours.**
       Look at the bottom two lines of the Claude Code status bar (BLOCK and WEEK).
-      Pass: each shows `RESETS` followed by hours:minutes:seconds, e.g. `RESETS 1:07:32` and `RESETS 128:07:32`.
+      Pass: BLOCK shows hours:minutes, WEEK shows days and hours while 24 h or more away (hours:minutes in its last day), e.g. `RESETS 1:07` (BLOCK) and `RESETS 5d 8h` (WEEK).
       Fail: `RESETS 1h` style (whole hours) or `?`.
-      Expected — do not report: the weekly one shows more than 24 hours (e.g. `128:07:32`); hours are not turned into days.
-      Expected — do not report: the seconds do not tick every second; the status bar only redraws when Claude Code updates it.
+      Expected — do not report: in the last 24 hours before the weekly reset, WEEK switches to hours:minutes.
 
 ---
 
