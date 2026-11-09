@@ -69,6 +69,8 @@ Write the full report to [REPORT_FILE]:
 - **Seen, not touched:** anything outside this work that the change makes wrong, with file:line
 - **Not built:** anything in the brief you left out, and why
 - **Broken once:** anything that failed on the way and how it was put right
+- **Live state:** anything in the running system (data, processes, settings) that changes only after a later run
+  or a user action, which action, and by when it must happen; "none" when the change is complete on commit
 - concerns
 
 Then reply with ONLY this, at most 15 lines:

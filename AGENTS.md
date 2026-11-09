@@ -492,7 +492,10 @@ intent, and names the exact command for every step. Every claim needs a source.
 4. **Quoted output comes from code**, cited `<!-- src: File.py symbol -->` beside it — never
    from memory of what the tool used to print.
 5. **Expected-but-looks-like-a-bug callouts**: correct behaviour that resembles a failure
-   gets an explicit "expected — do not report" line with one sentence of why.
+   gets an explicit "expected — do not report" line with one sentence of why. Never for a state
+   that lasts only until a later timer run or user action: that is a step with the date it must
+   happen by, and the hand-over says the same (SIMP-D1-214; alpaca TBOT-D1-191, where five live
+   drones kept "no sell date: expected" until two days before their sale was due).
 6. **Corrections are held to the same standard** and re-stamp Verified against.
 7. **Dev-command appendix**: every command used, one line each, spend called out (a model
    call, a push) — the tester must never have to discover a command.

@@ -170,6 +170,12 @@ transcript or an earlier report into a prompt. Never make an agent read a whole 
     `/clear`; the next session's digest shows the newest such note on a RESUME line. The line reads
     open, in-progress, blocked and parked tickets only, so the note goes on the ticket that still
     carries work: a note on a ticket closed `done` or `wont_fix` is not shown.
+12. **Live state waits on nothing silent (SIMP-D1-214).** When the change reaches the running system
+    only through a later run or a user action (a timer, a button, a restart, a migration step), the
+    reply to the user names that action, who does it, and the date it must happen by; "on the next
+    run" is not enough when nothing schedules that run. The implementer's report lists it under
+    **Live state**, and the checklist makes it a dated step, never an "expected, do not report"
+    line. (alpaca TBOT-D1-191: five live drones' sell dates waited on a dispatch nothing ran.)
 
 ## 6. After the last piece of an L ticket
 
