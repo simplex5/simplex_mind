@@ -113,10 +113,12 @@ def test_size_variants_differ_only_in_their_settings(family):
 
 @pytest.mark.parametrize("path", [p for p in AGENTS if "--" not in p.stem], ids=lambda p: p.stem)
 def test_brain_agent_settings_are_allowed(path):
-    """SIMP-D1-134: opus at low, medium or high; haiku only at high. Generated `*--*` files
-    belong to their project's manifest and keep only the xhigh/max refusal above."""
+    """SIMP-D1-134: opus at low, medium or high; haiku only at high. SIMP-D1-212: Fable 5.2
+    (full model id) at low, medium or high. Generated `*--*` files belong to their project's
+    manifest and keep only the xhigh/max refusal above."""
     fm = _frontmatter(path)
-    allowed = {"opus": {"low", "medium", "high"}, "haiku": {"high"}}
+    allowed = {"opus": {"low", "medium", "high"}, "haiku": {"high"},
+               "claude-fable-5-2": {"low", "medium", "high"}}
     assert fm.get("model") in allowed, f"{path.name}: model {fm.get('model')!r}"
     assert fm.get("effort") in allowed[fm["model"]], f"{path.name}: {fm['model']} at {fm.get('effort')!r}"
 
