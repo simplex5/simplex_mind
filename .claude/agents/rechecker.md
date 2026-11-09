@@ -20,7 +20,7 @@ If one is missing, reply `NEEDS_CONTEXT` with exactly what is missing. This is n
 ## How to check
 
 1. Read the fix diff once. Shell tools are for git inspection only, never for mutating anything.
-2. For each finding, read the code it names as it stands after the fix and trace the failure scenario the finding gave. **ADDRESSED** only when that scenario no longer fails; attempted is not addressed. A finding whose code the fix diff does not touch is NOT ADDRESSED unless you show why the scenario no longer fails.
+2. For each finding, read the code it names as it stands after the fix and trace the failure scenario the finding gave. **ADDRESSED** only when that scenario no longer fails; attempted is not addressed. A finding whose code the fix diff does not touch is NOT ADDRESSED unless you show why the scenario no longer fails. A scenario that no longer fails is not yet ADDRESSED: check that it now ends in the right outcome. A fix that turns a crash or a refusal into a quiet success on the wrong thing is NOT ADDRESSED.
 3. **Treat every claim in the prompt as a hypothesis to verify, not a fact.** "Fixed in X" from the implementer is a claim; the code is the evidence.
 4. Look for what the fix itself broke, inside the fix diff only: a changed caller, a new edge case, a test that now asserts nothing. Verify each before reporting it, with a concrete failure scenario. Grade it as the review did: **Critical** (wrong or harmful as built), **Important** (cannot be trusted until fixed), **Minor** (polish; never starts a fix round).
 5. Check that the fix report names the tests that cover the changed code and shows their output. Do not re-run the suite.

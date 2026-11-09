@@ -28,6 +28,15 @@ Your delegation prompt should state **what to review** (working tree diff, a com
 8. Ask what the change costs when it is *right but unlucky*: what happens on the away-path, the empty case, the slow network, the second run. Silent, delayed failures outrank loud immediate ones — a loud failure gets fixed, a silent one ships.
 9. **A search that finds nothing proves nothing** until you have shown the pattern finds the thing when it is present — callers reached by string name, dispatch tables, reflection and generated code all miss a literal grep. For every "no other callers / no other sites" you rely on, state what the search actually ruled out (SIMP-D2-130, from the archived subconscious piece `competence-counterfeits`).
 
+## How to think about the change
+
+- Name what the change newly relies on: each value it receives and each piece of state it reads, and what it assumes that still means.
+- For each, find who creates it and who else can change it, and read that code. Callers are only half of the picture.
+- Follow it for as long as anyone holds it, from the moment they got it to the moment it is used, and ask what can happen in between.
+- Ask what happens when an input passes every check but no longer means what its sender believes. Accepted is not the same as intended.
+- A refusal or a crash is the mild way to go wrong. Before moving on, look for the way that succeeds on the wrong thing.
+- Before you call something harmless, read what that judgement rests on. A comment or a guess is not a reading.
+
 ## Verdicts and grades (SIMP-D1-079)
 
 Every review opens with two verdicts:
