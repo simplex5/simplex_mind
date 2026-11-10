@@ -1141,6 +1141,15 @@ Rules that no other section of this file holds. A rule with its own section is s
 
 ## File Structure — Where Things Live
 
+The layout, and the rules no other section of this file states. Each tool's file, purpose and
+flags are in `src/utils/agent_skills/manifest.md`: one long row per tool, about 100,000 characters
+in all, so look a tool up instead of reading the file whole.
+
+```bash
+grep -F 'simplex backup' src/utils/agent_skills/manifest.md             # one tool's row: search by command, file name or word
+awk -F'|' 'NF>4 {print $2 "|" $3}' src/utils/agent_skills/manifest.md   # every tool with its file (about 80 lines)
+```
+
 ```
 simplex_mind/                          ← brain repo (Claude launches here)
 ├── CLAUDE.md                          ← this file — agnostic base instructions
@@ -1149,19 +1158,17 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── projects.yaml                      ← maps project names → paths (local, gitignored)
 ├── subconscious/                      ← retired reasoning pieces, kept for reading in archive/ (SIMP-D2-197)
 ├── pyproject.toml                     ← `simplex` CLI entry point, pytest/ruff config
-├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job with the readiness check on ubuntu, macos and windows
+├── docs/                              ← project-layer-spec.md (the project layer), handover/, plans/
+├── logs/                              ← job journals: conversation_ingest.log, memory_sweep.log (gitignored; not the daily memory logs)
+├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059); the CI that runs is `simplex ci`
 ├── .claude/
-│   ├── settings.json                  ← hook registrations (digest, gate, memory-recall, ticket-gate, push-guard, pip-guard, rm-guard (also on PermissionRequest), evidence-capture, verify-gate, agent-guard, ingest, and the project relay on all six events, inert until a project with a manifest is switched on; Superpowers plugin off; reads and edits under ~/projects/**/.work allowed)
-│   ├── agents/                        ← subagent definitions, the only place a model or an effort is set: implementer and project-implementer in -s/-m/-l size variants, code-reviewer -m/-l, rechecker, verifier, researcher, scribe (SIMP-D1-200), prototyper and project-prototyper for fast mode (SIMP-D1-208); a project's own agents are generated from its manifest as <project>--<name>, with -s/-m/-l variants when its role file declares sizes
+│   ├── settings.json                  ← hook registrations: every file marked "hook" below (the project relay on six events, inert until a project with a manifest is switched on); Superpowers plugin off; reads and edits under ~/projects/**/.work allowed
+│   ├── agents/                        ← one definition file per subagent, the only place a model or an effort is set: the agents Delegated Work names, plus `verifier` and `researcher`; a project's own agents are generated from its manifest as <project>--<name>
 │   ├── skills/delegated-work/         ← the delegated-work procedure (S/M/L sizing, strict sequence, two-round fix cap) and its three brief templates (loaded when used)
 │   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 │   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol: the 15 rules, loaded when a checklist is written
-├── tests/                             ← pytest suite (hermetic: temp memory.db/hooks.db/conversation_history.db, the run fails if a test creates a *.db under database/, git runs with core.fsmonitor=false; "a new tool needs a test")
-├── scripts/
-│   ├── bootstrap.sh                   ← one-command initialize on macOS, Linux and Windows (Git Bash) (SETUP.md "Initialize"), idempotent
-│   ├── setup_cron.sh                  ← macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30
-│   ├── setup_windows_tasks.ps1        ← Task Scheduler: Ingest every 5 min, MemorySweep Sun 04:30
-│   └── statusline.sh                  ← reference copy of the Claude Code statusline; install: cp to ~/.claude/statusline.sh
+├── tests/                             ← pytest suite, hermetic: temp databases, and the run fails if a test creates a *.db under database/; a new tool needs a test
+├── scripts/                           ← bootstrap.sh (initialize on every OS, SETUP.md "Initialize"), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (reference copy, see Guardrails)
 ├── office/                            ← agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)
 ├── testing/                           ← manual-test checklists by day (develop only; stripped from master by merge-master)
 ├── database/
@@ -1179,33 +1186,18 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   ├── backups/                       ← `simplex backup` snapshots (gitignored)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← installable `simplex` CLI (pip install -e .)
-└── src/utils/agent_skills/
-    ├── memory/                        ← memory tools (incl. session_digest, protocol_gate + memory_recall hooks, hook_state.py → hooks.db, distiller.py, memory_retire/restore/sweep.py, memory_tree*.py, recall_battery.py, recall_eval.py, memory_split.py)
-    ├── tickets/                       ← ticket tools (incl. ticket_merge.py, pretooluse_gate.py ticket-gate hook; closure guard, findings and merge live in ticket_db.py)
-    ├── conversation/                  ← conversation history tools (incl. conversation_purge)
-    ├── git_commit.py                  ← git operations
-    ├── agent_office/                  ← simplex office: reader of Claude Code's per-agent files, page + event server on 127.0.0.1, up/down/status
-    ├── project_relay/                 ← the project hook relay (docs/project-layer-spec.md): core.py neutral, claude_code.py the translator and hook entry, generated.py reads database/generated.json
-    ├── agent_bench.py                 ← simplex bench: sandboxed subagent model/effort benchmark (spends money)
-    ├── checklist_audit.py             ← pending manual-test checklist staleness (simplex checklist audit)
-    ├── checklist_new.py               ← scaffold a checklist + record it on the ticket (simplex checklist new)
-    ├── checklist_complete.py          ← review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)
+└── src/utils/agent_skills/            ← the tools: one file per `simplex` command or hook
+    ├── manifest.md                    ← the inventory of every file here (look-ups above)
+    ├── memory/                        ← memory tools; session_digest.py (SessionStart hook), protocol_gate.py and memory_recall.py (UserPromptSubmit hooks); hook_state.py → hooks.db
+    ├── tickets/                       ← ticket tools; pretooluse_gate.py is the ticket-gate hook; closure guard, findings and merge live in ticket_db.py
+    ├── conversation/                  ← conversation history tools; conversation_ingest.py is the Stop hook and the cron job
+    ├── project_relay/                 ← the project hook relay (docs/project-layer-spec.md): claude_code.py is the hook entry, generated.py reads database/generated.json
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs + commits -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode denies any Bash/Monitor permission prompt
-    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
-    ├── review_package.py              ← simplex review-package: the diff for a review as a file in <repo>/.work/<TICKET-ID>/
-    ├── project_db_git.py              ← merge driver and simplex project db setup/pull/status for commit_db projects
-    ├── agent_usage.py                 ← simplex agents (launch log) and simplex cost (tokens per session, agent, ticket)
-    ├── local_ci.py                    ← simplex ci: local CI per machine in a fresh clone, posted as GitHub commit status local-ci/<os>; merge-master reads it
-    ├── init.py                        ← project bootstrapper (--mark-onboarded)
-    ├── doctor.py                      ← health checks, onboarding classification
-    ├── backup_db.py                   ← SQLite online-backup of persistent DBs
-    ├── project_resolver.py            ← branch → project resolution, ticket DB routing
-    ├── track_tokens.py                ← token metrics logger (optional)
-    └── manifest.md                    ← tool inventory
+    └── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, and another project's <project>-- agents and skills, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
 ```
 
 ---

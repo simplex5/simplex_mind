@@ -908,6 +908,15 @@ Rules that no other section of this file holds. A rule with its own section is s
 
 ## File Structure — Where Things Live
 
+The layout, and the rules no other section of this file states. Each tool's file, purpose and
+flags are in `src/utils/agent_skills/manifest.md`: one long row per tool, about 100,000 characters
+in all, so look a tool up instead of reading the file whole.
+
+```bash
+grep -F 'simplex backup' src/utils/agent_skills/manifest.md             # one tool's row: search by command, file name or word
+awk -F'|' 'NF>4 {print $2 "|" $3}' src/utils/agent_skills/manifest.md   # every tool with its file (about 80 lines)
+```
+
 ```
 simplex_mind/                          <- brain repo (agent launches here)
 |-- CLAUDE.md                          <- Claude Code instructions
@@ -916,19 +925,19 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- projects.yaml                      <- maps project names -> paths (local, gitignored)
 |-- subconscious/                      <- retired reasoning pieces, kept for reading in archive/ (SIMP-D2-197)
 |-- pyproject.toml                     <- `simplex` CLI entry point, pytest/ruff config
-|-- .github/workflows/ci.yml           <- cloud CI, manual button only (cost, SIMP-L3-059): pytest + ruff on ubuntu, macos and windows; a bootstrap job with the readiness check on ubuntu, macos and windows
+|-- docs/                              <- project-layer-spec.md (the project layer), handover/, plans/
+|-- logs/                              <- job journals: conversation_ingest.log, memory_sweep.log (gitignored; not the daily memory logs)
+|-- .github/workflows/ci.yml           <- cloud CI, manual button only (cost, SIMP-L3-059); the CI that runs is `simplex ci`
 |-- .claude/                           <- Claude Code only: settings.json hook registrations + subagent definitions (other agents: ignore, except the two files this document names under `.claude/skills/`: the checklist authoring rules and the checklist-pass procedure)
 |-- tests/                             <- pytest suite (hermetic; "a new tool needs a test")
 |-- office/                            <- agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)
 |-- testing/                           <- manual-test checklists by day (develop only; never on master)
-|-- scripts/
-|   |-- bootstrap.sh                   <- one-command initialize on macOS, Linux and Windows (Git Bash) (SETUP.md "Initialize"), idempotent
-|   |-- setup_cron.sh                  <- macOS/Linux managed crontab block: ingest 5 min, MemorySweep Sun 04:30
-|   |-- setup_windows_tasks.ps1        <- Task Scheduler: Ingest every 5 min, MemorySweep Sun 04:30
-|   +-- statusline.sh                  <- reference copy of the Claude Code statusline (other agents: ignore)
+|-- scripts/                           <- bootstrap.sh (initialize on every OS, SETUP.md "Initialize"), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (Claude Code's statusline; other agents: ignore)
 |-- database/
+|   |-- memory.db                      <- simplex_mind's own memory store (each project's is <project>/database/memory.db)
 |   |-- memory/
-|   |   |-- memory.db                  <- structured memory (SQLite)
+|   |   |-- memory.db                  <- the combined memory file until `simplex memory split --apply` (then archive/)
+|   |   |-- you.db                     <- the user's working rules (scope you)
 |   |   |-- MEMORY.md                  <- curated persistent memory
 |   |   |-- systems.md                 <- system inventory
 |   |   +-- logs/                      <- daily logs (YYYY-MM-DD.md)
@@ -939,27 +948,15 @@ simplex_mind/                          <- brain repo (agent launches here)
 |   |-- backups/                       <- `simplex backup` snapshots (gitignored)
 |   +-- ARCHITECTURE.md                <- database schema docs
 |-- src/simplex_cli/                   <- installable `simplex` CLI (pip install -e .)
-+-- src/utils/agent_skills/
++-- src/utils/agent_skills/            <- the tools: one file per `simplex` command or hook
+    |-- manifest.md                    <- the inventory of every file here (look-ups above)
     |-- memory/                        <- memory tools (hook_state.py -> hooks.db; memory_recall.py is a Claude Code hook; distiller.py, memory_retire/restore/sweep.py, memory_tree*.py, recall_battery.py, recall_eval.py)
     |-- tickets/                       <- ticket tools (pretooluse_gate.py is a Claude Code hook)
     |-- conversation/                  <- conversation history tools (incl. conversation_purge)
-    |-- git_commit.py                  <- git operations
     |-- agent_office/                  <- simplex office: shows Claude Code's running subagents on a local page (reads Claude Code's files; other agents: nothing to show)
-    |-- agent_bench.py                 <- simplex bench: sandboxed subagent model/effort benchmark (spends money)
-    |-- checklist_audit.py             <- pending manual-test checklist staleness (simplex checklist audit)
-    |-- checklist_new.py               <- scaffold a checklist + record it on the ticket (simplex checklist new)
-    |-- checklist_complete.py          <- review-round close: 00-REVIEW_SUMMARY + move to completed/ (simplex checklist complete)
     |-- push_guard.py                  <- Claude Code PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow (other agents: ignore)
     |-- pip_guard.py                   <- Claude Code PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs (other agents: ignore)
-    |-- rm_guard.py                    <- Claude Code PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about; in bypass mode denies any shell permission prompt (other agents: ignore)
-    |-- agent_usage.py                 <- simplex agents (Claude Code launch log) and simplex cost (tokens per session, agent, ticket)
-    |-- local_ci.py                    <- simplex ci: local CI per machine in a fresh clone, posted as GitHub commit status local-ci/<os>; merge-master reads it
-    |-- init.py                        <- project bootstrapper (--mark-onboarded)
-    |-- doctor.py                      <- health checks, onboarding classification
-    |-- backup_db.py                   <- SQLite online-backup of persistent DBs
-    |-- project_resolver.py            <- branch -> project resolution, ticket DB routing
-    |-- track_tokens.py                <- token metrics logger (optional)
-    +-- manifest.md                    <- tool inventory
+    +-- rm_guard.py                    <- Claude Code PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about; in bypass mode denies any shell permission prompt (other agents: ignore)
 ```
 
 ---
