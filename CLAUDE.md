@@ -1174,7 +1174,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (cost, SIMP-L3-059); the CI that runs is `simplex ci`
 ├── .claude/
 │   ├── settings.json                  ← hook registrations: every file marked "hook" below (the project relay on six events, inert until a project with a manifest is switched on); Superpowers plugin off; reads and edits under ~/projects/**/.work allowed
-│   ├── agents/                        ← one definition file per subagent, the only place a model or an effort is set: the agents Delegated Work names, plus `verifier` and `researcher`; a project's own agents are generated from its manifest as <project>--<name>
+│   ├── agents/                        ← one definition file per subagent, the only place a model or an effort is set: the agents Delegated Work names, plus `verifier` and `researcher`, and `Explore` and `Plan`, which pin those built-in agents' model and effort (SIMP-D1-234); a project's own agents are generated from its manifest as <project>--<name>
 │   ├── skills/delegated-work/         ← the delegated-work procedure (S/M/L sizing, strict sequence, two-round fix cap) and its three brief templates (loaded when used)
 │   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 │   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol: the 15 rules, loaded when a checklist is written
