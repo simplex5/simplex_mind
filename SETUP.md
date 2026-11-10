@@ -151,6 +151,11 @@ in this repo, on every platform:
   (`Explore`, `Plan` and `claude-code-guide` excepted). The refusal reads
   `[agent-guard: refused launch of '<type>': no-definition-file]`: use a type the refusal
   lists, or add a definition file for it under `.claude/agents/` or `~/.claude/agents/`.
+  A launch that names a report file Claude Code refuses a subagent to write (a `.md` name starting
+  with `report`, `summary`, `findings` or `analysis`, in the prompt or in a brief file it names) reads
+  `[agent-guard: refused launch of '<type>': report-name]`, and such a Write by a subagent reads
+  `[agent-guard: refused a write by '<type>' to a report name Claude Code refuses]`: rename the file
+  to the safe name the refusal gives (`out-` + the name) and launch again (SIMP-D1-196).
   `venv/bin/simplex agents --refused` shows what was refused. Once several projects are
   generated (`simplex project use`), every session lists each project's `<project>--<name>`
   agents and skills, and the guard refuses another project's: the refusal reads

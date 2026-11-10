@@ -15,6 +15,16 @@ Agent (a launch):
   are set only in agent definition files; a per-call model overrides the file.
 - DENIED, after that check, when the type is a generated `<p>--<role>` agent of
   a project other than the session's own (the project rule below).
+- DENIED, after those two and for every agent type, when the launch names a
+  report file Claude Code will refuse: a `.md` file whose name starts with
+  `report`, `summary`, `findings` or `analysis` (any case; Claude Code refuses a
+  subagent's Write of one, SIMP-D1-137, SIMP-D1-196). The description and the
+  prompt are scanned whole; a brief file the prompt names (an existing `.md` of at
+  most 256 KB under a scratch root whose name contains `brief`, any case; reports,
+  reviews and diffs are never opened) only on its lines that say where the report
+  goes (`report file`, `report to`), so a brief that quotes such a name elsewhere
+  passes. Reason `report-name`; the refusal names the path, where it was found
+  and the safe name (`out-` + the name, user decision 2026-11-09).
 - DENIED when the agent type has no definition file and is not on
   ALLOW_WITHOUT_FILE. A definition is looked for in `.claude/agents/` of the
   project and of the brain, in `~/.claude/agents/`, and, for a `plugin:name`
@@ -43,6 +53,10 @@ Agent (a launch):
   count launches against ticket writes.
 
 Write (inside a subagent):
+- DENIED, first and for every agent type, when the file name is a report name
+  Claude Code refuses (the rule above); the refusal names the safe path in the
+  same folder. If Claude Code refuses the call before the hook runs, this never
+  fires; the launch check is the main one.
 - An agent whose definition lists `Write` without `Edit` is a report-only
   writer: its Write exists so it can save its report as a file. A write of its
   outside every scratch root (`review_package.work_roots()`: `<checkout>/.work`
@@ -145,6 +159,16 @@ NO_SIZE = ""               # ticket_size(): the ticket exists and has no size
 FAST_AGENTS = ("prototyper", "project-prototyper")
 NO_FAST = ""               # ticket_fast(): the ticket exists and has no fast mark
 DB_TIMEOUT_S = 2.0
+# The report-name rule (SIMP-D1-137, SIMP-D1-196): Claude Code refuses a subagent's Write
+# of a .md file whose NAME starts with one of these words (any case; seen in 2.1.306).
+REFUSED_REPORT_NAME = re.compile(r"^(report|summary|findings|analysis).*\.md$", re.IGNORECASE)
+SAFE_PREFIX = "out-"                      # user decision 2026-11-09
+# A path token: no whitespace, backtick, quote, bracket or <>; it must end in .md.
+PATH_TOKEN = re.compile(r"""[^\s`'"()\[\]{}<>]+""")
+# The lines of a brief file that say where the report goes (the template's
+# `Write the full report to [REPORT_FILE]`, a dispatch's `Report to:`, `Report file: ...`).
+REPORT_LINE = re.compile(r"report file|report to|write the full report to", re.IGNORECASE)
+BRIEF_MAX_BYTES = 256 * 1024
 
 
 def parse_definition(path: Path) -> dict:
@@ -430,14 +454,92 @@ def decide_fast(agent_type: str, tool_input: dict, lookup):
     return None
 
 
+def safe_report_name(name: str) -> str:
+    """The name to use instead of a refused report name: `out-` + the name."""
+    return SAFE_PREFIX + name
+
+
+def _basename(path: str) -> str:
+    return re.split(r"[\\/]", path)[-1]
+
+
+def _md_paths(text) -> list:
+    """Every `.md` path token in `text`, in order, without duplicates."""
+    found = []
+    for token in PATH_TOKEN.findall(text or ""):
+        token = token.rstrip(".,:;")
+        if token.lower().endswith(".md") and token not in found:
+            found.append(token)
+    return found
+
+
+def refused_report_paths(text) -> list:
+    """The `.md` paths named in `text` whose file name Claude Code refuses, in order."""
+    return [p for p in _md_paths(text) if REFUSED_REPORT_NAME.match(_basename(p))]
+
+
+def safe_report_path(path: str) -> str:
+    """`path` with its file name replaced by safe_report_name() (same folder)."""
+    name = _basename(path)
+    return path[:len(path) - len(name)] + safe_report_name(name)
+
+
+def _brief_files(prompt, roots, cwd):
+    """The brief files the prompt names, as (token, Path): an existing `.md` under a
+    scratch root whose file name contains `brief` (any case). Reports, reviews and
+    diffs are never opened: one that discusses the rule must not block a launch."""
+    paths = [p for p in _md_paths(prompt) if "brief" in _basename(p).lower()]
+    if not paths:
+        return []
+    roots = roots() if callable(roots) else roots
+    roots = [roots] if isinstance(roots, (str, Path)) else list(roots or ())
+    out = []
+    for token in paths:
+        try:
+            target = Path(token).expanduser()
+            if not target.is_absolute():
+                target = Path(cwd or ".") / target
+            if (target.is_file() and target.stat().st_size <= BRIEF_MAX_BYTES
+                    and any(_under(target, Path(r)) for r in roots)):
+                out.append((token, target))
+        except (RuntimeError, OSError, ValueError):
+            continue
+    return out
+
+
+def decide_report_name(tool_input: dict, roots=(), cwd="."):
+    """The report-name rule for one launch: None when it passes, else (path, where).
+    The description and the prompt are scanned whole; a brief file the prompt names
+    (an existing .md under a scratch root) only on its report-instruction lines."""
+    for where, key in (("the launch description", "description"), ("the prompt", "prompt")):
+        hits = refused_report_paths(str(tool_input.get(key) or ""))
+        if hits:
+            return hits[0], where
+    for token, path in _brief_files(str(tool_input.get("prompt") or ""), roots, cwd):
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, ValueError):
+            continue
+        for line in lines:
+            if REPORT_LINE.search(line):
+                hits = refused_report_paths(line)
+                if hits:
+                    return hits[0], f"the brief file {token}"
+    return None
+
+
 def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_definition,
-                  current=None, ticket_size=None, ticket_fast=None) -> dict:
+                  current=None, ticket_size=None, ticket_fast=None, roots=(), cwd=".") -> dict:
     """Pure decision for one Agent call. `current` returns the session's project
     for the project rule (decide_project); None leaves the rule out. `ticket_size`
     returns a ticket's size (as ticket_size() above) for the size rule, called only
     for a sized agent; None leaves the rule out. `ticket_fast` returns a ticket's
     fast mark (as ticket_fast() above) for the fast rule, called only for a
-    FAST_AGENTS type; None leaves the rule out.
+    FAST_AGENTS type; None leaves the rule out. `roots` (a list of scratch roots,
+    or a callable returning one, called only when the prompt names a brief file)
+    and `cwd` place the brief files the report-name rule reads. The default, no
+    roots, skips the brief scan: a dry call without roots reads no file and scans
+    only the description and the prompt.
 
     Returns {kind: 'allow'|'deny', reason, agent_type, model, effort, message}
     (and `marker` for a refusal by the project rule).
@@ -461,6 +563,15 @@ def decide_launch(tool_input: dict, definitions: dict, plugin_lookup=plugin_defi
             out.update(kind="deny", reason=rule["reason"], marker=rule["marker"],
                        message=rule["message"])
             return out
+    named = decide_report_name(tool_input, roots, cwd)
+    if named:
+        path, where = named
+        out.update(kind="deny", reason="report-name", message=(
+            f"the report file '{path}' named in {where} has a name Claude Code refuses: it "
+            f"refuses a subagent's Write of a .md file whose name starts with report, summary, "
+            f"findings or analysis (SIMP-D1-137). Name it '{safe_report_path(path)}' instead "
+            f"(in the brief too), then launch '{agent_type}' again."))
+        return out
     if definition:
         missing = [k for k in OWN_SETTINGS if (definition.get(k) or "inherit") == "inherit"]
         if missing:
@@ -592,7 +703,8 @@ def main() -> int:
             definition_dirs(os.environ.get("CLAUDE_PROJECT_DIR")))
         if tool == "Agent":
             d = decide_launch(tool_input, definitions, current=_current, ticket_size=ticket_size,
-                              ticket_fast=ticket_fast)
+                              ticket_fast=ticket_fast, roots=review_package.work_roots,
+                              cwd=data.get("cwd") or ".")
             hook_state.log_launch(
                 session_id, d["agent_type"],
                 "launched" if d["kind"] == "allow" else "refused", reason=d["reason"],
@@ -607,6 +719,14 @@ def main() -> int:
             return _done("skipped", f"launch:{d['agent_type']}:{d['reason']}")
 
         agent_type = str(data.get("agent_type"))
+        file_path = str(tool_input.get("file_path") or "")
+        if REFUSED_REPORT_NAME.match(_basename(file_path)):   # every subagent type
+            _deny(f"[agent-guard: refused a write by '{agent_type}' to a report name Claude Code refuses]",
+                  f"'{file_path}' has a name Claude Code refuses: it refuses a subagent's Write of "
+                  f"a .md file whose name starts with report, summary, findings or analysis "
+                  f"(SIMP-D1-137). Write it to '{safe_report_path(file_path)}' instead and name "
+                  f"that path in your reply.")
+            return _done("fired", f"write:{agent_type}:report-name")
         d = decide_write(agent_type, tool_input.get("file_path"), definitions,
                          review_package.work_roots(), data.get("cwd") or ".")
         if d["kind"] == "deny":

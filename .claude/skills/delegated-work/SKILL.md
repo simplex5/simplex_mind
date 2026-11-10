@@ -226,6 +226,7 @@ must save their report. A brief with no report path gets the full report in the 
 A report's file name never starts with `report`, `summary`, `findings` or `analysis` (any case):
 Claude Code refuses a subagent's Write of such a `.md` file (seen in 2.1.306, SIMP-D1-137). Name
 it after the piece: `piece-1-report.md`, `review.md`, `final-fix-report.md`.
+The agent guard refuses a launch that names such a file, in the prompt or in a brief file it names (SIMP-D1-196).
 
 ## Evidence before a claim
 
