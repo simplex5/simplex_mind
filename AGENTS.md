@@ -934,6 +934,7 @@ Commits always happen. The only decision is whether to create a new branch first
 - Never commit directly to main/master — always merge from develop or a branch.
 - Always create a ticket before any file edits — branching is conditional, tickets are not.
 - Every branch name must reference a ticket ID.
+- When branching, branch from the current working branch.
 
 **Commands (simplex_mind repo only):**
 ```bash
@@ -962,23 +963,18 @@ use native git commands in the project directory — see [Working Directory](#wo
 
 ## Guardrails — Learned Behaviors
 
+Rules that no other section of this file holds. A rule with its own section is stated there once and is not repeated here.
+
 - Always check `src/utils/agent_skills/manifest.md` before writing a new script.
-- Create a ticket before any file edits — no exceptions. Branching is conditional (see Branching Workflow).
-- When branching, always branch from the current working branch.
-- Plans: include a Maintenance section (ticket ID, branch decision stay-or-create, commit strategy); verification steps must not require running scripts — confirm by inspecting file contents and diffs only.
-- When a diagnosis concludes the user's named component is innocent and the real cause is elsewhere, present the reframe to the user before implementing — the reported symptom reproduced end-to-end is the only acceptance test for a user-reported bug.
-- Before updating any documentation file that is not the immediate subject of the current task, ask the user.
-- When improving any file derived from a shared template, identify all sibling files. Confirm with the user before updating each.
-- Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
-- Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
-- A user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
-- `projects.yaml` and `database/config.json` are local config (gitignored). Never commit either. The active project is the session's project from the `active_project` setting (`simplex project use <name>`; `--clear` clears the setting only), else the current simplex_mind git branch (branch mode: `simplex project use --clear`, `simplex project clean --all`, then `git checkout <branch>`).
-- Never assume the user is following along during multi-step execution. Present one step at a time, explain what success/failure looks like, and wait for confirmation before proceeding.
+- Plans: include a Maintenance section (ticket ID, branch decision stay-or-create, commit strategy). Each verification step names the exact command to run and the output that shows success (the focused test files for code, a `simplex` command for a tool); reading files and diffs verifies a docs-only change only.
+- A change updates, without asking, the documents that describe what it changes: the other instruction file (`AGENTS.md` for `CLAUDE.md` and the reverse) where it carries the same passage, `src/utils/agent_skills/manifest.md` and `database/memory/systems.md`. Before updating any other documentation file that is not the subject of the task (README.md, the SETUP files, PRIVACY.md, HUMAN_INSTRUCTIONS.md, AGENT_PROTOCOL.md, `database/ARCHITECTURE.md`), ask the user.
+- When improving a file that has siblings (the `-s/-m/-l` variants of one agent, a template and the files made from it), identify all of them and say which change and which stay. The size variants of one agent change together (`tests/test_agent_definitions.py` requires one body); a generated `<project>--` agent or skill is changed in the project's manifest or role file it is built from; a sibling in a project's own repo is updated only on the user's word.
+- Keep framework tools generic. Domain-specific knowledge belongs only in the project's own repo: its ref file, its `simplex.yaml` manifest and role files, its PRD.
 - Protocol changes land on `develop` and merge to `master` once verified; project branches then merge from `master` (ask the user which — see the post-pull guardrail below).
 - `master` and `develop` are the only branches pushed online and both must stay project-free: never merge project branches into them, and never let project registrations (systems.md/MEMORY.md/config entries naming a project) land on them. Framework work reaches master by merging develop once verified. User-preference config lives outside the repo; the one exception is `scripts/statusline.sh`, the reference copy of the Claude Code statusline, whose live copy is `~/.claude/statusline.sh`: an edit to either is copied to the other (SIMP-D2-143).
 - **MANDATORY after every git pull that brings major changes into master:** immediately offer to update project branches, and ALWAYS ask the user which projects should receive the update (`git merge master` per selected branch). Never merge into project branches unprompted, and never skip the ask.
 
-*(Add new guardrails as mistakes happen. Keep this at 15 items or fewer.)*
+*(Add a guardrail when a mistake shows a rule that no section holds; a rule that belongs to a section goes in that section. Keep this at 15 items or fewer.)*
 
 ---
 

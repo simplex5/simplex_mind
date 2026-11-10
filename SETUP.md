@@ -366,10 +366,10 @@ Rules:
 - Always check `src/utils/agent_skills/manifest.md` before writing a new script.
 - Create a ticket before any file edits — no exceptions. Machine-enforced by the PreToolUse ticket-gate (`tickets/pretooluse_gate.py`): a warn-once demand is injected when a file edit starts with no open/in_progress/pending_user_verification ticket created or touched this session. Branching is conditional (see Branching Workflow).
 - When branching, always branch from the current working branch.
-- Verification steps in plans must not require running scripts — confirm by inspecting file contents and diffs only.
-- Before updating any documentation file that is not the immediate subject of the current task, ask the user.
-- When improving any file derived from a shared template, identify all sibling files. Confirm with the user before updating each.
-- Keep framework tools generic. Domain-specific knowledge belongs only in project PRDs and hardprompts.
+- Each verification step in a plan names the exact command to run and the output that shows success; reading files and diffs verifies a docs-only change only.
+- A change updates, without asking, the documents that describe what it changes: the other instruction file (`AGENTS.md` for `CLAUDE.md` and the reverse) where it carries the same passage, `src/utils/agent_skills/manifest.md` and `database/memory/systems.md`. Before updating any other documentation file that is not the subject of the task (README.md, the SETUP files, PRIVACY.md, HUMAN_INSTRUCTIONS.md, AGENT_PROTOCOL.md, `database/ARCHITECTURE.md`), ask the user.
+- When improving a file that has siblings (the `-s/-m/-l` variants of one agent, a template and the files made from it), identify all of them and say which change and which stay. The size variants of one agent change together (`tests/test_agent_definitions.py` requires one body); a generated `<project>--` agent or skill is changed in the project's manifest or role file it is built from; a sibling in a project's own repo is updated only on the user's word.
+- Keep framework tools generic. Domain-specific knowledge belongs only in the project's own repo: its ref file, its `simplex.yaml` manifest and role files, its PRD.
 - Update `database/memory/systems.md` when creating, removing, or significantly changing a system.
 - Plans must include a Maintenance section listing: ticket ID, branch decision (stay or create), and commit strategy.
 - `projects.yaml` is local config (gitignored). Never commit it. The active project is the local `active_project` setting in `database/config.json` when set (`simplex project use <name>` / `--clear`), otherwise the current simplex_mind git branch (branch mode: `git checkout <branch>`).
@@ -377,7 +377,7 @@ Rules:
 - Protocol changes to shared instruction files land on develop and merge to master once verified; project branches then merge from master.
 - A user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
 
-*(Add new guardrails as mistakes happen. Keep this under 15 items.)*
+*(Add new guardrails as mistakes happen. Keep this at 15 items or fewer.)*
 ```
 
 ---
