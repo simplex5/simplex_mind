@@ -357,7 +357,7 @@ rule applies to that project's own `testing/` tree (its ref file may add project
 
 ## Checklist Authoring Protocol (MANDATORY)
 
-The 15 rules are in `.claude/skills/checklist-authoring/SKILL.md`, loaded when a checklist is
+The 16 rules are in `.claude/skills/checklist-authoring/SKILL.md`, loaded when a checklist is
 written (SIMP-D1-219). Before writing or correcting any step of a manual-test
 checklist, load the `checklist-authoring` skill. An agent with no Skill tool (the scribe) opens
 that file with Read and reads it whole. A checklist written or corrected without it is not done.
@@ -897,9 +897,9 @@ is written at the moment it happens, never in a batch at the end:
   calls for it, fixed and committed, in any repo or worktree. Each brief names the earlier pieces'
   commits, reports and diffs, and the implementer reads them before building (no agent works blind
   on what its coworkers built).
-- **The procedure** (sizing, briefs with Why / Who else uses this / Earlier pieces / Seen, not
-  touched, the review with two verdicts, the two-round fix loop, the brief templates) is the
-  `delegated-work` skill in `.claude/skills/`. Load it before the first dispatch of any delegated
+- **The procedure** (sizing, briefs with Why / The failure / Who else uses this / Earlier pieces /
+  Later pieces / Seen, not touched, the brief self-check, the review with two verdicts, the
+  two-round fix loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`. Load it before the first dispatch of any delegated
   ticket. The brain's own code is built by `implementer-<size>` (SIMP-D1-085); the orchestrator
   builds only an edit of a few lines that needs no new test. A project's code goes to the
   implementer its manifest defines (generated as `<project>--<name>`, with `-s/-m/-l` variants when
@@ -1177,7 +1177,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   ├── agents/                        ← one definition file per subagent, the only place a model or an effort is set: the agents Delegated Work names, plus `verifier` and `researcher`, and `Explore` and `Plan`, which pin those built-in agents' model and effort (SIMP-D1-234); a project's own agents are generated from its manifest as <project>--<name>
 │   ├── skills/delegated-work/         ← the delegated-work procedure (S/M/L sizing, strict sequence, two-round fix cap) and its three brief templates (loaded when used)
 │   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
-│   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol: the 15 rules, loaded when a checklist is written
+│   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol: the 16 rules, loaded when a checklist is written
 ├── tests/                             ← pytest suite, hermetic: temp databases, and the run fails if a test creates a *.db under database/; a new tool needs a test
 ├── scripts/                           ← bootstrap.sh (initialize on every OS, SETUP.md "Initialize"), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (reference copy, see Guardrails)
 ├── office/                            ← agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)

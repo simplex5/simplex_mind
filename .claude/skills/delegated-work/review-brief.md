@@ -24,6 +24,8 @@ Check where this change meets what was already there: everything the brief lists
 uses this", and on L the earlier pieces it names. A sibling of something changed here that was left
 unchanged is a finding. Read the report's "Seen, not touched" list: say for each item whether it
 must be fixed in this ticket.
+[L piece reviewed on its own only: Later pieces will need: [THE_NEEDS_ROWS]. Say for each whether
+what was built gives it.]
 
 ## The change
 Base: [BASE]   Head: [HEAD]

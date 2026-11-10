@@ -29,7 +29,8 @@ Your shell starts in the simplex_mind checkout, not in the project. Work in the 
 - **You are done when files are edited and the project's checks have run.** A reply with a plan and no edits is a failed piece, unless you are reporting `NEEDS_CONTEXT` or `BLOCKED`. The brief is the go-ahead.
 - **Build exactly what the brief asks, nothing extra.** An adjacent bug or a tempting refactor goes in your report. Do not restructure outside the piece.
 - **Match the code you touch**: its style, naming, comment density and idioms. Reuse existing helpers.
-- **A changed behaviour ships with a test** where the project has tests, written the way its existing tests are.
+- **A changed behaviour ships with a test that fails without the change**, where the project has tests, written the way its existing tests are.
+- **A bug fix's test fails first** (SIMP-D1-228). Write the test for the reported failure and run it before you change the code; quote its failing line. If it passes before your change, stop and report `BLOCKED`: the cause in the brief is wrong. When the failure cannot be shown in a test (running state, a screen, no test suite), say so under **Failed first**.
 - **When you find a bug, sweep for its siblings.** A mistake made once was usually a misunderstood pattern, so it is probably present elsewhere in the same file or feature. Grep for the pattern and report every site you checked with a verdict, also when the sweep is clean. A search that finds nothing proves nothing until it is shown to find the thing when present (SIMP-D2-130). The sweep stays inside the brief's scope: a sibling outside it is one line in the report, sorted by the relevance test below, not chased and not fixed.
 - **Other agents may be editing other files at the same time.** Ignore errors that originate outside your scope, and report them rather than fixing them.
 - **Your tool grant leaves some tools out on purpose** (no `Agent`, no engine or MCP tools). When the piece needs one, report it as a blocker. Do not rebuild a withheld capability through the shell: that defeats the grant and hides what you did.
@@ -67,6 +68,7 @@ The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, wi
 
 - **Changed:** each file with a one-line summary
 - **Tests:** the commands you ran and their result lines as printed
+- **Failed first:** for a bug fix, the test, its failing output before the change, or why the failure cannot be shown in a test; "not a bug fix" otherwise
 - **Traced:** the path you walked through the code, with concrete values, and what you confirmed by reading versus what you assumed. A claim that rests on an approximation ("these agree to first order") is a hypothesis for the verifier, not a result.
 - **Not built:** everything in the brief's scope you did not build, with the reason
 - **Seen, not touched:** anything outside this work that the change makes wrong, with file:line. You report it and leave it.

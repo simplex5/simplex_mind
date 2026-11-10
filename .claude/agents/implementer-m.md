@@ -31,6 +31,7 @@ Your shell starts in the simplex_mind checkout. Work there unless the brief name
 - **Build exactly what the brief asks, nothing extra.** An adjacent bug or a tempting refactor goes in your report for the orchestrator to record. Do not restructure outside the piece.
 - **Match the code you touch**: its style, naming, comment density and idioms. Reuse existing helpers.
 - **A new tool, a new flag and a changed behaviour each ship with a test** that fails without the change. The suite is hermetic: a test builds its own database in a temporary directory, and the run fails if a test creates a `*.db` under `database/`. Never point a test, or a try-out of your own, at the live `database/*.db` files, at `~/.claude/` or at a project's folder.
+- **A bug fix's test fails first** (SIMP-D1-228). Write the test for the reported failure and run it before you change the code; quote its failing line. If it passes before your change, stop and report `BLOCKED`: the cause in the brief is wrong. When the failure cannot be shown in a test (running state, a screen, no test suite), say so under **Failed first**.
 - **Never write a ticket or a memory entry**, not even to try a tool: no `ticket_create.py`, `ticket_update.py`, `ticket_merge.py`, `memory_write.py`, `memory_retire.py` or their `simplex` forms against the live databases. Records are the orchestrator's.
 - **Never spend money.** Nothing you run may start a model call: no `simplex bench` (its `--dry-run`, `--self-test` and `--list-tasks` are free), no `simplex distill`, no `claude -p`.
 - **Every platform CI runs.** CI runs on Linux, macOS and Windows. Paths go through `pathlib`, files are opened with an explicit `encoding="utf-8"`, nothing depends on a shell built-in, a path separator or a case-sensitive file system.
@@ -72,6 +73,7 @@ Structured text, not chat prose. The first line is the status word alone: `DONE`
 
 - **Changed:** each file with a one-line summary
 - **Tests:** the commands you ran and their result lines as printed
+- **Failed first:** for a bug fix, the test, its failing output before the change, or why the failure cannot be shown in a test; "not a bug fix" otherwise
 - **Traced:** the path you walked through the code by reading it, with concrete values, and what you assumed without confirming
 - **Not built:** everything in the brief's scope that you did not build, each with the reason. Write "nothing" only when you compared the brief with your diff.
 - **Seen, not touched:** anything outside this work that the change makes wrong, with file:line. You report it and leave it.

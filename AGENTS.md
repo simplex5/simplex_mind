@@ -470,7 +470,7 @@ rule applies to that project's own `testing/` tree (its ref file may add project
 
 ## Checklist Authoring Protocol (MANDATORY)
 
-The 15 rules are in `.claude/skills/checklist-authoring/SKILL.md`, one copy for every agent
+The 16 rules are in `.claude/skills/checklist-authoring/SKILL.md`, one copy for every agent
 (SIMP-D1-219). It is a plain file, and it is written for you although it sits under
 `.claude/`: before writing or correcting any step of a manual-test checklist, open it and read it
 whole. A checklist written or corrected without it is not done.

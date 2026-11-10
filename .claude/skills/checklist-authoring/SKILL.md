@@ -1,6 +1,6 @@
 ---
 name: checklist-authoring
-description: The Checklist Authoring Protocol - the 15 rules every manual-test checklist step is written by (header block, prerequisites, one runnable command per step with Pass and Fail lines, quoted output cited from code, a Pass line false before the action, steps that run alone in a fresh terminal, one OS per checklist). Load it before writing or correcting any step of a *-manual-tests.md file, right after simplex checklist new. An agent with no Skill tool reads this file whole instead.
+description: The Checklist Authoring Protocol - the 16 rules every manual-test checklist step is written by (header block, prerequisites, one runnable command per step with Pass and Fail lines, quoted output cited from code, a Pass line false before the action, steps that run alone in a fresh terminal, one OS per checklist, the reporter's own scenario for a user-reported bug). Load it before writing or correcting any step of a *-manual-tests.md file, right after simplex checklist new. An agent with no Skill tool reads this file whole instead.
 ---
 
 # Checklist Authoring Protocol (MANDATORY)
@@ -97,3 +97,9 @@ intent, and names the exact command for every step. Every claim needs a source.
     checklist-pass skill). Round 01 of 2026-10-29 (SIMP-L3-010 F8, user decision 2026-10-29,
     SIMP-L3-014): B1, a Windows-only step, sat in a Linux checklist as an ordinary box, and the user
     ran it on Linux (`Error: Directory not found`).
+16. **A user-reported bug's checklist repeats the reporter's own scenario** (SIMP-D1-228): one step,
+    in their words, before the other steps for that ticket, with Pass = the symptom is gone. It is
+    never replaced by a step that checks the mechanism found. When the agent pass cannot run it, it
+    is left for the user. The closure guard closes on the user's marks and cannot see which steps
+    they are on, so every box can be ticked while the symptom lives (the 2026-08-11 incident: both
+    halves verified in controlled fixtures, the user's symptom untouched).

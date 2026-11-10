@@ -12,6 +12,12 @@ Adapted from Superpowers 6.4.1 (MIT, Copyright (c) 2025 Jesse Vincent); see `SKI
 Done looks like: [behaviour someone can check, one line each].
 If the wording below and this intent disagree, reply NEEDS_CONTEXT instead of picking one.
 
+## The failure
+[Bug tickets only; others: "None". The reporter's words, quoted. The reproduction: the command or
+steps and what they show. The failure path with file:line and values. The cause, labelled verified
+or inferred. Whether the component the reporter named is at fault, and if not, the user's answer to
+the reframe. On an L bug ticket every piece's brief repeats this section.]
+
 ## What to build
 [Files, behaviour, exact values, acceptance criteria.]
 
@@ -27,6 +33,12 @@ that this piece builds on. S and M: "None".]
 Read these and the code they changed before writing anything. Build on what is actually there, not
 on this summary; if they disagree, the code wins and you say so in your report.
 
+## Later pieces
+[L only. The needs rows of the ticket's conflict table that name this piece: what a later piece
+needs from it (each field, each distinction it must show, each failure it must tell apart). S, M
+and the last piece of L: "None".]
+Build so that each is there. Your report says, per need, where it is (file:line) or why it is not.
+
 ## Work in
 [Directory or worktree. Files you may touch. Files you must not.]
 
@@ -37,7 +49,8 @@ NEEDS_CONTEXT with the question instead of guessing.
 ## Your job
 1. Build what this brief asks, to its intent. Nothing unasked.
 2. Write the tests it asks for. Run the focused test while you work and the full suite once
-   at the end.
+   at the end. For a bug fix, the test for the reported failure runs and fails before you change
+   the code (your definition says how).
 3. Do not commit. The orchestrator owns git.
 4. Do not launch other agents, least of all a reviewer.
 5. Follow the patterns of the code you touch, including what earlier pieces wrote. Do not
@@ -64,6 +77,10 @@ and append to your report file: what changed, the tests, the command, the output
 Write the full report to [REPORT_FILE]: everything your definition's report format lists (when it has one), and these:
 - what you built (or attempted, if blocked)
 - how it connects to the earlier pieces (L), or "no earlier pieces"
+- what later pieces can rely on, per need under Later pieces: where it is (file:line), or why it
+  is not there; or "no later pieces"
+- **Failed first:** for a bug fix, the test, its failing output before the change, or why the
+  failure cannot be shown in a test; "not a bug fix" otherwise
 - the test command and its output
 - files changed
 - **Seen, not touched:** anything outside this work that the change makes wrong, with file:line

@@ -285,7 +285,7 @@ master merge, push_guard denies pushing a master that carries it, doctor warns (
 any other branch prints a skip line unless `--paths` forces it (SIMP-D2-123); the digest's
 AWAITING list says `…and N more` when capped (SIMP-D2-135: 116 awaiting rendered as 50). Rounds 1–4 of the backlog sweep were migrated into the tree as
 completed history. CLAUDE.md and AGENTS.md carry the two MANDATORY sections (user-facing rule,
-authoring protocol). Since 2026-11-09 (SIMP-D1-219) the 15 authoring rules live in one file, `.claude/skills/checklist-authoring/SKILL.md`, loaded when a checklist is written; CLAUDE.md and AGENTS.md keep the heading and a pointer. Rounds 05–18 on 2026-09-06 grew the authoring protocol to 13 items from
+authoring protocol). Since 2026-11-09 (SIMP-D1-219) the authoring rules (15 then, 16 since SIMP-D1-228 on 2026-11-10: a user-reported bug's checklist repeats the reporter's scenario) live in one file, `.claude/skills/checklist-authoring/SKILL.md`, loaded when a checklist is written; CLAUDE.md and AGENTS.md keep the heading and a pointer. Rounds 05–18 on 2026-09-06 grew the authoring protocol to 13 items from
 the defects they surfaced: copy-paste-runnable commands (SIMP-D2-096), a Pass line false before
 and true after the action and no `-q` on pytest (SIMP-D2-105), preconditions that survive until
 the user reaches the step (SIMP-D2-110), evidence anchored to the run with loud failure and
@@ -446,7 +446,10 @@ procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (sin
 M built in one go by `implementer-m` and reviewed once by `code-reviewer-m`, L at most 3 pieces by
 `implementer-l` with a final review by `code-reviewer-l`; pieces strictly in order; fix rounds capped
 at 2, re-checked by `rechecker`; briefs with Why, Who else uses this, Earlier pieces and a Seen, not
-touched report section; the size variants carry the models, Haiku high for S and the rechecker,
+touched report section; since 2026-11-10 also The failure on bug tickets (SIMP-D1-228), Later pieces
+on L with a conflict table written from the later piece's needs (SIMP-D1-229), a bug fix's test shown
+failing first in every implementer, and a brief self-check that reads the brief as its reviewer
+(SIMP-D1-226); the size variants carry the models, Haiku high for S and the rechecker,
 Opus medium for M, Opus high for L; three brief templates; since SIMP-D1-202, 2026-11-04, the
 agent guard enforces the size on sized launches: a sized agent is refused when its ticket has no size
 or one its variant does not serve, or when it names no ticket); parts
