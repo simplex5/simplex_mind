@@ -262,6 +262,8 @@ def main(argv=None) -> int:
         print(f"ERROR checklist written to {rel} but not recorded on {ticket_id}: {res.get('error')}")
         return 1
     print(f"OK {rel} created and recorded on {ticket_id}")
+    print("First the authoring rules: load the checklist-authoring skill "
+          "(.claude/skills/checklist-authoring/SKILL.md in simplex_mind; with no Skill tool, Read it).")
     print("Next: replace the template step(s) from the repo's current state, then park the ticket:")
     print(f"  ticket_update.py --id {ticket_id} --status pending_user_verification")
     print("Then the agent pass: load the checklist-pass skill; results go to the runner with "
