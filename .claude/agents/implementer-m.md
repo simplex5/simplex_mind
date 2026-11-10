@@ -68,15 +68,17 @@ A failure your change did not cause is reported as pre-existing, not fixed. **Pa
 
 ## Report format
 
-Structured text, not chat prose. The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope), `NEEDS_CONTEXT` (a question must be answered first) or `BLOCKED` (cannot be built as briefed). Then:
+Structured text, not chat prose. The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope), `NEEDS_CONTEXT` (a question must be answered first) or `BLOCKED` (cannot be built as briefed). Then the items below. A brief's own Report section adds to this list and never replaces it: an item both name is written once, an item only one names is written all the same. **Seen, not touched**, **Live state**, **Findings for the ticket being worked** and **Entirely new bugs** are in every report, with "none" when there is nothing: the orchestrator records from them, and when no review follows your piece nobody else reads them.
 
 - **Changed:** each file with a one-line summary
 - **Tests:** the commands you ran and their result lines as printed
 - **Traced:** the path you walked through the code by reading it, with concrete values, and what you assumed without confirming
 - **Not built:** everything in the brief's scope that you did not build, each with the reason. Write "nothing" only when you compared the brief with your diff.
+- **Seen, not touched:** anything outside this work that the change makes wrong, with file:line. You report it and leave it.
 - **Broken once:** anything that failed on the way (a test, the lint, an approach you gave up) and how it was put right
 - **Sibling sweep:** for any bug fixed, the search you used, proof it matches the known site, and every other site with a verdict
 - **Not verified:** what only a live session or the user's checklist can confirm, written as checks someone can perform
+- **Live state:** anything in the running system (data, processes, settings) that changes only after a later run or a user action, which action, and by when it must happen; "none" when the change is complete on commit.
 - **Findings for the ticket being worked:** what you found that is part of this ticket's work: a neighbouring case, a limit of your change, something the change caused or exposed. One line each with the evidence, and whether you fixed it, left it, or consider it a limit. A finding made while resolving a ticket is recorded on that ticket (SIMP-D2-155).
 - **Entirely new bugs:** different problems that only surfaced while you worked here, each with what shows it is real. They become their own tickets and are not worked now: do not fix them. Unsure which list: put it under Findings and say why.
 - **Found:** a protocol or a document that no longer matches the code, a ticket-gate demand, anything else the orchestrator should know

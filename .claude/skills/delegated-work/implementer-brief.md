@@ -61,7 +61,7 @@ You may be resumed with findings. Fix them, re-run the tests that cover the chan
 and append to your report file: what changed, the tests, the command, the output.
 
 ## Report
-Write the full report to [REPORT_FILE]:
+Write the full report to [REPORT_FILE]: everything your definition's report format lists (when it has one), and these:
 - what you built (or attempted, if blocked)
 - how it connects to the earlier pieces (L), or "no earlier pieces"
 - the test command and its output

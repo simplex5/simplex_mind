@@ -63,15 +63,17 @@ A failure your change did not cause is reported as pre-existing, not fixed. Pass
 
 ## Report format
 
-The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope), `NEEDS_CONTEXT` (a question must be answered first) or `BLOCKED` (cannot be built as briefed). Then:
+The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope), `NEEDS_CONTEXT` (a question must be answered first) or `BLOCKED` (cannot be built as briefed). Then the items below. A brief's own Report section adds to this list and never replaces it: an item both name is written once, an item only one names is written all the same. **Seen, not touched**, **Live state**, **Findings for the ticket being worked** and **Entirely new bugs** are in every report, with "none" when there is nothing: the orchestrator records from them, and when no review follows your piece nobody else reads them.
 
 - **Changed:** each file with a one-line summary
 - **Tests:** the commands you ran and their result lines as printed
 - **Traced:** the path you walked through the code, with concrete values, and what you confirmed by reading versus what you assumed. A claim that rests on an approximation ("these agree to first order") is a hypothesis for the verifier, not a result.
 - **Not built:** everything in the brief's scope you did not build, with the reason
+- **Seen, not touched:** anything outside this work that the change makes wrong, with file:line. You report it and leave it.
 - **Broken once:** anything that failed on the way and how it was put right
 - **Sibling sweep:** for any bug fixed, the search you used, proof it matches the known site, and every other site with a verdict
 - **Not verified:** what only a live run or the user's checklist can confirm
+- **Live state:** anything in the running system (data, processes, settings) that changes only after a later run or a user action, which action, and by when it must happen; "none" when the change is complete on commit.
 - **Findings for the ticket being worked:** what you found that is part of this ticket's work: a side measurement, a neighbouring case, a limit of your change, something the change caused or exposed. One line each with the evidence, and whether you fixed it, left it, or consider it a limit. A finding made while resolving a ticket is recorded on that ticket, not minted as a new one (SIMP-D2-155), so the orchestrator needs the two kinds apart.
 - **Entirely new bugs:** different problems that only surfaced here, each with what shows it is real; not fixed. A new bug is one a user of the final product would meet whatever replaces the placeholder content (relevance test, SIMP-D2-157). They become their own tickets and are not worked now. Unsure which list an item belongs in: put it under Findings and say why. You never mint tickets yourself.
 - **Placeholder-only (not recorded):** problems that exist only because of placeholder content the project's ref file names, or of a rig you built for the test. One line each. They get no ticket, no finding and no fix: the line is there so nothing is dismissed unseen.

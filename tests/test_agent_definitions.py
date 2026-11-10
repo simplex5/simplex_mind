@@ -111,6 +111,17 @@ def test_size_variants_differ_only_in_their_settings(family):
     assert len({_frontmatter(p)["tools"] for p in paths}) == 1, f"{family}*: tools differ"
 
 
+@pytest.mark.parametrize("name", ["implementer-s", "project-implementer-s"])
+def test_implementer_body_names_the_report_lists_the_skill_reads(name):
+    """SIMP-D1-221: the S step reads Seen, not touched from the report and step 12 reads Live
+    state. The body is the only text every launch gets, so it names both, as the brief does."""
+    body = _body(REPO / ".claude" / "agents" / f"{name}.md")
+    brief = (SKILL / "implementer-brief.md").read_text(encoding="utf-8")
+    for heading in ("**Seen, not touched:**", "**Live state:**"):
+        assert heading in body, f"{name}: {heading} is missing from the report format"
+        assert heading in brief, f"implementer-brief.md: {heading} is missing"
+
+
 @pytest.mark.parametrize("path", [p for p in AGENTS if "--" not in p.stem], ids=lambda p: p.stem)
 def test_brain_agent_settings_are_allowed(path):
     """SIMP-D1-134: opus at low, medium or high; haiku only at high. SIMP-D1-212: Fable 5.2
