@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `03-2026-10-20_ref-file-hook-limit-manual-tests_reviewed.md`. Ticket SIMP-D2-176 closes only on your marks.
 
-**Verified against:** 8f5e17780740909f7110ab1e126ba7746a8fc71b
+**Verified against:** 9f9047c6e84ea10f46de2d4f678844355cfcf914 (dirty)
 **Covers:** src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/memory/protocol_gate.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before). The
@@ -45,24 +45,27 @@ keeps asking until it has.
 
 - [ ] **B1. On develop with no project, the digest is unchanged and under the limit.**
       ```
-      printf '{}' | py src/utils/agent_skills/memory/session_digest.py --hook | py -c "import json,sys; d=json.load(sys.stdin); c=d['hookSpecificOutput']['additionalContext']; print(d['systemMessage']); print('units', len(c.encode('utf-16-le'))//2)"
+      printf '{}' | py src/utils/agent_skills/memory/session_digest.py --hook | py -c "import json,sys; d=json.load(sys.stdin); c=d['hookSpecificOutput']['additionalContext']; print(d['systemMessage'].splitlines()[-1]); print('units', len(c.encode('utf-16-le'))//2)"
       ```
       Pass: two lines, `[ref-file: none — branch develop, no active project]` and `units N` with N at most 9500.
-      <!-- src: session_digest.py ref_section, render_hook, HOOK_TEXT_BUDGET -->
+      <!-- src: session_digest.py ref_section, render_hook, HOOK_TEXT_BUDGET, main (_greeting) -->
       Fail: N above 9500, or a different first line.
+      Expected, do not report: the hook's whole systemMessage opens with a `Latest tickets (…)`
+      greeting since SIMP-D1-217; the marker is its last line, which is the line this step prints.
       Expected, do not report: when the digest had to be cut it ends with the line
       `` (digest shortened to fit Claude Code's 10,000-character hook limit — run `simplex digest` to see all of it) ``.
       Develop's digest sits close to the limit, so this line can appear on some days and not others.
 
 - [ ] **B2. For the Unity project, the ref file is no longer stuffed into the hook text.**
       ```
-      SIMPLEX_PROJECT=animal-town py src/utils/agent_skills/memory/session_digest.py --hook < /dev/null | py -c "import json,sys; d=json.load(sys.stdin); c=d['hookSpecificOutput']['additionalContext']; print(d['systemMessage']); print('units', len(c.encode('utf-16-le'))//2); print('directive at', c.find('[ref-file:')); print(c.rstrip().splitlines()[-1])"
+      SIMPLEX_PROJECT=animal-town py src/utils/agent_skills/memory/session_digest.py --hook < /dev/null | py -c "import json,sys; d=json.load(sys.stdin); c=d['hookSpecificOutput']['additionalContext']; print(d['systemMessage'].splitlines()[-1]); print('units', len(c.encode('utf-16-le'))//2); print('directive at', c.find('[ref-file:')); print(c.rstrip().splitlines()[-1])"
       ```
       Pass: four lines:
       `[ref-file: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref — 434 lines, too large to inject: the agent must Read it]`,
       `units N` with N at most 9500, `directive at M` with M under 2000, and
       `` (digest shortened to fit Claude Code's 10,000-character hook limit — run `simplex digest` to see all of it) ``.
-      <!-- src: session_digest.py render_hook, ref_read_directive, SHORTENED_LINE -->
+      <!-- src: session_digest.py render_hook, ref_read_directive, SHORTENED_LINE, main (_greeting) -->
+      The first line is the last line of the systemMessage: the greeting above it (SIMP-D1-217) is not printed.
       Before the fix the same command printed `[ref-file: … injected — 434 lines]` and about 56,000 units.
       Fail: `injected — 434 lines`, or N above 9500. Paste the four lines.
       (The line count changes if the ref file is edited; the path and the rest of the text do not.)

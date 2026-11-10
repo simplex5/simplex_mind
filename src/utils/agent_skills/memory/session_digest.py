@@ -25,11 +25,17 @@ Unlike memory_read.py which dumps everything, this produces focused output:
    active through the setting and the generation record (database/
    generated.json) differs from its manifest or the generated files
    (SIMP-D2-179). Branch mode: no line.
+9. Latest tickets — under the header lines, before Tickets: the 5 most
+   recently updated open, in-progress, blocked and parked tickets (no
+   considerations), each with a one-line brief from its newest note or its
+   description, and how many wait on the user (SIMP-D1-217). In hook mode the
+   same lines, with the RESUME line, are the visible systemMessage greeting,
+   the ref-file marker always its last line.
 
 Usage:
     python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
     python src/utils/agent_skills/memory/session_digest.py --hook   # SessionStart hook: JSON envelope
-                                                                    # with a visible [ref-file: …] marker
+                                                                    # with a visible greeting + [ref-file: …] marker
 
 Dependencies:
     - sqlite3 (stdlib)
@@ -96,6 +102,17 @@ except ImportError:
         import project_resolver as _resolver
     except ImportError:
         pass
+
+# Notes a tool wrote by itself, skipped by the Latest tickets brief (SIMP-D1-217).
+# Fail-open: when the import fails nothing is skipped.
+try:
+    from ..tickets.ticket_db import AUTO_NOTE_PREFIXES
+except ImportError:
+    try:
+        sys.path.insert(0, str(Path(__file__).parent.parent / "tickets"))
+        from ticket_db import AUTO_NOTE_PREFIXES
+    except ImportError:
+        AUTO_NOTE_PREFIXES = ()
 
 
 RESUME_MAX_AGE_DAYS = 7    # an older hand-over is history, not where the work stands
@@ -231,6 +248,132 @@ def _get_fast_ids(target) -> List[str]:
 
 
 CONSIDERATION = 'consideration'   # ticket type (SIMP-D2-157): waits on placeholder content
+
+
+LATEST_TICKETS = 5         # rows in the Latest tickets section / greeting (SIMP-D1-217)
+LATEST_BRIEF_CHARS = 110   # a row's brief is cut here, the … included
+LATEST_TITLE_CHARS = 70    # a row's title is cut here, the … included
+GREETING_RESUME_CHARS = 200    # the RESUME line in the greeting is cut here
+GREETING_MAX_CHARS = 2000      # the whole visible systemMessage, the marker included
+LATEST_STATUS_WORDS = {"open": "open", "in_progress": "in progress", "blocked": "blocked",
+                       "pending_user_verification": "waiting on you"}
+_NOTE_RE = re.compile(rf"^\[({_STAMP})\] (.*?)(?=\n\n\[{_STAMP}\] |\Z)", re.M | re.S)
+WAITING_COMMAND = "simplex ticket list --status pending_user_verification"
+
+
+def _cut(text: str, limit: int) -> str:
+    """Whitespace collapsed, at most `limit` characters with a closing …."""
+    text = " ".join(str(text or "").split())
+    if len(text) > limit:
+        text = text[:limit - 1].rstrip() + "…"
+    return text
+
+
+def _ticket_brief(ticket: Dict[str, Any]) -> str:
+    """The newest note a person wrote (a HAND-OVER: prefix kept; notes a tool
+    wrote by itself, AUTO_NOTE_PREFIXES, are skipped), else the first line of
+    the description, cut to LATEST_BRIEF_CHARS; '' when there is neither."""
+    newest = None   # (stamp, text): the later of two notes with one stamp wins
+    for stamp, text in _NOTE_RE.findall(ticket.get("notes") or ""):
+        if AUTO_NOTE_PREFIXES and text.lstrip().startswith(AUTO_NOTE_PREFIXES):
+            continue
+        if newest is None or stamp >= newest[0]:
+            newest = (stamp, text)
+    if newest and newest[1].strip():
+        return _cut(newest[1], LATEST_BRIEF_CHARS)
+    for line in str(ticket.get("description") or "").splitlines():
+        if line.strip():
+            return _cut(line, LATEST_BRIEF_CHARS)
+    return ""
+
+
+def _latest_label() -> str:
+    """The active project's name, else simplex_mind (the brain's own tickets)."""
+    try:
+        active = _get_active() if _get_active else None
+        if active and active.get("name"):
+            return str(active["name"])
+    except Exception as e:
+        log.warning("digest: active project unavailable for the latest tickets (%s)", e)
+    return "simplex_mind"
+
+
+def _get_latest_tickets(limit: int = LATEST_TICKETS) -> Dict[str, Any]:
+    """The `limit` most recently updated open, in-progress, blocked and parked
+    tickets of the routed DB (considerations left out), each with a one-line
+    brief, and how many are parked for the user (SIMP-D1-217). Fail-open: a
+    failure sets 'error' and returns no rows."""
+    if not _ticket_list:
+        return {"tickets": [], "waiting": 0, "error": "ticket tooling unavailable (import failed)"}
+    try:
+        active = _get_active() if _get_active else None
+        target = active["name"] if active else None
+        rows: List[Dict[str, Any]] = []
+        waiting = 0
+        for status in LATEST_STATUS_WORDS:
+            result = _ticket_list(status=status, limit=0, target=target)
+            if not result.get("success"):
+                return {"tickets": [], "waiting": 0,
+                        "error": result.get("error", "ticket query failed")}
+            for t in result.get("tickets", []):
+                if t.get("ticket_type") == CONSIDERATION:
+                    continue
+                if status == "pending_user_verification":
+                    waiting += 1
+                rows.append({"id": t.get("id"), "status": status, "title": t.get("title") or "",
+                             "brief": _ticket_brief(t), "updated_at": t.get("updated_at") or ""})
+        rows.sort(key=lambda r: (str(r["updated_at"]), str(r["id"])), reverse=True)
+        return {"tickets": rows[:limit], "waiting": waiting, "error": None}
+    except Exception as e:
+        log.warning("digest: latest tickets unavailable (%s)", e)
+        return {"tickets": [], "waiting": 0, "error": f"{type(e).__name__}: {e}"}
+
+
+def _latest_lines(latest: Dict[str, Any], project_label: str, resume: str = "",
+                  rows=None) -> List[str]:
+    """The greeting (SIMP-D1-217): `Latest tickets (<label>):`, a numbered row
+    with a brief line under it per ticket, the Waiting on you line when tickets
+    are parked for the user, then the RESUME line when there is one. `rows`
+    keeps only that many tickets (None: all of them)."""
+    head = f"Latest tickets ({project_label})"
+    if latest.get("error"):
+        return [f"{head}: unavailable — {latest['error']} (run simplex doctor)"]
+    tickets = latest.get("tickets") or []
+    if not tickets:
+        return [f"{head}: none open."]
+    lines = [f"{head}:"]
+    for n, t in enumerate(tickets[:rows], 1):
+        status = LATEST_STATUS_WORDS.get(t.get("status"), str(t.get("status")))
+        lines.append(f"  {n}. {t.get('id')} · {status} · {_cut(t.get('title'), LATEST_TITLE_CHARS)}")
+        if t.get("brief"):
+            lines.append(f"     {t['brief']}")
+    if latest.get("waiting", 0) > 0:
+        lines.append(f"Waiting on you: {latest['waiting']} to confirm — {WAITING_COMMAND}")
+    if resume:
+        lines.append(_cut(resume, GREETING_RESUME_CHARS))
+    return lines
+
+
+def _greeting(data: Dict[str, Any], marker: str) -> str:
+    """The hook's visible systemMessage: the greeting, then the ref-file marker
+    as the last line, within GREETING_MAX_CHARS. Ticket rows give way from the
+    end, then the RESUME line; the marker always stays."""
+    latest, label = data["latest"], data["latest_label"]
+    count = len(latest.get("tickets") or [])
+    resume = data.get("resume") or ""
+    # The chosen reading of "drop rows from the end, then cut the resume line":
+    # with the RESUME line kept, rows go from the end down to none; only when
+    # even no rows fit is the RESUME line dropped whole, and then as many rows
+    # as fit are shown again. Reachable only with a marker of ~1,300+ characters.
+    for shown_resume in ((resume, "") if resume else ("",)):
+        for rows in range(count, -1, -1):
+            lines = _latest_lines(latest, label, shown_resume, rows)
+            if count and rows == 0:     # no bare header over no rows
+                lines[0] = f"Latest tickets ({label}): see the digest."
+            text = "\n".join(lines + [marker])
+            if hook_text_len(text) <= GREETING_MAX_CHARS:
+                return text
+    return marker
 BUG_SUBJECT_GROUPS = 5   # subject groups named on the digest line; the rest are summed
 FINDING_TICKETS = 5      # tickets named on the open-findings line
 FAST_TICKETS = 5         # tickets named on the FAST line
@@ -801,6 +944,8 @@ def _collect() -> Dict[str, Any]:
     data["setting_project"] = _setting_project()
     data["generated"] = _generated_line(data["setting_project"])
     data["resume"] = _get_resume_line()
+    data["latest"] = _get_latest_tickets()
+    data["latest_label"] = _latest_label()
     data["tickets"] = _get_open_tickets()
     data["checklist"] = _get_checklist_line()
     data["decisions"], data["decisions_error"] = _get_recent_decisions()
@@ -832,6 +977,16 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
         parts.append(data["resume"])
     if directive:
         parts.append(directive)
+    parts.append("")
+
+    # 0. Latest tickets (SIMP-D1-217): the greeting's lines; the RESUME line is in the header
+    latest_lines = _latest_lines(data["latest"], data["latest_label"])
+    head = f"Latest tickets ({data['latest_label']})"
+    parts.append(f"## {head}")
+    if len(latest_lines) == 1 and latest_lines[0].startswith(head + ": "):
+        parts.append(latest_lines[0][len(head) + 2:])     # none open. / unavailable — …
+    else:
+        parts.extend(latest_lines[1:])
     parts.append("")
 
     # 1. Open tickets
@@ -988,6 +1143,9 @@ def ref_read_directive(path: Path, lines: int) -> str:
             f"every prompt until the read is recorded.")
 
 
+_hook_data = None   # the last render_hook()'s _collect() data, for the greeting
+
+
 def render_hook():
     """The SessionStart hook text within HOOK_TEXT_BUDGET. Returns (text,
     marker, ref_state), ref_state being what the protocol gate reads.
@@ -997,7 +1155,9 @@ def render_hook():
     the Branch lines (read mode), and if the text is still over budget the
     awaiting rows, decisions, systems and commits give way in that order,
     then whole lines from the end; a shortened digest ends with SHORTENED_LINE."""
+    global _hook_data
     data = _collect()
+    _hook_data = data     # main's greeting reads it: the ticket DB is queried once per run
     info = _get_ref_file()
     section, marker = _ref_section_for(info)
     text = _cap_lines(_compose(data)).rstrip('\n') + '\n\n' + section
@@ -1145,19 +1305,27 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Session-start digest")
     ap.add_argument('--hook', action='store_true',
                     help='SessionStart hook mode: JSON envelope with additionalContext + a '
-                         'visible systemMessage marker, within Claude Code\'s hook-text limit '
-                         '(plain text otherwise)')
+                         'visible systemMessage (the Latest tickets greeting, the ref-file '
+                         'marker last), within Claude Code\'s hook-text limit (plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
+        global _hook_data
+        _hook_data = None
         sid = _stamp_session_start_from_stdin()
         _export_session_project(sid)
         text, marker, ref_state = render_hook()
         _record_ref_state(sid, ref_state)
+        visible = marker
+        try:
+            if _hook_data is not None:
+                visible = _greeting(_hook_data, marker)
+        except Exception as e:      # the greeting never costs the marker
+            log.warning("digest: greeting unavailable (%s)", e)
     else:
         text, marker = render()
     if args.hook:
         print(json.dumps({
-            "systemMessage": marker,
+            "systemMessage": visible,
             "hookSpecificOutput": {"hookEventName": "SessionStart",
                                    "additionalContext": text},
         }))

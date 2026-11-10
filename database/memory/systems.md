@@ -73,7 +73,7 @@ effort; `model: opus` is an alias so opus pins auto-resolve to it) motivated pro
 implementer/verifier from sonnet to opus. Current pins (synced to frontmatter
 2026-11-04, SIMP-D1-200; no agent runs at xhigh or max, by user decision): implementer-s/-m/-l (haiku/high, opus/medium, opus/high; the brain's own code from a brief file, runs pytest and ruff, never commits; one family since SIMP-D1-085), project-implementer-s/-m/-l (same three pins; a project's own code, no engine tools, never commits), rechecker (haiku/high: re-checks a fix round, each finding ADDRESSED or NOT, read-only),
 verifier (haiku/high since 2026-11-02, SIMP-D1-195; opus/high from 2026-10-21, SIMP-D2-191: develop's generic verifier, checks work and runs checklist-pass steps in a sandbox with evidence, never fixes, no engine tools),
-code-reviewer-m/-l (opus/medium, opus/high; read-only diff review, -l also the final review of an L ticket), scribe
+code-reviewer-m/-l (opus/medium, claude-fable-5-2/low since SIMP-D1-212; read-only diff review, -l also the final review of an L ticket), scribe
 (haiku/high since 2026-11-02, SIMP-D1-195, was opus/low; record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), researcher (haiku/high since 2026-11-02, SIMP-D1-195, was opus/medium; sourced lookups). The switch follows the model x effort benchmark (SIMP-D1-190): Haiku 5.5 high scored 0.98 against Opus high 0.99 on 15 single-answer tasks. All project-agnostic per the framework guardrail.
 gameplay-implementer, playtest-verifier and game-designer left develop in plan step C13b (SIMP-D2-191, 2026-10-21):
 they are the Unity project's roles, generated from its manifest as `<project>--<name>`. The
@@ -111,7 +111,9 @@ couldn't. SessionStart hook auto-injects `session_digest.py` (start protocol can
 skipped); `memory/protocol_gate.py` on UserPromptSubmit machine-counts the 5-ticket memory
 cadence (`tickets.resolved_at` vs `MAX(memory_entries.created_at)`), re-surfaced pending
 subconscious trigger candidates mid-session (until SIMP-D2-197 retired the subconscious), and detects harness-auto-memory-instead-of-memory.db
-substitution. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
+substitution. Since SIMP-D1-217 the digest carries a `## Latest tickets` section (the 5 most recently updated active
+tickets with a one-line brief each, and the count waiting on the user), and the hook's visible systemMessage is that
+greeting with the RESUME line, above the ref-file marker. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
 always fail-open. Born from the 2026-07-26 breakdown: a ~5-hour session wrote zero memory.db
 entries while following the ticket protocol perfectly — response-shaped instructions fire,
 condition-shaped ones don't. CLAUDE.md carries the matching routing rules (two memory systems,
@@ -283,7 +285,7 @@ master merge, push_guard denies pushing a master that carries it, doctor warns (
 any other branch prints a skip line unless `--paths` forces it (SIMP-D2-123); the digest's
 AWAITING list says `…and N more` when capped (SIMP-D2-135: 116 awaiting rendered as 50). Rounds 1–4 of the backlog sweep were migrated into the tree as
 completed history. CLAUDE.md and AGENTS.md carry the two MANDATORY sections (user-facing rule,
-authoring protocol). Rounds 05–18 on 2026-09-06 grew the authoring protocol to 13 items from
+authoring protocol). Since 2026-11-09 (SIMP-D1-219) the authoring rules (15 then, 16 since SIMP-D1-228 on 2026-11-10: a user-reported bug's checklist repeats the reporter's scenario) live in one file, `.claude/skills/checklist-authoring/SKILL.md`, loaded when a checklist is written; CLAUDE.md and AGENTS.md keep the heading and a pointer. Rounds 05–18 on 2026-09-06 grew the authoring protocol to 13 items from
 the defects they surfaced: copy-paste-runnable commands (SIMP-D2-096), a Pass line false before
 and true after the action and no `-q` on pytest (SIMP-D2-105), preconditions that survive until
 the user reaches the step (SIMP-D2-110), evidence anchored to the run with loud failure and
@@ -444,7 +446,10 @@ procedure is the `delegated-work` skill in `.claude/skills/delegated-work/` (sin
 M built in one go by `implementer-m` and reviewed once by `code-reviewer-m`, L at most 3 pieces by
 `implementer-l` with a final review by `code-reviewer-l`; pieces strictly in order; fix rounds capped
 at 2, re-checked by `rechecker`; briefs with Why, Who else uses this, Earlier pieces and a Seen, not
-touched report section; the size variants carry the models, Haiku high for S and the rechecker,
+touched report section; since 2026-11-10 also The failure on bug tickets (SIMP-D1-228), Later pieces
+on L with a conflict table written from the later piece's needs (SIMP-D1-229), a bug fix's test shown
+failing first in every implementer, and a brief self-check that reads the brief as its reviewer
+(SIMP-D1-226); the size variants carry the models, Haiku high for S and the rechecker,
 Opus medium for M, Opus high for L; three brief templates; since SIMP-D1-202, 2026-11-04, the
 agent guard enforces the size on sized launches: a sized agent is refused when its ticket has no size
 or one its variant does not serve, or when it names no ticket); parts
@@ -453,7 +458,7 @@ of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off 
 `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, ignored by git (SIMP-D1-088, 2026-10-15; config key `work_dir` moves every folder under one root), never cleaned automatically;
 `simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
 `Agent|Write|Skill`) refuses a launch that sets its own model or effort and an agent type with no
-definition file (`Explore`, `Plan` and `claude-code-guide` excepted), since SIMP-D1-202 a sized agent that names no ticket or whose ticket has no size or one its variant does not serve, and since C12a (SIMP-D1-131) a
+definition file (`Explore`, `Plan` and `claude-code-guide` excepted; since SIMP-D1-234, 2026-11-09, `.claude/agents/Explore.md` and `Plan.md` override the built-ins at opus medium, tested in a fresh session), since SIMP-D1-202 a sized agent that names no ticket or whose ticket has no size or one its variant does not serve, since SIMP-D1-196 (2026-11-09) a launch whose prompt or brief file (a named `.md` under a scratch root with `brief` in its name) names a report file Claude Code refuses (a `.md` name starting with report, summary, findings or analysis) and a subagent Write of such a file, with the safe name `out-<name>`, and since C12a (SIMP-D1-131) a
 generated `<project>--` agent or skill of a project other than the session's own (every one in a
 branch-mode session), logs every launch to hooks.db `agent_launches` (`simplex agents` shows the log)
 and every Skill call to `hook_events`, and keeps the Write-tool calls of report-only agents

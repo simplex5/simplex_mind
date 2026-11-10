@@ -97,10 +97,31 @@ Write the brief from `implementer-brief.md` to a file. Every brief carries:
    wildcard after a variable, the working folder or above, a command it cannot parse) asks the
    user even in bypass mode, and a background agent waits unseen until they answer: 5 hours on
    2026-11-05 (SIMP-D1-205).
+6. **The failure** (bug tickets; others: None; SIMP-D1-228): no brief is written until the symptom
+   is reproduced or recorded as not reproducible, the running program is checked against the code
+   on disk, and the cause is written with its evidence. A cause outside what the user named goes to
+   the user first (`CLAUDE.md`, "The user reports a bug"). The brief's `## The failure` carries the
+   reporter's words, the reproduction, the failure path, the cause labelled verified or inferred,
+   and the user's answer to a reframe. On an L bug ticket every piece's brief repeats it, and the
+   last piece's first need in the conflict table (section 4) is the reporter's scenario with the
+   symptom gone.
+7. **Later pieces** (L only; S and M: None; SIMP-D1-229): the needs rows of the conflict table
+   (section 4, step 2) that name this piece. The implementer builds so that each is there and
+   reports, per need, where it is (file:line) or why it is not.
 
-**Before the dispatch, check your own brief** (no extra agent): is everything that uses the changed
-thing listed? Is the intent stated, and could the implementer tell from it which of two readings is
-meant? Is every acceptance criterion checkable? On L, are the earlier pieces named with their commits?
+**Before the dispatch, check your own brief** (no extra agent; SIMP-D1-226): is everything that uses
+the changed thing listed? Is the intent stated, and could the implementer tell from it which of two
+readings is meant? Is every acceptance criterion checkable? On L, are the earlier pieces named with
+their commits, and the later pieces' needs? On a bug ticket, does The failure carry the reproduction?
+**Then read it once as its reviewer:** what does this brief order that a reviewer will call a
+defect? Take each line that orders something exact (a rule, a value, a wording, a name, a file
+limit, "the same as X", a ruling). Open the code it rests on now: is what the brief says about it
+true? Walk every kind it covers (each kind of failure, each mode, each state): in which one does
+obeying it give a wrong or a silent result? Does the list of files the piece may touch let the
+implementer obey every "reuse" and "do not duplicate" line? Does it agree with every ruling recorded
+on the ticket since the plan? What fails is changed in the brief, ruled and recorded, or asked of
+the user before the dispatch; it is never left for the review to find. Write
+`brief check: <what it changed, or "no change">` in the dispatch note.
 Fix the brief, then dispatch.
 
 The dispatch prompt holds five things only: one line on where the piece fits, the brief's path,
@@ -109,12 +130,21 @@ transcript or an earlier report into a prompt. Never make an agent read a whole 
 
 ## 4. Before the first dispatch of an L ticket
 
+When the cut needs more reading than fits beside the build (a phase, a subsystem not read before),
+send a read-only survey to `researcher` first, from a brief in the scratch folder, with the report as
+a file. The survey proposes; steps 1 to 4 stay yours. What it needs from a command (ticket texts,
+`git log`, `git status`) you put in a file beside the brief first: `researcher` has no shell.
+
 1. Cut the work into at most 3 pieces. One piece is what one implementer can build and one
    reviewer can read in one pass; cut only where a later piece builds on what an earlier one
    produced.
 2. Write the conflict table as a note on the ticket. One row per pair of pieces that share a file or
-   an interface: what the first produces, what the second expects, what you found. One row per piece:
-   whether its own text agrees with itself. A table with no rows is a scan that was not run.
+   an interface, written from the later piece (SIMP-D1-229): first what it needs (every field, every
+   distinction it must show, every failure it must tell apart), then what the earlier piece is
+   briefed to produce, then each need nothing produces. A rule both pieces would apply gets one
+   owner, and the row says how the other gets the answer. "Expects exactly those" is not a row. One
+   row per piece: whether its own text agrees with itself. A table with no rows is a scan that was
+   not run. The needs rows go into the earlier piece's brief under Later pieces (section 3, item 7).
 3. Rule on every conflict before any dispatch, and record each ruling (the record, above).
 4. Decide which pieces get a review of their own: only a piece that introduces an interface, a
    schema or a stored format a later piece builds on. Note the decision on the ticket. Every other
@@ -129,7 +159,8 @@ transcript or an earlier report into a prompt. Never make an agent read a whole 
 2. **Brief** (section 3), then **dispatch** the size's implementer. Every sized launch (implementer,
    reviewer, rechecker) puts the work ticket's id first in its `description`: the agent guard checks the
    size against the first ticket id there, and only with none there against the first in the prompt.
-   Note the dispatch on the ticket (agent id, scratch folder, base).
+   Note the dispatch on the ticket (agent id, scratch folder, base, and the `brief check:` line of
+   section 3).
 3. **The status word** the implementer returns:
    - `DONE`: go on to step 4.
    - `DONE_WITH_CONCERNS`: read the concerns. One about correctness or scope is settled first (on S
@@ -170,13 +201,20 @@ transcript or an earlier report into a prompt. Never make an agent read a whole 
     `/clear`; the next session's digest shows the newest such note on a RESUME line. The line reads
     open, in-progress, blocked and parked tickets only, so the note goes on the ticket that still
     carries work: a note on a ticket closed `done` or `wont_fix` is not shown.
+12. **Live state waits on nothing silent (SIMP-D1-214).** When the change reaches the running system
+    only through a later run or a user action (a timer, a button, a restart, a migration step), the
+    reply to the user names that action, who does it, and the date it must happen by; "on the next
+    run" is not enough when nothing schedules that run. The implementer's report lists it under
+    **Live state**, and the checklist makes it a dated step, never an "expected, do not report"
+    line. (alpaca TBOT-D1-191: five live drones' sell dates waited on a dispatch nothing ran.)
 
 ## 6. After the last piece of an L ticket
 
 One review of the whole ticket by `code-reviewer-l` (`--base` is the commit before the first piece),
 pointed at the open and accepted findings on the ticket and at every piece's Seen, not touched list.
 Then at most 2 fix rounds, each re-checked by `rechecker`, and the three ends above for whatever
-remains.
+remains. A change the user asks for after the final review is a finding with its fix round when it
+is part of this work, or a new ticket; never a fourth piece (SIMP-D1-229).
 
 End with **Rulings I made**: every decision entry written to memory.db for the ticket, in order, each
 with what it costs if wrong. The list comes from memory.db, not from recollection.
@@ -220,6 +258,7 @@ must save their report. A brief with no report path gets the full report in the 
 A report's file name never starts with `report`, `summary`, `findings` or `analysis` (any case):
 Claude Code refuses a subagent's Write of such a `.md` file (seen in 2.1.306, SIMP-D1-137). Name
 it after the piece: `piece-1-report.md`, `review.md`, `final-fix-report.md`.
+The agent guard refuses a launch that names such a file, in the prompt or in a brief file it names (SIMP-D1-196).
 
 ## Evidence before a claim
 
@@ -236,5 +275,5 @@ Copyright (c) 2025 Jesse Vincent. Permission is granted there, free of charge, t
 modify and distribute the software, provided the copyright notice and the permission notice
 are included in all copies or substantial portions; the software is provided "as is",
 without warranty of any kind. The sizing, the strict sequence, the two-round cap and the brief
-sections Why, Who else uses this, Earlier pieces and Seen, not touched are simplex_mind's own
-(SIMP-D1-200).
+sections Why, The failure, Who else uses this, Earlier pieces, Later pieces and Seen, not touched
+are simplex_mind's own (SIMP-D1-200, SIMP-D1-228, SIMP-D1-229).

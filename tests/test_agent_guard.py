@@ -905,6 +905,166 @@ def test_this_repos_prototypers_launch_only_with_a_mark():
             assert got["kind"] == kind, (name, mark, got["message"])
 
 
+# ------------------------------------------------------------------ report names (SIMP-D1-196)
+
+@pytest.mark.parametrize("named, safe", [
+    (".work/X/report-scribe.md", ".work/X/out-report-scribe.md"),
+    ("SUMMARY.md", "out-SUMMARY.md"),
+    ("/tmp/w/Findings_v2.md", "/tmp/w/out-Findings_v2.md"),
+    ("analysis.md.", "out-analysis.md"),
+])
+def test_launch_naming_a_refused_report_file_is_refused(env, named, safe):
+    rc, out = env.run(tool_input={"subagent_type": "scribe", "description": "Record ALPH-D1-001",
+                                  "prompt": f"Do it.\nReport to: {named}\n"})
+    assert rc == 0 and _is_deny(out)
+    assert out["systemMessage"] == "[agent-guard: refused launch of 'scribe': report-name]"
+    assert f"'{safe}'" in _reason(out) and "the prompt" in _reason(out)
+    (row,) = env.launches()
+    assert (row["outcome"], row["reason"]) == ("refused", "report-name")
+    assert env.events()[-1] == ("fired", "launch:scribe:report-name")
+
+
+def test_launch_description_is_scanned_too(env):
+    _, out = env.run(tool_input={"subagent_type": "scribe", "description": "write summary.md",
+                                 "prompt": "x"})
+    assert _is_deny(out) and "the launch description" in _reason(out)
+    assert "'out-summary.md'" in _reason(out)
+
+
+def _brief(env, text, name="brief.md"):
+    path = env.work / "ALPH-D1-001" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_launch_is_refused_through_the_brief_file_it_names(env):
+    """The SIMP-D1-196 case: the prompt names only the brief; the brief names the report."""
+    brief = _brief(env, "# Brief\nDo the work.\nReport file: .work/ALPH-D1-001/report-scribe.md\n")
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": f"Brief: {brief}. Read it first."})
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "report-name"
+    assert f"the brief file {brief}" in _reason(out)
+    assert "'.work/ALPH-D1-001/out-report-scribe.md'" in _reason(out)
+
+
+def test_relative_brief_path_resolves_against_the_launch_cwd(env):
+    _brief(env, "Write the full report to `report.md`\n")
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": "Brief: .work/ALPH-D1-001/brief.md"},
+                     cwd=env.work.parent)
+    assert _is_deny(out) and "'out-report.md'" in _reason(out)
+
+
+def test_brief_that_only_quotes_a_refused_name_launches(env):
+    brief = _brief(env, "The rule forbids `report.md` and `SUMMARY.md`.\n"
+                        "Report to: .work/ALPH-D1-001/piece-1-report.md\n")
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": f"Brief: {brief}"})
+    assert out is None and env.launches()[-1]["outcome"] == "launched"
+
+
+def test_a_report_in_a_scratch_root_is_never_opened_as_a_brief(env):
+    """SIMP-D1-196 F2: a build report that discusses the rule must not block the review launch."""
+    report = _brief(env, "Report file lines quote `analysis.md` and report to findings.md\n",
+                    name="build-report.md")
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": f"Review it. The build: {report}"})
+    assert out is None and env.launches()[-1]["outcome"] == "launched"
+
+
+@pytest.mark.parametrize("name", ["piece-2-brief.md", "Brief-scribe.md", "review-BRIEF.md"])
+def test_any_name_containing_brief_is_read_as_a_brief(env, name):
+    brief = _brief(env, "Report to: summary.md\n", name=name)
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": f"Brief: {brief}"})
+    assert _is_deny(out) and "'out-summary.md'" in _reason(out)
+
+
+def test_brief_outside_every_scratch_root_is_not_read(env):
+    outside = env.tmp / "elsewhere" / "brief.md"
+    outside.parent.mkdir()
+    outside.write_text("Report file: report.md\n", encoding="utf-8")
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": f"Brief: {outside}"})
+    assert out is None
+
+
+def test_oversized_brief_is_not_read(env):
+    brief = _brief(env, "Report file: report.md\n" + "x" * agent_guard.BRIEF_MAX_BYTES)
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": f"Brief: {brief}"})
+    assert out is None
+
+
+@pytest.mark.parametrize("prompt", [
+    "Report to: .work/X/piece-1-report.md", "Write review.md", "final-fix-report.md, please",
+    "Brief: brief.md", "write your report file and reply", "Report file: /no/such/dir/notes.md",
+    "Report to: report.txt", "the reports.md.bak file",
+])
+def test_safe_names_and_prose_launch(env, prompt):
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": prompt})
+    assert out is None, prompt
+    assert env.launches()[-1]["reason"] == "definition-file"
+
+
+def test_own_model_check_comes_before_the_report_name_rule(env):
+    _, out = env.run(tool_input={"subagent_type": "scribe", "prompt": "Report to report.md", "model": "opus"})
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "own-model"
+
+
+def test_report_name_rule_binds_allow_list_types(env):
+    _, out = env.run(tool_input={"subagent_type": "Explore", "prompt": "Report to findings.md"})
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "report-name"
+
+
+def test_report_name_rule_comes_before_the_size_rule(env, sized):
+    _, out = sized("implementer-s", "Build ALPH-T9-003", "Report to: .work/ALPH-T9-003/report.md")
+    assert _is_deny(out) and env.launches()[-1]["reason"] == "report-name"
+
+
+def test_no_roots_reads_no_brief_file(tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text("Report file: report.md\n", encoding="utf-8")
+    got = agent_guard.decide_launch({"subagent_type": "Explore", "prompt": f"Brief: {brief}"}, {},
+                                    lambda t: None)
+    assert got["kind"] == "allow"
+    got = agent_guard.decide_launch({"subagent_type": "Explore", "prompt": f"Brief: {brief}"}, {},
+                                    lambda t: None, roots=[tmp_path])
+    assert (got["kind"], got["reason"]) == ("deny", "report-name")
+
+
+def test_refused_report_paths_are_in_order_without_duplicates():
+    text = "see `report.md`, then (Summary-1.md) and report.md; analysis.md: ok.md review.md"
+    assert agent_guard.refused_report_paths(text) == ["report.md", "Summary-1.md", "analysis.md"]
+    assert agent_guard.refused_report_paths(r"C:\w\X\findings.md") == [r"C:\w\X\findings.md"]
+    assert agent_guard.refused_report_paths("my-report.md reporting.txt") == []
+
+
+@pytest.mark.parametrize("name, safe", [
+    ("report-scribe.md", "out-report-scribe.md"), ("SUMMARY.md", "out-SUMMARY.md"),
+    ("analysis.md", "out-analysis.md"), ("Findings_v2.md", "out-Findings_v2.md"),
+])
+def test_safe_report_name(name, safe):
+    assert agent_guard.safe_report_name(name) == safe
+    assert not agent_guard.REFUSED_REPORT_NAME.match(safe)
+
+
+@pytest.mark.parametrize("agent_type", ["code-reviewer", "scribe", "implementer", "someone-else"])
+def test_subagent_write_to_a_refused_report_name_is_refused(env, agent_type):
+    target = env.work / "X" / "report.md"
+    _, out = env.run("Write", {"file_path": str(target), "content": "x"}, agent_type=agent_type)
+    assert _is_deny(out)
+    assert out["systemMessage"] == (
+        f"[agent-guard: refused a write by '{agent_type}' to a report name Claude Code refuses]")
+    assert f"'{env.work / 'X' / 'out-report.md'}'" in _reason(out)
+    assert env.events()[-1] == ("fired", f"write:{agent_type}:report-name")
+
+
+def test_main_session_write_to_a_report_name_is_untouched(env):
+    _, out = env.run("Write", {"file_path": str(env.work / "X" / "report.md"), "content": "x"})
+    assert out is None and env.events()[-1] == ("skipped", "main-session")
+
+
+def test_subagent_write_to_a_safe_name_goes_on_to_the_scratch_rule(env):
+    _, out = env.run("Write", {"file_path": str(env.work / "X" / "review.md"), "content": "x"},
+                     agent_type="code-reviewer")
+    assert out is None and env.events()[-1] == ("skipped", "write:code-reviewer:report-file")
+
+
 # ------------------------------------------------------------------ plumbing
 
 def test_ungated_tool_and_bad_payload_fail_open(env):

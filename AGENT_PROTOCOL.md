@@ -216,7 +216,7 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 `--user-confirmed` quoting the user's marks. Scaffold the checklist with `checklist_new.py
 --feature <slug> --ticket <ID> --covers <paths>` (records the path), close the round with
 `checklist_complete.py <path> --result "…" --tickets <IDs>` after the user's `_reviewed.md` copy
-comes back (the annotations first: what the user found about this change is a finding on its ticket, `--finding "..." --found-by user`, an entirely new bug its own ticket; then the summary, then the move into `completed/`). Authoring rules: the Checklist Authoring Protocol in CLAUDE.md / AGENTS.md.
+comes back (the annotations first: what the user found about this change is a finding on its ticket, `--finding "..." --found-by user`, an entirely new bug its own ticket; then the summary, then the move into `completed/`). Authoring rules: the Checklist Authoring Protocol, `.claude/skills/checklist-authoring/SKILL.md` (CLAUDE.md and AGENTS.md point to it).
 **Declined before anything ships (SIMP-D2-136, user decision 2026-09-27).** The closure guard
 has no exception. Scaffold a one-box decline checklist with
 `simplex checklist new --feature <slug>-declined --ticket <ID>`: it states what was proposed
@@ -285,7 +285,7 @@ content.)
 7. Task incomplete — work stopped before finishing.
 
 **Session triggers:**
-- **Start**: run `ticket_list.py --status open`, report count + any critical/high items.
+- **Start**: greet the user from the session digest's Latest tickets section; run `ticket_list.py --status open --limit 0` only when the digest is missing or the user asks for the list.
 - When the user asks about tickets without naming a project, ask which project — do not guess.
 - `--all-projects` only on master/develop; with a project active every ticket query scopes to it.
 - **During work**: record findings on the ticket being worked and ticket entirely new bugs as they surface; do not batch at the end.
@@ -297,10 +297,12 @@ Work handed to subagents follows the delegated-work protocol in CLAUDE.md ("Dele
 
 ### 4.2 Memory Protocol
 
-**Load at session start:**
-```bash
-python3 src/utils/agent_skills/memory/memory_read.py --format markdown
-```
+**Session start runs no memory command.** The digest (Session Start Protocol, step 1) carries
+the newest decisions; search with `hybrid_search.py` when a request may depend on a recorded
+decision (the note below). `memory_read.py --format markdown` is a manual dump of MEMORY.md,
+the whole systems.md and the daily logs of today and yesterday, every scope; it prints no
+memory.db entry without `--include-db`. To check that a write landed, use
+`memory_read.py --id <ID>` or a search, never a grep of the dump (SIMP-D1-105).
 
 **Write a memory entry:**
 ```bash
@@ -377,14 +379,14 @@ Use `--paths` to stage specific files only.
 
 ### 4.4 Response Summary Block
 
-Append this block after **every** response that makes changes:
+Append this block to **every** reply to the user, also when nothing was changed:
 
 ```
 ---
 **Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items, anything actionable — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`

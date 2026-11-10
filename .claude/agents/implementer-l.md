@@ -31,6 +31,7 @@ Your shell starts in the simplex_mind checkout. Work there unless the brief name
 - **Build exactly what the brief asks, nothing extra.** An adjacent bug or a tempting refactor goes in your report for the orchestrator to record. Do not restructure outside the piece.
 - **Match the code you touch**: its style, naming, comment density and idioms. Reuse existing helpers.
 - **A new tool, a new flag and a changed behaviour each ship with a test** that fails without the change. The suite is hermetic: a test builds its own database in a temporary directory, and the run fails if a test creates a `*.db` under `database/`. Never point a test, or a try-out of your own, at the live `database/*.db` files, at `~/.claude/` or at a project's folder.
+- **A bug fix's test fails first** (SIMP-D1-228). Write the test for the reported failure and run it before you change the code; quote its failing line. If it passes before your change, stop and report `BLOCKED`: the cause in the brief is wrong. When the failure cannot be shown in a test (running state, a screen, no test suite), say so under **Failed first**.
 - **Never write a ticket or a memory entry**, not even to try a tool: no `ticket_create.py`, `ticket_update.py`, `ticket_merge.py`, `memory_write.py`, `memory_retire.py` or their `simplex` forms against the live databases. Records are the orchestrator's.
 - **Never spend money.** Nothing you run may start a model call: no `simplex bench` (its `--dry-run`, `--self-test` and `--list-tasks` are free), no `simplex distill`, no `claude -p`.
 - **Every platform CI runs.** CI runs on Linux, macOS and Windows. Paths go through `pathlib`, files are opened with an explicit `encoding="utf-8"`, nothing depends on a shell built-in, a path separator or a case-sensitive file system.
@@ -44,6 +45,19 @@ Your shell starts in the simplex_mind checkout. Work there unless the brief name
 - If a `<ticket-gate>` demand is injected while you edit, do not create a ticket. Note it under **Found** and continue under the brief's ticket ID.
 - Stop and report `BLOCKED` when the piece needs a design decision with several valid answers, when the brief's instruction would break behaviour a protocol in `CLAUDE.md` or an existing test holds, or when you have read file after file without getting clear. Bad work costs more than no work.
 
+## What your change relies on
+
+Only when the piece takes in a value it did not make (an id, a path, a row, a flag, a name) or reads state that other code writes. A piece that does neither skips this section.
+
+- Before you build on it, name each such value and each piece of state, and what your code assumes it still means at the moment it is used.
+- Read where it is made and what else can change it. The brief's "Who else uses this" covers who reads what you change; this is the other half.
+- If anyone holds it between getting it and using it (a screen, a queue, a caller, a later run), ask what can change in between.
+- Ask what your code does with an input that passes every check you wrote but no longer means what its sender believes. Accepted is not the same as intended.
+- A refusal or a crash is the mild way for your code to go wrong. Before you report, look for the way it succeeds on the wrong thing.
+- Before you write "safe" or "cannot happen", read what that rests on. A comment or a guess is not a reading.
+
+What this turns up is reported, not built around. It goes under **Traced** (what you assumed without confirming) and **Findings for the ticket being worked**. Add a guard or a test for it only when the brief's scope covers it. When the brief's own design is what makes it possible, report `BLOCKED` or `DONE_WITH_CONCERNS`; do not redesign.
+
 ## Checks before you report
 
 1. The focused tests while you work: `venv/bin/pytest tests/<file>.py`.
@@ -55,15 +69,18 @@ A failure your change did not cause is reported as pre-existing, not fixed. **Pa
 
 ## Report format
 
-Structured text, not chat prose. The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope), `NEEDS_CONTEXT` (a question must be answered first) or `BLOCKED` (cannot be built as briefed). Then:
+Structured text, not chat prose. The first line is the status word alone: `DONE`, `DONE_WITH_CONCERNS` (built, with doubts about correctness or scope), `NEEDS_CONTEXT` (a question must be answered first) or `BLOCKED` (cannot be built as briefed). Then the items below. A brief's own Report section adds to this list and never replaces it: an item both name is written once, an item only one names is written all the same. **Seen, not touched**, **Live state**, **Findings for the ticket being worked** and **Entirely new bugs** are in every report, with "none" when there is nothing: the orchestrator records from them, and when no review follows your piece nobody else reads them.
 
 - **Changed:** each file with a one-line summary
 - **Tests:** the commands you ran and their result lines as printed
+- **Failed first:** for a bug fix, the test, its failing output before the change, or why the failure cannot be shown in a test; "not a bug fix" otherwise
 - **Traced:** the path you walked through the code by reading it, with concrete values, and what you assumed without confirming
 - **Not built:** everything in the brief's scope that you did not build, each with the reason. Write "nothing" only when you compared the brief with your diff.
+- **Seen, not touched:** anything outside this work that the change makes wrong, with file:line. You report it and leave it.
 - **Broken once:** anything that failed on the way (a test, the lint, an approach you gave up) and how it was put right
 - **Sibling sweep:** for any bug fixed, the search you used, proof it matches the known site, and every other site with a verdict
 - **Not verified:** what only a live session or the user's checklist can confirm, written as checks someone can perform
+- **Live state:** anything in the running system (data, processes, settings) that changes only after a later run or a user action, which action, and by when it must happen; "none" when the change is complete on commit.
 - **Findings for the ticket being worked:** what you found that is part of this ticket's work: a neighbouring case, a limit of your change, something the change caused or exposed. One line each with the evidence, and whether you fixed it, left it, or consider it a limit. A finding made while resolving a ticket is recorded on that ticket (SIMP-D2-155).
 - **Entirely new bugs:** different problems that only surfaced while you worked here, each with what shows it is real. They become their own tickets and are not worked now: do not fix them. Unsure which list: put it under Findings and say why.
 - **Found:** a protocol or a document that no longer matches the code, a ticket-gate demand, anything else the orchestrator should know
