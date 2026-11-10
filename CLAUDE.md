@@ -899,8 +899,8 @@ is written at the moment it happens, never in a batch at the end:
   on what its coworkers built).
 - **The procedure** (sizing, briefs with Why / The failure / Who else uses this / Earlier pieces /
   Later pieces / Seen, not touched, the brief self-check, the review with two verdicts, the
-  two-round fix loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`. Load it before the first dispatch of any delegated
-  ticket. The brain's own code is built by `implementer-<size>` (SIMP-D1-085); the orchestrator
+  two-round fix loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`.
+  Load it before the first dispatch of any delegated ticket. The brain's own code is built by `implementer-<size>` (SIMP-D1-085); the orchestrator
   builds only an edit of a few lines that needs no new test. A project's code goes to the
   implementer its manifest defines (generated as `<project>--<name>`, with `-s/-m/-l` variants when
   its role file declares sizes), else to the generic `project-implementer-<size>` (SIMP-D2-177).
