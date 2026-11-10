@@ -216,7 +216,7 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 `--user-confirmed` quoting the user's marks. Scaffold the checklist with `checklist_new.py
 --feature <slug> --ticket <ID> --covers <paths>` (records the path), close the round with
 `checklist_complete.py <path> --result "…" --tickets <IDs>` after the user's `_reviewed.md` copy
-comes back (the annotations first: what the user found about this change is a finding on its ticket, `--finding "..." --found-by user`, an entirely new bug its own ticket; then the summary, then the move into `completed/`). Authoring rules: the Checklist Authoring Protocol in CLAUDE.md / AGENTS.md.
+comes back (the annotations first: what the user found about this change is a finding on its ticket, `--finding "..." --found-by user`, an entirely new bug its own ticket; then the summary, then the move into `completed/`). Authoring rules: the Checklist Authoring Protocol, `.claude/skills/checklist-authoring/SKILL.md` (CLAUDE.md and AGENTS.md point to it).
 **Declined before anything ships (SIMP-D2-136, user decision 2026-09-27).** The closure guard
 has no exception. Scaffold a one-box decline checklist with
 `simplex checklist new --feature <slug>-declined --ticket <ID>`: it states what was proposed

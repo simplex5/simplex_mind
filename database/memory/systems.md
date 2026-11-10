@@ -283,7 +283,7 @@ master merge, push_guard denies pushing a master that carries it, doctor warns (
 any other branch prints a skip line unless `--paths` forces it (SIMP-D2-123); the digest's
 AWAITING list says `…and N more` when capped (SIMP-D2-135: 116 awaiting rendered as 50). Rounds 1–4 of the backlog sweep were migrated into the tree as
 completed history. CLAUDE.md and AGENTS.md carry the two MANDATORY sections (user-facing rule,
-authoring protocol). Rounds 05–18 on 2026-09-06 grew the authoring protocol to 13 items from
+authoring protocol). Since 2026-11-09 (SIMP-D1-219) the 15 authoring rules live in one file, `.claude/skills/checklist-authoring/SKILL.md`, loaded when a checklist is written; CLAUDE.md and AGENTS.md keep the heading and a pointer. Rounds 05–18 on 2026-09-06 grew the authoring protocol to 13 items from
 the defects they surfaced: copy-paste-runnable commands (SIMP-D2-096), a Pass line false before
 and true after the action and no `-q` on pytest (SIMP-D2-105), preconditions that survive until
 the user reaches the step (SIMP-D2-110), evidence anchored to the run with loud failure and

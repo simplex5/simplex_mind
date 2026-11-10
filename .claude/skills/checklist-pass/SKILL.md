@@ -50,7 +50,7 @@ script refuses any other root inside the live brain.
   is readable from the page (headless Chrome).
 - **Leave for the user:** looks, physical feel, the user's own desktop or terminal, interactive-only actions such
   as `/clear`, and real subagent launches that would spend at that agent's model.
-- **A step for another OS is stale text (CLAUDE.md checklist rule 15, user decision 2026-10-29).** A checklist holds
+- **A step for another OS is stale text (checklist-authoring rule 15, user decision 2026-10-29).** A checklist holds
   steps only for the OS it was authored on. Move such a step to Known limits as `Not tested on <OS>: <what it would
   check>` (section 4), never leave it as a box for the user. (SIMP-L3-010 B1: a Windows step in a Linux checklist,
   run on Linux.)
@@ -60,7 +60,7 @@ script refuses any other root inside the live brain.
   and the cleanup step after it says to run it even when it already shows the agent's mark. Correct the step as in
   section 4 before sending marks. (Checklist 08 of 2026-10-21: B1's `simplex project add` ran only in the sandbox,
   so the user's C1 `simplex project use` said unknown project.)
-- **Each step in its own empty shell (CLAUDE.md checklist rule 14, user decision 2026-10-23).** Run every step's
+- **Each step in its own empty shell (checklist-authoring rule 14, user decision 2026-10-23).** Run every step's
   block in a separate `env -i HOME="$HOME" SB="$SB" PATH=/usr/bin:/bin bash --noprofile --norc -c '…'`, with the block's first
   line translated for the sandbox (`cd <brain> && source venv/bin/activate` becomes `source $SB/env.sh`; the
   variables it sets stay as written). Never set a variable outside the block, never run several steps in one shell,
@@ -103,6 +103,7 @@ When the code is right but a step's quoted text, count, path or command is out o
 - re-check the corrected step;
 - record a fixed finding on the step's ticket;
 - mark it `[agent] PASS (after the step's stale text was corrected): …` in the results file.
+- a corrected step meets the authoring rules like a new one (rule 6): load the `checklist-authoring` skill before the first correction of a pass.
 
 Corrections are the only edits the pass makes to a checklist.
 
