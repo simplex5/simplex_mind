@@ -106,14 +106,19 @@ At the start of every new session:
    ```bash
    python3 src/utils/agent_skills/memory/session_digest.py
    ```
-   This outputs: the branch, with a `RESUME: <ID> (<title>), noted <UTC time>: <note>` line under it when an open, in-progress, blocked or parked ticket carries a note starting `HAND-OVER:` from the last 7 days (the newest one, cut at 300 characters; read that ticket's notes first), open tickets (count + critical/high, open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line — open considerations are left out of `Open: N`, SIMP-D2-157 — open findings, AWAITING YOUR CONFIRMATION with checklist paths — capped at 50 rows; a longer queue ends with `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / memory-sweep queues when non-empty.
+   This outputs: the branch, with a `RESUME: <ID> (<title>), noted <UTC time>: <note>` line under it when an open, in-progress, blocked or parked ticket carries a note starting `HAND-OVER:` from the last 7 days (the newest one, cut at 300 characters; read that ticket's notes first), a `## Latest tickets` section (the 5 most recently updated active tickets, each with a one-line brief, and how many wait on the user's confirmation), open tickets (count + critical/high, open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line — open considerations are left out of `Open: N`, SIMP-D2-157 — open findings, AWAITING YOUR CONFIRMATION with checklist paths — capped at 50 rows; a longer queue ends with `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135), pending checklists, recent decisions, active systems, recent git commits, and the pending distiller / memory-sweep queues when non-empty.
 
 2. **Load project config:**
    The digest from step 1 already includes the active project's ref file verbatim under a `[ref-file: … injected — N lines]` marker. Follow it. Only if that says MISSING or none, read `projects.yaml` and `<path>/<ref_file>` yourself and run `doctor.py`.
    **On `master` or `develop` with no `active_project` setting:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
 
-3. **Report readiness:**
-   Report the open ticket count, any critical/high items, and confirm which project is active (or that you're on master with no active project).
+3. **Greet the user — the first reply of every session:**
+   Open the first reply with the digest's `## Latest tickets` section in plain words, like a
+   secretary at the start of the day: the 5 most recently updated active tickets, one line each on
+   where it stands, how many wait on the user's confirmation, and the RESUME line when there is
+   one; then which project is active (or that none is). This holds when the first message is a
+   task: the greeting comes first, in two to eight lines under a **Latest:** heading, then the
+   task. Name a critical ticket from the Tickets section when there is one.
 
 ---
 
@@ -196,10 +201,12 @@ User-facing reports, checklists, and summaries are **outputs, never state** — 
 the user, then never re-read them to reconstruct decisions, queues, or blockers. That state
 lives in memory.db and tickets.db (SIMP-D2-017).
 
-**Load at session start:**
-```bash
-python3 src/utils/agent_skills/memory/memory_read.py --format markdown
-```
+**Session start runs no memory command.** The digest (Session Start Protocol, step 1) carries
+the newest decisions; search with `hybrid_search.py` when a request may depend on a recorded
+decision (the note below). `memory_read.py --format markdown` is a manual dump of MEMORY.md,
+the whole systems.md and the daily logs of today and yesterday, every scope; it prints no
+memory.db entry without `--include-db`. To check that a write landed, use
+`memory_read.py --id <ID>` or a search, never a grep of the dump (SIMP-D1-105).
 
 **Write a memory entry:**
 ```bash
@@ -218,8 +225,8 @@ everywhere). A write takes the session's scope: the active project, else `simple
 its own SQLite store: a project's at `<project>/database/memory.db` beside its tickets.db,
 `simplex_mind`'s at `database/memory.db`, `you` at `database/memory/you.db`. Until
 `simplex memory split --apply` has run on a computer, its memories stay in the one combined file
-`database/memory/memory.db`, and every tool reads that. Listings (`memory_read.py`, the digest,
-MEMORY.md) show the session's scope plus `you`; recall and search read every scope.
+`database/memory/memory.db`, and every tool reads that. Listings (`memory_read.py --include-db`,
+the digest, MEMORY.md) show the session's scope plus `you`; recall and search read every scope.
 
 **Write with ticket cross-reference:**
 ```bash
@@ -377,7 +384,7 @@ project on and pushes.
   option — but not the default.
 
 **Session cadence:**
-- **Start**: load memories via `memory_read.py`
+- **Start**: nothing to run beyond the digest (Session Start Protocol, step 1)
 - **Every 5 completed tickets**: write a brief session progress summary (no hook enforces this outside Claude Code)
 - **Wrap-up**: when the user signals the session is ending ("wrap up", "done for now", etc.)
   or before any end-of-session push, summarize key decisions, preferences learned, and systems
@@ -686,7 +693,7 @@ review `ticket_list.py --group-by subject` / `--epics` when the user asks how th
 
 ### Session triggers
 
-- **Start**: run `ticket_list.py --status open` (targets active project by default), report count + critical/high items.
+- **Start**: the greeting of Session Start Protocol step 3, from the digest. Run `ticket_list.py --status open --limit 0` only when the digest is missing, says `Open: UNAVAILABLE`, or the user asks for the list.
 - **Scoping rule**: Only use `--all-projects` when on the main simplex_mind branch (no active project). When a project is active, all ticket queries scope to that project only.
 - **During work**: record findings on the ticket being worked and ticket entirely new bugs as they surface — do not batch at the end.
 - **End**: summarise tickets created and findings recorded this session by ID and title.

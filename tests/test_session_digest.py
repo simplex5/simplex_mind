@@ -182,7 +182,8 @@ def test_main_hook_mode_emits_envelope_plain_mode_does_not(monkeypatch, fake_pro
     (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
     session_digest.main(["--hook"])
     out = json.loads(capsys.readouterr().out)
-    assert out["systemMessage"].startswith("[ref-file: ") and "injected — 1 lines]" in out["systemMessage"]
+    last = out["systemMessage"].splitlines()[-1]     # the greeting above it (SIMP-D1-217)
+    assert last.startswith("[ref-file: ") and last.endswith("injected — 1 lines]")
     assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     assert "<project-ref-file" in out["hookSpecificOutput"]["additionalContext"]
     session_digest.main([])
@@ -717,7 +718,7 @@ def test_hook_in_setting_mode_stamps_exports_and_names_the_project(setting_env):
     assert setting_env.env_file.read_bytes() == b"export SIMPLEX_PROJECT=beta\n"
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "Branch: `alpha-branch`\n" + PROJECT_LINE.format("beta") + "\n" in ctx
-    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() in out["systemMessage"]   # the stamped project's ref
+    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() in out["systemMessage"].splitlines()[-1]   # the stamped project's ref
     assert ("## Active Systems\n- **Brain Tool**: Does brain things.\n\n### beta (simplex-systems.md)\n"
             "- (no simplex-systems.md in beta)\n") in ctx
     assert setting_env.resolver.active_source() == "session"
@@ -780,6 +781,7 @@ def test_branch_mode_is_inert(setting_env, monkeypatch):
     setting_env.resolver.use_session(None)
     off = setting_env.hook("sd-7")
     assert off["systemMessage"] == out["systemMessage"]
+    assert out["systemMessage"].splitlines()[-1].startswith("[ref-file: ")
     body = lambda o: o["hookSpecificOutput"]["additionalContext"].split("\n", 1)[1]  # noqa: E731 (minus the clock)
     assert body(off) == body(out)
 
@@ -1101,7 +1103,8 @@ def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_size
     assert directive in ctx and ctx.index(directive) + len(directive) < 2000
     assert ctx.index(directive) < ctx.index("## Tickets")
     assert REF_SENTINEL not in ctx and "<project-ref-file" not in ctx and "## Project Ref File" not in ctx
-    assert out["systemMessage"] == f"[ref-file: {shown} — 434 lines, too large to inject: the agent must Read it]"
+    assert out["systemMessage"].splitlines()[-1] == \
+        f"[ref-file: {shown} — 434 lines, too large to inject: the agent must Read it]"
     # what must survive the shrinking
     assert "## Memory Sweep" in ctx and "PENDING RETIRE CANDIDATES: 2" in ctx
     assert "## Environment" in ctx and "INGEST STALE" in ctx
@@ -1132,7 +1135,7 @@ def test_a_ref_file_that_fits_leaves_the_hook_output_as_it_was(monkeypatch, fake
     out = _hook_run(monkeypatch, capsys, sid="d176-small")
     body = lambda s: s.split("\n", 1)[1]  # noqa: E731 (minus the clock)
     assert body(out["hookSpecificOutput"]["additionalContext"]) == body(text)
-    assert out["systemMessage"] == marker and marker.endswith("injected — 2 lines]")
+    assert out["systemMessage"].splitlines()[-1] == marker and marker.endswith("injected — 2 lines]")
     assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-small") == {"mode": "inline"}
 
 
@@ -1343,3 +1346,255 @@ def test_fast_line_failure_never_breaks_the_ticket_section(monkeypatch):
     monkeypatch.setattr(session_digest, "_ticket_list", fake)
     lines = session_digest.generate_digest().splitlines()
     assert "Open: 0" in lines and not any(x.startswith("FAST") for x in lines)
+
+
+# ── SIMP-D1-217: the session-start greeting, latest tickets with a brief ─────
+
+def _latest_stub(by_status, fail=None):
+    """A _ticket_list stub: {status: [ticket dict]}; `fail` names a status whose query fails."""
+    def fake(**kw):
+        if kw.get("status") == fail:
+            return {"success": False, "error": "no such table: tickets"}
+        rows = [] if kw.get("ticket_type") else by_status.get(kw.get("status"), [])
+        return {"success": True, "total": len(rows), "tickets": rows}
+    return fake
+
+
+def _t(tid, updated, title="T", notes=None, description=None, ticket_type="task"):
+    return {"id": tid, "title": title, "priority": "low", "updated_at": updated, "notes": notes,
+            "description": description, "ticket_type": ticket_type}
+
+
+def _rows(section):
+    return [ln for ln in section.splitlines() if ln.startswith("  ") and ". " in ln[:6]]
+
+
+def test_latest_tickets_are_the_five_newest_across_the_four_statuses(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-01 10:00:00"), _t("X-2", "2026-11-07 10:00:00"),
+                 _t("X-9", "2026-11-09 10:00:00", ticket_type="consideration")],
+        "in_progress": [_t("X-3", "2026-11-08 10:00:00")],
+        "blocked": [_t("X-4", "2026-11-05 10:00:00"), _t("X-5", "2026-11-06 10:00:00")],
+        "pending_user_verification": [_t("X-6", "2026-11-04 10:00:00")],
+        "done": [_t("X-7", "2026-11-09 11:00:00")],
+        "merged": [_t("X-8", "2026-11-09 12:00:00")]}))
+    latest = session_digest._get_latest_tickets()
+    assert latest["error"] is None and latest["waiting"] == 1
+    assert [t["id"] for t in latest["tickets"]] == ["X-3", "X-2", "X-5", "X-4", "X-6"]
+    lines = session_digest._latest_lines(latest, "simplex_mind")
+    assert lines[0] == "Latest tickets (simplex_mind):"
+    assert lines[1:6] == ["  1. X-3 · in progress · T", "  2. X-2 · open · T", "  3. X-5 · blocked · T",
+                          "  4. X-4 · blocked · T", "  5. X-6 · waiting on you · T"]
+
+
+def test_latest_ties_go_to_the_higher_id_and_the_title_is_cut_at_70(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-01 10:00:00", title="word " * 30),
+                 _t("X-2", "2026-11-01 10:00:00")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[1] == "  1. X-2 · open · T"
+    title = lines[2].split(" · open · ", 1)[1]
+    assert title.endswith("…") and len(title) <= 70 and title.startswith("word word")
+
+
+def test_latest_brief_is_the_newest_note_with_hand_over_kept_and_cut_at_110(monkeypatch):
+    notes = (f"[{_stamp(2)}] An old note.\n\n"
+             f"[{_stamp(1)}] HAND-OVER: piece 1 done.\nNext:   piece 2.")
+    long_notes = f"[{_stamp(1)}] " + "word " * 60
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-03 10:00:00", notes=notes),
+                 _t("X-2", "2026-11-02 10:00:00", notes=long_notes),
+                 _t("X-3", "2026-11-01 10:00:00", description="\nFirst line here.\nSecond line.")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[2] == "     HAND-OVER: piece 1 done. Next: piece 2."
+    brief = lines[4].strip()
+    assert brief.endswith("…") and len(brief) <= 110 and brief.startswith("word word")
+    assert lines[6] == "     First line here."
+
+
+def test_latest_row_without_notes_or_description_has_no_brief_line(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-02 10:00:00"), _t("X-2", "2026-11-01 10:00:00", description="D")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines == ["Latest tickets (p):", "  1. X-1 · open · T", "  2. X-2 · open · T", "     D"]
+
+
+def test_waiting_line_only_when_tickets_wait_on_the_user(monkeypatch):
+    parked = [_t(f"X-{i}", "2026-11-01 10:00:00") for i in range(12)]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _latest_stub({"pending_user_verification": parked}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert len(_rows("\n".join(lines))) == 5
+    assert lines[-1] == ("Waiting on you: 12 to confirm — "
+                         "simplex ticket list --status pending_user_verification")
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _latest_stub({"open": [_t("X-1", "2026-11-01 10:00:00")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert not any(ln.startswith("Waiting on you") for ln in lines)
+
+
+def test_no_active_tickets_is_none_open_and_a_broken_list_is_one_error_line(monkeypatch):
+    assert session_digest._latest_lines(session_digest._get_latest_tickets(), "p") == \
+        ["Latest tickets (p): none open."]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _latest_stub({"open": [_t("X-1", "2026-11-01 10:00:00")]}, fail="blocked"))
+    latest = session_digest._get_latest_tickets()
+    assert latest["tickets"] == [] and latest["error"]
+    assert session_digest._latest_lines(latest, "p") == [
+        "Latest tickets (p): unavailable — no such table: tickets (run simplex doctor)"]
+    monkeypatch.setattr(session_digest, "_ticket_list", _raise)
+    latest = session_digest._get_latest_tickets()
+    assert latest["tickets"] == [] and "db exploded" in latest["error"]
+    out = session_digest.generate_digest()
+    assert "## Latest tickets (simplex_mind)\nunavailable — RuntimeError: db exploded (run simplex doctor)\n" in out
+
+
+def test_digest_has_latest_tickets_before_tickets_without_the_resume_line(monkeypatch):
+    noted = f"[{_stamp(0.1)}] HAND-OVER: piece 1 done."
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "in_progress": [_t("X-3", "2026-11-08 10:00:00", notes=noted)],
+        "pending_user_verification": [_t("X-6", "2026-11-04 10:00:00")]}))
+    out = session_digest.generate_digest()
+    assert out.index("## Latest tickets (simplex_mind)") < out.index("## Tickets")
+    section = out.split("## Latest tickets (simplex_mind)\n", 1)[1].split("\n\n", 1)[0]
+    assert section.splitlines() == [
+        "  1. X-3 · in progress · T", "     HAND-OVER: piece 1 done.",
+        "  2. X-6 · waiting on you · T",
+        "Waiting on you: 1 to confirm — simplex ticket list --status pending_user_verification"]
+    assert out.count("RESUME:") == 1 and "RESUME:" not in section
+    assert "## Latest tickets (simplex_mind)\nnone open.\n" in _empty_digest(monkeypatch)
+
+
+def _empty_digest(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({}))
+    return session_digest.generate_digest()
+
+
+def test_latest_tickets_name_the_active_project(monkeypatch, fake_projects):
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    a = ticket_db.create_ticket("task", "Rebuild the gate", target="alpha", description="Why it is.")["id"]
+    ticket_db.append_note(a, "Review dispatched.")
+    out = session_digest.generate_digest()
+    section = out.split("## Latest tickets (alpha)\n", 1)[1].split("\n\n", 1)[0]
+    assert section.splitlines() == [f"  1. {a} · open · Rebuild the gate", "     Review dispatched."]
+
+
+def test_hook_greeting_leads_the_system_message_and_the_marker_is_last(monkeypatch, fake_projects,
+                                                                       on_branch, capsys):
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    fresh = _stamp(0.1)
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "in_progress": [_t("X-3", "2026-11-08 10:00:00", notes=f"[{fresh}] HAND-OVER: " + "w " * 200)],
+        "pending_user_verification": [_t("X-6", "2026-11-04 10:00:00")]}))
+    calls = []
+    real = session_digest._get_latest_tickets
+    monkeypatch.setattr(session_digest, "_get_latest_tickets", lambda: calls.append(1) or real())
+    out = _hook_run(monkeypatch, capsys, sid="d217")
+    _, marker = session_digest.ref_section()
+    lines = out["systemMessage"].splitlines()
+    assert lines[0] == "Latest tickets (alpha):" and lines[1] == "  1. X-3 · in progress · T"
+    assert lines[4] == "Waiting on you: 1 to confirm — simplex ticket list --status pending_user_verification"
+    assert lines[5].startswith("RESUME: X-3 (T)") and lines[5].endswith("…") and len(lines[5]) <= 200
+    assert lines[-1] == marker and len(lines) == 7
+    assert calls == [1]                                     # one ticket read per hook run
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "## Latest tickets (alpha)" in ctx and session_digest.hook_text_len(ctx) <= session_digest.HOOK_TEXT_BUDGET
+
+
+def test_greeting_cap_drops_rows_then_the_resume_line_and_keeps_the_marker(monkeypatch):
+    long = "x" * 600
+    data = {"latest": {"tickets": [{"id": f"X-{i}", "status": "open", "title": "T", "brief": long}
+                                   for i in range(5)], "waiting": 0, "error": None},
+            "latest_label": "p", "resume": "RESUME: X-0 (T), noted 2026-11-09 10:00 UTC: " + "r" * 300}
+    marker = "[ref-file: none — branch develop, no active project]"
+    text = session_digest._greeting(data, marker)
+    lines = text.splitlines()
+    assert len(text) <= session_digest.GREETING_MAX_CHARS and lines[-1] == marker
+    assert len(_rows(text)) == 2 and lines[-2].startswith("RESUME:")      # rows go first, from the end
+    assert lines[1].startswith("  1. X-0 ") and lines[3].startswith("  2. X-1 ")
+    data["latest"]["tickets"] = [dict(t, brief="y" * 1990) for t in data["latest"]["tickets"]]
+    text = session_digest._greeting(data, marker)
+    assert len(text) <= session_digest.GREETING_MAX_CHARS and text.splitlines()[-1] == marker
+    assert len(_rows(text)) == 0 and text.splitlines()[-2].startswith("RESUME:")
+    big = "[ref-file: " + "m" * 1800 + "]"                                  # no room left for the resume
+    data["latest"]["tickets"] = [dict(t, brief="") for t in data["latest"]["tickets"]]
+    text = session_digest._greeting(data, big)
+    assert len(text) <= session_digest.GREETING_MAX_CHARS and text.splitlines()[-1] == big
+    assert "RESUME:" not in text and len(_rows(text)) == 5                 # rows back once it is cut
+    huge = "[ref-file: " + "m" * 2100 + "]"
+    assert session_digest._greeting(data, huge) == huge                   # the marker always stays
+
+
+def test_a_failing_greeting_leaves_the_marker(monkeypatch, fake_projects, on_branch, capsys):
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    monkeypatch.setattr(session_digest, "_greeting", _raise)
+    out = _hook_run(monkeypatch, capsys, sid="d217-f")
+    assert out["systemMessage"] == session_digest.ref_section()[1]
+
+
+def test_latest_brief_skips_notes_a_tool_wrote_by_itself(monkeypatch):
+    notes = (f"[{_stamp(3)}] An old human note.\n\n"
+             f"[{_stamp(2)}] Dispatched implementer-m (agent abc), scratch .work/X-1/.\n\n"
+             f"[{_stamp(1)}] Memory entry (decision): a ruling.\n\n"
+             f"[{_stamp(0.5)}] Fast build: unchecked since 5cf7407\n\n"
+             f"[{_stamp(0.4)}] MERGED IN X-9 as finding F2 [open] — \"t\".")
+    only_auto = (f"[{_stamp(2)}] Re-typed bug -> task\n\n"
+                 f"[{_stamp(1)}] UN-MERGED X-4 (was finding F1, now open)")
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-03 10:00:00", notes=notes),
+                 _t("X-2", "2026-11-02 10:00:00", notes=only_auto, description="What it is.")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[2] == "     Dispatched implementer-m (agent abc), scratch .work/X-1/."   # people write those
+    assert lines[4] == "     What it is."
+
+
+def test_latest_brief_without_the_prefix_list_skips_nothing(monkeypatch):
+    monkeypatch.setattr(session_digest, "AUTO_NOTE_PREFIXES", ())     # the import failed
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-03 10:00:00", notes=f"[{_stamp(1)}] Memory entry (event): x")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[2] == "     Memory entry (event): x"
+
+
+def test_every_note_the_ticket_tools_write_by_themselves_has_a_listed_prefix(fake_projects):
+    """The prefix list is the writers' own text: a new automatic note must join it."""
+    from pathlib import Path
+    from tickets import ticket_db
+    prefixes = ticket_db.AUTO_NOTE_PREFIXES
+    assert session_digest.AUTO_NOTE_PREFIXES == prefixes
+    fast = ticket_db.create_ticket("feature", "Fast idea", target="alpha", fast="5cf7407")["id"]
+    assert ticket_db.update_ticket(fast, target="alpha", fast_base="none")["success"] is True
+    bug = ticket_db.create_ticket("bug", "Reported", target="alpha", origin="user_report")["id"]
+    assert ticket_db.update_ticket(bug, target="alpha", ticket_type="task",
+                                   user_confirmed="yes make it a task")["success"] is True
+    closed = ticket_db.create_ticket("bug", "Closed", target="alpha", origin="user_report")["id"]
+    assert ticket_db.update_ticket(closed, target="alpha", status="done",
+                                   user_confirmed="it works")["success"] is True
+    parent = ticket_db.create_ticket("task", "Parent", target="alpha")["id"]
+    child = ticket_db.create_ticket("task", "Child", target="alpha")["id"]
+    assert ticket_db.merge_ticket(child, parent, target="alpha")["success"] is True
+    assert ticket_db.unmerge_ticket(child, target="alpha")["success"] is True
+    written = []
+    for tid in (fast, bug, closed, parent, child):
+        written += [text for _, text in session_digest._NOTE_RE.findall(
+            ticket_db.get_ticket(tid, target="alpha")["ticket"]["notes"] or "")]
+    assert len(written) >= 9
+    assert [w for w in written if not w.startswith(prefixes)] == []
+    for start in ("Fast build", "Fast mark cleared", "Re-typed", "RE-TYPE CONFIRMED", "CLOSURE CONFIRMED",
+                  "MERGED into", "MERGED IN", "UN-MERGED"):
+        assert any(w.startswith(start) for w in written), start
+    # memory_write.py's --ticket note (it needs a memory store to run, so its text is read)
+    source = (Path(session_digest.__file__).parent / "memory_write.py").read_text(encoding="utf-8")
+    assert 'f"Memory entry ({args.type}): {snippet}"' in source and "Memory entry (" in prefixes
+
+
+def test_greeting_with_every_row_dropped_points_at_the_digest():
+    data = {"latest": {"tickets": [{"id": "X-1", "status": "open", "title": "T", "brief": "b" * 100}],
+                       "waiting": 0, "error": None}, "latest_label": "p", "resume": ""}
+    marker = "[ref-file: " + "m" * 1880 + "]"
+    lines = session_digest._greeting(data, marker).splitlines()
+    assert lines == ["Latest tickets (p): see the digest.", marker]

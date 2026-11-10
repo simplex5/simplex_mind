@@ -99,7 +99,7 @@ Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, 
 
 ### Readers
 
-- `memory_read.py` — session-start loader (MEMORY.md + daily logs + optional DB entries); `--id` prints one entry with its supersede chain
+- `memory_read.py` — manual dump (MEMORY.md + daily logs + optional DB entries); `--id` prints one entry with its supersede chain
 - `hybrid_search.py` — semantic + keyword search across entries
 - `semantic_search.py`
 - `memory_recall.py` (hook), `session_digest.py` (Recent Decisions by `authored_at`), `protocol_gate.py` (cadence via `MAX(created_at)`), `memory_sweep.py` (candidate scan), `memory_sync.py` (AUTO-SYNC block)

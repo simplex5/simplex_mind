@@ -220,7 +220,7 @@ src/utils/agent_skills/
 ├── memory/
 │   ├── memory_db.py         # SQLite CRUD
 │   ├── memory_write.py      # Write to logs + DB (auto project:<name> tag)
-│   ├── memory_read.py       # Load memory at session start
+│   ├── memory_read.py       # Manual dump: MEMORY.md + systems.md + daily logs; --id shows one entry
 │   ├── memory_sync.py       # Regenerate MEMORY.md from DB
 │   ├── session_digest.py    # Session-start context digest (UNAVAILABLE on failure)
 │   ├── protocol_gate.py     # UserPromptSubmit hook: cadence/routing/delegation/clear demands

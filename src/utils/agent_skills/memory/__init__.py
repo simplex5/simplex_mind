@@ -10,7 +10,7 @@ Provides persistent memory capabilities across sessions:
 
 Components:
     - memory_db.py: SQLite CRUD operations
-    - memory_read.py: Load memory at session start
+    - memory_read.py: Dump memory files; --id shows one entry
     - memory_write.py: Write to daily logs and database
     - embed_memory.py: Generate vector embeddings
     - semantic_search.py: Vector similarity search

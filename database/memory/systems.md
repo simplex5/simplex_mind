@@ -111,7 +111,9 @@ couldn't. SessionStart hook auto-injects `session_digest.py` (start protocol can
 skipped); `memory/protocol_gate.py` on UserPromptSubmit machine-counts the 5-ticket memory
 cadence (`tickets.resolved_at` vs `MAX(memory_entries.created_at)`), re-surfaced pending
 subconscious trigger candidates mid-session (until SIMP-D2-197 retired the subconscious), and detects harness-auto-memory-instead-of-memory.db
-substitution. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
+substitution. Since SIMP-D1-217 the digest carries a `## Latest tickets` section (the 5 most recently updated active
+tickets with a one-line brief each, and the count waiting on the user), and the hook's visible systemMessage is that
+greeting with the RESUME line, above the ref-file marker. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
 always fail-open. Born from the 2026-07-26 breakdown: a ~5-hour session wrote zero memory.db
 entries while following the ticket protocol perfectly — response-shaped instructions fire,
 condition-shaped ones don't. CLAUDE.md carries the matching routing rules (two memory systems,

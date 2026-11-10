@@ -1639,6 +1639,25 @@ def _next_seq(cursor: sqlite3.Cursor, ticket_id: str) -> int:
                           'WHERE ticket_id = ?', (ticket_id,)).fetchone()[0]
 
 
+# How every note a tool writes by itself begins (SIMP-D1-217): the session
+# digest's Latest tickets brief skips them for the newest note a person wrote.
+# A new automatic note adds its prefix here. Writers: create_ticket and
+# update_ticket (Fast build / Fast mark cleared, Re-typed, RE-TYPE and CLOSURE
+# CONFIRMED), merge_ticket and unmerge_ticket (MERGED into / MERGED IN /
+# UN-MERGED), memory_write.py's --ticket note (Memory entry).
+AUTO_NOTE_PREFIXES = (
+    'Memory entry (',
+    'Re-typed ',
+    'RE-TYPE CONFIRMED BY USER',
+    'CLOSURE CONFIRMED BY USER',
+    'Fast build: unchecked since ',
+    'Fast mark cleared (',
+    'MERGED into ',
+    'MERGED IN ',
+    'UN-MERGED ',
+)
+
+
 def _note_sql(cursor: sqlite3.Cursor, ticket_id: str, note: str, timestamp: str) -> None:
     """append_note inside the caller's transaction."""
     prior = cursor.execute('SELECT notes FROM tickets WHERE id = ?',

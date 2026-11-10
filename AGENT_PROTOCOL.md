@@ -285,7 +285,7 @@ content.)
 7. Task incomplete — work stopped before finishing.
 
 **Session triggers:**
-- **Start**: run `ticket_list.py --status open`, report count + any critical/high items.
+- **Start**: greet the user from the session digest's Latest tickets section; run `ticket_list.py --status open --limit 0` only when the digest is missing or the user asks for the list.
 - When the user asks about tickets without naming a project, ask which project — do not guess.
 - `--all-projects` only on master/develop; with a project active every ticket query scopes to it.
 - **During work**: record findings on the ticket being worked and ticket entirely new bugs as they surface; do not batch at the end.
@@ -297,10 +297,12 @@ Work handed to subagents follows the delegated-work protocol in CLAUDE.md ("Dele
 
 ### 4.2 Memory Protocol
 
-**Load at session start:**
-```bash
-python3 src/utils/agent_skills/memory/memory_read.py --format markdown
-```
+**Session start runs no memory command.** The digest (Session Start Protocol, step 1) carries
+the newest decisions; search with `hybrid_search.py` when a request may depend on a recorded
+decision (the note below). `memory_read.py --format markdown` is a manual dump of MEMORY.md,
+the whole systems.md and the daily logs of today and yesterday, every scope; it prints no
+memory.db entry without `--include-db`. To check that a write landed, use
+`memory_read.py --id <ID>` or a search, never a grep of the dump (SIMP-D1-105).
 
 **Write a memory entry:**
 ```bash

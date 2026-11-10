@@ -1,6 +1,6 @@
 """
 Tool: Memory Reader
-Purpose: Load persistent memory at session start (MEMORY.md + recent daily logs)
+Purpose: Dump persistent memory files (MEMORY.md, systems.md, recent daily logs)
 
 Loading pattern:
 - Read MEMORY.md for curated long-term facts/preferences

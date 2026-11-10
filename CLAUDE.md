@@ -85,7 +85,8 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 
 ## Session Start Protocol
 
-At the start of every new session:
+At the start of every new session (these steps are all of it: no memory or ticket command is
+run besides, the digest and per-prompt recall carry both):
 
 **0. Onboarding check:**
    The digest classifies the checkout (`doctor.classify_onboarding`). If `database/config.json`
@@ -101,7 +102,9 @@ At the start of every new session:
    `python3 src/utils/agent_skills/doctor.py` performs this classification plus full health checks.
 
 1. **Session digest** — injected automatically by the `SessionStart` hook (open tickets with
-   open bugs by subject, a `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line —
+   open bugs by subject, a `## Latest tickets` section (the 5 most recently updated active tickets
+   with a one-line brief each, also shown to the user in the terminal), a
+   `Considerations: N (placeholder-mobs 4 · placeholder-scene 2)` line —
    open considerations are left out of `Open: N` (SIMP-D2-157) — a `FAST (unchecked): N` line
    when fast builds await hardening (SIMP-D1-208), and open findings, recent
    decisions, active systems, recent git commits; under the Branch line, a `RESUME:` line when
@@ -131,8 +134,14 @@ At the start of every new session:
    setting changes (SIMP-D1-121).
    **On `master` or `develop` with no setting:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
 
-3. **Report readiness:**
-   Report the open ticket count, any critical/high items, and confirm which project is active (or that you're on master with no active project).
+3. **Greet the user — the first reply of every session:**
+   Open the first reply with the digest's `## Latest tickets` section in plain words, like a
+   secretary at the start of the day: the 5 most recently updated active tickets, one line each on
+   where it stands, how many wait on the user's confirmation, and the RESUME line when there is
+   one; then which project is active (or that none is). This holds when the first message is a
+   task: the greeting comes first, in two to eight lines under a **Latest:** heading, then the
+   task. Name a critical ticket from the Tickets section when there is one. The terminal shows
+   the same greeting at session start (the hook's visible message, SIMP-D1-217).
 
 **Context-injection design law (prompt cache — SIMP-D2-036):** session-start context — this
 file, the SessionStart digest — must stay byte-stable for the whole session; never mutate it
@@ -394,10 +403,12 @@ auto-appends (global fallback until a project's first tagged write). A
 `[protocol-gate degraded: <check> failed]` marker means a gate check itself is broken — that
 is a real signal, not noise: run `doctor.py`.
 
-**Load at session start:**
-```bash
-python3 src/utils/agent_skills/memory/memory_read.py --format markdown
-```
+**Session start runs no memory command.** The digest carries the newest decisions and recall
+injects matching memories per prompt (Session Start Protocol). `memory_read.py --format markdown`
+is a manual dump of MEMORY.md, the whole systems.md and the daily logs of today and yesterday,
+every scope (about 87,000 characters on D1 on 2026-11-09); it prints no memory.db entry without
+`--include-db`. To check that a write landed, use `memory_read.py --id <ID>` or a search, never
+a grep of the dump: the daily log can hold a line the database refused (SIMP-D1-105).
 
 **Automatic recall (SIMP-D2-072):** the `memory_recall.py` UserPromptSubmit hook injects up
 to four memory.db entries (about 4,000 characters) chosen by walking the memory tree with the
@@ -439,8 +450,8 @@ everywhere). A write takes the session's scope: the active project, else `simple
 its own SQLite store: a project's at `<project>/database/memory.db` beside its tickets.db,
 `simplex_mind`'s at `database/memory.db`, `you` at `database/memory/you.db`. Until
 `simplex memory split --apply` has run on a computer, its memories stay in the one combined file
-`database/memory/memory.db`, and every tool reads that. Listings (`memory_read.py`, the digest,
-MEMORY.md) show the session's scope plus `you`; recall and search read every scope.
+`database/memory/memory.db`, and every tool reads that. Listings (`memory_read.py --include-db`,
+the digest, MEMORY.md) show the session's scope plus `you`; recall and search read every scope.
 
 **Write with ticket cross-reference:**
 ```bash
@@ -588,7 +599,7 @@ project on and pushes.
   option — but not the default.
 
 **Session cadence:**
-- **Start**: load memories via `memory_read.py`
+- **Start**: nothing to run; the digest and per-prompt recall load memory (Session Start Protocol)
 - **Every 5 completed tickets**: write a brief session progress summary (machine-enforced —
   the protocol gate injects a demand once 5+ tickets have resolved since the last memory
   write for the active project; scoped via auto `project:<name>` tags, global fallback
@@ -824,7 +835,7 @@ review `ticket_list.py --group-by subject` / `--epics` when the user asks how th
 
 ### Session triggers
 
-- **Start**: run `ticket_list.py --status open` (targets active project by default), report count + critical/high items.
+- **Start**: the greeting of Session Start Protocol step 3, from the digest. Run `ticket_list.py --status open --limit 0` only when the digest is missing, says `Open: UNAVAILABLE`, or the user asks for the list.
 - **Scoping rule**: Only use `--all-projects` when on the main simplex_mind branch (no active project). When a project is active, all ticket queries — including ad-hoc "what are the highest priority tickets" — scope to that project only.
 - **During work**: record findings on the ticket being worked and ticket entirely new bugs as they surface — do not batch at the end.
 - **End**: summarise tickets created and findings recorded this session by ID and title.
