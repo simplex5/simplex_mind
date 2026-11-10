@@ -336,19 +336,19 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 ```markdown
 ## Response Summary
 
-After **every** response that makes changes, append:
+Append this footer to **every** reply to the user, also when nothing was changed:
 
 ---
 **Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
 
 Rules:
-- Always include **Branch**, **Commit**, and **Ticket** lines, even when the answer is "nothing done".
+- Always include the **Branch**, **Commit** and **Ticket** lines. When nothing was done, each uses its "no ..." form with the reason.
 - Always include **DB** line. If the turn contained a user decision, correction, or preference,
   or a new/changed system, the DB line MUST cite the memory id written this turn.
 - **Notes** is optional — only include if something actionable or surprising.

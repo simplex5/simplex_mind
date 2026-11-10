@@ -10,14 +10,14 @@ The user then reads the agent's marks in the dashboard's checklist runner and do
 
 ## The user's rules (memory.db; quote, do not reinterpret)
 
-- **#471 (2026-10-18 and 2026-10-20):** "you do as many of the tasks as what makes sense, and you have me do the tasks that could be multi-step
+- **USER-M-D1-022 (2026-10-18 and 2026-10-20):** "you do as many of the tasks as what makes sense, and you have me do the tasks that could be multi-step
   or more UI facing ... i read the checklist and your answer and/or evidence. you leave ones blank that require my
   input."
-- **#471, continued:** the evidence lives **only in the runner**, as marks. "strip the agent lines from the files
+- **USER-M-D1-022, continued:** the evidence lives **only in the runner**, as marks. "strip the agent lines from the files
   it should only be in the checklists made"; "you didnt mark it pass in the actual ui". Never write `[agent] ...`
   text into a checklist `.md`. The commit guard refuses such a line, and `simplex checklist audit` and the session
   digest flag it.
-- **#446:** a step that fails only because its text is out of date is corrected before the user sees it. No re-test
+- **USER-M-D1-019:** a step that fails only because its text is out of date is corrected before the user sees it. No re-test
   round is asked of them.
 - Plain text in your own words, no em dashes.
 

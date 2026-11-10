@@ -377,14 +377,14 @@ Use `--paths` to stage specific files only.
 
 ### 4.4 Response Summary Block
 
-Append this block after **every** response that makes changes:
+Append this block to **every** reply to the user, also when nothing was changed:
 
 ```
 ---
 **Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items, anything actionable — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`

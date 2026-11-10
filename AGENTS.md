@@ -807,24 +807,24 @@ Prefix your message to lock in the ticket type and skip inference:
 
 ## Response Summary
 
-After **every** response that makes changes, append:
+Append this footer to **every** reply to the user, also when nothing was changed:
 
 ```
 ---
 **Branch:** on `develop` / created `feature/PROJ-L1-NNN`
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `fast:` `question:`
 ```
 
 Rules:
-- Always include **Branch**, **Commit**, and **Ticket** lines, even when the answer is "nothing done".
+- Always include the **Branch**, **Commit** and **Ticket** lines. When nothing was done, each uses its "no ..." form with the reason.
 - Always include **DB** line. If the turn contained a user decision, correction, or
   preference, or a new/changed system, the DB line MUST cite the memory id written this turn
-  (e.g. `wrote memory #75`). `no db write` is only valid when none of those occurred — filling
+  (e.g. `wrote memory SIMP-M-D1-075`). `no db write` is only valid when none of those occurred — filling
   it in truthfully does not discharge the obligation to write the memory.
 - **Notes** is optional — only include if something actionable or surprising.
 - Always include **Commands:** as a persistent cheatsheet.

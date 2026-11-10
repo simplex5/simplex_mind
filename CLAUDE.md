@@ -306,7 +306,7 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
    CONFIRMATION with the checklist path (capped at 50 rows; a longer queue ends with
    `…and N more — run simplex ticket list --status pending_user_verification --limit 0`, SIMP-D2-135). Hand the user the path in the
    response once rule 4's pass has put its marks in the runner.
-4. **Before the user sees it, the agent runs it** (memory #471; SIMP-D1-110): load the `checklist-pass`
+4. **Before the user sees it, the agent runs it** (memory USER-M-D1-022; SIMP-D1-110): load the `checklist-pass`
    skill, run every step an agent sensibly can in a sandbox copy, correct stale step text, and put the results
    into the dashboard checklist runner with `simplex checklist marks <results.json>`. Evidence lives **only in
    the runner's marks**, never as `[agent]` text in the checklist file: the commit guard refuses such a line
@@ -1041,21 +1041,21 @@ lives on `develop` and on branches that merged it.
 
 ## Response Summary
 
-After **every** response that makes changes, append:
+Append this footer to **every** reply to the user, also when nothing was changed (a subagent's reply to the agent that launched it carries none):
 
 ```
 ---
 **Branch:** on `develop` / created `feature/PROJ-L1-NNN`
 **Commit:** `<message>` / no commit — <reason>
 **Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory #<id> / updated ticket db / no db write — <reason>
+**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
 **Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
 **Notes:** <warnings, deferred items — omit if nothing>
 **Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `fast:` `question:`
 ```
 
 Rules:
-- Always include **Branch**, **Commit**, and **Ticket** lines, even when the answer is "nothing done".
+- Always include the **Branch**, **Commit** and **Ticket** lines. When nothing was done, each uses its "no ..." form with the reason.
 - Always include **DB** line. If the turn contained a user decision, correction, or
   preference, or a new/changed system, the DB line MUST cite the memory id written this turn
   (e.g. `wrote memory SIMP-M-D1-075`). `no db write` is only valid when none of those occurred — filling
