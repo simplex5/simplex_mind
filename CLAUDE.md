@@ -884,7 +884,8 @@ is written at the moment it happens, never in a batch at the end:
   `general-purpose`.
   Mechanical work, record-keeping and document edits go to the `scribe`.
 - **Effort limits, every model (SIMP-D1-134, user decisions 2026-10-13 and 2026-10-21).** Never
-  `xhigh` or `max`; Haiku never below `high`. A headless `claude -p` run always names both:
+  `xhigh` or `max`; Haiku never below `high`, except the `price-checker` agent at `low` (a pure
+  price fetch; SIMP-D1-239, user decision 2026-11-12). A headless `claude -p` run always names both:
   a checklist pass runs `--model opus --effort low`; another mechanical headless check may run
   `--model haiku --effort high`.
 - **Test cadence (SIMP-D1-135, user decision 2026-10-21).** The implementer runs the focused
