@@ -760,6 +760,27 @@ twin. `ticket_update.py` runs finding steps first (each stays recorded), then fi
 (status/priority/type/title/description), then `--note` — a closure-guard denial leaves the
 ticket's fields and notes untouched.
 
+### How a ticket is written (SIMP-D1-237, user decision 2026-11-12)
+
+Every new ticket's description, and every finding, opens with this block in plain words, before
+any file name or code reference; the same block explains a problem to the user in a reply.
+Tickets written before 2026-11-12 are not converted.
+
+- **Screen:** how the user reaches it (which tab, which button opens it).
+- **Where:** the exact row, button or field and its place on the screen (top, under the title,
+  left to right).
+- **When it happens:** the state that shows it (data loaded, a setting, a step done first); "always"
+  when nothing is needed.
+- **The problem:** what the user does and what goes wrong, in their terms. For a feature or a
+  change, **The change:** what they will see differ.
+- **How sure:** seen (on the phone, in a run), from the code, or inferred, and what is not checked.
+
+File names, line numbers and measurements come after the block, for the agents. Work with no
+screen (a brain tool, a hook) names where the user meets it instead: the command they type and the
+line of output. (The user found a finding described only by code distances impossible to place:
+"when you explain problems to me you needt o be explicit with what screen and location you're
+talking about".)
+
 ### Ambiguous ticket queries
 
 **Hard rule: When the user asks about tickets without explicitly naming a project, ask which project they mean. Do not guess or scan a default — ask first.**
