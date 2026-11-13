@@ -902,7 +902,10 @@ is written at the moment it happens, never in a batch at the end:
   runs the whole suite once before a push, never again after a commit when nothing changed since
   a passing full run, and never for a docs-only change (User-Facing Changes, above).
 - **Reports are files.** An agent writes its full report to the path its brief names and
-  replies in at most 15 lines; open the file only when something looks off.
+  replies in at most 15 lines; open the file when something looks off, and always for a review:
+  the orchestrator checks each Critical and Important finding against what it cites and rules it
+  (fix, accepted limit, own ticket, rejected) before any fix round; the reviewer's grade alone
+  never starts one (SIMP-D1-245; the `delegated-work` skill, section 5, step 7).
 - **Clear between pieces.** When a piece is complete, write a note starting `HAND-OVER:` on
   its ticket (what is done, what is next, the last dispatch). When the context is large,
   stop there and ask the user to `/clear`. The next session's digest shows the newest such
