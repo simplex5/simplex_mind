@@ -203,7 +203,10 @@ changing this schema.
 decision 2026-11-13). Claude Code and every other agent are launched only from simplex_mind, never
 inside a project folder, so a project holds no `CLAUDE.md`, `AGENTS.md` or pointer file beside its
 ref file, and nothing plans for a launch from inside a project. The one exception is an upstream's
-file in a fork (Capitalisman's `AGENTS.md`), which the project's ref file names as upstream's.
+file in a fork (Capitalisman's `AGENTS.md`), which the project's ref file marks with the line
+``- Upstream file kept: `AGENTS.md` ``. A second instruction file found in a project is never simply deleted:
+its facts that are still true in the code are cherry-picked into the ref file first (checked against the code,
+not copied), then the file is removed in the same commit (user decision 2026-11-13).
 
 So **a project ref file carries project FACTS, not agent workflow.** Facts stay true whichever
 agent reads them: paths, git rules and branch names, tech stack and versions, engine/meta-file
