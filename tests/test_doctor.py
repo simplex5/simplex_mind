@@ -190,6 +190,97 @@ def test_projects_yaml_warns_on_missing_ref_file(fake_repo):
     assert doctor.check_projects_yaml(root)["level"] == doctor.OK
 
 
+# ── SIMP-D1-242: a project's ref file is its only instruction file ───────────
+
+def _instruction_repo(fake_repo, ref_text="rules\n"):
+    root = fake_repo(config={"onboarding_complete": True})
+    proj = root / "proj"
+    proj.mkdir()
+    (proj / "CLAUDE.md.ref").write_text(ref_text, encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {proj.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: P\n", encoding="utf-8")
+    return root, proj
+
+
+def test_instruction_files_ok_with_only_the_ref_file(fake_repo):
+    import doctor
+    root, _ = _instruction_repo(fake_repo)
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.OK and res["detail"] == "1 project(s), ref file only"
+
+
+def test_instruction_files_ok_without_projects_yaml(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    assert doctor.check_instruction_files(root) == {
+        "name": "instruction files", "level": doctor.OK, "detail": "no projects", "remedy": ""}
+
+
+def test_instruction_files_warns_on_a_pointer_claude_md(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo)
+    (proj / "CLAUDE.md").write_text("see CLAUDE.md.ref\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: CLAUDE.md" in res["detail"]
+
+
+def test_instruction_files_lists_each_extra_by_project_name(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo)
+    other = root / "other"
+    other.mkdir()
+    (other / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    (other / "AGENTS.md").write_text("pointer\n", encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {proj.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: P\n  a:\n    path: {other.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: A\n", encoding="utf-8")
+    (proj / "AGENTS.md").write_text("pointer\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and res["detail"] == "a: AGENTS.md; p: AGENTS.md"
+
+
+def test_instruction_files_accepts_an_upstream_agents_md_named_by_the_marker_line(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="- Upstream file kept: `AGENTS.md` (his instructions, never edited here)\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    assert doctor.check_instruction_files(root)["level"] == doctor.OK
+
+
+def test_instruction_files_warns_on_an_agents_md_the_ref_file_does_not_name_as_upstream(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo, ref_text="Rules only.\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: AGENTS.md" in res["detail"]
+
+
+def test_instruction_files_prose_naming_upstream_does_not_exempt_the_file(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="Never edit `AGENTS.md` here: it is upstream's\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: AGENTS.md" in res["detail"]
+
+
+def test_instruction_files_deleted_upstream_claude_md_line_does_not_exempt_it(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="- Upstream's `CLAUDE.md` is deleted here on purpose.\n")
+    (proj / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and res["detail"] == "p: CLAUDE.md"
+
+
+def test_instruction_files_check_runs_right_after_projects_yaml():
+    import doctor
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_projects_yaml") + 1] == "check_instruction_files"
+
+
 # ── SIMP-D1-139: an entry with no branch: is normal (project layer) ──────────
 
 def test_projects_yaml_accepts_a_branchless_entry_and_still_warns_on_a_missing_path(fake_repo):
@@ -728,7 +819,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 33   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks
+    assert len(doctor.CHECKS) == 34   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check
 
 
 def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):

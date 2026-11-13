@@ -223,6 +223,46 @@ def check_projects_yaml(root: Path) -> dict:
     return _result("projects.yaml", OK, f"{n} project(s), machine {data.get('machine')}")
 
 
+INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
+
+
+def check_instruction_files(root: Path) -> dict:
+    """SIMP-D1-242: a project's ref file is its only instruction file. A CLAUDE.md or
+    AGENTS.md beside it is an extra, unless the ref file has the line
+    '- Upstream file kept: `<name>`' (an upstream's file kept in a fork)."""
+    try:
+        projects = _parsed_yaml(root).get("projects") or {}
+    except Exception:   # unparseable: check_projects_yaml reports it
+        return _result("instruction files", OK, "no projects")
+    if not projects:
+        return _result("instruction files", OK, "no projects")
+    extras, checked = [], 0
+    for name in sorted(projects, key=str):
+        cfg = projects[name] if isinstance(projects[name], dict) else {}
+        path, ref_file = cfg.get("path"), cfg.get("ref_file")
+        if not path or not ref_file or not Path(path).expanduser().exists():
+            continue
+        checked += 1
+        proj = Path(path).expanduser()
+        try:
+            ref_text = (proj / ref_file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            ref_text = ""
+        for fname in INSTRUCTION_FILES:
+            if fname == ref_file or not (proj / fname).exists():
+                continue
+            marker = f"- Upstream file kept: `{fname}`"
+            if any(line.startswith(marker) for line in ref_text.splitlines()):
+                continue
+            extras.append(f"{name}: {fname}")
+    if extras:
+        return _result("instruction files", WARN, "; ".join(extras),
+                       "a project's ref file is its only instruction file (CLAUDE.md, Ref files are agent-agnostic): "
+                       "fold anything still needed into the ref file, then git rm the extra file in that project, "
+                       "or, for an upstream's file in a fork, add the line '- Upstream file kept: `<name>`' to the ref file")
+    return _result("instruction files", OK, f"{checked} project(s), ref file only")
+
+
 def check_ticket_dbs(root: Path) -> dict:
     brain_db = root / "database" / "tickets.db"
     if not brain_db.exists():
@@ -1443,6 +1483,7 @@ def check_local_ci(root: Path) -> dict:
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
+    check_instruction_files,
     check_ticket_dbs,
     check_closure_guard,
     check_memory_db,
