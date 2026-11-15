@@ -725,7 +725,8 @@ def repos_showing(paths) -> list:
                                  text=True, encoding="utf-8", errors="replace", timeout=10)
         except (OSError, subprocess.SubprocessError, ValueError):
             continue
-        out.append({"repo": top.stdout.strip() if top.returncode == 0 else str(folder), "path": str(path)})
+        # git prints the top level with forward slashes on Windows: native, like the path beside it
+        out.append({"repo": str(Path(top.stdout.strip())) if top.returncode == 0 else str(folder), "path": str(path)})
     return out
 
 

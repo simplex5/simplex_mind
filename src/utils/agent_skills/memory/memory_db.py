@@ -185,7 +185,7 @@ def _warn_if_not_ignored(path: Path, scope: Optional[str] = None) -> None:
             return
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=5)
-        repo = top.stdout.strip() if top.returncode == 0 else cwd
+        repo = str(Path(top.stdout.strip())) if top.returncode == 0 else cwd   # native, as on the store path
         print(f"WARN memory store {path} is not git-ignored in the repository {repo}: a 'git add -A' there "
               f"would commit its memories (add it to that repository's .gitignore)", file=sys.stderr)
     except Exception:

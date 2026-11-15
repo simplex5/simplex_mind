@@ -1040,6 +1040,8 @@ def _check_ignore(repo: Path, paths, excludes: str = None) -> dict:
     out = {}
     for i in range(0, len(fields) - 3, 4):
         source, line, pattern, path = fields[i:i + 4]
+        # git joins XDG_CONFIG_HOME and "/git/ignore", mixed separators on Windows: one style
+        source = Path(source).as_posix() if source else source
         out[path] = (source, line, pattern) if pattern and not pattern.startswith("!") else None
     return out
 
@@ -1267,7 +1269,7 @@ def _project(name: str):
     if top is None:
         raise SetupError(f"{path} is not a git repo")
     if Path(top).resolve() != path.resolve():
-        raise SetupError(f"{path} is inside the git repo {top}, not at its top; the setup wires a project "
+        raise SetupError(f"{path} is inside the git repo {Path(top)}, not at its top; the setup wires a project "
                          f"folder that is its repo's top")
     return project, path
 
