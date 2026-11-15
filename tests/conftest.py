@@ -29,8 +29,12 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     # The active-project setting, its shell export and the session pin (SIMP-D1-121):
     # a machine with active_project set in its live database/config.json, or a shell
-    # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does.
-    monkeypatch.delenv("SIMPLEX_PROJECT", raising=False)
+    # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does. Every other
+    # inherited SIMPLEX_* variable goes too: the project relay hands hooks its whole
+    # environment, and a SIMPLEX_MIND_ROOT exported for simplex_dashboard failed
+    # test_input_and_environment's exact env check (SIMP-D2-204).
+    for name in [n for n in os.environ if n.startswith("SIMPLEX_")]:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
     monkeypatch.setattr(project_resolver, "_CONFIG_JSON", tmp_path / "isolated-config" / "config.json")
     monkeypatch.setattr(project_resolver, "_session_id", None)
