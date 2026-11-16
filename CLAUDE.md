@@ -198,8 +198,9 @@ run besides, the digest and per-prompt recall carry both):
    and run `doctor.py`.
    The injected copy is a session-start snapshot; the protocol gate demands a re-read if the file
    changes mid-session, and prints `[branch-drift: …]` on every prompt if the checkout branch
-   changes (SIMP-D2-061 — branch switches are session boundaries), or `[setting-drift: …]` if the
-   setting changes (SIMP-D1-121).
+   changes (SIMP-D2-061 — branch switches are session boundaries), or
+   `[setting-drift: this tab moves to <Y> at /clear]` while `simplex project use` run in this tab waits for
+   its `/clear` (SIMP-D2-211; a switch made in another tab or terminal says nothing here).
    **On `master` or `develop` with no setting:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
 
 3. **Greet the user — the first reply of every session:**
@@ -237,7 +238,12 @@ projects:
   fixed at session start when the setting below is set; `SIMPLEX_PROJECT`, exported into the agent's
   shell at session start; the `active_project` setting in the local `database/config.json`; and last
   the current simplex_mind git branch (whichever project's `branch:` matches). With no setting the
-  branch alone decides, exactly as before (**branch mode**).
+  branch alone decides, exactly as before (**branch mode**). A session that started with no project
+  keeps none, whatever the setting says (SIMP-D2-211).
+- **A tab keeps its project** (one running Claude Code, SIMP-D2-211): across `/clear` and a compaction.
+  It is recognised by `CLAUDE_PID`, the Claude Code process id (not a documented variable); when a hook
+  does not get it, a `/clear` takes the setting as before and the SessionStart row in hooks.db says
+  `pid=missing`. A fresh `claude` starts on the last project switched to; a resumed session keeps its project.
 - A project still in branch mode has a dedicated `branch` in simplex_mind (until its migration
   to the project layer archives it); a project added since C13a has none.
 - **To switch projects:** `simplex project use <name>` writes the setting and generates the project's agents,
@@ -245,7 +251,12 @@ projects:
   old brain branch still carries more than its systems.md section). Each session uses only its own project's
   `<project>--` agents and skills: the others are listed but refused, and a branch-mode session uses none.
   `simplex project use --clear` clears the
-  setting only; `simplex project clean <name>|--all` removes generated files. Start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project). A mid-session change raises `[setting-drift: …]`.
+  setting only; `simplex project clean <name>|--all` removes generated files. To switch a tab, run the command
+  inside it (`! simplex project use <name>`, or ask the agent), then `/clear`: the command records that tab's
+  waiting switch, and `[setting-drift: this tab moves to <name> at /clear]` shows only in that tab until then.
+  The same command in a separate terminal changes only what new sessions start on; other open tabs keep their
+  project. A waiting switch survives a compaction; a `/resume` typed in that tab, or closing the tab, forgets it
+  (run the command again).
   Branch mode stays reachable: the way back is `simplex project use --clear`, then `simplex project clean --all`,
   then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
   branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
@@ -335,7 +346,7 @@ simplex project db setup <name>    # a commit_db project: shows the .gitignore, 
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
 simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   # registers a project the project-layer way: projects.yaml entry with no branch, its ref file, simplex-systems.md and ticket database in its own folder when missing; never a brain branch or a commit (SIMP-D1-139)
-simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); then start a new session
+simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); inside a session, also that tab's waiting switch: its next /clear starts on it, other open tabs keep theirs
 simplex project clean <name>       # removes one generated project's files (--all: every one); back to branch mode: project use --clear, project clean --all, git checkout <branch>
 simplex project list
 simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification

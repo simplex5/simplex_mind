@@ -28,8 +28,9 @@ Every step that writes (tickets, memory, settings, commits, project files) runs 
 there: a copy of the brain, its databases copied with SQLite's backup API, a venv wrapper that runs the copy's code,
 and `env.sh`. The ticket's own `.work/` folder is private and git-ignored, so no other agent's cleanup wipes it; the
 script refuses any other root inside the live brain.
-- Source `env.sh` at the start of every Bash call: it puts the wrapper first on PATH, unsets `ANTHROPIC_API_KEY` and
-  `SIMPLEX_PROJECT`, and cds into the copy.
+- Source `env.sh` at the start of every Bash call: it puts the wrapper first on PATH, unsets `ANTHROPIC_API_KEY`,
+  `SIMPLEX_PROJECT`, `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` (a step runs as in a plain terminal; one that
+  needs a tab sets the last two itself), and cds into the copy.
 - The copy is cut off from live data: no `active_project` in its config, and its `simplex_dashboard` entry points
   at a folder that does not exist with the runner port closed, so `simplex checklist marks` fails inside a sandbox.
   Marks are sent from the live brain, after the pass, in section 5.

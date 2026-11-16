@@ -883,8 +883,10 @@ def test_setting_drift_fires_every_prompt_for_each_mismatch(gate_env, fake_proje
         if start:
             assert f"keep routing tickets and memory to this session's project '{start}'" in ctx
         else:
-            assert "hooks now follow the new setting while the context does not" in ctx
-    assert hook_state.get_state("protocol_gate", "sd1")["setting_drift"] == [start, live]
+            assert ("This session started with no project and keeps none: its hooks and shell-run brain "
+                    "tools do not follow the new setting.") in ctx
+            assert "hooks now follow the new setting" not in ctx
+    assert hook_state.get_state("protocol_gate", "sd1")["setting_drift"] == [start, live, "setting"]
 
 
 @pytest.mark.parametrize("project", [None, "alpha"])
@@ -930,7 +932,7 @@ def test_stamp_and_invalid_setting_is_drift_to_none_plus_invalid_once(gate_env):
     drift = ("[setting-drift: session started with alpha, setting now none — start a new session "
              "(/clear or a fresh claude; a resumed session keeps its project)]")
     assert drift in out["systemMessage"] and INVALID_MARKER in out["systemMessage"]
-    assert hook_state.get_state("protocol_gate", "si3")["setting_drift"] == ["alpha", None]
+    assert hook_state.get_state("protocol_gate", "si3")["setting_drift"] == ["alpha", None, "setting"]
     rc, out = gate_env.run("si3")
     assert drift in out["systemMessage"] and "setting-invalid" not in out["systemMessage"]
 
@@ -1323,3 +1325,138 @@ def test_a_failed_seed_is_degraded_once_never_an_exception(gate_env, monkeypatch
                                     " — run doctor.py]")
     rc, out = gate_env.run("ps-8", prompt="hello again")
     assert out is None and len(hits) == 2                         # tried again, said once
+
+
+# ── SIMP-D2-211 piece 3: the drift check speaks only in the tab that has a switch waiting ─
+
+RECORDS = {
+    "none": None,                                        # no row
+    "unreadable": "{not json",
+    "no-pending": '{"current": "alpha"}',
+    "pending-alpha": '{"current": "alpha", "pending": "alpha"}',
+    "pending-beta": '{"current": "alpha", "pending": "beta"}',
+    "pending-empty": '{"current": "alpha", "pending": ""}',
+}
+
+
+def _put_record(pid, text):
+    from memory import hook_state
+    conn = hook_state.get_connection()
+    try:
+        conn.execute("DELETE FROM hook_session_state WHERE session_id = ?", (f"pid-{pid}",))
+        if text is not None:
+            conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES (?, 'process', ?)",
+                         (f"pid-{pid}", text))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("setting", [None, "alpha", "beta"])
+@pytest.mark.parametrize("stamped", ["alpha", None])
+@pytest.mark.parametrize("record", ["no-key"] + list(RECORDS))
+def test_drift_over_process_key_record_stamp_and_setting(gate_env, fake_projects, record, stamped, setting):
+    """With a key and a readable record only the tab's own waiting switch counts,
+    compared with the stamp ("" and no project equal); otherwise the setting, as
+    before. The setting never matters while the record is readable."""
+    import project_resolver
+    _register_beta(fake_projects)
+    if setting:
+        project_resolver.set_active_setting(setting)
+    key = None if record == "no-key" else "111"
+    _put_record("111", None if record == "no-key" else RECORDS[record])
+    state = {}
+    msg = protocol_gate.check_setting_drift(state, stamped, key)
+    if record in ("no-key", "none", "unreadable"):
+        fires = setting != stamped
+        assert bool(msg) == fires
+        if fires:
+            assert state["setting_drift"] == [stamped, setting, "setting"]
+            assert "the active_project setting changed after this session started" in msg
+    else:
+        pending = {"no-pending": False, "pending-alpha": "alpha", "pending-beta": "beta", "pending-empty": None}[record]
+        fires = pending is not False and pending != stamped
+        assert bool(msg) == fires, msg
+        if fires:
+            assert state["setting_drift"] == [stamped, pending, "tab"]
+            assert msg.startswith(f"- SETTING DRIFT: this tab has a waiting switch to {pending or 'no project'} ")
+            assert "It takes effect at /clear" in msg
+            assert (f"tickets, memory and hooks stay with this session's project, "
+                    f"{repr(stamped) if stamped else 'no project'},") in msg
+            assert "Other open tabs keep their project." in msg
+    if not msg:
+        assert "setting_drift" not in state
+
+
+def test_the_tab_marker_names_where_this_tab_moves(gate_env, fake_projects, monkeypatch):
+    from memory import hook_state
+    _register_beta(fake_projects)
+    hook_state.stamp_session_start("tm-1", "2026-11-16 08:00:00", project="alpha")
+    import project_resolver
+    project_resolver.set_active_setting("beta")                      # set by this tab's own command
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    rc, out = gate_env.run("tm-1", prompt="hello there")             # seeds {current alpha}: no switch here
+    assert out is None
+    assert hook_state.set_process_pending("111", "beta")
+    for _ in range(2):                                               # every prompt while it waits
+        rc, out = gate_env.run("tm-1", prompt="hello again")
+        assert rc == 0
+        assert out["systemMessage"] == ("[protocol-gate: setting_drift] "
+                                        "[setting-drift: this tab moves to beta at /clear]")
+        assert "SETTING DRIFT: this tab has a waiting switch to beta" in out["hookSpecificOutput"]["additionalContext"]
+    assert hook_state.set_process_pending("111", "")
+    rc, out = gate_env.run("tm-1", prompt="hello again")
+    assert "[setting-drift: this tab moves to no project at /clear]" in out["systemMessage"]
+
+
+def test_a_record_holding_only_a_waiting_switch_is_compared_with_the_stamp(gate_env, fake_projects, monkeypatch):
+    """A switch written before the gate ever seeded the tab: the seed leaves the
+    row alone, and the check compares `pending` with the stamp, never `current`."""
+    from memory import hook_state
+    _register_beta(fake_projects)
+    hook_state.stamp_session_start("po-1", "2026-11-16 08:00:00", project="alpha")
+    assert hook_state.set_process_pending("111", "beta")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    rc, out = gate_env.run("po-1", prompt="hello there")
+    assert "[setting-drift: this tab moves to beta at /clear]" in out["systemMessage"]
+    assert hook_state.read_process_record("111") == ("ok", {"pending": "beta"})
+    assert hook_state.set_process_pending("111", "alpha")
+    rc, out = gate_env.run("po-1", prompt="hello again")
+    assert out is None
+
+
+def test_another_tabs_switch_says_nothing_in_this_tab(gate_env, fake_projects, monkeypatch):
+    import project_resolver
+    from memory import hook_state
+    _register_beta(fake_projects)
+    project_resolver.set_active_setting("alpha")
+    hook_state.stamp_session_start("ot-1", "2026-11-16 08:00:00", project="alpha")
+    hook_state.stamp_session_start("ot-2", "2026-11-16 08:00:00")    # a tab with no project
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    assert gate_env.run("ot-1", prompt="hello there")[1] is None
+    monkeypatch.setenv("CLAUDE_PID", "333")
+    assert gate_env.run("ot-2", prompt="hello there")[1] is None
+    project_resolver.set_active_setting("beta")                      # another tab ran project use beta
+    assert hook_state.set_process_pending("222", "beta")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    assert gate_env.run("ot-1", prompt="hello again")[1] is None
+    monkeypatch.setenv("CLAUDE_PID", "333")
+    assert gate_env.run("ot-2", prompt="hello again")[1] is None
+    monkeypatch.delenv("CLAUDE_PID")                                 # no key: the setting decides, as before
+    rc, out = gate_env.run("ot-1", prompt="hello again")
+    assert "[setting-drift: session started with alpha, setting now beta" in out["systemMessage"]
+
+
+def test_a_session_stamped_after_its_first_prompt_is_seeded_at_the_next(gate_env, monkeypatch):
+    """F8: no stamp at the first prompt seeds nothing and is not counted as seeded."""
+    import project_resolver
+    from memory import hook_state
+    project_resolver.set_active_setting("alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    gate_env.run("ls-1", prompt="hello there")
+    assert _record("111") == ("none", {})
+    assert not hook_state.get_state("protocol_gate", "ls-1").get("process_seeded")
+    hook_state.stamp_session_start("ls-1", "2026-11-16 08:00:00", project="alpha")
+    gate_env.run("ls-1", prompt="hello again")
+    assert _record("111") == ("ok", {"current": "alpha"})
+    assert hook_state.get_state("protocol_gate", "ls-1")["process_seeded"] is True

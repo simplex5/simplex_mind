@@ -486,6 +486,17 @@ branch mode is unchanged. The digest adds a `Project:` line and the project's `s
 in setting mode; protocol_gate adds `[setting-drift: …]` (every prompt) and `[setting-invalid: …]`
 (once). `simplex project use <name>` / `--clear` writes the setting and never runs `git checkout`;
 doctor reports the setting and branches tracking `config.json`; the status line reads the setting.
+Since SIMP-D2-211 (2026-11-16) a tab (one running Claude Code, recognised by the undocumented
+`CLAUDE_PID`) keeps its project across `/clear` and a compaction: its record in hooks.db
+(`pid-<CLAUDE_PID>` / `process`: `current`, a waiting switch `pending`) decides a new session's
+project, and a session with no project keeps none whatever the setting says. `simplex project use`
+run inside a tab (`! simplex project use <name>`, or by the agent) also writes that tab's waiting
+switch, taken at its next `/clear`; in a separate terminal it changes only what new sessions start
+on, and a fresh `claude` starts on the last project switched to. `[setting-drift: this tab moves to
+<name> at /clear]` shows only in the tab with a switch waiting, the status line adds `· moves to
+<name> at /clear` there, and doctor's `tab project` check warns when the newest `/clear` had no
+usable `CLAUDE_PID` (`pid=missing`). A waiting switch survives a compaction; a `/resume` in that tab,
+or closing it, forgets it.
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands

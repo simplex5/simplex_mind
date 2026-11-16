@@ -1233,6 +1233,8 @@ def _choose_project(hook_state, sid: str):
         if choice and not _resolver.is_valid_project_name(choice):
             choice, why = None, "unregistered"
     except Exception:
+        if choice:
+            why = "unregistered"     # the pick could not be confirmed as registered
         choice = None
     if choice is None:
         try:

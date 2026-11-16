@@ -302,8 +302,8 @@ def decide_project(kind: str, name: str, current):
              else "this session has no project (branch mode)")
     marker = f"[agent-guard: refused {kind} '{name}': it belongs to project {owner}, {where}]"
     return {"kind": "deny", "reason": "other-project", "marker": marker, "message": (
-        f"{marker}\nTo use it, start a session in {owner}: run `simplex project use {owner}`, "
-        f"then start a new session.")}
+        f"{marker}\nTo use it, start a session in {owner}: run `simplex project use {owner}` "
+        f"in this session, then /clear (or start a fresh claude).")}
 
 
 def ticket_size(ticket_id: str):

@@ -819,7 +819,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 34   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check
+    assert len(doctor.CHECKS) == 35   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check
 
 
 def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):
@@ -1950,3 +1950,71 @@ def test_check_hooks_fails_naming_doctor_stop_when_it_is_not_registered(tmp_path
     (root / ".claude" / "settings.json").write_text(json.dumps(data), encoding="utf-8")
     res = doctor.check_hooks(root)
     assert res["level"] == doctor.FAIL and res["detail"] == "not registered: doctor_stop.py"
+
+
+# ── SIMP-D2-211: does Claude Code hand the SessionStart hook its CLAUDE_PID ──
+
+UUID_A = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+UUID_B = "11111111-2222-3333-4444-555555555555"
+
+
+def _start_rows(root, monkeypatch, rows):
+    """SessionStart trace rows (session id, reason) in <root>/database/hooks.db, oldest first."""
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "DB_PATH", root / "database" / "hooks.db")
+    for sid, reason in rows:
+        hook_state.log_event("session_digest", sid, "session_start", "recorded", reason=reason)
+
+
+def test_tab_project_check_runs_beside_hook_events():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_hook_events") + 1] == "check_tab_project"
+
+
+def test_tab_project_with_no_hooks_db_or_no_clear_is_ok(fake_repo, monkeypatch):
+    root = fake_repo()
+    res = doctor.check_tab_project(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "tab project", doctor.OK, "no hooks.db yet (created on first hook run)")
+    _start_rows(root, monkeypatch, [(UUID_A, "source=startup pid=missing project=none why=setting")])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "no /clear seen in 7 days")
+
+
+@pytest.mark.parametrize("reason", ["source=clear pid=missing project=alpha why=no-process-key",
+                                    "source=clear pid=82124 project=alpha why=no-process-key"])
+def test_tab_project_warns_when_the_newest_clear_had_no_usable_pid(fake_repo, monkeypatch, reason):
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_B, "source=clear pid=4321 project=alpha why=inherited"),
+                                    (UUID_A, reason)])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN,
+        "Claude Code did not hand the SessionStart hook a usable CLAUDE_PID: a tab takes the machine setting "
+        "at /clear (SIMP-D2-211)",
+        "check the newest session_digest / session_start row in database/hooks.db")
+
+
+def test_tab_project_names_the_why_of_the_newest_real_clear(fake_repo, monkeypatch):
+    """A hand-run hook's made-up session id is not a real session: it is skipped."""
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_A, "source=clear pid=missing project=alpha why=no-process-key"),
+                                    (UUID_B, "source=clear pid=4321 project=alpha why=pending"),
+                                    ("s9", "source=clear pid=missing project=beta why=no-process-key"),
+                                    (UUID_A, "source=compact pid=missing project=beta why=no-process-key")])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "newest /clear had CLAUDE_PID (why=pending)")
+
+
+def test_tab_project_ignores_rows_older_than_7_days_and_never_fails(fake_repo, monkeypatch):
+    import sqlite3
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_A, "source=clear pid=missing project=alpha why=no-process-key")])
+    con = sqlite3.connect(root / "database" / "hooks.db")
+    con.execute("UPDATE hook_events SET created_at = datetime('now', '-8 days')")
+    con.commit()
+    con.close()
+    assert doctor.check_tab_project(root)["detail"] == "no /clear seen in 7 days"
+    (root / "database" / "hooks.db").unlink()
+    (root / "database" / "hooks.db").write_bytes(b"not a database at all, just bytes" * 20)
+    assert doctor.check_tab_project(root)["level"] != doctor.FAIL

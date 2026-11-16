@@ -42,11 +42,16 @@ Fourteen checks per prompt, read-only on every protocol database:
    while drifted, with a `[branch-drift: …]` marker — branch switches are
    session boundaries. When the session's stamp names a project
    (SIMP-D1-121), routing stays with that project and the demand says so.
-6b. Setting drift (SIMP-D1-121) — the active_project setting in
-   database/config.json differs from the project this session's
-   SessionStart stamp recorded: the context belongs to the start. Fires
-   EVERY prompt while drifted, with a `[setting-drift: …]` marker. A setting
-   that names no registered project counts as none here; instead it gets a
+6b. Setting drift (SIMP-D1-121) — the project this session's SessionStart
+   stamp recorded is not where this tab goes next. In a tab with a readable
+   process record (SIMP-D2-211): its waiting switch (`simplex project use`
+   run inside the tab) names another project than the stamp, and the marker
+   is `[setting-drift: this tab moves to <Y|no project> at /clear]`; a switch
+   made in another tab or a terminal says nothing here. Without a record
+   (no CLAUDE_PID, none yet, unreadable): the active_project setting in
+   database/config.json differs from the stamp, since a /clear takes the
+   setting then. Fires EVERY prompt while drifted. A setting that names no
+   registered project counts as none here; instead it gets a
    once-per-session demand with a `[setting-invalid: …]` marker.
 7. Pending distiller candidates — the memory distiller queued candidates
    that await the user's approve/reject (SIMP-D2-046) -> re-surface them
@@ -471,26 +476,50 @@ def check_branch_drift(state: dict, stamped: str = None) -> str:
     )
 
 
-def check_setting_drift(state: dict, stamped: str = None) -> str:
-    """The active_project setting differs from the project this session was
-    stamped with (SIMP-D1-121) -> demand every prompt, like branch drift.
-    A setting that names no registered project counts as none: sessions
-    ignore it, so a restart would not change anything (check_setting_invalid
-    says so instead)."""
+def check_setting_drift(state: dict, stamped: str = None, process_key: str = None) -> str:
+    """Where this tab goes next differs from the project this session was
+    stamped with -> demand every prompt, like branch drift.
+    With a process key and a readable process record (SIMP-D2-211): only the
+    tab's own waiting switch (`pending`, written by `simplex project use` run
+    inside the tab) counts, compared with the stamp ("" and no project are
+    equal), never with the record's `current`, so a record holding `pending`
+    alone needs no special case. A switch made elsewhere moves new sessions
+    only, so it is not this tab's drift. With no key, no record or an
+    unreadable one: the active_project setting, which a /clear then takes
+    (SIMP-D1-121). A setting that names no registered project counts as none:
+    sessions ignore it, so a restart would not change anything
+    (check_setting_invalid says so instead). state["setting_drift"] is
+    [start, target, "tab" | "setting"]."""
+    start = stamped or None
+    status, record = hook_state.read_process_record(process_key) if process_key else ("none", {})
+    if status == "ok":
+        if "pending" not in record:
+            return ""
+        target = record["pending"] or None
+        if target == start:
+            return ""
+        state["setting_drift"] = [start, target, "tab"]
+        here = f"'{start}'" if start else "no project"
+        return (
+            f"- SETTING DRIFT: this tab has a waiting switch to {target or 'no project'} "
+            f"(`simplex project use` was run in it). It takes effect at /clear: the next session in "
+            f"this tab starts on {target or 'no project'}. Until then tickets, memory and hooks stay "
+            f"with this session's project, {here}, and the context (its ref file, its agents) "
+            f"belongs to it. Other open tabs keep their project."
+        )
     live = project_resolver.get_active_setting()
     if not project_resolver.is_valid_project_name(live):
         live = None
-    start = stamped or None
     if start == live:
         return ""
-    state["setting_drift"] = [start, live]
+    state["setting_drift"] = [start, live, "setting"]
     if start:
         routing = (f"Hooks and shell-run brain tools keep routing tickets and memory to this "
                    f"session's project '{start}' for as long as this session lasts, a resumed "
                    f"session included.")
     else:
-        routing = ("This session started with no project, so hooks now follow the new setting "
-                   "while the context does not.")
+        routing = ("This session started with no project and keeps none: its hooks and shell-run "
+                   "brain tools do not follow the new setting.")
     return (
         f"- SETTING DRIFT: the active_project setting changed after this session started "
         f"(started with {start or 'no project'}, setting now {live or 'none'}). The session's "
@@ -888,18 +917,22 @@ def check_clear_due(session_id: str, transcript_path, state: dict, reasons: dict
     )
 
 
-def seed_process_record(session_id: str, process_key: str) -> None:
+def seed_process_record(session_id: str, process_key: str) -> bool:
     """Give a Claude Code process with no record one (SIMP-D2-211): a tab that
     was open before records existed has none, so its next /clear would take the
     setting. Seeded with the project of this session's SessionStart stamp (""
-    when it names none); no stamp, no seed; an existing row is never changed.
-    Raises on a failed write: main() lists it as `process_seed`."""
+    when it names none); an existing row is never changed. Returns True when
+    the seed was attempted for a stamped session (seeded or the row already
+    there), False when the session has no stamp yet (nothing seeded; tried
+    again at the next prompt). Raises on a failed write: main() lists it as
+    `process_seed`."""
     stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
     if not isinstance(stamp, dict) or not stamp.get("session_start"):
-        return
+        return False
     project = stamp.get("project")
     if not hook_state.seed_process_record(process_key, project if isinstance(project, str) else ""):
         raise RuntimeError("hooks.db write failed")
+    return True
 
 
 def main() -> int:
@@ -949,8 +982,8 @@ def main() -> int:
     process_key = hook_state.process_key(session_id)
     if process_key and not state.get("process_seeded"):
         try:
-            seed_process_record(session_id, process_key)
-            state["process_seeded"] = True
+            if seed_process_record(session_id, process_key):
+                state["process_seeded"] = True
         except Exception as e:
             errors.append(("process_seed", type(e).__name__))
     active = None
@@ -986,7 +1019,7 @@ def main() -> int:
         ("ref_drift", lambda: check_ref_drift(state, active, session_id)),
         ("ref_unread", lambda: check_ref_unread(session_id, state)),
         ("branch_drift", lambda: check_branch_drift(state, stamped)),
-        ("setting_drift", lambda: check_setting_drift(state, stamped)),
+        ("setting_drift", lambda: check_setting_drift(state, stamped, process_key)),
         ("setting_invalid", lambda: check_setting_invalid(state)),
         ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
         ("delegation", lambda: check_delegation(session_id, state, reasons)),
@@ -1047,11 +1080,14 @@ def main() -> int:
                     f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
                     f" or tickets and memory may be filed under the wrong project]")
         if any(n == "setting_drift" for n, _ in demands):
-            a, b = state.get("setting_drift", [None, None])
-            out["systemMessage"] += (
-                f" [setting-drift: session started with {a or 'no project'}, setting now"
-                f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
-                f" session keeps its project)]")
+            a, b, by = (list(state.get("setting_drift") or []) + [None, None, None])[:3]
+            if by == "tab":
+                out["systemMessage"] += f" [setting-drift: this tab moves to {b or 'no project'} at /clear]"
+            else:
+                out["systemMessage"] += (
+                    f" [setting-drift: session started with {a or 'no project'}, setting now"
+                    f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
+                    f" session keeps its project)]")
         if any(n == "setting_invalid" for n, _ in demands):
             out["systemMessage"] += (
                 f" [setting-invalid: {state.get('setting_invalid')} is not a registered project;"

@@ -273,8 +273,9 @@ file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you pus
 that session) and `- Pushing: never (<reason>)` (nobody pushes it). The push guard denies an agent's push the line
 does not allow, and every force-push, delete, `--all` and push to a remote other than `origin`.
 
-**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a new session (`/clear` or a fresh
-`claude`).
+**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a fresh `claude`; or, inside a
+running session, `! venv/bin/simplex project use my-project`, then `/clear` (a tab keeps its project across `/clear`,
+so the command run in another terminal changes only what new sessions start on).
 
 **Step 11 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY` (warnings allowed); the
 new session's digest shows `Project: my-project` and `[ref-file: … injected — N lines]`.

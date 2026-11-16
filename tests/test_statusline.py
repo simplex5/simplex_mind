@@ -158,8 +158,9 @@ def _lift(text, opener):
     return text[start:text.index("\n}\n", start) + 3]
 
 
-def _hooks_db(brain, rows):
-    """A hooks.db in the temp brain with hook_session_state rows (session_id, state)."""
+def _hooks_db(brain, rows, process=()):
+    """A hooks.db in the temp brain with hook_session_state rows (session_id, state), and
+    process rows (pid, state) as the record of a Claude Code process (SIMP-D2-211)."""
     db = sqlite3.connect(brain / "database" / "hooks.db")
     db.execute("CREATE TABLE IF NOT EXISTS hook_session_state (session_id TEXT NOT NULL, "
                "hook TEXT NOT NULL, state TEXT NOT NULL, updated_at DATETIME, "
@@ -167,6 +168,8 @@ def _hooks_db(brain, rows):
     db.execute("DELETE FROM hook_session_state")
     db.executemany("INSERT INTO hook_session_state (session_id, hook, state) VALUES (?, 'session', ?)",
                    rows)
+    db.executemany("INSERT INTO hook_session_state (session_id, hook, state) VALUES (?, 'process', ?)",
+                   [(f"pid-{pid}", state) for pid, state in process])
     db.commit()
     db.close()
 
@@ -179,7 +182,7 @@ def _stamp_state(project):
 
 
 def _resolve_active(tmp_path, branch, config=None, stamp=None, session_id="sess-1",
-                    line2=False, path_env=None):
+                    line2=False, path_env=None, claude_pid=None):
     """The active-project block, run on its own (SIMP-D1-121, SIMP-D1-177): a temp brain
     folder as CWD, git stubbed to report `branch`, a temp hooks.db holding a session stamp
     naming `stamp` for `session_id` (None: no hooks.db), the caches in tmp_path/cache.
@@ -220,9 +223,12 @@ def _resolve_active(tmp_path, branch, config=None, stamp=None, session_id="sess-
         f"CWD='{brain.as_posix()}'\nPROJECT=brain\n"
         + block + tail,
         encoding="utf-8", newline="\n")
-    env = None
+    env = dict(os.environ)
+    env.pop("CLAUDE_PID", None)
     if path_env is not None:
-        env = dict(os.environ, PATH=path_env)
+        env["PATH"] = path_env
+    if claude_pid is not None:
+        env["CLAUDE_PID"] = claude_pid
     proc = subprocess.run([bash, "probe.sh"], cwd=tmp_path, capture_output=True,
                           text=True, encoding="utf-8", env=env)
     assert proc.returncode == 0, proc.stderr
@@ -252,14 +258,16 @@ def test_statusline_without_a_setting_reads_the_branch_as_before(tmp_path):
         assert out == f"brain|{brain}|"
 
 
-def test_statusline_session_stamp_wins_and_shows_setting_drift(tmp_path):
-    """SIMP-D1-177: the session keeps the project it was stamped with; a setting changed
-    to another registered project since shows on line 2 as drift."""
+def test_statusline_session_stamp_wins_and_a_setting_made_elsewhere_adds_no_note(tmp_path):
+    """SIMP-D1-177: the session keeps the project it was stamped with. A setting changed to
+    another project since moves new sessions only (SIMP-D2-211): line 2 says nothing of it,
+    and the old note is gone."""
     config = '{"active_project": "beta"}'
     out, _ = _resolve_active(tmp_path, "develop", config, stamp="alpha")
     assert out == "alpha|/work/alpha|session"
     out, _ = _resolve_active(tmp_path, "develop", config, stamp="alpha", line2=True)
-    assert out == "PROJECT alpha (session) · setting now beta: new session to switch"
+    assert out == "PROJECT alpha (session)"
+    assert "new session to switch" not in SCRIPT.read_text(encoding="utf-8")
 
 
 def test_statusline_session_stamp_without_drift(tmp_path):
@@ -271,7 +279,7 @@ def test_statusline_session_stamp_without_drift(tmp_path):
 
 def test_statusline_no_stamp_shows_the_setting(tmp_path):
     config = '{"active_project": "beta"}'
-    # no hooks.db, an empty one, a row with no project (branch-mode start) or another session's
+    # no hooks.db, an empty one, or only another session's stamp
     out, _ = _resolve_active(tmp_path / "a", "alpha-branch", config, line2=True)
     assert out == "PROJECT beta (setting)"
     brain = tmp_path / "b" / "brain"
@@ -281,9 +289,64 @@ def test_statusline_no_stamp_shows_the_setting(tmp_path):
     assert out == "PROJECT beta (setting)"
     brain = tmp_path / "c" / "brain"
     (brain / "database").mkdir(parents=True)
-    _hooks_db(brain, [("sess-1", _stamp_state(None)), ("other", _stamp_state("alpha"))])
+    _hooks_db(brain, [("other", _stamp_state("alpha"))])
     out, _ = _resolve_active(tmp_path / "c", "alpha-branch", config)
     assert out == "beta|/work/beta|setting"
+
+
+def test_statusline_a_stamp_without_a_project_never_shows_the_setting(tmp_path):
+    """SIMP-D2-211, as project_resolver._rule_stamp: a session stamped with no project
+    keeps none, whatever the setting says; the branch step still applies. It is cached as
+    ':none' for good, so a later row change is not read."""
+    config = '{"active_project": "beta"}'
+    brain = tmp_path / "brain"
+    (brain / "database").mkdir(parents=True)
+    _hooks_db(brain, [("sess-1", _stamp_state(None)), ("other", _stamp_state("alpha"))])
+    out, _ = _resolve_active(tmp_path, "alpha-branch", config)
+    assert out == "alpha|/work/alpha|branch"
+    cache = tmp_path / "cache" / "claude-statusline-session-project-sess-1"
+    assert cache.read_text(encoding="utf-8") == ":none"
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True)
+    assert out == "PROJECT none (brain)"
+    _hooks_db(brain, [("sess-1", _stamp_state("beta"))])
+    old = time.time() - 60
+    os.utime(cache, (old, old))
+    out, _ = _resolve_active(tmp_path, "develop", config)
+    assert out == f"brain|{brain.as_posix()}|"
+    brain = tmp_path / "e" / "brain"                              # an empty project value is no project
+    (brain / "database").mkdir(parents=True)
+    _hooks_db(brain, [("sess-1", '{"session_start": "2026-10-26 09:00:00", "project": ""}')])
+    out, _ = _resolve_active(tmp_path / "e", "develop", config)
+    assert out == f"brain|{brain.as_posix()}|"
+
+
+def test_statusline_shows_this_tabs_waiting_switch_only_with_claude_pid(tmp_path):
+    """SIMP-D2-211: `simplex project use` run inside the tab writes `pending` in the
+    process row pid-<CLAUDE_PID>; line 2 says where the tab's next /clear goes. No
+    CLAUDE_PID, another pid's row, no pending or a pending equal to the stamp: no note."""
+    config = '{"active_project": "beta"}'
+    brain = tmp_path / "brain"
+    (brain / "database").mkdir(parents=True)
+    _hooks_db(brain, [("sess-1", _stamp_state("alpha"))],
+              process=[("111", '{"current": "alpha", "pending": "beta"}'), ("222", '{"pending": ""}'),
+                       ("333", '{"current": "alpha"}'), ("444", '{"current": "alpha", "pending": "alpha"}'),
+                       ("555", '{"pending": "$(touch PWNED)"}')])
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT alpha (session) · moves to beta at /clear"
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid="222")
+    assert out == "PROJECT alpha (session) · moves to no project at /clear"
+    for pid in (None, "", "abc", "999", "333", "444", "555"):
+        out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid=pid)
+        assert out == "PROJECT alpha (session)", pid
+    assert not (tmp_path / "PWNED").exists()
+    brain = tmp_path / "n" / "brain"                              # a tab with no project
+    (brain / "database").mkdir(parents=True)
+    _hooks_db(brain, [("sess-1", _stamp_state(None))], process=[("111", '{"current": "", "pending": "beta"}')])
+    out, _ = _resolve_active(tmp_path / "n", "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT none (brain) · moves to beta at /clear"
+    _hooks_db(brain, [("sess-1", _stamp_state(None))], process=[("111", '{"current": "", "pending": ""}')])
+    out, _ = _resolve_active(tmp_path / "n", "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT none (brain)"
 
 
 def test_statusline_unregistered_or_bad_stamp_falls_to_the_setting(tmp_path):

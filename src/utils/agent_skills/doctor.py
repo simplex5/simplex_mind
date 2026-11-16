@@ -576,6 +576,42 @@ def check_hook_events(root: Path) -> dict:
                        "delete database/hooks.db — it is rebuilt on the next prompt")
 
 
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def check_tab_project(root: Path) -> dict:
+    """Whether Claude Code hands the SessionStart hook its process id
+    (SIMP-D2-211): a tab keeps its project across /clear only through
+    CLAUDE_PID, an undocumented variable. Reads the newest SessionStart trace
+    row of the last 7 days written after a /clear by a real session (a UUID
+    session id; a hand-run hook's made-up id is ignored). Never FAIL."""
+    name = "tab project"
+    db = root / "database" / "hooks.db"
+    if not db.exists():
+        return _result(name, OK, "no hooks.db yet (created on first hook run)")
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT session_id, reason FROM hook_events WHERE hook = 'session_digest' "
+                "AND check_name = 'session_start' AND reason LIKE 'source=clear %' "
+                "AND created_at > datetime('now', '-7 days') ORDER BY id DESC").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return _result(name, WARN, f"hooks.db unreadable ({e})", "see the hook events line")
+    reason = next((r for s, r in rows if isinstance(s, str) and _UUID_RE.fullmatch(s)), None)
+    if reason is None:
+        return _result(name, OK, "no /clear seen in 7 days")
+    words = dict(w.split("=", 1) for w in str(reason).split() if "=" in w)
+    if words.get("pid") == "missing" or words.get("why") == "no-process-key":
+        return _result(name, WARN,
+                       "Claude Code did not hand the SessionStart hook a usable CLAUDE_PID: a tab takes "
+                       "the machine setting at /clear (SIMP-D2-211)",
+                       "check the newest session_digest / session_start row in database/hooks.db")
+    return _result(name, OK, f"newest /clear had CLAUDE_PID (why={words.get('why', 'unknown')})")
+
+
 def check_git_identity(root: Path) -> dict:
     def _config(key):
         try:
@@ -1497,6 +1533,7 @@ CHECKS = [
     check_venv,
     check_hooks,
     check_hook_events,
+    check_tab_project,
     check_claude_code_version,
     check_local_ci,
     check_db_integrity,

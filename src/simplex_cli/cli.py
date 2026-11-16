@@ -10,7 +10,10 @@ repo checkout.
 
 `simplex project use <name>` writes the local `active_project` setting in
 database/config.json (project layer, SIMP-D1-121) and never runs git
-checkout; `--clear` removes the setting only. Since plan step C8
+checkout; `--clear` removes the setting only. Run inside a Claude Code
+session (CLAUDE_PID set), either one also writes that tab's waiting switch
+in hooks.db, which the tab's next /clear takes; other open tabs keep their
+project (SIMP-D2-211). Since plan step C8
 (SIMP-D2-179) it first refuses a project whose old brain branch still
 carries more than its systems.md section (project_relay/changeover.py), then
 generates the project's agents, skills and MCP servers from its manifest
@@ -88,10 +91,12 @@ COMMANDS = {
 def _print_usage(file=None):
     file = file or sys.stdout
     print("simplex — simplex_mind brain CLI\n", file=file)
-    print("  simplex project use <name>   set the active project (database/config.json) and generate "
-          "its agents, skills and MCP servers", file=file)
-    print("  simplex project use --clear  clear the setting only; back to branch mode: then "
-          "simplex project clean --all, then git checkout <branch>", file=file)
+    print("  simplex project use <name>   set the project new sessions start on (database/config.json), "
+          "and this tab's after /clear when run inside a session; generate its agents, skills and MCP "
+          "servers", file=file)
+    print("  simplex project use --clear  clear the setting only (inside a session: this tab has no project "
+          "after /clear); back to branch mode: then simplex project clean --all, then git checkout "
+          "<branch>", file=file)
     print("  simplex project clean <name> | --all   remove one project's or every project's generated "
           "files", file=file)
     print("  simplex project list         the setting, then registered projects, active one starred", file=file)
@@ -199,6 +204,28 @@ def _had_outputs(active) -> bool:
                 or local.get("enabledMcpjsonServers") or local.get("enabledPlugins"))
 
 
+def _switch_tab(project_resolver, name: str, label: str) -> None:
+    """The lines after a successful `project use` (SIMP-D2-211). Inside a
+    Claude Code session (hook_state.claude_pid()) it writes this tab's waiting
+    switch (`name`, "" for no project), which the tab's next /clear takes;
+    outside one it writes nothing and says how to switch an open tab. `label`
+    is the project as printed (`Y` or `no project`)."""
+    hook_state = project_resolver._hook_state()
+    pid = hook_state.claude_pid()
+    new = (f"new sessions start on {name}" if name
+           else "new sessions start with no project (branch mode: the brain's branch picks the project)")
+    if pid is None:
+        again = f"simplex project use {name}" if name else "simplex project use --clear"
+        print(f"OK {new}; open sessions keep their project - to switch one, run this inside it "
+              f"(! {again}), then /clear")
+    elif hook_state.set_process_pending(pid, name):
+        print(f"OK this session's tab: {label} after /clear; other open sessions keep their project; {new}")
+    else:
+        print(f"OK {new}")
+        print("WARN this tab's switch could not be recorded in database/hooks.db; the tab keeps its project "
+              "at /clear - run simplex doctor")
+
+
 def _project_use(args: list) -> int:
     clear = "--clear" in args
     names = [a for a in args if a != "--clear"]
@@ -267,9 +294,9 @@ def _project_use(args: list) -> int:
         print(f"OK active_project already {name}"
               + (f"; generated files refreshed{counts} — start a new session (/clear or a fresh claude) "
                  "for them to take effect" if has_manifest else ""))
+        _switch_tab(project_resolver, name, name)
     else:
-        print(f"OK active_project: {name} — start a new session (/clear or a fresh claude) for it to "
-              "take effect; a resumed session keeps its project")
+        _switch_tab(project_resolver, name, name)
         if has_manifest:
             print(f"OK generated for {name}{counts}")
     if not has_manifest and before.get("project") == name and _had_outputs(before):
@@ -313,11 +340,9 @@ def _project_clear(project_resolver) -> int:
         except _SettingError as e:
             _setting_refused(e)
             return 1
-    if had:
-        print("OK active_project cleared — branch mode (the brain's branch picks the project); "
-              "start a new session (/clear or a fresh claude)")
-    else:
+    if not had:
         print("OK no active_project set — already branch mode")
+    _switch_tab(project_resolver, "", "no project")
     if damaged is not None:
         print(f"WARN database/generated.json is damaged ({damaged}); the setting was cleared but which "
               "generated files remain is unknown: run simplex doctor")
@@ -637,7 +662,8 @@ def _project_add(args: list) -> int:
             where = shlex.quote(str(folder))
             out.append(f"git -C {where} add {' '.join(shlex.quote(f) for f in wrote)} && "
                        f"git -C {where} commit -m \"{_ADD_COMMIT_MESSAGE}\"")
-    out.append(f"Next: simplex project use {name}, then start a new session (/clear or a fresh claude)")
+    out.append(f"Next: simplex project use {name} (inside a session: ! simplex project use {name}, then /clear; "
+               "or start a fresh claude after it)")
     for line in out:
         print(line)
     return 0

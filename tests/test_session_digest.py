@@ -1702,6 +1702,11 @@ def _ctx_of(out):
     return out["hookSpecificOutput"]["additionalContext"]
 
 
+def _ref_marker(out):
+    """The ref-file marker: always the last line of the hook's systemMessage (SIMP-D1-217)."""
+    return out["systemMessage"].splitlines()[-1]
+
+
 def test_two_tabs_each_keep_their_project_across_clear(setting_env, monkeypatch, capsys):
     """The reported failure: a switch made for tab B moved tab A at A's next
     /clear. Tab A (pid 111) and tab B (pid 222) start on alpha; the setting
@@ -1717,12 +1722,14 @@ def test_two_tabs_each_keep_their_project_across_clear(setting_env, monkeypatch,
     assert PROJECT_LINE.format("alpha") in _ctx_of(out)
     assert export == b"export SIMPLEX_PROJECT=alpha\n"
     assert why == "inherited"
+    assert _ref_marker(out) == f"[ref-file: {(setting_env.alpha / 'CLAUDE.md.ref').as_posix()} injected — 1 lines]"
     assert hook_state.set_process_pending("222", "beta")
     out, export, why = _tab_run(setting_env, monkeypatch, capsys, "222", "tab-b2", "clear")
     assert _stamp_state("tab-b2")["project"] == "beta"
     assert PROJECT_LINE.format("beta") in _ctx_of(out)
     assert export == b"export SIMPLEX_PROJECT=beta\n"
     assert why == "pending"
+    assert _ref_marker(out) == f"[ref-file: {(setting_env.beta / 'CLAUDE.md.ref').as_posix()} injected — 1 lines]"
     assert hook_state.read_process_record("222") == ("ok", {"current": "beta"})
     assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})
 
@@ -1859,6 +1866,21 @@ def test_an_unregistered_or_unreadable_record_takes_the_setting(setting_env, mon
     assert hook_state.read_process_record("111") == ("ok", {"current": "beta"})   # rewritten from the stamp
 
 
+def test_a_pick_that_cannot_be_confirmed_as_registered_says_unregistered(setting_env, monkeypatch, capsys):
+    """F10: when checking the record's pick raises (an unreadable projects.yaml),
+    the choice falls back and the trace word says what decided: unregistered,
+    not inherited."""
+    setting_env.resolver.set_active_setting("beta")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "uc-1", "startup")
+
+    def unreadable(name):
+        raise OSError("projects.yaml cannot be read")
+    monkeypatch.setattr(setting_env.resolver, "is_valid_project_name", unreadable)
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "uc-2", "clear")
+    assert why == "unregistered"
+    assert "project" not in _stamp_state("uc-2")
+
+
 def test_a_failed_stamp_read_back_writes_nothing_to_the_record(setting_env, monkeypatch, capsys):
     from memory import hook_state
     setting_env.resolver.set_active_setting("beta")
@@ -1902,3 +1924,68 @@ def test_the_record_never_changes_the_printed_hook_output(setting_env, monkeypat
                         "AND check_name = 'process_record' AND session_id = 'bw-2'").fetchall()
     conn.close()
     assert [r["outcome"] for r in rows] == ["degraded"]
+
+
+# ── SIMP-D2-211 piece 3: the switch typed inside a tab, end to end ───────────
+
+def _gate(monkeypatch, tmp_path, capsys, pid, sid):
+    """One protocol-gate prompt in the tab whose Claude Code process id is
+    `pid`, on temp state (an empty memory.db, empty tickets.db for both
+    projects): its printed JSON, or {} when it printed nothing."""
+    import sqlite3
+    from memory import protocol_gate
+    mem_db = tmp_path / "gate-memory.db"
+    if not mem_db.exists():
+        con = sqlite3.connect(mem_db)
+        con.execute("CREATE TABLE memory_entries (created_at TEXT, tags TEXT)")
+        con.commit()
+        con.close()
+    for proj in (tmp_path / "proj_alpha", tmp_path / "proj_beta"):
+        db = proj / "database" / "tickets.db"
+        if not db.exists():
+            db.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(db)
+            con.execute("CREATE TABLE tickets (resolved_at TEXT)")
+            con.commit()
+            con.close()
+    monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
+    monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "gate-distiller.json")
+    monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "gate-sweep.json")
+    monkeypatch.setattr(protocol_gate, "_REPO_ROOT", tmp_path)
+    monkeypatch.setenv("CLAUDE_PID", pid)
+    raw = _json.dumps({"session_id": sid, "prompt": "hello there"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    assert protocol_gate.main() == 0
+    out = capsys.readouterr().out.strip()
+    return _json.loads(out) if out else {}
+
+
+def test_the_reporters_scenario_a_switch_typed_in_one_tab_moves_only_that_tab(setting_env, monkeypatch,
+                                                                             capsys, tmp_path):
+    """The reported failure, end to end through the real entry points: tabs A
+    (pid 111) and B (pid 222) start on alpha; `simplex project use beta` is run
+    inside B. B's /clear starts on beta; A's /clear stays on alpha; A never
+    hears a drift marker, and B is told it moves at /clear."""
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)   # reads the real brain's branches
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "rp-a1", "startup")
+    _tab_run(setting_env, monkeypatch, capsys, "222", "rp-b1", "startup")
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "111", "rp-a1").get("systemMessage", "")
+    monkeypatch.setenv("CLAUDE_PID", "222")                    # typed in tab B: ! simplex project use beta
+    assert cli._project_use(["beta"]) == 0
+    assert ("OK this session's tab: beta after /clear; other open sessions keep their project; new sessions "
+            "start on beta") in capsys.readouterr().out
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "111", "rp-a1").get("systemMessage", "")
+    assert "[setting-drift: this tab moves to beta at /clear]" in _gate(
+        monkeypatch, tmp_path, capsys, "222", "rp-b1")["systemMessage"]
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "222", "rp-b2", "clear")
+    assert PROJECT_LINE.format("beta") in _ctx_of(out) and why == "pending"
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "rp-a2", "clear")
+    assert PROJECT_LINE.format("alpha") in _ctx_of(out) and why == "inherited"
+    assert export == b"export SIMPLEX_PROJECT=alpha\n"
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "111", "rp-a2").get("systemMessage", "")
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "222", "rp-b2").get("systemMessage", "")

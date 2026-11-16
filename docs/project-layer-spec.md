@@ -57,13 +57,27 @@ Words used here:
    2. `SIMPLEX_PROJECT`, exported into the agent's shell at session start, for shell-run brain tools, which do
       not know their session id;
 
-   **Steps 1 and 2 exist only when `active_project` is set at session start.** In branch mode (no setting)
-   the SessionStart hook stamps no project and exports no `SIMPLEX_PROJECT`, so every caller falls through to
-   step 4 and a mid-session `git checkout` moves hooks and tools to the new branch's project exactly as today;
-   only the branch-drift marker warns, as it does now. This keeps new code inert until the setting is used
-   (section 12, rule 3).
+   **Steps 1 and 2 exist only when the session started on a project.** A new session takes the project of
+   its tab (one running Claude Code process, SIMP-D2-211): after a `/clear` the tab's waiting switch, else the
+   tab's project; after a compaction the tab's project; at a fresh start or a resume, the setting (a resume
+   keeps the stamp it has). When that is no project (branch mode, or a tab with none), the SessionStart hook
+   stamps no project and exports no `SIMPLEX_PROJECT`; callers skip step 3 for such a session and fall
+   through to step 4, so a mid-session `git checkout` moves hooks and tools to the new branch's project
+   exactly as before, and only the branch-drift marker warns. A session with no project keeps none, whatever
+   the setting says. This keeps new code inert until the setting is used (section 12, rule 3).
+   - **The tab** is recognised by `CLAUDE_PID`, the Claude Code process id, which Claude Code hands its hooks
+     and shell commands and which stays the same across `/clear` (not a documented variable; live check 5 in
+     section 13). Its record is a `hook_session_state` row `pid-<CLAUDE_PID>` / `process` holding the tab's
+     project (`current`) and a waiting switch (`pending`). When a hook does not get `CLAUDE_PID`, a `/clear`
+     takes the setting as before and the SessionStart row says `pid=missing`.
+   - **To switch a tab:** run `simplex project use <name>` (or `--clear`) inside it (`! simplex project use
+     <name>`, or ask the agent), then `/clear`. Run inside a session, the command writes that tab's waiting
+     switch as well as the setting; in a separate terminal it changes only what new sessions start on. A
+     fresh `claude` starts on the last project switched to. `[setting-drift: this tab moves to <name> at
+     /clear]` shows only in the tab that has a switch waiting. A waiting switch survives a compaction; a
+     `/resume` typed in that tab, or closing the tab, forgets it (run the command again).
    3. the `active_project` setting, for anything outside a session (scheduled tasks, a terminal) and as the
-      fallback when steps 1 and 2 give nothing;
+      fallback when steps 1 and 2 give nothing, except for a session stamped with no project (above);
    4. the brain branch, as today. This is branch mode, kept during the changeover (section 6).
 
 ## 2. Where the manifest lives
@@ -403,20 +417,24 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
 
 1. **The session's project is fixed at session start.**
    - The SessionStart hook already stamps each session in hooks.db (`hook_state.stamp_session_start`). The
-     stamp gains the project **when `active_project` is set**; in branch mode it records none (1.7).
+     stamp gains the project the session starts on (1.7): after a `/clear` its tab's waiting switch, else the
+     tab's project; after a compaction the tab's project; at a fresh start the `active_project` setting. In
+     branch mode, and in a tab with no project, it records none.
    - The relay **and every brain hook** read the stamp through the resolver's first step (1.7), passing the
      `session_id` from their hook input. They never read the live setting while a stamp exists, so a mid-session
      `simplex project use` cannot mix one project's hooks with another project's roles, tickets or memory.
    - `CLAUDE_ENV_FILE` (item 2) reaches only the agent's shell tools, not hook processes, which is why hooks
      take the stamp instead.
    - When there is no stamp (a hook before SessionStart), the relay and hooks use the live setting and say so in
-     hooks.db.
+     hooks.db. A stamp that names no project is not "no stamp": its session keeps no project.
 2. **Shell-run brain tools follow the same project.**
-   - When `active_project` is set, the SessionStart hook exports `SIMPLEX_PROJECT` to the agent's shell through
-     the translator (in branch mode it exports nothing, 1.7). For Claude Code this is the `CLAUDE_ENV_FILE` a
-     SessionStart hook receives.
+   - When the session starts on a project, the SessionStart hook exports `SIMPLEX_PROJECT` to the agent's
+     shell through the translator (with no project it exports nothing, 1.7). For Claude Code this is the
+     `CLAUDE_ENV_FILE` a SessionStart hook receives.
    - Tickets and memory written by brain tools the agent runs then go to the session's project even after a
-     mid-session switch, and the setting-drift marker warns about the switch.
+     mid-session switch. A switch made in another tab or a terminal moves new sessions only; the setting-drift
+     marker speaks only in the tab whose own waiting switch differs from its project, and says it moves at
+     `/clear`.
    - **Format (MUST), checked live in plan step C4 on Claude Code 2.1.304, Windows:** the hook writes exactly
      one line, `export SIMPLEX_PROJECT=<name>`, with a literal value: no quotes, no `$` references, nothing else
      in the line.
@@ -795,3 +813,7 @@ Settled in plan step C4 (2026-10-19, Claude Code 2.1.304, Windows, scratch folde
    A main-session PostToolUse input carries no `agent_type`.
 4. **The `export` line on macOS and Linux** (4.4 item 2), settled at gate G2: it reaches Python from the Bash
    tool on Linux (D1) and macOS (L3), as on Windows.
+5. **`CLAUDE_PID` across `/clear`** (1.7, SIMP-D2-211), seen on 2026-11-16 (Claude Code on Windows): a
+   SessionStart hook's row read `source=clear pid=82124`, the pid of the tab's shell and of the tab before the
+   clear; each tab is its own `claude.exe` process. So a tab's record survives its `/clear` and two tabs never
+   share one.
