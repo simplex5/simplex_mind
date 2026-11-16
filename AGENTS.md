@@ -896,7 +896,7 @@ layout is the user's, 2026-11-16):
 ---
 current mode: quick (default) - I build it now, you try it, your word closes it.
   instruction:
-    to change mode: start your message with one of these words
+    to change mode: start your message with one of these words and its colon, like  careful: fix the login
       careful: your task is reviewed with a checklist (old simplex_mind workflow)
       debug: claude finds the cause and shows you before changing anything
       talk: answer only, no changes
@@ -917,9 +917,11 @@ Rules:
     When the user asked for it inside a sentence: `careful (you asked for it for this task) - ...`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
-- **instruction** lists the three modes that are not the current one, one per line, with these
-  words: `quick: claude builds it now, you try it, your word closes it`, `careful: your task is
-  reviewed with a checklist (old simplex_mind workflow)`, `debug: claude finds the cause and shows
+- **instruction** opens with the line that names the colon and shows the example (`careful: fix the
+  login`), word for word as above (SIMP-D2-207, user decision 2026-11-16: the footer says explicitly
+  that the colon goes next to the word). It then lists the three modes that are not the current
+  one, one per line, with these words: `quick: claude builds it now, you try it, your word closes
+  it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`, `debug: claude finds the cause and shows
   you before changing anything`, `talk: answer only, no changes`.
 - **status:** when the turn wrote nothing anywhere (no file, no commit, no ticket, no memory), the
   whole block is the single line `status: nothing changed`. Otherwise `branch`, `commit`, `ticket`
