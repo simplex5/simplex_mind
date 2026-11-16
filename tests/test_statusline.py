@@ -345,8 +345,44 @@ def test_statusline_shows_this_tabs_waiting_switch_only_with_claude_pid(tmp_path
     out, _ = _resolve_active(tmp_path / "n", "develop", config, line2=True, claude_pid="111")
     assert out == "PROJECT none (brain) · moves to beta at /clear"
     _hooks_db(brain, [("sess-1", _stamp_state(None))], process=[("111", '{"current": "", "pending": ""}')])
+    _age(tmp_path / "n" / "cache" / "claude-statusline-pending-111")
     out, _ = _resolve_active(tmp_path / "n", "develop", config, line2=True, claude_pid="111")
     assert out == "PROJECT none (brain)"
+
+
+def _age(path, seconds=60):
+    old = time.time() - seconds
+    os.utime(path, (old, old))
+
+
+def test_statusline_caches_the_waiting_switch_for_10_seconds(tmp_path):
+    """F11: the switch read is cached per pid ("P:<pending>" or "N"); a fresh cache is
+    used without a query (the row changed and hooks.db gone change nothing), a cache 10 s
+    old or more is read again, and a planted value that is neither form is read again."""
+    config = '{"active_project": "alpha"}'
+    brain = tmp_path / "brain"
+    (brain / "database").mkdir(parents=True)
+    _hooks_db(brain, [("sess-1", _stamp_state("alpha"))], process=[("111", '{"current": "alpha", "pending": "beta"}')])
+    cache = tmp_path / "cache" / "claude-statusline-pending-111"
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT alpha (session) · moves to beta at /clear"
+    assert cache.read_text(encoding="utf-8") == "P:beta"
+    _hooks_db(brain, [("sess-1", _stamp_state("alpha"))], process=[("111", '{"current": "alpha"}')])
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT alpha (session) · moves to beta at /clear"          # fresh: no query
+    _age(cache, 11)
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT alpha (session)"                                     # stale: read again
+    assert cache.read_text(encoding="utf-8") == "N"
+    (brain / "database" / "hooks.db").unlink()
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT alpha (session)"                                     # the cached "N", no query
+    _hooks_db(brain, [("sess-1", _stamp_state("alpha"))], process=[("111", '{"pending": ""}')])
+    cache.write_text("$(touch PWNED)", encoding="utf-8")                        # neither form: read again
+    out, _ = _resolve_active(tmp_path, "develop", config, line2=True, claude_pid="111")
+    assert out == "PROJECT alpha (session) · moves to no project at /clear"
+    assert cache.read_text(encoding="utf-8") == "P:"
+    assert not (tmp_path / "PWNED").exists()
 
 
 def test_statusline_unregistered_or_bad_stamp_falls_to_the_setting(tmp_path):

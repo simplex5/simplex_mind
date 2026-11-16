@@ -969,8 +969,8 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
     parts.append(f"Branch: `{data['branch']}`")
     setting_project = data["setting_project"]
     if setting_project:
-        parts.append(f"Project: `{setting_project.get('name')}` (active_project setting; "
-                     f"this session's tickets and memory go to it)")
+        parts.append(f"Project: `{setting_project.get('name')}` (this session's project; "
+                     f"its tickets and memory go to it)")
         if data.get("generated"):
             parts.append(data["generated"])
     if data["resume"]:

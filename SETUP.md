@@ -161,8 +161,8 @@ in this repo, on every platform:
   agents and skills, and the guard refuses another project's: the refusal reads
   `[agent-guard: refused skill '<project>--<name>': it belongs to project <project>, this session works in <other>]`
   (`agent` for an agent; `this session has no project (branch mode)` in a branch-mode session,
-  which uses none). Start a session in that project (`simplex project use <project>`, then a new
-  session) to use it. A refused skill is not a launch, so `simplex agents` does not list it.
+  which uses none). Start a session in that project (`simplex project use <project>`, then a fresh
+  `claude`; or `! simplex project use <project>` inside the open session, then `/clear`) to use it. A refused skill is not a launch, so `simplex agents` does not list it.
 - **Superpowers switched off.** The file sets `"superpowers@claude-plugins-official": false`:
   the brain has its own delegated-work procedure, so that plugin's skills are missing in
   sessions started here. Expected; nothing to fix.

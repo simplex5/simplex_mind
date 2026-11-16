@@ -204,6 +204,28 @@ def _had_outputs(active) -> bool:
                 or local.get("enabledMcpjsonServers") or local.get("enabledPlugins"))
 
 
+def _seed_tab(hook_state, pid: str) -> None:
+    """Give tab `pid` its record before a waiting switch is written
+    (SIMP-D2-211, F14): a tab open before records existed whose first act is
+    `! simplex project use` (a `!` command fires no prompt hook, so the gate has
+    not seeded it) would otherwise hold the switch alone, and a compaction with
+    a new session id would take the setting. Seeded with the project of the
+    SessionStart stamp of CLAUDE_CODE_SESSION_ID's session ("" for none); no
+    variable or no stamp, no seed. The seed never changes an existing row; its
+    result is ignored."""
+    try:
+        own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if not own:
+            return
+        stamp = hook_state.get_state(hook_state.SESSION_HOOK, hook_state._clean_session(own))
+        if not isinstance(stamp, dict) or not stamp.get("session_start"):
+            return
+        project = stamp.get("project")
+        hook_state.seed_process_record(pid, project if isinstance(project, str) else "")
+    except Exception:
+        pass
+
+
 def _switch_tab(project_resolver, name: str, label: str) -> None:
     """The lines after a successful `project use` (SIMP-D2-211). Inside a
     Claude Code session (hook_state.claude_pid()) it writes this tab's waiting
@@ -218,7 +240,9 @@ def _switch_tab(project_resolver, name: str, label: str) -> None:
         again = f"simplex project use {name}" if name else "simplex project use --clear"
         print(f"OK {new}; open sessions keep their project - to switch one, run this inside it "
               f"(! {again}), then /clear")
-    elif hook_state.set_process_pending(pid, name):
+        return
+    _seed_tab(hook_state, pid)
+    if hook_state.set_process_pending(pid, name):
         print(f"OK this session's tab: {label} after /clear; other open sessions keep their project; {new}")
     else:
         print(f"OK {new}")

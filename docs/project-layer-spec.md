@@ -545,7 +545,9 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
    session still working in another project keeps its agents and skills. A project whose manifest is gone loses
    its files on its next `use`.
 5. Writes `active_project` last, so a failure leaves the previous state whole.
-6. Prints that a restart of the agent is needed.
+6. Prints what happens to sessions (SIMP-D2-211): run inside a session, that tab moves to the project at its
+   next `/clear` and other open sessions keep theirs; run in a separate terminal, only new sessions start on it,
+   and an open tab is switched by running the command inside it, then `/clear`. A fresh `claude` starts on it.
 
 `simplex project use --clear` clears the setting only. When generated files remain it prints
 `NOTE generated files remain for <p1>, <p2>: run simplex project clean --all before any git checkout of a brain

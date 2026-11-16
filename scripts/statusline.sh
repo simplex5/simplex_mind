@@ -234,15 +234,35 @@ fi
 
 # This tab's waiting switch (SIMP-D2-211): `simplex project use` run inside the tab writes
 # `pending` in the process row pid-<CLAUDE_PID>; the tab's next /clear takes it. Read only
-# when CLAUDE_PID is digits in the status line's environment, on every refresh (it can change
-# at any time). A switch that differs from the session's project shows on line 2.
+# when CLAUDE_PID is digits in the status line's environment. It can change at any time, so
+# its cache (one file per pid: "P:<pending>", or "N" for none) is re-read after 10 s; the note
+# appears or goes within 10 s of the command or the /clear. A switch that differs from the
+# session's project shows on line 2.
 _MOVES_TO=""
 _CPID="${CLAUDE_PID:-}"
 if [[ "$_CPID" =~ ^[0-9]{1,10}$ ]]; then
-    _pstate=$(hooks_state process "pid-${_CPID}")
-    _pending_re='"pending"[[:space:]]*:[[:space:]]*"([^"]*)"'
-    if [[ "$_pstate" =~ $_pending_re ]]; then
-        _pending="${BASH_REMATCH[1]}"
+    _PEND_CACHE="$CACHE_DIR/claude-statusline-pending-${_CPID}"
+    _pend_line=""
+    _pend_fresh=false
+    if [[ -f "$_PEND_CACHE" ]]; then
+        _PC_AGE=$(( $(date +%s) - $(num "$(date -r "$_PEND_CACHE" +%s 2>/dev/null || true)") ))
+        if (( _PC_AGE < 10 )); then
+            _pend_line=$(cat "$_PEND_CACHE" 2>/dev/null || true)
+            [[ "$_pend_line" == "N" || "$_pend_line" == P:* ]] && _pend_fresh=true
+        fi
+    fi
+    if [[ "$_pend_fresh" != "true" ]]; then
+        _pstate=$(hooks_state process "pid-${_CPID}")
+        _pending_re='"pending"[[:space:]]*:[[:space:]]*"([^"]*)"'
+        if [[ "$_pstate" =~ $_pending_re ]]; then
+            _pend_line="P:${BASH_REMATCH[1]}"
+        else
+            _pend_line="N"
+        fi
+        printf '%s' "$_pend_line" > "$_PEND_CACHE" 2>/dev/null || true
+    fi
+    if [[ "$_pend_line" == P:* ]]; then
+        _pending="${_pend_line#P:}"
         if [[ "$_pending" != "$_STAMP" ]] && [[ -z "$_pending" || "$_pending" =~ $_SLUG_RE ]]; then
             _MOVES_TO="${_pending:-no project}"
         fi

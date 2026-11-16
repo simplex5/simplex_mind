@@ -185,8 +185,9 @@ run besides, the digest and per-prompt recall carry both):
    ```
 
 2. **Load project config:**
-   The SessionStart hook resolves the active project (the local `active_project` setting when set,
-   shown as a `Project:` line under the digest's Branch line; otherwise the `projects.yaml` entry whose
+   The SessionStart hook resolves the active project (this session's project: the local `active_project`
+   setting at a fresh start, the tab's own project after a `/clear` or a compaction (SIMP-D2-211), shown as a
+   `Project:` line under the digest's Branch line; otherwise the `projects.yaml` entry whose
    `branch:` matches the current simplex_mind git branch) and injects `<path>/<ref_file>` verbatim into the
    digest under a `[ref-file: <path> injected — N lines]` marker (SIMP-D2-062). Follow those
    project-specific instructions for the remainder of the session. Claude Code passes at most

@@ -658,7 +658,7 @@ import json as _json  # noqa: E402
 import sys as _sys  # noqa: E402
 from types import SimpleNamespace as _NS  # noqa: E402
 
-PROJECT_LINE = "Project: `{}` (active_project setting; this session's tickets and memory go to it)"
+PROJECT_LINE = "Project: `{}` (this session's project; its tickets and memory go to it)"
 
 
 @pytest.fixture
@@ -1989,3 +1989,41 @@ def test_the_reporters_scenario_a_switch_typed_in_one_tab_moves_only_that_tab(se
     assert export == b"export SIMPLEX_PROJECT=alpha\n"
     assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "111", "rp-a2").get("systemMessage", "")
     assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "222", "rp-b2").get("systemMessage", "")
+
+
+def test_a_switch_typed_in_a_tab_with_no_record_waits_for_clear_through_a_compaction(setting_env, monkeypatch,
+                                                                                      capsys):
+    """F14: a tab open before records existed, whose first act is `! simplex project
+    use beta` (a `!` command fires no prompt hook, so the gate has not seeded it).
+    The command seeds the record from the session's stamp first, so a compaction
+    with a new session id keeps alpha and only the /clear takes beta."""
+    from memory import hook_state
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.stamp_session_start("ns-1", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ns-1")
+    assert cli._project_use(["beta"]) == 0
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")          # a real hook gets its own session's id, or none
+    out, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ns-2", "compact")
+    assert why == "inherited" and _stamp_state("ns-2")["project"] == "alpha"
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ns-3", "clear")
+    assert why == "pending" and _stamp_state("ns-3")["project"] == "beta"
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+
+
+@pytest.mark.parametrize("own", [None, "no-stamp-session"])
+def test_a_switch_typed_where_no_stamp_is_known_holds_only_the_switch(setting_env, monkeypatch, capsys, own):
+    from memory import hook_state
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+    hook_state.stamp_session_start("other", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    if own:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", own)
+    assert cli._project_use(["beta"]) == 0
+    assert hook_state.read_process_record("111") == ("ok", {"pending": "beta"})
