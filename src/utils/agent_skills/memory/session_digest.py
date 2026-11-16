@@ -1207,6 +1207,10 @@ def _hook_state():
     return hook_state
 
 
+_session_source = "unknown"   # this SessionStart payload's source, sanitised (SIMP-D2-211)
+_stamp_why = None             # "setting": this run wrote the stamp; "kept": the session had one
+
+
 def _stamp_session_start_from_stdin() -> str:
     """SIMP-D2-108: the SessionStart hook is the only event guaranteed to run
     before any work, so it writes the session's authoritative session_start
@@ -1221,7 +1225,12 @@ def _stamp_session_start_from_stdin() -> str:
     SIMP-D1-121: the stamp also records the active_project setting when it is
     set and names a registered project, and this process is pinned to the
     session, so the digest resolves through the stamp just written. Returns
-    the session id ('' when there is none)."""
+    the session id ('' when there is none).
+    SIMP-D2-211: the payload's `source` (startup, resume, clear, compact),
+    sanitised, is kept in _session_source for the rest of the run, and
+    _stamp_why says whether this call wrote the stamp (`setting`) or the
+    session already had one (`kept`); _trace_session_start records both."""
+    global _session_source, _stamp_why
     try:
         hook_state = _hook_state()
         stdin = sys.stdin
@@ -1229,9 +1238,13 @@ def _stamp_session_start_from_stdin() -> str:
             return ""
         raw = stdin.buffer.read().decode("utf-8-sig")
         data = json.loads(raw) if raw.strip() else {}
+        source = str(data.get("source") or "")
+        _session_source = source if re.fullmatch(r"[a-z_-]{1,20}", source) else "unknown"
         sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id") or ""))[:64]
         if not sid:
             return ""
+        before = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        _stamp_why = "kept" if isinstance(before, dict) and before.get("session_start") else "setting"
         setting = None
         if _resolver:
             try:
@@ -1285,6 +1298,27 @@ def _export_session_project(sid: str) -> None:
                              reason=f"{type(e).__name__}: {e}")
 
 
+def _trace_session_start(sid: str) -> None:
+    """One hooks.db row per SessionStart (SIMP-D2-211): hook session_digest,
+    check session_start, outcome `recorded`, reason
+    `source=<s> pid=<CLAUDE_PID or missing> project=<stamped or none> why=<w>`.
+    Written after the stamp, so it names the project actually stamped. The
+    outcome is never `degraded` (doctor warns on those). Prints nothing, and a
+    failure is swallowed: the trace never costs the digest."""
+    if not sid:
+        return
+    try:
+        hook_state = _hook_state()
+        state = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        project = state.get("project") if isinstance(state, dict) else None
+        pid = hook_state.claude_pid() or "missing"
+        hook_state.log_event("session_digest", sid, "session_start", "recorded",
+                             reason=f"source={_session_source} pid={pid} "
+                                    f"project={project or 'none'} why={_stamp_why or 'unknown'}")
+    except Exception:
+        pass
+
+
 def _record_ref_state(sid: str, ref_state) -> None:
     """Write this SessionStart's ref-file mode to hooks.db for the protocol
     gate and evidence capture (SIMP-D2-176). Every SessionStart rewrites it,
@@ -1309,10 +1343,12 @@ def main(argv=None):
                          'marker last), within Claude Code\'s hook-text limit (plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
-        global _hook_data
+        global _hook_data, _session_source, _stamp_why
         _hook_data = None
+        _session_source, _stamp_why = "unknown", None
         sid = _stamp_session_start_from_stdin()
         _export_session_project(sid)
+        _trace_session_start(sid)
         text, marker, ref_state = render_hook()
         _record_ref_state(sid, ref_state)
         visible = marker

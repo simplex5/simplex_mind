@@ -27,6 +27,9 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     # keys on it, so a run inside a session must not differ from CI (SIMP-L3-030).
     # Tests that need it set it themselves.
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    # Claude Code also sets CLAUDE_PID (its own process id) for shell commands and hooks;
+    # the SessionStart trace reads it (SIMP-D2-211). Tests that need it set it themselves.
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
     # The active-project setting, its shell export and the session pin (SIMP-D1-121):
     # a machine with active_project set in its live database/config.json, or a shell
     # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does. Every other

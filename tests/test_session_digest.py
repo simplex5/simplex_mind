@@ -1598,3 +1598,86 @@ def test_greeting_with_every_row_dropped_points_at_the_digest():
     marker = "[ref-file: " + "m" * 1880 + "]"
     lines = session_digest._greeting(data, marker).splitlines()
     assert lines == ["Latest tickets (p): see the digest.", marker]
+
+
+# ── SIMP-D2-211: one trace row per SessionStart (source, CLAUDE_PID, the stamp) ─
+
+def _trace_rows(sid):
+    from memory import hook_state
+    conn = hook_state.get_connection()
+    try:
+        return [(r["outcome"], r["reason"]) for r in conn.execute(
+            "SELECT outcome, reason FROM hook_events WHERE hook = 'session_digest' "
+            "AND check_name = 'session_start' AND session_id = ? ORDER BY id", (sid,))]
+    finally:
+        conn.close()
+
+
+def test_trace_row_records_the_source_the_pid_and_a_new_stamp(setting_env, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    _hook_run(monkeypatch, capsys, sid="tr-1", source="clear")
+    assert _trace_rows("tr-1") == [("recorded", "source=clear pid=4321 project=none why=setting")]
+
+
+def test_trace_row_names_the_project_the_setting_stamped(setting_env, monkeypatch, capsys):
+    setting_env.resolver.set_active_setting("beta")
+    _hook_run(monkeypatch, capsys, sid="tr-2", source="startup")
+    assert _stamp_state("tr-2")["project"] == "beta"
+    assert _trace_rows("tr-2") == [("recorded", "source=startup pid=missing project=beta why=setting")]
+
+
+def test_trace_row_says_missing_when_claude_pid_is_not_set(setting_env, monkeypatch, capsys):
+    # No delenv here: conftest drops the CLAUDE_PID Claude Code sets, so a run inside a
+    # session gives what CI gives.
+    _hook_run(monkeypatch, capsys, sid="tr-3", source="startup")
+    assert _trace_rows("tr-3") == [("recorded", "source=startup pid=missing project=none why=setting")]
+
+
+def test_trace_row_says_unknown_for_a_payload_without_a_source(setting_env):
+    setting_env.hook("tr-4")                     # its payload carries no source key
+    assert _trace_rows("tr-4") == [("recorded", "source=unknown pid=missing project=none why=setting")]
+
+
+@pytest.mark.parametrize("source", ["Clear; DROP", "c" * 21])
+def test_trace_row_says_unknown_for_a_source_that_is_not_a_plain_word(setting_env, monkeypatch, capsys,
+                                                                       source):
+    _hook_run(monkeypatch, capsys, sid="tr-5", source=source)
+    assert _trace_rows("tr-5") == [("recorded", "source=unknown pid=missing project=none why=setting")]
+
+
+def test_a_second_session_start_with_the_same_id_keeps_the_first_stamp(setting_env, monkeypatch, capsys):
+    setting_env.resolver.set_active_setting("beta")
+    _hook_run(monkeypatch, capsys, sid="tr-6", source="startup")
+    setting_env.resolver.set_active_setting("alpha")     # changed after the session started
+    _hook_run(monkeypatch, capsys, sid="tr-6", source="compact")
+    assert _trace_rows("tr-6") == [
+        ("recorded", "source=startup pid=missing project=beta why=setting"),
+        ("recorded", "source=compact pid=missing project=beta why=kept")]
+
+
+def test_the_trace_never_changes_the_printed_hook_output(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+
+    class _Frozen(session_digest.datetime):          # the title's clock, so whole outputs compare
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 16, 9, 0, tzinfo=tz)
+
+    monkeypatch.setattr(session_digest, "datetime", _Frozen)
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    with_pid = _hook_run(monkeypatch, capsys, sid="tr-7a", source="clear")
+    monkeypatch.delenv("CLAUDE_PID")
+    without_pid = _hook_run(monkeypatch, capsys, sid="tr-7b", source="clear")
+    real, hits = hook_state.log_event, []
+
+    def broken(hook, session_id=None, check_name=None, *args, **kwargs):
+        if check_name == "session_start":
+            hits.append(session_id)
+            raise RuntimeError("hooks.db is gone")
+        return real(hook, session_id, check_name, *args, **kwargs)
+
+    monkeypatch.setattr(hook_state, "log_event", broken)
+    no_row = _hook_run(monkeypatch, capsys, sid="tr-7c", source="clear")
+    assert hits == ["tr-7c"]
+    assert _trace_rows("tr-7a") and _trace_rows("tr-7b") and _trace_rows("tr-7c") == []
+    assert with_pid == without_pid == no_row

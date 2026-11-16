@@ -42,11 +42,13 @@ never blocking). doctor.py reads this DB for health reporting.
 """
 
 import json
+import os
 import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 try:
     from .._common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES
@@ -227,6 +229,22 @@ def is_harness_prompt(prompt: str) -> bool:
     memory_recall inject an unrelated memory). The wordings live in
     _common.HARNESS_PROMPT_PREFIXES. Logged as ``harness-prompt``."""
     return bool(prompt) and prompt.lstrip().startswith(HARNESS_PROMPT_PREFIXES)
+
+
+def claude_pid() -> Optional[str]:
+    """The process id of the running Claude Code, from CLAUDE_PID, or None
+    (SIMP-D2-211). Claude Code sets it for the shell commands and hooks it
+    starts, and it stays the same across /clear, which gives a new session id;
+    it is not documented (read from the Claude Code binary). The one place the
+    variable is read: stripped, then 1 to 10 ASCII digits and not all zeros,
+    else None (unset, empty, non-digits, longer). Never raises."""
+    try:
+        value = os.environ.get("CLAUDE_PID", "").strip()
+        if re.fullmatch(r"[0-9]{1,10}", value) and value.strip("0"):
+            return value
+    except Exception:
+        pass
+    return None
 
 
 def get_connection() -> sqlite3.Connection:

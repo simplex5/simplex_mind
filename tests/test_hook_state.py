@@ -234,3 +234,19 @@ def test_stamp_records_the_project_on_the_first_stamp_only(hooks_db):
     hooks_db.stamp_session_start("p2", "2026-10-19 08:00:00")
     hooks_db.stamp_session_start("p2", "2026-10-19 09:00:00", project="beta")    # set later: not recorded
     assert hooks_db.get_state(hooks_db.SESSION_HOOK, "p2") == {"session_start": "2026-10-19 08:00:00"}
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("4321", "4321"), (" 4321 ", "4321"), ("1234567890", "1234567890"),
+    ("", None), ("0", None), ("000", None), ("12a", None), ("-5", None), ("1" * 11, None),
+    ("٣٤", None),            # digits, but not ASCII ones
+])
+def test_claude_pid_is_a_plain_process_id_or_none(monkeypatch, value, expected):
+    """SIMP-D2-211: CLAUDE_PID, the Claude Code process id, read and sanitised in one place."""
+    monkeypatch.setenv("CLAUDE_PID", value)
+    assert hook_state.claude_pid() == expected
+
+
+def test_claude_pid_is_none_when_unset(monkeypatch):
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    assert hook_state.claude_pid() is None
