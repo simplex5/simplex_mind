@@ -561,3 +561,12 @@ resolving; recall over every scope weighted current 1.0, you 0.7, other projects
 project named in the prompt or the last three turns at 1.0; `simplex memory split` converts a
 computer once; `commit_db: true` projects commit their databases with a merge driver
 (`simplex project db setup|pull|status`).
+
+**Modes (SIMP-D2-206, 2026-11-16):** every task runs in Quick (the default: the agent builds directly, no
+review agents, no checklist, the user's word closes), Careful (the sized, reviewed, checklisted process;
+typed by the user, or raised by the agent only for a database schema or migration change, a hook or
+guard, a merge to master, or a deletion), Debug (cause shown before any change) or Talk (no changes).
+The user switches by starting a message with the mode word; the footer of every reply names the mode
+and the words that change it, replacing the Commands line and the typed prefixes. Instruction text
+only (CLAUDE.md and AGENTS.md, section Modes) until SIMP-D2-207 adds the mode marker and doctor hooks.
+Fast mode is being retired (SIMP-D2-208).

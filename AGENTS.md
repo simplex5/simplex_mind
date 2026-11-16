@@ -38,7 +38,7 @@ Every reply is an outline, never prose paragraphs:
   the command that pushes it.
 - Step-by-step instructions keep the one-step protocol below; the step's what, exact command,
   success and failure are bullets.
-- The Response Summary footer is unchanged.
+- The reply ends with the Response Summary footer, which keeps its own layout (a code block).
 
 For all questions you ask the user, immediately elaborate on the choices in layman's terms
 so they understand clearly what you're suggesting.
@@ -82,6 +82,57 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 3. Effort went where being wrong is costly and silent, not where the volume was.
 4. Name the attack you actually ran on your conclusion (a counterexample, a flipped assumption).
 5. The risk stays in: what breaks first if you are wrong, and the cheapest check.
+
+---
+
+## Modes (SIMP-D2-206, user decisions 2026-11-16)
+
+Every task runs in one of four modes. **Quick is the default**, in every project and for the
+brain's own code. The user changes the mode by starting a message with a mode word (`careful`,
+`debug`, `talk`, `quick`, with or without a colon) or by saying "in <word> mode". Nothing else is
+typed or memorized, and the agent never asks which mode to use: the footer of every reply names
+the mode in use and the words that change it (Response Summary).
+
+| | Quick (default) | Careful | Debug | Talk |
+|---|---|---|---|---|
+| Starts when | every task, on its own | the user types `careful`, or the agent raises it (below) | the user types `debug` | the user types `talk` |
+| Ticket | yes | yes, with a size S/M/L | yes, a bug | none |
+| Who builds | the agent, directly | the agent itself, then the whole suite | nobody until the user has seen the cause | nobody |
+| Tests | the ones touching the change | focused, then the whole suite | a reproduction of the symptom | none |
+| Review, fix rounds | none | a subagent review where the agent has subagents | none | none |
+| Checklist | none | yes, when the user would see the change | none | none |
+| Commit | after each change | after each reviewed piece | after the fix | none |
+| Closes on | the user's word in chat | the user's marked checklist | the user's word that the symptom is gone | nothing to close |
+
+- **A typed mode stays on** until the user types another mode word or the session ends. Every new
+  session starts in Quick.
+- **The agent raises Quick to Careful on its own for exactly four kinds of work**, and for nothing
+  else: a database schema or migration change; a change to a hook or a guard; anything being merged
+  to `master`; anything that deletes data or files that are not the agent's own scratch. The footer
+  says which kind, the raise covers only that ticket, and the user's `quick` overrules it.
+- **A Careful ticket** carries a size (`ticket_update.py --size S|M|L`), is marked `--user-facing` when the
+  user would see the change, and follows User-Facing Changes Ship With a Checklist. An agent with no
+  subagents builds it itself and runs the whole suite before reporting it. A Quick ticket carries no
+  size and is not marked `--user-facing`.
+- **"Review this"** on a Quick ticket sizes it and runs the Careful review on its commits.
+- **Debug:** the ticket is a bug, and "The user reports a bug" (Moments that change the answer)
+  applies. Nothing is edited until the user has seen the cause; the fix then runs as Quick or
+  Careful, and the reply says which.
+- **Talk:** no edit, no ticket, no commit. A decision the user makes in Talk still goes to memory.db.
+- **The ticket type is inferred** from the request (bug, feature, task, improvement, documentation,
+  consideration); no prefix is typed.
+- **On in every mode:** the ticket gate, the push, delete and install guards, closure guard rule 1 (a
+  bug the user reported closes only on the user's words), decisions and rulings to memory.db,
+  findings on the ticket, a `HAND-OVER:` note before a clear.
+- **A project's ref file can require more than Quick.** A delegation or review protocol it marks
+  MANDATORY stands for that project (Instruction precedence).
+- **Brain work in Quick is checked by doctor and CI in place of checklists.** `simplex doctor` runs
+  after each reply of a turn that worked on the brain: by the agent, which puts doctor's `RESULT:`
+  line in the footer's notes, until the Stop hook of SIMP-D2-207 prints `[doctor: ...]` itself.
+  `simplex ci` runs before every brain push and never per change.
+
+(The jam entry of 2026-11-15 was built this way: 37 tickets in one day for 570M tokens, 1.8% of them
+subagents, against 349M to 565M tokens for one normal delegated session, 82-92% of them subagents.)
 
 ---
 
@@ -408,7 +459,11 @@ multiplies token cost.
 
 ---
 
-## User-Facing Changes Ship With a Checklist (MANDATORY — SIMP-D2-080)
+## User-Facing Changes Ship With a Checklist (Careful mode, MANDATORY there — SIMP-D2-080)
+
+**This section is Careful mode (Modes).** A Quick ticket is not marked `--user-facing`, gets no
+checklist and closes on the user's word in chat. Everything below applies to a Careful ticket, in
+the brain and in every project.
 
 A change is **user-facing** when it alters anything the user runs, reads, or sees: `simplex`
 commands and their output, the session digest, hook markers, reports and checklists,
@@ -467,7 +522,8 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
 rule 2 is skipped, `simplex checklist new` refuses, and the digest drops the pending-checklist
 line. Its user-facing work closes on the user's word in chat. Rules 1 and 3 still apply
 (a user-reported bug still needs `--user-confirmed`). Only the user sets it; the brain
-(simplex_mind) cannot turn it off. Today: `cad` only.
+(simplex_mind) has no such switch: its Careful work keeps its checklists and its Quick work has
+none (Modes). Today: `cad` only.
 
 Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
 folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is
@@ -664,7 +720,7 @@ talking about".)
 ### When to create tickets
 
 **Hard rule: Create a ticket before starting any work that edits files.**
-No exceptions. `question:` prefix is the only exemption.
+No exceptions. Talk mode (Modes) is the only exemption: it edits nothing.
 
 **A finding made while resolving a ticket is NOT a new ticket (SIMP-D2-155, user decision
 2026-10-07).** It is recorded on the ticket being worked —
@@ -820,51 +876,49 @@ python3 src/utils/agent_skills/conversation/conversation_purge.py \
 
 ---
 
-## Input Prefixes — Intent Signals
-
-Prefix your message to lock in the ticket type and skip inference:
-
-| Prefix | Ticket type | Use when... |
-|--------|-------------|-------------|
-| `feature:` | feature | Adding new capability |
-| `bug:` | bug | Something is broken |
-| `task:` | task | Work that doesn't fit the above |
-| `improvement:` | improvement | Enhancing something that already works |
-| `docs:` | documentation | Updating docs, manifests |
-| `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
-| `fast:` | feature (fast mark) | See an idea working quickly: ticket `--fast <base sha>`, build in a git worktree at `<repo>/.work/<ID>/tree` on a `fast/<ID>-<slug>` branch with no tests and no review; when the user keeps it, review and fix it before merging (CLAUDE.md "Fast mode"; `done` is refused while the mark is set) |
-| `question:` | — (no ticket) | Just asking — no work to track |
-
-**Rules:**
-- When a prefix is present: ticket type is locked, ticket created at start of work, prefix stripped.
-- When no prefix is present: existing inference rules apply.
-- `question:` suppresses ticket creation entirely.
-
----
-
 ## Response Summary
 
-Append this footer to **every** reply to the user, also when nothing was changed:
+End **every** reply to the user with this footer, also when nothing was changed. The
+footer is a fenced code block, so its indentation reaches the terminal as written (SIMP-D2-206; the
+layout is the user's, 2026-11-16):
 
 ```
 ---
-**Branch:** on `develop` / created `feature/PROJ-L1-NNN`
-**Commit:** `<message>` / no commit — <reason>
-**Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
-**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
-**Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `fast:` `question:`
+current mode: quick (default) - I build it now, you try it, your word closes it.
+  instruction:
+    to change mode: start your message with one of these words
+      careful: your task is reviewed with a checklist (old simplex_mind workflow)
+      debug: claude finds the cause and shows you before changing anything
+      talk: answer only, no changes
+status:
+  branch: on develop / created feature/PROJ-L1-NNN
+  commit: <message> / no commit - <reason>
+  ticket: created <ID> / updated <ID> / no ticket - <reason>
+  db: wrote memory <ID> / updated ticket db / no db write - <reason>
+  checklist: <path> awaiting your marks
+  notes: <warnings, deferred items>
 ```
 
 Rules:
-- Always include the **Branch**, **Commit** and **Ticket** lines. When nothing was done, each uses its "no ..." form with the reason.
-- Always include **DB** line. If the turn contained a user decision, correction, or
-  preference, or a new/changed system, the DB line MUST cite the memory id written this turn
-  (e.g. `wrote memory SIMP-M-D1-075`). `no db write` is only valid when none of those occurred — filling
-  it in truthfully does not discharge the obligation to write the memory.
-- **Notes** is optional — only include if something actionable or surprising.
-- Always include **Commands:** as a persistent cheatsheet.
+- **current mode** names the mode the reply worked in, how it was set, and what it means:
+  - `quick (default) - I build it now, you try it, your word closes it.`
+  - `careful (you typed it) - built with a review and a checklist; your marks close it.` When the
+    agent raised it: `careful (raised by claude: <which of the four kinds>) - ...`.
+  - `debug (you typed it) - I find the cause and show you before changing anything.`
+  - `talk (you typed it) - answer only, no changes.`
+- **instruction** lists the three modes that are not the current one, one per line, with these
+  words: `quick: claude builds it now, you try it, your word closes it`, `careful: your task is
+  reviewed with a checklist (old simplex_mind workflow)`, `debug: claude finds the cause and shows
+  you before changing anything`, `talk: answer only, no changes`.
+- **status:** when the turn wrote nothing anywhere (no file, no commit, no ticket, no memory), the
+  whole block is the single line `status: nothing changed`. Otherwise `branch`, `commit`, `ticket`
+  and `db` always appear, each in its "no ... - <reason>" form when that part did nothing.
+- The `db` line: if the turn contained a user decision, correction, or preference, or a new/changed
+  system, it MUST cite the memory id written this turn (e.g. `wrote memory SIMP-M-D1-075`). `no db
+  write` is only valid when none of those occurred — filling it in truthfully does not discharge
+  the obligation to write the memory.
+- `checklist` appears only when a checklist was written or is pending this turn; `notes` only for
+  something actionable or surprising.
 - Keep each line to one sentence.
 
 ---
