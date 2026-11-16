@@ -148,18 +148,18 @@ terminal, or `output=[]` when it shows nothing.
       ```
       cd /h/projects/simplex_mind && source venv/Scripts/activate && W=$(pwd -W)
       SHOW='import sys,json; s=sys.stdin.read().strip(); print("output=[" + (json.loads(s).get("systemMessage","") if s else "") + "]")'
-      SID4="chk207d-$(date +%s)"; export SIMPLEX_PROJECT=runrunrun
-      printf '{"session_id":"%s","stop_hook_active":false}' "$SID4" | python src/utils/agent_skills/doctor_stop.py | python -c "$SHOW"
-      printf '{"session_id":"%s","tool_name":"Edit","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$SID4" "$W/README.md" "$W" | python src/utils/agent_skills/tickets/pretooluse_gate.py > /dev/null
-      printf '{"session_id":"%s","stop_hook_active":false}' "$SID4" | python src/utils/agent_skills/doctor_stop.py | python -c "$SHOW"
-      printf '{"session_id":"%s","stop_hook_active":false}' "$SID4" | python src/utils/agent_skills/doctor_stop.py | python -c "$SHOW"
+      SID4="chk207d-$(date +%s)"
+      printf '{"session_id":"%s","stop_hook_active":false}' "$SID4" | SIMPLEX_PROJECT=runrunrun python src/utils/agent_skills/doctor_stop.py | python -c "$SHOW"
+      printf '{"session_id":"%s","tool_name":"Edit","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$SID4" "$W/README.md" "$W" | SIMPLEX_PROJECT=runrunrun python src/utils/agent_skills/tickets/pretooluse_gate.py > /dev/null
+      printf '{"session_id":"%s","stop_hook_active":false}' "$SID4" | SIMPLEX_PROJECT=runrunrun python src/utils/agent_skills/doctor_stop.py | python -c "$SHOW"
+      printf '{"session_id":"%s","stop_hook_active":false}' "$SID4" | SIMPLEX_PROJECT=runrunrun python src/utils/agent_skills/doctor_stop.py | python -c "$SHOW"
       ```
       Pass, three lines: `output=[]` (no brain file edited yet), `output=[[doctor: healthy, 3 warnings]]`
       (after the edit of a brain file; the number is the one A8 printed in this kind of terminal),
       `output=[]` (the record of the edit was used up). <!-- src: doctor_stop.py main; tickets/pretooluse_gate.py _mode_checks (brain-edit flag) -->
       Fail: the first or the third line shows a doctor line, or the second is `output=[]`.
-      `SIMPLEX_PROJECT=runrunrun` makes these three calls behave as a session of the project
-      `runrunrun`; it is set for this terminal window only and switches nothing on.
+      `SIMPLEX_PROJECT=runrunrun` in front of a command makes that one command behave as a session
+      of the project `runrunrun`; nothing is switched on and the terminal window keeps no setting.
 
 - [ ] **A10. `simplex doctor` requires the new hook to be registered.**
       ```
@@ -252,7 +252,7 @@ message typed at the Claude prompt.
 | `python -c "... hook_state.get_state('mode', ...)"` | Reads the stored mode of the made-up session from `database/hooks.db` |
 | `simplex project list` | Lists the registered projects; the first line names the active one |
 | `simplex doctor` | Full health check, read-only; the one command here that calls GitHub (the login check) |
-| `export SIMPLEX_PROJECT=runrunrun` | Makes the commands of that terminal window resolve the project `runrunrun`; closing the window undoes it |
+| `SIMPLEX_PROJECT=runrunrun python ...` | Makes that one command resolve the project `runrunrun`; nothing stays set afterwards |
 
 Nothing here spends money or pushes anything. The only writes are rows for the made-up session
 names in `database/hooks.db` and the two small files in `.work/SIMP-D2-207/check/`.
