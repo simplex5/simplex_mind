@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Thirteen checks per prompt, read-only on every protocol database:
+Fourteen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -76,6 +76,16 @@ Thirteen checks per prompt, read-only on every protocol database:
    `clear_context_tokens`) -> demand the HAND-OVER: note and tell the user
    to /clear. No hook can run /clear itself. Once per completed piece; an
    unreadable transcript is silent.
+12. Mode word (SIMP-D2-207, not a demand) — reads only the start of the
+   prompt's first line. A mode word (careful, debug, talk, quick, optionally
+   followed by "mode") with a colon or the end of the line after it switches
+   the session's mode: stored in hooks.db MODE_HOOK ({"mode", "set_at"}) for
+   the ticket gate, marker `[mode: <word> - you typed it]` and one context
+   line. The word followed by anything else gets `[mode: unchanged - …]` and
+   switches nothing; a mode word later in the message, or one typed in ALL
+   CAPITALS (`DEBUG: connection refused`, a pasted log line), does nothing. Its
+   marker and line come before the demands' and its name is never in
+   `[protocol-gate: …]`.
 Plus one measurement that never demands: cadence_followup logs whether a
 cadence demand was followed by a memory write within two prompts (the
 evidence a Stop-hook block mode would need).
@@ -594,6 +604,59 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+# Mode words (SIMP-D2-206/207, user ruling 2026-11-16): only the start of the
+# first line counts. The word (optionally followed by "mode") switches when a
+# colon or the end of the line comes next; any other continuation of the word
+# as a whole word is ordinary speech and only gets a hint.
+MODE_WORDS = ("careful", "debug", "talk", "quick")
+_MODE_SWITCH_RE = re.compile(r"(" + "|".join(MODE_WORDS) + r")(?:\s+mode)?\s*(?::|$)")
+_MODE_WORD_RE = re.compile(r"(" + "|".join(MODE_WORDS) + r")(?!\w)")
+
+
+def match_mode(prompt: str):
+    """("switch", word), ("hint", word) or None for the prompt's first line,
+    case-insensitive except that a word in ALL CAPITALS (DEBUG: ..., a pasted
+    log line) is None. A mode word anywhere but the start of the first line is
+    None."""
+    lines = (prompt or "").strip().splitlines()
+    if not lines:
+        return None
+    raw = lines[0].strip()
+    first = raw.lower()
+    m = _MODE_SWITCH_RE.match(first) or _MODE_WORD_RE.match(first)
+    if not m:
+        return None
+    word = m.group(1)
+    if raw[:len(word)].isupper():
+        return None   # DEBUG:, TALK - a pasted log line or a shout, never a command (review of SIMP-D2-207)
+    return ("switch" if m.re is _MODE_SWITCH_RE else "hint", word)
+
+
+def check_mode(session_id: str, prompt: str):
+    """The mode word that starts the user's message (SIMP-D2-207): a switch is
+    stored in hooks.db MODE_HOOK for the ticket gate and announced; a hint
+    switches nothing. Not a demand. Returns (marker, context line, outcome,
+    reason) or None. Raises when the switch cannot be stored, so no "you typed
+    it" marker is shown for a mode that was not set."""
+    found = match_mode(prompt)
+    if not found:
+        return None
+    kind, word = found
+    if kind == "switch":
+        if not hook_state.set_state(hook_state.MODE_HOOK, session_id, {"mode": word, "set_at": _now()}):
+            raise RuntimeError("mode state not written")
+        return (f"[mode: {word} - you typed it]",
+                f"<mode> The user's message starts with the mode word \"{word}\": this session's mode is now "
+                f"{word}, typed by the user, and stays on until they type another mode word (CLAUDE.md, "
+                f"Modes). The rest of the message is the request. </mode>",
+                "fired", f"set:{word}")
+    return (f"[mode: unchanged - \"{word}\" starts this message but not as a command; to switch, "
+            f"type \"{word}:\" first]",
+            f"<mode> The message starts with the word \"{word}\" but not as a mode command (no colon): "
+            f"the session's mode is unchanged. </mode>",
+            "skipped", f"unchanged:{word}")
+
+
 def _ticket_columns(con) -> set:
     return {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
 
@@ -913,6 +976,13 @@ def main() -> int:
         except Exception as e:  # each check fails open independently — but visibly
             errors.append((name, type(e).__name__))
 
+    # The mode word (SIMP-D2-207): not a demand, its own marker and context line.
+    mode = None
+    try:
+        mode = check_mode(session_id, prompt)
+    except Exception as e:
+        errors.append(("mode", type(e).__name__))
+
     # A permanently-broken check must be distinguishable from a quiet one:
     # surface each erroring check once per session (SIMP-D2-022).
     reported = state.setdefault("errors_reported", [])
@@ -925,6 +995,8 @@ def main() -> int:
     # summary carrying duration. All fail-open inside hook_state.
     for n, _ in demands:
         hook_state.log_event("protocol_gate", session_id, n, "fired", reason=reasons.get(n, ""))
+    if mode:
+        hook_state.log_event("protocol_gate", session_id, "mode", mode[2], reason=mode[3])
     for n, t in errors:
         hook_state.log_event("protocol_gate", session_id, n, "degraded", reason=t)
     hook_state.log_event(
@@ -966,6 +1038,14 @@ def main() -> int:
             "additionalContext": (
                 PREAMBLE + "\n".join(m for _, m in demands) + "\n</protocol-gate>"
             ),
+        }
+    if mode:
+        # The mode marker and line come first, before the demands (SIMP-D2-207).
+        out["systemMessage"] = (mode[0] + " " + out.get("systemMessage", "")).strip()
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": mode[1] + ("\n" + ctx if ctx else ""),
         }
     if fresh_errors:
         degraded = ("[protocol-gate degraded: "

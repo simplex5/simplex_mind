@@ -87,9 +87,23 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 
 Every task runs in one of four modes. **Quick is the default**, in every project and for the
 brain's own code. The user changes the mode by starting a message with a mode word (`careful`,
-`debug`, `talk`, `quick`, with or without a colon) or by saying "in <word> mode". Nothing else is
-typed or memorized, and the agent never asks which mode to use: the footer of every reply names
-the mode in use and the words that change it (Response Summary).
+`debug`, `talk`, `quick`) as a command: the word then a colon (`careful: fix X`), or the word alone
+on the first line. Nothing else is typed or memorized, and the agent never asks which mode to use:
+the footer of every reply names the mode in use and the words that change it (Response Summary).
+
+- **Only those two forms switch (SIMP-D2-207, user correction 2026-11-16).** A message that starts
+  with a mode word as ordinary speech (`quick question about X`, `careful, that deletes the
+  database`, `debug the login`) switches nothing, and a mode word in the middle of a message
+  (`it crashes in debug mode`) never changes the session's mode. A clear request inside a sentence
+  (`build this in careful mode`) is honoured for that task only, as when the agent raises Careful,
+  and the footer says `careful (you asked for it for this task)`.
+- **The hooks confirm it (SIMP-D2-207).** A switch prints `[mode: careful - you typed it]` in the
+  terminal and tells the agent in one injected `<mode>` line; a mode word that did not switch prints
+  `[mode: unchanged - ...]` with the form to type. An edit while the mode is talk prints
+  `[mode: talk - this edit is outside talk mode]` once, and an edit of a registered hook or guard, of
+  `.claude/settings.json` or of `tickets/ticket_db.py` with no sized ticket touched this session
+  prints `[mode: <file> is on the careful list - ...]` once, unless the user typed `quick`. Neither
+  blocks. A word in all capitals (a pasted `DEBUG:` log line) is never a mode command.
 
 | | Quick (default) | Careful | Debug | Talk |
 |---|---|---|---|---|
@@ -124,9 +138,12 @@ the mode in use and the words that change it (Response Summary).
   findings on the ticket, a `HAND-OVER:` note before a clear.
 - **A project's ref file can require more than Quick.** A delegation or review protocol it marks
   MANDATORY stands for that project (Instruction precedence).
-- **Brain work in Quick is checked by doctor and CI in place of checklists.** `simplex doctor` runs
-  after each reply of a turn that worked on the brain: by the agent, which puts doctor's `RESULT:`
-  line in the footer's notes, until the Stop hook of SIMP-D2-207 prints `[doctor: ...]` itself.
+- **Brain work in Quick is checked by doctor and CI in place of checklists.** The `doctor_stop.py` Stop hook
+  runs doctor's checks (all but the GitHub login check) after every reply of a session with no active
+  project, and after a reply that edited a brain file in a project session, and prints
+  `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <failing checks>; run simplex doctor]`
+  (SIMP-D2-207). A brain file changed through a shell command in a project session is not seen: the
+  agent runs `simplex doctor` itself then and puts its `RESULT:` line in the footer's notes.
   `simplex ci` runs before every brain push and never per change.
 
 (The jam entry of 2026-11-15 was built this way: 37 tickets in one day for 570M tokens, 1.8% of them
@@ -1154,6 +1171,7 @@ Rules:
   - `quick (default) - I build it now, you try it, your word closes it.`
   - `careful (you typed it) - built with a review and a checklist; your marks close it.` When the
     agent raised it: `careful (raised by claude: <which of the four kinds>) - ...`.
+    When the user asked for it inside a sentence: `careful (you asked for it for this task) - ...`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
 - **instruction** lists the three modes that are not the current one, one per line, with these
@@ -1301,6 +1319,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── project_relay/                 ← the project hook relay (docs/project-layer-spec.md): claude_code.py is the hook entry, generated.py reads database/generated.json
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs + commits -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
+    ├── doctor_stop.py                 ← Stop hook: [doctor: healthy, N warnings] or [doctor: DEGRADED - ...] after a reply (every reply with no active project; after a brain edit in a project session)
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode denies any Bash/Monitor permission prompt

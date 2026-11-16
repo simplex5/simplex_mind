@@ -315,6 +315,16 @@ SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
 # inject. Written by session_digest, read_at set by evidence_capture, read by
 # the protocol gate.
 REF_FILE_HOOK = "ref_file"
+# The session's typed mode (SIMP-D2-207): {"mode": "careful|debug|talk|quick",
+# "set_at": "<UTC>"}. Written by protocol_gate when a message starts with a mode
+# word as a command, read by tickets/pretooluse_gate. No row = no mode word was
+# typed this session (Quick by default); a typed quick is stored as "quick".
+MODE_HOOK = "mode"
+# A brain file was edited since this session's last doctor run (SIMP-D2-207):
+# {"edited_at": "<UTC>"}, {} once doctor ran. Written by tickets/pretooluse_gate,
+# read and cleared by doctor_stop. Its own row: set_state replaces a whole blob,
+# so a flag inside the ticket_gate row would be lost to a concurrent write.
+BRAIN_EDIT_HOOK = "brain_edit"
 
 
 def stamp_session_start(session_id: str, when: str = None, project: str = None) -> str:

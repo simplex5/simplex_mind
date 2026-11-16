@@ -536,6 +536,29 @@ repo's minutes are billed (macOS 10x, Windows 2x; about 130 billed minutes per p
 `gh`. `simplex ci status` shows the three, and `git_commit.py merge-master` refuses unless all three are green on
 develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). A commit that changes only docs/**, testing/** or top-level *.md keeps the marks of the newest commit before it that is green on all three. Doctor warns when gh is not logged in.
 
+**Modes (SIMP-D2-206, 2026-11-16):** every task runs in Quick (the default: the agent builds directly, no
+review agents, no checklist, the user's word closes), Careful (the sized, reviewed, checklisted process;
+typed by the user, or raised by the agent only for a database schema or migration change, a hook or
+guard, a merge to master, or a deletion), Debug (cause shown before any change) or Talk (no changes).
+The user switches by starting a message with the mode word; the footer of every reply names the mode
+and the words that change it, replacing the Commands line and the typed prefixes. Instruction text
+(CLAUDE.md and AGENTS.md, section Modes); since SIMP-D2-207 the hooks print the mode marker and doctor's result.
+Fast mode is being retired (SIMP-D2-208).
+
+**Mode marker and doctor hooks (SIMP-D2-207, 2026-11-16):** three terminal markers for the modes.
+The protocol gate reads the start of the message's first line: a mode word (not in capitals, so a
+pasted `DEBUG:` log line does nothing) followed by a colon or the end of the line prints `[mode: <word> - you typed it]` and stores the mode in hooks.db `mode`;
+the word followed by anything else prints `[mode: unchanged - …]` and switches nothing. The ticket
+gate warns once, never blocks: `[mode: talk - this edit is outside talk mode]` on an edit in talk,
+and `[mode: <file> is on the careful list - size the ticket, or the user types quick]` on an edit of
+a registered hook script, `.claude/settings.json` or `tickets/ticket_db.py` when no ticket touched
+this session in the brain's tickets.db carries a size (an old tickets.db with no size column gives
+no warning); it also flags a brain edit in hooks.db
+`brain_edit`. The Stop hook `doctor_stop.py` runs doctor (all but the local-ci network check) after
+every reply in a brain session, and after a reply that edited a brain file in a project session (the
+flag is cleared only after doctor ran), and
+prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <checks>; run simplex doctor]`.
+
 ---
 
 ## Retired Systems
@@ -561,12 +584,3 @@ resolving; recall over every scope weighted current 1.0, you 0.7, other projects
 project named in the prompt or the last three turns at 1.0; `simplex memory split` converts a
 computer once; `commit_db: true` projects commit their databases with a merge driver
 (`simplex project db setup|pull|status`).
-
-**Modes (SIMP-D2-206, 2026-11-16):** every task runs in Quick (the default: the agent builds directly, no
-review agents, no checklist, the user's word closes), Careful (the sized, reviewed, checklisted process;
-typed by the user, or raised by the agent only for a database schema or migration change, a hook or
-guard, a merge to master, or a deletion), Debug (cause shown before any change) or Talk (no changes).
-The user switches by starting a message with the mode word; the footer of every reply names the mode
-and the words that change it, replacing the Commands line and the typed prefixes. Instruction text
-only (CLAUDE.md and AGENTS.md, section Modes) until SIMP-D2-207 adds the mode marker and doctor hooks.
-Fast mode is being retired (SIMP-D2-208).

@@ -1923,3 +1923,30 @@ def test_venv_ok_names_both_requirement_files(fake_repo, monkeypatch):
     monkeypatch.setattr(session_digest, "_check_venv_drift", lambda: [])
     res = doctor.check_venv(root)
     assert (res["level"], res["detail"]) == (doctor.OK, "deps match requirements.txt and requirements-dev.txt")
+
+
+# SIMP-D2-207: run_checks(skip=...) and the doctor_stop.py registration
+
+def test_run_checks_leaves_out_the_skipped_checks_and_runs_all_by_default(monkeypatch, tmp_path):
+    def check_a(root):
+        return doctor._result("a", doctor.OK, "")
+
+    def check_b(root):
+        return doctor._result("b", doctor.WARN, "")
+    monkeypatch.setattr(doctor, "CHECKS", [check_a, check_b])
+    assert [r["name"] for r in doctor.run_checks(tmp_path)] == ["a", "b"]
+    assert [r["name"] for r in doctor.run_checks(tmp_path, skip=(check_b,))] == ["a"]
+    assert doctor.CHECKS == [check_a, check_b]                      # not mutated
+
+
+def test_check_hooks_fails_naming_doctor_stop_when_it_is_not_registered(tmp_path):
+    import json
+    from conftest import REPO_ROOT
+    root = tmp_path / "brainroot"
+    (root / ".claude").mkdir(parents=True)
+    data = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert doctor.check_hooks(REPO_ROOT)["level"] == doctor.OK
+    data["hooks"]["Stop"] = [e for e in data["hooks"]["Stop"] if "doctor_stop.py" not in json.dumps(e)]
+    (root / ".claude" / "settings.json").write_text(json.dumps(data), encoding="utf-8")
+    res = doctor.check_hooks(root)
+    assert res["level"] == doctor.FAIL and res["detail"] == "not registered: doctor_stop.py"

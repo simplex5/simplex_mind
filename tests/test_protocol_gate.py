@@ -1056,3 +1056,158 @@ def test_a_broken_ref_unread_check_degrades_visibly(gate_env, monkeypatch):
     monkeypatch.setattr(protocol_gate, "check_ref_unread", boom)
     rc, out = gate_env.run("ru5", prompt="what is next")
     assert rc == 0 and "ref_unread check failed (RuntimeError)" in out["systemMessage"]
+
+
+# ── SIMP-D2-207: the mode word at the start of the user's message ─────────────
+
+SWITCHES = [("careful", "careful"), ("Careful:", "careful"), ("careful: fix the gate", "careful"),
+            ("careful:fix it", "careful"), ("quick :", "quick"), ("talk", "talk"),
+            ("quick\nfix the digest line and run the tests", "quick"), ("careful mode", "careful"),
+            ("Careful mode: fix it", "careful"), ("debug:", "debug"), ("  talk   ", "talk"),
+            ("quick\r\nthe request on the next line", "quick"), ("Debug:", "debug"),
+            ("Debug: the login crash", "debug"), ("Talk", "talk")]
+HINTS = [("quick question about the digest", "quick"), ("careful with that file", "careful"),
+         ("debug the login crash", "debug"), ("talk to me about hooks", "talk"),
+         ("quick-fix the gate", "quick"), ("quick.py is broken", "quick"), ("careful do X", "careful"),
+         ("careful, that deletes the database", "careful"), ("quick, what branch is this", "quick"),
+         ("talk.", "talk"), ("debug mode is broken in Unity", "debug")]
+NOTHING = ["debugging the gate", "it crashes in debug mode", "build this in careful mode",
+           "please be careful: this is live", "", "/careful: fix it", "/talk", "quickly fix the gate",
+           "the next line says\ncareful: fix it",
+           # ALL CAPITALS is a pasted log line or a shout, never a command (review of SIMP-D2-207)
+           "DEBUG: connection refused at 10.0.0.1", "DEBUG", "TALK", "QUICK:", "CAREFUL mode: fix it",
+           "DEBUG mode", "QUICK question", "CAREFUL, that deletes it", "TALK."]
+
+
+def _mode_row(session_id):
+    from memory import hook_state
+    return hook_state.get_state(hook_state.MODE_HOOK, session_id)
+
+
+def _mode_events(gate_env):
+    con = sqlite3.connect(gate_env.tmp / "hooks.db")
+    rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='protocol_gate' "
+                       "AND check_name='mode' ORDER BY id").fetchall()
+    con.close()
+    return rows
+
+
+@pytest.mark.parametrize("prompt, word", SWITCHES)
+def test_a_mode_word_as_a_command_switches_the_mode(gate_env, prompt, word):
+    assert protocol_gate.match_mode(prompt) == ("switch", word)
+    rc, out = gate_env.run("md1", prompt=prompt)
+    assert rc == 0
+    assert out["systemMessage"] == f"[mode: {word} - you typed it]"
+    assert _ctx(out) == (
+        f"<mode> The user's message starts with the mode word \"{word}\": this session's mode is now {word}, "
+        f"typed by the user, and stays on until they type another mode word (CLAUDE.md, Modes). The rest "
+        f"of the message is the request. </mode>")
+    assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    row = _mode_row("md1")
+    assert row["mode"] == word and len(row["set_at"]) == 19
+    assert _mode_events(gate_env) == [("fired", f"set:{word}")]
+
+
+@pytest.mark.parametrize("prompt, word", HINTS)
+def test_a_mode_word_as_ordinary_speech_only_gets_a_hint(gate_env, prompt, word):
+    assert protocol_gate.match_mode(prompt) == ("hint", word)
+    rc, out = gate_env.run("md2", prompt=prompt)
+    assert rc == 0
+    assert out["systemMessage"] == (f"[mode: unchanged - \"{word}\" starts this message but not as a "
+                                    f"command; to switch, type \"{word}:\" first]")
+    assert _ctx(out) == (f"<mode> The message starts with the word \"{word}\" but not as a mode command "
+                         f"(no colon): the session's mode is unchanged. </mode>")
+    assert _mode_row("md2") is None
+    assert _mode_events(gate_env) == [("skipped", f"unchanged:{word}")]
+
+
+@pytest.mark.parametrize("prompt", NOTHING)
+def test_a_mode_word_anywhere_else_does_nothing(gate_env, prompt):
+    assert protocol_gate.match_mode(prompt) is None
+    rc, out = gate_env.run("md3", prompt=prompt)
+    assert rc == 0 and out is None
+    assert _mode_row("md3") is None
+    assert _mode_events(gate_env) == []
+
+
+def test_a_prompt_with_no_mode_word_adds_no_event_row_and_no_state(gate_env):
+    gate_env.run("md4", prompt=NEUTRAL)
+    con = sqlite3.connect(gate_env.tmp / "hooks.db")
+    rows = con.execute("SELECT check_name, outcome FROM hook_events WHERE hook='protocol_gate'").fetchall()
+    con.close()
+    assert rows == [("invocation", "skipped")]
+    assert _mode_row("md4") is None
+
+
+def test_the_mode_stays_through_later_prompts_and_a_new_word_replaces_it(gate_env):
+    gate_env.run("md5", prompt="careful: fix the gate")
+    first = _mode_row("md5")
+    rc, out = gate_env.run("md5", prompt=NEUTRAL)
+    assert out is None and _mode_row("md5") == first
+    gate_env.run("md5", prompt="quick question about the digest")       # a hint changes nothing
+    assert _mode_row("md5") == first
+    gate_env.run("md5", prompt="talk")
+    assert _mode_row("md5")["mode"] == "talk"
+
+
+def test_typing_the_same_mode_again_switches_again(gate_env, monkeypatch):
+    stamps = iter(["2026-11-16 10:00:00", "2026-11-16 11:00:00"])
+    monkeypatch.setattr(protocol_gate, "_now", lambda: next(stamps))
+    gate_env.run("md6", prompt="talk")
+    rc, out = gate_env.run("md6", prompt="talk")
+    assert out["systemMessage"] == "[mode: talk - you typed it]"
+    assert _mode_row("md6") == {"mode": "talk", "set_at": "2026-11-16 11:00:00"}
+
+
+@pytest.mark.parametrize("prompt", [NOTIFICATION.replace("<summary>", "<summary>careful: "),
+                                    USAGE_RESET + "\ncareful: fix it", "/careful: fix it"])
+def test_non_user_turns_and_slash_commands_set_no_mode(gate_env, prompt):
+    rc, out = gate_env.run("md7", prompt=prompt)
+    assert out is None and _mode_row("md7") is None
+    assert _mode_events(gate_env) == []
+
+
+@pytest.mark.parametrize("prompt", [NOTIFICATION, USAGE_RESET])
+def test_the_mode_check_never_runs_on_a_non_user_turn(gate_env, monkeypatch, prompt):
+    """No notification or harness prompt can start with a mode word, so this
+    proves the order instead: the mode check is never reached on one."""
+    seen = []
+    monkeypatch.setattr(protocol_gate, "match_mode", lambda p: seen.append(p) or ("switch", "talk"))
+    rc, out = gate_env.run("md11", prompt=prompt)
+    assert rc == 0 and out is None and seen == []
+    assert _mode_row("md11") is None and _mode_events(gate_env) == []
+    gate_env.run("md11", prompt=NEUTRAL)                       # positive control: a real prompt reaches it
+    assert seen == [NEUTRAL] and _mode_row("md11")["mode"] == "talk"
+
+
+def test_a_mode_switch_and_a_demand_leave_as_one_object_mode_first(gate_env):
+    protocol_gate.DISTILLER_STATE.write_text(json.dumps({"pending": [{"id": "a"}]}), encoding="utf-8")
+    rc, out = gate_env.run("md8", prompt="careful: fix the gate")
+    assert out["systemMessage"] == "[mode: careful - you typed it] [protocol-gate: distiller]"
+    mode_line, rest = _ctx(out).split("\n", 1)
+    assert mode_line.startswith("<mode> The user's message starts with the mode word \"careful\"")
+    assert rest.startswith(protocol_gate.PREAMBLE) and rest.endswith("</protocol-gate>")
+    assert "PENDING MEMORY CANDIDATES: 1" in rest
+    assert _invocations(gate_env) == [("fired", "distiller")]     # the mode is not a demand
+
+
+def test_a_raising_mode_check_shows_the_degraded_marker_once(gate_env, monkeypatch):
+    def boom(prompt):
+        raise ValueError("broken")
+    monkeypatch.setattr(protocol_gate, "match_mode", boom)
+    rc, out = gate_env.run("md9", prompt="careful: fix it")
+    assert rc == 0 and out["systemMessage"] == "[protocol-gate degraded: mode check failed (ValueError) — run doctor.py]"
+    rc, out = gate_env.run("md9", prompt="careful: fix it")
+    assert out is None
+    assert _mode_events(gate_env) == [("degraded", "ValueError"), ("degraded", "ValueError")]
+
+
+def test_a_mode_that_cannot_be_stored_is_not_announced(gate_env, monkeypatch):
+    from memory import hook_state
+    real = hook_state.set_state
+    monkeypatch.setattr(hook_state, "set_state",
+                        lambda hook, sid, state: False if hook == hook_state.MODE_HOOK else real(hook, sid, state))
+    rc, out = gate_env.run("md10", prompt="talk")
+    assert rc == 0 and "you typed it" not in out["systemMessage"]
+    assert out["systemMessage"].startswith("[protocol-gate degraded: mode check failed (RuntimeError)")
+    assert "hookSpecificOutput" not in out

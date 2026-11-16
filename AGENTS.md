@@ -89,9 +89,19 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 
 Every task runs in one of four modes. **Quick is the default**, in every project and for the
 brain's own code. The user changes the mode by starting a message with a mode word (`careful`,
-`debug`, `talk`, `quick`, with or without a colon) or by saying "in <word> mode". Nothing else is
-typed or memorized, and the agent never asks which mode to use: the footer of every reply names
-the mode in use and the words that change it (Response Summary).
+`debug`, `talk`, `quick`) as a command: the word then a colon (`careful: fix X`), or the word alone
+on the first line. Nothing else is typed or memorized, and the agent never asks which mode to use:
+the footer of every reply names the mode in use and the words that change it (Response Summary).
+
+- **Only those two forms switch (SIMP-D2-207, user correction 2026-11-16).** A message that starts
+  with a mode word as ordinary speech (`quick question about X`, `careful, that deletes the
+  database`, `debug the login`) switches nothing, and a mode word in the middle of a message
+  (`it crashes in debug mode`) never changes the session's mode. A clear request inside a sentence
+  (`build this in careful mode`) is honoured for that task only, as when the agent raises Careful,
+  and the footer says `careful (you asked for it for this task)`.
+- **In Claude Code the hooks confirm it (SIMP-D2-207).** A switch prints `[mode: careful - you
+  typed it]` in the terminal; an agent without hooks reads the first line of the message by the
+  same two forms. A word in all capitals (a pasted `DEBUG:` log line) is never a mode command.
 
 | | Quick (default) | Careful | Debug | Talk |
 |---|---|---|---|---|
@@ -128,7 +138,7 @@ the mode in use and the words that change it (Response Summary).
   MANDATORY stands for that project (Instruction precedence).
 - **Brain work in Quick is checked by doctor and CI in place of checklists.** `simplex doctor` runs
   after each reply of a turn that worked on the brain: by the agent, which puts doctor's `RESULT:`
-  line in the footer's notes, until the Stop hook of SIMP-D2-207 prints `[doctor: ...]` itself.
+  line in the footer's notes (in Claude Code a Stop hook prints `[doctor: ...]` itself, SIMP-D2-207).
   `simplex ci` runs before every brain push and never per change.
 
 (The jam entry of 2026-11-15 was built this way: 37 tickets in one day for 570M tokens, 1.8% of them
@@ -904,6 +914,7 @@ Rules:
   - `quick (default) - I build it now, you try it, your word closes it.`
   - `careful (you typed it) - built with a review and a checklist; your marks close it.` When the
     agent raised it: `careful (raised by claude: <which of the four kinds>) - ...`.
+    When the user asked for it inside a sentence: `careful (you asked for it for this task) - ...`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
 - **instruction** lists the three modes that are not the current one, one per line, with these

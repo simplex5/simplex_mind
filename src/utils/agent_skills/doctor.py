@@ -509,12 +509,13 @@ def check_hooks(root: Path) -> dict:
     required = ["session_digest.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py", "pip_guard.py",
                 "rm_guard.py", "memory_recall.py", "evidence_capture.py", "verification_stop.py",
-                "agent_guard.py"]
+                "agent_guard.py", "doctor_stop.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
     return _result("hooks", OK, "digest, gate, memory-recall, ingest, ticket-gate, push-guard, "
-                                "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard registered")
+                                "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard, "
+                                "doctor-stop registered")
 
 
 def check_db_integrity(root: Path) -> dict:
@@ -1518,9 +1519,13 @@ CHECKS = [
 ]
 
 
-def run_checks(root: Path = REPO_ROOT) -> list:
+def run_checks(root: Path = REPO_ROOT, skip=()) -> list:
+    """Every check in CHECKS but those in `skip` (check functions): the Stop hook
+    doctor_stop.py leaves out check_local_ci, the one check that calls the network."""
     results = []
     for check in CHECKS:
+        if check in skip:
+            continue
         try:
             found = check(root)
             results.extend(found if isinstance(found, list) else [found])   # a check may give one result per file
