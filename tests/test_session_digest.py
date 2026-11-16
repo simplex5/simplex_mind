@@ -1616,7 +1616,8 @@ def _trace_rows(sid):
 def test_trace_row_records_the_source_the_pid_and_a_new_stamp(setting_env, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_PID", "4321")
     _hook_run(monkeypatch, capsys, sid="tr-1", source="clear")
-    assert _trace_rows("tr-1") == [("recorded", "source=clear pid=4321 project=none why=setting")]
+    # piece 2: a clear with a process key and no record of the process yet takes the setting
+    assert _trace_rows("tr-1") == [("recorded", "source=clear pid=4321 project=none why=no-record")]
 
 
 def test_trace_row_names_the_project_the_setting_stamped(setting_env, monkeypatch, capsys):
@@ -1681,3 +1682,223 @@ def test_the_trace_never_changes_the_printed_hook_output(setting_env, monkeypatc
     assert hits == ["tr-7c"]
     assert _trace_rows("tr-7a") and _trace_rows("tr-7b") and _trace_rows("tr-7c") == []
     assert with_pid == without_pid == no_row
+
+
+# ── SIMP-D2-211 piece 2: a tab (one Claude Code process) keeps its project across /clear ─
+
+def _tab_run(setting_env, monkeypatch, capsys, pid, sid, source):
+    """One SessionStart in the tab whose Claude Code process id is `pid`: the
+    printed JSON, the export written (b"" when none) and the trace row's why."""
+    monkeypatch.setenv("CLAUDE_PID", pid)
+    if setting_env.env_file.exists():
+        setting_env.env_file.unlink()
+    out = _hook_run(monkeypatch, capsys, sid=sid, source=source)
+    export = setting_env.env_file.read_bytes() if setting_env.env_file.exists() else b""
+    reason = _trace_rows(sid)[-1][1]
+    return out, export, reason.rsplit("why=", 1)[1]
+
+
+def _ctx_of(out):
+    return out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_two_tabs_each_keep_their_project_across_clear(setting_env, monkeypatch, capsys):
+    """The reported failure: a switch made for tab B moved tab A at A's next
+    /clear. Tab A (pid 111) and tab B (pid 222) start on alpha; the setting
+    becomes beta and B's record gets a waiting switch to beta. A clears: still
+    alpha. B clears: beta, and the waiting switch is gone."""
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "tab-a1", "startup")
+    _tab_run(setting_env, monkeypatch, capsys, "222", "tab-b1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "tab-a2", "clear")
+    assert _stamp_state("tab-a2")["project"] == "alpha"
+    assert PROJECT_LINE.format("alpha") in _ctx_of(out)
+    assert export == b"export SIMPLEX_PROJECT=alpha\n"
+    assert why == "inherited"
+    assert hook_state.set_process_pending("222", "beta")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "222", "tab-b2", "clear")
+    assert _stamp_state("tab-b2")["project"] == "beta"
+    assert PROJECT_LINE.format("beta") in _ctx_of(out)
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+    assert why == "pending"
+    assert hook_state.read_process_record("222") == ("ok", {"current": "beta"})
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})
+
+
+def _process_rows():
+    from memory import hook_state
+    conn = hook_state.get_connection()
+    try:
+        return [r["session_id"] for r in conn.execute(
+            "SELECT session_id FROM hook_session_state WHERE hook = 'process'")]
+    finally:
+        conn.close()
+
+
+def test_a_tab_with_no_project_stays_without_one_after_clear(setting_env, monkeypatch, capsys):
+    """No setting at startup; the setting becomes beta elsewhere; the clear
+    stamps no project, shows no Project line, exports nothing, and the
+    resolver pinned to the new session answers the branch, not beta."""
+    from memory import hook_state
+    _tab_run(setting_env, monkeypatch, capsys, "111", "np-1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "np-2", "clear")
+    assert "project" not in _stamp_state("np-2")
+    assert "Project: `" not in _ctx_of(out)
+    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() not in out["systemMessage"]
+    assert export == b""
+    assert why == "inherited"
+    assert hook_state.read_process_record("111") == ("ok", {"current": ""})
+    setting_env.resolver.use_session("np-2")
+    assert (setting_env.resolver.get_active_project()["name"], setting_env.resolver.active_source()) == (
+        "alpha", "branch")
+
+
+def test_a_compaction_keeps_the_waiting_switch_for_the_next_clear(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "cp-1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    assert hook_state.set_process_pending("111", "beta")
+    out, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "cp-1", "compact")    # same session
+    assert why == "kept" and PROJECT_LINE.format("alpha") in _ctx_of(out)
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+    out, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "cp-2", "compact")    # a new session id
+    assert why == "inherited" and _stamp_state("cp-2")["project"] == "alpha"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "cp-3", "clear")
+    assert why == "pending" and _stamp_state("cp-3")["project"] == "beta"
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "beta"})
+
+
+def test_a_waiting_switch_to_no_project_is_taken_by_clear(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "nx-1", "startup")
+    assert hook_state.set_process_pending("111", "")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "nx-2", "clear")
+    assert why == "pending" and "project" not in _stamp_state("nx-2")
+    assert "Project: `" not in _ctx_of(out) and export == b""
+    assert hook_state.read_process_record("111") == ("ok", {"current": ""})
+
+
+def test_a_fresh_process_takes_the_setting_whatever_an_old_record_says(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    gamma = setting_env.alpha.parent / "proj_gamma"
+    gamma.mkdir()
+    (gamma / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    with open(setting_env.yaml, "a", encoding="utf-8") as f:
+        f.write(f"  gamma:\n    path: {gamma}\n    ref_file: CLAUDE.md.ref\n    ticket_prefix: GAMM\n")
+    setting_env.resolver._projects_cache = None
+    assert hook_state.set_process_current("111", "alpha", keep_pending=False)
+    assert hook_state.set_process_pending("111", "beta")         # a dead process's record, same pid
+    setting_env.resolver.set_active_setting("gamma")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "fr-1", "startup")
+    assert why == "setting" and _stamp_state("fr-1")["project"] == "gamma"
+    assert PROJECT_LINE.format("gamma") in _ctx_of(out) and export == b"export SIMPLEX_PROJECT=gamma\n"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "gamma"})
+
+
+def test_a_resumed_session_records_the_project_it_keeps(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "333", "rs-1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    assert hook_state.set_process_current("111", "beta", keep_pending=False)
+    assert hook_state.set_process_pending("111", "beta")          # an earlier process on pid 111
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "rs-1", "resume")
+    assert why == "kept" and PROJECT_LINE.format("alpha") in _ctx_of(out)
+    assert export == b"export SIMPLEX_PROJECT=alpha\n"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})
+
+
+def test_without_claude_pid_everything_is_as_before(setting_env, monkeypatch, capsys):
+    setting_env.resolver.set_active_setting("beta")
+    _hook_run(monkeypatch, capsys, sid="nk-1", source="clear")
+    _hook_run(monkeypatch, capsys, sid="nk-2", source="startup")
+    assert _stamp_state("nk-1")["project"] == _stamp_state("nk-2")["project"] == "beta"
+    assert _trace_rows("nk-1") == [("recorded", "source=clear pid=missing project=beta why=no-process-key")]
+    assert _trace_rows("nk-2") == [("recorded", "source=startup pid=missing project=beta why=setting")]
+    assert _process_rows() == []
+
+
+@pytest.mark.parametrize("own,uses_record", [("other", False), ("s9", True)])
+def test_a_foreign_shell_never_reads_or_writes_the_tabs_record(setting_env, monkeypatch, capsys, own,
+                                                               uses_record):
+    """An agent running the hook by hand from tab 111's shell inherits the
+    tab's CLAUDE_PID and its real CLAUDE_CODE_SESSION_ID; its made-up payload
+    session s9 must not use the tab's record. A real hook (the variable equal
+    to the payload's session) does."""
+    from memory import hook_state
+    assert hook_state.set_process_current("111", "alpha", keep_pending=False)
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", own)
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "s9", "clear")
+    if uses_record:
+        assert why == "inherited" and _stamp_state("s9")["project"] == "alpha"
+    else:
+        assert why == "no-process-key" and _stamp_state("s9")["project"] == "beta"
+        assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})   # untouched
+
+
+def test_an_unregistered_or_unreadable_record_takes_the_setting(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    assert hook_state.set_process_current("111", "gone", keep_pending=False)
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ur-1", "clear")
+    assert why == "unregistered" and _stamp_state("ur-1")["project"] == "beta"
+    conn = hook_state.get_connection()
+    conn.execute("UPDATE hook_session_state SET state = '{not json' WHERE session_id = 'pid-111'")
+    conn.commit()
+    conn.close()
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ur-2", "clear")
+    assert why == "record-unreadable" and _stamp_state("ur-2")["project"] == "beta"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "beta"})   # rewritten from the stamp
+
+
+def test_a_failed_stamp_read_back_writes_nothing_to_the_record(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    real, hits = hook_state.set_state, []
+
+    def no_stamp(hook, session_id, state):
+        if hook == hook_state.SESSION_HOOK:
+            hits.append(session_id)
+            return False                     # the stamp write failed: nothing to read back
+        return real(hook, session_id, state)
+    monkeypatch.setattr(hook_state, "set_state", no_stamp)
+    _tab_run(setting_env, monkeypatch, capsys, "111", "fs-1", "clear")
+    assert hits == ["fs-1"] and _stamp_state("fs-1") is None
+    assert hook_state.read_process_record("111") == ("none", {})
+
+
+def test_the_record_never_changes_the_printed_hook_output(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+
+    class _Frozen(session_digest.datetime):          # the title's clock, so whole outputs compare
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 16, 9, 0, tzinfo=tz)
+
+    monkeypatch.setattr(session_digest, "datetime", _Frozen)
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    working = _hook_run(monkeypatch, capsys, sid="bw-1", source="startup")
+    assert hook_state.read_process_record("111") == ("ok", {"current": "beta"})
+    hits = []
+
+    def broken(*args, **kwargs):
+        hits.append(args)
+        raise RuntimeError("hooks.db is gone")
+    monkeypatch.setattr(hook_state, "set_process_current", broken)
+    failing = _hook_run(monkeypatch, capsys, sid="bw-2", source="startup")
+    assert len(hits) == 1
+    assert working == failing
+    conn = hook_state.get_connection()
+    rows = conn.execute("SELECT outcome FROM hook_events WHERE hook = 'session_digest' "
+                        "AND check_name = 'process_record' AND session_id = 'bw-2'").fetchall()
+    conn.close()
+    assert [r["outcome"] for r in rows] == ["degraded"]

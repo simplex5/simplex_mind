@@ -111,12 +111,76 @@ def test_use_session_sanitizes_like_the_hooks(projects):
     assert pr._session_id is None and _name() == "alpha"
 
 
-def test_stamp_without_project_falls_through(projects, monkeypatch):
+def test_stamp_without_project_skips_the_setting(projects, monkeypatch):
+    """SIMP-D2-211 (finding F1, the former SIMP-D2-178): a session whose stamp
+    names no project never reads the live setting; SIMPLEX_PROJECT still wins."""
     _stamp("s1")
+    pr.set_active_setting("beta")
     pr.use_session("s1")
     assert (_name(), pr.active_source()) == ("alpha", "branch")
     monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
     assert (_name(), pr.active_source()) == ("gamma", "env")
+
+
+def test_an_unpinned_shell_tool_reads_its_session_from_claude_code_session_id(projects, monkeypatch):
+    """A shell-run ticket or memory tool (no hook pinned it) in a no-project tab:
+    the session CLAUDE_CODE_SESSION_ID names, spelt the hooks' way, decides
+    the check; the variable never pins the process."""
+    _stamp("a_b", project=None)
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "a/b")
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    assert pr._session_id is None
+    assert _resolver_rows() == []
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "other")          # no stamp for that session
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    assert _resolver_rows() == []                                  # an unpinned run logs nothing
+
+
+def test_an_unpinned_session_whose_stamp_names_a_project_follows_todays_order(projects, monkeypatch):
+    """CLAUDE_CODE_SESSION_ID serves the no-project check only: it never makes
+    the stamp's project step 1 (SIMPLEX_PROJECT carries it to the shell)."""
+    _stamp("s1", project="gamma")
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+
+
+def test_no_stamp_and_no_hooks_db_leave_the_setting_and_create_nothing(projects, monkeypatch):
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert not hook_state.DB_PATH.exists()
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    assert not hook_state.DB_PATH.exists()                         # read-only: hooks.db never created
+    hook_state.set_state("other_hook", "s1", {})                   # hooks.db, but no stamp for s1
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_an_unreadable_hooks_db_leaves_the_setting(projects, monkeypatch, tmp_path, pinned):
+    """Fail-open: a ticket command still works when hooks.db is broken."""
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(hook_state, "DB_PATH", bad)
+    pr.set_active_setting("beta")
+    if pinned:
+        pr.use_session("s1")
+    else:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    assert bad.read_bytes() == b"this is not sqlite" * 100
+
+
+def test_a_stamp_row_that_is_not_json_counts_as_no_stamp(projects, monkeypatch):
+    pr.set_active_setting("beta")
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('s1', 'session', '{not')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
 
 
 @pytest.mark.parametrize("step", ["session", "env", "setting"])
@@ -172,11 +236,22 @@ def test_slug_names_registered_are_valid(projects):
 
 def test_no_stamp_event_logged_once_in_setting_mode(projects):
     pr.set_active_setting("beta")
-    _stamp("s1")                        # stamped before the setting existed
+    hook_state.set_state("other_hook", "s1", {})   # hooks.db exists; s1 has no SessionStart stamp
     pr.use_session("s1")
     assert _name() == "beta" and _name() == "beta"
     assert _resolver_rows() == [{"session_id": "s1", "check_name": "resolve", "outcome": "no-stamp",
                                  "reason": "no session stamp: using setting beta"}]
+
+
+def test_no_stamp_event_not_logged_for_a_stamp_without_a_project(projects):
+    """SIMP-D2-211: a session stamped with no project has a stamp; it skips the
+    setting and logs no `no-stamp` row (before this piece it took the setting
+    and logged one)."""
+    pr.set_active_setting("beta")
+    _stamp("s1")                        # stamped before the setting existed
+    pr.use_session("s1")
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    assert _resolver_rows() == []
 
 
 def test_no_stamp_event_not_logged_without_a_pin_or_in_branch_mode(projects):

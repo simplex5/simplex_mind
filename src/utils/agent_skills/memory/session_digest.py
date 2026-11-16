@@ -1208,7 +1208,39 @@ def _hook_state():
 
 
 _session_source = "unknown"   # this SessionStart payload's source, sanitised (SIMP-D2-211)
-_stamp_why = None             # "setting": this run wrote the stamp; "kept": the session had one
+# Why the stamp holds what it holds: "kept" when the session had one, else the
+# chooser's word (project_resolver.choose_session_project: setting,
+# no-process-key, record-unreadable, no-record, pending, inherited) or
+# "unregistered" when the record named a project that is not registered.
+_stamp_why = None
+
+
+def _choose_project(hook_state, sid: str):
+    """(project or None, why) for a session with no stamp yet (SIMP-D2-211):
+    the chooser's answer from the payload's source and this process's record
+    (read only after a /clear or a compaction, and only with a process key),
+    a name that is not a registered project replaced by the setting
+    (`unregistered`), and "take the setting" = the active_project setting
+    when it names a registered project, else no project."""
+    if not _resolver:
+        return None, "setting"
+    choice, why = None, "setting"
+    try:
+        key = hook_state.process_key(sid)
+        read = (hook_state.read_process_record(key)
+                if key and _session_source in ("clear", "compact") else None)
+        choice, why = _resolver.choose_session_project(_session_source, bool(key), read)
+        if choice and not _resolver.is_valid_project_name(choice):
+            choice, why = None, "unregistered"
+    except Exception:
+        choice = None
+    if choice is None:
+        try:
+            setting = _resolver.get_active_setting()
+            choice = setting if _resolver.is_valid_project_name(setting) else None
+        except Exception:
+            choice = None
+    return choice or None, why
 
 
 def _stamp_session_start_from_stdin() -> str:
@@ -1222,14 +1254,17 @@ def _stamp_session_start_from_stdin() -> str:
     (round 16, 2026-09-07). Reads the harness payload from stdin; a tty,
     empty, or malformed stdin stamps nothing and never blocks. Output is
     untouched (the digest stays byte-stable, SIMP-D2-036).
-    SIMP-D1-121: the stamp also records the active_project setting when it is
-    set and names a registered project, and this process is pinned to the
-    session, so the digest resolves through the stamp just written. Returns
-    the session id ('' when there is none).
-    SIMP-D2-211: the payload's `source` (startup, resume, clear, compact),
-    sanitised, is kept in _session_source for the rest of the run, and
-    _stamp_why says whether this call wrote the stamp (`setting`) or the
-    session already had one (`kept`); _trace_session_start records both."""
+    SIMP-D1-121: the stamp also records the session's project when it names a
+    registered one, and this process is pinned to the session, so the digest
+    resolves through the stamp just written. SIMP-D2-211: a new session's
+    project is chosen by _choose_project: after a /clear or a compaction the
+    project of this Claude Code process's record (the tab keeps its project,
+    or takes the switch that waits for its /clear), else the active_project
+    setting. Returns the session id ('' when there is none).
+    The payload's `source` (startup, resume, clear, compact), sanitised, is
+    kept in _session_source for the rest of the run, and _stamp_why says why
+    the stamp holds its project (`kept` when the session already had one);
+    _trace_session_start records both."""
     global _session_source, _stamp_why
     try:
         hook_state = _hook_state()
@@ -1244,16 +1279,12 @@ def _stamp_session_start_from_stdin() -> str:
         if not sid:
             return ""
         before = hook_state.get_state(hook_state.SESSION_HOOK, sid)
-        _stamp_why = "kept" if isinstance(before, dict) and before.get("session_start") else "setting"
-        setting = None
-        if _resolver:
-            try:
-                setting = _resolver.get_active_setting()
-                if not _resolver.is_valid_project_name(setting):
-                    setting = None
-            except Exception:
-                setting = None
-        hook_state.stamp_session_start(sid, project=setting)
+        project = None
+        if isinstance(before, dict) and before.get("session_start"):
+            _stamp_why = "kept"
+        else:
+            project, _stamp_why = _choose_project(hook_state, sid)
+        hook_state.stamp_session_start(sid, project=project)
         if _resolver:
             _resolver.use_session(sid)
         return sid
@@ -1319,6 +1350,39 @@ def _trace_session_start(sid: str) -> None:
         pass
 
 
+def _record_process(sid: str) -> None:
+    """Bring this Claude Code process's record up to date after the stamp
+    (SIMP-D2-211), when this hook run has a process key: `current` = the
+    project of the session's stamp read back from hooks.db ("" when it names
+    none), never the chooser's pick, so a resumed session records the project
+    it keeps. The waiting switch is kept only by a compaction; every other
+    source drops it (a new process on a recycled pid that starts with resume
+    must not take a dead process's switch). No stamp to read back (its write
+    failed): nothing is written. Prints nothing; a failed write logs one
+    degraded row (check process_record) and never reaches the digest."""
+    if not sid:
+        return
+    try:
+        hook_state = _hook_state()
+        key = hook_state.process_key(sid)
+        if not key:
+            return
+        state = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        if not isinstance(state, dict) or not state.get("session_start"):
+            return
+        project = state.get("project")
+        current = project if isinstance(project, str) else ""
+        if not hook_state.set_process_current(key, current, keep_pending=_session_source == "compact"):
+            hook_state.log_event("session_digest", sid, "process_record", "degraded",
+                                 reason="hooks.db write failed")
+    except Exception as e:
+        try:
+            _hook_state().log_event("session_digest", sid, "process_record", "degraded",
+                                    reason=f"{type(e).__name__}: {e}")
+        except Exception:
+            pass
+
+
 def _record_ref_state(sid: str, ref_state) -> None:
     """Write this SessionStart's ref-file mode to hooks.db for the protocol
     gate and evidence capture (SIMP-D2-176). Every SessionStart rewrites it,
@@ -1349,6 +1413,7 @@ def main(argv=None):
         sid = _stamp_session_start_from_stdin()
         _export_session_project(sid)
         _trace_session_start(sid)
+        _record_process(sid)
         text, marker, ref_state = render_hook()
         _record_ref_state(sid, ref_state)
         visible = marker

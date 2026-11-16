@@ -888,6 +888,20 @@ def check_clear_due(session_id: str, transcript_path, state: dict, reasons: dict
     )
 
 
+def seed_process_record(session_id: str, process_key: str) -> None:
+    """Give a Claude Code process with no record one (SIMP-D2-211): a tab that
+    was open before records existed has none, so its next /clear would take the
+    setting. Seeded with the project of this session's SessionStart stamp (""
+    when it names none); no stamp, no seed; an existing row is never changed.
+    Raises on a failed write: main() lists it as `process_seed`."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    if not isinstance(stamp, dict) or not stamp.get("session_start"):
+        return
+    project = stamp.get("project")
+    if not hook_state.seed_process_record(process_key, project if isinstance(project, str) else ""):
+        raise RuntimeError("hooks.db write failed")
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
@@ -930,6 +944,15 @@ def main() -> int:
     last_mem_global = None
     last_mem_cadence = None
     errors = []  # (check name, error type)
+    # This Claude Code process's key for its record (SIMP-D2-211), computed once:
+    # the seed below uses it, and the checks run where it is in scope.
+    process_key = hook_state.process_key(session_id)
+    if process_key and not state.get("process_seeded"):
+        try:
+            seed_process_record(session_id, process_key)
+            state["process_seeded"] = True
+        except Exception as e:
+            errors.append(("process_seed", type(e).__name__))
     active = None
     stamped = None
     try:

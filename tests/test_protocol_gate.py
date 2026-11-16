@@ -1211,3 +1211,115 @@ def test_a_mode_that_cannot_be_stored_is_not_announced(gate_env, monkeypatch):
     assert rc == 0 and "you typed it" not in out["systemMessage"]
     assert out["systemMessage"].startswith("[protocol-gate degraded: mode check failed (RuntimeError)")
     assert "hookSpecificOutput" not in out
+
+
+# ── SIMP-D2-211: the gate seeds a missing process record ─────────────────────
+
+def _record(pid):
+    from memory import hook_state
+    return hook_state.read_process_record(pid)
+
+
+def _digest_stamps(monkeypatch, sid, source):
+    """The SessionStart digest's stamp for a new session (its own function)."""
+    import project_resolver
+    from memory import session_digest
+    monkeypatch.setattr(session_digest, "_resolver", project_resolver)
+    monkeypatch.setattr(session_digest, "_session_source", "unknown")
+    monkeypatch.setattr(session_digest, "_stamp_why", None)
+    raw = json.dumps({"session_id": sid, "source": source}).encode()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw), isatty=lambda: False))
+    assert session_digest._stamp_session_start_from_stdin() == sid
+    return session_digest._stamp_why
+
+
+def test_a_tab_open_before_records_is_seeded_and_keeps_its_project_after_clear(gate_env, fake_projects,
+                                                                               monkeypatch):
+    import project_resolver
+    from memory import hook_state
+    _register_beta(fake_projects)
+    hook_state.stamp_session_start("ps-1", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    assert _record("111") == ("none", {})
+    rc, out = gate_env.run("ps-1", prompt="hello there")
+    assert rc == 0 and _record("111") == ("ok", {"current": "alpha"})
+    assert hook_state.get_state("protocol_gate", "ps-1")["process_seeded"] is True
+    project_resolver.set_active_setting("beta")                     # switched in another tab
+    assert _digest_stamps(monkeypatch, "ps-2", "clear") == "inherited"
+    assert hook_state.get_state(hook_state.SESSION_HOOK, "ps-2")["project"] == "alpha"
+
+
+def test_the_seed_of_a_no_project_session_is_no_project(gate_env, monkeypatch):
+    from memory import hook_state
+    hook_state.stamp_session_start("ps-3", "2026-11-16 08:00:00")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    gate_env.run("ps-3", prompt="hello there")
+    assert _record("111") == ("ok", {"current": ""})
+
+
+def test_the_seed_never_changes_an_existing_record(gate_env, monkeypatch):
+    from memory import hook_state
+    hook_state.stamp_session_start("ps-4", "2026-11-16 08:00:00", project="alpha")
+    assert hook_state.set_process_pending("111", "")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    gate_env.run("ps-4", prompt="hello there")
+    assert _record("111") == ("ok", {"pending": ""})
+
+
+@pytest.mark.parametrize("case", ["no-stamp", "no-pid", "foreign-shell"])
+def test_no_seed_without_a_stamp_a_pid_or_from_a_foreign_shell(gate_env, monkeypatch, case):
+    import project_resolver
+    from memory import hook_state
+    if case != "no-stamp":
+        hook_state.stamp_session_start("ps-5", "2026-11-16 08:00:00", project="alpha")
+        project_resolver.set_active_setting("alpha")               # no setting drift to report
+    if case != "no-pid":
+        monkeypatch.setenv("CLAUDE_PID", "111")
+    if case == "foreign-shell":
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "the-tabs-own-session")
+    rc, out = gate_env.run("ps-5", prompt="hello there")
+    assert rc == 0 and out is None
+    assert _record("111") == ("none", {})
+
+
+def test_the_seed_runs_once_per_session(gate_env, monkeypatch):
+    from memory import hook_state
+    hook_state.stamp_session_start("ps-6", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    gate_env.run("ps-6", prompt="hello there")
+    conn = hook_state.get_connection()
+    conn.execute("DELETE FROM hook_session_state WHERE session_id = 'pid-111'")
+    conn.commit()
+    conn.close()
+    gate_env.run("ps-6", prompt="hello again")
+    assert _record("111") == ("none", {})
+
+
+def test_the_seed_waits_on_a_notification_turn(gate_env, monkeypatch):
+    from memory import hook_state
+    hook_state.stamp_session_start("ps-7", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    gate_env.run("ps-7", prompt="<task-notification><task-id>x</task-id>")
+    assert _record("111") == ("none", {})
+    gate_env.run("ps-7", prompt="hello there")
+    assert _record("111") == ("ok", {"current": "alpha"})
+
+
+def test_a_failed_seed_is_degraded_once_never_an_exception(gate_env, monkeypatch):
+    import project_resolver
+    from memory import hook_state
+    project_resolver.set_active_setting("alpha")                   # no setting drift to report
+    hook_state.stamp_session_start("ps-8", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    hits = []
+
+    def broken(pid, current):
+        hits.append((pid, current))
+        return False
+    monkeypatch.setattr(hook_state, "seed_process_record", broken)
+    rc, out = gate_env.run("ps-8", prompt="hello there")
+    assert rc == 0 and hits == [("111", "alpha")]
+    assert out["systemMessage"] == ("[protocol-gate degraded: process_seed check failed (RuntimeError)"
+                                    " — run doctor.py]")
+    rc, out = gate_env.run("ps-8", prompt="hello again")
+    assert out is None and len(hits) == 2                         # tried again, said once
