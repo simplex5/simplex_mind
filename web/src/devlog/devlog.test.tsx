@@ -114,6 +114,7 @@ describe("the Devlog screen", () => {
     expect(ids).toEqual(["change-RUN-D2-040", "change-RUN-D2-035", "change-RUN-D2-031"]);
     expect(within(screen.getByTestId("devlog-other")).getByTestId("no-changes").textContent).toBe(NO_CHANGES);
     expect(within(screen.getByTestId("devlog-other")).getByTestId("no-mark").textContent).toBe(NO_MARK);
+    expect(within(card).getByTestId("known-link").getAttribute("href")).toBe("/known-issues?project=runner");
   });
 
   it("filters the changes by state from the URL", async () => {

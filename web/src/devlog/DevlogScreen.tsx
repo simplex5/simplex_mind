@@ -7,7 +7,6 @@ import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
 import { Card } from "../components/core/Card";
 import { Icon } from "../components/Icon";
-import { statusLabel, STATUS_TONE } from "../issues/model";
 import { navigate, useScrollMemory, useSearchParams } from "../router";
 import { applyFilters, FilterRow } from "../screens/filters";
 import { sortItems, SortControls } from "../screens/sort";
@@ -102,18 +101,15 @@ function ProjectCard({ entry, rows, query, onSaved }: { entry: ProjectDevlog; ro
           {entry.changes.length > 0 && rows.length === 0 && <span data-testid="none-match" style={{ ...kitMono, ...FAINT, padding: "5px 0" }}>{NO_MATCH}</span>}
           {sorted.map((r) => <ChangeLine key={r.id} row={r} />)}
         </div>
-        {entry.known.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <span style={kitMono}>Known issues (all of them on the Known issues page)</span>
-            {entry.known.map((k) => (
-              <div key={k.id} data-testid={"known-" + k.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "5px 0", borderBottom: "1px solid var(--border-hair)" }}>
-                <Badge tone={STATUS_TONE[k.status]}>{statusLabel(k.status)}</Badge>
-                <TicketLink id={k.id} />
-                <span style={{ fontSize: 13, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{k.title}</span>
-              </div>
-            ))}
-          </div>
-        )}
+        {entry.known.length > 0 && (() => {
+          const href = "/known-issues?project=" + encodeURIComponent(entry.project);
+          return (
+            <a href={href} data-testid="known-link" onClick={(e) => { e.preventDefault(); navigate(href); }}
+              style={{ ...kitMono, color: "var(--lavender)", textDecoration: "none" }}>
+              {entry.known.length + " known issues, in the copy too · open them on the Known issues page"}
+            </a>
+          );
+        })()}
       </div>
     </Card>
   );
