@@ -4,11 +4,12 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-06_claude-code-compat-manual-tests_reviewed.md`. Tickets SIMP-D2-148 and
 SIMP-D2-147 close only on your marks.
 
-**Verified against:** 47b0f4f; steps P3, A1, A2, B2, E2, F1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); P3, B2, C1, C2, E2 corrected on 2026-11-17 against cdc2b95 (SIMP-D2-214)
+**Verified against:** 47b0f4f; steps P3, A1, A2, B2, E2, F1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); P3, B2, C1, C2, E2 corrected and G1 removed on 2026-11-17 against cdc2b95 (SIMP-D2-214)
 **Covers:** src/utils/agent_skills/_common.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/conversation/conversation_ingest.py, src/utils/agent_skills/conversation/conversation_db.py, src/utils/agent_skills/memory/hook_state.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/push_guard.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
-code (a different branch runs different code). The `animal-town` branch does NOT carry it:
-run every step on `develop`, in a plain Git Bash window, not inside a Claude session.
+code (a different branch runs different code). Run every step on `develop`, in a plain Git Bash
+window, not inside a Claude session. Since the project-layer migration the brain stays on
+`develop`; the old `animal-town` brain branch is archived, so there is no branch to return to.
 
 ## Prerequisites
 
@@ -178,16 +179,6 @@ the new code on 2026-10-06, before Claude Code's 30-day cleanup removed the tran
       Pass: the last line reads `N passed in` (N was 1098 on 2026-10-19 on macOS; Windows may also show some `skipped`), with no `failed` or `error`.
       Fail: any `failed` or `error` in the last line. Paste the last ten lines.
 
-## G. Put the checkout back
-
-- [ ] **G1. Return to the project branch** (only if you want to carry on with Animal Town):
-      ```
-      git checkout animal-town
-      git branch --show-current
-      ```
-      Pass: the last line is `animal-town`.
-      Fail: an error about local changes. Paste it.
-
 ---
 
 ## Known limits
@@ -222,7 +213,7 @@ the new code on 2026-10-06, before Claude Code's 30-day cleanup removed the tran
 | Command | What it does |
 |---|---|
 | `source venv/Scripts/activate` | Puts `simplex` and the venv's `python` on PATH for this terminal window |
-| `git checkout develop` / `git checkout animal-town` | Switches which branch's code this checkout runs; no data is touched (the databases are not in git) |
+| `git checkout develop` | Switches this checkout to develop; no data is touched (the databases are not in git) |
 | `simplex doctor` | Read-only health report, 19 checks; runs `claude --version` once (no model call, no spend) |
 | `simplex digest` | Prints the session-start digest; read-only |
 | `python -m pytest ...` | Runs the brain's tests against temp databases; touches nothing under `database/` |
