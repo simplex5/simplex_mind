@@ -2,11 +2,11 @@
 
     /api/checklists?project=
         [{project, name, date, path_rel, pending, ticket_ids, round_ticket_ids, verified_against,
-          commits_since, cites_closed, reviewed_exists, checklists_enabled}]
+          commits_since, cites_closed, reviewed_exists, checklists_enabled, machines, this_machine}]
     /api/checklists/:project/:date/:name
         {project, path_rel, pending, sha256, text, reviewed_text, finding_tickets}
 
-- Pending checklists, and their staleness, are checklist_audit.audit(project)'s: the
+- Pending checklists, and their staleness, are checklist_audit.audit(project, all_machines=True)'s: the
   `*-manual-tests.md` files not under a completed/ folder. commits_since is the number of
   commits under the Covers paths since the Verified-against sha, or null when the audit could
   not tell (no header, git failed); cites_closed is whether a cited ticket is done/wont_fix.
@@ -37,6 +37,13 @@
 - checklists_enabled is project_resolver.checklists_enabled(project), read once per project: false for a
   project with `checklists: false` (DASH-D1-073). Its rows stay listed and pending keeps its meaning (not
   under completed/); the web leaves them out wherever it counts pending checklists, as the overview does.
+- machines are the machines whose tickets the checklist names as its own (checklist_audit.owner_machines:
+  the machine segment of the ids in its `# Title` line and its "closes only on your marks" sentence),
+  this_machine whether it counts on this machine (checklist_audit.is_this_machines with
+  project_resolver.get_machine_id): the brain's testing/ is shared on develop, so other machines'
+  checklists reach this one while their tickets do not (DASH-D2-001, SIMP-D2-218). Every row is
+  listed; the web hides the other machines' unless asked, and pending_count (the overview) counts
+  this machine's only.
 """
 
 import hashlib
@@ -95,7 +102,7 @@ def _date_of(root: Path, path: Path, pending: bool) -> str | None:
 
 
 def _row(project: dict, root: Path, path: Path, pending: bool, ticket_ids: list, round_ids: list, sha, commits,
-         closed, enabled: bool) -> dict:
+         closed, enabled: bool, machines: list, here: bool) -> dict:
     return {
         "project": project["name"],
         "name": path.name,
@@ -109,6 +116,8 @@ def _row(project: dict, root: Path, path: Path, pending: bool, ticket_ids: list,
         "cites_closed": closed,
         "reviewed_exists": reviewed_twin(path).exists(),
         "checklists_enabled": enabled,
+        "machines": machines,
+        "this_machine": here,
     }
 
 
@@ -239,15 +248,19 @@ def own_tickets(pr, path: Path, text: str, recorded: dict[Path, list[str]]) -> l
 
 
 def pending_count(project: dict) -> int:
-    return len(pending_files(project))
+    """This machine's pending checklists (the brain's digest counts the same ones, SIMP-D2-218)."""
+    ca = checklist_audit()
+    machine = fresh_resolver().get_machine_id()
+    return sum(1 for p in pending_files(project)
+               if ca.is_this_machines(ca.owner_machines(p.read_text(encoding="utf-8", errors="replace")), machine))
 
 
-def checklist_rows(project: dict, recorded: dict[Path, list[str]], enabled: bool) -> list[dict]:
+def checklist_rows(project: dict, recorded: dict[Path, list[str]], enabled: bool, machine: str | None) -> list[dict]:
     ca = checklist_audit()
     root = paths.testing_root(project["name"])
     real_root = root.resolve()
     rows = []
-    for entry in ca.audit(project)["checklists"]:
+    for entry in ca.audit(project, all_machines=True)["checklists"]:
         path = Path(entry["path"])
         if not _in_tree(real_root, path):
             continue
@@ -256,12 +269,15 @@ def checklist_rows(project: dict, recorded: dict[Path, list[str]], enabled: bool
                          round_ids(path, text, recorded),
                          entry["verified_against"],
                          None if entry["error"] else len(entry["commits_since"]),
-                         bool(entry["closed_refs"]), enabled))
+                         bool(entry["closed_refs"]), enabled,
+                         entry["machines"], ca.is_this_machines(entry["machines"], machine)))
     for path in completed_files(project):
         text = path.read_text(encoding="utf-8", errors="replace")
         sha, _ = ca.parse_header(text)
+        machines = ca.owner_machines(text)
         rows.append(_row(project, root, path, False, [tid for tid, _, _ in ca.ticket_refs(text)],
-                         round_ids(path, text, recorded), sha, None, None, enabled))
+                         round_ids(path, text, recorded), sha, None, None, enabled,
+                         machines, ca.is_this_machines(machines, machine)))
     rows.sort(key=lambda r: (r["date"] or "", r["name"]), reverse=True)
     return rows
 
@@ -272,10 +288,11 @@ def list_checklists(req: Request) -> tuple[int, list]:
     name = req.query.get("project") or None
     projects = [project_or_404(pr, name)] if name else projects_in_order(pr)
     recorded = recorded_checklists(pr)
+    machine = pr.get_machine_id()
     rows = []
     for project in projects:
         if Path(project["path"]).is_dir():  # a project whose folder is gone is skipped
-            rows.extend(checklist_rows(project, recorded, pr.checklists_enabled(project["name"])))
+            rows.extend(checklist_rows(project, recorded, pr.checklists_enabled(project["name"]), machine))
     return 200, rows
 
 

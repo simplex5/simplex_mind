@@ -50,7 +50,19 @@ export const CHECKLIST_FILTERS: readonly FilterVariable<ChecklistSummary>[] = [
   { key: "stale", label: "Stale", hideLabel: true, field: "commits_since", values: [{ ...YES[0], label: "Stale" }], bucket: (raw) => (typeof raw === "number" && raw > 0 ? "yes" : null) },
   { key: "closed", label: "Cites closed", hideLabel: true, field: "cites_closed", values: [{ ...YES[0], label: "Cites closed" }], bucket: (raw) => (raw === true ? "yes" : null) },
   { key: "reviewed", label: "Reviewed returned", field: "reviewed_exists", values: [...YES, { value: "no", label: "No" }], bucket: (raw) => (raw ? "yes" : "no") },
+  // shows the rows isThisMachine hides (DASH-D2-001); every row reads "yes", so the chip itself narrows nothing
+  { key: "others", label: "Other machines", hideLabel: true, field: "this_machine", values: [{ ...YES[0], label: "Other machines" }], bucket: () => "yes" },
 ];
+
+/**
+ * Whether a row is this machine's (DASH-D2-001, SIMP-D2-218): the brain's testing/ is shared on
+ * develop, so checklists of other machines' tickets reach this one, while their tickets stay
+ * behind. Those rows are hidden unless `?others=yes` and never count as pending here. A row from a
+ * server that does not send the field counts as this machine's.
+ */
+export function isThisMachine(row: ChecklistSummary): boolean {
+  return row.this_machine !== false;
+}
 
 /** The rows whose ticket ids hold `needle`, case-blind (`?ticket=alph-d1`); every row when it is blank. */
 export function matchTicket(rows: readonly ChecklistSummary[], needle: string): ChecklistSummary[] {
@@ -65,7 +77,7 @@ export function matchTicket(rows: readonly ChecklistSummary[], needle: string): 
  * Pending tab, the grouping, the Issues screen's pending checklists and the checklist progress.
  */
 export function countsAsPending(row: ChecklistSummary): boolean {
-  return row.pending && row.checklists_enabled;
+  return row.pending && row.checklists_enabled && isThisMachine(row);
 }
 
 /** Rows grouped by project in the order they come in (sorted), pending (countsAsPending) before the rest within each group. */
@@ -105,7 +117,7 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
         {row.commits_since !== null && row.commits_since > 0 && <Badge tone="warn">{"Stale · " + row.commits_since + " commits"}</Badge>}
         {row.cites_closed && <Badge tone="warn">Cites closed</Badge>}
         {row.reviewed_exists && <Badge tone="info">Reviewed</Badge>}
-        {!row.pending ? <Badge tone="neutral">Done</Badge> : row.checklists_enabled ? <Badge tone="accent">Pending</Badge> : <Badge tone="neutral">Checklists off</Badge>}
+        {!row.pending ? <Badge tone="neutral">Done</Badge> : !isThisMachine(row) ? <Badge tone="neutral">{"Machine · " + (row.machines ?? []).join(" ")}</Badge> : row.checklists_enabled ? <Badge tone="accent">Pending</Badge> : <Badge tone="neutral">Checklists off</Badge>}
       </span>
     </button>
     {/* the Rounds page of each ticket its header names (DASH-D1-031); on a narrow row they wrap under the button */}
@@ -122,7 +134,8 @@ function ChecklistRow({ row }: { row: ChecklistSummary }) {
  * Review › Checklists: every project's manual-test checklists, polled every 5 s. The view is the URL
  * (memory #381): `?project=` (the Overview's project cards link here with it), `show=pending` (All
  * is the default, so finished rounds stay in sight, ruling R-D41; an older `show=all` link reads as
- * All), the chips `stale=`, `closed=`, `reviewed=`, the ticket-id filter `ticket=`, and
+ * All), the chips `stale=`, `closed=`, `reviewed=`, `others=` (other machines' checklists, hidden
+ * without it: isThisMachine), the ticket-id filter `ticket=`, and
  * `sort=` and `dir=`, so leaving a checklist with Back finds the list as it was. The All and
  * Pending counts follow the chips and the ticket filter.
  */
@@ -135,8 +148,11 @@ export function ChecklistList() {
   const project = query.get("project") ?? ALL;
   const show = query.get("show") === "pending" ? "pending" : "all";
   const ticket = query.get("ticket") ?? "";
-  const rows = data ?? [];
-  const projects = [...new Set(rows.map((r) => r.project))];
+  const all = data ?? [];
+  const others = query.get("others") === "yes";
+  const rows = others ? all : all.filter(isThisMachine);
+  const hidden = all.length - rows.length;
+  const projects = [...new Set(all.map((r) => r.project))];
   const inProject = applyFilters(matchTicket(rows.filter((r) => project === ALL || r.project === project), ticket), CHECKLIST_FILTERS, query);
   const shown = show === "pending" ? inProject.filter(countsAsPending) : inProject;
   // the groups keep the server's project order; the sort orders the rows within each
@@ -157,6 +173,7 @@ export function ChecklistList() {
           <SortControls options={CHECKLIST_SORTS} query={query} />
           <FilterRow variables={CHECKLIST_FILTERS} query={query} clearKeys={["project", "ticket"]} />
         </div>
+        {hidden > 0 && <div data-testid="checklists-other-machines" style={{ ...kitMono, color: "var(--text-faint)" }}>{hidden + " checklist" + (hidden === 1 ? "" : "s") + " of other machines' tickets hidden · their tickets live on those machines"}</div>}
         {error && <div style={{ ...kitMono, color: "var(--danger)" }}>{keepProductName("Cannot load checklists · " + error.message)}</div>}
         {data === null && !error && <div style={kitMono}>Loading checklists…</div>}
         {data !== null && groups.length === 0 && (

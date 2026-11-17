@@ -343,7 +343,8 @@ def test_checklists_pending_and_completed(world, live):
         "path_rel": "testing/2026-10-15/01-2026-10-15_foo-manual-tests.md", "pending": True,
         "ticket_ids": ["ALPH-T9-002", "ALPH-T9-001"], "round_ticket_ids": [],
         "verified_against": world.sha1, "commits_since": 1,
-        "cites_closed": True, "reviewed_exists": True, "checklists_enabled": True}
+        "cites_closed": True, "reviewed_exists": True, "checklists_enabled": True,
+        "machines": [], "this_machine": True}
     bar = rows["alpha", "02-2026-10-15_bar-manual-tests.md"]
     assert (bar["pending"], bar["verified_against"], bar["commits_since"], bar["cites_closed"],
             bar["reviewed_exists"]) == (True, None, None, False, False)
@@ -352,7 +353,8 @@ def test_checklists_pending_and_completed(world, live):
         "project": "alpha", "name": "01-2026-10-14_old-manual-tests.md", "date": "2026-10-14",
         "path_rel": "testing/2026-10-14/completed/01-2026-10-14_old-manual-tests.md", "pending": False,
         "ticket_ids": ["ALPH-T9-004"], "round_ticket_ids": [], "verified_against": world.sha1, "commits_since": None,
-        "cites_closed": None, "reviewed_exists": True, "checklists_enabled": True}
+        "cites_closed": None, "reviewed_exists": True, "checklists_enabled": True,
+        "machines": [], "this_machine": True}
     assert SECRET not in json.dumps(body)
 
 
@@ -371,6 +373,33 @@ def test_a_project_with_checklists_off_lists_its_pending_checklist_flagged_and_c
     _, overview = get(live, "/api/overview")
     counts = {p["name"]: p["pending_checklists"] for p in overview["per_project"]}
     assert (counts["alpha"], counts["beta"]) == (2, 0)
+
+
+def test_other_machines_checklists_are_listed_flagged_and_left_out_of_the_overview_count(world, live):
+    # DASH-D2-001: the brain's testing/ is shared, so a checklist of another machine's ticket arrives here
+    t = world.alpha / "testing" / "2026-10-16"
+    _write(t / "01-2026-10-16_far-manual-tests.md", """\
+        # far (ALPH-D1-007)
+        - [ ] step
+    """)
+    _write(t / "02-2026-10-16_both-manual-tests.md", """\
+        # both
+
+        Ticket ALPH-L3-002 and ALPH-T9-001 close only on your marks.
+        - [ ] step
+    """)
+    _write(world.alpha / "testing" / "2026-10-14" / "completed" / "02-2026-10-14_mac-manual-tests.md", """\
+        # mac (ALPH-L3-001)
+    """)
+    _, body = get(live, "/api/checklists?project=alpha")
+    flags = {r["name"]: (r["pending"], r["machines"], r["this_machine"]) for r in body}
+    assert flags["01-2026-10-16_far-manual-tests.md"] == (True, ["D1"], False)
+    assert flags["02-2026-10-16_both-manual-tests.md"] == (True, ["L3", "T9"], True)    # one of its tickets is T9's
+    assert flags["02-2026-10-14_mac-manual-tests.md"] == (False, ["L3"], False)
+    assert flags["01-2026-10-15_foo-manual-tests.md"] == (True, [], True)               # names no ticket: counts here
+    _, overview = get(live, "/api/overview")
+    counts = {p["name"]: p["pending_checklists"] for p in overview["per_project"]}
+    assert counts["alpha"] == 3        # foo, bar and both; far is D1's
 
 
 def test_checklists_of_one_project(world, live):

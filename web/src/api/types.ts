@@ -142,6 +142,10 @@ export interface ChecklistSummary {
   reviewed_exists: boolean;
   /** False for a project with `checklists: false` (DASH-D1-073): its pending rows are not counted as pending (countsAsPending). */
   checklists_enabled: boolean;
+  /** The machines whose tickets the checklist names as its own (`SIMP-D1-…` is D1), [] when it names none (DASH-D2-001). */
+  machines?: string[];
+  /** False for a checklist of another machine's tickets: hidden unless asked, never counted as pending here (isThisMachine). */
+  this_machine?: boolean;
 }
 
 /** GET /api/checklists/:project/:date/:name */

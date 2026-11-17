@@ -30,7 +30,8 @@ from server import brain
 REQUIRED: dict[str, tuple[str, ...]] = {
     "agent_usage": ("_rows", "_usage", "conversation_db", "cost_of_ticket", "hook_state", "usage_not_ready"),
     "checklist_audit": ("CHECKLIST_GLOB", "DEFAULT_COMPLETED_SUBDIR", "DEFAULT_TESTING_DIR", "SUMMARY_PREFIX",
-                        "audit", "parse_header", "pending_checklists", "ticket_refs"),
+                        "audit", "is_this_machines", "owner_machines", "parse_header", "pending_checklists",
+                        "ticket_refs"),
     "conversation.conversation_db": ("DB_PATH", "EDIT_TOOL_RE", "TICKET_RE", "USAGE_TOTAL_SQL", "is_harness_row"),
     "conversation.conversation_ingest": ("TOOL_RESULT_CHARS", "_dir_key", "_path_to_claude_slug"),
     "memory.distiller": ("STATE_PATH", "load_state", "resolve"),

@@ -429,7 +429,7 @@ describe("Checklists list: chips and the ticket filter (DASH-D1-025)", () => {
     window.history.replaceState(null, "", "/checklists?show=all");
     render(<App />);
     await screen.findByTestId("group-alpha");
-    expect(CHECKLIST_FILTERS.map((v) => v.key)).toEqual(["stale", "closed", "reviewed"]);
+    expect(CHECKLIST_FILTERS.map((v) => v.key)).toEqual(["stale", "closed", "reviewed", "others"]);
     expect(slugs()).toEqual(["four", "three", "two", "one", "five"]);      // date, then round, highest first; done last
     fireEvent.click(screen.getByRole("button", { name: "Add Stale" }));
     expect(search()).toEqual({ show: "all", stale: "yes" });
@@ -611,5 +611,45 @@ describe("Overview: project card chips (DASH-D1-026)", () => {
     await reload(unmount);
     await waitFor(() => expect(cards()).toEqual(["simplex_mind", "beta"]));
     expect(within(screen.getByTestId("filter-missing")).getByText("Hide missing folders").closest("[data-chosen]")).not.toBeNull();
+  });
+});
+
+// -- DASH-D2-001: other machines' checklists
+
+describe("Checklists list: other machines' checklists (DASH-D2-001)", () => {
+  const MIXED = [
+    checklist("01-2026-10-15_one-manual-tests.md", { ticket_ids: ["ALPH-T9-001"], machines: ["T9"], this_machine: true }),
+    checklist("02-2026-10-15_two-manual-tests.md", { ticket_ids: ["SIMP-D1-010"], machines: ["D1"], this_machine: false }),
+    checklist("03-2026-10-15_three-manual-tests.md", { ticket_ids: ["SIMP-L3-004"], machines: ["L3"], this_machine: false }),
+    checklist("04-2026-10-15_four-manual-tests.md"),   // a server without the field: this machine's
+  ];
+
+  it("hides them by default, says how many, and leaves them out of the tab counts", async () => {
+    stubFetch((path) => (path === "/api/checklists" ? MIXED : undefined));
+    window.history.replaceState(null, "", "/checklists?show=all");
+    render(<App />);
+    await screen.findByTestId("group-alpha");
+    expect(slugs()).toEqual(["four", "one"]);
+    expect(screen.getByTestId("checklists-other-machines").textContent).toBe(
+      "2 checklists of other machines' tickets hidden · their tickets live on those machines");
+    expect(screen.getByRole("tab", { name: /All/ }).textContent).toContain("2");
+    expect(screen.getByRole("tab", { name: /Pending/ }).textContent).toContain("2");
+  });
+
+  it("the Other machines chip shows them with their machine and keeps them out of Pending", async () => {
+    stubFetch((path) => (path === "/api/checklists" ? MIXED : undefined));
+    window.history.replaceState(null, "", "/checklists?show=all");
+    render(<App />);
+    await screen.findByTestId("group-alpha");
+    fireEvent.click(screen.getByRole("button", { name: "Add Other machines" }));
+    expect(search()).toEqual({ show: "all", others: "yes" });
+    expect(screen.queryByTestId("checklists-other-machines")).toBeNull();
+    expect(slugs()).toEqual(["four", "one", "three", "two"]);              // this machine's pending first
+    const badges = screen.getAllByTestId("checklist-badges").map((n) => n.textContent);
+    expect(badges).toEqual(["Pending", "Pending", "Machine · L3", "Machine · D1"]);
+    expect(screen.getByRole("tab", { name: /All/ }).textContent).toContain("4");
+    expect(screen.getByRole("tab", { name: /Pending/ }).textContent).toContain("2");
+    fireEvent.click(screen.getByRole("button", { name: "Remove Other machines" }));
+    expect(slugs()).toEqual(["four", "one"]);
   });
 });
