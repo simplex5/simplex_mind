@@ -77,11 +77,13 @@ def list_docs(req: Request) -> tuple[int, list]:
     return 200, [_row(d, where) for d, where in docs.search(found, q)]
 
 
-def resolve_doc(project_name: str, path_rel: str, data_dir: Path | None) -> tuple[dict, dict, Path]:
+def resolve_doc(project_name: str, path_rel: str, data_dir: Path | None, index=None, what: str = "docs") -> tuple[dict, dict, Path]:
     """(project, doc, file) for a doc of the project's index; Fail 404 (unknown project, not indexed) or
     403 (a path that is absolute, or whose real path leaves the project's folder). Both the path as sent
     and the normalised path the index lists are resolved and checked; `file` is the real path of the
-    normalised one, the file read or opened, so the path used is the path checked."""
+    normalised one, the file read or opened, so the path used is the path checked. `index` (project,
+    data_dir) -> docs is the index looked in, index_of by default (the Concepts page passes its own,
+    routes/concepts.py); `what` names it in the 404."""
     pr = fresh_resolver()
     project = project_or_404(pr, project_name)
     root = Path(project["path"])
@@ -101,9 +103,9 @@ def resolve_doc(project_name: str, path_rel: str, data_dir: Path | None) -> tupl
         raise Fail(403, "path refused") from None
     if not used.is_relative_to(real_root):
         raise Fail(403, "path refused")
-    doc = docs.find(index_of(project, data_dir), normal) if root.is_dir() else None
+    doc = docs.find((index or index_of)(project, data_dir), normal) if root.is_dir() else None
     if doc is None:
-        raise Fail(404, f"{path_rel} is not in the docs index of {project['name']}")
+        raise Fail(404, f"{path_rel} is not in the {what} index of {project['name']}")
     return project, doc, used
 
 

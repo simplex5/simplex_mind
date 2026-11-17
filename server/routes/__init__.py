@@ -37,6 +37,8 @@
                 memory_write.write_to_memory with an explicit scope; DASH-D1-029)
     goals       GET /api/goals (each project's goal.md, in its folder and every git worktree, with its phases'
                 epic tickets and their work, read only through ticket_db; DASH-D1-076)
+    concepts    GET /api/concepts, /api/concepts/:project/:path (each project's concepts/**/*.md, read only
+                through the docs index; DASH-D1-080)
     board_profiles
                 GET, POST /api/board-profiles, PATCH, DELETE /api/board-profiles/:id (the Board's saved
                 filter profiles in data/board-profiles.json, this repo's own state; DASH-D1-065)
@@ -59,6 +61,6 @@ from hooks.db on a read-only connection.
 """
 
 from server.routes import (  # noqa: F401
-    board_profiles, captures, checklist_write, checklists, docs, goals, health, issues, memory, memory_review,
+    board_profiles, captures, checklist_write, checklists, concepts, docs, goals, health, issues, memory, memory_review,
     notes, overview, projects, rounds, sessions, settings, tickets, verify,
 )

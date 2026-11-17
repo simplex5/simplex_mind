@@ -18,7 +18,7 @@ export function MdText({ text }: { text: string }) {
   );
 }
 
-function Block({ b }: { b: MdBlock }) {
+function Block({ b, wrapCode = true }: { b: MdBlock; wrapCode?: boolean }) {
   if (b.type === "h") return <div role="heading" aria-level={b.level + 1} style={{ ...kitMono, fontSize: b.level <= 2 ? 12 : 10.5, marginTop: 6 }}><MdText text={b.text} /></div>;
   if (b.type === "p") return <p style={prose}><MdText text={b.text} /></p>;
   if (b.type === "quote") return <div style={{ border: "1px dashed var(--border-soft)", background: "var(--surface-sunken)", padding: "10px 12px", fontSize: 13, color: "var(--text-muted)", textWrap: "pretty" }}><MdText text={b.text} /></div>;
@@ -27,7 +27,8 @@ function Block({ b }: { b: MdBlock }) {
     const style: React.CSSProperties = { ...prose, paddingLeft: 22, display: "flex", flexDirection: "column", gap: 4 };
     return b.type === "ul" ? <ul style={style}>{items}</ul> : <ol start={b.start} style={style}>{items}</ol>;
   }
-  if (b.type === "code") return <pre style={{ margin: 0, padding: "10px 14px", background: "var(--inverse-surface)", color: "var(--inverse-text)", fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{b.text}</pre>;
+  if (b.type === "code") return <pre style={{ margin: 0, padding: "10px 14px", background: "var(--inverse-surface)", color: "var(--inverse-text)", fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.6,
+    ...(wrapCode ? { whiteSpace: "pre-wrap", wordBreak: "break-word" } : { whiteSpace: "pre", overflowX: "auto" }) }}>{b.text}</pre>;
   if (b.type === "hr") return <hr style={{ border: 0, borderTop: "1px solid var(--border-hair)", margin: "4px 0", width: "100%" }} />;
   return (
     <div style={{ overflowX: "auto" }}><table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}><tbody>
@@ -41,11 +42,13 @@ function Block({ b }: { b: MdBlock }) {
 /**
  * A doc rendered for the reader. `title` leaves out the doc's first `#` heading when it is that
  * title (the index's title, server/docs.py title_of), since the reader shows the title above.
+ * `wrapCode` false keeps a code block's lines whole and scrolls it sideways instead, so a text
+ * diagram keeps its columns (the Concepts page, DASH-D1-080); Docs wraps them.
  */
-export function Markdown({ text, title }: { text: string; title?: string }) {
+export function Markdown({ text, title, wrapCode = true }: { text: string; title?: string; wrapCode?: boolean }) {
   const blocks = React.useMemo(() => parseMarkdown(text), [text]);
   const at = blocks.findIndex((b) => b.type === "h" && b.level === 1);
   const h1 = blocks[at];
   const shown = h1 && h1.type === "h" && h1.text.trim() === title?.trim() ? blocks.filter((_, i) => i !== at) : blocks;
-  return <div data-testid="doc-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>{shown.map((b, i) => <Block key={i} b={b} />)}</div>;
+  return <div data-testid="doc-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>{shown.map((b, i) => <Block key={i} b={b} wrapCode={wrapCode} />)}</div>;
 }
