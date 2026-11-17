@@ -723,6 +723,20 @@ line of output. (The user found a finding described only by code distances impos
 "when you explain problems to me you needt o be explicit with what screen and location you're
 talking about".)
 
+### Player line (SIMP-D2-219, user decision 2026-11-17)
+
+A project's bug, feature and improvement tickets carry one line in the words of the person who plays
+or uses the product, written by the agent as a note starting `PLAYER:`. The dashboard's Devlog and
+Known issues pages copy it in place of the title (no one writes a devlog by hand; the user chose
+'option A, agents write the player line'). The brain's own SIMP tickets carry none.
+
+- **When:** at creation of a bug or improvement (what the player meets, `Resolution is not a
+  drop-down in Settings > Display.`), and when any of the three is parked at
+  `pending_user_verification` or closed `done` (what changed, `The mouse keeps turning the camera in
+  every race.`). The newest `PLAYER:` note counts.
+- **How:** `ticket_update.py --id <ID> --note "PLAYER: <one sentence>"`. No ticket id, file, class or
+  tool name in it; the words the player sees on screen, quoted as they read.
+
 ### Ambiguous ticket queries
 
 **Hard rule: When the user asks about tickets without explicitly naming a project, ask which project they mean. Do not guess or scan a default — ask first.**
