@@ -563,7 +563,9 @@ def test_project_list_marks_active(fake_projects, on_branch, capsys):
     out = capsys.readouterr().out
     assert "* alpha" in out
     assert "simplex_mind" in out
-    assert out.splitlines()[0] == "active_project: none (branch mode)"
+    lines = out.splitlines()
+    assert lines[0] == "active_project: none (branch mode) - the setting: a new claude starts on it"
+    assert lines[1] == "* = this tab's project: alpha"
 
 
 def test_project_list_header_names_the_setting_and_stars_it(fake_projects, on_branch, capsys):
@@ -571,8 +573,34 @@ def test_project_list_header_names_the_setting_and_stars_it(fake_projects, on_br
     project_resolver.set_active_setting("alpha")
     assert cli.main(["project", "list"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "active_project: alpha"
-    assert any(line.startswith("* alpha") for line in lines[1:])
+    assert lines[0] == "active_project: alpha - the setting: a new claude starts on it"
+    assert lines[1] == "* = this tab's project: alpha"
+    assert any(line.startswith("* alpha") for line in lines[2:])
+
+
+def test_project_list_labels_a_tab_whose_project_differs_from_the_setting(
+        fake_projects, on_branch, capsys, monkeypatch):
+    """SIMP-D2-213: the setting names alpha, this tab's own project is simplex_mind."""
+    on_branch("develop")
+    project_resolver.set_active_setting("alpha")
+    monkeypatch.setattr(project_resolver, "get_active_project",
+                        lambda *a, **k: {"name": "simplex_mind"})
+    assert cli.main(["project", "list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "active_project: alpha - the setting: a new claude starts on it"
+    assert lines[1] == "* = this tab's project: simplex_mind"
+    starred = [line for line in lines[2:] if line.startswith("*")]
+    assert len(starred) == 1 and starred[0].startswith("* simplex_mind")
+
+
+def test_project_list_says_none_when_this_tab_has_no_project(
+        fake_projects, on_branch, capsys, monkeypatch):
+    on_branch("develop")
+    monkeypatch.setattr(project_resolver, "get_active_project", lambda *a, **k: None)
+    assert cli.main(["project", "list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == "* = this tab's project: none"
+    assert not any(line.startswith("* ") for line in lines[2:])
 
 
 @pytest.mark.parametrize("setting", ["nope", "simplex_mind"])

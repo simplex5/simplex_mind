@@ -403,14 +403,17 @@ def _project_list() -> int:
     _ensure_skills_path()
     import project_resolver
     setting = project_resolver.get_active_setting()
+    # Two labelled lines (SIMP-D2-213): the machine setting and this tab's own project can
+    # differ since a tab keeps its project across /clear (SIMP-D2-211).
     if not setting:
-        print("active_project: none (branch mode)")
+        print("active_project: none (branch mode) - the setting: a new claude starts on it")
     elif project_resolver.is_valid_project_name(setting):
-        print(f"active_project: {setting}")
+        print(f"active_project: {setting} - the setting: a new claude starts on it")
     else:
         print(f"active_project: {setting} (ignored: not a registered project or not a slug)")
     active = project_resolver.get_active_project()
     active_name = active["name"] if active else None
+    print(f"* = this tab's project: {active_name or 'none'}")
     for proj in project_resolver.get_all_projects():
         marker = "*" if proj["name"] == active_name else " "
         commits = ", commits its databases" if project_resolver.commits_db(proj["name"]) else ""
