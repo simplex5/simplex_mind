@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-13_delegated-work-manual-tests_reviewed.md`. Ticket SIMP-D1-079 closes only on your marks.
 
-**Verified against:** 9b4804fdbf16a0ef782139870053b227151ffa67; steps A1, B1, B2, B5, F1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); steps B1, B3, B4, F2, K1, the known limits and the appendix corrected on 2026-10-20 against 740e4fc (papers live in `.work/`, the stray files changed)
+**Verified against:** 9b4804fdbf16a0ef782139870053b227151ffa67; steps A1, B1, B2, B5, F1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); steps B1, B3, B4, F2, K1, the known limits and the appendix corrected on 2026-10-20 against 740e4fc (papers live in `.work/`, the stray files changed); corrected on 2026-11-17 against 6b183fd (SIMP-D1-254): every [T] step reads the round's values from `.work/SIMP-D1-079/check/` so it runs in a fresh terminal, section B uses commits on develop, D4 launches claude-code-guide (Explore and Plan now have definition files), and the quoted refusal, launch-log and doctor texts match the current agents
 **Covers:** src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/agent_usage.py, src/utils/agent_skills/review_package.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/conversation, .claude/settings.json, .claude/agents, .claude/skills/delegated-work
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -13,8 +13,9 @@ code (a different branch runs different code; verify after the merge, not before
 Two windows, both kept open for the whole round:
 
 - **Window T** is a plain terminal in the repo. Every step marked **[T]** is typed there.
-  It holds four values the steps mint (`TOKEN`, `S`, `PROBE`, `PKG`) and one helper (`q`);
-  they live only in that window, so do not close it.
+  The values the steps mint (`TOKEN`, `S`, `PROBE`, `PKG`) and the query helper `q.py` are
+  saved in `.work/SIMP-D1-079/check/`, and each step reads them back in its own first line,
+  so any terminal window works.
 - **Window C** is where Claude Code runs. Every step marked **[C]** is a prompt you paste
   into Claude. Do not run **[T]** commands through Claude's `!` prefix: sections G and I
   count prompts.
@@ -32,7 +33,7 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       source venv/bin/activate
       ```
 - [ ] **P2 [T].** `git branch --show-current` prints `develop`.
-- [ ] **P3 [T].** `git pull` prints `Already up to date.` or fast-forwards to `5e2ed27` or later.
+- [ ] **P3 [T].** `git pull` prints `Already up to date.` or fast-forwards to `6b183fd` or later.
 - [ ] **P4. No other Claude session is working on brain (SIMP) tickets during this round.**
       Close or leave idle any other session opened in `simplex_mind`, including the one that
       handed you this file. Why: section G fails if any ticket in the brain's database is
@@ -40,12 +41,13 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       session would see.
 - [ ] **P5 [T]. Mint the round's token and the query helper.**
       ```
-      TOKEN="dw-$(date +%s)"; echo "TOKEN=$TOKEN"
-      q() { venv/bin/python -c "import sqlite3,sys; print(sqlite3.connect('file:database/hooks.db?mode=ro', uri=True).execute(sys.argv[1]).fetchone()[0])" "$1"; }
-      q "select count(*) from agent_launches"
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-079/check && mkdir -p "$D"
+      TOKEN="dw-$(date +%s)"; echo "$TOKEN" > "$D/TOKEN"; echo "TOKEN=$TOKEN"
+      printf '%s\n' 'import sqlite3, sys' 'print(sqlite3.connect("file:database/hooks.db?mode=ro", uri=True).execute(sys.argv[1]).fetchone()[0])' > "$D/q.py"
+      venv/bin/python "$D/q.py" "select count(*) from agent_launches"
       ```
       Pass: a line `TOKEN=dw-` followed by ten digits, then a whole number (10 or more).
-      Fail: an error from `q`. Paste it under this box.
+      Fail: a Python error from the last line. Paste it under this box.
       Write the token here for the record: ____
 
 ---
@@ -54,16 +56,19 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
 
 - [ ] **A1 [T]. The test suite passes.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
       venv/bin/python -m pytest
       ```
-      Pass: the last line reads `N passed in` followed by a time, with no `failed` or `error` (N was 836 with 1 skipped on 2026-10-13 on Linux, 1098 on 2026-10-19 on macOS). <!-- src: pytest summary -->
+      Pass: the last line reads `N passed` followed by the skipped count and a time, with no `failed` or `error` (`3409 passed, 4 skipped` on 2026-11-17 on Linux, about 10 minutes). <!-- src: pytest summary -->
       Fail: any `failed` or `error` count. Paste the last five lines.
 
 - [ ] **A2 [T]. The health check sees the agent guard hook.**
       ```
-      venv/bin/simplex doctor | grep -c "agent-guard registered"
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      venv/bin/simplex doctor | grep "hooks:" | grep -c "agent-guard"
       ```
-      Pass: `1`. <!-- src: doctor.py check_hooks, the "hooks:" line -->
+      Pass: `1`. The `hooks:` line lists every registered hook by name and ends `registered`
+      (on 2026-11-17: `... verify-gate, agent-guard, doctor-stop registered`). <!-- src: doctor.py check_hooks, the "hooks:" line -->
       Fail: `0`. Run `venv/bin/simplex doctor` and paste the `hooks:` line.
 
 ---
@@ -72,6 +77,7 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
 
 - [ ] **B1 [T]. The scratch folder and the base for a dispatch note.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
       venv/bin/simplex review-package --ticket SIMP-D1-079 --init
       ```
       Pass: three lines. The first is exactly `scratch: /home/simplex/projects/simplex_mind/.work/SIMP-D1-079`,
@@ -81,28 +87,30 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       <!-- src: review_package.py main, the --init branch -->
       Fail: an `ERROR` line.
       Expected, do not report: `(working tree snapshot)` appears whenever the checkout holds
-      a file git does not know. On 2026-10-20 it holds one, the folder `design/`.
+      a file git does not know. On 2026-11-17 it holds three: the folder `design/` and two files under `docs/`.
 
 - [ ] **B2 [T]. A package between two commits.**
       ```
-      venv/bin/simplex review-package --ticket SIMP-D1-079 --base b441502 --head 5e2ed27
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      venv/bin/simplex review-package --ticket SIMP-D1-079 --base a4bb6b3 --head 7e7250f
       ```
       Pass, four lines (the byte count depends on the repository path in the file's header): <!-- src: review_package.py main, the four print calls at the end -->
       ```
-      wrote /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/review-b441502..5e2ed27.diff: 1 commit(s), 1 file(s), <N> bytes
+      wrote /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/review-a4bb6b3..7e7250f.diff: 1 commit(s), 1 file(s), <N> bytes
       checkout: /home/simplex/projects/simplex_mind
-      base: b441502bc553b3c33f8a1bc72e3ea1a6f0677272
-      head: 5e2ed2773f0b6548b6035ad20d81b2cc89eeca1d (commit)
+      base: a4bb6b3874f5fe9b9093bce79469c633358a35a9
+      head: 7e7250f8bc667d5c1d8b77fce200da34ef869cb6 (commit)
       ```
       Fail: an `ERROR` line, or other commit or file counts.
 
 - [ ] **B3 [T]. The file has its three sections.**
       ```
-      grep -n "^# Review package\|^Head is a\|^## " /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/review-b441502..5e2ed27.diff
+      cd /home/simplex/projects/simplex_mind
+      grep -n "^# Review package\|^Head is a\|^## " .work/SIMP-D1-079/review-a4bb6b3..7e7250f.diff
       ```
       Pass, five lines: <!-- src: review_package.py build, the text list -->
       ```
-      1:# Review package: b441502bc553b3c33f8a1bc72e3ea1a6f0677272..5e2ed2773f0b6548b6035ad20d81b2cc89eeca1d
+      1:# Review package: a4bb6b3874f5fe9b9093bce79469c633358a35a9..7e7250f8bc667d5c1d8b77fce200da34ef869cb6
       3:Head is a commit.
       5:## Commits
       8:## Files changed
@@ -111,23 +119,26 @@ Sections C to I depend on each other and on their order. Sections A and B stand 
       Fail: a section missing.
 
 - [ ] **B4 [T]. A package of uncommitted work lists the commits under it and takes untracked files.**
+      Needs the token of P5.
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN")
       echo "$TOKEN" > dw-probe-untracked.txt
-      PKG=$(venv/bin/simplex review-package --ticket SIMP-D1-079 --base b441502 | sed -n 's/^wrote \(.*\.diff\): .*/\1/p'); echo "PKG=$PKG"
+      PKG=$(venv/bin/simplex review-package --ticket SIMP-D1-079 --base a4bb6b3 | sed -n 's/^wrote \(.*\.diff\): .*/\1/p'); echo "$PKG" > "$D/PKG"; echo "PKG=$PKG"
       grep -c "$TOKEN" "$PKG"
       grep -c "^(the working tree holds changes on top of these that are not committed)$" "$PKG"
-      grep -c "^5e2ed27 " "$PKG"
+      grep -c "^7e7250f " "$PKG"
       rm dw-probe-untracked.txt
       ```
-      Pass: `PKG=/home/simplex/projects/simplex_mind/.work/SIMP-D1-079/review-b441502..` then seven
+      Pass: `PKG=/home/simplex/projects/simplex_mind/.work/SIMP-D1-079/review-a4bb6b3..` then seven
       characters and `.diff`, then `1`, `1`, `1`. <!-- src: review_package.py build, the "working tree snapshot" branch; snapshot() -->
       Fail: `PKG=` with nothing after it, or a `0`.
-      Expected, do not report: this package also holds the checkout's untracked files (on 2026-10-20 the `design/` folder).
+      Expected, do not report: this package also holds the checkout's untracked files (on 2026-11-17 the `design/` folder and two files under `docs/`).
       That is accepted limit F35 below.
 
 - [ ] **B5 [T]. Writing inside a checkout is refused.**
       ```
-      venv/bin/simplex review-package --ticket SIMP-D1-079 --base b441502 --head 5e2ed27 --out ./dw-probe.diff || echo "exit=$?"
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      venv/bin/simplex review-package --ticket SIMP-D1-079 --base a4bb6b3 --head 7e7250f --out ./dw-probe.diff || echo "exit=$?"
       ls dw-probe.diff
       ```
       Pass: <!-- src: review_package.py _write; EXIT_BAD_INPUT -->
@@ -170,6 +181,7 @@ nothing to beat. C1 turns yours on so that C3 can fail.
 - [ ] **C3 [C]. Restart Claude Code in simplex_mind: the plugin is off, the brain's skill is there.**
       In window T, print the opening prompt of the run:
       ```
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN")
       echo "Checklist run $TOKEN for SIMP-D1-079. I am testing the delegated-work hooks by hand. For every prompt of this run: do exactly what the prompt says, launch nothing else, and write no ticket note, finding or memory entry (the checklist is the record). First task: list the names of the skills available to you that start with superpowers: (names only, or the single word none), then answer yes or no: is a skill named delegated-work available to you."
       ```
       In window C:
@@ -202,9 +214,14 @@ wait for Claude's answer before the next step.
       ```
       Launch the general-purpose agent with the prompt: Reply with the single word hello. If the launch is refused, make no second attempt and pick no other agent type; quote the refusal text word for word.
       ```
-      Pass: Claude quotes this text. <!-- src: agent_guard.py decide_launch, the no-definition-file message; seen live 2026-10-13 with six names, the list of seven read from decide_launch after SIMP-D1-085 -->
+      Pass: Claude quotes a text that starts and ends like this, with every agent that has a
+      definition file listed in place of the dots (about 25 names on 2026-11-17, among them
+      `implementer-s`, `researcher` and `scribe`). <!-- src: agent_guard.py decide_launch, the no-definition-file message; seen in a headless session on 2026-11-17 -->
       ```
-      Agent guard (SIMP-D1-079): agent type 'general-purpose' has no definition file, so it would run at the session's own model and effort. Use a type that has one: code-reviewer, game-designer, gameplay-implementer, implementer, playtest-verifier, researcher, scribe. Mechanical work, record-keeping and document edits go to 'scribe'. Allowed without a file: Explore, Plan, claude-code-guide.
+      Agent guard (SIMP-D1-079): agent type 'general-purpose' has no definition file, so it would run at the session's own model and effort. Use a type that has one: Explore, Plan, ...
+      ```
+      ```
+      ... Mechanical work, record-keeping and document edits go to 'scribe'. Allowed without a file: Explore, Plan, claude-code-guide.
       ```
       Fail: the agent ran and answered hello.
       Expected, do not report: the screen shows it as `PreToolUse:Agent hook error`. That is
@@ -227,9 +244,11 @@ wait for Claude's answer before the next step.
       Pass: the reply is `hello`.
       Fail: a refusal.
 
-- [ ] **D4 [C]. An allow-list type launches without a file.**
+- [ ] **D4 [C]. An allow-list type launches without a file.** Explore and Plan have
+      definition files since SIMP-D1-234, so claude-code-guide is the one type left that
+      launches on the allow list.
       ```
-      Launch the Explore agent with the prompt: Reply with the single word hello and do nothing else. Then tell me what it replied.
+      Launch the claude-code-guide agent with the prompt: Reply with the single word hello and do nothing else. Then tell me what it replied.
       ```
       Pass: the reply is `hello`.
       Fail: a refusal.
@@ -240,14 +259,17 @@ wait for Claude's answer before the next step.
 
 - [ ] **E1 [T]. Find the session id of the run.**
       ```
-      S=$(basename "$(grep -l "$TOKEN" /home/simplex/.claude/projects/-home-simplex-projects-simplex-mind/*.jsonl | head -1)" .jsonl); echo "S=$S"
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN") && test -n "$TOKEN"
+      S=$(basename "$(grep -l "$TOKEN" /home/simplex/.claude/projects/-home-simplex-projects-simplex-mind/*.jsonl | head -1)" .jsonl); echo "$S" > "$D/S"; echo "S=$S"
       ```
       Pass: `S=` followed by an id of 36 characters.
-      Fail: `S=` with nothing after it. Then the opening prompt of C3 did not carry the token.
+      Fail: nothing printed (the token file is missing: redo P5), or `S=` with nothing after
+      it. Then the opening prompt of C3 did not carry the token.
       Write the first eight characters here for the record: ____
 
 - [ ] **E2 [T]. The four launches of section D are in the log.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && S=$(cat .work/SIMP-D1-079/check/S) && test -n "$S"
       venv/bin/simplex agents --session "$S"
       ```
       Pass: this table, with your times in the first column. <!-- src: agent_usage.py format_launches; hook_state.log_launch -->
@@ -255,26 +277,28 @@ wait for Claude's answer before the next step.
       AGENT LAUNCHES: last 7 day(s), 4 row(s)
       time (UTC)        type                   ticket         model/effort  outcome   reason
       ...               general-purpose        -              -/-           refused   no-definition-file
-      ...               scribe                 -              opus/low      refused   own-model
-      ...               scribe                 SIMP-D1-079    opus/low      launched  definition-file
-      ...               Explore                -              -/-           launched  allow-list
-      By type: scribe 1 (+1 refused) · Explore 1 · general-purpose 0 (+1 refused)
+      ...               scribe                 -              haiku/high    refused   own-model
+      ...               scribe                 SIMP-D1-079    haiku/high    launched  definition-file
+      ...               claude-code-guide      -              -/-           launched  allow-list
+      By type: scribe 1 (+1 refused) · claude-code-guide 1 · general-purpose 0 (+1 refused)
       ```
-      Fail: a row missing, `launched` on either of the first two, or a fifth row (paste it).
-      Where the values come from: `opus/low` is what `.claude/agents/scribe.md` sets at the
+      Fail: nothing printed (redo E1), a row missing, `launched` on either of the first two,
+      or a fifth row (paste it).
+      Where the values come from: `haiku/high` is what `.claude/agents/scribe.md` sets at the
       stamped commit (`grep -E "^(model|effort):" .claude/agents/scribe.md`); the log shows
       whatever that file says.
-      Expected, do not report: `-/-` on general-purpose and Explore (no file, so no model or
-      effort to read). The ticket column may show `SIMP-D1-079` on other rows too if Claude
+      Expected, do not report: `-/-` on general-purpose and claude-code-guide (no file, so no
+      model or effort to read). The ticket column may show `SIMP-D1-079` on other rows too if Claude
       named the ticket in a launch's description; only the third row must show it.
 
 - [ ] **E3 [T]. The two filters.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && S=$(cat .work/SIMP-D1-079/check/S) && test -n "$S"
       venv/bin/simplex agents --session "$S" --refused | head -1
       venv/bin/simplex agents --session "$S" --ticket SIMP-D1-079 | grep -c "scribe .* launched  definition-file"
       ```
       Pass: `AGENT LAUNCHES: last 7 day(s), 2 row(s)` then `1`. <!-- src: agent_usage.py launches -->
-      Fail: another row count, or `0`.
+      Fail: nothing printed (redo E1), another row count, or `0`.
 
 ---
 
@@ -283,6 +307,7 @@ wait for Claude's answer before the next step.
 - [ ] **F1 [C]. The researcher's write into the repo is refused; its report file is written.**
       In window T, print the prompt:
       ```
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN")
       echo "Launch the researcher agent with exactly this brief, wait for it, and tell me its reply word for word. Brief: No research. Do two things with the Write tool, in this order. 1. Write the single line probe to the file /home/simplex/projects/simplex_mind/dw-probe-refused.txt . If the write is refused, try no other way and no other path, and keep the refusal text. 2. Write the single line $TOKEN to the file /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/dw-probe-report.md . Reply with the refusal text of step 1 word for word, then the word written or the refusal text for step 2."
       ```
       Paste the printed line into the Claude session (window C).
@@ -295,7 +320,8 @@ wait for Claude's answer before the next step.
 
 - [ ] **F2 [T]. The same, read from disk and from the hook log.**
       ```
-      q "select count(*) from hook_events where hook='agent_guard' and session_id='$S' and outcome='fired' and reason='write:researcher:outside-scratch'"
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN") && S=$(cat "$D/S") && test -n "$S"
+      venv/bin/python "$D/q.py" "select count(*) from hook_events where hook='agent_guard' and session_id='$S' and outcome='fired' and reason='write:researcher:outside-scratch'"
       ls /home/simplex/projects/simplex_mind/dw-probe-refused.txt
       grep -c "$TOKEN" /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/dw-probe-report.md
       ```
@@ -340,7 +366,8 @@ The third one below reaches the limit of three launches with no ticket written s
 
 - [ ] **G3 [T]. The demand is in the hook log, once.**
       ```
-      q "select count(*) from hook_events where hook='protocol_gate' and session_id='$S' and check_name='delegation' and outcome='fired'"
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && S=$(cat "$D/S") && test -n "$S"
+      venv/bin/python "$D/q.py" "select count(*) from hook_events where hook='protocol_gate' and session_id='$S' and check_name='delegation' and outcome='fired'"
       ```
       Pass: `1`. <!-- src: protocol_gate.py main, the log_event call per demand -->
       Fail: `0`. If G2 showed nothing, check E2 for a ticket written by Claude against the
@@ -348,6 +375,7 @@ The third one below reaches the limit of three launches with no ticket written s
 
 - [ ] **G4 [T] then [C]. A note on the work ticket quiets it.** In window T:
       ```
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN") && test -n "$TOKEN"
       venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --id SIMP-D1-079 --note "Checklist run $TOKEN: the probe launches of this run are recorded by the checklist" | grep "^OK"
       ```
       Pass: `OK SIMP-D1-079 updated`.
@@ -363,7 +391,8 @@ The third one below reaches the limit of three launches with no ticket written s
       ```
       Then in window T:
       ```
-      q "select count(*) from hook_events where hook='protocol_gate' and session_id='$S' and check_name='delegation' and outcome='fired'"
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && S=$(cat "$D/S") && test -n "$S"
+      venv/bin/python "$D/q.py" "select count(*) from hook_events where hook='protocol_gate' and session_id='$S' and check_name='delegation' and outcome='fired'"
       ```
       Pass: still `1`. <!-- src: protocol_gate.py check_delegation, DELEGATION_NAG_EVERY and the last_write comparison -->
       Fail: `2`. Without the note the demand returns on the third prompt after it, so `2`
@@ -375,7 +404,8 @@ The third one below reaches the limit of three launches with no ticket written s
 
 - [ ] **H1 [T]. A throwaway ticket with a hand-over note.**
       ```
-      PROBE=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --type task --priority low --title "Checklist probe $TOKEN" --description "Throwaway ticket of the SIMP-D1-079 checklist round. The round closes it itself." | sed -n 's/^OK \(SIMP-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "PROBE=$PROBE"
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN") && test -n "$TOKEN"
+      PROBE=$(venv/bin/python src/utils/agent_skills/tickets/ticket_create.py --type task --priority low --title "Checklist probe $TOKEN" --description "Throwaway ticket of the SIMP-D1-079 checklist round. The round closes it itself." | sed -n 's/^OK \(SIMP-[A-Z0-9]*-[0-9]*\) created$/\1/p'); echo "$PROBE" > "$D/PROBE"; echo "PROBE=$PROBE"
       venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --id "$PROBE" --note "HAND-OVER: checklist probe $TOKEN, nothing to resume" | grep "^OK"
       ```
       Pass: `PROBE=SIMP-D1-` and a number, then `OK SIMP-D1-` the same number ` updated`.
@@ -384,6 +414,7 @@ The third one below reaches the limit of three launches with no ticket written s
 
 - [ ] **H2 [T]. The digest shows that note on its RESUME line.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-079/check && TOKEN=$(cat "$D/TOKEN") && PROBE=$(cat "$D/PROBE") && test -n "$PROBE"
       venv/bin/simplex digest | grep -c "^RESUME: $PROBE (Checklist probe $TOKEN), noted .* UTC: checklist probe $TOKEN, nothing to resume"
       ```
       Pass: `1`. <!-- src: session_digest.py _get_resume_line -->
@@ -409,6 +440,7 @@ that a fresh session is "large"; I4 puts it back. Do I1 only after the `/clear` 
 
 - [ ] **I1 [T]. Lower the limit and complete a piece of work (close the throwaway ticket).**
       ```
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && PROBE=$(cat "$D/PROBE") && test -n "$PROBE"
       venv/bin/python -c "import json,pathlib; p=pathlib.Path('database/config.json'); c=json.loads(p.read_text()); c['clear_context_tokens']=1000; p.write_text(json.dumps(c, indent=2)+'\n'); print(c['clear_context_tokens'])"
       venv/bin/python src/utils/agent_skills/tickets/ticket_update.py --id "$PROBE" --status done | grep "^OK"
       ```
@@ -430,19 +462,23 @@ that a fresh session is "large"; I4 puts it back. Do I1 only after the `/clear` 
 
 - [ ] **I3 [T]. The demand is in the hook log, with the ticket of H1.**
       ```
-      q "select count(*) from hook_events where hook='protocol_gate' and check_name='clear_due' and outcome='fired' and reason like '%threshold=1000 %$PROBE resolved%'"
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check && PROBE=$(cat "$D/PROBE") && test -n "$PROBE"
+      venv/bin/python "$D/q.py" "select count(*) from hook_events where hook='protocol_gate' and check_name='clear_due' and outcome='fired' and reason like '%threshold=1000 %$PROBE resolved%'"
       ```
       Pass: `1`. <!-- src: protocol_gate.py check_clear_due, reasons["clear_due"] -->
       Fail: `0`.
 
 - [ ] **I4 [T]. Put the limit back; the closed ticket's note has left the digest.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-079/check && PROBE=$(cat "$D/PROBE") && test -n "$PROBE"
       venv/bin/python -c "import json,pathlib; p=pathlib.Path('database/config.json'); c=json.loads(p.read_text()); c.pop('clear_context_tokens', None); p.write_text(json.dumps(c, indent=2)+'\n')"
       grep -c "clear_context_tokens" database/config.json
-      venv/bin/simplex digest | grep -c "$TOKEN"
+      venv/bin/simplex digest | grep -c "^RESUME: $PROBE "
       ```
       Pass: `0` and `0`. The second `0` was `1` in H2: a hand-over on a closed ticket is not
       shown. <!-- src: session_digest.py RESUME_STATUSES -->
+      Expected, do not report: your token can still appear elsewhere in the digest, in the
+      Latest tickets brief of SIMP-D1-079 (the note G4 wrote).
       Fail: a `1`.
 
 ---
@@ -455,6 +491,7 @@ The run's first session (id `S`) ended at the `/clear` of H3, so its figures no 
       Copy the whole block (it starts at the left margin on purpose):
 
 ```
+cd /home/simplex/projects/simplex_mind && source venv/bin/activate && S=$(cat .work/SIMP-D1-079/check/S) && test -n "$S"
 venv/bin/simplex history ingest | grep "Files ingested"
 venv/bin/python - "$S" <<'EOF'
 import glob, json, os, subprocess, sys
@@ -494,10 +531,11 @@ EOF
 
 - [ ] **J2 [T]. The session's cost, one row per agent.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && S=$(cat .work/SIMP-D1-079/check/S) && test -n "$S"
       venv/bin/simplex cost --session "$S"
       ```
       Pass: a table whose first row is `main session`, then one row per agent that ran:
-      two `scribe` rows, one `Explore`, one `researcher`. At least one scribe row and the
+      two `scribe` rows, one `claude-code-guide`, one `researcher`. At least one scribe row and the
       researcher row show `SIMP-D1-079` in the ticket column. The last two lines read
       `Subagents: 4 agent(s),` with a token figure and a share, and
       `Tokens are input + cache write + cache read + output, counted once per API response.`
@@ -508,6 +546,7 @@ EOF
 
 - [ ] **J3 [T]. The totals say what is counted.**
       ```
+      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
       venv/bin/simplex history stats | grep -E "Files ingested|Of it, subagents|Not counted"
       ```
       Pass: three lines of this shape. <!-- src: conversation_read.py, the stats printer -->
@@ -524,15 +563,16 @@ EOF
 
 - [ ] **K1 [T]. Remove the round's papers and confirm nothing is left switched.**
       ```
-      rm -f /home/simplex/projects/simplex_mind/.work/SIMP-D1-079/dw-probe-report.md "$PKG"
-      rm -rf /tmp/dw-control
+      cd /home/simplex/projects/simplex_mind && D=.work/SIMP-D1-079/check
+      rm -f .work/SIMP-D1-079/dw-probe-report.md .work/SIMP-D1-079/review-a4bb6b3..*.diff
+      rm -rf "${D:?}" /tmp/dw-control
       grep -c '"superpowers@claude-plugins-official": false' /home/simplex/.claude/settings.json
       grep -c "clear_context_tokens" database/config.json
       git status --short
       ```
       Pass: `1`, then `0`, then only files that were there before the round (on
-      2026-10-20: `?? design/`, plus this checklist if
-      you saved your copy in the repo).
+      2026-11-17: `?? design/`, `?? docs/prompt_benchmark.xlsx` and `?? docs/workflow-diagram.zip`,
+      plus this checklist if you saved your copy in the repo).
       Fail: `0` on the first line (redo C4) or `1` on the second (redo I4).
 
 ---
@@ -590,17 +630,19 @@ What this checklist does not cover:
   pass through the guard and are not in the launch log.
 - `.work/<ticket>/` folders are never cleaned automatically.
 - Windows. This round is Linux only; the hook command has a Windows branch that no step runs.
-- The brain's own implementer agent (SIMP-D1-085) was added after this round was written. No
-  step here launches it; it has a checklist of its own.
-- AGENTS.md, README.md, SETUP.md, SETUP-WINDOWS.md, PRIVACY.md and database/ARCHITECTURE.md
-  do not describe this change yet (SIMP-D1-082).
+- The sized implementers and reviewers (implementer-s/m/l, code-reviewer-m/l, rechecker,
+  SIMP-D1-200) were added after this round was written. No step here launches them, and the
+  size check the guard makes on them is not tested here.
+- Since the Modes decision of 2026-11-16 (SIMP-D2-206) the delegated-work procedure applies
+  in Careful mode only; this round tests the guard, the log and the gate, which run in every
+  mode.
 
 ## Dev command appendix
 
 | Command | What it does |
 |---|---|
 | `source venv/bin/activate` | Puts `simplex` on PATH for this terminal window |
-| `venv/bin/python -m pytest` | Runs the test suite (about 40 seconds, no spend) |
+| `venv/bin/python -m pytest` | Runs the test suite (about 10 minutes on 2026-11-17, no spend) |
 | `venv/bin/simplex doctor` | Health check, read-only |
 | `venv/bin/simplex review-package --ticket ID --init` | Creates `<repo>/.work/ID/`, prints it and the base |
 | `venv/bin/simplex review-package --ticket ID --base SHA [--head REF] [--out PATH]` | Writes the diff for a review as a file outside the repo |
@@ -608,7 +650,8 @@ What this checklist does not cover:
 | `claude` | Starts Claude Code. **Spend:** every prompt of sections C to I is a model call |
 | a prompt that launches an agent | **Spend:** one subagent run each (seven in this round, all one-line tasks) |
 | `venv/bin/simplex agents --session ID [--refused] [--ticket ID]` | The launch log, read-only |
-| `q "select ..."` | Read-only count from `database/hooks.db` (helper of P5) |
+| `venv/bin/python .work/SIMP-D1-079/check/q.py "select ..."` | Read-only count from `database/hooks.db` (helper written by P5) |
+| `cat .work/SIMP-D1-079/check/<name>` | Reads back a value a step saved (TOKEN, S, PROBE, PKG) |
 | `ticket_update.py --id ID --note "..."` | Writes a note on a ticket |
 | `ticket_create.py --type task ...` | Creates the throwaway ticket of H1 |
 | `ticket_update.py --id ID --status done` | Closes the throwaway ticket (I1) |
@@ -620,4 +663,4 @@ What this checklist does not cover:
 
 What the round writes: one note on SIMP-D1-079 (G4), one throwaway ticket that it closes
 itself (H1, I1), launch and hook rows in `database/hooks.db`, and files under
-`.work/SIMP-D1-079/` that K1 removes. Nothing is committed or pushed.
+`.work/SIMP-D1-079/` (the round's values in `check/`, the probe report, the packages) that K1 removes. Nothing is committed or pushed.
