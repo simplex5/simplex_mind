@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-03_statusline-in-repo-manual-tests_reviewed.md`. Ticket SIMP-D2-143 closes only on your marks.
 
-**Verified against:** 4615ac402ed4e79e57d9413661750f811f84fe05; steps A1, C1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
+**Verified against:** 4615ac402ed4e79e57d9413661750f811f84fe05; steps A1, C1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); PRE3 and C1 corrected on 2026-11-17 against cdc2b95 (SIMP-D2-214)
 **Covers:** scripts/statusline.sh, CLAUDE.md, src/utils/agent_skills/manifest.md, tests/test_statusline.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -28,7 +28,7 @@ shared `/tmp`). Nothing looks different on screen. C1 and D2 cover it.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `621c723` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `4615ac4` or later (`git merge-base --is-ancestor 4615ac4 HEAD && echo carried` prints `carried`).
 
 ---
 
@@ -86,11 +86,13 @@ shared `/tmp`). Nothing looks different on screen. C1 and D2 cover it.
 
 - [ ] **C1. The statusline test passes.**
       ```
-      python -m pytest tests/test_statusline.py
+      cd /h/projects/simplex_mind && source venv/Scripts/activate && CLAUDE_CODE_GIT_BASH_PATH="F:/Program Files/Git/bin/bash.exe" python -m pytest tests/test_statusline.py
       ```
-      Pass: the last line starts with `7 passed in`. <!-- src: tests/test_statusline.py, seven test functions (three consideration tests added by 0ff69f2) -->
-      Fail: `file or directory not found`, any `failed`, or `2 passed, 2 skipped` (no
-      Git Bash was found beside `git`). Paste the last line under this box.
+      Pass: the last line starts with `21 passed, 1 skipped in`. <!-- src: tests/test_statusline.py, 22 tests; the skip is the Windows symlink test -->
+      Fail: `file or directory not found`, any `failed`, or `4 passed, 18 skipped` (no
+      Git Bash was found: the test looks in `CLAUDE_CODE_GIT_BASH_PATH`, then beside `git`, and on
+      this machine the first `git` on PATH has no `bash.exe` beside it, so the block sets the
+      variable to your Git install's `bin/bash.exe`). Paste the last line under this box.
 
 ## D. The statusline itself (closes SIMP-D2-141)
 
@@ -159,6 +161,6 @@ shared `/tmp`). Nothing looks different on screen. C1 and D2 cover it.
 | `grep -c` / `grep -o` | Counts or prints matching lines; read-only |
 | `find FILE -newer OTHER` | Prints FILE only if it was modified after OTHER; read-only |
 | `cygpath -u "$LOCALAPPDATA"` | Converts the Windows temp-folder path to the form Git Bash uses; read-only |
-| `python -m pytest tests/test_statusline.py` | Runs the four statusline tests; static checks and a small bash probe in a temp folder, no network, no spend |
+| `python -m pytest tests/test_statusline.py` | Runs the 22 statusline tests (`CLAUDE_CODE_GIT_BASH_PATH` names Git Bash for them); static checks and a small bash probe in a temp folder, no network, no spend |
 
 Nothing here writes anything except `git fetch`, which updates the local record of origin.
