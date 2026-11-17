@@ -21,7 +21,9 @@ Purpose: Turns a project's manifest into the files Claude Code reads in the
                 write the record, call set_setting() last; any failure runs the
                 undo list and re-raises (ruling 4). Other projects' outputs stay.
     clean       one project's or every project's outputs and record entries, the
-                same undo rule; a WARN per project with a session in the last 24 h
+                same undo rule; refused while a session of one of them was seen in
+                the last 24 h (or hooks.db cannot be read) unless the user's words
+                are given, then a WARN per such project
     union       .mcp.json and settings.local.json hold every generated project's
                 servers and plugins; one declared by two projects is one shared
                 entry, removed when the last of them goes; a changed definition is
@@ -77,7 +79,7 @@ _NAME_LINE_RE = re.compile(r"^name:[^\r\n]*", re.M)
 _WINDOWS = os.name == "nt"
 _REPLACE_TRIES = 10         # os.replace retries on Windows, 0.1 s apart (Claude Code may hold the file)
 LOCK_STALE_SECONDS = 600    # a lock this old whose process is gone is taken over (R3)
-RECENT_HOURS = 24           # clean() warns about a session of the project seen this recently
+RECENT_HOURS = 24           # clean() refuses (or, confirmed, warns) over a session of the project seen this recently
 GIT_TIMEOUT = 30            # seconds for git rev-parse in a worktree
 # The per-clone exclude block (R4): spec 7's five generated paths, and the lock file,
 # which they do not cover. .git/info/exclude stays with the clone whichever branch is
@@ -90,6 +92,16 @@ EXCLUDE_PATTERNS = (".claude/settings.local.json", ".mcp.json", ".claude/agents/
 
 class GeneratorError(Exception):
     """The generator refuses; nothing was written (or everything was put back)."""
+
+
+class InUseError(GeneratorError):
+    """clean() refuses: a session of a project it would remove was seen in the
+    last RECENT_HOURS hours, or hooks.db cannot be read. `lines` are the REFUSED
+    lines, one per project in use (or the one unreadable line); nothing was written."""
+
+    def __init__(self, lines: List[str]):
+        super().__init__("\n".join(lines))
+        self.lines = lines
 
 
 # ── hashing ───────────────────────────────────────────────────────────────────
@@ -991,14 +1003,16 @@ def _utc(text) -> Optional[str]:
     return text
 
 
-def _recent_sessions(projects: List[str]) -> List[str]:
-    """A WARN line per project in `projects` that a session stamped with it was
-    seen in the last RECENT_HOURS hours: its SessionStart stamp (fastcheck's
-    hooks.db, hook_session_state) and the session's latest hooks.db event.
-    Read-only; a hooks.db that cannot be read is one WARN line."""
+def _recent_sessions(projects: List[str]) -> Tuple[List[str], List[str]]:
+    """(WARN lines, REFUSED lines), one of each per project in `projects` that a
+    session stamped with it was seen in the last RECENT_HOURS hours: its
+    SessionStart stamp (fastcheck's hooks.db, hook_session_state) and the
+    session's latest hooks.db event. Read-only; a hooks.db that cannot be read
+    (a failed query, a stamp that is not a JSON object) is one line of each. The one place that decides a project is in use: clean()
+    refuses on the REFUSED lines and, confirmed, prints the WARN lines."""
     db = fastcheck.HOOKS_DB
     if not projects or not os.path.isfile(db):
-        return []
+        return [], []
     since = (datetime.now(timezone.utc) - timedelta(hours=RECENT_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     seen: Dict[str, Tuple[str, Optional[str]]] = {}          # session -> (project, last seen)
     try:
@@ -1010,33 +1024,37 @@ def _recent_sessions(projects: List[str]) -> List[str]:
                 try:
                     data = json.loads(state)
                 except (TypeError, ValueError):
-                    continue
-                project = data.get("project") if isinstance(data, dict) else None
+                    data = None
+                if not isinstance(data, dict):      # its project is unknown: fail closed
+                    raise ValueError(f"the stamp of session {session} is not a JSON object")
+                project = data.get("project")
                 if project in projects:
                     times = [t for t in (_utc(data.get("session_start")), _utc(updated)) if t]
                     seen[session] = (project, max(times) if times else None)
             if seen:
-                try:
-                    events = conn.execute("SELECT session_id, MAX(created_at) FROM hook_events "
-                                          "WHERE created_at >= ? GROUP BY session_id", (since,)).fetchall()
-                except sqlite3.Error:
-                    events = []         # an old hooks.db without the event log: the stamps alone
+                # hook_events is made with hook_session_state (hook_state's one schema):
+                # a failure here is an unreadable hooks.db, never a reason to trust the stamps alone
+                events = conn.execute("SELECT session_id, MAX(created_at) FROM hook_events "
+                                      "WHERE created_at >= ? GROUP BY session_id", (since,)).fetchall()
                 for session, latest in events:
                     latest = _utc(latest)
                     if session in seen and latest and (seen[session][1] is None or latest > seen[session][1]):
                         seen[session] = (seen[session][0], latest)
         finally:
             conn.close()
-    except sqlite3.Error as e:
-        return [f"WARN hooks.db cannot be read ({type(e).__name__}: {e}); whether a session of "
-                f"{', '.join(projects)} is running is not known"]
+    except (sqlite3.Error, ValueError) as e:
+        why = (f"hooks.db cannot be read ({type(e).__name__}: {e}); whether a session of "
+               f"{', '.join(projects)} is running is not known")
+        return [f"WARN {why}"], [f"REFUSED nothing was removed: {why}"]
     last: Dict[str, str] = {}
     for project, when in seen.values():
         if when and when >= since and when > last.get(project, ""):
             last[project] = when
-    return [f"WARN a session of {p} was active in the last {RECENT_HOURS} hours (last seen {last[p]} UTC); "
-            f"it loses {p}'s agents and skills until simplex project use {p} runs again"
-            for p in projects if p in last]
+    in_use = [p for p in projects if p in last]
+    return ([f"WARN a session of {p} was active in the last {RECENT_HOURS} hours (last seen {last[p]} UTC); "
+             f"it loses {p}'s agents and skills until simplex project use {p} runs again" for p in in_use],
+            [f"REFUSED nothing was removed: a session of {p} was active in the last {RECENT_HOURS} hours "
+             f"(last seen {last[p]} UTC); it would lose {p}'s agents and skills" for p in in_use])
 
 
 # ── use and clean ─────────────────────────────────────────────────────────────
@@ -1076,13 +1094,17 @@ def use(project: Dict[str, Any], set_setting: Callable[[], Any],
         return warnings + plan.warnings
 
 
-def clean(name: Optional[str] = None, all: bool = False) -> Tuple[List[str], List[str]]:
+def clean(name: Optional[str] = None, all: bool = False,
+          confirmed: Optional[str] = None) -> Tuple[List[str], List[str]]:
     """Remove `name`'s generated outputs and record entry, or every project's
     with all=True; a shared .mcp.json / settings.local.json entry goes only when
     no remaining generated project declares it. Returns (the projects removed,
     sorted; WARN lines, a session of a removed project seen in the last 24 hours
     first). A name with nothing generated removes nothing and writes nothing.
-    The same lock and undo rule as use(); the setting is never touched."""
+    While a session of a project to remove was seen in the last 24 hours, or
+    hooks.db cannot be read, raises InUseError before any write unless
+    `confirmed` carries the user's words (SIMP-D1-259). The same lock and undo
+    rule as use(); the setting is never touched."""
     if not all and not name:
         raise ValueError("clean() needs a project name or all=True")
     with _lock() as warnings:
@@ -1091,7 +1113,10 @@ def clean(name: Optional[str] = None, all: bool = False) -> Tuple[List[str], Lis
         removed = sorted(entries) if all else [n for n in (name,) if n in entries]
         if not removed:
             return [], warnings
-        warnings += _recent_sessions(removed)
+        recent, refused = _recent_sessions(removed)
+        if refused and not (confirmed or "").strip():
+            raise InUseError(refused)
+        warnings += recent
         prev = _merged(entries[n] for n in removed)
         rest = {n: e for n, e in entries.items() if n not in removed}
         plan = _Plan()

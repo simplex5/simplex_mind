@@ -97,7 +97,8 @@ def test_a_branch_carrying_more_is_refused_naming_each_group(brain, tmp_path):
         ".claude/settings.json; brain code: src/utils/agent_skills/tool.py, tests/test_tool.py; "
         "other: database/memory/MEMORY.md. Write the project's manifest (docs/project-layer-spec.md "
         "section 3) first, or wait for its migration (plan step C13); nothing was changed. Branch mode "
-        "still works: simplex project use --clear, then simplex project clean --all, then git checkout alpha-branch")
+        "still works: simplex project use --clear, then on your word simplex project clean --all, then git checkout "
+        "alpha-branch")
 
 
 def test_only_the_non_empty_groups_are_named(brain, tmp_path):
@@ -133,7 +134,8 @@ def test_a_branch_with_no_common_history_is_refused(brain, tmp_path):
     assert changeover.refusal(_project(tmp_path), repo) == (
         "project alpha cannot be switched on yet: its brain branch alpha-branch shares no history with "
         "develop (old history). It is migrated by hand (plan step C13); nothing was changed. Branch mode "
-        "still works: simplex project use --clear, then simplex project clean --all, then git checkout alpha-branch")
+        "still works: simplex project use --clear, then on your word simplex project clean --all, then git checkout "
+        "alpha-branch")
 
 
 def test_a_branch_name_starting_with_a_dash_is_refused(brain, tmp_path):

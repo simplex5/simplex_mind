@@ -1202,7 +1202,7 @@ def test_a_git_file_git_cannot_read_skips_the_block_with_a_warn(gen):
     assert generator.generated_projects() == ["beta"]
 
 
-# clean's 24-hour warning (hooks.db read-only)
+# clean's 24-hour refusal and, confirmed, its warning (hooks.db read-only; SIMP-D1-259)
 
 def _stamp(session, project, started, updated):
     import sqlite3
@@ -1229,7 +1229,8 @@ def _utc_ago(hours):
     return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def test_clean_warns_about_a_session_of_the_project_seen_in_the_last_24_hours(gen):
+def test_clean_refuses_while_a_session_of_the_project_was_seen_in_the_last_24_hours(gen):
+    """SIMP-D1-259: the session check refuses before any write unless the user's words are given."""
     from project_relay import fastcheck
     _use(gen, "alpha")
     _use(gen, "beta")
@@ -1240,22 +1241,120 @@ def test_clean_warns_about_a_session_of_the_project_seen_in_the_last_24_hours(ge
     _stamp("s-gamma", "gamma", recent, recent)      # a project not being removed
     _stamp("s-branch", None, recent, recent)        # branch mode
     db = Path(fastcheck.HOOKS_DB)
-    before = db.read_bytes()
-    removed, warnings = generator.clean(all=True)
-    assert removed == ["alpha", "beta"]
+    before, outputs = db.read_bytes(), gen["snapshot"]()
+    assert ".claude/agents/alpha--builder.md" in outputs and outputs["<record>"]
+    for confirmed in (None, "", "   "):
+        with pytest.raises(generator.InUseError) as e:
+            generator.clean(all=True, confirmed=confirmed)
+        assert e.value.lines == [f"REFUSED nothing was removed: a session of alpha was active in the last 24 hours "
+                                 f"(last seen {recent} UTC); it would lose alpha's agents and skills"]
+        assert gen["snapshot"]() == outputs and not generator.lock_path().exists()
+    assert generator.generated_projects() == ["alpha", "beta"]
+    assert generator.clean("beta") == (["beta"], [])            # three days quiet: no refusal, no flag
+    removed, warnings = generator.clean(all=True, confirmed="yes clean it")
+    assert removed == ["alpha"]
     assert warnings == [f"WARN a session of alpha was active in the last 24 hours (last seen {recent} UTC); "
                         "it loses alpha's agents and skills until simplex project use alpha runs again"]
     assert db.read_bytes() == before                # read-only
     assert generator.generated_projects() == []
 
 
-def test_clean_warns_from_the_stamp_alone(gen):
+def test_clean_refuses_from_the_stamp_alone(gen):
     _use(gen, "beta")
     started = _utc_ago(2)
     _stamp("s-beta", "beta", started, started)
-    assert generator.clean("beta")[1] == [
+    with pytest.raises(generator.InUseError):
+        generator.clean("beta")
+    assert generator.clean("beta", confirmed="go")[1] == [
         f"WARN a session of beta was active in the last 24 hours (last seen {started} UTC); "
         "it loses beta's agents and skills until simplex project use beta runs again"]
+
+
+def test_clean_is_not_refused_by_another_projects_session_or_an_old_one(gen):
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    recent, old = _utc_ago(0.5), _utc_ago(25)
+    _stamp("s-gamma", "gamma", recent, recent)      # generated nowhere, not being removed
+    _stamp("s-alpha", "alpha", recent, recent)      # alpha stays
+    _stamp("s-beta", "beta", old, old)              # just over 24 hours
+    _event("s-beta", old)
+    assert generator.clean("beta") == (["beta"], [])
+    assert generator.generated_projects() == ["alpha"]
+
+
+def test_clean_refuses_when_hooks_db_cannot_be_read(gen, monkeypatch, tmp_path):
+    """Fail closed: whether a session is running is not known."""
+    from project_relay import fastcheck
+    bad = tmp_path / "hooks.db"
+    bad.write_bytes(b"this is not a database at all" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    outputs = gen["snapshot"]()
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    (line,) = e.value.lines
+    assert line.startswith("REFUSED nothing was removed: hooks.db cannot be read (DatabaseError: ")
+    assert line.endswith("); whether a session of alpha, beta is running is not known")
+    assert gen["snapshot"]() == outputs
+    removed, warnings = generator.clean("alpha", confirmed="the user said so")
+    assert removed == ["alpha"] and len(warnings) == 1
+    assert warnings[0].startswith("WARN hooks.db cannot be read (DatabaseError: ")
+    assert warnings[0].endswith("); whether a session of alpha is running is not known")
+
+
+def _hooks_sql(sql, *args):
+    import sqlite3
+    from memory import hook_state
+    conn = sqlite3.connect(str(hook_state.DB_PATH))
+    conn.execute(sql, args)
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("damage,error", [
+    ("DROP TABLE hook_events", "OperationalError: no such table: hook_events"),
+    ("UPDATE hook_session_state SET state = '{not json' WHERE session_id = 's-other'",
+     "ValueError: the stamp of session s-other is not a JSON object"),
+    ("UPDATE hook_session_state SET state = '[1, 2]' WHERE session_id = 's-other'",
+     "ValueError: the stamp of session s-other is not a JSON object"),
+])
+def test_clean_fails_closed_on_a_failed_event_query_or_an_unparseable_stamp(gen, damage, error):
+    """Fix round 1 of SIMP-D1-259: no read failure falls back to "not in use"."""
+    _use(gen, "alpha")
+    old = _utc_ago(30)
+    _stamp("s-alpha", "alpha", old, old)            # an old stamp: only an event would show it in use
+    _event("s-alpha", _utc_ago(0.5))
+    _stamp("s-other", "gamma", old, old)
+    _hooks_sql(damage)
+    outputs = gen["snapshot"]()
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == [f"REFUSED nothing was removed: hooks.db cannot be read ({error}); whether a session "
+                             "of alpha is running is not known"]
+    assert gen["snapshot"]() == outputs and generator.generated_projects() == ["alpha"]
+    assert generator.clean("alpha", confirmed="the user's words") == (
+        ["alpha"], [f"WARN hooks.db cannot be read ({error}); whether a session of alpha is running is not known"])
+    assert generator.generated_projects() == []
+
+
+def test_clean_of_a_project_with_nothing_generated_is_not_refused_by_its_session(gen):
+    _use(gen, "alpha")
+    recent = _utc_ago(0.5)
+    _stamp("s-gamma", "gamma", recent, recent)      # gamma is in use but generated nothing
+    outputs = gen["snapshot"]()
+    assert generator.clean("gamma") == ([], [])
+    assert gen["snapshot"]() == outputs
+
+
+def test_clean_with_a_hooks_db_and_no_stamps_is_not_refused(gen):
+    """A fresh clone's hooks.db (scripts/readiness_check.sh): the schema, no session of the project."""
+    from memory import hook_state
+    from project_relay import fastcheck
+    hook_state.set_state("x", "s-other", {"a": 1})              # creates the schema
+    assert Path(fastcheck.HOOKS_DB).is_file()
+    _use(gen, "beta")
+    assert generator.clean(all=True) == (["beta"], [])
 
 
 def test_clean_with_no_hooks_db_warns_nothing(gen, monkeypatch, tmp_path):

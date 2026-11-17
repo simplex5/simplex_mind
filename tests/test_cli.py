@@ -418,8 +418,8 @@ def test_project_use_with_an_unreadable_record_afterwards_never_says_no_manifest
 
 
 CLEARED = OUTSIDE_CLEAR
-NOTE = ("NOTE generated files remain for alpha: run simplex project clean --all before any git checkout of a "
-        "brain branch\n")
+NOTE = ("NOTE generated files remain for alpha for the sessions still using them; leave them. Only right before a "
+        "git checkout of a brain branch, and on the user's word: simplex project clean --all\n")
 
 
 def test_project_use_clear_clears_only_the_setting_and_notes_what_remains(fake_projects, on_branch, no_checkout,
@@ -473,24 +473,94 @@ def test_project_clean_name_and_all(fake_projects, on_branch, no_checkout, capsy
     assert _config().read_bytes() == setting                     # clean never touches the setting
 
 
-def test_project_clean_prints_the_24_hour_warn_first(fake_projects, on_branch, no_checkout, capsys):
+def test_project_clean_confirmed_prints_the_24_hour_warn_first(fake_projects, on_branch, no_checkout, capsys):
     from memory import hook_state
     on_branch("develop")
     _manifest(fake_projects)
     assert cli.main(["project", "use", "alpha"]) == 0
     started = hook_state.stamp_session_start("s1", project="alpha")
     capsys.readouterr()
-    assert cli.main(["project", "clean", "--all"]) == 0
+    assert cli.main(["project", "clean", "--all", "--user-confirmed", "-yes, clean it"]) == 0
     assert capsys.readouterr().out == (
         f"WARN a session of alpha was active in the last 24 hours (last seen {started} UTC); it loses alpha's "
         "agents and skills until simplex project use alpha runs again\n"
-        "OK removed the generated files of alpha\n")
+        'OK removed the generated files of alpha (user confirmed: "-yes, clean it")\n')
+    assert not _agent().exists()
 
 
-@pytest.mark.parametrize("args", [[], ["--all", "alpha"], ["alpha", "beta"], ["--all", "--all"], ["--bogus"]])
+def test_project_clean_with_no_recent_session_needs_no_flag(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "--user-confirmed", "ok", "alpha"]) == 0     # the flag: only the suffix
+    assert capsys.readouterr().out == 'OK removed the generated files of alpha (user confirmed: "ok")\n'
+    assert cli.main(["project", "clean", "--all", "--user-confirmed", "ok"]) == 0
+    assert capsys.readouterr().out == "OK nothing generated\n"
+
+
+def test_project_clean_refuses_when_hooks_db_cannot_be_read(fake_projects, on_branch, no_checkout, capsys,
+                                                            monkeypatch, tmp_path):
+    from project_relay import fastcheck
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    record = _record().read_bytes()
+    bad = tmp_path / "bad-hooks.db"
+    bad.write_bytes(b"not a database" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "alpha"]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("REFUSED nothing was removed: hooks.db cannot be read (DatabaseError: ")
+    assert out[0].endswith("); whether a session of alpha is running is not known")
+    assert out[1:] == [
+        "To leave a project, simplex project use --clear (or simplex project use <name>) is enough: generated files "
+        "stay for the sessions using them",
+        "Clean only right before a git checkout of a brain branch, and only on the user's word: "
+        'simplex project clean alpha --user-confirmed "<the user\'s words>"']
+    assert _agent().is_file() and _record().read_bytes() == record
+
+
+def test_project_clean_refuses_while_a_session_of_the_project_was_active(fake_projects, on_branch, no_checkout,
+                                                                          capsys):
+    """SIMP-D1-259: clean removed a project's files from a tab still using it; now it refuses."""
+    from memory import hook_state
+    from project_relay import generator
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    record, agent = _record().read_bytes(), _agent().read_bytes()
+    started = hook_state.stamp_session_start("s1", project="alpha")
+    capsys.readouterr()
+    for args, again in ((["--all"], "--all"), (["alpha"], "alpha")):
+        assert cli.main(["project", "clean", *args]) == 1
+        assert capsys.readouterr().out == (
+            f"REFUSED nothing was removed: a session of alpha was active in the last 24 hours (last seen {started} "
+            "UTC); it would lose alpha's agents and skills\n"
+            "To leave a project, simplex project use --clear (or simplex project use <name>) is enough: generated "
+            "files stay for the sessions using them\n"
+            "Clean only right before a git checkout of a brain branch, and only on the user's word: "
+            f"simplex project clean {again} --user-confirmed \"<the user's words>\"\n")
+        assert _record().read_bytes() == record and _agent().read_bytes() == agent
+        assert not generator.lock_path().exists()
+    stamp = hook_state.stamp_session_start("s2", project="beta")     # beta is in use but generated nothing
+    assert stamp
+    assert cli.main(["project", "clean", "beta"]) == 0
+    assert capsys.readouterr().out == "OK beta has nothing generated\n"
+    assert _record().read_bytes() == record
+
+
+@pytest.mark.parametrize("args", [[], ["--all", "alpha"], ["alpha", "beta"], ["--all", "--all"], ["--bogus"],
+                                  ["--all", "--user-confirmed"], ["--all", "--user-confirmed", ""],
+                                  ["--all", "--user-confirmed", "  "], ["alpha", "--user-confirmed", "a",
+                                                                        "--user-confirmed", "b"],
+                                  ["--user-confirmed", "yes"], ["alpha", "--user-confirmed", "--all"],
+                                  ["--all", "--user-confirmed", "--user-confirmed", "x"]])
 def test_project_clean_usage_errors_exit_2(fake_projects, no_checkout, capsys, args):
     assert cli.main(["project", "clean", *args]) == 2
-    assert capsys.readouterr().err == "usage: simplex project clean <name> | --all\n"
+    assert capsys.readouterr().err == ("usage: simplex project clean <name> | --all "
+                                       "[--user-confirmed \"<the user's words>\"]\n")
 
 
 def test_project_clean_refused_by_a_held_lock_or_a_damaged_record(fake_projects, on_branch, no_checkout, capsys):
@@ -517,12 +587,14 @@ def test_usage_names_project_clean_and_the_way_back(capsys):
     assert cli.main([]) == 0
     out = capsys.readouterr().out
     assert ("  simplex project use --clear  clear the setting only (inside a session: this tab has no project "
-            "after /clear); back to branch mode: then simplex project clean --all, then git checkout "
-            "<branch>\n") in out
+            "after /clear); this is all leaving a project needs\n") in out
     assert ("  simplex project use <name>   set the project new sessions start on (database/config.json), and "
             "this tab's after /clear when run inside a session; generate its agents, skills and MCP "
             "servers\n") in out
-    assert "  simplex project clean <name> | --all" in out
+    assert ("  simplex project clean <name> | --all [--user-confirmed \"<words>\"]   remove one project's or every "
+            "project's generated files, only right before a git checkout of a brain branch and on the user's word; "
+            "refused while a session of the project was active in the last 24 hours unless --user-confirmed gives "
+            "the user's words\n") in out
 
 
 def test_project_use_with_a_failing_setting_write_rolls_the_files_back(fake_projects, on_branch, no_checkout,

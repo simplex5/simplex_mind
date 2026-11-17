@@ -339,7 +339,9 @@ digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, 
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (writes the local `active_project`
 setting and generates the project's files beside other projects'; `--clear` clears the setting only), `project clean
-<name>|--all` (removes generated files; back to branch mode: `--clear`, `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `bench`
+<name>|--all` (removes generated files, only right before a `git checkout` of a brain branch and on the user's word; refused
+while a session of the project was active in the last 24 hours unless `--user-confirmed "<the user's words>"`, SIMP-D1-259;
+back to branch mode: `--clear`, on the user's word `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `bench`
 (SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
 reporting `Binary file matches`). `doctor.py` runs 32 health checks with per-check remediation, exit 1 when degraded;
@@ -527,8 +529,10 @@ archived branch lifts both), validates the whole manifest (`manifest.py`) and ge
 (`generator.py`), recording exactly what it added in `database/generated.json` and writing the setting
 last, with every step undone on a failure. Since C12a (SIMP-D1-131) several projects are generated side
 by side, each session uses only its own project's agents and skills (the agent guard refuses the others', and every one in a branch-mode session),
-`--clear` clears the setting only, `simplex project clean <name>|--all` removes generated files, and the way
-back to branch mode is `--clear`, then `clean --all`, then `git checkout <branch>`. The digest reads the project's
+`--clear` clears the setting only and is, with `use <other>`, all leaving a project needs; `simplex project clean
+<name>|--all` removes generated files, only right before a `git checkout` of a brain branch and on the user's word, and
+refuses while a session of that project was active in the last 24 hours unless `--user-confirmed "<the user's words>"`
+(SIMP-D1-259); the way back to branch mode is `--clear`, then on the user's word `clean --all`, then `git checkout <branch>`. The digest reads the project's
 systems file from the manifest's `systems:` key and adds a `GENERATED FILES DIFFER:` line when the
 record has drifted; doctor has a `generation record` check.
 Since C13a (SIMP-D1-139) `simplex project add <name> --path <dir> --prefix <PFX>` registers a new project with no
