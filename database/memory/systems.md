@@ -265,7 +265,10 @@ memory CANDIDATES to `database/memory/distiller_state.json` with near-duplicate 
 the queue. Follow-up ticketed: session_recall hook (SIMP-D2-078). **Checklist audit**
 (SIMP-D2-032): `simplex checklist audit` reports pending `*-manual-tests.md` staleness per
 project (closed-ticket citations as WARN, commits under Covers since the Verified-against
-sha) with one digest line; layout from projects.yaml `testing_dir`/`completed_subdir`.
+sha) with one digest line; layout from projects.yaml `testing_dir`/`completed_subdir`. Since
+SIMP-D2-218 (2026-11-17) it counts and lists only this machine's checklists (by the machine
+segment of the ticket ids in the title and the closing sentence) and sums the other machines'
+on one line; `--all-machines` lists every one.
 
 **Review-round workflow for the brain** (SIMP-D2-080, 2026-09-06, USER-MANDATED after the
 2026-09-05 report review): simplex_mind runs the animal-town verification loop on itself.

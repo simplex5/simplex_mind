@@ -350,7 +350,7 @@ simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   # r
 simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); inside a session, also that tab's waiting switch: its next /clear starts on it, other open tabs keep theirs
 simplex project clean <name>       # removes one generated project's files (--all: every one); back to branch mode: project use --clear, project clean --all, git checkout <branch>
 simplex project list
-simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
+simplex checklist audit            # this machine's pending manual-test checklists: closed citations, commits since verification (--all-machines: every machine's)
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
 simplex checklist complete <path> --result "..." --tickets <IDs>        # summary entry + move to completed/
 simplex checklist marks <results.json>             # an agent pass's results into the dashboard runner (checklist-pass skill)
