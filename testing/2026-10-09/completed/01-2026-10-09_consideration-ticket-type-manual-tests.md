@@ -42,7 +42,7 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
 - [ ] **P2.** Build the sandbox. Running this again at any time wipes it and starts clean
       (then begin again at A1).
       ```
-      rm -rf /tmp/sx157 && mkdir -p /tmp/sx157/copies /tmp/sx157/home/Temp
+      rm -rf /tmp/sx157 && mkdir -p /tmp/sx157/copies /tmp/sx157/home/<user>
       git -C /h/projects/simplex_mind archive HEAD src | tar -x -C /tmp/sx157
       git -C /h/projects/simplex_mind show HEAD:scripts/statusline.sh > /tmp/sx157/statusline.sh
       git init -q -b demo /tmp/sx157 && git -C /tmp/sx157 config core.fsmonitor false
@@ -57,7 +57,7 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       print first) —
       `* demo  (branch demo, prefix DEMO)`
       `  simplex_mind  (branch master, prefix SIMP)`
-      `sx keeps tickets in C:\Users\TETR4_\AppData\Local\Temp\sx157\database\tickets.db`
+      `sx keeps tickets in C:\Users\<user>\AppData\Local\Temp\sx157\database\tickets.db`
       <!-- src: cli.py _project_list; project_resolver.py get_ticket_db_path -->
       Fail: a project other than `demo` and `simplex_mind` in the list, or a tickets path
       outside `Temp\sx157`. Paste it and stop — do not run section A.
@@ -231,7 +231,7 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       real statusline's state is not touched.
       ```
       . /tmp/sx157/env.sh
-      rm -f "$SB/home/Temp/claude-tickets-cache-sx157.txt"
+      rm -f "$SB/home/<user>/claude-tickets-cache-sx157.txt"
       printf '{"workspace":{"current_dir":"%s"},"model":{"display_name":"Demo"}}' "$(cygpath -m "$SB")" | HOME="$SB/home" LOCALAPPDATA="$(cygpath -w "$SB/home")" bash "$SB/statusline.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "TICKETS|DONE|AWAITING"
       ```
       Pass: `TICKETS  sx157  2 active   C:0  H:0  M:2  L:0   ·  3 considerations`
@@ -250,7 +250,7 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
 - [ ] **D4. The statusline follows.**
       ```
       . /tmp/sx157/env.sh
-      rm -f "$SB/home/Temp/claude-tickets-cache-sx157.txt"
+      rm -f "$SB/home/<user>/claude-tickets-cache-sx157.txt"
       printf '{"workspace":{"current_dir":"%s"},"model":{"display_name":"Demo"}}' "$(cygpath -m "$SB")" | HOME="$SB/home" LOCALAPPDATA="$(cygpath -w "$SB/home")" bash "$SB/statusline.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "TICKETS|DONE|AWAITING"
       ```
       Pass: `TICKETS  sx157  3 active   C:0  H:0  M:3  L:0   ·  2 considerations`
@@ -361,7 +361,7 @@ database for writing.
 | `sx ticket merge <CHILD> --into <PARENT>` | Folds one sandbox ticket into another <!-- src: ticket_merge.py main --> |
 | `sx digest` | Prints the session digest for the sandbox <!-- src: session_digest.py generate_digest --> |
 | `sx doctor` | Health check of the sandbox <!-- src: doctor.py main --> |
-| `printf '{...}' \| HOME=... LOCALAPPDATA=... bash "$SB/statusline.sh"` | Renders the new statusline for the sandbox; its scratch files go to `$SB/home/Temp` |
+| `printf '{...}' \| HOME=... LOCALAPPDATA=... bash "$SB/statusline.sh"` | Renders the new statusline for the sandbox; its scratch files go to `$SB/home/<user>` |
 | `diff <(git ... show develop:scripts/statusline.sh) ~/.claude/statusline.sh` | Compares your live statusline with the committed one, read-only |
 | `"$PY" "$SB/proof.py" live` | Reads your two real ticket databases, read-only |
 | `"$PY" "$SB/proof.py" migrate "$SB"` | Copies them into the sandbox (read-only on the real files) and upgrades the copies |

@@ -1,5 +1,7 @@
 # Ticket findings, merge, subject groups and epics, bug work order (SIMP-D2-155)
 
+> **Closed as outdated, not reviewed step by step (2026-11-17, SIMP-D2-214).** The user's words: "some of these checklists may be outdated that were made in the past can you review them and make sure they're relevant and if they aren't just close the tickets and mark the checklists complete". Agent ruling: findings, merge, subject groups and epics are in daily use (Animal Town has 7 epics and 56 grouped bugs); question J1 is answered by that use, J2 by the Modes decision of 2026-11-16, J4 is moot since the project branches were archived; J3 (folding 35 old split Animal Town tickets back) was not taken; the agent pass marked 31 of 39. No box below was ticked by the user; the agent pass's marks stay in the dashboard runner.
+
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-07_ticket-findings-groups-manual-tests_reviewed.md`. SIMP-D2-155 closes
 only on your marks; section J holds four questions only you can answer.
@@ -54,7 +56,7 @@ window is fine at any point.
       print first) —
       `* demo  (branch demo, prefix DEMO)`
       `  simplex_mind  (branch master, prefix SIMP)`
-      `sx keeps tickets in C:\Users\TETR4_\AppData\Local\Temp\sx155\database\tickets.db`
+      `sx keeps tickets in C:\Users\<user>\AppData\Local\Temp\sx155\database\tickets.db`
       <!-- src: cli.py _project_list; project_resolver.py get_ticket_db_path -->
       Fail: a project other than `demo` and `simplex_mind` in the list, or a tickets path
       outside `Temp\sx155`. Paste it and stop — do not run section A.
