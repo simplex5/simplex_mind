@@ -5,7 +5,9 @@
     row(ticket)                     the fields the dashboard shows of a ticket
 
 Nobody writes a devlog by hand (the user, 2026-11-17: "im not writing any of this by hand"). The text
-of every entry is the ticket's title.
+of every entry is the ticket's player line, the newest note starting `PLAYER:` that agents write
+(simplex_mind CLAUDE.md "Player line", SIMP-D2-219); player_line is None when there is none, and the
+screens fall back to the title.
 
 - A change is a ticket of a player-facing type (bug, feature, improvement) that is done or waiting on
   the user (pending_user_verification). Its time is resolved_at when done, else updated_at (the brain
@@ -16,7 +18,9 @@ of every entry is the ticket's title.
 - Times are the brain's: UTC, `YYYY-MM-DD HH:MM:SS`, compared as text.
 """
 
-PLAYER_TYPES = ("bug", "feature", "improvement")
+import re
+
+PLAYER_TYPES =("bug", "feature", "improvement")
 ISSUE_TYPES = ("bug", "improvement")
 FINISHED = ("done", "pending_user_verification")
 UNRESOLVED = ("open", "in_progress", "blocked")
@@ -24,8 +28,20 @@ FIELDS = ("id", "title", "ticket_type", "status", "priority", "subject", "origin
           "resolved_at")
 
 
+_STAMP = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"
+# a note block is `[<stamp>] <text>` up to the next block's stamp (the brain's append_note layout)
+_PLAYER_RE = re.compile(rf"^\[{_STAMP}\] PLAYER:(.*?)(?=\n\n\[{_STAMP}\] |\Z)", re.M | re.S)
+
+
+def player_line(notes: str | None) -> str | None:
+    """The newest `PLAYER:` note's text, its lines joined (SIMP-D2-219), or None when there is none."""
+    found = _PLAYER_RE.findall(notes or "")
+    text = " ".join(found[-1].split()) if found else ""
+    return text or None
+
+
 def row(ticket: dict) -> dict:
-    return {k: ticket.get(k) for k in FIELDS}
+    return {**{k: ticket.get(k) for k in FIELDS}, "player_line": player_line(ticket.get("notes"))}
 
 
 def changed_at(ticket: dict) -> str | None:

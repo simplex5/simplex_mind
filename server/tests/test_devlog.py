@@ -63,7 +63,19 @@ def test_with_no_build_mark_every_finished_player_facing_ticket_is_a_change():
 
 def test_known_issues_are_unresolved_bugs_and_improvements_only():
     assert [k["id"] for k in devlog.known_issues(TICKETS)] == ["RUN-D2-037", "RUN-D2-038", "RUN-D2-050"]
-    assert set(devlog.known_issues(TICKETS)[0]) == set(devlog.FIELDS)
+    assert set(devlog.known_issues(TICKETS)[0]) == {*devlog.FIELDS, "player_line"}
+
+
+def test_the_player_line_is_the_newest_player_note_with_its_lines_joined():
+    notes = ("[2026-11-16 01:00:00] PLAYER: Resolution is not a drop-down.\n\n"
+             "[2026-11-16 02:00:00] Built and committed abc.\n\n"
+             "[2026-11-17 08:00:00] PLAYER: Resolution is now a drop-down\nin Settings > Display.\n\n"
+             "[2026-11-17 09:00:00] HAND-OVER: next is the font.")
+    assert devlog.player_line(notes) == "Resolution is now a drop-down in Settings > Display."
+    assert devlog.player_line("[2026-11-16 01:00:00] A note that says PLAYER: inside it.") is None
+    assert devlog.player_line(None) is None
+    assert devlog.player_line("[2026-11-16 01:00:00] PLAYER:   ") is None
+    assert devlog.row({**TICKETS[0], "notes": notes})["player_line"].startswith("Resolution is now")
 
 
 # -- the build mark in data/settings.json
@@ -117,6 +129,7 @@ def world(tmp_brain, tmp_path):
 
     fixed = make(ticket_type="bug", title="the mouse stops turning the camera", origin="user_report")
     assert tdb.update_ticket(fixed, target="alpha", status="pending_user_verification")["success"]
+    assert tdb.append_note(fixed, "PLAYER: The mouse keeps turning the camera in every race.", target="alpha")["success"]
     shipped = make(ticket_type="feature", title="new running wind")
     assert tdb.update_ticket(shipped, target="alpha", status="done")["success"]
     issue = make(ticket_type="bug", title="resolution is not a drop-down", origin="agent_found")
@@ -145,6 +158,8 @@ def test_the_route_answers_every_project_and_creates_no_tickets_db(world, live):
     assert alpha["prefix"] == "ALPH" and alpha["build_mark"] is None
     assert {c["id"]: c["state"] for c in alpha["changes"]} == {ids["fixed"]: "waiting", ids["shipped"]: "confirmed"}
     assert [k["id"] for k in alpha["known"]] == [ids["issue"]]
+    lines = {c["id"]: c["player_line"] for c in alpha["changes"]}
+    assert lines == {ids["fixed"]: "The mouse keeps turning the camera in every race.", ids["shipped"]: None}
     assert by["beta"]["changes"] == [] and by["beta"]["known"] == []
     assert not (beta / "database" / "tickets.db").exists()
 

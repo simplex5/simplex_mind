@@ -13,7 +13,7 @@ import { ListState } from "../screens/states";
 import { useCopyRich } from "../shell/copy";
 import { kitMono } from "../shell/kit";
 import { TopBar } from "../shell/TopBar";
-import { TicketLink } from "./DevlogScreen";
+import { LineText, TicketLink } from "./DevlogScreen";
 import { devlogMarkdown, ISSUE_SORTS, issueFilters, markdownHtml, projectFilter, type IssueRow } from "./model";
 
 export const EMPTY_LINE = "No known issues: no project has an unresolved bug or improvement ticket.";
@@ -54,7 +54,7 @@ export function KnownIssuesScreen() {
             <Badge tone={STATUS_TONE[r.status]} data-testid="issue-status">{statusLabel(r.status)}</Badge>
             <span style={{ ...kitMono, color: "var(--text-faint)", width: 90 }}>{r.ticket_type}</span>
             <TicketLink id={r.id} />
-            <span style={{ fontSize: 13.5, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{r.title}</span>
+            <LineText ticket={r} />
             <span data-testid="issue-priority" style={kitMono}>{r.priority}</span>
           </div>
         ))}

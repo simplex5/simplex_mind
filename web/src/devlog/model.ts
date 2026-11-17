@@ -46,6 +46,7 @@ export function changeFilters(rows: readonly ChangeRow[], query: URLSearchParams
   return [
     { key: "type", label: "Type", field: "ticket_type", values: typeValues(types) },
     { key: "state", label: "State", field: "state", values: states.map((s) => ({ value: s, label: STATE_WORD[s] })) },
+    lineFilter(rows, query),
   ];
 }
 
@@ -71,6 +72,7 @@ export function issueFilters(rows: readonly IssueRow[], query: URLSearchParams):
     { key: "type", label: "Type", field: "ticket_type", values: typeValues(types) },
     { key: "status", label: "Status", field: "status", values: statuses.map((s) => ({ value: s, label: statusLabel(s) })) },
     { key: "priority", label: "Priority", field: "priority", values: priorities.map((p) => ({ value: p, label: capital(p) })) },
+    lineFilter(rows, query),
   ];
 }
 
@@ -87,9 +89,23 @@ export const ISSUE_SORTS: readonly SortOption<IssueRow>[] = [
 
 // -- the paste text
 
-/** A row's line: the title, and with ids its ticket id and state in brackets. */
+/** A ticket's text in the devlog: its player line (SIMP-D2-219), else its title. */
+export function lineText(t: DevlogTicket): string {
+  return (t.player_line ?? "").trim() || t.title.trim();
+}
+
+/** A row's line: its text, and with ids its ticket id and state in brackets. */
 function line(t: DevlogTicket, ids: boolean, state: string): string {
-  return "- " + t.title.trim() + (ids ? " (" + t.id + ", " + state + ")" : "");
+  return "- " + lineText(t) + (ids ? " (" + t.id + ", " + state + ")" : "");
+}
+
+/** `?line=missing`: the rows whose ticket has no player line yet (the copy uses its title). */
+export const LINE_WORD = { written: "Player line written", missing: "No player line" } as const;
+export function lineFilter<T extends DevlogTicket>(rows: readonly T[], query: URLSearchParams): FilterVariable<T> {
+  const have = rows.map((r) => (r.player_line ? "written" : "missing"));
+  const values = present<keyof typeof LINE_WORD>(["written", "missing"], have, query, "line");
+  return { key: "line", label: "Player line", field: "player_line", bucket: (raw) => (raw ? "written" : "missing"),
+    values: values.map((v) => ({ value: v, label: LINE_WORD[v] })) };
 }
 
 /**

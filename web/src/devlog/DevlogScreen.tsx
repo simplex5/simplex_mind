@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Copy, Hammer } from "lucide-react";
 import { apiPut, usePoll } from "../api";
-import type { DevlogAnswer, ProjectDevlog } from "../api/types";
+import type { DevlogAnswer, DevlogTicket, ProjectDevlog } from "../api/types";
 import { boardHref } from "../checklist/finding";
 import { Badge } from "../components/core/Badge";
 import { Button } from "../components/core/Button";
@@ -16,7 +16,7 @@ import { kitMono } from "../shell/kit";
 import { useToast } from "../shell/toast";
 import { TopBar } from "../shell/TopBar";
 import {
-  CHANGE_SORTS, changeFilters, devlogMarkdown, inputToMark, markdownHtml, markLabel, markToInput, projectFilter, STATE_WORD,
+  CHANGE_SORTS, changeFilters, devlogMarkdown, inputToMark, lineText, markdownHtml, markLabel, markToInput, projectFilter, STATE_WORD,
   type ChangeRow,
 } from "./model";
 
@@ -42,8 +42,21 @@ function ChangeLine({ row }: { row: ChangeRow }) {
       <Badge tone={row.state === "confirmed" ? "ok" : "warn"} data-testid="change-state">{STATE_WORD[row.state]}</Badge>
       <span style={{ ...kitMono, ...FAINT, width: 90 }}>{row.ticket_type === "bug" ? "Fixed" : row.ticket_type}</span>
       <TicketLink id={row.id} />
-      <span style={{ fontSize: 13, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{row.title}</span>
+      <LineText ticket={row} />
     </div>
+  );
+}
+
+/** A row's text: the player line, the ticket title faint under it; with no line yet, the title and a NO PLAYER LINE badge (it is what the copy uses). */
+export function LineText({ ticket }: { ticket: DevlogTicket }) {
+  return (
+    <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+      <span data-testid="line-text" style={{ fontSize: 13.5, overflowWrap: "anywhere" }}>
+        {lineText(ticket)}
+        {!ticket.player_line && <> <Badge tone="warn" data-testid="no-line" title="No agent has written this ticket's player line yet: the copy uses its title">No player line</Badge></>}
+      </span>
+      {ticket.player_line && <span data-testid="line-title" style={{ fontSize: 12, color: "var(--text-faint)", overflowWrap: "anywhere" }}>{ticket.title}</span>}
+    </span>
   );
 }
 

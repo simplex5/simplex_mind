@@ -15,7 +15,7 @@ function json(body: unknown, status = 200): Response {
 
 function ticket(id: string, over: Partial<DevlogTicket> = {}): DevlogTicket {
   return { id, title: "Title of " + id, ticket_type: "bug", status: "open", priority: "medium", subject: null, origin: null,
-    created_at: "2026-11-15 10:00:00", updated_at: "2026-11-16 10:00:00", resolved_at: null, ...over };
+    created_at: "2026-11-15 10:00:00", updated_at: "2026-11-16 10:00:00", resolved_at: null, player_line: null, ...over };
 }
 function change(id: string, state: DevlogChange["state"], over: Partial<DevlogChange> = {}): DevlogChange {
   return { ...ticket(id, { status: state === "confirmed" ? "done" : "pending_user_verification" }), changed_at: "2026-11-17 08:00:00", state, ...over };
@@ -52,6 +52,13 @@ describe("the paste text", () => {
     expect(text).toContain("- New running wind (RUN-D2-035, waiting)");
     expect(text).toContain("- The mouse keeps turning the camera (RUN-D2-031, confirmed)");
     expect(text).toContain("- Controller not detected in one test (RUN-D2-038, open)");
+  });
+
+  it("uses the player line in place of the title when one is written", () => {
+    const withLine = change("RUN-D2-031", "confirmed", { title: "Packaged build: mouse stops being detected", player_line: "The mouse keeps turning the camera in every race." });
+    const text = devlogMarkdown([withLine], [], true);
+    expect(text).toContain("- The mouse keeps turning the camera in every race. (RUN-D2-031, confirmed)");
+    expect(text).not.toContain("Packaged build");
   });
 
   it("leaves out an empty part and says so when there is nothing", () => {
@@ -164,6 +171,20 @@ describe("the Known issues screen", () => {
     open("/known-issues?project=runner");
     await screen.findByTestId("issue-RUN-D2-038");
     expect(screen.queryByTestId("issue-OTH-D1-001")).toBeNull();
+  });
+
+  it("shows the player line with the title under it, and filters the rows with no line", async () => {
+    const lined: DevlogAnswer = { projects: [{ ...RUN, known: [ticket("RUN-D2-037", { title: "Settings: resolution button", ticket_type: "improvement", player_line: "Resolution is not a drop-down." }), RUN.known[1]!] }], errors: [] };
+    server(lined);
+    open("/known-issues");
+    const row = await screen.findByTestId("issue-RUN-D2-037");
+    expect(within(row).getByTestId("line-text").textContent).toBe("Resolution is not a drop-down.");
+    expect(within(row).getByTestId("line-title").textContent).toBe("Settings: resolution button");
+    expect(within(screen.getByTestId("issue-RUN-D2-038")).getByTestId("no-line")).toBeTruthy();
+    cleanup();
+    open("/known-issues?line=missing");
+    await screen.findByTestId("issue-RUN-D2-038");
+    expect(screen.queryByTestId("issue-RUN-D2-037")).toBeNull();
   });
 
   it("says when no issue matches the chips", async () => {

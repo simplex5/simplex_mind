@@ -950,6 +950,8 @@ export interface DevlogTicket {
   created_at: string | null;
   updated_at: string | null;
   resolved_at: string | null;
+  /** The newest `PLAYER:` note: the line in the player's words (SIMP-D2-219); null when none is written. */
+  player_line: string | null;
 }
 
 /** A change since the project's last build: done (confirmed) or waiting on the user. */
