@@ -537,8 +537,8 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
    - "Beyond its `systems.md` section" means any path in the branch's changes since its merge base with develop
      other than `database/memory/systems.md`, `testing/` excluded; writing the project's manifest or archiving the
      branch (no local `refs/heads/<branch>`) lifts both refusals (`project_relay/changeover.py`). Both name the
-     way to branch mode as three commands: `simplex project use --clear`, then `simplex project clean --all`,
-     then `git checkout <branch>`. A setting outranks the branch, and an old branch's `git_commit.py` would
+     way to branch mode as three commands: `simplex project use --clear`, then on the user's word
+     `simplex project clean --all`, then `git checkout <branch>`. A setting outranks the branch, and an old branch's `git_commit.py` would
      commit the generated files `clean` removes.
 3. Validates the manifest (section 3); refuses on any error, naming it.
 4. Writes or refreshes this project's files (section 7). Every other generated project's files stay, so a
@@ -549,14 +549,19 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
    next `/clear` and other open sessions keep theirs; run in a separate terminal, only new sessions start on it,
    and an open tab is switched by running the command inside it, then `/clear`. A fresh `claude` starts on it.
 
-`simplex project use --clear` clears the setting only. When generated files remain it prints
-`NOTE generated files remain for <p1>, <p2>: run simplex project clean --all before any git checkout of a brain
-branch`.
+`simplex project use --clear` clears the setting only; it, or `simplex project use <other>`, is all leaving a
+project needs. When generated files remain it prints
+`NOTE generated files remain for <p1>, <p2> for the sessions still using them; leave them. Only right before a git
+checkout of a brain branch, and on the user's word: simplex project clean --all`.
 
 `simplex project clean <name>` (or `--all`) removes one project's (or every project's) generated files and their
-record entries. Before it removes them it prints a WARN line for each project a session was seen in during the
-last 24 hours (its SessionStart stamp or its latest event in hooks.db, read only): that session loses the
-project's agents and skills until `simplex project use <name>` runs again. It goes on regardless.
+record entries. It is only for right before a `git checkout` of a brain branch, on the user's word. When a session
+of a project it would remove was seen during the last 24 hours (its SessionStart stamp or its latest event in
+hooks.db, read only), or hooks.db cannot be read, it removes nothing, prints a `REFUSED nothing was removed: ...`
+line per such project and the two lines on leaving a project and on cleaning, and exits 1 (SIMP-D1-259). With
+`--user-confirmed "<the user's words>"` it goes ahead: a WARN line per such project (that session loses the
+project's agents and skills until `simplex project use <name>` runs again), then
+`OK removed the generated files of <name> (user confirmed: "<words>")`.
 
 - **One lock.** `use` and `clean` hold `database/generated.lock` for the whole run. A second run is refused with
   the lock file, the process id and the start time of the holder. A lock older than 10 minutes whose process
