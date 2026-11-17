@@ -937,3 +937,38 @@ export interface GoalsAnswer {
   goals: GoalFile[];
   errors: GoalError[];
 }
+
+/** A ticket as the Devlog and Known issues screens show it (DASH-D2-003, server/devlog.py FIELDS). */
+export interface DevlogTicket {
+  id: string;
+  title: string;
+  ticket_type: TicketType;
+  status: TicketStatus;
+  priority: TicketPriority;
+  subject: string | null;
+  origin: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  resolved_at: string | null;
+}
+
+/** A change since the project's last build: done (confirmed) or waiting on the user. */
+export interface DevlogChange extends DevlogTicket {
+  changed_at: string | null;
+  state: "confirmed" | "waiting";
+}
+
+/** One project's devlog: GET /api/devlog, PUT /api/devlog/build. */
+export interface ProjectDevlog {
+  project: string;
+  prefix: string | null;
+  /** The last build, UTC `YYYY-MM-DD HH:MM:SS`; null when none is marked. */
+  build_mark: string | null;
+  changes: DevlogChange[];
+  known: DevlogTicket[];
+}
+
+export interface DevlogAnswer {
+  projects: ProjectDevlog[];
+  errors: { project: string; error: string }[];
+}

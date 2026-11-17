@@ -65,7 +65,8 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    (images, their json and `.context.json`; R-D16, R-D36), `issues/<ticket>-pins.png` with its `.for` stamp of what it was drawn for (R-D24),
    `notes/` (DASH-D1-029), `memory-reviewed.json` (memory ids only, R-D39),
    `board-profiles.json` (the Board's saved filter profiles, DASH-D1-065),
-   `settings.json`, `templates.json` if the user makes one. Outside those, two acts: Open in editor
+   `settings.json` (with each project's last build time for the Devlog, `build_mark`; DASH-D2-003),
+   `templates.json` if the user makes one. Outside those, two acts: Open in editor
    opens an indexed doc with the system's opener (`xdg-open` on Linux, `open` on macOS, `os.startfile` on
    Windows; DASH-D1-032, DASH-D1-070), and Delete (Linux only; DASH-D1-071) moves
    a screenshot (the watched folder's original, or the stored copy) to the system trash, after a
@@ -82,6 +83,13 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
 6. Ticket statuses and memory types are the brain's own (statuses open, in_progress, blocked,
    pending_user_verification, done, wont_fix, merged; types fact, preference, event, insight,
    task, relationship, decision), not the hand-off's.
+
+## Devlog and Known issues come from tickets (user decision 2026-11-17, DASH-D2-003)
+
+Nothing on these two screens is written by hand ('im not writing any of this by hand'). A change since
+the last build is a bug, feature or improvement ticket done or waiting on the user after the project's
+build mark; a known issue is an open, in-progress or blocked bug or improvement ticket (server/devlog.py).
+The text is the ticket's title.
 
 ## Lists: sort and filter on every one (standing rule, user decision 2026-10-17)
 

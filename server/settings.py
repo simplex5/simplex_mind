@@ -11,6 +11,9 @@
     check_circle_limits(raw)        {project: {attempts, tokens_k} | None} checked, or BadLimit
     save_circle_limits(data_dir, l) the checked limits merged into the stored ones (None: back to the default)
     doc_globs(data_dir, project)    the project's docs-index globs (`doc_globs`), or None for the defaults
+    build_marks(data_dir)           {project: "YYYY-MM-DD HH:MM:SS"}: each project's last build, UTC (DASH-D2-003)
+    check_build_mark(raw)           raw as a mark, None to clear, or BadMark
+    save_build_mark(data_dir, p, m) store or clear one project's build mark
 
 Two settings: the screenshot folder, and each project's circle limit (ruling R-D31): an issue is
 "circling" once it has had `attempts` fix rounds (routes/issues.py fix_rounds: the rounds handed to the
@@ -39,6 +42,7 @@ import os
 import subprocess
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 
 SETTINGS_FILE = "settings.json"
@@ -53,6 +57,10 @@ class BadFolder(ValueError):
 
 
 class BadLimit(ValueError):
+    pass
+
+
+class BadMark(ValueError):
     pass
 
 
@@ -203,6 +211,53 @@ def save_circle_limits(data_dir: Path, limits: dict) -> dict:
         stored["circle_limit"] = current
         _write(data_dir, stored)
     return circle_limits(data_dir)
+
+
+BUILD_MARK_FORMAT = "%Y-%m-%d %H:%M:%S"   # the brain's own UTC ticket stamps, so they compare as text
+
+
+def _mark_or_none(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        datetime.strptime(value, BUILD_MARK_FORMAT)
+    except ValueError:
+        return None
+    return value
+
+
+def build_marks(data_dir: Path) -> dict:
+    """{project: "YYYY-MM-DD HH:MM:SS" UTC}: when each project's last build was made, for its devlog
+    (DASH-D2-003). A stored entry that is not such a time reads as not set."""
+    raw = _stored(data_dir).get("build_mark")
+    if not isinstance(raw, dict):
+        return {}
+    return {name: mark for name, value in raw.items() if (mark := _mark_or_none(value)) is not None}
+
+
+def check_build_mark(raw) -> str | None:
+    """`raw` as a stored mark (None clears it); BadMark when it is not "YYYY-MM-DD HH:MM:SS"."""
+    if raw is None:
+        return None
+    mark = _mark_or_none(raw)
+    if mark is None:
+        raise BadMark('the build time must be "YYYY-MM-DD HH:MM:SS" in UTC, or null to clear it')
+    return mark
+
+
+def save_build_mark(data_dir: Path, project: str, mark: str | None) -> dict:
+    """Store (or, None, clear) one project's build mark; returns build_marks(). Unreadable, writing
+    nothing, when the file cannot be read."""
+    with _write_lock:
+        stored = _read_stored(data_dir)
+        current = stored.get("build_mark") if isinstance(stored.get("build_mark"), dict) else {}
+        if mark is None:
+            current.pop(project, None)
+        else:
+            current[project] = mark
+        stored["build_mark"] = current
+        _write(data_dir, stored)
+    return build_marks(data_dir)
 
 
 def display_path(path: str) -> str:
