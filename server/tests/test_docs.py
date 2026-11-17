@@ -128,7 +128,7 @@ def test_visible_lines_matches_the_readers_rules():
 
 def test_a_line_start_comment_runs_to_its_close_whatever_the_blank_lines():
     """DASH-D1-032 F3: a commented-out block of paragraphs (CommonMark's HTML block) stays hidden, and
-    title_of does not take its title from inside one; web/src/docs/markdown.ts hideComments in step."""
+    title_of does not take its title from inside one; web/src/docs/markdownParse.ts hideComments in step."""
     block = ["<!--", "# Old title", "", "Old paragraph", "", "```", "old code", "```", "--> kept", "# Real title"]
     assert docs.visible_lines(block) == [None, None, None, None, None, None, None, None, " kept", "# Real title"]
     assert docs.title_of("\n".join(block) + "\n", "f.md") == "Real title"

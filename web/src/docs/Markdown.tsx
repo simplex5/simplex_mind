@@ -1,6 +1,6 @@
 import * as React from "react";
 import { kitMono } from "../shell/kit";
-import { type MdBlock, parseInline, parseMarkdown } from "./markdown";
+import { type MdBlock, parseInline, parseMarkdown } from "./markdownParse";
 
 const codeStyle: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: "0.9em", background: "var(--paper-2)", border: "1px solid var(--border-hair)", padding: "0 4px" };
 const prose: React.CSSProperties = { margin: 0, fontSize: 14, lineHeight: 1.45, color: "var(--text-body)", textWrap: "pretty", maxWidth: "62ch", overflowWrap: "anywhere" };

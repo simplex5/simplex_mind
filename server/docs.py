@@ -3,7 +3,7 @@
     DEFAULT_GLOBS                    the globs a project without its own doc_globs setting is indexed by
     group_of(path_rel)               Specs (docs/), Notes (notes/), Session logs (sessions/), else Records
     title_of(text, name)             the first `# ` heading outside code fences and HTML comments, else the file name
-    visible_lines(lines)             the lines as the reader shows them: comments hidden as markdown.ts hides them
+    visible_lines(lines)             the lines as the reader shows them: comments hidden as markdownParse.ts hides them
                                      (server/checklist_steps.py's, the one rule the checklist runner uses too)
     project_docs(project, globs, testing_root)
                                      the project's Doc rows, from the cache or a fresh walk (see below)

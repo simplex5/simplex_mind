@@ -5,7 +5,7 @@ import { TOKEN_KEY } from "../api";
 import type { Doc, Issue, IssueList, IssueProject } from "../api/types";
 import { goBack, parentOf } from "../shell/back";
 import { attachBlocked, attachedTo, docReadPath, normDocPath, splitDocId } from "./model";
-import { hideComments, parseInline, parseMarkdown } from "./markdown";
+import { hideComments, parseInline, parseMarkdown } from "./markdownParse";
 import { NO_ISSUE_LINE, PICK_DOC, SEARCH_DEBOUNCE_MS } from "./DocsScreen";
 import { SETTINGS_UNREADABLE } from "../screens/states";
 

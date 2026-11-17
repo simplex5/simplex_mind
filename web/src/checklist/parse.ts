@@ -250,7 +250,7 @@ function kept(text: string): string | null {
  * its line or a later line of the same paragraph; one that starts its line (up to three spaces before
  * it) closes at the first `-->` on any later line, blank lines and fences in between (CommonMark's
  * HTML block). One that does not close so is not a comment, and its `<!--` stays as text. The one rule
- * for the checklist runner and the Docs reader (docs/markdown.ts hideComments); server/checklist_steps.py
+ * for the checklist runner and the Docs reader (docs/markdownParse.ts hideComments); server/checklist_steps.py
  * visible_lines is its port, used by server/docs.py too.
  */
 export function visibleLines(lines: readonly string[]): (string | null)[] {
