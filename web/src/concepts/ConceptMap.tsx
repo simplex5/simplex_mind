@@ -99,9 +99,9 @@ export function ConceptMap({ map }: { map: Map }) {
   React.useEffect(() => {
     const el = scroller.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    // the map's own width against the room inside the scroller's padding (scrollWidth also counts a label
+    // the map's own width against the scroller's width (scrollWidth also counts a label
     // that pokes past a plate, which needs no scrolling)
-    const check = () => setCut(layout.width > el.clientWidth - 8);
+    const check = () => setCut(layout.width > el.clientWidth);
     const ro = new ResizeObserver(check);
     ro.observe(el);
     check();
@@ -111,7 +111,7 @@ export function ConceptMap({ map }: { map: Map }) {
   return (
     <div data-testid="concept-map" style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, maxWidth: "100%" }}>
       {cut && <div data-testid="map-scroll-hint" style={{ ...mono, color: "var(--text-faint)" }}>The map is wider than this window: scroll it sideways</div>}
-      <div ref={scroller} data-testid="map-scroll" style={{ overflowX: "auto", maxWidth: "100%", padding: "6px 4px 10px" }}>
+      <div ref={scroller} data-testid="map-scroll" style={{ overflowX: "auto", maxWidth: "100%", padding: "6px 0 10px" }}>
         <svg width={0} height={0} style={{ position: "absolute" }} aria-hidden="true">
           <defs>
             <marker id={marker} viewBox="0 0 10 10" refX={9} refY={5} markerWidth={7} markerHeight={7} orient="auto-start-reverse">

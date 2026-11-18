@@ -85,7 +85,7 @@ export function parseConceptMap(text: string): ConceptMap | null {
 }
 
 /** Sizes the layout works in, px. */
-export const NODE_W = 198;
+export const NODE_W = 196;
 export const NODE_GAP = 24;
 export const BAND_H = 76;
 
