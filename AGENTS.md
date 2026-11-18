@@ -531,9 +531,11 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
 `checklists: false` turns this whole section off for that project's tickets: closure guard
 rule 2 is skipped, `simplex checklist new` refuses, and the digest drops the pending-checklist
 line. Its user-facing work closes on the user's word in chat. Rules 1 and 3 still apply
-(a user-reported bug still needs `--user-confirmed`). Only the user sets it; the brain
-(simplex_mind) has no such switch: its Careful work keeps its checklists and its Quick work has
-none (Modes). Today: `cad` only.
+(a user-reported bug still needs `--user-confirmed`). Only the user decides it; once they have,
+the agent adds the line itself to every project the decision covers, never handing the edit back as
+a manual step (SIMP-D1-263, user correction 2026-11-17). The brain (simplex_mind) has no such
+switch: its Careful work keeps its checklists and its Quick work has none (Modes). Today: the CAD
+projects.
 
 Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
 folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is
