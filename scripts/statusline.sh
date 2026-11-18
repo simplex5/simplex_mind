@@ -192,7 +192,7 @@ except: pass
 # state. Read three ways (SIMP-D2-211): no stamp, a stamp naming no project, a project. A
 # found name never changes for a session, nor does a stamp without a project, so both are
 # cached for good (the latter as the word ":none", which is no slug); no stamp is cached as
-# an empty file and re-checked after 30 s. A name read back, cache or DB, must be a slug or
+# an empty file and re-checked after 5 s. A name read back, cache or DB, must be a slug or
 # it counts as no stamp (SIMP-D2-144), as an unregistered one falls to the setting.
 _STAMP=""
 _STAMP_NONE=false
@@ -211,7 +211,7 @@ if [[ -n "$_SESS_ID" ]]; then
             _STAMP_NEEDS_QUERY=false
         else
             _SC_AGE=$(( $(date +%s) - $(num "$(date -r "$_STAMP_CACHE" +%s 2>/dev/null || true)") ))
-            (( _SC_AGE < 30 )) && _STAMP_NEEDS_QUERY=false
+            (( _SC_AGE < 5 )) && _STAMP_NEEDS_QUERY=false
         fi
     fi
     if [[ "$_STAMP_NEEDS_QUERY" == "true" ]]; then
@@ -228,6 +228,36 @@ if [[ -n "$_SESS_ID" ]]; then
             printf '%s' ":none" > "$_STAMP_CACHE" 2>/dev/null || true
         else
             printf '%s' "$_STAMP" > "$_STAMP_CACHE" 2>/dev/null || true
+        fi
+    fi
+fi
+
+# This tab's project before the session is stamped (SIMP-D1-268): right after a /clear or a
+# compaction the status line draws before the SessionStart hook writes the new session's
+# stamp, and the setting (another tab's switch) showed for those seconds. The tab's process
+# row pid-<CLAUDE_PID> already says what the hook will stamp, as project_resolver's inherit
+# rule reads it: "pending" when there is one, else "current"; "" means no project. Read
+# only while there is no stamp, uncached, since it lasts seconds.
+_TAB=""
+_TAB_FOUND=false
+_TAB_NONE=false
+if [[ -z "$_STAMP" && "$_STAMP_NONE" != "true" && "${CLAUDE_PID:-}" =~ ^[0-9]{1,10}$ ]]; then
+    _tstate=$(hooks_state process "pid-${CLAUDE_PID}")
+    _tab_re=""
+    _tab_pend_re='"pending"[[:space:]]*:[[:space:]]*"([^"]*)"'
+    _tab_cur_re='"current"[[:space:]]*:[[:space:]]*"([^"]*)"'
+    if [[ "$_tstate" =~ $_tab_pend_re ]]; then
+        _tab_re="${BASH_REMATCH[1]}"; _TAB_FOUND=true
+    elif [[ "$_tstate" =~ $_tab_cur_re ]]; then
+        _tab_re="${BASH_REMATCH[1]}"; _TAB_FOUND=true
+    fi
+    if [[ "$_TAB_FOUND" == "true" ]]; then
+        if [[ -z "$_tab_re" ]]; then
+            _TAB_NONE=true
+        elif [[ "$_tab_re" =~ $_SLUG_RE ]]; then
+            _TAB="$_tab_re"
+        else
+            _TAB_FOUND=false
         fi
     fi
 fi
@@ -263,7 +293,7 @@ if [[ "$_CPID" =~ ^[0-9]{1,10}$ ]]; then
     fi
     if [[ "$_pend_line" == P:* ]]; then
         _pending="${_pend_line#P:}"
-        if [[ "$_pending" != "$_STAMP" ]] && [[ -z "$_pending" || "$_pending" =~ $_SLUG_RE ]]; then
+        if [[ "$_pending" != "${_STAMP:-$_TAB}" ]] && [[ -z "$_pending" || "$_pending" =~ $_SLUG_RE ]]; then
             _MOVES_TO="${_pending:-no project}"
         fi
     fi
@@ -282,7 +312,11 @@ if [[ -n "$_STAMP" ]] && lookup_project "$_STAMP"; then
     ACTIVE_PROJECT_NAME="$_STAMP"
     ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
     ACTIVE_SOURCE=session
-elif [[ "$_STAMP_NONE" != "true" && -n "$_SETTING" ]] && lookup_project "$_SETTING"; then
+elif [[ -n "$_TAB" ]] && lookup_project "$_TAB"; then
+    ACTIVE_PROJECT_NAME="$_TAB"
+    ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
+    ACTIVE_SOURCE=session
+elif [[ "$_STAMP_NONE" != "true" && "$_TAB_NONE" != "true" && -n "$_SETTING" ]] && lookup_project "$_SETTING"; then
     ACTIVE_PROJECT_NAME="$_SETTING"
     ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
     ACTIVE_SOURCE=setting
