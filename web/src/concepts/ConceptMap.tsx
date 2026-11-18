@@ -99,7 +99,9 @@ export function ConceptMap({ map }: { map: Map }) {
   React.useEffect(() => {
     const el = scroller.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const check = () => setCut(el.scrollWidth > el.clientWidth + 1);
+    // the map's own width against the room inside the scroller's padding (scrollWidth also counts a label
+    // that pokes past a plate, which needs no scrolling)
+    const check = () => setCut(layout.width > el.clientWidth - 8);
     const ro = new ResizeObserver(check);
     ro.observe(el);
     check();
