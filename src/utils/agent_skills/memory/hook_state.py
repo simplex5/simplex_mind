@@ -356,6 +356,16 @@ BRAIN_EDIT_HOOK = "brain_edit"
 # write one transaction; set_state would replace the whole blob.
 PROCESS_HOOK = "process"
 _PROCESS_KEYS = ("current", "pending")
+# One Hermes session's own project (SIMP-D1-260): one row per Hermes session id
+# (spelt _clean_session), state exactly one of
+#   {"project": "<name>" or "", "by": "start|inherit|use|clear", "at": "<UTC>"}
+#   {"follow": "<parent session id>", "by": "child", "at": "<UTC>"}
+# "" = no project; a `follow` row answers with its parent's project, read live,
+# up to HERMES_FOLLOW_HOPS links. Unlike the SessionStart stamp it is
+# overwritten when the session switches. fastcheck mirrors the name, the hop
+# limit and hermes_state_from_text.
+HERMES_PROJECT_HOOK = "hermes_project"
+HERMES_FOLLOW_HOPS = 5
 
 
 def stamp_session_start(session_id: str, when: str = None, project: str = None) -> str:
@@ -509,6 +519,221 @@ def set_process_pending(pid, pending: str) -> bool:
         new["pending"] = pending
         return new
     return _change_process_record(pid, change)
+
+
+def hermes_session_id() -> Optional[str]:
+    """This process's Hermes session (SIMP-D1-260): HERMES_SESSION_ID, stripped
+    and spelt the hooks' way, or None when it is unset or empty, and None
+    whenever CLAUDE_PID or CLAUDE_CODE_SESSION_ID is set (any non-empty value):
+    a Claude Code process is never a Hermes session, even one started from a
+    Hermes terminal. The one owner of "is this process a Hermes session";
+    fastcheck.hermes_env_session mirrors it. Never raises."""
+    try:
+        if os.environ.get("CLAUDE_PID") or os.environ.get("CLAUDE_CODE_SESSION_ID"):
+            return None
+        return _clean_session((os.environ.get("HERMES_SESSION_ID") or "").strip()) or None
+    except Exception:
+        return None
+
+
+def hermes_state_from_text(text):
+    """What a hermes_project row's stored text says: ("project", name) with name
+    a string ("" = no project), ("follow", parent id spelt the hooks' way), or
+    None for anything else (not JSON, not an object, neither key or both, a
+    value of the wrong type, an empty parent). fastcheck.hermes_state_from_text
+    mirrors it."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or (("project" in data) == ("follow" in data)):
+        return None
+    if "project" in data:
+        return ("project", data["project"]) if isinstance(data["project"], str) else None
+    parent = data["follow"]
+    parent = _clean_session(parent) if isinstance(parent, str) else ""
+    return ("follow", parent) if parent else None
+
+
+def _hermes_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def set_hermes_project(session_id, project, by) -> bool:
+    """Write Hermes session `session_id`'s record {"project": project, "by": by,
+    "at": now}; project is a name or "" (no project), by one of start, inherit,
+    use, clear. Overwrites the row (a `follow` row too): the record changes
+    when the session switches. Fail-open: False, never raises."""
+    try:
+        sid = _clean_session(session_id or "")
+        if not sid or not isinstance(project, str):
+            return False
+        return set_state(HERMES_PROJECT_HOOK, sid, {"project": project, "by": str(by), "at": _hermes_now()})
+    except Exception:
+        return False
+
+
+def set_hermes_follow(session_id, parent_id) -> bool:
+    """Write Hermes session `session_id`'s record {"follow": parent, "by":
+    "child", "at": now}: a delegated child that uses its parent's project, read
+    live. Refused (False) for an empty id or a session that would follow
+    itself. Fail-open: False, never raises."""
+    try:
+        sid, parent = _clean_session(session_id or ""), _clean_session(parent_id or "")
+        if not sid or not parent or sid == parent:
+            return False
+        return set_state(HERMES_PROJECT_HOOK, sid, {"follow": parent, "by": "child", "at": _hermes_now()})
+    except Exception:
+        return False
+
+
+def _open_read_only():
+    """A read-only connection to hooks.db (never created or migrated), or None
+    when the file does not exist."""
+    path = Path(DB_PATH)
+    if not path.is_file():
+        return None
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def _hermes_row_text(conn, sid):
+    row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                       (sid, HERMES_PROJECT_HOOK)).fetchone()
+    return row[0] if row else None
+
+
+def hermes_row_exists(session_id) -> bool:
+    """True when hooks.db holds a hermes_project row for this session, whatever
+    its content (a row that cannot be parsed still marks a Hermes session).
+    Read-only; False for no hooks.db, no row, or any error: a broken hooks.db
+    never turns a Claude Code session into a Hermes one."""
+    try:
+        sid = _clean_session(session_id or "")
+        conn = _open_read_only() if sid else None
+        if conn is None:
+            return False
+        try:
+            return _hermes_row_text(conn, sid) is not None
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def read_hermes_record(session_id):
+    """The session's own hermes_project row, not followed: ("ok", state) with
+    the stored object (a `follow` row shows as {"follow": ...}), ("none", {}) with
+    no row (or no id), ("unreadable", {}) with no hooks.db, a row of neither
+    shape, or any error. Read-only. Never raises."""
+    try:
+        sid = _clean_session(session_id or "")
+        if not sid:
+            return "none", {}
+        conn = _open_read_only()
+        if conn is None:
+            return "unreadable", {}
+        try:
+            text = _hermes_row_text(conn, sid)
+        finally:
+            conn.close()
+        if text is None:
+            return "none", {}
+        if hermes_state_from_text(text) is None:
+            return "unreadable", {}
+        return "ok", json.loads(text)
+    except Exception:
+        return "unreadable", {}
+
+
+def _hermes_chain(conn, sid):
+    """Follow Hermes session `sid`'s record through `follow` links: ("ok", name
+    or ""), ("none", <the session in the chain with no row>), or ("unreadable",
+    "") for a row of neither shape, a loop or a sixth link."""
+    seen = set()
+    for _ in range(HERMES_FOLLOW_HOPS + 1):
+        if sid in seen:
+            return "unreadable", ""           # a loop
+        seen.add(sid)
+        text = _hermes_row_text(conn, sid)
+        if text is None:
+            return "none", sid
+        parsed = hermes_state_from_text(text)
+        if parsed is None:
+            return "unreadable", ""
+        kind, value = parsed
+        if kind == "project":
+            return "ok", value
+        sid = value
+    return "unreadable", ""                   # a sixth link
+
+
+def stamp_project_from_text(text):
+    """The project a SessionStart stamp row's text names: the name, "" for a
+    stamp naming none, None when the text is not a JSON object (counted as no
+    stamp, as project_resolver._rule_stamp counts it).
+    fastcheck.stamp_project_from_text mirrors it."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    project = data.get("project")
+    return project if isinstance(project, str) and project else ""
+
+
+def read_hermes_project(session_id):
+    """(status, project) of Hermes session `session_id` (SIMP-D1-260), read-only:
+    ("ok", name or "") from its record, a `follow` row answered by the parent's
+    record, followed up to HERMES_FOLLOW_HOPS links; ("none", "") when the
+    session, or a parent it follows, has no row (or there is no id);
+    ("unreadable", "") with no hooks.db, a row of neither shape, a loop, a
+    sixth link, or any error. Never creates or migrates hooks.db. Never raises."""
+    try:
+        sid = _clean_session(session_id or "")
+        if not sid:
+            return "none", ""
+        conn = _open_read_only()
+        if conn is None:
+            return "unreadable", ""
+        try:
+            status, value = _hermes_chain(conn, sid)
+        finally:
+            conn.close()
+        return (status, "") if status == "none" else (status, value)
+    except Exception:
+        return "unreadable", ""
+
+
+def read_hermes_answer(session_id):
+    """The project every reader gives Hermes session `session_id` (SIMP-D1-260,
+    ruling 1 of memory SIMP-M-D1-298), read-only, as (status, project):
+    ("ok", name or "") from the record (a `follow` row: its parent's);
+    ("stamp", name or "") when the session in the chain that has no record has
+    a SessionStart stamp (a Hermes session open before records existed): the
+    stamp's project, "" for a stamp naming none; ("none", "") with no record and
+    no stamp (a stamp that is not a JSON object counts as none);
+    ("unreadable", "") as read_hermes_project. fastcheck.hermes_answer mirrors
+    it. Never raises."""
+    try:
+        sid = _clean_session(session_id or "")
+        if not sid:
+            return "none", ""
+        conn = _open_read_only()
+        if conn is None:
+            return "unreadable", ""
+        try:
+            status, value = _hermes_chain(conn, sid)
+            if status != "none":
+                return status, value
+            row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                               (value, SESSION_HOOK)).fetchone()
+        finally:
+            conn.close()
+        stamped = stamp_project_from_text(row[0]) if row else None
+        return ("none", "") if stamped is None else ("stamp", stamped)
+    except Exception:
+        return "unreadable", ""
 
 
 def get_state(hook: str, session_id: str, default=None):

@@ -2027,3 +2027,133 @@ def test_a_switch_typed_where_no_stamp_is_known_holds_only_the_switch(setting_en
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", own)
     assert cli._project_use(["beta"]) == 0
     assert hook_state.read_process_record("111") == ("ok", {"pending": "beta"})
+
+
+# ── SIMP-D1-260: a Hermes session's stamp comes from its own record ──────────
+
+def _hermes_hook(monkeypatch, capsys, sid, body=None):
+    raw = _json.dumps(body or {"session_id": sid, "hook_event_name": "SessionStart", "source": "startup"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    return _json.loads(capsys.readouterr().out)
+
+
+def test_a_new_hermes_session_starts_with_no_project_and_gets_a_record(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-1")
+    setting_env.resolver.set_active_setting("beta")          # never read for a Hermes session
+    out = _hermes_hook(monkeypatch, capsys, "h-1")
+    assert "project" not in _stamp_state("h-1")
+    assert hook_state.read_hermes_record("h-1")[1]["project"] == ""
+    assert hook_state.read_hermes_record("h-1")[1]["by"] == "start"
+    assert _trace_rows("h-1") == [("recorded", "source=startup pid=missing project=none why=hermes-start")]
+    assert PROJECT_LINE.format("beta") not in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_hermes_session_with_a_record_stamps_its_project(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-2")
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.set_hermes_project("h-2", "beta", "inherit")   # piece 3's adapter writes it first
+    out = _hermes_hook(monkeypatch, capsys, "h-2")
+    assert _stamp_state("h-2")["project"] == "beta"
+    assert hook_state.read_hermes_record("h-2")[1]["by"] == "inherit"      # left as it was
+    assert _trace_rows("h-2") == [("recorded", "source=startup pid=missing project=beta why=hermes-record")]
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_hermes_child_keeps_its_follow_row_and_stamps_the_parents_project(setting_env, monkeypatch, capsys):
+    """No HERMES_SESSION_ID: the child's row marks it Hermes; a child whose parent
+    has no record keeps its follow row and stamps no project."""
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.set_hermes_project("parent", "beta", "use")
+    hook_state.set_hermes_follow("child", "parent")
+    _hermes_hook(monkeypatch, capsys, "child")
+    assert _stamp_state("child")["project"] == "beta"
+    hook_state.set_hermes_follow("orphan", "nobody")
+    _hermes_hook(monkeypatch, capsys, "orphan")
+    assert "project" not in _stamp_state("orphan")
+    assert hook_state.read_hermes_record("orphan")[1]["follow"] == "nobody"
+    assert _trace_rows("orphan") == [("recorded", "source=startup pid=missing project=none why=hermes-record")]
+
+
+def test_the_hermes_payload_shape_marks_a_hermes_session(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    body = {"session_id": "h-3", "hook_event_name": "on_session_start", "tool_name": None, "tool_input": None,
+            "cwd": "/x", "profile": "default", "extra": {"kanban_task_id": None}}
+    _hermes_hook(monkeypatch, capsys, "h-3", body)
+    assert "project" not in _stamp_state("h-3")
+    assert hook_state.read_hermes_record("h-3")[1]["project"] == ""
+    assert _trace_rows("h-3")[-1][1].endswith("why=hermes-start")
+
+
+def test_an_unreadable_hermes_record_is_left_and_stamps_no_project(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-4")
+    setting_env.resolver.set_active_setting("beta")
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('h-4', 'hermes_project', '[1]')")
+    conn.commit()
+    conn.close()
+    _hermes_hook(monkeypatch, capsys, "h-4")
+    assert "project" not in _stamp_state("h-4")
+    assert hook_state.get_state("hermes_project", "h-4") == [1]
+    assert _trace_rows("h-4")[-1][1].endswith("why=hermes-record-unreadable")
+
+
+def test_a_claude_code_session_from_a_hermes_terminal_keeps_todays_stamp(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-5")
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    setting_env.resolver.set_active_setting("beta")
+    _hermes_hook(monkeypatch, capsys, "cc-5")
+    assert _stamp_state("cc-5")["project"] == "beta"
+    assert hook_state.read_hermes_record("cc-5") == ("none", {})
+    assert _trace_rows("cc-5")[-1][1].endswith("why=setting")
+
+
+@pytest.mark.parametrize("stamped", ["beta", None])
+def test_a_resumed_hermes_session_inherits_its_stamps_project(setting_env, monkeypatch, capsys, stamped):
+    """Ruling SIMP-M-D1-298: a session stamped before its record existed keeps
+    its stamp, and its new record inherits the stamp's project ("" for a stamp
+    naming none), by inherit; the resolver then answers with it."""
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-6")
+    setting_env.resolver.set_active_setting("alpha")          # never read for a Hermes session
+    hook_state.stamp_session_start("h-6", "2026-11-17 08:00:00", project=stamped)
+    out = _hermes_hook(monkeypatch, capsys, "h-6")
+    assert _stamp_state("h-6").get("project") == stamped
+    record = hook_state.read_hermes_record("h-6")[1]
+    assert (record["project"], record["by"]) == (stamped or "", "inherit")
+    assert _trace_rows("h-6") == [("recorded", f"source=startup pid=missing project={stamped or 'none'} "
+                                               f"why=hermes-inherit")]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (PROJECT_LINE.format("beta") in ctx) is (stamped == "beta")
+    assert PROJECT_LINE.format("alpha") not in ctx
+
+
+def test_a_resumed_hermes_session_with_a_record_keeps_it(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-7")
+    hook_state.stamp_session_start("h-7", "2026-11-17 08:00:00", project="beta")
+    hook_state.set_hermes_project("h-7", "", "clear")         # switched off after the stamp
+    _hermes_hook(monkeypatch, capsys, "h-7")
+    assert hook_state.read_hermes_record("h-7")[1]["by"] == "clear"
+    assert _trace_rows("h-7")[-1][1].endswith("why=kept")
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_a_failed_hermes_record_write_is_traced_as_such(setting_env, monkeypatch, capsys, stamped):
+    """Review M1: a record write that fails is never traced as written."""
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-8")
+    if stamped:
+        hook_state.stamp_session_start("h-8", "2026-11-17 08:00:00", project="beta")
+    monkeypatch.setattr(hook_state, "set_hermes_project", lambda *a, **k: False)
+    _hermes_hook(monkeypatch, capsys, "h-8")
+    assert hook_state.read_hermes_record("h-8") == ("none", {})
+    assert _trace_rows("h-8")[-1][1].endswith("why=hermes-record-write-failed")

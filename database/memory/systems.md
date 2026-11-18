@@ -502,6 +502,10 @@ on, and a fresh `claude` starts on the last project switched to. `[setting-drift
 <name> at /clear` there, and doctor's `tab project` check warns when the newest `/clear` had no
 usable `CLAUDE_PID` (`pid=missing`). A waiting switch survives a compaction; a `/resume` in that tab,
 or closing it, forgets it.
+Since SIMP-D1-260 a Hermes session keeps its own project in hooks.db (`hermes_project`, keyed on its
+Hermes session id; a delegated child follows its parent's live), starts with no project, and never reads the
+setting: the resolver, the relay, the agent guard and the digest's stamp all answer from that record, and a
+session open before records existed answers from its SessionStart stamp until a record is written.
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands

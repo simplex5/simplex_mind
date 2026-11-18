@@ -30,6 +30,9 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     # Claude Code also sets CLAUDE_PID (its own process id) for shell commands and hooks;
     # the SessionStart trace reads it (SIMP-D2-211). Tests that need it set it themselves.
     monkeypatch.delenv("CLAUDE_PID", raising=False)
+    # A Hermes terminal sets HERMES_SESSION_ID; the resolver then answers from that
+    # session's record alone (SIMP-D1-260). Tests that need it set it themselves.
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
     # The active-project setting, its shell export and the session pin (SIMP-D1-121):
     # a machine with active_project set in its live database/config.json, or a shell
     # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does. Every other
@@ -44,6 +47,7 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     monkeypatch.setattr(project_resolver, "_stamp_cache", ...)
     monkeypatch.setattr(project_resolver, "_warned", set())
     monkeypatch.setattr(project_resolver, "_no_stamp_logged", False)
+    monkeypatch.setattr(project_resolver, "_no_hermes_logged", False)
     # Memory ids embed the machine id (SIMP-D1-180): every test mints under T9,
     # whatever this machine's projects.yaml says or whether it has one (CI has
     # none). fake_projects resets the cache and reads T9 from its own yaml.

@@ -477,11 +477,12 @@ def test_steps_run_without_the_sessions_project_and_env_file(repo, monkeypatch):
     monkeypatch.setenv("CLAUDE_ENV_FILE", "/live/session/env")
     monkeypatch.setenv("SIMPLEX_PROJECT", "someproject")
     monkeypatch.setenv("CLAUDE_PID", "4321")      # Claude Code's process id (SIMP-D2-211)
+    monkeypatch.setenv("HERMES_SESSION_ID", "local-abc")   # a Hermes terminal (SIMP-D1-260)
     monkeypatch.setenv("PYTHONPATH", "/elsewhere")
     seen = {}
     _run(repo, [("ruff", lambda ctx: seen.update(ctx["env"]) or local_ci.StepResult(True))])
     assert "CLAUDE_ENV_FILE" not in seen and "SIMPLEX_PROJECT" not in seen
-    assert "CLAUDE_PID" not in seen
+    assert "CLAUDE_PID" not in seen and "HERMES_SESSION_ID" not in seen
     assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[0].endswith("src")
     assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[1] == "/elsewhere"
 

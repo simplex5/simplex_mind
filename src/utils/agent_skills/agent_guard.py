@@ -86,7 +86,8 @@ is no registered project are not this rule's concern. The session's project is
 its SessionStart stamp's (fastcheck.stamp_state, as the relay reads it); a stamp
 that names no project is branch mode and refuses every `<p>--` name; with no
 stamp at all (a session from before the stamp existed) SIMPLEX_PROJECT, then the
-`active_project` setting. The stamp is read only for a `<p>--` name.
+`active_project` setting. The stamp is read only for a `<p>--` name. A Hermes
+session's project is its own record's (SIMP-D1-260), read live; with no record, its stamp's.
 
 This is the hook family's second denying hook (after push_guard). Like every
 sibling it fails open: a crash prints a degraded marker, once per session, and
@@ -278,7 +279,19 @@ def session_project(session_id: str):
     """This session's project (ruling R2): its SessionStart stamp's, None for a
     stamp that names none (branch mode); with no stamp, SIMPLEX_PROJECT, then the
     `active_project` setting, each only when registered (as the relay falls back).
-    Raises when hooks.db exists but cannot be read: main() degrades, failing open."""
+    Raises when hooks.db exists but cannot be read: main() degrades, failing open.
+    A Hermes session (fastcheck.is_hermes_session, SIMP-D1-260) answers from
+    fastcheck.hermes_answer: its own record (a `follow` row: its parent's), and
+    only with no record its stamp (memory SIMP-M-D1-298); the registered
+    project named, else None; never SIMPLEX_PROJECT or the setting. A record
+    that cannot be read raises."""
+    if fastcheck.is_hermes_session(session_id):
+        if not os.path.isfile(fastcheck.HOOKS_DB):
+            return None
+        status, name = fastcheck.hermes_answer(session_id)
+        if status == "unreadable":
+            raise RuntimeError("this Hermes session's project record cannot be read")
+        return name if project_resolver.is_valid_project_name(name) else None
     stamp = fastcheck.stamp_state(session_id)
     if stamp is not None:
         return stamp or None
