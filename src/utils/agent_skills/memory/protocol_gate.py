@@ -393,20 +393,33 @@ def check_reframe(state: dict) -> str:
 def check_ref_drift(state: dict, active, session_id: str = None) -> str:
     """Active project's ref file modified after session start -> re-read demand, once.
     In read mode (SIMP-D2-176) nothing was injected, so the demand says the
-    file must be read again rather than calling the copy a snapshot."""
-    if "ref_drift" in state["once"]:
+    file must be read again rather than calling the copy a snapshot.
+    After a Hermes switch (a ref-file row with reason `switch`, SIMP-D1-260)
+    the file is the new project's, read since the switch: its mtime is
+    compared with the row's `switched_at`, once per switch, with switch wording."""
+    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id) if session_id else None
+    switch = ref if isinstance(ref, dict) and ref.get("reason") == "switch" else None
+    since = (switch or {}).get("switched_at") or state["session_start"]
+    once = f"ref_drift@{since}" if switch else "ref_drift"
+    if once in state["once"]:
         return ""
     if not active or not active.get("ref_file"):
         return ""
     path = Path(active["path"]) / active["ref_file"]
     if not path.exists():
         return ""  # doctor/digest report a missing ref file; nothing to drift from
-    start = (datetime.strptime(state["session_start"], "%Y-%m-%d %H:%M:%S")
+    start = (datetime.strptime(since, "%Y-%m-%d %H:%M:%S")
              .replace(tzinfo=timezone.utc).timestamp())
     if path.stat().st_mtime <= start:
         return ""
-    state["once"].append("ref_drift")
-    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id) if session_id else None
+    state["once"].append(once)
+    if switch:
+        return (
+            f"- REF FILE CHANGED: {path.as_posix()} was modified after this session switched to "
+            f"{switch.get('project') or active.get('name')} (`simplex project use`, {since} UTC). A read of "
+            f"it from before the change is out of date: Read the whole file again now and follow the "
+            f"current version for the rest of the session."
+        )
     if isinstance(ref, dict) and ref.get("mode") == "read":
         return (
             f"- REF FILE CHANGED: {path.as_posix()} was modified after this session started. "
@@ -423,11 +436,20 @@ def check_ref_drift(state: dict, active, session_id: str = None) -> str:
 
 def check_ref_unread(session_id: str, state: dict) -> str:
     """The ref file SessionStart could not inject has not been Read yet ->
-    demand every prompt until evidence capture records the read (SIMP-D2-176)."""
+    demand every prompt until evidence capture records the read (SIMP-D2-176).
+    A row with reason `switch` was written by `simplex project use` inside a
+    Hermes session (SIMP-D1-260): the session switched to that project, so its
+    ref file is demanded the same way, with its own wording."""
     ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id)
     if not isinstance(ref, dict) or ref.get("mode") != "read" or ref.get("read_at"):
         return ""
     state["ref_unread"] = ref.get("path")
+    if ref.get("reason") == "switch":
+        return (
+            f"- REF FILE NOT READ: this session switched to {ref.get('project')} (`simplex project use`), "
+            f"and {ref.get('path')} ({ref.get('lines')} lines) is that project's ref file. Read the whole "
+            f"file now with the Read tool, before anything else, and follow it for the rest of the session."
+        )
     return (
         f"- REF FILE NOT READ: {ref.get('path')} ({ref.get('lines')} lines) was too large for "
         f"Claude Code's 10,000-character hook limit, so it was not injected at session start. "
@@ -443,8 +465,10 @@ def stamped_project(session_id: str):
     return (stamp.get("project") or None) if isinstance(stamp, dict) else None
 
 
-def check_branch_drift(state: dict, stamped: str = None) -> str:
-    """Checkout branch differs from the session's starting branch -> demand every prompt."""
+def check_branch_drift(state: dict, stamped: str = None, hermes: bool = False) -> str:
+    """Checkout branch differs from the session's starting branch -> demand every prompt.
+    For a Hermes session (SIMP-D1-260) `stamped` is its current project (None:
+    no project): routing follows its own record, never the branch."""
     current = project_resolver._get_current_branch()
     if not current:
         return ""
@@ -455,6 +479,15 @@ def check_branch_drift(state: dict, stamped: str = None) -> str:
     if current == start_branch:
         return ""
     state["branch_drift"] = [start_branch, current]
+    if hermes:
+        here = f"'{stamped}'" if stamped else "no project"
+        return (
+            f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
+            f"the checkout is now on '{current}'. This is a Hermes session: ticket and memory routing "
+            f"follows this session's own project ({here}), never the branch, so it did not move. The "
+            f"brain code that runs changed with the checkout, while your context belongs to "
+            f"'{start_branch}'. Return to '{start_branch}' unless the switch was meant."
+        )
     if stamped:
         # Setting mode: tickets and memory route by the session's stamp, not
         # the branch (SIMP-D1-121); only the brain code changed with the checkout.
@@ -476,7 +509,8 @@ def check_branch_drift(state: dict, stamped: str = None) -> str:
     )
 
 
-def check_setting_drift(state: dict, stamped: str = None, process_key: str = None) -> str:
+def check_setting_drift(state: dict, stamped: str = None, process_key: str = None,
+                        hermes: bool = False) -> str:
     """Where this tab goes next differs from the project this session was
     stamped with -> demand every prompt, like branch drift.
     With a process key and a readable process record (SIMP-D2-211): only the
@@ -489,7 +523,11 @@ def check_setting_drift(state: dict, stamped: str = None, process_key: str = Non
     (SIMP-D1-121). A setting that names no registered project counts as none:
     sessions ignore it, so a restart would not change anything
     (check_setting_invalid says so instead). state["setting_drift"] is
-    [start, target, "tab" | "setting"]."""
+    [start, target, "tab" | "setting"]. Never for a Hermes session
+    (SIMP-D1-260): its project is its own record, which `simplex project use`
+    changes at once, and the shared setting is not its project."""
+    if hermes:
+        return ""
     start = stamped or None
     status, record = hook_state.read_process_record(process_key) if process_key else ("none", {})
     if status == "ok":
@@ -941,6 +979,10 @@ def main() -> int:
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
     project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
+    # A Hermes session (SIMP-D1-260): the resolver's own rule for the pinned
+    # session. Its project is its record, which a switch changes mid-session,
+    # so "this session's project" below is the resolver's answer, not the stamp.
+    hermes = project_resolver._hermes_session() is not None
     prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
     if prompt.startswith("/"):
         prompt = ""  # slash commands are not the user's words
@@ -980,7 +1022,7 @@ def main() -> int:
     # This Claude Code process's key for its record (SIMP-D2-211), computed once:
     # the seed below uses it, and the checks run where it is in scope.
     process_key = hook_state.process_key(session_id)
-    if process_key and not state.get("process_seeded"):
+    if process_key and not hermes and not state.get("process_seeded"):
         try:
             if seed_process_record(session_id, process_key):
                 state["process_seeded"] = True
@@ -997,6 +1039,8 @@ def main() -> int:
         project = active["name"] if active else None
     except Exception:
         project = None
+    if hermes:
+        stamped = project
     try:
         last_mem_global = _last_memory_write()
         last_mem_cadence = _last_memory_write(project) if project else last_mem_global
@@ -1018,8 +1062,8 @@ def main() -> int:
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active, session_id)),
         ("ref_unread", lambda: check_ref_unread(session_id, state)),
-        ("branch_drift", lambda: check_branch_drift(state, stamped)),
-        ("setting_drift", lambda: check_setting_drift(state, stamped, process_key)),
+        ("branch_drift", lambda: check_branch_drift(state, stamped, hermes)),
+        ("setting_drift", lambda: check_setting_drift(state, stamped, process_key, hermes)),
         ("setting_invalid", lambda: check_setting_invalid(state)),
         ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
         ("delegation", lambda: check_delegation(session_id, state, reasons)),
@@ -1070,7 +1114,13 @@ def main() -> int:
             a, b = state.get("branch_drift", ["?", "?"])
             # The marker names the remedy and the risk (SIMP-D2-160): a user who
             # did not build the guard cannot know a restart clears it.
-            if stamped:
+            if hermes:
+                # A Hermes session: routing follows its own record (SIMP-D1-260).
+                out["systemMessage"] += (
+                    f" [branch-drift: session started on {a}, now on {b}; the brain code changed with the"
+                    f" checkout; tickets and memory stay with this Hermes session's project"
+                    f" {stamped or '(no project)'}]")
+            elif stamped:
                 # Setting mode: routing follows the stamp, not the branch (SIMP-D1-121).
                 out["systemMessage"] += (
                     f" [branch-drift: session started on {a}, now on {b} — start a new session;"

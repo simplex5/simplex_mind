@@ -506,6 +506,10 @@ Since SIMP-D1-260 a Hermes session keeps its own project in hooks.db (`hermes_pr
 Hermes session id; a delegated child follows its parent's live), starts with no project, and never reads the
 setting: the resolver, the relay, the agent guard and the digest's stamp all answer from that record, and a
 session open before records existed answers from its SessionStart stamp until a record is written.
+`simplex project use <name>` / `--clear` run inside a Hermes session rewrites only that record, at once
+(refused in a delegated child; the shared setting is never written there), the protocol gate then demands
+the new project's ref file and prints no setting drift for it, and `simplex project clean` counts a Hermes
+session for its record's project.
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands

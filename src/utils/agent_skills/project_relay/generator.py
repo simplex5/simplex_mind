@@ -1005,11 +1005,17 @@ def _utc(text) -> Optional[str]:
 
 def _recent_sessions(projects: List[str]) -> Tuple[List[str], List[str]]:
     """(WARN lines, REFUSED lines), one of each per project in `projects` that a
-    session stamped with it was seen in the last RECENT_HOURS hours: its
-    SessionStart stamp (fastcheck's hooks.db, hook_session_state) and the
-    session's latest hooks.db event. Read-only; a hooks.db that cannot be read
-    (a failed query, a stamp that is not a JSON object) is one line of each. The one place that decides a project is in use: clean()
-    refuses on the REFUSED lines and, confirmed, prints the WARN lines."""
+    session of it was seen in the last RECENT_HOURS hours: its SessionStart
+    stamp (fastcheck's hooks.db, hook_session_state) and the session's latest
+    hooks.db event. A Hermes session with a project record (SIMP-D1-260) counts
+    for the project its record names instead of its stamp's (a `follow` row:
+    its parent's, read as fastcheck.hermes_answer reads it), last seen at the
+    latest of the record's `at`, its row's updated_at, the stamp and the
+    latest event. Read-only; a hooks.db that cannot be read (a failed query, a
+    stamp that is not a JSON object, a Hermes record of neither shape, a loop
+    or a sixth link) is one line of each. The one place that decides a project
+    is in use: clean() refuses on the REFUSED lines and, confirmed, prints the
+    WARN lines."""
     db = fastcheck.HOOKS_DB
     if not projects or not os.path.isfile(db):
         return [], []
@@ -1020,6 +1026,7 @@ def _recent_sessions(projects: List[str]) -> Tuple[List[str], List[str]]:
         try:
             rows = conn.execute("SELECT session_id, state, updated_at FROM hook_session_state WHERE hook = ?",
                                 (fastcheck.STAMP_HOOK,)).fetchall()
+            stamps: Dict[str, Tuple[Any, List[str]]] = {}      # session -> (its project, its times)
             for session, state, updated in rows:
                 try:
                     data = json.loads(state)
@@ -1027,9 +1034,25 @@ def _recent_sessions(projects: List[str]) -> Tuple[List[str], List[str]]:
                     data = None
                 if not isinstance(data, dict):      # its project is unknown: fail closed
                     raise ValueError(f"the stamp of session {session} is not a JSON object")
-                project = data.get("project")
+                stamps[session] = (data.get("project"),
+                                   [t for t in (_utc(data.get("session_start")), _utc(updated)) if t])
+            owners: Dict[str, Tuple[Any, List[str]]] = dict(stamps)
+            records = conn.execute("SELECT session_id, state, updated_at FROM hook_session_state WHERE hook = ?",
+                                   (fastcheck.HERMES_PROJECT_HOOK,)).fetchall()
+            for session, state, updated in records:
+                status, value = fastcheck._hermes_chain(conn, session)
+                if status == "unreadable":          # its project is unknown: fail closed
+                    raise ValueError(f"the project record of Hermes session {session} cannot be read")
+                if status == "none":                # the parent it follows has no record: its stamp
+                    value = (stamps.get(value) or (None, []))[0]
+                try:
+                    at = json.loads(state).get("at")
+                except (TypeError, ValueError, AttributeError):
+                    at = None
+                times = stamps.get(session, (None, []))[1] + [t for t in (_utc(at), _utc(updated)) if t]
+                owners[session] = (value, times)
+            for session, (project, times) in owners.items():
                 if project in projects:
-                    times = [t for t in (_utc(data.get("session_start")), _utc(updated)) if t]
                     seen[session] = (project, max(times) if times else None)
             if seen:
                 # hook_events is made with hook_session_state (hook_state's one schema):

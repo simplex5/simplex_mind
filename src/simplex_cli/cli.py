@@ -39,6 +39,7 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -255,6 +256,73 @@ def _switch_tab(project_resolver, name: str, label: str) -> None:
               "at /clear - run simplex doctor")
 
 
+class _RecordError(Exception):
+    """This Hermes session's record could not be written to database/hooks.db;
+    the generator puts its files back."""
+
+
+_HERMES_CHILD = ("ERROR this is a delegated Hermes session; it uses its parent's project and cannot switch "
+                 "(run simplex project use in the parent session)")
+_HERMES_UNCHANGED = "the shared setting and other sessions are unchanged"
+
+
+def _hermes_session(project_resolver):
+    """(hook_state, session id) when this process is a Hermes session
+    (hook_state.hermes_session_id, SIMP-D1-260), else None: the Claude Code
+    path, unchanged."""
+    hook_state = project_resolver._hook_state()
+    sid = hook_state.hermes_session_id()
+    return (hook_state, sid) if sid is not None else None
+
+
+def _hermes_child(hook_state, sid) -> bool:
+    """True when the session's own record is a `follow` row: a delegated child,
+    which uses its parent's project and has no switch of its own."""
+    status, record = hook_state.read_hermes_record(sid)
+    return status == "ok" and "follow" in record
+
+
+def _hermes_record(hook_state, sid, name: str, by: str):
+    """The callable the generator runs last on the Hermes path: writes this
+    session's record (`name`, "" for no project) in place of the setting; a
+    failed write raises _RecordError so the generator undoes."""
+    def write():
+        if not hook_state.set_hermes_project(sid, name, by):
+            raise _RecordError("database/hooks.db write failed")
+    return write
+
+
+def _record_refused() -> None:
+    print("ERROR this Hermes session's project could not be written to database/hooks.db; nothing was "
+          "changed - run simplex doctor", file=sys.stderr)
+
+
+def _hermes_ref(hook_state, sid, project) -> None:
+    """After a Hermes switch to `project` (None: no project), write the
+    session's ref-file row so the protocol gate demands the new ref file and
+    evidence capture ends the demand on a whole Read (SIMP-D2-176's row, with
+    reason `switch` and the UTC `switched_at` the gate's ref-drift check
+    compares with): mode `read` for a project whose ref file can be read,
+    mode `none` otherwise, so no demand for the old file remains. Prints the
+    NOTE, or a WARN when the file cannot be read or the row cannot be written."""
+    switched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")   # the gate's ref drift reads it
+    state = {"mode": "none", "reason": "switch", "switched_at": switched_at}
+    path = None
+    if project and project.get("ref_file"):
+        path = Path(project["path"]) / project["ref_file"]
+        try:
+            lines = len(path.read_text(encoding="utf-8").splitlines())
+            state = {"mode": "read", "path": path.as_posix(), "lines": lines, "reason": "switch",
+                     "project": project["name"], "switched_at": switched_at}
+        except OSError as e:
+            print(f"WARN {path.as_posix()} cannot be read ({type(e).__name__}): this session has no project "
+                  "instructions - run simplex doctor")
+    if not hook_state.set_state(hook_state.REF_FILE_HOOK, sid, state):
+        print("WARN this session's ref-file demand could not be recorded in database/hooks.db - run simplex doctor")
+    if state["mode"] == "read":
+        print(f"NOTE read {path.resolve().as_posix()} before going on: it is this session's project instructions")
+
+
 def _project_use(args: list) -> int:
     clear = "--clear" in args
     names = [a for a in args if a != "--clear"]
@@ -263,8 +331,12 @@ def _project_use(args: list) -> int:
         return 2
     _ensure_skills_path()
     import project_resolver
+    hermes = _hermes_session(project_resolver)
+    if hermes and _hermes_child(*hermes):        # refused before anything is read or written
+        print(_HERMES_CHILD, file=sys.stderr)
+        return 1
     if clear:
-        return _project_clear(project_resolver)
+        return _hermes_clear(*hermes) if hermes else _project_clear(project_resolver)
     name = names[0]
     project = project_resolver.get_project(name)
     if not project:
@@ -284,14 +356,21 @@ def _project_use(args: list) -> int:
     if message:
         print(f"ERROR {message}", file=sys.stderr)
         return 1
-    try:
-        _read_config(project_resolver)             # an unreadable config.json: refused before any write
-    except Exception as e:
-        _setting_refused(e)
-        return 1
-    already = project_resolver.get_active_setting() == name
-    # The same project again regenerates; its config.json is not rewritten.
-    set_setting = (lambda: None) if already else _setter(project_resolver, name)
+    if hermes:
+        # A Hermes session (SIMP-D1-260): its own record changes, at once; the shared
+        # setting and config.json are neither read nor written.
+        current = project_resolver.get_active_project()
+        already = bool(current) and current.get("name") == name
+        set_setting = (lambda: None) if already else _hermes_record(*hermes, name, "use")
+    else:
+        try:
+            _read_config(project_resolver)         # an unreadable config.json: refused before any write
+        except Exception as e:
+            _setting_refused(e)
+            return 1
+        already = project_resolver.get_active_setting() == name
+        # The same project again regenerates; its config.json is not rewritten.
+        set_setting = (lambda: None) if already else _setter(project_resolver, name)
     try:
         before = generator.read_record()["generated"].get(name) or {}
     except Exception:
@@ -300,6 +379,9 @@ def _project_use(args: list) -> int:
         warnings = generator.use(project, set_setting=set_setting)
     except _SettingError as e:
         _setting_refused(e)
+        return 1
+    except _RecordError:
+        _record_refused()
         return 1
     except ManifestError as e:
         print(f"ERROR manifest of {name}: {e}; nothing was changed", file=sys.stderr)
@@ -319,7 +401,15 @@ def _project_use(args: list) -> int:
             counts = ": " + _counts(generator.read_record()["generated"].get(name) or {})
         except Exception as e:
             print(f"WARN the generation record cannot be read back ({e}); the counts are unavailable")
-    if already:
+    if hermes and already:
+        print(f"OK this Hermes session is already on {name}"
+              + (f"; generated files refreshed{counts}" if has_manifest else "") + f"; {_HERMES_UNCHANGED}")
+    elif hermes:
+        print(f"OK this Hermes session: {name} now; {_HERMES_UNCHANGED}")
+        _hermes_ref(*hermes, project)
+        if has_manifest:
+            print(f"OK generated for {name}{counts}")
+    elif already:
         print(f"OK active_project already {name}"
               + (f"; generated files refreshed{counts} — start a new session (/clear or a fresh claude) "
                  "for them to take effect" if has_manifest else ""))
@@ -340,13 +430,50 @@ def _project_use(args: list) -> int:
     return 0
 
 
+def _remaining_outputs():
+    """(why the generation record is damaged or None, the projects whose
+    generated files remain), for the NOTE after --clear."""
+    import re
+    from project_relay import generator
+    damaged = None
+    try:
+        entries = generator.read_record()["generated"]
+    except generator.GeneratorError as e:
+        why = re.search(r"is damaged \((.*)\); move it aside", str(e))
+        damaged, entries = (why.group(1) if why else str(e)), {}
+    return damaged, [n for n, entry in sorted(entries.items()) if _had_outputs(entry)]
+
+
+def _remaining_note(remaining) -> str:
+    return (f"NOTE generated files remain for {', '.join(remaining)} for the sessions still using them; "
+            "leave them. Only right before a git checkout of a brain branch, and on the user's word: "
+            "simplex project clean --all")
+
+
+def _hermes_clear(hook_state, sid) -> int:
+    """--clear inside a Hermes session (SIMP-D1-260): this session's record
+    becomes "" (no project) at once; the shared setting and config.json are
+    neither read nor written. Generated files stay, as after the setting's
+    --clear, and the same NOTE names them."""
+    damaged, remaining = _remaining_outputs()
+    if not hook_state.set_hermes_project(sid, "", "clear"):
+        _record_refused()
+        return 1
+    print(f"OK this Hermes session: no project now (the simplex_mind brain); {_HERMES_UNCHANGED}")
+    _hermes_ref(hook_state, sid, None)
+    if damaged is not None:
+        print(f"WARN database/generated.json is damaged ({damaged}); which generated files remain is unknown: "
+              "run simplex doctor")
+    elif remaining:
+        print(_remaining_note(remaining))
+    return 0
+
+
 def _project_clear(project_resolver) -> int:
     """Clears the setting only (ruling R1 of plan step C12a): every generated
     project's files stay for the sessions still using them; a NOTE names them.
     A damaged generation record does not stop it: the setting does not depend
     on the record, and a WARN says the remaining files are unknown."""
-    import re
-    from project_relay import generator
     had = project_resolver.get_active_setting()
     # A missing file is not created. An existing one is read first: an unparseable
     # file is refused rather than called branch mode, and a file with no
@@ -356,13 +483,7 @@ def _project_clear(project_resolver) -> int:
     except Exception as e:
         _setting_refused(e)
         return 1
-    damaged = None
-    try:
-        entries = generator.read_record()["generated"]
-    except generator.GeneratorError as e:
-        why = re.search(r"is damaged \((.*)\); move it aside", str(e))
-        damaged, entries = (why.group(1) if why else str(e)), {}
-    remaining = [n for n, entry in sorted(entries.items()) if _had_outputs(entry)]
+    damaged, remaining = _remaining_outputs()
     if data is not None and "active_project" in data:
         try:
             _setter(project_resolver, None)()
@@ -376,9 +497,7 @@ def _project_clear(project_resolver) -> int:
         print(f"WARN database/generated.json is damaged ({damaged}); the setting was cleared but which "
               "generated files remain is unknown: run simplex doctor")
     elif remaining:
-        print(f"NOTE generated files remain for {', '.join(remaining)} for the sessions still using them; "
-              "leave them. Only right before a git checkout of a brain branch, and on the user's word: "
-              "simplex project clean --all")
+        print(_remaining_note(remaining))
     return 0
 
 

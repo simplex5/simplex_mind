@@ -1365,6 +1365,92 @@ def test_clean_with_no_hooks_db_warns_nothing(gen, monkeypatch, tmp_path):
     assert not (tmp_path / "no-hooks.db").exists()
 
 
+
+# clean's in-use check reads a Hermes session's own record (SIMP-D1-260)
+
+def _hermes(session, state, when):
+    """A hermes_project row for `session` holding `state`, its `at` and updated_at both `when`."""
+    from memory import hook_state
+    assert hook_state.set_state(hook_state.HERMES_PROJECT_HOOK, session, {**state, "at": when})
+    _hooks_sql("UPDATE hook_session_state SET updated_at = ? WHERE session_id = ? AND hook = ?",
+               when, session, hook_state.HERMES_PROJECT_HOOK)
+
+
+def _refused_for(project, when):
+    return [f"REFUSED nothing was removed: a session of {project} was active in the last 24 hours "
+            f"(last seen {when} UTC); it would lose {project}'s agents and skills"]
+
+
+def test_clean_counts_a_hermes_session_for_its_records_project_not_its_stamp(gen):
+    """A Hermes session stamped with alpha that switched to no project no longer holds alpha;
+    one stamped with none that switched to beta holds beta."""
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    recent, old = _utc_ago(0.5), _utc_ago(48)
+    _stamp("h-left", "alpha", recent, recent)
+    _hermes("h-left", {"project": "", "by": "clear"}, recent)
+    _stamp("h-joined", None, old, old)
+    _hermes("h-joined", {"project": "beta", "by": "use"}, recent)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    assert e.value.lines == _refused_for("beta", recent)
+    assert generator.clean("alpha") == (["alpha"], [])
+    assert generator.generated_projects() == ["beta"]
+
+
+def test_clean_counts_a_hermes_record_with_no_stamp_and_its_latest_time(gen):
+    _use(gen, "alpha")
+    old, at, updated = _utc_ago(30), _utc_ago(3), _utc_ago(1)
+    from memory import hook_state
+    assert hook_state.set_state(hook_state.HERMES_PROJECT_HOOK, "h-nostamp",
+                                {"project": "alpha", "by": "use", "at": at})
+    _hooks_sql("UPDATE hook_session_state SET updated_at = ? WHERE session_id = 'h-nostamp'", updated)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == _refused_for("alpha", updated)
+    _hermes("h-nostamp", {"project": "alpha", "by": "use"}, old)       # every time over 24 hours
+    _event("h-nostamp", _utc_ago(0.2))                                  # but a hook event is recent
+    with pytest.raises(generator.InUseError):
+        generator.clean("alpha")
+
+
+def test_clean_is_not_refused_by_an_old_hermes_record(gen):
+    _use(gen, "alpha")
+    old = _utc_ago(30)
+    _hermes("h-old", {"project": "alpha", "by": "use"}, old)
+    _stamp("h-old", "alpha", old, old)
+    assert generator.clean("alpha") == (["alpha"], [])
+
+
+def test_clean_counts_a_hermes_child_for_its_parents_project(gen):
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    old, recent = _utc_ago(40), _utc_ago(0.5)
+    _hermes("h-parent", {"project": "alpha", "by": "use"}, old)         # the parent is quiet
+    _hermes("h-child", {"follow": "h-parent", "by": "child"}, recent)  # its child is not
+    _stamp("h-orphan-parent", "beta", old, old)                         # a parent with only a stamp
+    _hermes("h-orphan", {"follow": "h-orphan-parent", "by": "child"}, recent)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    assert e.value.lines == _refused_for("alpha", recent) + _refused_for("beta", recent)
+
+
+@pytest.mark.parametrize("rows,error", [
+    ({"h-bad": {"neither": 1}}, "the project record of Hermes session h-bad cannot be read"),
+    ({"h-a": {"follow": "h-b"}, "h-b": {"follow": "h-a"}}, "the project record of Hermes session h-a cannot be read"),
+])
+def test_clean_fails_closed_on_an_unreadable_hermes_record(gen, rows, error):
+    from memory import hook_state
+    _use(gen, "alpha")
+    for session, state in rows.items():
+        assert hook_state.set_state(hook_state.HERMES_PROJECT_HOOK, session, state)
+    outputs = gen["snapshot"]()
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == [f"REFUSED nothing was removed: hooks.db cannot be read (ValueError: {error}); "
+                             "whether a session of alpha is running is not known"]
+    assert gen["snapshot"]() == outputs
+
 # ── C12a design item 4: the edit tools every session watches ─────────────────
 
 @pytest.mark.parametrize("record,project,expected", [

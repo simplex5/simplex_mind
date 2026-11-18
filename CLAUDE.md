@@ -235,7 +235,9 @@ projects:
 ```
 
 - `projects.yaml` is a **local config file** (gitignored, never committed). It is identical everywhere — not per-branch.
-- The active project is resolved in this order (project layer, SIMP-D1-121): this session's project,
+- The active project is resolved in this order (project layer, SIMP-D1-121): in a Hermes session, that
+  session's own record (with none yet, its SessionStart stamp), never `SIMPLEX_PROJECT`, the setting or the
+  branch (SIMP-D1-260, below); otherwise this session's project,
   fixed at session start when the setting below is set; `SIMPLEX_PROJECT`, exported into the agent's
   shell at session start; the `active_project` setting in the local `database/config.json`; and last
   the current simplex_mind git branch (whichever project's `branch:` matches). With no setting the
@@ -245,6 +247,9 @@ projects:
   It is recognised by `CLAUDE_PID`, the Claude Code process id (not a documented variable); when a hook
   does not get it, a `/clear` takes the setting as before and the SessionStart row in hooks.db says
   `pid=missing`. A fresh `claude` starts on the last project switched to; a resumed session keeps its project.
+- **A Hermes session keeps its own project** (SIMP-D1-260): a record in hooks.db keyed on its
+  `HERMES_SESSION_ID`, never the shared setting. A new Hermes session starts with no project; a delegated
+  child follows its parent's project and cannot switch.
 - A project still in branch mode has a dedicated `branch` in simplex_mind (until its migration
   to the project layer archives it); a project added since C13a has none.
 - **To switch projects:** `simplex project use <name>` writes the setting and generates the project's agents,
@@ -255,7 +260,9 @@ projects:
   setting only, and it or `simplex project use <other>` is all leaving a project needs. `simplex project clean <name>|--all`
   removes generated files: only right before a `git checkout` of a brain branch, on the user's word; it refuses while
   a session of that project was active in the last 24 hours unless `--user-confirmed "<the user's words>"` is passed
-  (SIMP-D1-259). To switch a tab, run the command
+  (SIMP-D1-259). Inside a Hermes session `simplex project use <name>` and `--clear` switch that session at once
+  (no `/clear`) and leave the shared setting and every other session as they are; the next prompt demands the
+  new project's ref file. To switch a tab, run the command
   inside it (`! simplex project use <name>`, or ask the agent), then `/clear`: the command records that tab's
   waiting switch, and `[setting-drift: this tab moves to <name> at /clear]` shows only in that tab until then.
   The same command in a separate terminal changes only what new sessions start on; other open tabs keep their

@@ -335,7 +335,11 @@ SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
 # The ref-file mode SessionStart chose (SIMP-D2-176): {"mode": "inline"}, or
 # {"mode": "read", "path", "lines", "read_at"} when the file was too large to
 # inject. Written by session_digest, read_at set by evidence_capture, read by
-# the protocol gate.
+# the protocol gate. `simplex project use` / `--clear` inside a Hermes session
+# (SIMP-D1-260) rewrites it with "reason": "switch" and "switched_at" (UTC):
+# {"mode": "read", "path", "lines", "project", ...} for the new project's ref
+# file (no read_at until the Read), or {"mode": "none", ...} for no project or
+# no readable ref file, which nothing demands.
 REF_FILE_HOOK = "ref_file"
 # The session's typed mode (SIMP-D2-207): {"mode": "careful|debug|talk|quick",
 # "set_at": "<UTC>"}. Written by protocol_gate when a message starts with a mode

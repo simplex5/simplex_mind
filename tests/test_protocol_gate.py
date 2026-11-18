@@ -5,6 +5,8 @@ import io
 import json
 import sqlite3
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1460,3 +1462,177 @@ def test_a_session_stamped_after_its_first_prompt_is_seeded_at_the_next(gate_env
     gate_env.run("ls-1", prompt="hello again")
     assert _record("111") == ("ok", {"current": "alpha"})
     assert hook_state.get_state("protocol_gate", "ls-1")["process_seeded"] is True
+
+
+# ── SIMP-D1-260 piece 2: a Hermes session's own project in the gate ───────────
+
+def _hermes(monkeypatch, sid):
+    monkeypatch.setenv("HERMES_SESSION_ID", sid)
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+
+def test_a_switch_row_is_demanded_with_its_own_wording(gate_env):
+    _ref_state("hw1", mode="read", path=REF_UNREAD_PATH, lines=12, reason="switch", project="alpha")
+    rc, out = gate_env.run("hw1", prompt="what is next")
+    assert out["systemMessage"].startswith("[protocol-gate: ref_unread]")
+    assert f"[ref-file-unread: {REF_UNREAD_PATH}]" in out["systemMessage"]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (f"- REF FILE NOT READ: this session switched to alpha (`simplex project use`), and {REF_UNREAD_PATH} "
+            f"(12 lines) is that project's ref file. Read the whole file now with the Read tool, before anything "
+            f"else, and follow it for the rest of the session.") in ctx
+    assert "10,000-character" not in ctx
+
+
+def test_a_hermes_switch_demands_the_new_ref_file_until_it_is_read(gate_env, temp_brain, monkeypatch, capsys):
+    """simplex project use inside Hermes -> the next prompt demands the ref file; a whole Read ends it;
+    --clear leaves no demand for it."""
+    import os
+    temp_brain.parent.mkdir(exist_ok=True)              # no project routes to the brain's tickets.db
+    con = sqlite3.connect(temp_brain)
+    con.execute("CREATE TABLE tickets (resolved_at TEXT)")
+    con.commit()
+    con.close()
+    import evidence_capture
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+    _hermes(monkeypatch, "hs1")
+    ref = gate_env.tmp / "proj_alpha" / "CLAUDE.md.ref"
+    ref.write_text("rule one\nrule two\n", encoding="utf-8")
+    os.utime(ref, (1_000_000_000, 1_000_000_000))       # older than the session: no ref drift
+    rc, out = gate_env.run("hs1", prompt="what is next")
+    assert out is None                                   # no project yet, nothing owed
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    for _ in range(2):
+        rc, out = gate_env.run("hs1", prompt="what is next")
+        assert f"[ref-file-unread: {ref.as_posix()}]" in out["systemMessage"]
+        assert ("this session switched to alpha (`simplex project use`), and "
+                f"{ref.as_posix()} (2 lines)") in out["hookSpecificOutput"]["additionalContext"]
+    outcomes = []
+    assert evidence_capture._ref_read("hs1", {"file_path": str(ref)},
+                                      lambda outcome, reason: outcomes.append(outcome) or 0) == 0
+    assert outcomes == ["captured"]
+    rc, out = gate_env.run("hs1", prompt="what is next")
+    assert out is None
+    assert cli.main(["project", "use", "alpha"]) == 0     # already on it: nothing owed again
+    capsys.readouterr()
+    rc, out = gate_env.run("hs1", prompt="what is next")
+    assert out is None
+    from memory import hook_state
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "hs1",
+                         {"mode": "read", "path": ref.as_posix(), "lines": 2, "reason": "switch", "project": "alpha"})
+    assert cli.main(["project", "use", "--clear"]) == 0   # the owed read of alpha's file goes with alpha
+    capsys.readouterr()
+    rc, out = gate_env.run("hs1", prompt="what is next")
+    assert out is None
+
+
+@pytest.mark.parametrize("by_env", [True, False])
+def test_no_setting_drift_for_a_hermes_session(gate_env, monkeypatch, by_env):
+    """The shared setting is not a Hermes session's project; the same state fires for Claude Code."""
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("hd1", "2026-10-19 08:00:00")
+    project_resolver.set_active_setting("alpha")
+    rc, out = gate_env.run("hd1")
+    assert "setting-drift" in out["systemMessage"]       # Claude Code: drift, as before
+    hook_state.stamp_session_start("hd2", "2026-10-19 08:00:00")
+    if by_env:
+        _hermes(monkeypatch, "hd2")
+    else:
+        assert hook_state.set_hermes_project("hd2", "", "start")   # the row marks the pinned session
+    rc, out = gate_env.run("hd2")
+    assert out is None or "setting" not in out["systemMessage"]
+    assert "setting_drift" not in hook_state.get_state("protocol_gate", "hd2")
+
+
+@pytest.mark.parametrize("project", ["alpha", ""])
+def test_branch_drift_in_a_hermes_session_says_routing_follows_its_own_project(gate_env, temp_brain, monkeypatch,
+                                                                               on_branch, project):
+    from memory import hook_state
+    temp_brain.parent.mkdir(exist_ok=True)              # no project routes to the brain's tickets.db
+    con = sqlite3.connect(temp_brain)
+    con.execute("CREATE TABLE tickets (resolved_at TEXT)")
+    con.commit()
+    con.close()
+    _hermes(monkeypatch, "hb1")
+    hook_state.stamp_session_start("hb1", "2026-10-19 08:00:00", project="alpha")   # stamped with alpha
+    assert hook_state.set_hermes_project("hb1", project, "use")                     # switched since
+    rc, out = gate_env.run("hb1")
+    on_branch("other-branch")
+    rc, out = gate_env.run("hb1")
+    here = f"'{project}'" if project else "no project"
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ("- BRANCH DRIFT: this session started on simplex_mind branch 'alpha-branch' but the checkout is now "
+            "on 'other-branch'. This is a Hermes session: ticket and memory routing follows this session's own "
+            f"project ({here}), never the branch, so it did not move. The brain code that runs changed with the "
+            "checkout, while your context belongs to 'alpha-branch'. Return to 'alpha-branch' unless the switch "
+            "was meant.") in ctx
+    assert ("[branch-drift: session started on alpha-branch, now on other-branch; the brain code changed with the "
+            "checkout; tickets and memory stay with this Hermes session's project "
+            f"{project or '(no project)'}]") in out["systemMessage"]
+    for claude_code_only in ("/clear", "restart Claude Code", "fresh claude", "route by the CURRENT"):
+        assert claude_code_only not in ctx and claude_code_only not in out["systemMessage"]
+
+
+def _switch_row(session, switched_at, read_at=None):
+    _ref_state(session, mode="read", path=(Path("x") / "CLAUDE.md.ref").as_posix(), lines=2, read_at=read_at,
+               reason="switch", project="alpha", switched_at=switched_at)
+
+
+def test_ref_drift_after_a_hermes_switch_compares_with_the_switch_time(gate_env, monkeypatch):
+    """The new project's ref file edited before the switch is no drift; edited after it is, with switch
+    wording, once per switch; a later switch can drift again."""
+    import os
+    from memory import hook_state
+    _hermes(monkeypatch, "hr1")
+    hook_state.stamp_session_start("hr1", "2026-10-19 08:00:00")
+    assert hook_state.set_hermes_project("hr1", "alpha", "use")
+    ref = gate_env.tmp / "proj_alpha" / "CLAUDE.md.ref"
+    ref.write_text("rules\n", encoding="utf-8")
+    edited = datetime(2026, 10, 19, 9, 0, 0, tzinfo=timezone.utc).timestamp()   # after the session start
+    os.utime(ref, (edited, edited))
+    _switch_row("hr1", "2026-10-19 10:00:00", read_at="2026-10-19 10:01:00")     # switched after the edit
+    rc, out = gate_env.run("hr1")
+    assert out is None
+    later = datetime(2026, 10, 19, 11, 0, 0, tzinfo=timezone.utc).timestamp()    # edited after the switch
+    os.utime(ref, (later, later))
+    rc, out = gate_env.run("hr1")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (f"- REF FILE CHANGED: {ref.as_posix()} was modified after this session switched to alpha (`simplex "
+            "project use`, 2026-10-19 10:00:00 UTC). A read of it from before the change is out of date: Read the "
+            "whole file again now and follow the current version for the rest of the session.") in ctx
+    assert "too large to inject" not in ctx and "SessionStart" not in ctx
+    rc, out = gate_env.run("hr1")
+    assert out is None                                   # once per switch
+    _switch_row("hr1", "2026-10-19 10:30:00", read_at="2026-10-19 10:31:00")     # switched again, edit after it
+    rc, out = gate_env.run("hr1")
+    assert "REF FILE CHANGED" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_ref_drift_without_a_switch_still_compares_with_the_session_start(gate_env):
+    """A Claude Code session's rows have no reason: the session start and the old wording, as before."""
+    import os
+    from memory import hook_state
+    hook_state.stamp_session_start("hr2", "2026-10-19 08:00:00", project="alpha")
+    ref = gate_env.tmp / "proj_alpha" / "CLAUDE.md.ref"
+    ref.write_text("rules\n", encoding="utf-8")
+    edited = datetime(2026, 10, 19, 9, 0, 0, tzinfo=timezone.utc).timestamp()
+    os.utime(ref, (edited, edited))
+    rc, out = gate_env.run("hr2")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "was modified after this session started. The copy injected at SessionStart is a snapshot" in ctx
+
+
+def test_the_gate_never_seeds_a_claude_tab_record_for_a_hermes_session(gate_env, monkeypatch):
+    from memory import hook_state
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    hook_state.stamp_session_start("hp1", "2026-10-19 08:00:00", project="alpha")
+    assert hook_state.set_hermes_project("hp1", "alpha", "start")
+    gate_env.run("hp1")
+    assert hook_state.read_process_record("4321") == ("none", {})
+    hook_state.stamp_session_start("cp1", "2026-10-19 08:00:00", project="alpha")
+    gate_env.run("cp1")                                  # a Claude Code session: seeded, as before
+    assert hook_state.read_process_record("4321") == ("ok", {"current": "alpha"})
