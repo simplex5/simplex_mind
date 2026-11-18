@@ -64,9 +64,8 @@ can be silently voided is not a protocol.
 
 ### Moments that change the answer (always on — SIMP-D2-130)
 
-These were keyword-injected subconscious pieces until a labelled audit of 691 real prompts
-showed the user almost never words a correction (82) or a bug report (70) the same way twice —
-no keyword list catches them, so you recognise them yourself. Full text: `subconscious/archive/`.
+A labelled audit of 691 real prompts showed the user almost never words a correction (82) or a
+bug report (70) the same way twice — no keyword list catches them, so you recognise them yourself.
 
 - **The user corrects you or pushes back.** Your last answer most likely solved a neighbour of
   what they asked. Re-read their original request beside the correction, say in one line what
@@ -561,14 +560,6 @@ whole. A checklist written or corrected without it is not done.
 
 ---
 
-## Subconscious (retired)
-
-- Retired on 2026-10-27 (SIMP-D2-197): no hook, index, audit or `simplex subconscious` command remains.
-- Every piece's text is kept for reading in `subconscious/archive/`; nothing indexes or injects it.
-- Review moments are covered by the always-on "Before you send" items under Your Behavior.
-
----
-
 ## Ticket Protocol
 
 **Location:** Per-project: `<project_path>/database/tickets.db`
@@ -1043,7 +1034,6 @@ simplex_mind/                          <- brain repo (agent launches here)
 |-- AGENTS.md                          <- this file — Codex/Cursor/Windsurf instructions
 |-- PRIVACY.md                         <- what is stored, where, how to remove it
 |-- projects.yaml                      <- maps project names -> paths (local, gitignored)
-|-- subconscious/                      <- retired reasoning pieces, kept for reading in archive/ (SIMP-D2-197)
 |-- pyproject.toml                     <- `simplex` CLI entry point, pytest/ruff config
 |-- docs/                              <- project-layer-spec.md (the project layer), handover/, plans/
 |-- logs/                              <- job journals: conversation_ingest.log, memory_sweep.log (gitignored; not the daily memory logs)

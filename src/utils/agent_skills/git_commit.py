@@ -50,7 +50,6 @@ except ImportError:
 # Directories that are framework source
 FRAMEWORK_DIRS = [
     "src/",
-    "subconscious/",
     "tests/",
     ".github/",
     "scripts/",

@@ -5,8 +5,7 @@
 # every line outside the block is preserved untouched):
 #   every 5 min   conversation_ingest.py --quiet --log   (transcript history safety net)
 #   Sun 04:30     memory_sweep.py                        (weekly retire proposal, local only)
-# A re-run rewrites the whole block, so a line an older version wrote there (the weekly
-# subconscious audit, retired 2026-10-27, SIMP-D2-197) disappears.
+# A re-run rewrites the whole block, so a line an older version wrote there disappears.
 #
 # Usage:
 #   scripts/setup_cron.sh                 # install/update ingest + sweep
@@ -29,10 +28,9 @@ END="# <<< simplex_mind $REPO <<<"
 mode=install
 for arg in "$@"; do
     case "$arg" in
-        --with-audit) echo "setup_cron: --with-audit does nothing: the subconscious audit was retired (SIMP-D2-197)" ;;
         --print) mode=print ;;
         --remove) mode=remove ;;
-        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "setup_cron: unknown option '$arg' (try --help)" >&2; exit 2 ;;
     esac
 done

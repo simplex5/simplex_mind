@@ -306,24 +306,6 @@ def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
     assert "PENDING RETIRE CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
 
 
-# ── subconscious retired (SIMP-D2-197) ──────────────────────────────────────
-
-def test_retired_subconscious_leaves_no_digest_section(isolated_digest):
-    """Pieces with no index and an old audit state with a failure, pending
-    candidates and a review date due: the digest shows none of it."""
-    import json
-    lib = isolated_digest / "subconscious"
-    lib.mkdir()
-    (lib / "03-risk-triage.md").write_text("---\nname: risk-triage\n---\nbody\n", encoding="utf-8")
-    (isolated_digest / "database" / "memory" / "subconscious_audit_state.json").write_text(json.dumps({
-        "last_run": "2026-09-27T23:00:00+00:00", "last_run_summary": "labelled 1 new prompt(s)",
-        "last_run_error": {"at": "2026-09-28T04:00:00+00:00", "error": "claude exited 1: Not logged in"},
-        "pending": [{"id": 2}], "review_due": "2026-01-01"}), encoding="utf-8")
-    out = session_digest.generate_digest()
-    assert "Open: 0" in out                     # the digest itself rendered
-    assert "subconscious" not in out.lower()
-
-
 # ── SIMP-D2-147: ingest staleness line ───────────────────────────────────────
 
 def _ingest_reports(monkeypatch, **report):

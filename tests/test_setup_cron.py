@@ -1,8 +1,7 @@
 """scripts/setup_cron.sh (SIMP-L3-005): the macOS/Linux cron installer manages one
 delimited block, preserves every foreign line, replaces legacy hand-pasted
-simplex_mind lines instead of duplicating them, and no longer installs the
-subconscious audit, retired by SIMP-D2-197. Runs against a fake `crontab` on
-PATH — never the real one."""
+simplex_mind lines instead of duplicating them, and installs the ingest and the
+memory sweep only. Runs against a fake `crontab` on PATH — never the real one."""
 import os
 import shutil
 import subprocess
@@ -72,7 +71,8 @@ def test_fresh_install_writes_ingest_and_sweep_only(cron):
     text = cron.table.read_text()
     assert text.count(BEGIN) == 1
     assert "conversation_ingest.py" in text and "memory_sweep.py" in text
-    assert "subconscious_audit.py" not in text
+    jobs = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    assert len(jobs) == 2                       # the ingest and the sweep, nothing else
     assert "PATH=" not in text
 
 
@@ -88,14 +88,14 @@ def test_foreign_lines_kept_and_legacy_lines_replaced(cron):
         "MAILTO=me@example.com\n"
         "0 1 * * * /usr/bin/backup.sh\n"
         f"*/5 * * * * /x/venv/bin/python {cron.sk}conversation/conversation_ingest.py >> /x/log 2>&1\n"
-        f"0 4 * * 0 /x/venv/bin/python {cron.sk}subconscious/subconscious_autotune.py\n"
+        f"0 4 * * 0 /x/venv/bin/python {cron.sk}memory/old_job.py\n"
     )
     r = cron()
     assert r.returncode == 0, r.stderr
     assert "replaced 2 hand-added" in r.stdout
     text = cron.table.read_text()
     assert "MAILTO=me@example.com" in text and "/usr/bin/backup.sh" in text
-    assert "subconscious_autotune.py" not in text
+    assert "old_job.py" not in text
     assert text.count("conversation_ingest.py") == 1
 
 
@@ -113,22 +113,20 @@ def test_remove_on_only_our_block_clears_crontab(cron):
     assert not cron.table.exists()
 
 
-def test_with_audit_is_retired_and_rerun_drops_the_old_audit_line(cron):
-    """SIMP-D2-197: --with-audit prints that the audit was retired and carries on
-    (exit 0, not an unknown flag); the re-run rewrites the managed block, so the
-    audit line an older version wrote into it is gone."""
+def test_rerun_drops_a_line_an_older_version_wrote_in_the_block(cron):
+    """The re-run rewrites the managed block, so a job line an older version of the
+    script wrote into it is gone."""
     repo = cron.sk[:-len("/src/utils/agent_skills/")]
     cron.table.write_text(
         f"# >>> simplex_mind {repo} (managed by scripts/setup_cron.sh — edit there, not here) >>>\n"
         f"*/5 * * * * \"{repo}/venv/bin/python\" \"{cron.sk}conversation/conversation_ingest.py\"\n"
         f"0 4 * * 0 env PATH=\"/opt/claude:/usr/bin:/bin\" \"{repo}/venv/bin/python\" "
-        f"\"{cron.sk}subconscious/subconscious_audit.py\" >> \"{repo}/logs/subconscious_audit.cron.log\" 2>&1\n"
+        f"\"{cron.sk}memory/old_job.py\" >> \"{repo}/logs/old_job.cron.log\" 2>&1\n"
         f"# <<< simplex_mind {repo} <<<\n")
-    r = cron("--with-audit")
+    r = cron()
     assert r.returncode == 0, r.stderr
-    assert "the subconscious audit was retired (SIMP-D2-197)" in r.stdout
     text = cron.table.read_text()
-    assert "subconscious" not in text
+    assert "old_job" not in text
     assert text.count(BEGIN) == 1
     assert text.count("conversation_ingest.py") == 1 and "memory_sweep.py" in text
 

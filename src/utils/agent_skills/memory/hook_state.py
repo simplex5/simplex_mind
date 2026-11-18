@@ -2,8 +2,7 @@
 Tool: Hook State Store (database/hooks.db)
 Purpose: Durable per-session state + append-only event log for the hook layer
          (SIMP-D2-038). Replaces the per-session temp-JSON files that
-         protocol_gate and subconscious_recall (retired since, SIMP-D2-197)
-         kept in the system temp dir — those leaked forever (never cleaned),
+         protocol_gate kept in the system temp dir — those leaked forever (never cleaned),
          died on temp wipes, and left no queryable trail of what the
          enforcement layer actually did.
 

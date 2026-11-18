@@ -14,8 +14,7 @@ Fourteen checks per prompt, read-only on every protocol database:
    tickets.resolved_at vs MAX(memory_entries.created_at), scoped to entries
    tagged 'project:<name>' when a project is active (global fallback until the
    first tagged write); the agent-counted version fired 0 times in 8 closures.
-2. (Removed: pending subconscious trigger candidates. The subconscious was
-   retired on 2026-10-27, SIMP-D2-197; the numbering below is kept.)
+2. (Removed on 2026-10-27, SIMP-D2-197; the numbering below is kept.)
 3. Substitution detector — the harness's own auto-memory directory received a
    write more recently than memory.db while memory.db has been silent for
    hours: project facts are leaking into the wrong memory system (the exact

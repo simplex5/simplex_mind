@@ -170,19 +170,6 @@ def test_state_durable_and_events_logged(gate_env):
     assert json.loads(state_rows[0]["state"])["prompts"] == 1
 
 
-def test_old_subconscious_audit_state_raises_no_demand(gate_env):
-    """SIMP-D2-197: the subconscious is retired. An audit state left on the
-    machine with pending trigger candidates makes the gate say nothing."""
-    mem = gate_env.tmp / "database" / "memory"
-    mem.mkdir(parents=True, exist_ok=True)
-    (mem / "subconscious_audit_state.json").write_text(
-        json.dumps({"pending": [{"id": 1, "action": "add", "moment": "correction", "phrase": "x"}],
-                    "review_due": "2026-01-01"}), encoding="utf-8")
-    assert not hasattr(protocol_gate, "check_subconscious_audit")
-    rc, out = gate_env.run("auto1")
-    assert rc == 0 and out is None
-
-
 # ── SIMP-D2-061 branch drift / SIMP-D2-062 ref drift ─────────────────────────
 
 def test_branch_drift_fires_every_prompt_while_drifted(gate_env, on_branch):

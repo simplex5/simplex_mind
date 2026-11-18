@@ -40,7 +40,6 @@ while [ $# -gt 0 ]; do
         --machine) machine="${2:-}"; shift ;;
         --machine=*) machine="${1#*=}" ;;
         --no-cron) cron=0 ;;
-        --with-audit) echo "bootstrap: --with-audit does nothing: the subconscious audit was retired (SIMP-D2-197)" ;;
         --stay-on-branch) stay=1 ;;
         --python) python_arg="${2:-}"; shift ;;
         --python=*) python_arg="${1#*=}" ;;

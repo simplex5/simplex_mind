@@ -137,11 +137,11 @@ def test_list_orders_by_priority(fake_projects):
 
 def test_find_similar_tickets_flags_reworded_and_reordered_titles(fake_projects):
     ticket_db.create_ticket(
-        "bug", "subconscious_autotune: --reject silently ignored when combined with --approve",
+        "bug", "memory_sweep: --reject silently ignored when combined with --approve",
         target="alpha", origin="agent_found")
     ticket_db.create_ticket("task", "Completely unrelated cleanup of the README", target="alpha")
     hits = ticket_db.find_similar_tickets(
-        "subconscious_autotune --reject is ignored silently when combined with --approve in one call",
+        "memory_sweep --reject is ignored silently when combined with --approve in one call",
         target="alpha")
     assert [h["id"] for h in hits] == ["ALPH-T9-001"]
     assert hits[0]["status"] == "open" and hits[0]["score"] >= 0.6

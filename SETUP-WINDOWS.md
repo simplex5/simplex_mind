@@ -65,7 +65,7 @@ claude                   # then type: initialize
 ```
 
 Then SETUP.md's [Initialize](SETUP.md#initialize-macos-linux-windows) runs as on any machine:
-the agent asks the three questions and runs `scripts/bootstrap.sh --machine <ID>` (for example
+the agent asks its two questions and runs `scripts/bootstrap.sh --machine <ID>` (for example
 `--machine D2` for a second desktop). Without an agent, run that line yourself in Git Bash.
 
 What differs on Windows:
@@ -79,9 +79,8 @@ What differs on Windows:
   registers per-user Task Scheduler tasks (no admin, idempotent): `SimplexMind-Ingest` (every
   5 min, the crash-recovery safety net; the **Stop hook** remains the primary ingest path) and
   `SimplexMind-MemorySweep` (Sunday 04:30 weekly retire proposal for memory.db, a pending queue
-  you approve in-session). The script also unregisters the tasks of retired jobs it finds:
-  the old `SimplexMind-Autotune` and `SimplexMind-SubconsciousAudit` (the subconscious was
-  retired on 2026-10-27, SIMP-D2-197), so re-running it cleans up a machine set up earlier.
+  you approve in-session). The script also unregisters the task of a retired job it finds,
+  the old `SimplexMind-Autotune`, so re-running it cleans up a machine set up earlier.
   All run the venv's `pythonw.exe` windowless and log to `logs/`. `--no-cron` skips the
   step; run the same `powershell` line later. Skipping it is
   acceptable: ingest still works via the Stop hook; the sweep then runs only by
@@ -95,13 +94,13 @@ used on another machine with
 ## Verify the installation
 
 For overall health, `simplex doctor` is the one-shot check; the installer runs it as its last
-step. Its first line reads `simplex_mind doctor — 30 checks`: read-only
-subsystem checks (databases, transcript ingest discovery and freshness, the installed Claude Code version against the last one checked, hooks, venv drift, git identity, branch mapping, the weekly
-memory-sweep state, the statusline copy against the repo's, the memory tree, master free of the develop-only `testing/` tree) with a
+step. Its first line reads `simplex_mind doctor — N checks` (N grows with the memory stores): read-only
+subsystem checks (databases, each memory store, transcript ingest discovery and freshness, the installed Claude Code version against the last one checked, hooks, venv drift, git identity, the active project and what was generated for it, the `gh` login `simplex ci` needs, the weekly
+memory-sweep state, the statusline copy against the repo's, the memory tree, project repos with unpushed commits, master free of the develop-only `testing/` tree) with a
 one-line fix per failure, exit 1 when
 degraded. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh
 setup may warn `memory sweep: never run` (clears after the
-first weekly run) and `claude code: verified against <version>, installed <newer>` (your Claude
+first weekly run), `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`) and `claude code: verified against <version>, installed <newer>` (your Claude
 Code is newer than the version the hooks and the ingester were last checked against). `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
 (`venv\Scripts\Activate.ps1` in PowerShell) once per terminal, or run
 `venv\Scripts\simplex.exe` by path — a bare `simplex` outside the venv is `command not found`. The transcript-ingest check below is the one

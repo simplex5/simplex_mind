@@ -95,7 +95,7 @@ It prints nine numbered steps:
 | 8 | scheduled jobs | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched. On Windows `scripts/setup_windows_tasks.ps1` registers per-user Task Scheduler tasks |
 | 9 | verify | marks onboarding complete, then runs `doctor.py` |
 
-**Success:** the output ends with `RESULT: HEALTHY with 1 warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. The warning (`memory sweep: never run`) is expected on a new machine. A second, `claude code: verified against <version>, installed <newer>`, appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`; it is a warning, not a failure.
+**Success:** the output ends with `RESULT: HEALTHY with N warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. One warning (`memory sweep: never run`) is expected on a new machine. `local ci: gh not found / not logged in` appears until `gh auth login` has run (only `simplex ci` needs it). `claude code: verified against <version>, installed <newer>` appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`. Each is a warning, not a failure.
 **Failure:** a `bootstrap: FAILED — …` line naming the fix; see
 [Troubleshooting](#troubleshooting). Fix it and re-run the same command.
 
@@ -206,12 +206,12 @@ A project is a separate repo the brain tracks, with its own ticket prefix and on
 `master` and `develop` stay project-free (CLAUDE.md guardrails).
 
 **Step 0 — Ask for the project path** (e.g. `~/projects/my-project`) and read its existing
-`CLAUDE.md` / `AGENTS.md`, if any, before welcoming the user, so you know the project. Then ask
-how to integrate the simplex_mind protocol with that file:
-  1. Integration discussion (walk through together)
-  2. Append (add the agent-protocol sections below to the existing file)
-  3. Replace (use the simplex_mind template; original saved as a backup)
-  4. Custom
+`CLAUDE.md` / `AGENTS.md`, if any, before welcoming the user, so you know the project. A project's
+ref file is its only instruction file (SIMP-D1-242): the facts of an existing `CLAUDE.md` or
+`AGENTS.md` that are still true in the code go into the ref file in step 7, and that file is then
+removed in the same commit. The one exception is an upstream's file in a fork, which the ref file
+marks with the line ``- Upstream file kept: `AGENTS.md` ``. `simplex doctor`'s `instruction files`
+line names a project that still has a second one.
 
 **Step 1 — Project basics:** name, one-line description, tech stack.
 
@@ -325,14 +325,14 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 - **Tickets**: `tickets/ticket_create.py`, `tickets/ticket_list.py`, `tickets/ticket_read.py`, `tickets/ticket_update.py`, `tickets/ticket_merge.py` (fold a ticket into the one it belongs to)
 - **Conversation**: `conversation/conversation_ingest.py`, `conversation/conversation_read.py`, `conversation/conversation_purge.py` (retention — see PRIVACY.md)
 - **Git**: `git_commit.py` — `init`, `status`, `commit`, `diff`, `merge-master` (develop → master with the develop-only `testing/` tree stripped)
-- **Review rounds**: `checklist_new.py`, `checklist_complete.py`, `checklist_audit.py` — every user-facing change ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
+- **Review rounds** (Careful mode): `checklist_new.py`, `checklist_marks.py`, `checklist_complete.py`, `checklist_audit.py` — a user-facing change on a Careful ticket ships with a checkbox checklist under `testing/<date>/`; the ticket tool refuses to close a `--user-facing` ticket without the checklist and the user's marks (SIMP-D2-080)
 - **Distiller**: `memory/distiller.py` — manual `simplex distill`; summaries + memory candidates, nothing written without `--approve`
 - **Memory sweep**: `memory/memory_sweep.py` — weekly `simplex memory sweep`; deterministic retire proposal, nothing retired without `--approve`; `memory/memory_restore.py` reverses a retirement
 - **Setup**: `scripts/bootstrap.sh` — one-command, idempotent initialize on macOS, Linux and Windows (Git Bash) (venv, projects.yaml, identity, DBs, cron or Task Scheduler, doctor); `scripts/setup_cron.sh` — managed crontab block (`--print`, `--remove`); `scripts/setup_windows_tasks.ps1` — the Task Scheduler tasks
 - **Init**: `init.py` — creates the `database/` directory, SQLite schemas, `MEMORY.md`, and `database/config.json` (local, untracked); `--mark-onboarded` sets onboarding complete
-- **Doctor**: `doctor.py` — 30 health checks, exit 1 when degraded; `--status` compact page
+- **Doctor**: `doctor.py` — 35 health checks, exit 1 when degraded; `--status` compact page
 - **Backup**: `backup_db.py` — SQLite online-backup of all persistent DBs to `database/backups/` (hooks.db excluded — regenerable runtime state)
-- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench/review-package/agents/cost tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only; script paths stay canonical
+- **CLI**: the venv's `simplex` command fronts the ticket/memory/history/health/backup/checklist/distill/digest/init/bench/review-package/agents/cost/project/ci/office/hooks tools (`simplex --help`); activate the venv first, or call it by path; git tools are script-path only; script paths stay canonical
 ```
 
 ---
@@ -342,24 +342,34 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 ```markdown
 ## Response Summary
 
-Append this footer to **every** reply to the user, also when nothing was changed:
+End **every** reply to the user with this footer, also when nothing was changed. It is a fenced
+code block, so its indentation reaches the terminal as written:
 
----
-**Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
-**Commit:** `<message>` / no commit — <reason>
-**Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
-**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
-**Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
+    ---
+    current mode: quick (default) - I build it now, you try it, your word closes it.
+      instruction:
+        to change mode: start your message with one of these words and its colon, like  careful: fix the login
+          careful: your task is reviewed with a checklist (old simplex_mind workflow)
+          debug: claude finds the cause and shows you before changing anything
+          talk: answer only, no changes
+    status:
+      branch: on develop / created feature/PREFIX-<MACHINE>-NNN
+      commit: <message> / no commit - <reason>
+      ticket: created <ID> / updated <ID> / no ticket - <reason>
+      db: wrote memory <ID> / updated ticket db / no db write - <reason>
+      checklist: <path> awaiting your marks
+      notes: <warnings, deferred items>
 
 Rules:
-- Always include the **Branch**, **Commit** and **Ticket** lines. When nothing was done, each uses its "no ..." form with the reason.
-- Always include **DB** line. If the turn contained a user decision, correction, or preference,
-  or a new/changed system, the DB line MUST cite the memory id written this turn.
-- **Notes** is optional — only include if something actionable or surprising.
-- Always include **Commands:** as a persistent cheatsheet.
-- Keep each line to one sentence.
+- **current mode** names the mode the reply worked in and how it was set; **instruction** lists the
+  three modes that are not the current one.
+- When the turn wrote nothing anywhere, the whole status block is the single line `status: nothing changed`.
+  Otherwise `branch`, `commit`, `ticket` and `db` always appear, each in its "no ... - <reason>" form when that part did nothing.
+- If the turn contained a user decision, correction, or preference, or a new/changed system, the
+  `db` line MUST cite the memory id written this turn.
+- `checklist` appears only when a checklist was written or is pending this turn; `notes` only for
+  something actionable or surprising.
+- Keep each line to one sentence. The full rules are in CLAUDE.md and AGENTS.md, section Response Summary.
 ```
 
 ---
@@ -381,7 +391,7 @@ Rules:
 - `projects.yaml` is local config (gitignored). Never commit it. The active project is the local `active_project` setting in `database/config.json` when set (`simplex project use <name>` / `--clear`), otherwise the current simplex_mind git branch (branch mode: `git checkout <branch>`).
 - `database/config.json` is local onboarding/config state (gitignored). Never commit it — a committed config made every fresh clone skip onboarding (SIMP-D2-021).
 - Protocol changes to shared instruction files land on develop and merge to master once verified; project branches then merge from master.
-- A user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080).
+- On a Careful ticket, a user-facing change without a checklist is not done: `--user-facing` on the ticket, `checklist_new.py`, park at `pending_user_verification`, close only on the user's returned marks (the ticket tool denies every other path — SIMP-D2-080). A Quick ticket is not marked `--user-facing` and closes on the user's word in chat.
 
 *(Add new guardrails as mistakes happen. Keep this at 15 items or fewer.)*
 ```
@@ -419,18 +429,19 @@ Commits always happen. The only decision is whether to create a new branch first
 
 ---
 
-## Input Prefixes (paste into CLAUDE.md or AGENTS.md)
+## Modes (paste into CLAUDE.md or AGENTS.md)
 
 ```markdown
-## Input Prefixes
+## Modes
 
-| Prefix | Ticket type | Use when... |
-|--------|-------------|-------------|
-| `feature:` | feature | Adding new capability |
-| `bug:` | bug | Something is broken |
-| `task:` | task | Work that doesn't fit above |
-| `improvement:` | improvement | Enhancing something that works |
-| `docs:` | documentation | Updating docs, manifests |
-| `consider:` | consideration | Seen on placeholder content; may matter once it is replaced |
-| `question:` | — (none) | Just asking — no work tracked |
+Every task runs in one of four modes. Quick is the default. The user changes the mode by starting
+a message with a mode word and a colon (`careful: fix X`), or the word alone on the first line. The
+ticket type is inferred from the request; no prefix is typed.
+
+| You type | Mode | What it means |
+|----------|------|---------------|
+| (nothing) | quick | The agent builds it now, you try it, your word closes it |
+| `careful:` | careful | Built with a review and a checklist; your marks close it |
+| `debug:` | debug | The agent finds the cause and shows you before changing anything |
+| `talk:` | talk | Answer only: no edit, no ticket, no commit |
 ```
