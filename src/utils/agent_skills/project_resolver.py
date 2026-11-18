@@ -74,8 +74,10 @@ _CONFIG_JSON = _REPO_ROOT / "database" / "config.json"
 # manifest: the project's manifest file (project layer, SIMP-D1-121); the digest
 # reads the systems file beside it. commit_db: the project commits its
 # databases to its own repo (SIMP-D1-180; simplex project db setup).
+# private_paths: folders (a list or a comma-separated string, relative to path)
+# no agent tool call may name (SIMP-D2-220; private_data_guard.py).
 _PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir", "checklists",
-                 "manifest", "commit_db")
+                 "manifest", "commit_db", "private_paths")
 
 # simplex_mind is always implicitly a project (brain tickets)
 _SIMPLEX_MIND_ENTRY = {
@@ -96,16 +98,30 @@ def _parse_yaml(text: str) -> dict:
     projects = {}
     top_level = {}
     current_project = None
+    list_key = None  # a project key with an empty value: deeper `- item` lines are its list
     for line in text.split("\n"):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if list_key and line.startswith("     ") and (stripped == "-" or stripped.startswith("- ")):
+            item = stripped[1:].strip().strip("'\"")
+            entry = projects[current_project]
+            if not isinstance(entry.get(list_key), list):
+                entry[list_key] = []
+            if item:
+                entry[list_key].append(item)
+            continue
+        list_key = None
         if line.startswith("    ") and ":" in stripped:
             key, _, value = stripped.partition(":")
             key = key.strip()
             value = value.strip().strip("'\"")
+            if value.startswith("[") and value.endswith("]"):  # an inline list (`private_paths: [a, b]`)
+                value = [v.strip().strip("'\"") for v in value[1:-1].split(",") if v.strip()]
             if current_project and key in _PROJECT_KEYS:
                 projects[current_project][key] = value
+                if value == "":
+                    list_key = key
         elif line.startswith("  ") and not line.startswith("    ") and stripped.endswith(":"):
             current_project = stripped[:-1].strip()
             projects[current_project] = {}
@@ -150,6 +166,7 @@ def load_projects(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
             "checklists": cfg.get("checklists", True),
             "manifest": cfg.get("manifest"),
             "commit_db": cfg.get("commit_db", False),
+            "private_paths": cfg.get("private_paths"),
         }
     _projects_cache = result
     return result

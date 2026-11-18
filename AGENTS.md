@@ -206,6 +206,10 @@ projects:
   `simplex project add` with its existing prefix and `--ref-file` naming its ref file when that is not
   `CLAUDE.md.ref` (its files are kept), then `simplex project use`.
   `branch:` stays only on a project still in branch mode.
+- **Private folders** (SIMP-D2-220): a projects.yaml entry's `private_paths:` (a list or a comma-separated
+  string, each relative to its `path`) names folders no agent tool call may name: never read, search, list or
+  edit them. In Claude Code `private_data_guard.py` refuses such a call; other agents have no hook and keep
+  the rule themselves.
 
 ### Ref files are agent-agnostic
 
@@ -1074,7 +1078,8 @@ simplex_mind/                          <- brain repo (agent launches here)
     |-- agent_office/                  <- simplex office: shows Claude Code's running subagents on a local page (reads Claude Code's files; other agents: nothing to show)
     |-- push_guard.py                  <- Claude Code PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow (other agents: ignore)
     |-- pip_guard.py                   <- Claude Code PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs (other agents: ignore)
-    +-- rm_guard.py                    <- Claude Code PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about; in bypass mode denies any shell permission prompt (other agents: ignore)
+    |-- rm_guard.py                    <- Claude Code PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about; in bypass mode denies any shell permission prompt (other agents: ignore)
+    +-- private_data_guard.py          <- Claude Code PreToolUse hook: refuses a read, search, edit or shell call that names a project's private folder, projects.yaml `private_paths` (other agents: never name those folders yourself)
 ```
 
 ---
