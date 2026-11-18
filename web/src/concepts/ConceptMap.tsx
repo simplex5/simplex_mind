@@ -93,10 +93,23 @@ function Band({ edges, width, marker }: { edges: BandEdge[]; width: number; mark
 export function ConceptMap({ map }: { map: Map }) {
   const layout = React.useMemo(() => layoutConceptMap(map), [map]);
   const marker = "cm-arrow-" + React.useId().replace(/[^A-Za-z0-9_-]/g, "");
+  // a narrow reader scrolls the map sideways; say so, since the scroll bar alone is easy to miss
+  const scroller = React.useRef<HTMLDivElement>(null);
+  const [cut, setCut] = React.useState(false);
+  React.useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const check = () => setCut(el.scrollWidth > el.clientWidth + 1);
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    check();
+    return () => ro.disconnect();
+  }, [layout]);
   const used = [...new Set(map.rows.flat().flatMap((n) => n.badges.map((b) => b.toLowerCase())))].filter((b) => BADGES[b]);
   return (
-    <div data-testid="concept-map" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={{ overflowX: "auto", padding: "6px 4px 10px" }}>
+    <div data-testid="concept-map" style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, maxWidth: "100%" }}>
+      {cut && <div data-testid="map-scroll-hint" style={{ ...mono, color: "var(--text-faint)" }}>The map is wider than this window: scroll it sideways</div>}
+      <div ref={scroller} data-testid="map-scroll" style={{ overflowX: "auto", maxWidth: "100%", padding: "6px 4px 10px" }}>
         <svg width={0} height={0} style={{ position: "absolute" }} aria-hidden="true">
           <defs>
             <marker id={marker} viewBox="0 0 10 10" refX={9} refY={5} markerWidth={7} markerHeight={7} orient="auto-start-reverse">
