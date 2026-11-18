@@ -210,7 +210,7 @@ describe("the markdown reader (a small safe one)", () => {
   });
 
   it("comment lines inside a ~~~ or ``` fence stay; a comment closed later in its paragraph is hidden (review F1)", () => {
-    expect(parseMarkdown("~~~html\n<!-- a\nb -->\n<p>x</p>\n~~~")).toEqual([{ type: "code", text: "<!-- a\nb -->\n<p>x</p>" }]);
+    expect(parseMarkdown("~~~html\n<!-- a\nb -->\n<p>x</p>\n~~~")).toEqual([{ type: "code", text: "<!-- a\nb -->\n<p>x</p>", lang: "html" }]);
     expect(parseMarkdown("```\n<!-- c -->\n```")).toEqual([{ type: "code", text: "<!-- c -->" }]);
     expect(parseMarkdown("Before <!-- one\ntwo\nthree --> after\nnext line")).toEqual([{ type: "p", text: "Before after next line" }]);
     expect(hideComments(["x <!-- a --> y <!-- b --> z", "<!-- whole line -->", "`<!--` and <!-- c -->"])).toEqual(["x  y  z", null, "`<!--` and"]);

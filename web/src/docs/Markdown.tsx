@@ -1,5 +1,7 @@
 import * as React from "react";
 import { kitMono } from "../shell/kit";
+import { ConceptMap } from "../concepts/ConceptMap";
+import { CONCEPT_MAP_LANG, parseConceptMap } from "../concepts/conceptMap";
 import { type MdBlock, parseInline, parseMarkdown } from "./markdown";
 
 const codeStyle: React.CSSProperties = { fontFamily: "var(--font-mono)", fontSize: "0.9em", background: "var(--paper-2)", border: "1px solid var(--border-hair)", padding: "0 4px" };
@@ -18,7 +20,11 @@ export function MdText({ text }: { text: string }) {
   );
 }
 
-function Block({ b, wrapCode = true }: { b: MdBlock; wrapCode?: boolean }) {
+function Block({ b, wrapCode = true, diagrams = false }: { b: MdBlock; wrapCode?: boolean; diagrams?: boolean }) {
+  if (diagrams && b.type === "code" && b.lang === CONCEPT_MAP_LANG) {
+    const map = parseConceptMap(b.text);
+    if (map) return <ConceptMap map={map} />;
+  }
   if (b.type === "h") return <div role="heading" aria-level={b.level + 1} style={{ ...kitMono, fontSize: b.level <= 2 ? 12 : 10.5, marginTop: 6 }}><MdText text={b.text} /></div>;
   if (b.type === "p") return <p style={prose}><MdText text={b.text} /></p>;
   if (b.type === "quote") return <div style={{ border: "1px dashed var(--border-soft)", background: "var(--surface-sunken)", padding: "10px 12px", fontSize: 13, color: "var(--text-muted)", textWrap: "pretty" }}><MdText text={b.text} /></div>;
@@ -43,12 +49,14 @@ function Block({ b, wrapCode = true }: { b: MdBlock; wrapCode?: boolean }) {
  * A doc rendered for the reader. `title` leaves out the doc's first `#` heading when it is that
  * title (the index's title, server/docs.py title_of), since the reader shows the title above.
  * `wrapCode` false keeps a code block's lines whole and scrolls it sideways instead, so a text
- * diagram keeps its columns (the Concepts page, DASH-D1-080); Docs wraps them.
+ * diagram keeps its columns (the Concepts page, DASH-D1-080); Docs wraps them. `diagrams` draws a
+ * ```concept-map block as its node map (concepts/conceptMap.ts), and a map that breaks the format as
+ * the plain code it is; only the Concepts reader passes it, so Docs shows such a block as code.
  */
-export function Markdown({ text, title, wrapCode = true }: { text: string; title?: string; wrapCode?: boolean }) {
+export function Markdown({ text, title, wrapCode = true, diagrams = false }: { text: string; title?: string; wrapCode?: boolean; diagrams?: boolean }) {
   const blocks = React.useMemo(() => parseMarkdown(text), [text]);
   const at = blocks.findIndex((b) => b.type === "h" && b.level === 1);
   const h1 = blocks[at];
   const shown = h1 && h1.type === "h" && h1.text.trim() === title?.trim() ? blocks.filter((_, i) => i !== at) : blocks;
-  return <div data-testid="doc-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>{shown.map((b, i) => <Block key={i} b={b} wrapCode={wrapCode} />)}</div>;
+  return <div data-testid="doc-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>{shown.map((b, i) => <Block key={i} b={b} wrapCode={wrapCode} diagrams={diagrams} />)}</div>;
 }

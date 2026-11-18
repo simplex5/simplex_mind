@@ -42,10 +42,10 @@ function Reader({ id, row }: { id: string; row: Doc | null }) {
   if (error) return <ErrorNote what={parts.path_rel} error={error} />;
   if (!data) return <DashedNote testId="loading">{"Loading " + parts.path_rel + "…"}</DashedNote>;
   return (
-    <Card data-testid="concept-reader" label={keepOwnCase(data.project + " · " + data.path_rel)} labelRight={<span data-testid="concept-updated">{"Updated " + localTime(data.updated)}</span>} style={{ maxWidth: 920 }}>
+    <Card data-testid="concept-reader" label={keepOwnCase(data.project + " · " + data.path_rel)} labelRight={<span data-testid="concept-updated">{"Updated " + localTime(data.updated)}</span>} style={{ maxWidth: 1040 }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--display-lg)", fontWeight: 400, lineHeight: 1, letterSpacing: 0, textTransform: "uppercase", color: "var(--phosphor)", overflowWrap: "anywhere" }}>{data.title}</h2>
-        <Markdown text={data.text} title={data.title} wrapCode={false} />
+        <Markdown text={data.text} title={data.title} wrapCode={false} diagrams />
       </div>
     </Card>
   );
@@ -53,8 +53,8 @@ function Reader({ id, row }: { id: string; row: Doc | null }) {
 
 /**
  * Concepts (DASH-D1-080): every project's concept files (concepts/**\/*.md in its folder), read only,
- * with the list's sort and Project filter, and a reader whose code blocks keep their columns so a
- * text diagram stays drawn. The view is the URL (memory #381): `?project=` the chips, `?sort=`,
+ * with the list's sort and Project filter, and a reader that draws a ```concept-map block as a node map
+ * (ConceptMap.tsx; the user's correction of 2026-11-18) and keeps other code blocks' columns. The view is the URL (memory #381): `?project=` the chips, `?sort=`,
  * `?dir=`, `?concept=` the open concept (`<project>:<path>`). Opening one is a history step from the
  * list; Back returns to the list. The dashboard never writes a concept.
  */

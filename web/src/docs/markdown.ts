@@ -12,7 +12,8 @@
 // (checklist/parse.ts visibleLines, one helper); server/docs.py visible_lines reads comments the same
 // way for the index's title.
 //
-// Blocks: ATX headings (`#` to `######`), fenced code (``` or ~~~), `>` quotes, `|` tables, bullet
+// Blocks: ATX headings (`#` to `######`), fenced code (``` or ~~~, with the info string's first word as
+// `lang`), `>` quotes, `|` tables, bullet
 // lists (`-`, `*`, `+`), numbered lists (`1.` or `1)`), rules (`---`, `***`, `___`), paragraphs.
 // A list item's indented lines join the item; a blank line ends a list. Nested lists are read as
 // items of the one list.
@@ -30,7 +31,7 @@ export type MdBlock =
   | { type: "quote"; text: string }
   | { type: "ul"; items: string[] }
   | { type: "ol"; start: number; items: string[] }
-  | { type: "code"; text: string }
+  | { type: "code"; text: string; lang?: string }
   | { type: "table"; rows: string[][] }
   | { type: "hr" };
 
@@ -90,7 +91,9 @@ export function parseMarkdown(raw: string): MdBlock[] {
       k++;
       while (k < lines.length && !(lines[k] as string).trim().startsWith(marker)) code.push(lines[k++] as string);
       k++;
-      out.push({ type: "code", text: code.join("\n") });
+      // the info string's first word (```bash, ```concept-map), kept only when there is one
+      const lang = line.trim().slice(marker.length).trim().split(/\s+/)[0] ?? "";
+      out.push(lang ? { type: "code", text: code.join("\n"), lang } : { type: "code", text: code.join("\n") });
       continue;
     }
     const h = HEADING_RE.exec(t);
